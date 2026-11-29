@@ -623,10 +623,16 @@ fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
         let alsa = format!("{canonical}:{canonical} MIDI 1 51:0");
         let kernel_label = format!("{brand} MIDI 1");
         let truncated = format!("{brand}:{} 52:0", &kernel_label[..31]);
+        let dir = tempfile::tempdir().unwrap();
+        for label in [brand, canonical] {
+            std::fs::write(dir.path().join(mapping_name(label)), empty_user_file(label)).unwrap();
+        }
         for primary in [canonical, brand, &format!("MIDIIN ({brand})"), &alsa, &truncated] {
             assert_eq!(trial_profile(primary), Some(profile), "{primary}");
-            assert!(factory_matches(primary, canonical));
-            assert!(device_matches(primary, brand));
+            assert!(factory_matches(primary, canonical), "{primary}");
+            assert!(device_matches(primary, brand), "{primary}");
+            let preferred = if primary.contains(brand) { brand } else { canonical };
+            assert_eq!(factory_file(dir.path(), primary), Some(dir.path().join(mapping_name(preferred))), "{primary}");
         }
         let candidates = vec![format!("MIDIOUT2 ({canonical})"), format!("MIDIOUT ({canonical})")];
         assert_eq!(paired_output(&format!("MIDIIN ({canonical})"), &candidates), Some(1));
@@ -636,6 +642,7 @@ fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
             format!("{brand}:{} 52:0", &kernel_label[..29]), format!("DJControl:{canonical} MIDI 1 51:0")] {
             assert_eq!(trial_profile(&wrong), None, "{wrong}");
             assert!(!factory_matches(&wrong, canonical), "{wrong}");
+            assert!(!factory_matches(&wrong, brand), "{wrong}");
         }
     }
     for sibling in ["DJ Control Instinct", "DJControl Instinct", "DJControl Inpulse 300", "DJControl Inpulse 200 MK2"] {
@@ -792,8 +799,13 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
         let known = import_family(client).is_some() || TrialProfile::ALL.iter().any(|profile| profile.primary_label(client));
         if known && trial_profile(port).is_none() { return names; }
     }
-    if let Some(profile) = trial_profile(port).filter(|p| !p.model().eq_ignore_ascii_case(port)) {
-        names.push(profile.model());
+    if let Some(profile) = trial_profile(port) {
+        let advertised = win_primary_label(port).or_else(|| alsa_endpoint(port).map(|(client, _, _, _)| client));
+        // Drivers may expose a short or branded name. Prefer the connected
+        // device's own spelling when both corresponding mapping files exist.
+        for name in advertised.into_iter().chain([profile.model()]).chain(profile.hercules_label()) {
+            if !names.iter().any(|s| s.eq_ignore_ascii_case(name)) { names.push(name); }
+        }
     }
     if let Some((client, endpoint, _, _)) = alsa_endpoint(port) {
         if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||
