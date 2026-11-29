@@ -6,12 +6,15 @@
   <a href="https://github.com/fantuz/recordbox/actions/workflows/github-code-scanning/codeql?query=branch%3Amain"><img src="https://github.com/fantuz/recordbox/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main" alt="CodeQL analysis on main" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/releases/latest"><img src="https://img.shields.io/github/v/release/fantuz/recordbox?label=release" alt="Latest stable release" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/releases"><img src="https://img.shields.io/github/downloads/fantuz/recordbox/total?label=downloads" alt="GitHub release downloads" height="20"></a>
+  <a href="https://github.com/fantuz/recordbox/stargazers"><img src="https://img.shields.io/github/stars/fantuz/recordbox?style=flat" alt="Stars on the recordbox fork" height="20"></a>
   <br>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/fantuz/recordbox" alt="MIT license" height="20"></a>
   <a href="app/Cargo.toml"><img src="https://img.shields.io/badge/built%20with-Rust-555555?logo=rust" alt="Built with Rust" height="20"></a>
   <a href="#running-it"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-507269" alt="macOS, Windows and experimental Linux packages" height="20"></a>
   <br>
   <a href="#homebrew-on-macos"><img src="https://img.shields.io/badge/Homebrew-source%20install-FBB040?logo=homebrew" alt="Install recordbox using Homebrew" height="20"></a>
+  <a href="docs/USB-COMPATIBILITY.md"><img src="https://img.shields.io/badge/USB-export%20compatibility-365aa2" alt="Check USB export compatibility with your player" height="20"></a>
+  <a href="docs/studies/midi-replay/README.md"><img src="https://img.shields.io/badge/MIDI-replay%20benchmarks-507269" alt="MIDI input and controller feedback benchmarks" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/issues"><img src="https://img.shields.io/github/issues/fantuz/recordbox" alt="Open issues in fantuz/recordbox" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/pulls"><img src="https://img.shields.io/github/issues-pr/fantuz/recordbox" alt="Open pull requests in fantuz/recordbox" height="20"></a>
 </p>
@@ -21,7 +24,9 @@ recordbox is an open-source desktop app for preparing DJ sets. Organise and anal
 
 This is the **fantuz/recordbox** fork of Adam Sardo’s original macOS app. It builds on his work on the music library, track analysis and USB export. [Original project](https://github.com/adamsardo/recordbox)
 
-> **Not affiliated with AlphaTheta or Pioneer DJ.** rekordbox is a trademark of AlphaTheta Corporation.
+> **Not affiliated with AlphaTheta or Pioneer DJ.** rekordbox is a trademark of AlphaTheta Corporation. This is an independent project that uses rekordbox's preparation workflow as the reference for how things should behave.
+>
+> — Adam Sardo, [original project notice](https://github.com/adamsardo/recordbox/blob/fcffc8d3733f7eba0f1545344d36b99572e2800d/README.md#L5)
 
 <p align="center">
   <a href="https://github.com/fantuz/recordbox/releases/latest"><img src="https://img.shields.io/badge/Download-latest%20release-2e7d32?style=for-the-badge&logo=github" alt="Download the latest recordbox release" height="32"></a>
@@ -32,6 +37,8 @@ This is the **fantuz/recordbox** fork of Adam Sardo’s original macOS app. It b
 ## Project scope
 
 recordbox focuses on local libraries and audio files you own or have permission to use. Streaming-service integration is outside this fork’s roadmap. Dropbox and Google Drive are possible future options for accessing a DJ’s own files. Today, audio from those services needs to be available on the local filesystem.
+
+The deck layouts and preparation controls draw on rekordbox’s visual style and workflows. recordbox implements them in Rust. Its compatibility work draws on public file-format research, tests with exported libraries, and reverse engineering of behavior such as MP3 cue timing and audio effects. The optional high-precision beat-grid analyzer reads model weights from a local rekordbox installation. [USB format sources](docs/USB-COMPATIBILITY.md#what-the-files-contain) · [MP3 timing](app/src/analysis/mp3_timebase.rs) · [Effect implementation](app/src/fx_spiral.rs) · [Beat-grid model reader](app/src/analysis/rb_hp_net.rs)
 
 ## Running it
 
@@ -113,6 +120,8 @@ cargo run --release --locked
 > — Adam Sardo, [original recordbox brief](https://github.com/adamsardo/recordbox/blob/8e9f30ec516836739137ff191d89be10549da081/README.md#the-brief)
 
 Thank you to Adam for building the original recordbox in the open with Claude Code through Craft Anything and sharing the source under the MIT licence.
+
+The fantuz fork uses OpenAI GPT models through Codex to develop, test and review changes. Its maintainers choose the features and publish the releases.
 
 ## Feedback
 
