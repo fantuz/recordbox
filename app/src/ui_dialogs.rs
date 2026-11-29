@@ -4,7 +4,32 @@
 use eframe::egui;
 use crate::app::*;
 use crate::model::*;
-use crate::onetagger::Provider;
+use crate::onetagger::{InstalledServices, Provider};
+use crate::app::lookup_query::{catalog_query, review_query, LookupChoice, LookupCounts, LookupOrigin, LookupQuery, SkipLookup};
+use std::collections::{HashMap, HashSet};
+mod file_inspection;
+mod grid_review;
+use grid_review::GridReview;
+
+#[derive(Default)]
+pub(crate) struct QueryReview {
+    approved: HashMap<i64, LookupChoice>,
+    drafts: HashMap<i64, (String, String)>,
+    files: file_inspection::FileInspection,
+    grids: GridReview,
+    submitted: bool,
+}
+
+impl QueryReview {
+    fn counts(&self, app: &App, ids: &[i64], providers: &[Provider]) -> LookupCounts {
+        let mut counts = LookupCounts::default();
+        for id in ids {
+            counts.record(&review_query(app.track(*id), providers, app.match_tags(*id), self.approved.get(id)));
+        }
+        counts
+    }
+}
+
 use crate::smart::*;
 use crate::theme::*;
 use crate::ui_kit::{self as kit, btn};
@@ -21,7 +46,7 @@ pub fn library_dialogs(app: &mut App, ctx: &Context) {
 }
 
 pub(crate) enum MatchLookupDialog {
-    Selection { ids: Vec<i64>, analyze_audio: bool, providers: Vec<Provider> },
+    Selection { ids: Vec<i64>, analyze_audio: bool, providers: Vec<Provider>, review: Box<QueryReview> },
     TooMany(usize),
     Progress,
 }
@@ -31,7 +56,7 @@ impl MatchLookupDialog {
         match ids.len() {
             0 => Self::Progress,
             n if n > MATCH_LOOKUP_LIMIT => Self::TooMany(n),
-            _ => Self::Selection { ids: ids.to_vec(), analyze_audio: false, providers: vec![Provider::MusicBrainz] },
+            _ => Self::Selection { ids: { let mut seen = HashSet::new(); ids.iter().copied().filter(|id| seen.insert(*id)).collect() }, analyze_audio: false, providers: vec![Provider::MusicBrainz], review: Box::default() },
         }
     }
 
@@ -52,8 +77,8 @@ pub fn open_match_lookup(app: &mut App, ids: &[i64]) {
 pub(crate) enum LookupServices {
     #[default]
     Unselected,
-    Checking(std::sync::mpsc::Receiver<Result<Vec<(Provider, bool)>, String>>),
-    Ready(Vec<(Provider, bool)>),
+    Checking(std::sync::mpsc::Receiver<Result<InstalledServices, String>>),
+    Ready(InstalledServices),
     Failed(String),
 }
 
@@ -85,7 +110,7 @@ impl LookupServices {
 
     fn unavailable(&self, provider: Provider) -> Option<&'static str> {
         if let Self::Ready(rows) = self {
-            match rows.iter().find(|(p, _)| *p == provider) {
+            match rows.providers.iter().find(|(p, _)| *p == provider) {
                 Some((_, true)) => None,
                 Some((Provider::Discogs, false)) => Some("Set ONETAGGER_DISCOGS_TOKEN before starting recordbox."),
                 Some(_) => Some("This provider still needs configuration."),
@@ -101,22 +126,108 @@ fn lookup_window_size(viewport: egui::Vec2) -> egui::Vec2 {
     (viewport - vec2(32.0, 64.0)).max(vec2(1.0, 1.0)).min(vec2(860.0, 580.0))
 }
 
-fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64]) {
+fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mut review: Option<&mut QueryReview>) {
     if ids.is_empty() { return; }
     ui.separator();
     ui.strong("Track review");
+    if let Some(review) = review.as_deref_mut() {
+        if matches!(review.grids, GridReview::Unchecked) { review.grids.check(&app.db, ids, ui.ctx()); }
+        review.grids.poll();
+        if ui.add_enabled(!matches!(review.grids, GridReview::Reading(_)), btn("Check saved beat grids")).on_hover_text("Read the selected tracks’ saved beat-grid anchors in this library.").clicked() {
+            review.grids.check(&app.db, ids, ui.ctx());
+        }
+        if let GridReview::Checked(result) = &review.grids {
+            match result {
+                Ok(missing) => { ui.label(format!("{} of {} selected tracks have a readable saved grid with anchors.", ids.len() - missing.len(), ids.len())); }
+                Err(e) => { ui.label(format!("Could not read saved beat grids. {e}")); }
+            }
+        }
+        if !providers.is_empty() {
+            let counts = review.counts(app, ids, providers);
+            ui.label(counts.summary());
+            if counts.suggestions > 0 {
+                ui.collapsing(format!("Review {} suggested artist/title pairs", counts.suggestions), |ui| {
+                    let mut suggestions = Vec::new();
+                    for id in ids {
+                        let Some(track) = app.track(*id) else { continue };
+                        if let Err(SkipLookup::Suggestion(query)) = review_query(Some(track), providers, app.match_tags(*id), review.approved.get(id)) {
+                            ui.label(format!("{} · {}", query.artist, query.title));
+                            suggestions.push((*id, LookupChoice::new(track, query)));
+                        }
+                    }
+                    if ui.button("Use all pairs listed above").clicked() { review.approved.extend(suggestions); }
+                    ui.weak("Open a track below to choose or edit a single pair.");
+                });
+            }
+        }
+    }
     for &id in ids {
         let Some(track) = app.track(id) else { continue };
         let evidence = app.match_tags(id);
         let lookup_title = edition_title(&track.title, &track.mix_name);
-        let eligible = crate::onetagger::valid_query(&track.artist, &lookup_title);
         let title = if lookup_title.is_empty() { track.display_title() } else { lookup_title };
         let name = if track.artist.trim().is_empty() { title } else { format!("{} · {title}", track.artist) };
         egui::CollapsingHeader::new(name).id_salt(("match_track", id))
             .default_open(ids.len() == 1).show(ui, |ui| {
-                if !eligible { ui.label("Lookup needs a valid catalog artist and title for this track."); }
+                if let Some(review) = review.as_deref_mut() {
+                    ui.add_enabled_ui(!app.match_enrichment_running(), |ui| {
+                    review.files.row(ui, track, &mut review.approved);
+                    let current = review.approved.get(&id).filter(|c| c.applies(track));
+                    match review_query(Some(track), providers, evidence, current) {
+                        Ok(query) => {
+                            ui.label(format!("Catalog query · {} · {}", query.artist, query.title));
+                            if current.is_some() && ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
+                        }
+                        Err(SkipLookup::Suggestion(query)) => {
+                            let origin = if query.origin == LookupOrigin::Filename { "Filename" } else { "Combined Track Title" };
+                            ui.label(format!("{origin} suggests Artist ‘{}’ and Track Title ‘{}’.", query.artist, query.title));
+                            if ui.small_button("Use this artist and title").clicked() {
+                                review.approved.insert(id, LookupChoice::new(track, query));
+                            }
+                        }
+                        Err(SkipLookup::Fields(reason)) => {
+                            ui.label(reason);
+                            if current.is_some() && ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
+                            ui.weak("Read the file tags, try audio recognition, or edit the track’s Artist and Track Title in Property.");
+                        }
+                        Err(SkipLookup::Conflict) => {
+                            ui.label("This choice differs from the saved recording. Clear the choice to use the saved identity, or correct Artist and Track Title in Property.");
+                            if ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
+                        }
+                        Err(SkipLookup::Cached) => { ui.label("Evidence already saved for every selected service."); }
+                        Err(SkipLookup::Removed) => {}
+                    }
+                    ui.collapsing("Edit lookup artist and full title", |ui| {
+                        let (artist, title) = review.drafts.entry(id).or_insert_with(|| {
+                            review.approved.get(&id).filter(|choice| choice.applies(track)).map(|choice| choice.query.clone())
+                                .or_else(|| catalog_query(track).ok()).map(|query| (query.artist, query.title))
+                                .unwrap_or_else(|| (track.artist.clone(), edition_title(&track.title, &track.mix_name)))
+                        });
+                        ui.label("Artist");
+                        ui.text_edit_singleline(artist);
+                        ui.label("Full title including remix or edition");
+                        ui.text_edit_singleline(title);
+                        let proposed = LookupQuery::new(artist, title, "", LookupOrigin::Manual);
+                        if ui.add_enabled(proposed.is_some(), btn("Use for this lookup")).clicked() {
+                            if let Some(query) = proposed { review.approved.insert(id, LookupChoice::new(track, query)); }
+                        }
+                    });
+                    });
+                    let bpm = if track.bpm.is_finite() && track.bpm > 0.0 { format!("{:.2}", track.bpm) } else { "missing".into() };
+                    let key = if (0..24).contains(&track.key) { track.key_label(false) } else { "missing".into() };
+                    let grid = review.grids.status(id);
+                    ui.label(format!("Local preparation · BPM {bpm} · Key {key} · Beat grid {grid}"));
+                }
+                if let Some((query, outcomes)) = app.last_track_lookup(track) {
+                    ui.strong("Most recent catalog lookup");
+                    ui.label(format!("{} · {}", query.artist, query.title));
+                    for (provider, outcome) in outcomes { ui.label(format!("{} · {outcome}", provider.name())); }
+                }
                 let local = |ui: &mut Ui| {
                     ui.strong("In your library");
+                    for (field, value) in [("Artist", &track.artist), ("Track Title", &track.title)] {
+                        ui.label(format!("{field} · {}", if value.trim().is_empty() { "(empty)" } else { value }));
+                    }
                     for (field, value) in [("Mix", &track.mix_name), ("Genre", &track.genre), ("Label", &track.label)] {
                         if !value.trim().is_empty() { ui.label(format!("{field} · {value}")); }
                     }
@@ -133,6 +244,12 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64]) {
                             else { ui.label(&hit.provider); }
                             if !hit.track_position.is_empty() { ui.label(format!("Position {}", hit.track_position)); }
                         });
+                        if hit.has_verified_identity() {
+                            ui.label(format!("Matched recording · {} · {}", hit.matched_artist, hit.matched_title));
+                            if hit.genres.is_empty() && hit.styles.is_empty() && hit.label.is_empty() {
+                                ui.weak("This source identified the recording and supplied no genre, style or label.");
+                            }
+                        }
                         let scope = match hit.genre_scope.as_str() { "release" => "Release genre", "recording" => "Recording genre", _ => "Track genre" };
                         if !hit.genres.is_empty() { ui.label(format!("{scope} · {}", hit.genres.join(", "))); }
                         if !hit.styles.is_empty() {
@@ -167,11 +284,12 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
         let body = (ui.available_height() - ui.spacing().interact_size.y - 2.0 * ui.spacing().item_spacing.y).max(1.0);
         egui::ScrollArea::vertical().max_height(body).auto_shrink([false, false]).show(ui, |ui| {
             match &mut dialog {
-                MatchLookupDialog::Selection { ids, analyze_audio, providers } => {
+                MatchLookupDialog::Selection { ids, analyze_audio, providers, review } => {
                     let count = ids.len();
                     let noun = if count == 1 { "track" } else { "tracks" };
                     ui.label(format!("{count} selected {noun}"));
-                    ui.label("OneTagger sends only the catalog artist and title, including any mix name, to each service you select. Matching evidence is saved in this library. Audio file tags stay unchanged.");
+                    ui.label("Catalog services receive the approved artist and full mix title. Matching evidence is saved in this library.");
+                    ui.add_enabled_ui(!running, |ui| {
                     for provider in Provider::ALL {
                         let mut selected = providers.contains(&provider);
                         let label = match provider {
@@ -206,6 +324,10 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                             let picker = picker.add_filter("Executable", &["exe"]);
                             if let Some(path) = picker.pick_file() {
                                 if path.is_absolute() && path.is_file() {
+                                    if app.dialogs.onetagger_cli.as_ref() != Some(&path) {
+                                        review.files = Default::default();
+                                        review.approved.retain(|_, choice| !matches!(choice.query.origin, LookupOrigin::Embedded | LookupOrigin::Recognition));
+                                    }
                                     app.dialogs.lookup_services = LookupServices::check(path.clone(), ctx);
                                     app.dialogs.onetagger_cli = Some(path);
                                 } else {
@@ -220,9 +342,9 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                     match &app.dialogs.lookup_services {
                         LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
                         LookupServices::Ready(rows) => {
-                            let n = rows.iter().filter(|(_, configured)| *configured).count();
+                            let n = rows.providers.iter().filter(|(_, configured)| *configured).count();
                             ui.label(format!("{n} lookup providers available in the selected CLI."));
-                            if matches!(rows.iter().find(|(p, _)| *p == Provider::Discogs), Some((_, false))) {
+                            if matches!(rows.providers.iter().find(|(p, _)| *p == Provider::Discogs), Some((_, false))) {
                                 ui.label("To enable Discogs, set ONETAGGER_DISCOGS_TOKEN before starting recordbox.");
                             }
                         }
@@ -230,8 +352,12 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                         LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
                     }
                     ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
+                    let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
+                    review.files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
+                    review.approved.retain(|id, choice| app.track(*id).is_some_and(|t| review.files.retains_choice(t, choice)));
                     ui.checkbox(analyze_audio, "Also run local track analysis")
                         .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
+                    });
                 }
                 MatchLookupDialog::TooMany(n) => {
                     ui.label(format!("{n} tracks selected. Choose up to {MATCH_LOOKUP_LIMIT} tracks for each lookup."));
@@ -241,23 +367,22 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
             let status = app.match_enrichment_status();
             if !status.is_empty() {
                 ui.separator();
-                if matches!(dialog, MatchLookupDialog::Progress) {
+                if matches!(&dialog, MatchLookupDialog::Progress) || matches!(&dialog, MatchLookupDialog::Selection { review, .. } if review.submitted) {
                     ui.label(status);
                 } else {
                     ui.collapsing("Last lookup in this library", |ui| { ui.label(status); });
                 }
             }
-            let ids = match &dialog {
-                MatchLookupDialog::Selection { ids, .. } => ids.as_slice(),
-                MatchLookupDialog::Progress => app.match_review_ids(),
-                MatchLookupDialog::TooMany(_) => &[],
-            };
-            lookup_review(app, ui, ids);
+            match &mut dialog {
+                MatchLookupDialog::Selection { ids, providers, review, .. } => lookup_review(app, ui, ids, providers, Some(review)),
+                MatchLookupDialog::Progress => lookup_review(app, ui, app.match_review_ids(), &[], None),
+                MatchLookupDialog::TooMany(_) => {}
+            }
         });
         ui.horizontal_wrapped(|ui| {
-            if let MatchLookupDialog::Selection { analyze_audio, .. } = &dialog {
+            if let MatchLookupDialog::Selection { analyze_audio, review, .. } = &dialog {
                 let label = if *analyze_audio { "Look up and analyze" } else { "Look up tags" };
-                start = ui.add_enabled(dialog.can_start(app.dialogs.onetagger_cli.is_some() && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_)), running), btn(label)).clicked();
+                start = ui.add_enabled(dialog.can_start(app.dialogs.onetagger_cli.is_some() && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_)), running || review.files.running()), btn(label)).clicked();
             }
             if running && ui.add(btn("Cancel lookup")).clicked() {
                 app.cancel_match_enrichment();
@@ -266,12 +391,12 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
         });
     });
     if start {
-        if let (MatchLookupDialog::Selection { ids, analyze_audio, providers }, Some(cli)) = (&dialog, app.dialogs.onetagger_cli.clone()) {
-            app.queue_match_enrichment(ids, &cli, providers);
+        if let (MatchLookupDialog::Selection { ids, analyze_audio, providers, review }, Some(cli)) = (&mut dialog, app.dialogs.onetagger_cli.clone()) {
+            app.queue_match_enrichment(ids, &cli, providers, &review.approved);
             if *analyze_audio {
                 app.reanalyze(ids);
             }
-            dialog = MatchLookupDialog::Progress;
+            review.submitted = true;
         }
     }
     if open && !close {
@@ -285,7 +410,7 @@ mod match_lookup_dialog_tests {
 
     #[test]
     fn availability_distinguishes_missing_credentials_from_an_older_cli() {
-        let services = LookupServices::Ready(vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)]);
+        let services = LookupServices::Ready(InstalledServices {providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)], file_inspection: false});
         assert!(services.unavailable(Provider::MusicBrainz).is_none());
         assert!(services.unavailable(Provider::Discogs).unwrap().contains("ONETAGGER_DISCOGS_TOKEN"));
         assert!(services.unavailable(Provider::ItunesGb).unwrap().contains("does not include"));
@@ -305,7 +430,7 @@ mod match_lookup_dialog_tests {
         assert!(selection.can_start(true, false));
         assert!(!selection.can_start(false, false));
         assert!(!selection.can_start(true, true));
-        assert!(matches!(selection, MatchLookupDialog::Selection { ids: saved, analyze_audio: false, providers }
+        assert!(matches!(selection, MatchLookupDialog::Selection { ids: saved, analyze_audio: false, providers, .. }
             if saved == ids && providers == [Provider::MusicBrainz]));
         let too_many = vec![0; MATCH_LOOKUP_LIMIT + 1];
         assert!(matches!(MatchLookupDialog::for_selection(&too_many), MatchLookupDialog::TooMany(n) if n == too_many.len()));

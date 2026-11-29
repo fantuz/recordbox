@@ -17,6 +17,7 @@ MATCHING = "app/src/browser_ext/matching.rs"
 OLD = "d656c95"
 BEFORE = "801255f"
 SUBMITTED = "4f4f71e"
+BASELINE = "15efe0c"
 
 
 def at(revision, path):
@@ -57,13 +58,27 @@ def prepare(work, upstream):
         + related.replace("fn related_tracks_of(", "fn legacy_related_tracks_of(") + "\n}\n"
     )
     (src / "legacy.rs").write_text(old)
-    for module, revision, prefix in [("before", BEFORE, "before"), ("submit", SUBMITTED, "submit")]:
+    for module, revision, prefix in [
+        ("before", BEFORE, "before"), ("submit", SUBMITTED, "submit"), ("baseline", BASELINE, "baseline"),
+    ]:
         methods = ["match_sound", "match_rows", "suggestions", "related_for", "match_explanation"]
         if module == "before":
             methods.append("match_tags")
         # Distinct method names let the revisions share the same App and fixture.
         pattern = r"\b(" + "|".join(methods) + r")\b"
         (src / f"{module}.rs").write_text(re.sub(pattern, lambda m: prefix + "_" + m[0], at(revision, MATCHING)))
+    # Compile the catalog evidence type and identifier checks used by the working-tree scorer.
+    # Network and CLI code, including its serialization dependencies, is outside this timing fixture.
+    adapter = (ROOT / "app/src/onetagger.rs").read_text()
+    definitions = [
+        next(line for line in adapter.splitlines() if line.startswith(name))
+        for name in ["pub const PROVIDER:", "const MAX_TEXT_BYTES:"]
+    ]
+    definitions += ["#[derive(Clone, Default)]", rust_fn(adapter, "pub struct MatchTags {"), "impl MatchTags {"]
+    definitions += [rust_fn(adapter, "    pub(crate) fn " + name) for name in ["has_verified_identity(", "release_track("]]
+    definitions.append("}")
+    definitions += [rust_fn(adapter, "fn " + name) for name in ["valid_text(", "valid_position(", "catalog_id(", "recording_id("]]
+    (src / "onetagger.rs").write_text("\n".join(definitions))
     for path, signature, target in [
         ("app/src/app.rs", "pub fn key_distance(", "key_distance.rs"),
         ("app/src/smart.rs", "pub fn fold(", "smart.rs"),
@@ -88,7 +103,9 @@ def main():
         subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", "target"], cwd=work, check=True)
         program = "recordbox-matchbench.exe" if os.name == "nt" else "recordbox-matchbench"
         binary = work / "target" / "release" / program
-        for catalog, providers, source in [("tagged", 0, 31), ("tagged", 1, 31), ("tagged", 3, 31), ("tagged", 0, 35), ("untagged", 0, 31)]:
+        subprocess.run([binary, "--verify-evidence"], check=True)
+        for catalog, providers, source in [("tagged", 0, 31), ("tagged", 1, 31), ("tagged", 3, 31), ("tagged", 0, 35),
+                                           ("untagged", 0, 31), ("verified", 3, 31)]:
             report = subprocess.check_output([binary, str(args.tracks), str(providers), str(args.trials), str(source), catalog], text=True)
             measurements.extend(csv.DictReader(io.StringIO(report), fieldnames=fields.split(",")))
     if args.output:
@@ -101,7 +118,9 @@ def main():
     for row in measurements:
         cohort = (row["catalog"], row["providers"], row["source"], row["mode"])
         if row["revision"] != "upstream":
-            digests[cohort].add((row["rows"], row["digest"]))
+            # New evidence intentionally changes the order. Each revision must still be deterministic.
+            group = row["revision"] if row["catalog"] == "verified" else "shared"
+            digests[cohort + (group,)].add((row["rows"], row["digest"]))
         timings[cohort + (row["revision"],)].append(float(row["milliseconds"]))
     if any(len(d) != 1 for d in digests.values()):
         raise SystemExit("Fork revisions differ in ordered IDs or scores. Inspect the row counts and digests.")

@@ -193,6 +193,7 @@ pub(super) struct Enrichment {
     stale: usize,
     sources: Vec<Provider>,
     review_ids: Vec<i64>,
+    outcomes: TrackReports,
     error: Option<String>,
 }
 
@@ -258,7 +259,20 @@ fn provider_turn(last: &Mutex<Option<Instant>>, gap: Duration) -> Turn<ProviderT
     if remaining.is_zero() { Turn::Ready(ProviderTurn(slot)) } else { Turn::Wait(remaining) }
 }
 
+#[derive(Default)]
+struct TrackReports(HashMap<i64, (Identity, LookupQuery, Vec<(Provider, &'static str)>)>);
+
+impl TrackReports {
+    fn record(&mut self, group: &[Request], provider: Provider, outcome: &'static str) {
+        for req in group.iter().filter(|req| req.missing.contains(&provider)) {
+            let row = self.0.entry(req.key.id).or_insert_with(|| (req.key.clone(), req.query.clone(), Vec::new()));
+            row.2.push((provider, outcome));
+        }
+    }
+}
+
 struct Report {
+    tracks: TrackReports,
     stats: Vec<ProviderStats>,
     attempted_tracks: usize,
     blocked_tracks: usize,
@@ -279,6 +293,7 @@ fn run_batch<T>(
         groups[i].push(req);
     }
     let mut stats: Vec<ProviderStats> = Provider::ALL.iter().map(|_| ProviderStats::default()).collect();
+    let mut tracks = TrackReports::default();
     let mut attempted = HashSet::new();
     let mut blocked = 0;
     'batch: for group in groups {
@@ -290,7 +305,10 @@ fn run_batch<T>(
         for &provider in sources {
             if !group.iter().any(|r| r.missing.contains(&provider)) { continue; }
             let stat = &mut stats[provider_index(provider)];
-            if stat.paused.is_some() { stat.skipped += 1; } else { pending.push(provider); }
+            if stat.paused.is_some() {
+                stat.skipped += 1;
+                tracks.record(&group, provider, "Skipped while this service was paused");
+            } else { pending.push(provider); }
         }
         while !pending.is_empty() {
             if cancel.load(Ordering::Acquire) { break 'batch; }
@@ -304,7 +322,7 @@ fn run_batch<T>(
                 continue;
             };
             let provider = pending.remove(i);
-            if cancel.load(Ordering::Acquire) || !send(Event::Started(provider, title.clone())) { break 'batch; }
+            if cancel.load(Ordering::Acquire) || !send(Event::Started(provider, format!("{} · {title}", first.artist))) { break 'batch; }
             let needs_provider = |req: &&Request| req.missing.contains(&provider);
             attempted.extend(group.iter().filter(needs_provider).map(|req| req.key.id));
             let result = lookup(provider, &first.artist, title);
@@ -313,6 +331,7 @@ fn run_batch<T>(
             let stat = &mut stats[provider_index(provider)];
             match result {
                 Ok(LookupOutcome::Matched(tags)) => {
+                    tracks.record(&group, provider, "Exact recording identified");
                     stat.hits += 1;
                     if tags.genres.is_empty() && tags.styles.is_empty() && tags.label.is_empty() {
                         stat.no_tags += 1;
@@ -323,21 +342,22 @@ fn run_batch<T>(
                         }
                     }
                 }
-                Ok(LookupOutcome::NoMatch) => stat.misses += 1,
-                Ok(LookupOutcome::Ambiguous) => stat.ambiguous += 1,
+                Ok(LookupOutcome::NoMatch) => { stat.misses += 1; tracks.record(&group, provider, "No exact recording found"); }
+                Ok(LookupOutcome::Ambiguous) => { stat.ambiguous += 1; tracks.record(&group, provider, "Multiple possible recordings or editions"); }
                 Err(error) => {
                     let reason = match error.downcast_ref::<ProviderError>() {
                         Some(ProviderError::RateLimited) => "rate limited".to_owned(),
                         Some(ProviderError::Unsupported) => "unsupported by this OneTagger CLI".to_owned(),
                         _ => error.to_string(),
                     };
+                    tracks.record(&group, provider, if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) { "Service rate limit reached" } else { "Service unavailable for this lookup" });
                     stat.paused = Some(reason.clone());
                     if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) {
                         // Apple storefronts share a quota, even though their catalog results differ.
                         for &other in sources.iter().filter(|&&p| p != provider && p.request_budget() == provider.request_budget()) {
                             let other_stat = &mut stats[provider_index(other)];
                             other_stat.paused = Some(reason.clone());
-                            if pending.contains(&other) { other_stat.skipped += 1; }
+                            if pending.contains(&other) { other_stat.skipped += 1; tracks.record(&group, other, "Skipped because this storefront shares the paused service quota"); }
                             pending.retain(|&p| p != other);
                         }
                     }
@@ -348,7 +368,7 @@ fn run_batch<T>(
         blocked += group.iter().filter(|r| !attempted.contains(&r.key.id)).count();
         if !send(Event::Checked(group.len())) { break; }
     }
-    send(Event::End(Report { stats, attempted_tracks: attempted.len(), blocked_tracks: blocked }));
+    send(Event::End(Report { tracks, stats, attempted_tracks: attempted.len(), blocked_tracks: blocked }));
 }
 
 fn counted(count: usize, singular: &str, plural: &str) -> String {
@@ -374,6 +394,11 @@ impl App {
     }
 
     pub(crate) fn match_enrichment_running(&self) -> bool { self.match_enrichment.worker.as_ref().is_some_and(|w| !w.discarded) }
+    pub(crate) fn last_track_lookup(&self, t: &Track) -> Option<(&LookupQuery, &[(Provider, &'static str)])> {
+        let (key, query, outcomes) = self.match_enrichment.outcomes.0.get(&t.id)?;
+        key.matches(t).then_some((query, outcomes.as_slice()))
+    }
+
     pub(crate) fn match_review_ids(&self) -> &[i64] { &self.match_enrichment.review_ids }
     pub(crate) fn match_enrichment_status(&self) -> &str { &self.match_enrichment.status }
 
@@ -387,6 +412,7 @@ impl App {
         self.match_enrichment.pending_save = None;
         self.match_enrichment.status.clear();
         self.match_enrichment.review_ids.clear();
+        self.match_enrichment.outcomes.0.clear();
         self.dialogs.match_lookup = None;
     }
 
@@ -424,6 +450,7 @@ impl App {
         let mut cached = [0; Provider::ALL.len()];
         let mut requests = Vec::new();
         self.match_enrichment.review_ids.clear();
+        self.match_enrichment.outcomes.0.clear();
         for &id in ids {
             if !seen.insert(id) { continue; }
             self.match_enrichment.review_ids.push(id);
@@ -561,6 +588,7 @@ impl App {
                     counted(e.saved, "source record", "source records"),
                     e.selection.summary());
                 if let Some(report) = report {
+                    e.outcomes = report.tracks;
                     use std::fmt::Write;
                     let _ = write!(e.status, " Attempted {} of {}. {} blocked by provider pauses.", report.attempted_tracks,
                         counted(e.total, "eligible track", "eligible tracks"), report.blocked_tracks);
@@ -635,8 +663,9 @@ mod tests {
         assert!(!missing.missing.contains(&Provider::Itunes));
         let changed = MatchTags { provider:"Deezer".into(), matched_title:"Paris City Jazz (Live)".into(), ..tags };
         assert!(request.key.save(&mut db, Provider::Deezer, &changed)?.is_none());
-        assert_eq!(db.track(track.id)?.artist, "");
-        assert_eq!(db.track(track.id)?.title, track.title);
+        let stored = db.track(track.id).unwrap();
+        assert_eq!(stored.artist, "");
+        assert_eq!(stored.title, track.title);
         Ok(())
     }
 
@@ -715,7 +744,7 @@ mod tests {
         stats[provider_index(Provider::Deezer)].ambiguous = 2;
         stats[provider_index(Provider::Deezer)].hits = 1;
         stats[provider_index(Provider::Deezer)].no_tags = 1;
-        tx.send(Event::End(Report { stats, attempted_tracks: 1, blocked_tracks: 0 })).unwrap();
+        tx.send(Event::End(Report { tracks: TrackReports::default(), stats, attempted_tracks: 1, blocked_tracks: 0 })).unwrap();
         app.poll_match_enrichment();
         assert!(!app.match_enrichment_running(), "canceled replies held the report behind one UI frame per hit");
         assert!(app.match_enrichment_status().contains("library stayed busy"));
@@ -889,6 +918,9 @@ mod tests {
                 Event::End(report) => {
                     let stat = &report.stats[provider_index(Provider::ItunesGb)];
                     counts = Some((stat.hits, stat.ambiguous, stat.no_tags, stat.misses, report.attempted_tracks));
+                    assert_eq!(report.tracks.0[&2].2, [(Provider::ItunesGb, "Multiple possible recordings or editions")]);
+                    assert_eq!(report.tracks.0[&3].2, [(Provider::ItunesGb, "Exact recording identified")]);
+                    assert_eq!(report.tracks.0[&4].2, [(Provider::ItunesGb, "No exact recording found")]);
                 }
                 _ => {}
             }

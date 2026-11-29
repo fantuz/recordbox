@@ -117,7 +117,7 @@ pub(crate) fn catalog_query(t: &Track) -> Result<LookupQuery, &'static str> {
     // A catalog may contain a Windows path even when running on macOS or Linux.
     let name = t.file_name();
     let file = Path::new(&name);
-    if file.extension().is_some() {
+    if crate::audio::has_audio_extension(file) {
         if let Some((artist, song)) = file
             .file_stem()
             .and_then(|s| s.to_str())
@@ -147,6 +147,7 @@ pub(crate) fn catalog_query(t: &Track) -> Result<LookupQuery, &'static str> {
 #[derive(Debug)]
 pub(crate) enum SkipLookup {
     Fields(&'static str),
+    Conflict,
     Suggestion(LookupQuery),
     Cached,
     Removed,
@@ -156,6 +157,7 @@ pub(crate) enum SkipLookup {
 pub(crate) struct LookupCounts {
     pub ready: usize,
     pub fields: usize,
+    pub conflicts: usize,
     pub suggestions: usize,
     pub cached: usize,
     pub removed: usize,
@@ -166,13 +168,14 @@ impl LookupCounts {
         match result {
             Ok(_) => self.ready += 1,
             Err(SkipLookup::Fields(_)) => self.fields += 1,
+            Err(SkipLookup::Conflict) => self.conflicts += 1,
             Err(SkipLookup::Suggestion(_)) => self.suggestions += 1,
             Err(SkipLookup::Cached) => self.cached += 1,
             Err(SkipLookup::Removed) => self.removed += 1,
         }
     }
     pub fn total(&self) -> usize {
-        self.ready + self.fields + self.suggestions + self.cached + self.removed
+        self.ready + self.fields + self.conflicts + self.suggestions + self.cached + self.removed
     }
     pub fn summary(&self) -> String {
         let total = self.total();
@@ -182,6 +185,7 @@ impl LookupCounts {
         )];
         for (count, description) in [
             (self.fields, "with missing or invalid fields"),
+            (self.conflicts, "with conflicting saved identity"),
             (self.suggestions, "with unapproved suggestions"),
             (self.cached, "already cached for all selected services"),
             (self.removed, "no longer in this library"),
@@ -239,7 +243,7 @@ pub(crate) fn review_query(
             &t.title,
             &t.mix_name,
         ) {
-            return Err(SkipLookup::Fields("This choice differs from saved recording evidence. Edit Artist or Track Title in Property before looking up a different recording."));
+            return Err(SkipLookup::Conflict);
         }
     }
     if !sources.is_empty()
@@ -360,7 +364,7 @@ mod tests {
         );
         assert!(matches!(
             review_query(Some(&t), &sources, &saved, Some(&wrong)),
-            Err(SkipLookup::Fields(_))
+            Err(SkipLookup::Conflict)
         ));
         let mut counts = LookupCounts::default();
         counts.record(&review_query(Some(&t), &sources, &saved, None));
