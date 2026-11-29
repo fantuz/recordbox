@@ -98,6 +98,14 @@ pub struct MatchTags {
     pub track_position: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LookupOutcome {
+    Matched(Box<MatchTags>),
+    NoMatch,
+    Ambiguous,
+    NoTags,
+}
+
 impl MatchTags {
     pub(crate) fn source_url(&self) -> Option<String> {
         match self.provider.as_str() {
@@ -221,7 +229,7 @@ fn verified_tags(values: Vec<String>) -> Result<Vec<String>> {
     Ok(result)
 }
 
-fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Option<MatchTags>> {
+fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<LookupOutcome> {
     ensure!(
         bytes.len() <= MAX_REPLY_BYTES,
         "OneTagger lookup reply exceeds 64 KiB"
@@ -242,7 +250,11 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Opt
                 schema == 1 || reply.candidates.is_empty(),
                 "Unconfirmed catalog result contained candidates"
             );
-            return Ok(None);
+            return Ok(if reply.status == "ambiguous" {
+                LookupOutcome::Ambiguous
+            } else {
+                LookupOutcome::NoMatch
+            });
         }
         "matched" => {}
         _ => bail!("Unknown OneTagger lookup status"),
@@ -309,19 +321,20 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Opt
         hit.label.is_empty() || valid_text(&hit.label),
         "OneTagger returned an invalid label"
     );
-    Ok(
-        (!genres.is_empty() || !styles.is_empty() || !label.is_empty()).then(|| MatchTags {
-            genres,
-            styles,
-            label: label.to_owned(),
-            provider: reply.provider,
-            recording_id: hit.recording_id,
-            track_id: hit.track_id,
-            release_id: hit.release_id,
-            genre_scope: scope.into(),
-            track_position: hit.track_position,
-        }),
-    )
+    if genres.is_empty() && styles.is_empty() && label.is_empty() {
+        return Ok(LookupOutcome::NoTags);
+    }
+    Ok(LookupOutcome::Matched(Box::new(MatchTags {
+        genres,
+        styles,
+        label: label.to_owned(),
+        provider: reply.provider,
+        recording_id: hit.recording_id,
+        track_id: hit.track_id,
+        release_id: hit.release_id,
+        genre_scope: scope.into(),
+        track_position: hit.track_position,
+    })))
 }
 
 fn check_exit(status: ExitStatus, provider: Provider) -> Result<()> {
@@ -341,7 +354,7 @@ pub(crate) fn lookup_provider(
     title: &str,
     provider: Provider,
     cancel: &AtomicBool,
-) -> Result<Option<MatchTags>> {
+) -> Result<LookupOutcome> {
     lookup_with_timeout(cli, artist, title, provider, cancel, TIMEOUT)
 }
 
@@ -352,7 +365,7 @@ fn lookup_with_timeout(
     provider: Provider,
     cancel: &AtomicBool,
     timeout: Duration,
-) -> Result<Option<MatchTags>> {
+) -> Result<LookupOutcome> {
     ensure!(!cancel.load(Ordering::Relaxed), "Lookup cancelled");
     let request = Request {
         artist: artist.trim(),
@@ -558,7 +571,14 @@ mod tests {
             "genres":["House","house","Deep House"],"styles":[],"label":""}]})
     }
 
-    fn parse(value: &Value) -> Result<Option<MatchTags>> {
+    fn matched_tags(outcome: LookupOutcome) -> MatchTags {
+        match outcome {
+            LookupOutcome::Matched(tags) => *tags,
+            other => panic!("expected a tagged match, got {other:?}"),
+        }
+    }
+
+    fn parse(value: &Value) -> Result<LookupOutcome> {
         decode(
             &serde_json::to_vec(value)?,
             &request(),
@@ -568,19 +588,19 @@ mod tests {
 
     #[test]
     fn accepts_one_exact_recording_and_deduplicates_genres() {
-        let tags = parse(&matched()).unwrap().unwrap();
+        let tags = matched_tags(parse(&matched()).unwrap());
         assert_eq!(tags.genres, ["House", "Deep House"]);
         assert_eq!(tags.provider, PROVIDER);
         assert_eq!(tags.recording_id, MBID);
         let mut empty = matched();
         empty["candidates"][0]["genres"] = json!([]);
-        assert!(parse(&empty).unwrap().is_none());
-        for status in ["no_match", "ambiguous"] {
-            assert!(parse(
-                &json!({"schema":1,"provider":PROVIDER,"status":status,"candidates":[]})
-            )
-            .unwrap()
-            .is_none());
+        assert_eq!(parse(&empty).unwrap(), LookupOutcome::NoTags);
+        for (status, expected) in [
+            ("no_match", LookupOutcome::NoMatch),
+            ("ambiguous", LookupOutcome::Ambiguous),
+        ] {
+            let reply = json!({"schema":1,"provider":PROVIDER,"status":status,"candidates":[]});
+            assert_eq!(parse(&reply).unwrap(), expected);
         }
     }
 
@@ -637,7 +657,24 @@ mod tests {
             };
             let candidate = json!({"artist":ARTIST,"title":TITLE,"track_id":"154","release_id":"28","genre_scope":scope,"genres":["House"]});
             let decode_item = |item| decode(&bytes(item), &request(), provider);
-            let found = decode_item(candidate.clone()).unwrap().unwrap();
+            let found = matched_tags(decode_item(candidate.clone()).unwrap());
+            let mut untagged = candidate.clone();
+            untagged["genres"] = json!([]);
+            assert_eq!(decode_item(untagged).unwrap(), LookupOutcome::NoTags);
+            let ambiguous =
+                json!({"schema":2,"provider":provider.name(),"status":"ambiguous","candidates":[]});
+            assert_eq!(
+                decode(
+                    &serde_json::to_vec(&ambiguous).unwrap(),
+                    &request(),
+                    provider
+                )
+                .unwrap(),
+                LookupOutcome::Ambiguous
+            );
+            let mut invalid = ambiguous;
+            invalid["candidates"] = json!([candidate.clone()]);
+            assert!(decode(&serde_json::to_vec(&invalid).unwrap(), &request(), provider).is_err());
             assert_eq!(
                 (
                     found.track_id.as_str(),
@@ -671,9 +708,8 @@ mod tests {
         };
         let item = json!({"artist":ARTIST,"title":TITLE,"release_id":"431","track_position":"B2",
             "genre_scope":"release","styles":["Deep House"],"label":"Fixture"});
-        let found = decode(&bytes(item.clone()), &request(), Provider::Discogs)
-            .unwrap()
-            .unwrap();
+        let found =
+            matched_tags(decode(&bytes(item.clone()), &request(), Provider::Discogs).unwrap());
         assert_eq!(
             found.source_url().as_deref(),
             Some("https://www.discogs.com/release/431")
@@ -760,15 +796,16 @@ echo 'Usage: onetagger-cli lookup --json --provider <PROVIDER> [possible values:
         reply["candidates"][0]["artist"] = json!(payload.artist);
         let cli = helper(temp.path(), &format!(
             "test \"$#\" = 2 && test \"$1\" = lookup && test \"$2\" = --json || exit 9\ncat > \"$0.input\"\ncat <<'END_JSON'\n{}\nEND_JSON", reply));
-        let tags = lookup_provider(
-            &cli,
-            payload.artist,
-            payload.title,
-            Provider::MusicBrainz,
-            &AtomicBool::new(false),
-        )
-        .unwrap()
-        .unwrap();
+        let tags = matched_tags(
+            lookup_provider(
+                &cli,
+                payload.artist,
+                payload.title,
+                Provider::MusicBrainz,
+                &AtomicBool::new(false),
+            )
+            .unwrap(),
+        );
         assert_eq!(tags.genres.len(), 2);
         let input: Value = serde_json::from_slice(
             &std::fs::read(temp.path().join("cli with spaces.input")).unwrap(),
@@ -804,7 +841,7 @@ echo '{}'"#,
                 &AtomicBool::new(false),
             )
             .unwrap();
-            assert!(result.is_none());
+            assert_eq!(result, LookupOutcome::NoMatch);
             let input: Value = serde_json::from_slice(
                 &std::fs::read(dir.path().join("cli with spaces.input")).unwrap(),
             )

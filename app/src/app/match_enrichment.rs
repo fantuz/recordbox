@@ -1,7 +1,7 @@
 //! Optional provider evidence belongs to the private catalog. The worker only sees
 //! the chosen artist/title; the UI applies replies to their original catalog rows.
 use super::App;
-use crate::{db::Db, model::Track, onetagger::{valid_query, MatchTags, Provider, ProviderError}};
+use crate::{db::Db, model::Track, onetagger::{valid_query, LookupOutcome, MatchTags, Provider, ProviderError}};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -212,6 +212,8 @@ static LAST_FINISHED: [Mutex<Option<Instant>>; Provider::ALL.len()] = [const { M
 struct ProviderStats {
     hits: usize,
     misses: usize,
+    ambiguous: usize,
+    no_tags: usize,
     skipped: usize,
     paused: Option<String>,
 }
@@ -263,7 +265,7 @@ struct Report {
 fn run_batch<T>(
     requests: Vec<Request>, sources: &[Provider], cancel: &AtomicBool,
     mut send: impl FnMut(Event) -> bool, mut reserve: impl FnMut(Provider) -> Turn<T>,
-    mut lookup: impl FnMut(Provider, &str, &str) -> Result<Option<MatchTags>>,
+    mut lookup: impl FnMut(Provider, &str, &str) -> Result<LookupOutcome>,
 ) {
     let mut groups: Vec<Vec<Request>> = Vec::new();
     let mut index = HashMap::new();
@@ -308,15 +310,17 @@ fn run_batch<T>(
             if cancel.load(Ordering::Acquire) { break 'batch; }
             let stat = &mut stats[provider_index(provider)];
             match result {
-                Ok(Some(tags)) => {
+                Ok(LookupOutcome::Matched(tags)) => {
                     stat.hits += 1;
                     for req in group.iter().filter(needs_provider) {
-                        if cancel.load(Ordering::Acquire) || !send(Event::Hit(req.key.clone(), provider, tags.clone())) {
+                        if cancel.load(Ordering::Acquire) || !send(Event::Hit(req.key.clone(), provider, tags.as_ref().clone())) {
                             break 'batch;
                         }
                     }
                 }
-                Ok(None) => stat.misses += 1,
+                Ok(LookupOutcome::NoMatch) => stat.misses += 1,
+                Ok(LookupOutcome::Ambiguous) => stat.ambiguous += 1,
+                Ok(LookupOutcome::NoTags) => stat.no_tags += 1,
                 Err(error) => {
                     let reason = match error.downcast_ref::<ProviderError>() {
                         Some(ProviderError::RateLimited) => "rate limited".to_owned(),
@@ -560,6 +564,12 @@ impl App {
                         let _ = write!(e.status, " {} · {}, {}, {}", provider.name(),
                             counted(stat.hits, "hit", "hits"), counted(stat.misses, "miss", "misses"),
                             counted(e.cached[idx], "cached track", "cached tracks"));
+                        if stat.ambiguous > 0 {
+                            let _ = write!(e.status, ", {}", counted(stat.ambiguous, "ambiguous result", "ambiguous results"));
+                        }
+                        if stat.no_tags > 0 {
+                            let _ = write!(e.status, ", {}", counted(stat.no_tags, "match without tags", "matches without tags"));
+                        }
                         if let Some(reason) = &stat.paused {
                             let _ = write!(e.status, ", paused ({reason}), {} skipped", counted(stat.skipped, "later query", "later queries"));
                         }
@@ -604,7 +614,7 @@ mod tests {
         let requests = rows.iter().filter_map(|t| selected_query(t, &sources, None)).collect();
         let mut looked_up = Vec::new();
         run_batch(requests, &sources, &AtomicBool::new(false), |_| true, |_| Turn::Ready(()),
-            |_, _, title| { looked_up.push(title.to_owned()); Ok(None) });
+            |_, _, title| { looked_up.push(title.to_owned()); Ok(LookupOutcome::NoMatch) });
         assert_eq!(looked_up, ["Good mix"]);
     }
 
@@ -664,11 +674,14 @@ mod tests {
         assert!(app.match_enrichment.worker.as_ref().unwrap().cancel.load(Ordering::Acquire));
         other.execute_batch("ROLLBACK")?;
         for _ in 0..MATCH_LOOKUP_LIMIT { send_hit(Provider::Deezer); }
-        tx.send(Event::End(Report { stats: Provider::ALL.iter().map(|_| ProviderStats::default()).collect(), attempted_tracks: 1, blocked_tracks: 0 })).unwrap();
+        let mut stats: Vec<_> = Provider::ALL.iter().map(|_| ProviderStats::default()).collect();
+        stats[provider_index(Provider::Deezer)].ambiguous = 2;
+        stats[provider_index(Provider::Deezer)].no_tags = 1;
+        tx.send(Event::End(Report { stats, attempted_tracks: 1, blocked_tracks: 0 })).unwrap();
         app.poll_match_enrichment();
         assert!(!app.match_enrichment_running(), "canceled replies held the report behind one UI frame per hit");
         assert!(app.match_enrichment_status().contains("library stayed busy"));
-        assert!(app.match_enrichment_status().contains("Deezer · 0 hits"));
+        assert!(app.match_enrichment_status().contains("Deezer · 0 hits, 0 misses, 0 cached tracks, 2 ambiguous results, 1 match without tags."));
         assert!(app.match_enrichment_status().contains("Saved 1 source record."));
         assert_eq!(app.toasts.last().unwrap().text, "OneTagger · Stopped · 1 saved");
 
@@ -773,7 +786,7 @@ mod tests {
         let mut calls = Vec::new();
         let sources = [Provider::MusicBrainz];
         run_batch(vec![request(extended, &sources), request(Identity::new(&t), &sources)], &sources, &AtomicBool::new(false),
-            |_| true, |_| Turn::Ready(()), |_, _, title| { calls.push(title.to_owned()); Ok(None) });
+            |_| true, |_| Turn::Ready(()), |_, _, title| { calls.push(title.to_owned()); Ok(LookupOutcome::NoMatch) });
         assert_eq!(calls, ["Track (Extended Mix)", "Track (Radio Edit)"]);
     }
 
@@ -808,8 +821,8 @@ mod tests {
             match (p, title) {
                 (MusicBrainz, _) => Err(ProviderError::RateLimited.into()),
                 (Deezer, _) => Err(ProviderError::Unsupported.into()),
-                (_, "next") => Ok(None),
-                _ => Ok(Some(provider_tags(p))),
+                (_, "next") => Ok(LookupOutcome::NoMatch),
+                _ => Ok(LookupOutcome::Matched(Box::new(provider_tags(p)))),
             }
         });
         assert_eq!(calls.iter().map(|(p,t)| (*p,t.as_str())).collect::<Vec<_>>(),
@@ -822,6 +835,38 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_queries_keep_catalog_outcomes_distinct_and_only_save_tagged_matches() {
+        let sources = [Provider::ItunesGb];
+        let requests = ["hit", "ambiguous", "ambiguous", "untagged", "missing", "hit"]
+            .into_iter().enumerate().map(|(id, title)| {
+                let mut track = song(&format!("/{id}"), title);
+                track.id = id as i64;
+                request(Identity::new(&track), &sources)
+            }).collect();
+        let mut saved = Vec::new();
+        let mut counts = None;
+        run_batch(requests, &sources, &AtomicBool::new(false), |event| {
+            match event {
+                Event::Hit(key, _, _) => saved.push(key.id),
+                Event::End(report) => {
+                    let stat = &report.stats[provider_index(Provider::ItunesGb)];
+                    counts = Some((stat.hits, stat.ambiguous, stat.no_tags, stat.misses, report.attempted_tracks));
+                }
+                _ => {}
+            }
+            true
+        }, |_| Turn::Ready(()), |p, _, title| Ok(match title {
+            "hit" => LookupOutcome::Matched(Box::new(provider_tags(p))),
+            "ambiguous" => LookupOutcome::Ambiguous,
+            "untagged" => LookupOutcome::NoTags,
+            "missing" => LookupOutcome::NoMatch,
+            _ => unreachable!(),
+        }));
+        assert_eq!(counts, Some((1, 1, 1, 1, 6)));
+        assert_eq!(saved, [0, 5]);
+    }
+
+    #[test]
     fn storefronts_share_apples_cooldown_and_other_catalogs_continue() {
         use Provider::*;
         let sources = [ItunesGb, Itunes, Discogs];
@@ -829,7 +874,7 @@ mod tests {
         let mut calls = vec![];
         run_batch(requests, &sources, &AtomicBool::new(false), |_| true, |_| Turn::Ready(()), |p, _, _| {
             calls.push(p);
-            if p == ItunesGb { Err(ProviderError::RateLimited.into()) } else { Ok(None) }
+            if p == ItunesGb { Err(ProviderError::RateLimited.into()) } else { Ok(LookupOutcome::NoMatch) }
         });
         assert_eq!(calls, [ItunesGb, Discogs]);
         assert_eq!(ItunesGb.request_budget(), Itunes.request_budget());
@@ -846,7 +891,7 @@ mod tests {
             |_| Turn::Ready(()), |p,_,_| {
                 checked.push(p);
                 cancel.store(true, Ordering::Release);
-                Ok(Some(provider_tags(p)))
+                Ok(LookupOutcome::Matched(Box::new(provider_tags(p))))
             });
         assert_eq!(checked, [Provider::MusicBrainz]);
         assert!(ended && hits == 0);
@@ -861,7 +906,7 @@ mod tests {
             |_| true, |p| {
                 if p == Provider::MusicBrainz && std::mem::take(&mut cooling) { Turn::Wait(Duration::from_secs(60)) }
                 else { Turn::Ready(()) }
-            }, |p,_,_| { calls.push(p); Ok(None) });
+            }, |p,_,_| { calls.push(p); Ok(LookupOutcome::NoMatch) });
         assert_eq!(calls, [Provider::Itunes, Provider::MusicBrainz]);
     }
 

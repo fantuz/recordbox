@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub(crate) mod device_history;
 mod hardware_setup;
 mod match_enrichment;
 pub(crate) use match_enrichment::{edition_title, MATCH_LOOKUP_LIMIT};
@@ -5263,9 +5264,9 @@ impl App {
         self.devices = devices;
         self.devices_scanned = Some(Instant::now());
         if self.prefs.import_device_history && self.screenshot.is_none() {
-            self.import_device_histories();
+            let copied = self.copy_device_histories();
             // "Delete from the device after importing the play history".
-            if self.delete_imported_histories() > 0 {
+            if self.delete_imported_histories(&copied) > 0 {
                 for d in self.devices.iter_mut().filter(|d| d.lib.is_some()) {
                     match crate::export::usb::read_device(std::path::Path::new(&d.root)) {
                         Ok(lib) => d.lib = Some(lib),
@@ -5366,78 +5367,36 @@ impl App {
         self.db.set_setting("dismissed_player_edits", &serde_json::to_string(&dismissed).unwrap_or_default());
     }
 
-    /// Copy play histories saved on connected devices into the "Histories" folder as playlists
-    /// (once each). Device tracks are matched to the collection by the local file Recordbox
-    /// exported, else by title and artist. The device itself is not changed.
-    pub fn import_device_histories(&mut self) -> usize {
-        // How many entries of each device history (device + name) were imported already. A
-        // history that grew on a player since only adds its new entries (and plays).
-        let mut counts: HashMap<String, usize> = self.db.setting("imported_history_counts").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        // Histories imported by an earlier version (keyed with their entries) count as done.
-        let old: HashSet<String> = self.db.setting("imported_histories").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let mut imported = 0;
-        let devices: Vec<(String, String, crate::export::usb::DeviceLibrary)> = self.devices.iter().filter_map(|d| d.lib.clone().map(|l| (d.root.clone(), d.name.clone(), l))).collect();
-        for (_root, dev_name, lib) in devices {
-            for h in &lib.histories {
-                // A history is identified by the drive's name, its own name and the file of its
-                // first entry (default volume names and history names repeat across sticks).
-                // The first entry's file: fixed from the history's first play on, so the key
-                // stays the same as the history grows.
-                let head = h.entries.first().and_then(|e| lib.tracks.get(e)).map(|t| t.file_path.clone()).unwrap_or_default();
-                let key = history_key(&dev_name, &h.name, &head);
-                // An earlier version recorded the entries it imported; if they are the start of
-                // this history, only what came after them is new.
-                let legacy = legacy_imported(&old, &dev_name, &h.name, &h.entries);
-                let done = counts.get(&key).copied().or(legacy).unwrap_or(0);
-                if h.entries.len() <= done {
-                    counts.insert(key, done);
-                    continue;
+    /// Import each complete device play history and refresh only the affected local rows.
+    pub fn import_device_histories(&mut self) -> usize { self.copy_device_histories().len() }
+
+    fn copy_device_histories(&mut self) -> Vec<(String, u32)> {
+        let mut copied = Vec::new();
+        let mut changed = HashSet::new();
+        let mut error = None;
+        for device in &self.devices {
+            let Some(lib) = &device.lib else { continue };
+            for history in &lib.histories {
+                match device_history::import(&self.db, &device.name, lib, history) {
+                    Ok(Some(plays)) => { copied.push((device.root.clone(), history.id)); changed.extend(plays); }
+                    Ok(None) => {}
+                    Err(e) => { error.get_or_insert(e); }
                 }
-                let mut ids = vec![];
-                let mut plays = vec![];
-                for e in &h.entries[done..] {
-                    let Some(dt) = lib.tracks.get(e) else { continue };
-                    // Play counts only for the exact file Recordbox exported; the history list
-                    // itself also takes title/artist matches.
-                    let exact = (!dt.source.is_empty()).then(|| self.db.track_by_path(&dt.source)).flatten();
-                    if let Some(id) = exact {
-                        plays.push(id);
-                    }
-                    if let Some(id) = exact.or_else(|| self.match_device_track("", &dt.title, &dt.artist)) {
-                        ids.push(id);
-                    }
-                }
-                let folder = match self.nodes.iter().find(|n| n.parent == 0 && n.name == "Histories" && n.kind == NodeKind::Folder) {
-                    Some(n) => n.id,
-                    None => self.db.create_node(0, "Histories", NodeKind::Folder, None).unwrap_or(0),
-                };
-                let name = format!("{} ({dev_name})", h.name);
-                let existing = self.db.playlists().unwrap_or_default().into_iter().find(|n| n.parent == folder && n.name == name && n.kind == NodeKind::Playlist).map(|n| n.id);
-                let pl = match existing {
-                    Some(pl) => Some(pl),
-                    None => self.db.create_node(folder, &name, NodeKind::Playlist, None).ok(),
-                };
-                if let Some(pl) = pl {
-                    let mut all = self.db.playlist_tracks(pl).unwrap_or_default();
-                    all.extend(ids);
-                    let _ = self.db.set_playlist_tracks(pl, &all);
-                    imported += 1;
-                    for id in &plays {
-                        if let Some(t) = self.track_mut(*id) {
-                            t.play_count = t.play_count.saturating_add(1);
-                            self.save_track_quiet(*id);
-                        }
-                    }
-                    counts.insert(key, h.entries.len());
-                }
-                self.reload_playlists();
             }
         }
-        self.db.set_setting("imported_history_counts", &serde_json::to_string(&counts).unwrap_or_default());
+        let imported = copied.len();
         if imported > 0 {
-            self.toast(format!("Imported {imported} play histor{} from your devices into the Histories folder.", if imported == 1 { "y" } else { "ies" }));
+            for id in changed {
+                if let Some(saved) = self.db.track(id) {
+                    if let Some(t) = self.track_mut(id) { t.play_count = saved.play_count; }
+                }
+            }
+            self.reload_playlists();
+            self.list_dirty = true;
+            self.toast(format!("Imported {imported} play histor{} into the Histories folder.", if imported == 1 { "y" } else { "ies" }));
         }
-        imported
+        if let Some(e) = error { self.toast_err(format!("Could not finish importing a device play history: {e}")); }
+        copied
     }
 
     pub fn fs_label(fs: &str) -> &'static str {
