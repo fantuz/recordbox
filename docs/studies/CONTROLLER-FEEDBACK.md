@@ -24,6 +24,22 @@ The AZ files request 72-step playback and cue displays as `JogIndicator` rows at
 
 **XDJ-AN** is a separate, two-deck import with 185 active rows. It has channel-meter and performance-pad outputs. Its `BrowseRefresh` command rebuilds the current recordbox browser view with the active search and sort. The model’s meter uses the existing linear mapping, and its physical light calibration and commercial product identity are unverified.
 
+## DDJ-800 and DDJ-1000
+
+The independently authored generic MIDI profiles cover transport, browse/load, the platter and jog edge, 14-bit tempo, trim, EQ and faders, Hot Cues A–H, software mixer and FX controls. Both E1 tables specify a jog position in degrees on `Bn 14/34` and a cue marker on `Bn 17/37`, with `7F 7F` for a hidden marker. The starter profiles send those display pairs, light the white ring while a track is loaded, and show the software beat-sync and master states. Neither supplied export assigns the position or cue-marker rows. [DDJ-800 E1 MIDI message list](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-800/DDJ-800_MIDI_Message_List_E1.pdf#page=8) · [DDJ-1000 E1 MIDI message list](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-1000/DDJ-1000_MIDI_Message_List_E1.pdf#page=8)
+
+The DDJ-800 table specifies two physical channel-meter outputs. Its imported mapping requests four logical channels. The DDJ-1000 lists four physical channel outputs when the input selector is on USB A or USB B. The master meter on each mixer is hardware-controlled. Both channel meters use the existing pre-fader linear scale. Their E1 tables provide no dB calibration. [DDJ-800 E1 mixer table](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-800/DDJ-800_MIDI_Message_List_E1.pdf#page=3) · [DDJ-1000 E1 mixer table](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-1000/DDJ-1000_MIDI_Message_List_E1.pdf#page=3)
+
+| Color FX mapping in button order | First | Second | Third | Fourth |
+| --- | --- | --- | --- | --- |
+| Generic E1 profiles for both models | Dub Echo | Pitch | Noise | Filter |
+| Supplied DDJ-800 software assignments | Dub Echo | Sweep | Noise | Filter |
+| Supplied DDJ-1000 software assignments | Noise | Dub Echo | Pitch | Filter |
+
+The numbered banks in the imported mappings resolve to the corresponding software pad modes and page controls at their declared deck and note addresses. The DDJ-1000’s three `DDJFX1` slot-state return lights track the individual software FX slots. Pad-page permission flags, hardware microphone routing, device utility writes and jog artwork have no implementation in recordbox.
+
+Quit AlphaTheta rekordbox so the DDJ-800 or DDJ-1000 can switch automatically to general MIDI. To keep general MIDI active while rekordbox is running, follow the model’s Utilities procedure and select the lit SLIP REVERSE setting. Selecting a profile in recordbox loads the software mapping. USB routing, display initialization, lamp colors and response on a connected mixer still require a physical test. [DDJ-800 operating instructions, pp. 83–85 and 104](https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-800/DDJ-800_DRI1577A_manual.pdf#page=83) · [DDJ-1000 operating instructions, p. 26](https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-1000/DDJ-1000_DRI1516A_manual.pdf#page=26)
+
 ## Channel meters
 
 Both meters follow the louder of the deck’s two pre-fader peaks. The RX3 table below gives its published display level and outgoing decimal CC value. Recordbox places unity linear amplitude at the display’s 0 dB mark and allows positive gain to reach the upper steps. The first light goes out below −24 dB. [XDJ-RX3 E1 meter table](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_MIDI_Message_List_E1.pdf)

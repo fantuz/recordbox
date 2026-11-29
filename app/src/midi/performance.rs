@@ -158,7 +158,7 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
     add(Tab::None, "", "", "FxBpmAutoMode", T_BUTTON, false, P(FxAuto(true)));
     add(Tab::None, "", "", "FxBpmTapMode", T_BUTTON, false, P(FxAuto(false)));
     add(Tab::Fx, "CFX", "CFX On", "CFXOn", T_BUTTON, false, P(CfxOn));
-    add(Tab::None, "", "", "CFXSubParameter", T_KNOB7, false, P(CfxSub));
+    add(Tab::Fx, "CFX", "CFX Sub Parameter", "CFXSubParameter", T_KNOB7, false, P(CfxSub));
     for (u, family) in ["MFX1", "MFX2"].into_iter().enumerate() {
         let unit = u as u8;
         add(Tab::Fx, family, &format!("{family} Parameter"), family, T_ROTARY, false, P(MfxKnob(unit)));

@@ -1145,8 +1145,7 @@ impl App {
     }
 
     /// The time display's mode of the active deck (`TimeView::setTimeMode(-1)`, stored as
-    /// `Player%d_TimeMode`, 0 or 1). In Performance both times are always shown; the mode only
-    /// decides whether a time before the start carries its minus sign.
+    /// `Player%d_TimeMode`, 0 or 1). The Performance header highlights the selected clock.
     pub fn time_mode_toggle(&mut self) {
         let n = (self.px.active as usize).min(3);
         self.prefs.deck.player_time_mode[n] = if self.prefs.deck.player_time_mode[n] == 0 { 1 } else { 0 };

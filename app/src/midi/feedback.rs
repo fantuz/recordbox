@@ -1,6 +1,5 @@
-//! Wire values for the primary ports in the XDJ-RX3, XDJ-AZ, OPUS-QUAD and DDJ-GRV6 MIDI
-//! Message Lists. Match both the physical address and the function before using a
-//! device-specific encoding; other outputs keep their mapping-file behaviour.
+//! Controller feedback from the manufacturer's MIDI message lists and imported rows.
+//! Match the primary port, physical address and mapped function before selecting a wire encoding.
 
 use super::{channel_meter_value, output_acts, DeckSnap};
 use crate::midi_csv::{self, Entry, Kind, TrialProfile};
@@ -19,20 +18,29 @@ pub(super) enum Codec {
     Az,
     Rr,
     Rx2,
+    Ddj200,
+    Ddj400,
+    Ddj800,
+    Ddj1000,
 }
 
 impl Codec {
     pub(super) fn for_port(name: &str) -> Self {
-        match midi_csv::trial_profile(name) {
-            Some(TrialProfile::Rx3) => Self::Rx3,
-            Some(TrialProfile::OpusQuad) => Self::OpusQuad,
-            Some(TrialProfile::Grv6) => Self::Grv6,
-            None => match midi_csv::imported_model(name) {
-                Some("XDJ-AZ") => Self::Az,
-                Some("XDJ-RR") => Self::Rr,
-                Some("XDJ-RX2") => Self::Rx2,
-                _ => Self::Generic,
-            },
+        match midi_csv::trial_profile(name)
+            .map(TrialProfile::model)
+            .or_else(|| midi_csv::imported_model(name))
+        {
+            Some("XDJ-RX3") => Self::Rx3,
+            Some("OPUS-QUAD") => Self::OpusQuad,
+            Some("DDJ-GRV6") => Self::Grv6,
+            Some("XDJ-AZ") => Self::Az,
+            Some("XDJ-RR") => Self::Rr,
+            Some("XDJ-RX2") => Self::Rx2,
+            Some("DDJ-200") => Self::Ddj200,
+            Some("DDJ-400") => Self::Ddj400,
+            Some("DDJ-800") => Self::Ddj800,
+            Some("DDJ-1000") => Self::Ddj1000,
+            _ => Self::Generic,
         }
     }
 
@@ -41,15 +49,16 @@ impl Codec {
     }
 
     fn degree_display(self, e: &Entry) -> bool {
-        let base = match self {
-            Self::Rx3 => 0xbb00,
-            Self::Az => 0xbd00,
+        let (position, marker, spacing) = match self {
+            Self::Rx3 => (0xbb00, 0xbb04, 1),
+            Self::Az => (0xbd00, 0xbd04, 1),
+            Self::Ddj800 | Self::Ddj1000 => (0xb014, 0xb017, 0x100),
             _ => return false,
         };
         e.kind == Kind::JogIndicatorHiRes
             && match e.name.as_str() {
-                "JogPlayPauseIndicator" | "JogPlayPauseIndicatorShort" => fixed_deck(e, base, 1),
-                "JogCueMarker" | "JogCurrentCueIndicator" => fixed_deck(e, base + 4, 1),
+                "JogPlayPauseIndicator" | "JogPlayPauseIndicatorShort" => fixed_deck(e, position, spacing),
+                "JogCueMarker" | "JogCurrentCueIndicator" => fixed_deck(e, marker, spacing),
                 _ => false,
             }
     }
@@ -95,6 +104,10 @@ impl Codec {
             // The imported OPUS file declares its trigger four notes below the E1 profile.
             (Self::OpusQuad, "LoadedIndicator") => e.code == 0x9b00 + channel || e.code == 0x9b04 + channel,
             (Self::Grv6, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9f00 + channel,
+            (Self::Ddj200 | Self::Ddj400, "LoadIllumination" | "LoadedIndicator") => {
+                e.deck <= 2 && e.code == 0x9f00 + channel
+            }
+            (Self::Ddj1000, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9f00 + channel,
             (Self::Az, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9d00 + channel,
             _ => false,
         }
@@ -127,6 +140,12 @@ impl Codec {
     }
 
     pub(super) fn paired_lsb(self, first: [u8; 3]) -> Option<u8> {
+        if matches!(self, Self::Ddj800 | Self::Ddj1000)
+            && (0xb0..=0xb3).contains(&first[0])
+            && matches!(first[1], 0x14 | 0x17)
+        {
+            return Some(first[1] + 0x20);
+        }
         (matches!((self, first[0]), (Self::Rx3, 0xbb) | (Self::Az, 0xbd)) && first[1] <= 7).then(|| first[1] + 0x20)
     }
 
@@ -142,7 +161,7 @@ impl Codec {
     pub(super) fn reset_rows(self, map: &MidiMap) -> Vec<([u8; 3], i32)> {
         let mut packets = Vec::new();
         for e in &map.outputs {
-            if !self.supports(e) {
+            if !super::mapped_entry_output(&map.device, self, e) {
                 continue;
             }
             let value = self.idle_value(e).max(u16::from(map.led_message(e, 0)[2]));
@@ -188,6 +207,13 @@ impl Codec {
             && fixed_deck(e, 0x9051, 0x100)
         {
             return 1;
+        }
+        if matches!(self, Self::Ddj800 | Self::Ddj1000)
+            && e.name == "LoadedIndicator"
+            && e.kind == Kind::Indicator
+            && fixed_deck(e, 0x905b, 0x100)
+        {
+            return 1; // The E1 jog ring has OFF=0 and WHITE=1.
         }
         if matches!(e.kind, Kind::IndicatorHiRes | Kind::JogIndicatorHiRes) {
             0x3fff

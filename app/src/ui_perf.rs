@@ -186,13 +186,17 @@ pub(crate) fn deck(app: &mut App, ui: &mut Ui, r: Rect, n: u8, is_active: bool, 
     // Remaining and elapsed time, right-aligned before the key controls.
     let remain = (app.deck.duration - pos).max(0.0);
     let (b2, s2) = split_time(if loaded { pos } else { 0.0 });
-    let tcol = if loaded { WHITE.c() } else { dim };
+    let bright_time = if loaded { WHITE.c() } else { dim };
+    let dim_time = if loaded { gy(0x878787) } else { dim };
+    let (remain_color, elapsed_color) = if app.prefs.deck.player_time_mode[usize::from(n)] == 0 {
+        (bright_time, dim_time)
+    } else {
+        (dim_time, bright_time)
+    };
     let time_font = lay::arial(g.time_f);
-    // (Elapsed in colour id 0x3000076 = #878787, remaining 0x3000074 = white: `TimeView::
-    // setSongTime`.)
-    p.text(pos2(x0 + w - g.elapsed_r, y0 + g.time_y), Align2::RIGHT_CENTER, format!("{b2}.{s2}"), time_font.clone(), if loaded { gy(0x878787) } else { dim });
+    p.text(pos2(x0 + w - g.elapsed_r, y0 + g.time_y), Align2::RIGHT_CENTER, format!("{b2}.{s2}"), time_font.clone(), elapsed_color);
     let (b1, s1) = split_time(if loaded { remain } else { 0.0 });
-    p.text(pos2(x0 + w - g.remain_r, y0 + g.time_y), Align2::RIGHT_CENTER, format!("-{b1}.{s1}"), time_font.clone(), tcol);
+    p.text(pos2(x0 + w - g.remain_r, y0 + g.time_y), Align2::RIGHT_CENTER, format!("-{b1}.{s1}"), time_font.clone(), remain_color);
     if dk == lay::Dk::Browse && loaded {
         // Browse has no platter: the BPM and the tempo stand above the times.
         let pct = (app.deck_speed() - 1.0) * 100.0;

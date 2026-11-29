@@ -59,6 +59,7 @@ pub(super) fn browsing(act: Act) -> bool {
     matches!(
         act,
         Act::Browse
+            | Act::Flx(flx_controls::Action::ForwardAndLoad)
             | Act::BrowseStep(_)
             | Act::Forward
             | Act::Back
@@ -74,6 +75,7 @@ pub(super) fn momentary(act: Act) -> bool {
     matches!(
         act,
         Act::Cue
+            | Act::Flx(flx_controls::Action::ScratchPad(_))
             | Act::HotCue(_)
             | Act::Keyboard(keyboard::Action::Pad(_))
             | Act::Search(_)
@@ -124,6 +126,13 @@ impl Routing {
         })
     }
 
+    // The RX3's release layer and FX selector remember the physical connection
+    // which last engaged them. Forward each port's own edges to those handlers.
+    fn independent(tag: u32) -> bool {
+        registry().get(tag).is_some_and(|f| matches!(f.act,
+            Act::JogTouch | Act::Rx3(rx3_controls::Action::Release(..) | rx3_controls::Action::FxTarget(_))))
+    }
+
     // Multiple controllers may hold the same function. Only the last release stops
     // it. Different hot cues still retrigger, but share a deck's single cue gate.
     pub(super) fn hold(&mut self, dev: &Arc<Device>, event: &mut Event) -> bool {
@@ -141,9 +150,7 @@ impl Routing {
             if previous.is_some() {
                 return false;
             }
-            let independent = registry()
-                .get(event.tag)
-                .is_some_and(|f| f.act == Act::JogTouch);
+            let independent = Self::independent(event.tag);
             let shared = self.held.iter().find(|h| {
                 !independent && h.event.deck == event.deck && same_release(h.event.tag, event.tag)
             });
@@ -165,10 +172,7 @@ impl Routing {
             val: event.val,
             ..old
         };
-        registry()
-            .get(old.tag)
-            .is_some_and(|f| f.act == Act::JogTouch)
-            || !self
+        Self::independent(old.tag) || !self
                 .held
                 .iter()
                 .any(|h| h.event.deck == old.deck && same_release(h.event.tag, old.tag))
@@ -184,6 +188,7 @@ fn same_release(a: u32, b: u32) -> bool {
         (action(a), action(b)),
         (Some(Act::HotCue(_) | Act::Rx3(rx3_controls::Action::Gate(_))), Some(Act::HotCue(_) | Act::Rx3(rx3_controls::Action::Gate(_))))
             | (Some(Act::PitchBend(_)), Some(Act::PitchBend(_)))
+            | (Some(Act::Shift), Some(Act::Shift))
     )
 }
 
@@ -283,8 +288,14 @@ impl Hub {
         // presses and releases have no additional lookup or lock on the fast path.
         let mut held: Vec<_> = route.held.iter().filter(|h| Arc::ptr_eq(&h.dev, dev))
             .map(|h| (h.event, map.release_binding(&h.event))).collect();
+        let latches = (map.rx3 && !dev.learning.load(Relaxed)).then(|| rx3_controls::latch_bindings(&map).collect::<Vec<_>>());
+        let old_layout = dev.flx_layout.as_ref().map(|layout| *layout.lock());
         edit(&mut map)?;
-        dev.reindex_map(&mut map, &[]);
+        let offs = flx_controls::remap_offs(dev, &map, old_layout);
+        dev.reindex_map(&mut map, &offs);
+        if latches.is_some_and(|old| old.into_iter().ne(rx3_controls::latch_bindings(&map))) {
+            dev.input_epoch.fetch_add(1, Relaxed);
+        }
         held.retain(|(event, previous)| previous.is_none() || *previous != map.release_binding(event));
         drop(map);
         self.release_matching(&mut route, |h| Arc::ptr_eq(&h.dev, dev)
@@ -322,12 +333,7 @@ impl Hub {
         if let Some(previous) = original.take() {
             *map = previous;
         } else {
-            let csv: &[u8] = match profile {
-                crate::midi_csv::TrialProfile::Rx3 => include_bytes!("profiles/XDJ-RX3.csv"),
-                crate::midi_csv::TrialProfile::OpusQuad => include_bytes!("profiles/OPUS-QUAD.csv"),
-                crate::midi_csv::TrialProfile::Grv6 => include_bytes!("profiles/DDJ-GRV6.csv"),
-            };
-            let pilot = MidiMap::load(&dev.name, Some(csv), None).expect("built-in MIDI profile");
+            let pilot = MidiMap::load(&dev.name, Some(profile.csv()), None).expect("built-in MIDI profile");
             *original = Some(std::mem::replace(&mut *map, pilot));
         }
         dev.reindex_map(&mut map, &offs);

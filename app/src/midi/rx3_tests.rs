@@ -47,7 +47,7 @@ fn every_rx3_wire_matches_a_supported_function_and_has_a_single_owner() {
             assert!(ins.insert(e.code + 0x20));
         }
     }
-    assert_eq!(ins.len(), 762); // the four tempo faders have coarse and fine addresses
+    assert_eq!(ins.len(), 778); // the four tempo faders have coarse and fine addresses
     let codec = feedback::Codec::for_port(NAME);
     let mut outs = HashSet::new();
     for e in &m.outputs {
@@ -65,7 +65,7 @@ fn every_rx3_wire_matches_a_supported_function_and_has_a_single_owner() {
             assert_eq!(m.led_message(e, 0)[2], 0);
         }
     }
-    assert_eq!(outs.len(), 618);
+    assert_eq!(outs.len(), 634);
     for deck in 0..4u16 {
         let deck_code = 0x9000 + deck * 256;
         let pad_code = 0x9500 + deck * 256;
@@ -84,8 +84,14 @@ fn every_rx3_wire_matches_a_supported_function_and_has_a_single_owner() {
             let e = m.input_at(code).unwrap();
             assert_eq!((e.name.as_str(), u16::from(e.deck)), (name, deck + 1));
         }
-        // Neither of the two proprietary Release FX envelopes has been assigned a substitute.
-        assert!(m.input_at(pad_code + 0x66).is_none() && m.input_at(pad_code + 0x6f).is_none());
+        assert_eq!(
+            m.input_at(pad_code + 0x66).unwrap().name,
+            "PAD7_RX3ReleaseFX"
+        );
+        assert_eq!(
+            m.input_at(pad_code + 0x6f).unwrap().name,
+            "PAD8_RX3ReleaseFX+Shift"
+        );
     }
     // RX3-only protocol. The screen and mixer-mode setting stay in the hardware.
     assert!(!outs.contains(&0xb465) && !outs.contains(&0xb471));
@@ -325,17 +331,28 @@ fn held_latched_and_disconnected_release_pads_control_the_live_fx_unit() {
     app.deck_of_mut(n as u8).audio = Some(audio.clone());
     app.player.decks[n].lock().audio = Some(audio);
     app.midi.rx = Some(rx);
-    let submit = |app: &mut App, msg| {
-        hub.input_message(&dev, msg, 0.0, 0, 0);
+    let poll = |app: &mut App| {
         apply_pending(app, &hub);
         let mut wanted = [false; 4];
         let mut sets = [crate::fx::PadSet::NONE; 4];
         rx3_controls::release_fx(app, &mut wanted, &mut sets);
         sets[n]
     };
+    let send = |port: &Arc<Device>, msg| {
+        hub.input_message(port, msg, 0.0, 0, port.input_epoch.load(Relaxed));
+    };
+    let submit = |app: &mut App, msg| {
+        send(&dev, msg);
+        poll(app)
+    };
+    let bank = submit(&mut app, [0x92, 0x28, 127]);
+    assert!(
+        bank.rx3_input.record && bank.rx3_input.press == 0,
+        "the selected bank captures dry history before its first Backspin press"
+    );
     let first = submit(&mut app, [0x97, 0x63, 127]);
-    assert!(first.mute);
-    assert!(!submit(&mut app, [0x87, 0x63, 24]).mute);
+    assert_eq!(first.rx3, Some(crate::fx::rx3_release::Effect::Mute));
+    assert_eq!(submit(&mut app, [0x87, 0x63, 24]).rx3, None);
     assert_eq!(submit(&mut app, [0x97, 0x6a, 127]).release, Some((1, 1.0)));
     assert_eq!(
         submit(&mut app, [0x87, 0x6a, 0]).release,
@@ -353,13 +370,227 @@ fn held_latched_and_disconnected_release_pads_control_the_live_fx_unit() {
         submit(&mut app, [0xb0, 0x66, 127]).release.is_none(),
         "left deck returned from 3 to 1"
     );
+    use crate::fx::rx3_release::Effect;
+    assert_eq!(
+        submit(&mut app, [0x97, 0x66, 127]).rx3,
+        Some(Effect::BuildUp)
+    );
+    assert_eq!(
+        submit(&mut app, [0x87, 0x6e, 0]).rx3,
+        None,
+        "shifted release ends Build Up"
+    );
+    assert_eq!(
+        submit(&mut app, [0x97, 0x6f, 127]).rx3,
+        Some(Effect::Ducking)
+    );
+    assert_eq!(submit(&mut app, [0x87, 0x6f, 0]).rx3, Some(Effect::Ducking));
+    assert_eq!(
+        submit(&mut app, [0x92, 0x22, 127]).rx3,
+        None,
+        "bank change clears the latched envelope"
+    );
+    assert!(!poll(&mut app).rx3_input.record);
+    let _ = submit(&mut app, [0x97, 0x6f, 127]);
+    let _ = submit(&mut app, [0x87, 0x6f, 0]);
+    let old = app.deck_of_mut(n as u8).audio.take();
+    let mut unloaded = [crate::fx::PadSet::NONE; 4];
+    rx3_controls::release_fx(&mut app, &mut [false; 4], &mut unloaded);
+    assert_eq!(
+        unloaded[n].rx3, None,
+        "an unloaded track owns no release tail"
+    );
+    app.deck_of_mut(n as u8).audio = old;
+    send(&dev, [0x97, 0x6f, 127]);
+    send(&dev, [0x87, 0x6f, 0]);
+    hub.set_profile_trial(&dev, true);
+    assert_eq!(
+        poll(&mut app).rx3,
+        None,
+        "a press queued on the previous mapping cannot latch"
+    );
+    hub.set_profile_trial(&dev, false);
+
+    send(&dev, [0x97, 0x6e, 127]);
+    send(&dev, [0x87, 0x6e, 0]);
+    hub.edit_mapping(&dev, |m| {
+        m.remove_input_code(0x976e);
+    });
+    assert_eq!(
+        poll(&mut app).rx3,
+        None,
+        "a removed pad cannot start its previous latch"
+    );
+
+    let peer = Device::mapped(NAME, "other input".into(), map(), true, None);
+    send(&dev, [0x97, 0x63, 127]);
+    send(&peer, [0x97, 0x63, 127]);
+    send(&dev, [0x87, 0x63, 0]);
+    assert_eq!(
+        poll(&mut app).rx3,
+        Some(Effect::Mute),
+        "the other pad is still held"
+    );
+    send(&peer, [0x87, 0x63, 0]);
+    assert_eq!(poll(&mut app).rx3, None);
+
     let _ = submit(&mut app, [0x97, 0x68, 127]);
     let _ = submit(&mut app, [0x87, 0x68, 0]);
+    send(&dev, [0x97, 0x6f, 127]);
+    send(&dev, [0x87, 0x6f, 0]);
     dev.alive.store(false, Relaxed);
-    let mut sets = [crate::fx::PadSet::NONE; 4];
-    rx3_controls::release_fx(&mut app, &mut [false; 4], &mut sets);
+    *hub.devices.lock() = vec![peer.clone()];
+    let result = poll(&mut app);
     assert!(
-        sets[n].release.is_none(),
+        result.release.is_none(),
         "disconnect clears the originating port's latch"
+    );
+    assert_eq!(
+        result.rx3, None,
+        "a reconnected unit cannot inherit a delayed latch"
+    );
+    send(&peer, [0x97, 0x6f, 127]);
+    assert_eq!(poll(&mut app).rx3, Some(Effect::Ducking));
+}
+
+#[test]
+fn build_up_shortens_the_rendered_roll_and_ducking_attenuates_then_restores_audio() {
+    use crate::fx::{self, rx3_release::Effect, PadSet, UnitParams};
+    const RATE: u32 = 48000;
+    const BEAT: usize = 24000;
+    let shared = Mutex::new(None);
+    let mut rack = fx::lock_prepared(
+        &shared,
+        [UnitParams::new(); 2],
+        [true, false, false, false],
+        [PadSet::NONE; 4],
+        false,
+        false,
+    );
+    rack.pad_bpm[0] = 120.0;
+    rack.pad_quantize[0] = false;
+    let render = |rack: &mut fx::Rack, buf: &mut [f32]| {
+        // An odd block size also exercises division changes inside a real callback.
+        for chunk in buf.chunks_mut(509 * 2) {
+            rack.process(0, chunk, RATE);
+        }
+    };
+    let mut audio: Vec<f32> = (0..6 * BEAT)
+        .flat_map(|frame| {
+            let sample = if frame < BEAT {
+                0.26 + 0.12 * (std::f32::consts::TAU * (frame % 971) as f32 / 971.0).sin()
+            } else {
+                0.0
+            };
+            [sample, -sample]
+        })
+        .collect();
+    rack.pad_set[0].rx3 = Some(Effect::BuildUp);
+    render(&mut rack, &mut audio);
+    assert!(audio.iter().all(|x| x.is_finite() && x.abs() <= 0.40));
+    for (from, division) in [(2 * BEAT, 4), (4 * BEAT, 16)] {
+        let period = BEAT / division;
+        let samples = &audio[(from + period) * 2..(from + BEAT) * 2];
+        let error = |lag: usize| {
+            let mut diff = 0.0;
+            let span = samples.len() / 2 - lag;
+            for frame in 0..span {
+                diff += (samples[2 * frame] - samples[2 * (frame + lag)]).abs();
+            }
+            diff / span as f32
+        };
+        assert!(
+            samples.iter().any(|x| x.abs() > 0.10),
+            "the roll must sound after its input has gone silent"
+        );
+        assert!(
+            error(period) < error(period / 2) * 0.65 + 0.01,
+            "{division} repeats per beat: period error {}, half-period error {}",
+            error(period),
+            error(period / 2)
+        );
+    }
+    rack.pad_set[0].rx3 = None;
+    let mut dry = vec![0.25; 4096];
+    render(&mut rack, &mut dry);
+    assert!(dry[2048..].iter().all(|s| (*s - 0.25).abs() < 0.001));
+
+    rack.pad_set[0].rx3 = Some(Effect::Ducking);
+    let mut duck = vec![0.5; (4 * BEAT + 512) * 2];
+    render(&mut rack, &mut duck);
+    let at = |beat: f64| duck[2 * ((BEAT as f64 * beat).round() as usize)];
+    assert!(duck.iter().all(|&v| (0.0..=0.5).contains(&v)));
+    assert!(at(0.05) < 0.2 && at(0.5) > 0.4);
+    assert!(at(1.05) < at(0.05) && at(3.5) < 0.08);
+    assert!(duck[(4 * BEAT + 200) * 2..].iter().all(|&v| v == 0.0));
+    rack.pad_set[0].rx3 = None;
+    let mut recovered = vec![0.5; 2048];
+    render(&mut rack, &mut recovered);
+    assert!(recovered[512..].iter().all(|&v| v == 0.5));
+}
+
+#[test]
+fn backspin_reads_the_current_track_and_each_release_pad_can_retrigger_immediately() {
+    use crate::fx::{self, rx3_release::Input, PadSet, UnitParams};
+    const RATE: u32 = 48_000;
+    let shared = Mutex::new(None);
+    let mut rack = fx::lock_prepared(
+        &shared,
+        [UnitParams::new(); 2],
+        [true, false, false, false],
+        [PadSet::NONE; 4],
+        false,
+        false,
+    );
+    let render = |rack: &mut fx::Rack, buf: &mut [f32]| {
+        for chunk in buf.chunks_mut(480 * 2) {
+            rack.process(0, chunk, RATE);
+        }
+    };
+    rack.pad_set[0].rx3_input = Input {
+        track: 1,
+        press: 0,
+        record: true,
+    };
+    assert!(rack.active());
+    let mut music: Vec<f32> = (0..RATE)
+        .flat_map(|n| {
+            let v = 0.25 * (n as f32 * std::f32::consts::TAU / 97.0).sin();
+            [v, v]
+        })
+        .collect();
+    let dry = music.clone();
+    render(&mut rack, &mut music);
+    assert_eq!(dry, music, "selecting the bank leaves audio dry");
+
+    rack.pad_set[0].rx3_input.press = 1;
+    rack.pad_set[0].release = Some((2, 0.5));
+    let mut spin = vec![0.0; 4_800 * 2];
+    render(&mut rack, &mut spin);
+    assert!(
+        spin.iter().any(|v| v.abs() > 0.025),
+        "the very first Backspin plays captured dry audio"
+    );
+
+    rack.pad_set[0].rx3_input.press = 2;
+    rack.pad_set[0].release = Some((1, 1.0));
+    let mut echo = vec![0.125; 8_000 * 2];
+    render(&mut rack, &mut echo);
+    assert!(
+        echo.iter().all(|&sample| (sample - 0.125).abs() < 0.00001),
+        "a direct switch starts Echo Out on its own input"
+    );
+
+    rack.pad_set[0].rx3_input = Input {
+        track: 2,
+        press: 3,
+        record: true,
+    };
+    rack.pad_set[0].release = Some((2, 0.5));
+    let mut replacement = vec![0.0; 4_800 * 2];
+    render(&mut rack, &mut replacement);
+    assert!(
+        replacement.iter().all(|&sample| sample.abs() < 0.00001),
+        "a new track cannot replay the old track's ring"
     );
 }

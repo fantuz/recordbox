@@ -215,12 +215,16 @@ PAD3_RX3ReleaseFX,ReleaseFX pad 3,Button,,9562,9662,9762,9862,,9562,9662,9762,98
 PAD4_RX3ReleaseFX,ReleaseFX pad 4,Button,,9563,9663,9763,9863,,9563,9663,9763,9863,Min=0;Max=49;Blink=440;,
 PAD5_RX3ReleaseFX,ReleaseFX pad 5,Button,,9564,9664,9764,9864,,9564,9664,9764,9864,Min=0;Max=49;Blink=440;,
 PAD6_RX3ReleaseFX,ReleaseFX pad 6,Button,,9565,9665,9765,9865,,9565,9665,9765,9865,Min=0;Max=49;Blink=440;,
+PAD7_RX3ReleaseFX,ReleaseFX pad 7,Button,,9566,9666,9766,9866,,9566,9666,9766,9866,Min=0;Max=49;Blink=440;,Recordbox Build Up halves the loop each beat down to 1/16.
+PAD8_RX3ReleaseFX,ReleaseFX pad 8,Button,,9567,9667,9767,9867,,9567,9667,9767,9867,Min=0;Max=49;Blink=440;,Recordbox Ducking dips on each beat and fades over four beats.
 PAD1_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 1,Button,,9568,9668,9768,9868,,9568,9668,9768,9868,Min=0;Max=49;Blink=440;,
 PAD2_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 2,Button,,9569,9669,9769,9869,,9569,9669,9769,9869,Min=0;Max=49;Blink=440;,
 PAD3_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 3,Button,,956A,966A,976A,986A,,956A,966A,976A,986A,Min=0;Max=49;Blink=440;,
 PAD4_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 4,Button,,956B,966B,976B,986B,,956B,966B,976B,986B,Min=0;Max=49;Blink=440;,
 PAD5_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 5,Button,,956C,966C,976C,986C,,956C,966C,976C,986C,Min=0;Max=49;Blink=440;,
 PAD6_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 6,Button,,956D,966D,976D,986D,,956D,966D,976D,986D,Min=0;Max=49;Blink=440;,
+PAD7_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 7,Button,,956E,966E,976E,986E,,956E,966E,976E,986E,Min=0;Max=49;Blink=440;,Recordbox Build Up halves the loop each beat down to 1/16.
+PAD8_RX3ReleaseFX+Shift,SHIFT + ReleaseFX pad 8,Button,,956F,966F,976F,986F,,956F,966F,976F,986F,Min=0;Max=49;Blink=440;,Recordbox Ducking dips on each beat and fades over four beats.
 RX3BeatJump2Mode,BeatJump2 mode,Button,,9029,9129,9229,9329,,9029,9129,9229,9329,Min=0;Max=15;,
 PAD1_RX3BeatJump2,BeatJump2 pad 1,Button,,9570,9670,9770,9870,,9570,9670,9770,9870,Min=0;Max=15;Blink=440;,
 PAD2_RX3BeatJump2,BeatJump2 pad 2,Button,,9571,9671,9771,9871,,9571,9671,9771,9871,Min=0;Max=15;Blink=440;,

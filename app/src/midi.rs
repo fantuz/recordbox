@@ -35,10 +35,14 @@ use std::time::{Duration, Instant};
 pub(crate) mod trace;
 pub(crate) mod diagnostics;
 mod feedback;
+pub(crate) mod hercules;
+mod ddj_mixer;
 mod ports;
 pub(crate) use ports::is_test_input;
 mod performance;
+mod flx_controls;
 mod controller_controls;
+pub(crate) mod setup;
 mod keyboard;
 mod opus_controls;
 pub(crate) mod rx3_controls;
@@ -53,6 +57,8 @@ mod grv6_groove_tests;
 mod xdj_rr_rx2_tests;
 #[cfg(test)]
 mod tempo_tests;
+#[cfg(test)]
+mod setup_ui_tests;
 #[cfg(test)]
 mod browser_transport_tests;
 #[cfg(test)]
@@ -73,13 +79,16 @@ pub struct MidiPrefs {
     pub needle_lock: bool,
     /// JOG Rotation Speed: 45 rpm instead of 33 1/3.
     pub jog_45rpm: bool,
+    /// Optional read-only collection of factory MIDI mappings.
+    pub mapping_folder: Option<PathBuf>,
+    pub auto_profile: bool,
     /// The device last picked in the MIDI setting window.
     pub device: String,
 }
 
 impl Default for MidiPrefs {
     fn default() -> MidiPrefs {
-        MidiPrefs { takeover_eq_iso: false, needle_lock: true, jog_45rpm: false, device: String::new() }
+        MidiPrefs { takeover_eq_iso: false, needle_lock: true, jog_45rpm: false, mapping_folder: None, auto_profile: true, device: String::new() }
     }
 }
 
@@ -253,19 +262,38 @@ pub fn output_acts(name: &str, kind: Kind) -> bool {
     !matches!(kind, Kind::Parameter | Kind::JogTimestamp) && output_source(name)
 }
 
+fn imported_action(device: &str, entry: &Entry) -> Option<&'static str> {
+    controller_controls::color_alias(device, entry)
+        .or_else(|| ddj_mixer::alias(crate::midi_csv::imported_model(device), entry))
+}
+
 pub(crate) fn mapped_input_acts(device: &str, row: &crate::midi_csv::Row) -> bool {
+    if let Some(tag) = flx_controls::layout_for(device).and_then(|l| l.tag(registry(), &row.name)) {
+        return registry().get(tag).is_some_and(|f| input_acts(&f.name, row.kind));
+    }
     if input_acts(&row.name, row.kind) { return true; }
-    if !row.name.starts_with("CFX") { return false; }
     let (entries, _) = crate::midi_csv::entries(row, false);
-    !entries.is_empty() && entries.iter().all(|entry| controller_controls::color_alias(device, entry).is_some())
+    !entries.is_empty() && entries.iter().all(|e| imported_action(device, e).is_some_and(|name| input_acts(name, e.kind)))
 }
 
 pub(crate) fn mapped_output_acts(device: &str, row: &crate::midi_csv::Row) -> bool {
+    if let Some(tag) = flx_controls::layout_for(device).and_then(|l| l.tag(registry(), &row.name)) {
+        return registry().get(tag).is_some_and(|f| output_acts(&f.name, row.kind));
+    }
     let codec = feedback::Codec::for_port(device);
-    let opus = crate::midi_csv::trial_profile(device) == Some(crate::midi_csv::TrialProfile::OpusQuad);
-    crate::midi_csv::entries(row, false).1.iter().all(|e| codec.supports(e)
-        || controller_controls::color_alias(device, e).is_some()
-        || (opus && opus_controls::native_alias(e).is_some_and(|name| output_acts(name, e.kind))))
+    crate::midi_csv::entries(row, false).1.iter().all(|e| mapped_entry_output(device, codec, e))
+}
+
+fn output_alias(device: &str, codec: feedback::Codec, e: &Entry) -> Option<&'static str> {
+    (codec == feedback::Codec::OpusQuad).then(|| opus_controls::native_alias(e)).flatten()
+        .or_else(|| imported_action(device, e))
+}
+
+fn mapped_entry_output(device: &str, codec: feedback::Codec, e: &Entry) -> bool {
+    match output_alias(device, codec, e) {
+        Some(name) => output_acts(name, e.kind),
+        None => codec.supports(e),
+    }
 }
 
 /// Which value classes an action does something with (`apply`, `Hub::fast`).
@@ -297,6 +325,7 @@ pub fn echo_led(a: Act) -> bool {
 pub fn act_has_led(a: Act) -> bool {
     use Act as A;
     use crate::sampler_ext::SmpAct;
+    if matches!(a, A::Flx(flx_controls::Action::ScratchPad(_) | flx_controls::Action::SamplerShift(_) | flx_controls::Action::PadSelect) | A::Stub(Stub::PadFxMode(_))) { return true; }
     if let A::Controller(action) = a { return action.shows_state(); }
     if let A::Performance(action) = a { return action.has_led(); }
     if let A::Opus(action) = a { return matches!(action, opus_controls::Action::DeckSelect | opus_controls::Action::LoopToggle); }
@@ -304,7 +333,7 @@ pub fn act_has_led(a: Act) -> bool {
     if matches!(a, A::Keyboard(_)) { return true; }
     matches!(
         a,
-        A::PlayPause | A::Cue | A::Search(_) | A::Slip | A::Quantize | A::QuantizeAll | A::MasterTempo | A::Sync | A::Master | A::KeySync | A::TempoLed(_) | A::AutoLoop | A::Loop4 | A::Reloop | A::LoopIn | A::LoopOut | A::PitchBend(_) | A::PadMode(_) | A::HotCue(_) | A::HotCueDelete(_) | A::BeatJumpPad(_) | A::BeatLoopPad(_) | A::StemPart(_) | A::StemFx(_) | A::StemSolo | A::DrumSwap(_) | A::DrumBank(_) | A::DrumMulti(_) | A::DrumBeat(_) | A::DrumCapture | A::DrumCaptureLength | A::FxOn(..) | A::FxMode(_) | A::FxAuto(_) | A::FxTap(_) | A::FxReleaseOn(_) | A::FxAssign(..) | A::SamplerPad(..) | A::SamplerPadStop(_) | A::Smp(SmpAct::Sync | SmpAct::Master | SmpAct::Quantize | SmpAct::SeqPlay | SmpAct::SeqRec) | A::SamplerCue | A::SeqCall(..) | A::HeadCue | A::XfAssign(_) | A::StemIso | A::Panel(_) | A::Related | A::Stub(Stub::Vinyl) | A::Stub(Stub::Reverse)
+        A::PlayPause | A::Cue | A::Search(_) | A::Slip | A::Quantize | A::QuantizeAll | A::HerculesScratch | A::MasterTempo | A::Sync | A::Master | A::KeySync | A::TempoLed(_) | A::AutoLoop | A::Loop4 | A::Reloop | A::LoopIn | A::LoopOut | A::PitchBend(_) | A::PadMode(_) | A::HotCue(_) | A::HotCueDelete(_) | A::BeatJumpPad(_) | A::BeatLoopPad(_) | A::StemPart(_) | A::StemFx(_) | A::StemSolo | A::DrumSwap(_) | A::DrumBank(_) | A::DrumMulti(_) | A::DrumBeat(_) | A::DrumCapture | A::DrumCaptureLength | A::FxOn(..) | A::FxMode(_) | A::FxAuto(_) | A::FxTap(_) | A::FxReleaseOn(_) | A::FxAssign(..) | A::SamplerPad(..) | A::SamplerPadStop(_) | A::Smp(SmpAct::Sync | SmpAct::Master | SmpAct::Quantize | SmpAct::SeqPlay | SmpAct::SeqRec) | A::SamplerCue | A::SeqCall(..) | A::HeadCue | A::XfAssign(_) | A::StemIso | A::Panel(_) | A::Related | A::Stub(Stub::Vinyl) | A::Stub(Stub::Reverse)
     )
 }
 
@@ -341,6 +370,7 @@ pub enum Stub {
 /// What a function does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
+    Flx(flx_controls::Action),
     Performance(performance::Action),
     Controller(controller_controls::Action),
     Keyboard(keyboard::Action),
@@ -355,6 +385,9 @@ pub enum Act {
     Slip,
     Quantize,
     QuantizeAll,
+    HerculesScratch,
+    TimeModeAll,
+    AutoCueAll,
     MasterTempo,
     Tempo,
     TempoRange,
@@ -544,9 +577,12 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "Reverse", "Reverse", b, true, A::Stub(Stub::Reverse));
     add(t, "", "SlipReverse", "SlipReverse", b, true, A::Stub(Stub::SlipReverse));
     add(t, "", "Vinyl", "Vinyl", b, true, A::Stub(Stub::Vinyl));
+    add(t, "", "Instinct P8 Scratch", "HerculesScratch", b, false, A::HerculesScratch);
     add(t, "", "VinylBrakeSpeed LeftDeck", "VinylAdjustBrake.Left", k7, false, A::Stub(Stub::VinylBrake(0)));
     add(t, "", "VinylBrakeSpeed RightDeck", "VinylAdjustBrake.Right", k7, false, A::Stub(Stub::VinylBrake(1)));
     add(t, "", "Quantize All Decks", "Quantize4", b, false, A::QuantizeAll);
+    add(t, "", "Time Mode All Decks", "TimeMode4", b, false, A::TimeModeAll);
+    add(t, "", "Auto Cue All Decks", "AutoCue4", b, false, A::AutoCueAll);
     add(t, "", "AutoCue", "AutoCue", b, true, A::Stub(Stub::AutoCue));
     add(t, "Tempo", "MasterTempo", "MasterTempo", b, true, A::MasterTempo);
     add(t, "Tempo", "Tempo", "TempoSlider", k7, true, A::Tempo);
@@ -848,6 +884,7 @@ fn build_registry() -> Vec<Func> {
     rx3_controls::register(&mut add);
     controller_controls::register(&mut add);
     performance::register(&mut add);
+    flx_controls::register(&mut add);
     keyboard::register(&mut add);
     opus_controls::register(&mut add);
     v
@@ -932,7 +969,7 @@ pub enum Param {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
-    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64 },
+    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
     /// A device came or went.
@@ -997,6 +1034,7 @@ impl OutState {
 
 #[derive(Default)]
 struct MappingSource {
+    builtin: Option<crate::midi_csv::TrialProfile>,
     factory: Option<PathBuf>,
     user: Option<(PathBuf, bool)>, // path and whether it came from AlphaTheta rekordbox
 }
@@ -1006,6 +1044,8 @@ pub struct Device {
     pub name: String,
     input_id: String,
     feedback: feedback::Codec,
+    flx_layout: Option<Mutex<flx_controls::Layout>>,
+    flx_selecting: [AtomicBool; 4],
     pub map: Mutex<MidiMap>,
     /// A trial temporarily replaces only this connected port's map.
     profile_original: Mutex<Option<MidiMap>>,
@@ -1056,6 +1096,8 @@ impl Device {
             name: name.to_string(),
             input_id,
             feedback: feedback::Codec::for_port(name),
+            flx_layout: flx_controls::layout_for(name).map(Mutex::new),
+            flx_selecting: Default::default(),
             map: Mutex::new(map),
             profile_original: Mutex::new(None),
             factory,
@@ -1092,9 +1134,10 @@ impl Device {
 
     fn reindex_map(&self, m: &mut MidiMap, offs: &[([u8; 3], i32)]) {
         let reg = registry();
-        m.tag_inputs(|name| reg.tag(name));
+        let flx = self.flx_layout.as_ref().map(|l| *l.lock());
+        m.tag_inputs(|name| flx.and_then(|l| l.tag(reg, name)).unwrap_or_else(|| reg.tag(name)));
         for input in m.inputs.iter_mut().flatten().filter(|input| input.tag == 0) {
-            if let Some(alias) = controller_controls::color_alias(&self.name, &input.e) { input.tag = reg.tag(alias); }
+            if let Some(alias) = imported_action(&self.name, &input.e) { input.tag = reg.tag(alias); }
         }
         let opus = crate::midi_csv::trial_profile(&self.name) == Some(crate::midi_csv::TrialProfile::OpusQuad);
         if opus {
@@ -1119,9 +1162,12 @@ impl Device {
             named.jog_interval = Duration::from_millis(ms as u64);
         }
         for o in &m.outputs {
-            let alias = opus.then(|| opus_controls::native_alias(o)).flatten().or_else(|| controller_controls::color_alias(&self.name, o));
-            let tag = reg.tag(alias.unwrap_or(&o.name));
-            if alias.is_none() && !self.feedback.supports(o) { continue; }
+            let alias = output_alias(&self.name, self.feedback, o);
+            let flx_tag = flx.and_then(|l| l.tag(reg, &o.name));
+            let tag = flx_tag.unwrap_or_else(|| reg.tag(alias.unwrap_or(&o.name)));
+            if flx_tag.is_some() {
+                if !reg.get(tag).is_some_and(|f| output_acts(&f.name, o.kind)) { continue; }
+            } else if !alias.map_or_else(|| self.feedback.supports(o), |name| output_acts(name, o.kind)) { continue; }
             // A deck's segmented and continuous meters share one update and queue lock.
             let group = if channel_segment_threshold(&o.name).is_some() {
                 Some("ChannelLevel")
@@ -1150,6 +1196,10 @@ impl Device {
         }
     }
 
+    pub(crate) fn automatic_profile(&self) -> Option<crate::midi_csv::TrialProfile> {
+        self.source.lock().builtin
+    }
+
     pub fn profile_trial_active(&self) -> bool {
         self.profile_original.lock().is_some()
     }
@@ -1167,6 +1217,7 @@ impl Device {
     pub fn mapping_summary(&self) -> String {
         let source = self.source.lock();
         let mut origins = Vec::new();
+        if let Some(profile) = source.builtin { origins.push(format!("built-in {} (experimental)", profile.model())); }
         if let Some(path) = &source.factory { origins.push(format!("factory {}", path.display())); }
         if let Some((path, native)) = &source.user {
             origins.push(format!("{} {}", if *native { "AlphaTheta rekordbox" } else { "recordbox override" }, path.display()));
@@ -1487,6 +1538,7 @@ pub struct Hub {
     /// Where the user's mappings are kept: `<data folder>/MidiMappings`.
     pub user_dir: PathBuf,
     factory_dirs: Vec<PathBuf>,
+    setup: Mutex<setup::AutoSetup>,
     native_user_dirs: Vec<PathBuf>,
     /// A physical release belongs to the audio loaded at the time of the press.
     cue_preview: [Mutex<Option<Preview>>; 4],
@@ -1541,6 +1593,7 @@ impl Hub {
             ctx: Mutex::new(None),
             user_dir,
             factory_dirs: crate::midi_csv::factory_dirs(),
+            setup: Default::default(),
             native_user_dirs: crate::midi_csv::native_user_dirs(),
             cue_preview: Default::default(),
             hot_preview: Default::default(),
@@ -1573,12 +1626,21 @@ impl Hub {
     }
 
     fn factory_mapping(&self, device: &str) -> Option<(PathBuf, Vec<u8>)> {
-        self.factory_dirs.iter().find_map(|dir| {
+        let folder = self.setup.lock().folder.clone();
+        let find = |dir: &PathBuf, selected: bool| {
             let path = crate::midi_csv::factory_file(dir, device)?;
             let bytes = crate::midi_csv::read_file(&path).ok()?;
-            let csv = crate::midi_csv::CsvFile::parse(&bytes).ok()?;
+            let csv = if selected {
+                crate::midi_csv::parse_mapping(&bytes).ok()?
+            } else {
+                // The installed application may have additional row kinds. Keep loading
+                // its recognized entries, as we did before the optional folder existed.
+                crate::midi_csv::CsvFile::parse(&bytes).ok()?
+            };
             crate::midi_csv::factory_matches(device, &csv.device).then_some((path, bytes))
-        })
+        };
+        folder.as_ref().and_then(|dir| find(dir, true))
+            .or_else(|| self.factory_dirs.iter().find_map(|dir| find(dir, false)))
     }
 
     /// Factory rows plus one user delta. A first connection never creates a local file.
@@ -1590,7 +1652,11 @@ impl Hub {
 
     fn load_map_source(&self, device: &str) -> (MidiMap, MappingSource) {
         let (factory_path, factory) = self.factory_mapping(device).unzip();
-        let mut source = MappingSource { factory: factory_path, user: None };
+        let builtin = if factory.is_none() && self.setup.lock().use_builtin {
+            crate::midi_csv::trial_profile(device)
+        } else { None };
+        let base = factory.as_deref().or_else(|| builtin.map(|p| p.csv()));
+        let mut source = MappingSource { builtin, factory: factory_path, user: None };
         let local = self.user_file(device);
         let legacy = || crate::midi_csv::legacy_file(&self.user_dir, device).filter(|path| *path != local);
         let native = || crate::midi_csv::native_user_files(&self.native_user_dirs, device);
@@ -1601,17 +1667,18 @@ impl Hub {
             if let Ok(data) = crate::midi_csv::read_file(&path) {
                 let Ok(csv) = crate::midi_csv::validate_import(device, &data) else { continue };
                 if own && crate::midi_csv::bare_header(&csv) { continue; }
-                if let Ok(map) = MidiMap::load(device, factory.as_deref(), Some(&data)) {
+                if let Ok(map) = MidiMap::load(device, base, Some(&data)) {
                     source.user = Some((path, !own));
                     return (map, source);
                 }
             }
         }
-        (MidiMap::load(device, factory.as_deref(), None).unwrap_or_else(|_| MidiMap::new(device)), source)
+        (MidiMap::load(device, base, None).unwrap_or_else(|_| MidiMap::new(device)), source)
     }
 
     pub fn export_file(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        crate::midi_csv::atomic_write(path, bytes, false, self.factory_dirs.iter().chain(&self.native_user_dirs))
+        let folder = self.setup.lock().folder.clone();
+        crate::midi_csv::atomic_write(path, bytes, false, folder.iter().chain(&self.factory_dirs).chain(&self.native_user_dirs))
     }
 
     pub fn write_override(&self, device: &str, bytes: &[u8]) -> std::io::Result<()> {
@@ -1628,7 +1695,8 @@ impl Hub {
             if !saved.ends_with(b"\n") { saved.extend_from_slice(b"\r\n"); }
             saved.extend_from_slice(b"# recordbox local override\r\n");
         }
-        crate::midi_csv::atomic_write(&path, &saved, true, self.factory_dirs.iter().chain(&self.native_user_dirs))?;
+        let folder = self.setup.lock().folder.clone();
+        crate::midi_csv::atomic_write(&path, &saved, true, folder.iter().chain(&self.factory_dirs).chain(&self.native_user_dirs))?;
         if let Some(controller) = controller.as_ref() {
             controller.source.lock().user = Some((path, false));
         }
@@ -1868,7 +1936,8 @@ impl Hub {
             let name = registry().get(ev.tag).map(|f| f.name.as_str()).unwrap_or("unknown");
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
         });
-        let _ = self.tx.send(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq });
+        let rx3 = registry().get(ev.tag).filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
+        let _ = self.tx.send(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3 });
         self.wake();
     }
 
@@ -2384,6 +2453,7 @@ fn jog_scratch(hub: &Hub, n: usize, out: JogOut, input: JogInput) {
 
 /// MIDI state of the app (a field of `App`).
 pub struct MidiState {
+    flx: flx_controls::State,
     controller: controller_controls::State,
     pub hub: Option<Arc<Hub>>,
     rx: Option<crossbeam_channel::Receiver<UiEvent>>,
@@ -2413,7 +2483,7 @@ pub struct MidiState {
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { controller: Default::default(), hub: None, rx: None, _keeper: None, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], rx3: Default::default() }
+        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], rx3: Default::default() }
     }
 }
 
@@ -2434,6 +2504,7 @@ fn start(app: &mut App) {
         return;
     }
     let (hub, rx) = Hub::new(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), !app.deck_options.disable_play);
+    hub.set_auto_setup(&app.prefs.midi);
     hub.routing.lock().performance = app.performance();
     *hub.snap.lock() = snapshot(app);
     *hub.ctx.lock() = Some(app.ctx.clone());
@@ -2573,6 +2644,7 @@ pub fn poll(app: &mut App) {
         start(app);
     }
     let Some(hub) = app.midi.hub.clone() else { return };
+    flx_controls::sync_layouts(&app.prefs.pads, &hub);
     hub.ui_seen_ms.store(hub.born.elapsed().as_millis() as u64, Relaxed);
     let have = !hub.devices.lock().is_empty();
     let pending = app.midi.rx.as_ref().map(|r| !r.is_empty()).unwrap_or(false);
@@ -2597,6 +2669,7 @@ pub fn poll(app: &mut App) {
         app.midi.last_iso[n] = iso;
     }
     apply_pending(app, &hub);
+    flx_controls::finish_scratch(app);
     for n in 0..app.deck_count().min(4) as usize {
         if hub.takeover.lock()[n].take_notice() {
             tempo_status(app, "Move Tempo Slider to the current BPM value.", false);
@@ -2640,10 +2713,10 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                     crate::ui_midi::learn_message(app, &d.name, msg);
                 }
             }
-            UiEvent::Control { device, tag, deck, val, fast_done, seq } => {
+            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3 } => {
                 if let Some(f) = registry().get(tag) {
                     app.midi.handled += 1;
-                    apply(app, hub, &device, f, deck, val, fast_done, seq);
+                    apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), true);
                 }
             }
         }
@@ -2730,6 +2803,19 @@ fn select_browse_row(app: &mut App, row: usize) {
     app.scroll_to_selected = true;
 }
 
+fn load_from_browser(app: &mut App, hub: &Hub, device: &str, n: u8, instant_doubles: bool) {
+    if app.deck_options.disable_load { return; }
+    let double = instant_doubles && hub.device(device).is_some_and(|dev| {
+        let mut at = dev.load_at.lock();
+        let previous = &mut at[usize::from(n)];
+        let hit = previous.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+        *previous = if hit { None } else { Some(Instant::now()) };
+        hit
+    });
+    if double { inst_doubles(app, n); }
+    else if let Some(id) = controller_controls::selected(app) { app.with_deck(n, |a| a.load_track_here(id)); }
+}
+
 fn tree_forward(app: &mut App) -> bool {
     let View::Playlist(id) = app.view else { return false };
     let filter = crate::browser_ext::PlaylistTreeFilter::new(app);
@@ -2794,8 +2880,15 @@ fn finish_double(app: &mut App) {
 /// the engine side.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64) {
+    let origin = if matches!(f.act, Act::Rx3(_)) { hub.device(device).as_ref().map(rx3_controls::Origin::capture) } else { None };
+    apply_event(app, hub, device, f, deck, val, fast_done, seq, origin.as_ref(), false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<&rx3_controls::Origin>, from_midi: bool) {
     if let Act::Rx3(action) = f.act {
-        if action.handle_report(app, device, deck, val) { return; }
+        if !matches!(val, Val::On(false, _)) && rx3.is_some_and(|source| !source.current()) { return; }
+        if action.handle_report(app, rx3, deck, val) { return; }
     }
     let press = matches!(val, Val::On(true, _));
     let release = matches!(val, Val::On(false, _));
@@ -2838,12 +2931,14 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
         n
     };
     let ni = n as usize;
+    if press { flx_controls::selected(hub, device, n, f.act); }
     match f.act {
+        Act::Flx(action) => action.apply(app, hub, device, n, val),
         Act::Controller(action) => action.apply(app, device, n, val),
         Act::Performance(action) => action.apply(app, n, val),
         Act::Keyboard(action) => action.apply(app, n, val),
         Act::Opus(action) => action.apply(app, n, val),
-        Act::Rx3(action) => action.apply(app, hub, device, n, val, fast_done),
+        Act::Rx3(action) => action.apply(app, hub, rx3, n, val, fast_done),
         Act::PlayPause => {
             if press {
                 if fast_done {
@@ -2933,6 +3028,12 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
                 app.save_prefs();
             }
         }
+        Act::HerculesScratch => {
+            if press {
+                let enabled = !hub.vinyl[..2].iter().all(|state| state.load(Relaxed));
+                for state in &hub.vinyl[..2] { state.store(enabled, Relaxed); }
+            }
+        }
         Act::QuantizeAll => {
             if press {
                 let on = !app.prefs.quantize;
@@ -2941,6 +3042,18 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
                 app.save_prefs();
             }
         }
+        Act::TimeModeAll if press => {
+            let mode = u8::from(app.prefs.deck.player_time_mode[ni] == 0);
+            app.prefs.deck.player_time_mode.fill(mode);
+            app.save_prefs();
+        }
+        Act::AutoCueAll if press => {
+            let on = !crate::prefs_bridge::auto_cue_on(app, n);
+            app.prefs.rb.auto_cue_deck.fill(on);
+            app.save_prefs();
+            app.toast(if on { "AUTO CUE ON" } else { "AUTO CUE OFF" });
+        }
+        Act::TimeModeAll | Act::AutoCueAll => {}
         Act::MasterTempo => {
             if press {
                 app.with_deck(n, |a| a.toggle_master_tempo());
@@ -3224,10 +3337,12 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
                 if fx.params.single {
                     if s == 0 {
                         fx.params.one.on = !fx.params.one.on;
+                        fx.hardware_slots[3] = from_midi && fx.params.one.on;
                     }
                 } else {
                     let sl = &mut fx.params.slots[s as usize % 3];
                     sl.on = !sl.on;
+                    fx.hardware_slots[s as usize % 3] = from_midi && sl.on;
                 }
             }
         }
@@ -3316,6 +3431,7 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
                 let fx = &mut app.px.fx[u as usize % 2];
                 let k = fx.release_kind as usize % 3;
                 fx.params.release = press.then_some((k as u8, crate::fx::RELEASE_BEATS[fx.release_idx[k].min(crate::fx::RELEASE_BEATS.len() - 1)]));
+                if from_midi { fx.hardware_release = fx.params.release; }
             }
         }
         Act::FxSelectTarget(target) => {
@@ -3331,6 +3447,7 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
         }
         Act::CfxColor(ch) => {
             if let Some(p) = unit {
+                app.px.fxx.hardware_color[ch as usize] = from_midi && p != 0.5;
                 if ch as usize == crate::fx::SAMPLER {
                     app.px.sampler.cfx_color = p;
                 } else {
@@ -3521,25 +3638,11 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
             }
         }
         Act::Load => {
-            if press && !app.deck_options.disable_load {
-                // The DDJ-400 and DDJ-FLX4: a second press within 300 ms is Instant Doubles.
-                let double = (device.contains("DDJ-400") || device.contains("DDJ-FLX4") || matches!(crate::midi_csv::trial_profile(device), Some(crate::midi_csv::TrialProfile::Grv6 | crate::midi_csv::TrialProfile::OpusQuad)))
-                    && hub.device(device).map(|d| {
-                        let mut at = d.load_at.lock();
-                        let hit = at[ni].map(|t| t.elapsed() < Duration::from_millis(300)).unwrap_or(false);
-                        at[ni] = if hit { None } else { Some(Instant::now()) };
-                        hit
-                    }).unwrap_or(false);
-                if double {
-                    inst_doubles(app, n);
-                } else {
-                    if app.list_dirty {
-                        app.rebuild_list();
-                    }
-                    if let Some(id) = app.anchor_id.filter(|id| app.list.contains(id)) {
-                        app.with_deck(n, |a| a.load_track_here(id));
-                    }
-                }
+            if press {
+                // These controllers use a second LOAD press on the same deck for Instant Doubles.
+                let double = matches!(crate::midi_csv::imported_model(device), Some("DDJ-400" | "DDJ-FLX4" | "XDJ-RR" | "XDJ-RX2"))
+                    || matches!(crate::midi_csv::trial_profile(device), Some(crate::midi_csv::TrialProfile::Grv6 | crate::midi_csv::TrialProfile::OpusQuad));
+                load_from_browser(app, hub, device, n, double);
             }
         }
         Act::InstDoubles => {
@@ -3639,6 +3742,7 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
         }
         Act::CfxCenter(ch) => {
             if press {
+                app.px.fxx.hardware_color[ch as usize] = false;
                 app.px.cfx_color[(ch as usize).min(4)] = 0.5;
             }
         }
@@ -3831,7 +3935,17 @@ pub fn stub(app: &mut App, hub: &Arc<Hub>, s: Stub, deck: u8, val: Val) {
         // PAD FX: pad mode of bank 1 / 2; a pad held; beat value up / down.
         Stub::PadFxMode(bank) => {
             if press {
-                app.with_deck(deck, |a| a.set_pad_mode(crate::pads::PadMode::PadFx));
+                app.with_deck(deck, |a| {
+                    if a.set_pad_mode(crate::pads::PadMode::PadFx) {
+                        let ni = usize::from(deck);
+                        let selected = bank.saturating_sub(1).min(1);
+                        if a.prefs.fx.padfx.bank[ni] != selected {
+                            crate::ui_padfx::stop_deck(a, ni);
+                            a.prefs.fx.padfx.bank[ni] = selected;
+                            a.save_prefs();
+                        }
+                    }
+                });
                 note(app, format!("PadFxMode {bank} deck {}", deck + 1));
             }
         }
@@ -4002,7 +4116,9 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
     let drum_slots: [_; crate::groove::DECKS] = std::array::from_fn(|_| std::cell::OnceCell::new());
     let drum_beats: [_; crate::groove::DECKS] = std::array::from_fn(|_| std::cell::OnceCell::new());
     let (seq_playing, seq_rec, seq_cur) = crate::sampler::SAMPLER.try_lock().and_then(|g| g.as_ref().map(|e| (e.seq.playing, e.seq.rec, e.seq.current()))).unwrap_or((false, false, 0));
+    let hercules_samples = std::cell::OnceCell::new();
     for dev in devs {
+        let hercules = hercules::Model::from_profile(crate::midi_csv::trial_profile(&dev.name));
         dev.set_named("FX1BeatMultiplier", 0, |_| feedback::grv6_fx_beat(&app.px.fx[0].params));
         for (tag, deck) in dev.out_keys() {
             let Some(f) = reg.get(tag) else { continue };
@@ -4016,6 +4132,8 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
             let m = app.px.mix[ni];
             let pad_mode = app.px.pad_mode[ni];
             let led = match f.act {
+                Act::Flx(action) => match action.led(app, &dev, n) { Some(lit) => lit, None => continue },
+                Act::Stub(Stub::PadFxMode(bank)) => on(pad_mode == crate::pads::PadMode::PadFx.code() && app.prefs.fx.padfx.bank[ni].min(1) + 1 == bank),
                 Act::Controller(action) if action.shows_state() => on(action.led(app, n)),
                 Act::Performance(action) => match action.led(app, d.loaded) { Some(lit) => on(lit), None => continue },
                 Act::Keyboard(action) => action.led(app, n, d.loaded),
@@ -4027,6 +4145,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::Slip => on(d.slip),
                 Act::Quantize => on(if n == app.px.active { app.prefs.quantize } else { app.px.parked_quantize[ni] }),
                 Act::QuantizeAll => on(app.prefs.quantize),
+                Act::HerculesScratch => on(hub.vinyl[..2].iter().all(|state| state.load(Relaxed))),
                 Act::MasterTempo => on(dk.x.master_tempo),
                 Act::Sync => on(dk.x.beat_sync),
                 Act::Master => on(app.px.master == n && !app.sampler_is_master()),
@@ -4078,7 +4197,16 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::FxAssign(u, ch) => on(app.px.fx[u as usize % 2].params.assign[(ch as usize).min(crate::fx::CHANNELS - 1)]),
                 Act::SamplerPad(pad, _) | Act::SamplerPadStop(pad) => {
                     let p = pad as usize + if n % 2 == 1 && app.sampler_pads() > 8 { 8 } else { 0 };
-                    on(app.sampler_loaded(app.prefs.sampler.bank.min(3) as usize * 16 + p))
+                    let bank = usize::from(app.prefs.sampler.bank.min(3));
+                    let loaded = app.sampler_loaded(bank * 16 + p);
+                    if let Some(model) = hercules {
+                        let Some(states) = hercules_samples.get_or_init(|| {
+                            crate::sampler::SAMPLER.try_lock().map(|g| std::array::from_fn::<_, 16, _>(|pad| {
+                                g.as_ref().map_or((false, false), |e| (e.slot_state(pad, bank).0, e.slot_pending(pad, bank)))
+                            }))
+                        }) else { continue };
+                        model.sampler_led(loaded, states[p])
+                    } else { on(loaded) }
                 }
                 Act::Smp(crate::sampler_ext::SmpAct::Sync) => on(app.prefs.sampler.sync),
                 Act::Smp(crate::sampler_ext::SmpAct::Master) => on(app.px.sampler.master),

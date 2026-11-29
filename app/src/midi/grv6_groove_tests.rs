@@ -593,6 +593,18 @@ fn check_new_groove_controls(app: &mut App) {
         );
     }
 
+    // A plain custom binding can queue a press/release before a Fast pad delivers its new press.
+    let slow_map = MidiMap::load("Plain", None, Some(b"@file,1,Plain\nDrumRoll1_8,,Button,9047,0,1,2,3,,,,,,,\n")).unwrap();
+    let slow = Device::mapped("Plain", "Plain".into(), slow_map, false, None);
+    let plain = |down| replay.hub.input_message(&slow, [0x90, 0x47, if down { 127 } else { 0 }], 0.0, 0, 0);
+    plain(true);
+    plain(false);
+    replay.send([0x90, 0x04, 127]);
+    replay.feedback(app);
+    assert_eq!(active_drum_pad(0), Some(Roll(8)), "queued edges must not cancel a newer fast press");
+    replay.send([0x90, 0x04, 0]);
+    replay.feedback(app);
+
     replay.send([0x90, 0x04, 127]);
     replay.send([0x90, 0x33, 127]);
     replay.send([0x93, 0x06, 127]);

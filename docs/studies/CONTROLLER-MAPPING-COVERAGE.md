@@ -13,10 +13,16 @@ The first command explains individual rows. The second produces a JSON array of 
 
 ## Factory maps and optional profiles
 
-The 15 supplied files cover 11 distinct mapping bodies. Each of the OPUS-QUAD, XDJ-AZ, XDJ-RR and XDJ-RX2 pairs has identical bytes following the first line. Their header names describe alternate primary MIDI port labels. The original file and port name remain visible in MIDI settings. XDJ-AN has its own two-deck mapping and is matched by its own name.
+The 19 supplied files cover 15 distinct mapping bodies. Each of the OPUS-QUAD, XDJ-AZ, XDJ-RR and XDJ-RX2 pairs has identical bytes following the first line. Their header names describe alternate primary MIDI port labels. The original file and port name remain visible in MIDI settings. XDJ-AN has its own two-deck mapping and is matched by its own name.
 
-The optional DDJ-GRV6, XDJ-RX3 and OPUS-QUAD profiles use independently documented controls. Trying one temporarily replaces the effective map for that connection. Imported factory files can select different pad modes and jog encodings. Compare the imported map with its own coverage report before trying a profile.
+In PERFORMANCE, open **MIDI → Controller setup**, or use **Preferences → Controller → Mixer → Controller setup**. Choose the folder containing the original `.midi.csv` files. You can inspect its filenames and headers offline. Reconnect a controller after changing setup. The chooser works with Windows, macOS and Linux primary port labels.
 
+On connection recordbox reads a matching file from the selected folder first, then tries installed factory mappings. If both are unavailable and automatic built-in profiles are enabled, it loads a matching test profile. The saved recordbox MIDI Learn delta or the imported AlphaTheta user delta takes priority over that base. The active input shows its sources. The selected factory folder is read-only. A secondary MIDI port or an ambiguous pair of input names never selects a built-in profile. A physical controller can require a USB mode selection in its own utilities.
+
+The built-in pilot mappings cover DDJ-200, DDJ-400, DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules DJControl Instinct P8 and Hercules DJControl Inpulse 200 (original). Each is independently authored from public MIDI commands. A local factory map can expose additional modes and encodings. The Hercules guide lists the USB and feedback checks for each unit. [Hercules test profiles](HERCULES-MIDI.md)
+
+- DDJ-200 and 400 provide two-deck USB transport, jogs, mixer and Hot Cues. The DDJ-400 also has browser selection, track loading, loop controls and the documented channel-meter MIDI outputs. The DDJ-400 LED brightness and meter calibration require a unit. DDJ-200 computer control is over USB. Its manufacturer lists the Transition FX button as unused in the rekordbox desktop workflow. [DDJ-200 MIDI list](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-200/DDJ-200_MIDI_Message_List_E2.pdf) · [DDJ-400 MIDI list](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-400/DDJ-400_MIDI_Message_List_E1.pdf)
+- DDJ-800 and 1000 switch to general MIDI for other DJ software. Close AlphaTheta rekordbox, select the connected USB input and choose a four-deck PERFORMANCE layout for all deck layers. The manufacturer's Utilities instructions describe forcing general MIDI mode using the lit SLIP REVERSE button. [DDJ-800 manual, pp. 83–85](https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-800/DDJ-800_DRI1577A_manual.pdf#page=83) · [DDJ-1000 manual, p. 26](https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-1000/DDJ-1000_DRI1516A_manual.pdf#page=26)
 - DDJ-GRV6 includes single-color pads and five meter segments per channel. Drum Roll and shifted Trans apply to the drum bus. Shift with the forward release lever is unassigned in the published table. The imported file additionally lists hardware preferences whose output encodings require verification. [GRV6 guide](DDJ-GRV6.md)
 - XDJ-RX3 includes hardware browsing, two loop/jump banks, slip loops, Release FX and four MIDI deck layers. The numbers on the touchscreen switch deck layers. Its native mappings and the optional profile offer different pad assignments. [RX3 guide](XDJ-RX3.md)
 - OPUS-QUAD includes four-deck transport, browsing, cue monitoring, Beat FX timing and independent jog feedback. Its supplied 7-bit jog rows and manufacturer load-illumination addresses are documented separately. [OPUS-QUAD guide](OPUS-QUAD.md)
@@ -24,3 +30,7 @@ The optional DDJ-GRV6, XDJ-RX3 and OPUS-QUAD profiles use independently document
 - An FLX6 export contains eight read-only indicator slots without a function name. recordbox preserves those exact lines when reading and round-tripping the map. The coverage report counts them separately. They do not send messages.
 
 [Feedback formats and hardware checks](CONTROLLER-FEEDBACK.md)
+
+The RR/RX2 and DDJ-200/400 guide distinguishes startup modes, native file aliases and host-side controls. [RR, RX2, DDJ-200 and DDJ-400](XDJ-RR-RX2-DDJ-200-400.md)
+
+Factory FLX imports include FLX2, FLX4, FLX6 and FLX10. The device guide covers rotary actions, per-bank pads and the limits of software feedback. [DDJ-FLX controller guide](DDJ-FLX.md)

@@ -292,8 +292,12 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     let rx = controller("XDJ-RX3", include_bytes!("../profiles/XDJ-RX3.csv"));
     let op = controller("OPUS-QUAD", include_bytes!("../profiles/OPUS-QUAD.csv"));
     let grv = controller("DDJ-GRV6", include_bytes!("../profiles/DDJ-GRV6.csv"));
+    let ddj800 = controller("DDJ-800", include_bytes!("../profiles/DDJ-800.csv"));
+    let ddj1000 = controller("DDJ-1000", include_bytes!("../profiles/DDJ-1000.csv"));
     let (hub, events) = Hub::new(app.player.decks.clone(), crate::db::data_dir(), false);
-    hub.devices.lock().extend([rx.clone(), op.clone(), grv.clone()]);
+    hub.devices
+        .lock()
+        .extend([rx.clone(), op.clone(), grv.clone(), ddj800.clone(), ddj1000.clone()]);
     let tick = |app: &mut crate::app::App| {
         *hub.snap.lock() = snapshot(app);
         leds(app, &hub);
@@ -302,6 +306,11 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     };
     let [rx_empty, _, _] = tick(&mut app);
     assert!(rx_empty.windows(2).any(|w| w == [[0xbb, 4, 127], [0xbb, 0x24, 127]]));
+    for device in [&ddj800, &ddj1000] {
+        let out = drain(device);
+        assert!(out.contains(&[0x90, 0x5b, 0]));
+        assert!(out.contains(&[0x90 + app.px.master, 0x59, 127]));
+    }
     let decoded = audio();
     app.deck.track = Some(
         app.db
@@ -325,6 +334,12 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     app.px.fx[0].set_kind(0, crate::fx::Kind::Delay);
     app.px.fx[0].set_index(0, 4); // 3/4 beats
     let [r, o, g] = tick(&mut app);
+    for device in [&ddj800, &ddj1000] {
+        let out = drain(device);
+        assert!(out.windows(2).any(|p| p == [[0xb0, 0x14, 2], [0xb0, 0x34, 44]]));
+        assert!(out.windows(2).any(|p| p == [[0xb0, 0x17, 1], [0xb0, 0x37, 22]]));
+        assert!(out.contains(&[0x90, 0x5b, 1]) && out.contains(&[0x97, 0, 34]) && out.contains(&[0x98, 0, 34]));
+    }
     for pair in [[[0xbb, 0, 2], [0xbb, 0x20, 44]], [[0xbb, 4, 1], [0xbb, 0x24, 22]]] {
         assert!(r.windows(2).any(|w| w == pair), "missing RX3 pair {pair:?}");
     }
@@ -392,6 +407,11 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
             "unchanged state re-sent {packets:?}"
         );
     }
+    app.toggle_beat_sync();
+    leds(&mut app, &hub);
+    for device in [&ddj800, &ddj1000] {
+        assert!(drain(device).contains(&[0x90, 0x5a, if app.deck.x.beat_sync { 127 } else { 0 }]));
+    }
     // Use the same retiring-worker path as a physical endpoint, with a CPU-only sink.
     rx.alive.store(false, Relaxed);
     let mut closing = Vec::new();
@@ -406,6 +426,11 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     let [_, o, g] = tick(&mut app);
     assert!(o.contains(&[0xbb, 4, 0]) && o.contains(&[0xbb, 0, 0]) && o.contains(&[0x90, 0x51, 0]));
     assert!(g.contains(&[0xbf, 0, 0]) && g.contains(&[0xb0, 2, 0]));
+    for device in [&ddj800, &ddj1000] {
+        let out = drain(device);
+        assert!(out.contains(&[0x90, 0x5b, 0]));
+        assert!(out.windows(2).any(|p| p == [[0xb0, 0x17, 127], [0xb0, 0x37, 127]]));
+    }
 
     // The AN export requests a browser refresh by a CC press. Refresh the current
     // library view, keeping the other deck mappings and stored catalog intact.

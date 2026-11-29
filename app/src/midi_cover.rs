@@ -175,6 +175,10 @@ fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
                 _ => {}
             }
         }
+        if midi_csv::imported_model(&csv.device) == Some("DDJ-200")
+            && matches!((row.name.as_str(), row.input[0]), ("TransitionFX", Some(0x9659)) | ("PhraseSync", Some(0x965a))) {
+            write!(out, "  (DDJ-200 operating instructions list the TRANSITION FX button as unused with rekordbox dj)")?;
+        }
         if !has_input && !has_output {
             unassigned += 1;
             write!(out, "  no assigned codes")?;

@@ -1,25 +1,37 @@
 //! Imported FLX performance controls. The FLX10 sends numbered banks. Its
 //! manual lists their defaults, and the Pad Editor can reassign each bank.
-use super::{Act, App, Hub, Led, Registry, Tab, Val, T_BUTTON, T_PAD};
+use super::{Act, App, Device, Hub, Led, Registry, Tab, Val, T_BUTTON, T_PAD};
 use crate::pads::{PadMode, PadsPrefs};
 use crate::ui_sampler::SlotPrefs;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering::Relaxed},
+    Arc,
+};
 
-const DEFAULTS: [&str; 8] = ["HotCue", "PadFx1", "BeatJump", "Sampler", "Keyboard", "PadFx2", "BeatLoop", "KeyShift"];
+#[cfg(test)]
+mod tests;
+
+const DEFAULTS: [&str; 8] = [
+    "HotCue", "PadFx1", "BeatJump", "Sampler", "Keyboard", "PadFx2", "BeatLoop", "KeyShift",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Layout([Option<&'static str>; 8]);
 
 impl Default for Layout {
-    fn default() -> Self { Self(DEFAULTS.map(Some)) }
+    fn default() -> Self {
+        Self(DEFAULTS.map(Some))
+    }
 }
 
 impl Layout {
     fn from_prefs(prefs: &PadsPrefs) -> Self {
         let assigned = prefs.editor_modes.get(usize::from(prefs.editor_assign.min(1)));
-        Self(std::array::from_fn(|i| match assigned.and_then(|a| a.get(i)).map(String::as_str) {
-            None | Some("") => Some(DEFAULTS[i]),
-            Some(name) => DEFAULTS.iter().copied().find(|known| name.eq_ignore_ascii_case(known)),
+        Self(std::array::from_fn(|i| {
+            match assigned.and_then(|a| a.get(i)).map(String::as_str) {
+                None | Some("") => Some(DEFAULTS[i]),
+                Some(name) => DEFAULTS.iter().copied().find(|known| name.eq_ignore_ascii_case(known)),
+            }
         }))
     }
 
@@ -28,14 +40,33 @@ impl Layout {
     pub(super) fn tag(self, reg: &Registry, name: &str) -> Option<u32> {
         let (name, shift) = name.strip_suffix("+Shift").map_or((name, false), |n| (n, true));
         let (command, suffix) = name.rsplit_once("PadMode")?;
-        let [number @ b'1'..=b'8'] = *suffix.as_bytes() else { return None };
-        let Some(mode) = self.0[usize::from(number - b'1')] else { return Some(0) };
-        if command.is_empty() { return Some(if shift { 0 } else { reg.tag(mode) }); }
-        if let Some(pad) = command.strip_prefix("PAD").and_then(|n| n.strip_suffix('_')).and_then(|n| n.parse::<u8>().ok()) {
-            let limit = if matches!(mode, "Sampler" | "Keyboard" | "KeyShift" | "BeatJump") { 8 } else { 16 };
+        let [number @ b'1'..=b'8'] = *suffix.as_bytes() else {
+            return None;
+        };
+        let Some(mode) = self.0[usize::from(number - b'1')] else {
+            return Some(0);
+        };
+        if command.is_empty() {
+            return Some(if shift { 0 } else { reg.tag(mode) });
+        }
+        if let Some(pad) = command
+            .strip_prefix("PAD")
+            .and_then(|n| n.strip_suffix('_'))
+            .and_then(|n| n.parse::<u8>().ok())
+        {
+            let limit = if matches!(mode, "Sampler" | "Keyboard" | "KeyShift" | "BeatJump") {
+                8
+            } else {
+                16
+            };
             // FLX10 documents shift for Hot Cue deletion and Sampler stop/load.
             // The Keyboard delete gestures published for GRV6 are model-specific.
-            if !(1..=limit).contains(&pad) || shift && !matches!(mode, "HotCue" | "Sampler") { return Some(0); }
+            if !(1..=limit).contains(&pad) || shift && !matches!(mode, "HotCue" | "Sampler") {
+                return Some(0);
+            }
+            if shift && mode == "Sampler" {
+                return Some(reg.tag(&format!("FlxSamplerStopOrLoad{pad}")));
+            }
             let modifier = if shift { "+Shift" } else { "" };
             return Some(reg.tag(&format!("PAD{pad}_{mode}{modifier}")));
         }
@@ -54,14 +85,46 @@ impl Layout {
 }
 
 pub(super) fn layout_for(port: &str) -> Option<Layout> {
-    (crate::midi_csv::imported_model(port) == Some("DDJ-FLX10")).then(Layout::default)
+    crate::midi_csv::factory_matches(port, "DDJ-FLX10").then(Layout::default)
+}
+
+pub(super) fn remap_offs(dev: &Device, map: &crate::midi_map::MidiMap, old: Option<Layout>) -> Vec<([u8; 3], i32)> {
+    let (Some(old), Some(layout)) = (old, &dev.flx_layout) else {
+        return vec![];
+    };
+    let new = *layout.lock();
+    if old == new || !dev.has_output() {
+        return vec![];
+    }
+    let reg = super::registry();
+    let mut offs = Vec::new();
+    for row in &map.outputs {
+        let Some(tag) = old.tag(reg, &row.name).filter(|&tag| tag != 0) else {
+            continue;
+        };
+        if new.tag(reg, &row.name) == Some(tag) {
+            continue;
+        }
+        let neutral = u16::from(map.led_message(row, 0)[2]);
+        if let Some((first, fine)) = dev.feedback.messages(row, neutral) {
+            offs.push((first, row.opts.priority));
+            offs.extend(fine.map(|packet| (packet, row.opts.priority)));
+        }
+    }
+    offs
 }
 
 pub(super) fn sync_layouts(prefs: &PadsPrefs, hub: &Hub) {
     let devices = hub.devices.lock();
-    if !devices.iter().any(|d| d.flx_layout.is_some()) { return; }
+    if !devices.iter().any(|d| d.flx_layout.is_some()) {
+        return;
+    }
     let next = Layout::from_prefs(prefs);
-    let changed: Vec<_> = devices.iter().filter(|d| d.flx_layout.as_ref().is_some_and(|layout| *layout.lock() != next)).cloned().collect();
+    let changed: Vec<_> = devices
+        .iter()
+        .filter(|d| d.flx_layout.as_ref().is_some_and(|layout| *layout.lock() != next))
+        .cloned()
+        .collect();
     drop(devices);
     for dev in changed {
         // Reuse the mapping editor's held-action release when a bank changes.
@@ -71,25 +134,85 @@ pub(super) fn sync_layouts(prefs: &PadsPrefs, hub: &Hub) {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    ForwardAndLoad,
     Page(PadMode, bool),
     PadSelect,
+    SamplerShift(u8),
     ScratchPad(u8),
     ScratchUnload,
 }
 
 pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, bool, Act)) {
+    add(
+        Tab::Browse,
+        "",
+        "Forward and Load",
+        "ForwardAndLoad",
+        T_BUTTON,
+        true,
+        Act::Flx(Action::ForwardAndLoad),
+    );
     for (family, mode) in [("HotCue", PadMode::HotCue), ("BeatLoop", PadMode::BeatLoop)] {
         for (side, right) in [("Left", false), ("Right", true)] {
-            add(Tab::None, "", "", &format!("Flx{side}{family}Page"), T_BUTTON, true, Act::Flx(Action::Page(mode, right)));
+            add(
+                Tab::None,
+                "",
+                "",
+                &format!("Flx{side}{family}Page"),
+                T_BUTTON,
+                true,
+                Act::Flx(Action::Page(mode, right)),
+            );
         }
     }
-    add(Tab::Pad, "Sampler", "Sample Scratch Mode", "SampleScratch", T_BUTTON, true, Act::PadMode(PadMode::SamplerScratch.code()));
+    add(
+        Tab::Pad,
+        "Sampler",
+        "Sample Scratch Mode",
+        "SampleScratch",
+        T_BUTTON,
+        true,
+        Act::PadMode(PadMode::SamplerScratch.code()),
+    );
     for i in 0..8 {
         let n = i + 1;
-        add(Tab::Pad, "Sampler", &format!("Sample Scratch {n}"), &format!("PAD{n}_SampleScratch"), T_PAD, true, Act::Flx(Action::ScratchPad(i)));
-        add(Tab::None, "", "", &format!("PAD{n}_SampleScratch+Shift"), T_PAD, true, Act::Flx(Action::ScratchUnload));
+        add(
+            Tab::None,
+            "",
+            "",
+            &format!("FlxSamplerStopOrLoad{n}"),
+            T_PAD,
+            true,
+            Act::Flx(Action::SamplerShift(i)),
+        );
+        add(
+            Tab::Pad,
+            "Sampler",
+            &format!("Sample Scratch {n}"),
+            &format!("PAD{n}_SampleScratch"),
+            T_PAD,
+            true,
+            Act::Flx(Action::ScratchPad(i)),
+        );
+        add(
+            Tab::None,
+            "",
+            "",
+            &format!("PAD{n}_SampleScratch+Shift"),
+            T_PAD,
+            true,
+            Act::Flx(Action::ScratchUnload),
+        );
     }
-    add(Tab::None, "", "", "PadModeSelect", T_BUTTON, true, Act::Flx(Action::PadSelect));
+    add(
+        Tab::None,
+        "",
+        "",
+        "PadModeSelect",
+        T_BUTTON,
+        true,
+        Act::Flx(Action::PadSelect),
+    );
 }
 
 struct Launch {
@@ -101,22 +224,29 @@ struct Launch {
 
 #[derive(Default)]
 pub(super) struct State {
-    selecting: [bool; 4],
     scratch: [Option<Launch>; 4],
 }
 
 fn slot_index(app: &App, deck: u8, pad: u8) -> usize {
-    usize::from(app.prefs.sampler.bank.min(3)) * 16 + usize::from(pad) + if deck % 2 == 1 && app.prefs.sampler.slots16 { 8 } else { 0 }
+    usize::from(app.prefs.sampler.bank.min(3)) * 16
+        + usize::from(pad)
+        + if deck % 2 == 1 && app.prefs.sampler.slots16 {
+            8
+        } else {
+            0
+        }
 }
 
-pub(super) fn selected(app: &mut App, device: &str, n: u8, act: Act) {
-    if matches!(act, Act::PadMode(_) | Act::Stub(super::Stub::PadFxMode(_))) && crate::midi_csv::imported_model(device) == Some("DDJ-FLX2") {
-        app.midi.flx.selecting[usize::from(n)] = false;
+pub(super) fn selected(hub: &Hub, device: &str, n: u8, act: Act) {
+    if matches!(act, Act::PadMode(_) | Act::Stub(super::Stub::PadFxMode(_))) {
+        if let Some(dev) = hub.device(device) {
+            dev.flx_selecting[usize::from(n)].store(false, Relaxed);
+        }
     }
 }
 
 impl Action {
-    pub(super) fn apply(self, app: &mut App, n: u8, value: Val) {
+    pub(super) fn apply(self, app: &mut App, hub: &Hub, device: &str, n: u8, value: Val) {
         let Val::On(down, _) = value else { return };
         let ni = usize::from(n);
         match self {
@@ -130,33 +260,91 @@ impl Action {
                 }
             }
             _ if !down => {}
+            Self::ForwardAndLoad => {
+                if app.dialogs.ext.focus_tree {
+                    if let Some(dev) = hub.device(device) {
+                        dev.load_at.lock()[ni] = None;
+                    }
+                    let folder = matches!(app.view, crate::app::View::Playlist(id)
+                        if app.node(id).is_some_and(|node| node.kind == crate::model::NodeKind::Folder));
+                    if folder {
+                        super::tree_forward(app);
+                    } else {
+                        crate::prefs_ext::focus_browser_tree(app, false);
+                    }
+                } else if app.performance() {
+                    super::load_from_browser(app, hub, device, n, true);
+                }
+            }
+            Self::SamplerShift(pad) => {
+                let idx = slot_index(app, n, pad);
+                let bank = idx / crate::sampler::PADS;
+                let pad = idx % crate::sampler::PADS;
+                let sounding = crate::sampler::SAMPLER
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|e| e.slot_state(pad, bank).0);
+                if sounding {
+                    app.sampler_pad_down(pad, 1.0, true, false);
+                } else if !app.deck_options.disable_load {
+                    if let Some(id) = super::controller_controls::selected(app) {
+                        app.sampler_load(idx, id);
+                    }
+                }
+            }
             Self::Page(mode, right) => {
                 app.with_deck(n, |a| a.deck.x.pad_page = u8::from(right));
                 app.pads.deck[ni].scroll[usize::from(mode.value())] = Some(if right { 1.0 } else { 0.0 });
             }
-            Self::PadSelect => { app.midi.flx.selecting[ni] = !app.midi.flx.selecting[ni]; }
+            Self::PadSelect => {
+                if let Some(dev) = hub.device(device) {
+                    dev.flx_selecting[ni].fetch_xor(true, Relaxed);
+                }
+            }
             Self::ScratchUnload => app.with_deck(n, |a| {
-                if a.deck_options.disable_load || a.prefs.deck_load_lock && a.playing() && a.pos() < a.deck.duration - 0.05 { return; }
+                if a.deck_options.disable_load
+                    || a.prefs.deck_load_lock && a.playing() && a.pos() < a.deck.duration - 0.05
+                {
+                    return;
+                }
                 a.midi.flx.scratch[ni] = None;
                 a.unload_track();
             }),
             Self::ScratchPad(pad) => {
-                let Some(slot) = app.prefs.sampler.slots.get(slot_index(app, n, pad)).cloned().flatten() else { return };
-                if slot.track <= 0 || app.deck_options.disable_load { return; }
+                let Some(mut slot) = app.prefs.sampler.slots.get(slot_index(app, n, pad)).cloned().flatten() else {
+                    return;
+                };
+                if slot.track <= 0 {
+                    slot.track = app.db.track_by_path(&slot.path).unwrap_or(0);
+                }
+                if slot.track <= 0 || app.deck_options.disable_load {
+                    return;
+                }
                 let before = app.deck_of(n).cancel_work.clone();
                 app.with_deck(n, |a| a.load_track_here(slot.track));
                 let deck = app.deck_of(n);
                 if deck.track == Some(slot.track) && !Arc::ptr_eq(&before, &deck.cancel_work) {
-                    app.midi.flx.scratch[ni] = Some(Launch { pad, slot, load: deck.cancel_work.clone(), started: false });
+                    app.midi.flx.scratch[ni] = Some(Launch {
+                        pad,
+                        slot,
+                        load: deck.cancel_work.clone(),
+                        started: false,
+                    });
                 }
             }
         }
     }
 
-    pub(super) fn led(self, app: &App, n: u8) -> Option<Led> {
+    pub(super) fn led(self, app: &App, dev: &Device, n: u8) -> Option<Led> {
         let selected = match self {
-            Self::PadSelect => app.midi.flx.selecting[usize::from(n)],
-            Self::ScratchPad(pad) => app.prefs.sampler.slots.get(slot_index(app, n, pad)).is_some_and(|s| s.as_ref().is_some_and(|s| s.track > 0)),
+            Self::PadSelect => dev.flx_selecting[usize::from(n)].load(Relaxed),
+            Self::ScratchPad(pad) => app
+                .prefs
+                .sampler
+                .slots
+                .get(slot_index(app, n, pad))
+                .is_some_and(|s| s.as_ref().is_some_and(|s| s.track > 0)),
+            Self::SamplerShift(pad) => app.sampler_loaded(slot_index(app, n, pad)),
             _ => return None,
         };
         Some(if selected { Led::On } else { Led::Off })
@@ -168,26 +356,46 @@ impl Action {
 pub(super) fn finish_scratch(app: &mut App) {
     for n in 0..4u8 {
         let ni = usize::from(n);
-        let Some(mut launch) = app.midi.flx.scratch[ni].take() else { continue };
+        let Some(mut launch) = app.midi.flx.scratch[ni].take() else {
+            continue;
+        };
         let deck = app.deck_of(n);
-        if !Arc::ptr_eq(&launch.load, &deck.cancel_work) || deck.track != Some(launch.slot.track)
-            || !app.performance() || n >= app.deck_count() || app.deck_options.disable_play { continue; }
+        if !Arc::ptr_eq(&launch.load, &deck.cancel_work) || deck.track != Some(launch.slot.track) {
+            continue;
+        }
+        if !app.performance() || n >= app.deck_count() || app.deck_options.disable_play {
+            if launch.started {
+                app.with_deck(n, |a| a.cue_up());
+            }
+            continue;
+        }
         if launch.started || deck.loading.is_some() {
             app.midi.flx.scratch[ni] = Some(launch);
             continue;
         }
-        if deck.audio.is_none() { continue; }
+        if deck.audio.is_none() {
+            continue;
+        }
         app.with_deck(n, |a| {
-            let start = if launch.slot.looped { 0.0 } else { f64::from(launch.slot.offset_ms) / 1000.0 }.clamp(0.0, a.deck.duration);
+            let start = if launch.slot.looped {
+                0.0
+            } else {
+                f64::from(launch.slot.offset_ms) / 1000.0
+            }
+            .clamp(0.0, a.deck.duration);
             a.seek(start);
             a.deck.cue_point = start;
-            if a.deck.x.beat_sync != launch.slot.sync { a.toggle_beat_sync(); }
+            if a.deck.x.beat_sync != launch.slot.sync {
+                a.toggle_beat_sync();
+            }
             if launch.slot.looped && a.deck.duration > start {
                 let range = (start, a.deck.duration);
                 a.deck.last_loop = Some(range);
                 a.player.state.lock().loop_range = Some(range);
             }
-            if launch.slot.gate { a.deck.cue_preview = true; }
+            if launch.slot.gate {
+                a.deck.cue_preview = true;
+            }
             a.set_playing(true);
         });
         if launch.slot.gate {

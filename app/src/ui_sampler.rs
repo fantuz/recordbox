@@ -403,12 +403,6 @@ impl App {
             self.px.sampler.master_was_playing = false;
         }
         crate::audio::SAMPLER_MASTER.store(master && self.performance(), std::sync::atomic::Ordering::Relaxed);
-        // CFX on the sampler (Preferences > Controller > Effect), only with the FX panel shown.
-        let cfx = if self.prefs.sampler.cfx_on_sampler && self.prefs.perf_fx { self.px.sampler.cfx_color } else { 0.5 };
-        if let Some(r) = crate::fx::RACK.lock().as_mut() {
-            let (ck, cc, cp) = crate::ui_fx::cfx_for(self, crate::fx::SAMPLER);
-            r.sampler_cfx_set = (ck, if cfx == 0.5 { 0.5 } else { cc }, cp);
-        }
         let sp = &self.prefs.sampler;
         let hp_on = crate::audio::HP_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
         let cue_gain = if sp.cue && hp_on { crate::mixer::cue_master_balance(1.0 - self.px.hp_mix) * crate::mixer::headphones_level(self.px.hp_level) } else { 0.0 };

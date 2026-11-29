@@ -74,6 +74,16 @@ fn alternate_touch_release_layer_and_pc_exit_release_only_the_owning_source() {
         send(&opus, [note, 0x20, 0]);
         assert!(!hub.routing.lock().jog_held(n + 1));
     }
+    // The OPUS modifier and a regular Shift mapping share the software shift gate.
+    let generic = b"@file,1,Peer\nShift,,Button,,903F,,,,,,,,,Fast;,\n";
+    let other = Device::mapped("Peer", "peer".to_owned(), MidiMap::load("Peer", Some(generic), None).unwrap(), true, None);
+    send(&opus, [0x90, 0x3F, 127]);
+    send(&other, [0x90, 0x3F, 127]);
+    while rx.try_recv().is_ok() {}
+    send(&opus, [0x90, 0x3F, 0]);
+    assert!(rx.try_recv().is_err());
+    send(&other, [0x90, 0x3F, 0]);
+    assert!(matches!(rx.try_recv(), Ok(UiEvent::Control { val: Val::On(false, _), .. })));
     send(&opus, [0x90, 0x20, 127]);
     send(&peer, [0x90, 0x20, 127]);
     send(&opus, [0x91, 0x20, 127]);
@@ -159,6 +169,19 @@ fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
     assert!(app.loop_active().is_none());
     send(&mut app, [0x92, 0x44, 127]);
     assert_eq!(app.loop_active(), Some((moved.0, moved.0 + 4.0)));
+    app.deck.beats = (0..48).map(|i| Beat {
+        time: if i <= 4 { i as f64 * 0.5 } else { 2.0 + (i - 4) as f64 * 0.25 },
+        bpm: if i < 4 { 120.0 } else { 240.0 },
+        beat: (i % 4 + 1) as u8, index: i,
+    }).collect();
+    app.prefs.loop_beats = 2.0;
+    app.player.state.lock().loop_range = Some((1.0, 2.0));
+    app.seek(1.5);
+    send(&mut app, [0x92, 0x2C, 127]);
+    assert_eq!(app.loop_active(), Some((2.0, 2.5)));
+    assert_eq!(app.pos(), 2.25, "playhead phase follows the loop across the tempo change");
+    send(&mut app, [0x92, 0x2D, 127]);
+    assert_eq!(app.loop_active(), Some((1.0, 2.0)));
     for cc in [0x2A, 0x37, 0x33, 0x2B, 0x36, 0x35, 0x3B, 0x32, 0x39, 0x3F, 0x3A, 0x2E, 0x3D, 0x3E] {
         send(&mut app, [0xB4, cc, 127]);
         let set = app.px.fx[0].params.slots[0].kind;
@@ -179,6 +202,8 @@ fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
     app.px.fx[0].params.bpm.fill(60.0);
     send(&mut app, [0xB4, 0x2D, 98]);
     assert_eq!(app.px.fx[0].params.slots[0].time_ms, Some(500.0));
+    app.px.fx[0].tap_bpm = 60.0;
+    app.px.fx[0].auto = false;
     // The RX3 native export assigns the same TIME action to normal and shifted encoders.
     let native = b"@file,1,XDJ-RX3\nFX1AdjustTime,,Rotary,B42D,,,,,,,,,,,\nFX1AdjustTime,,Rotary,B43C,,,,,,,,,,,\n";
     let rx3 = Device::mapped("XDJ-RX3", "RX3".into(), MidiMap::load("XDJ-RX3", Some(native), None).unwrap(), true, None);
@@ -189,6 +214,13 @@ fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
     }
     send(&mut app, [0xB4, 0x4D, 127]);
     assert_eq!(app.px.fx[0].params.slots[0].time_ms, None);
+    app.px.fx[0].auto = true;
+    app.px.fx[0].params.assign[crate::fx::SAMPLER] = true;
+    app.prefs.sampler.bpm = 150.0;
+    let sampler_period = (400.0 * app.px.fx[0].params.slots[0].value).round();
+    send(&mut app, [0xB4, 0x2D, 1]);
+    assert_eq!(app.px.fx[0].params.slots[0].time_ms, Some(sampler_period + 1.0));
+    app.px.fx[0].params.assign.fill(false);
     send(&mut app, [0xB4, 0x36, 127]);
     send(&mut app, [0xB4, 0x2D, 1]);
     assert_eq!(app.px.fx[0].params.slots[0].value, 51.0);
@@ -198,6 +230,81 @@ fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
             assert_eq!(app.px.mix[channel].assign, choice);
         }
     }
+    // A GUI-only effect in either unit must remain inaudible while the hidden
+    // rack processes an explicit hardware assignment on the other slot.
+    app.prefs.perf_fx = false;
+    app.prefs.fx.mfx.enabled = false;
+    app.prefs.fx.effect.release_units = 1;
+    crate::ui_fx::sync(&mut app);
+    app.px.fx[0].params.single = false;
+    app.px.fx[0].params.assign.fill(false);
+    app.px.fx[1].params.assign[1] = true;
+    app.px.fx[1].params.slots[0].on = true;
+    app.px.fx[0].params.slots[1].on = true;
+    send(&mut app, [0xB4, 0x37, 127]);
+    send(&mut app, [0xB4, 0x5B, 127]);
+    send(&mut app, [0xB4, 0x72, 127]);
+    crate::ui_fx::sync(&mut app);
+    assert!(!crate::fx::RACK.lock().as_ref().is_some_and(|r| r.active()), "no assigned target");
+    app.px.fx[0].params.assign[0] = true;
+    app.px.fx[0].auto = false;
+    app.px.fx[0].tap_bpm = 120.0;
+    send(&mut app, [0xB4, 0x2D, 10]);
+    crate::ui_fx::sync(&mut app);
+    {
+        let mut rack = crate::fx::RACK.lock();
+        let rack = rack.as_mut().unwrap();
+        assert!(rack.active() && rack.enabled);
+        assert!(rack.units[0].params.slots[0].on);
+        assert!(!rack.units[0].params.slots[1].on);
+        assert!(!rack.units[1].params.assign[1]);
+        assert_eq!(rack.units[0].params.slots[0].time_ms, Some(510.0));
+        let mut signal = vec![0.0f32; 37_000*2];
+        signal[20_000..20_002].fill(1.0);
+        for chunk in signal.chunks_mut(480*2) { rack.process(0, chunk, 48000); }
+        assert!(signal[(34_480-3)*2..(34_480+4)*2].iter().any(|v| v.abs() > 0.1), "510 ms repeat from a hidden panel");
+    }
+    send(&mut app, [0xB4, 0x72, 127]);
+    crate::ui_fx::sync(&mut app);
+    assert!(!crate::fx::RACK.lock().as_ref().unwrap().active());
+    assert!(app.px.fx[1].params.slots[0].on, "the visible slot will resume when the GUI panel is reopened");
+    send(&mut app, [0xB4, 0x05, 127]);
+    assert_eq!(crate::ui_fx::routed_color(&app, 0).1, 1.0);
+    assert_eq!(crate::ui_fx::routed_color(&app, 1).1, 0.5);
+    send(&mut app, [0xB4, 0x05, 64]);
+    assert_eq!(crate::ui_fx::routed_color(&app, 0).1, 0.5);
+    let color_map = b"@file,1,Test\nCFXParameterSampler,,KnobSlider,B00A,,,,,,,,,,,\n";
+    let color_dev = Device::mapped("Test COLOR", "Test".into(), MidiMap::load("Test", Some(color_map), None).unwrap(), false, None);
+    app.prefs.sampler.cfx_on_sampler = true;
+    for value in [127, 64] {
+        hub.input_message(&color_dev, [0xB0, 0x0A, value], 2.0, 0, 0);
+        apply_pending(&mut app, &hub);
+        crate::ui_fx::sync(&mut app);
+        let rack = crate::fx::RACK.lock();
+        assert_eq!(rack.as_ref().unwrap().sampler_in_use(), value == 127);
+        assert_eq!(rack.as_ref().unwrap().active(), value == 127);
+    }
+    let rel_map = b"@file,1,Test\nFX1ReleaseFXOn,,Button,9053,,,,,,,,,,,\n";
+    let rel_dev = Device::mapped("Test", "Test".into(), MidiMap::load("Test", Some(rel_map), None).unwrap(), false, None);
+    for (velocity, active) in [(127, true), (0, false)] {
+        hub.input_message(&rel_dev, [0x90, 0x53, velocity], 2.0, 0, 0);
+        apply_pending(&mut app, &hub);
+        crate::ui_fx::sync(&mut app);
+        let rack = crate::fx::RACK.lock();
+        assert_eq!(rack.as_ref().unwrap().master_release.is_some(), active);
+        assert_eq!(rack.as_ref().unwrap().active(), active);
+    }
+    let gui_fx = registry().by_name("FX1-1On").unwrap();
+    apply(&mut app, &hub, "keyboard", gui_fx, 0, Val::On(true, 127), false, 0);
+    crate::ui_fx::sync(&mut app);
+    assert!(!crate::fx::RACK.lock().as_ref().unwrap().active(), "a GUI shortcut keeps the collapsed panel bypassed");
+    assert!(app.px.fx[0].params.slots[0].on);
+    app.prefs.perf_fx = true;
+    crate::ui_fx::sync(&mut app);
+    assert!(crate::fx::RACK.lock().as_ref().unwrap().units[1].params.assign[1], "reopening restores the GUI's target");
+    app.prefs.perf_fx = false;
+    crate::ui_fx::sync(&mut app);
+    assert!(!crate::fx::RACK.lock().as_ref().unwrap().active());
 }
 
 #[test]

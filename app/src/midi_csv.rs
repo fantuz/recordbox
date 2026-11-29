@@ -538,24 +538,72 @@ pub(crate) fn alsa_endpoint(name: &str) -> Option<(&str, &str, u16, u16)> {
 /// can be used to try a profile or resolve a model-level Windows mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrialProfile {
+    Ddj200,
+    Ddj400,
+    Ddj800,
+    Ddj1000,
     Rx3,
     OpusQuad,
     Grv6,
+    InstinctP8,
+    Inpulse200,
 }
 
 impl TrialProfile {
-    const ALL: [Self; 3] = [Self::Rx3, Self::OpusQuad, Self::Grv6];
+    pub(crate) const ALL: [Self; 9] = [Self::Ddj200, Self::Ddj400, Self::Ddj800, Self::Ddj1000, Self::Rx3, Self::OpusQuad, Self::Grv6, Self::InstinctP8, Self::Inpulse200];
 
     pub fn model(self) -> &'static str {
         match self {
+            Self::Ddj200 => "DDJ-200",
+            Self::Ddj400 => "DDJ-400",
+            Self::Ddj800 => "DDJ-800",
+            Self::Ddj1000 => "DDJ-1000",
             Self::Rx3 => "XDJ-RX3",
             Self::OpusQuad => "OPUS-QUAD",
             Self::Grv6 => "DDJ-GRV6",
+            Self::InstinctP8 => "DJControl Instinct P8",
+            Self::Inpulse200 => "DJControl Inpulse 200",
+        }
+    }
+
+    pub(crate) fn csv(self) -> &'static [u8] {
+        match self {
+            Self::Ddj200 => include_bytes!("midi/profiles/DDJ-200.csv"),
+            Self::Ddj400 => include_bytes!("midi/profiles/DDJ-400.csv"),
+            Self::Ddj800 => include_bytes!("midi/profiles/DDJ-800.csv"),
+            Self::Ddj1000 => include_bytes!("midi/profiles/DDJ-1000.csv"),
+            Self::Rx3 => include_bytes!("midi/profiles/XDJ-RX3.csv"),
+            Self::OpusQuad => include_bytes!("midi/profiles/OPUS-QUAD.csv"),
+            Self::Grv6 => include_bytes!("midi/profiles/DDJ-GRV6.csv"),
+            Self::InstinctP8 => include_bytes!("midi/profiles/DJControl Instinct P8.csv"),
+            Self::Inpulse200 => include_bytes!("midi/profiles/DJControl Inpulse 200.csv"),
+        }
+    }
+
+    pub(crate) fn setup_tip(self) -> &'static str {
+        match self {
+            Self::Ddj200 => "Connect the DDJ-200 by USB for two-deck MIDI control. Choose the audio output in Preferences.",
+            Self::Ddj400 => "Connect the DDJ-400 by USB and use its MIDI controller mode for DJ software.",
+            Self::Ddj800 | Self::Ddj1000 => "Close AlphaTheta rekordbox to enter general MIDI mode. Utilities can force this mode with SLIP REVERSE lit. Select the connected USB input and a four-deck PERFORMANCE layout for all layers.",
+            Self::Rx3 => "Choose SOURCE → SOFTWARE CONTROL and press LOAD for each deck. Set MIXER MODE to MIDI CONTROL to use the software mixer.",
+            Self::OpusQuad => "Choose SOURCE → SOFTWARE CONTROL and press LOAD 1/3 or LOAD 2/4 for each side. Select a four-deck PERFORMANCE layout for decks 3 and 4.",
+            Self::Grv6 => "Connect the device USB port. In a four-deck PERFORMANCE layout the DECK buttons switch between decks 1/3 and 2/4.",
+            Self::InstinctP8 => "Connect the Instinct P8 by USB on MIDI channel 1. Select CUE or SAMPLE on the controller to use the corresponding pads.",
+            Self::Inpulse200 => "Connect the original Inpulse 200 by USB. Use HOTCUE for cues or hold the second pad mode button for SAMPLER.",
+        }
+    }
+
+    fn hercules_label(self) -> Option<&'static str> {
+        match self {
+            Self::InstinctP8 => Some("Hercules DJControl Instinct P8"),
+            Self::Inpulse200 => Some("Hercules DJControl Inpulse 200"),
+            _ => None,
         }
     }
 
     fn primary_label(self, name: &str) -> bool {
         name.eq_ignore_ascii_case(self.model())
+            || self.hercules_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
             || self == Self::OpusQuad && name.eq_ignore_ascii_case("OPUS-QUAD MIDI")
             || self == Self::Grv6 && ["DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
     }
@@ -566,6 +614,35 @@ fn win_primary_label(name: &str) -> Option<&str> {
     prefix.eq_ignore_ascii_case("MIDIIN ").then_some(rest)?.strip_suffix(')')
 }
 
+#[cfg(test)]
+#[test]
+fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
+    for profile in [TrialProfile::InstinctP8, TrialProfile::Inpulse200] {
+        let canonical = profile.model();
+        let brand = profile.hercules_label().unwrap();
+        let alsa = format!("{canonical}:{canonical} MIDI 1 51:0");
+        let kernel_label = format!("{brand} MIDI 1");
+        let truncated = format!("{brand}:{} 52:0", &kernel_label[..31]);
+        for primary in [canonical, brand, &format!("MIDIIN ({brand})"), &alsa, &truncated] {
+            assert_eq!(trial_profile(primary), Some(profile), "{primary}");
+            assert!(factory_matches(primary, canonical));
+            assert!(device_matches(primary, brand));
+        }
+        let candidates = vec![format!("MIDIOUT2 ({canonical})"), format!("MIDIOUT ({canonical})")];
+        assert_eq!(paired_output(&format!("MIDIIN ({canonical})"), &candidates), Some(1));
+        assert_eq!(paired_output(&alsa, &[alsa.clone(), alsa.clone()]), None);
+        for wrong in [format!("{canonical} MK2"), format!("{canonical} 2"), format!("{canonical}:{canonical} MIDI 1 51:1"),
+            format!("{canonical}:MIDI 2 51:0"), format!("MIDIIN2 ({canonical})"), format!("MIDIOUT ({canonical})"),
+            format!("{brand}:{} 52:0", &kernel_label[..29]), format!("DJControl:{canonical} MIDI 1 51:0")] {
+            assert_eq!(trial_profile(&wrong), None, "{wrong}");
+            assert!(!factory_matches(&wrong, canonical), "{wrong}");
+        }
+    }
+    for sibling in ["DJ Control Instinct", "DJControl Instinct", "DJControl Inpulse 300", "DJControl Inpulse 200 MK2"] {
+        assert!(trial_profile(sibling).is_none(), "{sibling}");
+    }
+}
+
 pub fn trial_profile(name: &str) -> Option<TrialProfile> {
     TrialProfile::ALL.into_iter().find(|profile| {
         let wrapper = win_primary_label(name).is_some_and(|label| profile.primary_label(label));
@@ -573,6 +650,8 @@ pub fn trial_profile(name: &str) -> Option<TrialProfile> {
             let suffix = port.len().saturating_sub(" MIDI 1".len());
             id == 0 && profile.primary_label(client)
                 && (profile.primary_label(port) || port.eq_ignore_ascii_case("MIDI 1")
+                    || matches!(profile, TrialProfile::InstinctP8 | TrialProfile::Inpulse200) && port.len() == 31
+                        && format!("{client} MIDI 1").get(..31).is_some_and(|name| port.eq_ignore_ascii_case(name))
                     || port.get(suffix..).is_some_and(|s| s.eq_ignore_ascii_case(" MIDI 1"))
                         && port.get(..suffix).is_some_and(|label| profile.primary_label(label)))
         })
@@ -658,6 +737,10 @@ pub fn legacy_file(dir: &Path, device: &str) -> Option<PathBuf> {
 // Paired factory labels share their routing on the primary endpoint. The connected
 // port's own label always wins when a user has customized one of the files.
 const IMPORT_LABELS: &[&[&str]] = &[
+    &["DDJ-200"],
+    &["DDJ-400"],
+    &["DDJ-800"],
+    &["DDJ-1000"],
     &["DDJ-FLX2"],
     &["DDJ-FLX4"],
     &["DDJ-FLX6"],
@@ -705,8 +788,15 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
     // A known family on another ALSA port can still have its own exact mapping.
     // Do not select the primary factory/user file for that port.
     if alsa_endpoint(port).is_some_and(|(client, _, _, _)| import_family(client).is_some()) { return names; }
-    if let Some(profile) = trial_profile(port).filter(|p| !p.model().eq_ignore_ascii_case(port)) {
-        names.push(profile.model());
+    let profile = trial_profile(port);
+    if profile.is_none() && alsa_endpoint(port).is_some_and(|(client, _, _, _)|
+        [TrialProfile::InstinctP8, TrialProfile::Inpulse200].iter().any(|p| p.primary_label(client))) {
+        return names;
+    }
+    if let Some(profile) = profile {
+        for name in std::iter::once(profile.model()).chain(profile.hercules_label()) {
+            if !name.eq_ignore_ascii_case(port) { names.push(name); }
+        }
     }
     if let Some((client, endpoint, _, _)) = alsa_endpoint(port) {
         if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||
@@ -726,6 +816,7 @@ pub fn device_matches(port: &str, header: &str) -> bool {
 
 fn duplicate_base(name: &str) -> Option<&str> {
     let (base, number) = name.rsplit_once(' ')?;
+    if [TrialProfile::InstinctP8, TrialProfile::Inpulse200].iter().any(|p| p.primary_label(base)) { return None; }
     if base.to_ascii_uppercase().ends_with(" MIDI") && import_family(base).is_some() { return None; }
     number.parse::<u8>().is_ok_and(|n| (2..=16).contains(&n)).then_some(base)
 }

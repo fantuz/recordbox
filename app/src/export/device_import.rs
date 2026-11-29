@@ -443,9 +443,12 @@ mod tests {
             modified[section + field] = value;
             std::fs::write(dat.with_extension("EXT"), &modified)?;
             let import = import_track(&device, &lib, 1, &dir.path().join("music"), &data, &dir.path().join("art"))?;
-            let grid = import.grid.context("DAT tempo segments should remain readable")?;
-            assert!(!grid.has_listed_beats());
-            assert_eq!(grid.anchors[0].time, 0.1);
+            let grid = import.grid.context("DAT beats should remain readable")?;
+            // A DAT fallback must retain this irregular spacing. The rejected
+            // mirror has fractional milliseconds that must never reach the deck.
+            assert!(grid.has_listed_beats());
+            let decoded: Vec<_> = grid.beats(2.0).into_iter().map(|b| (b.time, b.beat)).collect();
+            assert_eq!(decoded, [(0.100, 1), (0.900, 2), (1.400, 3)]);
             let cached = import.anlz_base.context("USB analysis files remain available")?;
             assert_eq!(std::fs::read(cached.with_extension("EXT"))?, modified);
             assert_eq!(std::fs::read(dat.with_extension("EXT"))?, modified);

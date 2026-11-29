@@ -18,7 +18,7 @@ impl<'a> DetailWave<'a> {
     /// bounds its drawable area, while PWV7 holds its final measured value.
     fn range(&self, t0: f64, t1: f64) -> Option<(usize, usize)> {
         let frame = (t0 * WAVE_FPS).max(0.0) as usize;
-        if t1 < 0.0 || t0 > self.duration || frame >= self.wave.frames.len() { return None; }
+        if !(t1 >= 0.0 && t0 <= self.duration) || frame >= self.wave.frames.len() { return None; }
         let len = self.native.map_or(self.wave.frames.len(), <[_]>::len);
         let first = frame.min(len - 1);
         let end = ((t1 * WAVE_FPS).ceil() as usize).clamp(first + 1, len);

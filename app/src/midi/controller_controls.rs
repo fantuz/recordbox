@@ -9,7 +9,7 @@ pub enum FaderCommand { Play, Cue, Sync }
 pub enum Action {
     JumpEdge(bool), FastBrowse, Focus(Option<bool>), Palette, Tag(bool), Filter, Discover,
     Preview(bool), Deck, Layer, Dual(u8), FailSafe, Demo, Standby, MasterCue, LinkCue,
-    Fader(FaderCommand, Option<u8>), Color(u8), ColorParameter, CrossCurve,
+    Fader(FaderCommand, Option<u8>), Color(u8), CrossCurve,
 }
 
 #[derive(Default)]
@@ -50,6 +50,21 @@ impl Reports {
 pub(super) fn color_alias(port: &str, entry: &crate::midi_csv::Entry) -> Option<&'static str> {
     if entry.kind != crate::midi_csv::Kind::Button || entry.deck != 0 { return None; }
     let slot = entry.name.strip_prefix("CFX")?.strip_suffix("On")?.parse::<usize>().ok()?.checked_sub(1)?;
+    if let Some(model @ ("DDJ-800" | "DDJ-1000")) = crate::midi_csv::imported_model(port) {
+        let panel = ["CFXSelect.DUBECHO", "CFXSelect.PITCH", "CFXSelect.NOISE", "CFXSelect.FILTER"];
+        let fallback = *panel.get(slot)?;
+        let code = u16::try_from(slot).ok()?;
+        if entry.code != 0x9600 + code && entry.code != 0x9608 + code { return None; }
+        // Both E1 lists give the same panel order. The supplied native files assign
+        // different software effects and identify them in these specific rows.
+        return Some(match (model, slot, entry.comment.trim()) {
+            ("DDJ-800", 1, "CFX SWEEP On/Off") => "CFXSelect.SWEEP",
+            ("DDJ-1000", 0, "CFX NOISE On/Off") => "CFXSelect.NOISE",
+            ("DDJ-1000", 1, "CFX D-ECHO On/Off") => "CFXSelect.DUBECHO",
+            ("DDJ-1000", 2, "CFX PITCH On/Off") => "CFXSelect.PITCH",
+            _ => fallback,
+        });
+    }
     type Control = (u16, u16, &'static str);
     const RX3: &[Control] = &[(0xb469,0xb469,"CFXSelect.SPACE"),(0xb46b,0xb46b,"CFXSelect.DUBECHO"),(0xb46a,0xb46a,"CFXSelect.SWEEP"),(0xb455,0xb455,"CFXSelect.NOISE"),(0xb456,0xb456,"CFXSelect.CRUSH"),(0xb457,0xb457,"CFXSelect.FILTER")];
     const RR: &[Control] = &[(0xb46a,0xb47f,"CFXSelect.DUBECHO"),(0xb456,0xb47d,"CFXSelect.PITCH"),(0xb455,0xb47c,"CFXSelect.NOISE"),(0xb457,0xb47e,"CFXSelect.FILTER")];
@@ -92,10 +107,9 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
     for (name, index) in [("PITCH", 4), ("SPACE", 5), ("DUBECHO", 6), ("SWEEP", 7), ("NOISE", 3), ("CRUSH", 2), ("FILTER", 0)] {
         row(Tab::Fx, &format!("CFXSelect.{name}"), T_BUTTON, false, Color(index));
     }
-    row(Tab::Fx, "CFXSubParameter", T_KNOB7, false, ColorParameter);
 }
 
-fn selected(app: &mut App) -> Option<i64> {
+pub(super) fn selected(app: &mut App) -> Option<i64> {
     if app.list_dirty { app.rebuild_list(); }
     app.anchor_id.filter(|id| app.list.contains(id))
 }
@@ -161,7 +175,7 @@ impl Action {
     pub(super) fn accepts(self, class: InClass) -> bool {
         match self {
             Self::FastBrowse => class == InClass::Rel,
-            Self::ColorParameter | Self::CrossCurve | Self::Demo | Self::Standby => class == InClass::Abs,
+            Self::CrossCurve | Self::Demo | Self::Standby => class == InClass::Abs,
             _ => class == InClass::Press,
         }
     }
@@ -197,11 +211,6 @@ impl Action {
             CrossCurve => if let Some(curve) = midi_byte(val).and_then(crate::audio::HardwareCrossfader::from_switch) {
                 app.px.hardware_crossfader = Some(curve);
                 app.midi.controller.curve_source = Some(device.into());
-            },
-            ColorParameter => if let Some(v) = val.unit() {
-                let k = if app.px.cfx_user { app.px.cfx_kind as usize } else { 0 };
-                app.px.cfx_param = v;
-                app.px.fxx.cfx_params[k] = v;
             },
             _ if !down => {}
             JumpEdge(last) => {

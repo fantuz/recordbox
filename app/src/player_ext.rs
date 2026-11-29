@@ -779,10 +779,9 @@ impl App {
             s.master_tempo = two && x.master_tempo;
             s.key_shift = if keys { x.key_shift as f32 } else { 0.0 };
             s.smooth = true;
-            // Sound Color FX (only with the FX panel shown; DEFAULT is always FILTER).
-            let (ck, cc, cp) = crate::ui_fx::cfx_for(self, n as usize);
+            let (ck, cc, cp) = crate::ui_fx::routed_color(self, n as usize);
             s.cfx_kind = ck;
-            s.cfx_color = if perf && self.prefs.perf_fx { cc } else { 0.5 };
+            s.cfx_color = cc;
             s.cfx_param = cp;
             // Headphones CUE: the deck's share, by the MIX and LEVEL knobs (rekordbox's law).
             s.cue_gain = if perf && hp_on && self.px.mix[n as usize].cue { crate::mixer::cue_master_balance(1.0 - hp_mix) * hp_level } else { 0.0 };

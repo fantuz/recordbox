@@ -101,26 +101,73 @@ impl Transition {
 #[derive(Default)]
 pub(super) struct State {
     bank: [u8; 4],
-    fx_target: Option<(u8, [bool; crate::fx::CHANNELS])>,
+    release_bank: [Option<Origin>; 4],
+    fx_target: Option<FxSelection>,
     release: [Option<Release>; 4],
     release_used: [bool; 4],
+    audio: [Weak<Decoded>; 4],
+    track_generation: [u64; 4],
+    next_press: u64,
+}
+
+/// Connection and mapping generation at the time the MIDI worker accepted the
+/// packet. A delayed press cannot start a latch on a later connection or map.
+#[derive(Clone)]
+pub struct Origin {
+    port: Weak<Device>,
+    epoch: u64,
+}
+
+impl Origin {
+    pub(super) fn capture(port: &Arc<Device>) -> Self {
+        Self {
+            port: Arc::downgrade(port),
+            epoch: port.input_epoch.load(Relaxed),
+        }
+    }
+    pub(super) fn current(&self) -> bool {
+        self.port
+            .upgrade()
+            .is_some_and(|d| d.alive.load(Relaxed) && d.input_epoch.load(Relaxed) == self.epoch)
+    }
+    fn owns(&self, other: &Origin) -> bool {
+        self.epoch == other.epoch && self.port.ptr_eq(&other.port)
+    }
+}
+
+/// A user can replace or delete a latched pad after the physical release. Its
+/// binding is then absent from the held-button ledger. Compare these rows on edit.
+pub(super) fn latch_bindings(
+    map: &super::MidiMap,
+) -> impl Iterator<Item = (u16, u8, u32, super::Kind)> + '_ {
+    map.live_inputs().filter_map(|input| {
+        let action = super::registry().get(input.tag)?.act;
+        matches!(action, Act::Rx3(Action::Release(..) | Action::FxTarget(_))).then_some((
+            input.e.code,
+            input.e.deck,
+            input.tag,
+            input.e.kind,
+        ))
+    })
+}
+
+struct FxSelection {
+    target: u8,
+    mask: [bool; crate::fx::CHANNELS],
+    source: Origin,
 }
 
 struct Release {
     slot: u8,
     latched: bool,
     audio: Weak<Decoded>,
-    port: Weak<Device>,
-    epoch: u64,
+    source: Origin,
+    press: u64,
 }
 
 impl Release {
     fn current(&self, audio: Option<&Arc<Decoded>>) -> bool {
-        audio.is_some_and(|a| self.audio.as_ptr() == Arc::as_ptr(a))
-            && self
-                .port
-                .upgrade()
-                .is_some_and(|d| d.alive.load(Relaxed) && d.input_epoch.load(Relaxed) == self.epoch)
+        audio.is_some_and(|a| self.audio.as_ptr() == Arc::as_ptr(a)) && self.source.current()
     }
 }
 
@@ -148,20 +195,46 @@ pub(crate) fn release_fx(app: &mut App, wanted: &mut [bool; 4], sets: &mut [crat
     for i in 0..4 {
         if i >= count {
             app.midi.rx3.release[i] = None;
+            app.midi.rx3.release_bank[i] = None;
             continue;
         }
-        wanted[i] |= app.midi.rx3.release_used[i];
-        let Some(effect) = app.midi.rx3.release[i].as_ref() else {
+        let state = &app.midi.rx3;
+        let record = state.release_bank[i].as_ref().is_some_and(Origin::current);
+        if !state.release_used[i] && !record {
+            continue;
+        }
+        let audio = app
+            .deck_of(i as u8)
+            .audio
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default();
+        let loaded = audio.strong_count() != 0;
+        let state = &mut app.midi.rx3;
+        if !state.audio[i].ptr_eq(&audio) {
+            state.track_generation[i] = state.track_generation[i].wrapping_add(1).max(1);
+            state.audio[i] = audio;
+        }
+        if !record {
+            state.release_bank[i] = None;
+        }
+        wanted[i] |= state.release_used[i] || record && loaded;
+        sets[i].rx3_input.track = state.track_generation[i];
+        sets[i].rx3_input.record = record && loaded;
+        let Some(effect) = state.release[i].as_ref() else {
             continue;
         };
-        if !effect.current(app.deck_of(i as u8).audio.as_ref()) {
-            app.midi.rx3.release[i] = None;
+        if !loaded || !effect.audio.ptr_eq(&state.audio[i]) || !effect.source.current() {
+            state.release[i] = None;
             continue;
         }
-        if effect.slot == 3 {
-            sets[i].mute = true;
-        } else {
-            sets[i].release = release_effect(effect.slot);
+        sets[i].rx3_input.press = effect.press;
+        use crate::fx::rx3_release::Effect;
+        match effect.slot {
+            3 => sets[i].rx3 = Some(Effect::Mute),
+            6 => sets[i].rx3 = Some(Effect::BuildUp),
+            7 => sets[i].rx3 = Some(Effect::Ducking),
+            slot => sets[i].release = release_effect(slot),
         }
     }
 }
@@ -276,7 +349,38 @@ impl PlayState {
 
 pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, bool, Act)) {
     let mut register = |name: String, action, ty| {
-        add(Tab::None, "", "", &name, ty, true, Act::Rx3(action));
+        let (tab, label) = match action {
+            Action::Mode(bank) => (Tab::Pad, format!("RX3 {} mode", BANKS[usize::from(bank)])),
+            Action::Loop(bank, slot) => (
+                Tab::Pad,
+                format!("RX3 Beat Loop {} · pad {}", bank + 1, slot + 1),
+            ),
+            Action::Jump(bank, slot) => (
+                Tab::Pad,
+                format!("RX3 Beat Jump {} · pad {}", bank + 1, slot + 1),
+            ),
+            Action::Gate(slot) => (Tab::Pad, format!("RX3 Gate Cue {}", slot + 1)),
+            Action::Slip(slot) => (Tab::Pad, format!("RX3 Slip Loop {}", slot + 1)),
+            Action::Release(slot, latch) => {
+                let label = [
+                    "Vinyl Brake Short",
+                    "Backspin Short",
+                    "Echo Out",
+                    "Mute",
+                    "Vinyl Brake Long",
+                    "Backspin Long",
+                    "Build Up",
+                    "Ducking",
+                ][usize::from(slot)];
+                (
+                    Tab::Pad,
+                    format!("RX3 {label}{}", if latch { " (latch)" } else { "" }),
+                )
+            }
+            Action::TimeMode => (Tab::Deck, "Time Mode".to_string()),
+            _ => (Tab::None, String::new()),
+        };
+        add(tab, "XDJ-RX3", &label, &name, ty, true, Act::Rx3(action));
     };
     for (bank, name) in BANKS.iter().enumerate() {
         register(format!("RX3{name}Mode"), Action::Mode(bank as u8), T_BUTTON);
@@ -294,7 +398,7 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
             register(format!("PAD{n}_RX3{name}"), action, T_PAD);
         }
     }
-    for slot in 0..6 {
+    for slot in 0..8 {
         for (suffix, latch) in [("", false), ("+Shift", true)] {
             register(
                 format!("PAD{}_RX3ReleaseFX{suffix}", slot + 1),
@@ -346,15 +450,21 @@ pub(super) fn fx_mask(target: u8, sides: [u8; 4]) -> [bool; crate::fx::CHANNELS]
 /// Crossfader A/B grouping follows the software mixer. A subsequent manual FX
 /// routing edit takes ownership until the hardware selector moves again.
 pub(super) fn refresh_fx(app: &mut App) {
-    let Some((target, previous)) = app.midi.rx3.fx_target else {
+    let Some(selection) = app.midi.rx3.fx_target.as_mut() else {
         return;
     };
-    if app.px.fx[0].params.assign != previous {
+    if app.px.fx[0].params.assign != selection.mask {
         app.midi.rx3.fx_target = None;
-    } else if target < 2 {
-        let mask = fx_mask(target, std::array::from_fn(|i| app.px.mix[i].assign));
+    } else if !selection.source.current() {
+        app.px.fx[0].params.assign = [false; crate::fx::CHANNELS];
+        app.midi.rx3.fx_target = None;
+    } else if selection.target < 2 {
+        let mask = fx_mask(
+            selection.target,
+            std::array::from_fn(|i| app.px.mix[i].assign),
+        );
         app.px.fx[0].params.assign = mask;
-        app.midi.rx3.fx_target = Some((target, mask));
+        selection.mask = mask;
     }
 }
 
@@ -393,6 +503,14 @@ impl PadLights {
 }
 
 impl Action {
+    pub(crate) fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::Release(6, _) => Some("Recordbox interpretation of Build Up. The loop halves on each beat from one beat to a sixteenth."),
+            Self::Release(7, _) => Some("Recordbox interpretation of Ducking. The level dips on each beat and fades to silence over four beats."),
+            _ => None,
+        }
+    }
+
     pub(super) fn accepts(self, class: InClass) -> bool {
         if self == Self::Needle {
             class == InClass::Abs
@@ -401,7 +519,13 @@ impl Action {
         }
     }
 
-    pub(super) fn handle_report(self, app: &mut App, device: &str, deck: u8, val: Val) -> bool {
+    pub(super) fn handle_report(
+        self,
+        app: &mut App,
+        source: Option<&Origin>,
+        deck: u8,
+        val: Val,
+    ) -> bool {
         if !matches!(self, Self::DeckLayer | Self::SoftwareControl) {
             return false;
         }
@@ -409,12 +533,12 @@ impl Action {
             return true;
         };
         if self == Self::DeckLayer {
-            clear_release(app, if selected { n ^ 2 } else { n }, device);
+            clear_release(app, if selected { n ^ 2 } else { n }, source);
             if selected && app.performance() && n < app.deck_count() {
                 app.activate_deck(n);
             }
         } else if !selected {
-            clear_release(app, n, device);
+            clear_release(app, n, source);
         }
         true
     }
@@ -537,7 +661,7 @@ impl Action {
         self,
         app: &mut App,
         hub: &Hub,
-        device: &str,
+        source: Option<&Origin>,
         n: u8,
         val: Val,
         fast_done: bool,
@@ -551,7 +675,7 @@ impl Action {
         let ni = usize::from(n);
         match self {
             Self::Release(slot, latch) => {
-                let Some(port) = hub.device(device) else {
+                let Some(source) = source else {
                     return;
                 };
                 let Some(audio) = app.deck_of(n).audio.as_ref().map(Arc::downgrade) else {
@@ -560,17 +684,19 @@ impl Action {
                 let active = &mut app.midi.rx3.release[ni];
                 let same = active
                     .as_ref()
-                    .is_some_and(|r| r.slot == slot && r.port.as_ptr() == Arc::as_ptr(&port));
+                    .is_some_and(|r| r.slot == slot && r.source.owns(source));
                 if down && !app.deck_options.disable_play {
                     if latch && same && active.as_ref().is_some_and(|r| r.latched) {
                         *active = None;
                     } else {
+                        app.midi.rx3.next_press = app.midi.rx3.next_press.wrapping_add(1).max(1);
+                        app.midi.rx3.release_bank[ni] = Some(source.clone());
                         *active = Some(Release {
                             slot,
                             latched: latch,
                             audio,
-                            port: Arc::downgrade(&port),
-                            epoch: port.input_epoch.load(Relaxed),
+                            source: source.clone(),
+                            press: app.midi.rx3.next_press,
                         });
                         app.midi.rx3.release_used[ni] = true;
                     }
@@ -579,13 +705,18 @@ impl Action {
                 }
             }
             Self::FxTarget(target) => {
+                let Some(source) = source else { return };
                 if down {
                     let mask = fx_mask(target, std::array::from_fn(|i| app.px.mix[i].assign));
                     app.px.fx[0].params.assign = mask;
-                    app.midi.rx3.fx_target = Some((target, mask));
-                } else if let Some((old, mask)) = app.midi.rx3.fx_target {
-                    if old == target {
-                        if app.px.fx[0].params.assign == mask {
+                    app.midi.rx3.fx_target = Some(FxSelection {
+                        target,
+                        mask,
+                        source: source.clone(),
+                    });
+                } else if let Some(selection) = &app.midi.rx3.fx_target {
+                    if selection.target == target && selection.source.owns(source) {
+                        if app.px.fx[0].params.assign == selection.mask {
                             app.px.fx[0].params.assign = [false; crate::fx::CHANNELS];
                         }
                         app.midi.rx3.fx_target = None;
@@ -593,7 +724,10 @@ impl Action {
                 }
             }
             Self::Mode(bank) if down => {
-                clear_release(app, n, device);
+                clear_release(app, n, source);
+                if bank == 6 {
+                    app.midi.rx3.release_bank[ni] = source.cloned();
+                }
                 app.midi.rx3.bank[usize::from(n)] = bank;
                 let mode = match bank {
                     0 | 4 => PadMode::HotCue,
@@ -641,12 +775,14 @@ impl Action {
     }
 }
 
-fn clear_release(app: &mut App, n: u8, device: &str) {
+fn clear_release(app: &mut App, n: u8, source: Option<&Origin>) {
+    let Some(source) = source else { return };
     let active = &mut app.midi.rx3.release[usize::from(n)];
-    if active
-        .as_ref()
-        .is_some_and(|r| r.port.upgrade().is_none_or(|port| port.name == device))
-    {
+    if active.as_ref().is_some_and(|r| r.source.owns(source)) {
         *active = None;
+    }
+    let bank = &mut app.midi.rx3.release_bank[usize::from(n)];
+    if bank.as_ref().is_some_and(|owner| owner.owns(source)) {
+        *bank = None;
     }
 }

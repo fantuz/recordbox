@@ -34,9 +34,10 @@ fn performance_fx_callback_latency() {
     });
     let prior = RACK.lock().take();
     for frames in [128, 512] {
-        let dry = measure(None, frames, load);
+        let dry = measure(None, frames, load, false);
+        assert_eq!(measure(Some(Kind::Echo), frames, load, true), dry, "a bypassed hardware rack changed the audio");
         for effect in [Kind::Echo, Kind::ReverbUp] {
-            assert_ne!(measure(Some(effect), frames, load), dry, "{effect:?} bypassed for all buffers");
+            assert_ne!(measure(Some(effect), frames, load, false), dry, "{effect:?} bypassed for all buffers");
         }
     }
     *RACK.lock() = prior;
@@ -46,7 +47,7 @@ fn performance_fx_callback_latency() {
     }
 }
 
-fn measure(effect: Option<Kind>, frames: usize, load: bool) -> u64 {
+fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u64 {
     let n = (WARM + SAMPLES + 2) * frames;
     let pcm = (0..n).flat_map(|i| {
         let v = 0.2 * (i as f32 * 330.0 * std::f32::consts::TAU / RATE as f32).sin();
@@ -67,6 +68,13 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool) -> u64 {
         rack.units[0].params = unit;
         rack.units[0].prepare(&unit.assign);
         rack.prepare_rev();
+        if bypassed {
+            // A previously armed hidden-panel effect leaves allocated delay lines,
+            // assignments and a real tail when the hardware OFF reaches the graph.
+            rack.process(0, &mut [0.25; 256], RATE);
+            rack.enabled = false;
+            rack.scratch[0][0] = f32::NAN;
+        }
         rack
     });
     let mut out = vec![0.0; frames * 2];
@@ -94,10 +102,14 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool) -> u64 {
     }
     assert!(states.iter().all(|s| s.lock().playing));
     assert!(out.iter().all(|v| v.is_finite()) && out.iter().any(|v| v.abs() > 1e-6));
+    if bypassed {
+        // Rendering through the effects rack clears and fills deck zero's scratch.
+        assert!(RACK.lock().as_ref().unwrap().scratch[0][0].is_nan(), "idle callbacks entered the FX branch");
+    }
     durations.sort_unstable();
     let us = |d: Duration| d.as_secs_f64() * 1e6;
     let over = durations.iter().filter(|d| **d > period).count();
-    println!("FX callback {effect:?}, synthetic_cpu_load={load}, frames={frames}, blocks={SAMPLES}, budget_us={:.1}, p50_us={:.1}, p99_us={:.1}, max_us={:.1}, over_budget={over}, late_completions={missed}, audio_digest={digest:016x}",
+    println!("FX callback {effect:?}, bypassed={bypassed}, synthetic_cpu_load={load}, frames={frames}, blocks={SAMPLES}, budget_us={:.1}, p50_us={:.1}, p99_us={:.1}, max_us={:.1}, over_budget={over}, late_completions={missed}, audio_digest={digest:016x}",
         us(period), us(durations[(SAMPLES - 1) / 2]), us(durations[(99 * SAMPLES).div_ceil(100) - 1]), us(durations[SAMPLES - 1]));
     digest
 }

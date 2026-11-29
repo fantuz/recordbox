@@ -5,6 +5,7 @@ use super::*;
 pub enum Action {
     LoopSelect,
     LoopToggle,
+    LoopRetrigger,
     Jump(i32),
     JumpSize(i32),
     FxTime(u8),
@@ -20,6 +21,7 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
     for (name, action, kind, per_deck) in [
         ("BeatLoopSelect", LoopSelect, T_ROTARY, true),
         ("BeatLoopToggle", LoopToggle, T_BUTTON, true),
+        ("OpusLoopInRetrigger", LoopRetrigger, T_BUTTON, true),
         ("BeatJumpBack", Jump(-1), T_BUTTON, true),
         ("BeatJumpFwd", Jump(1), T_BUTTON, true),
         ("BeatJumpSizeDown", JumpSize(-1), T_BUTTON, true),
@@ -62,7 +64,7 @@ pub(super) fn shifted(act: Act) -> Option<&'static str> {
         Act::Cue => Some("OpusMemory"),
         Act::Track(-1) => Some("OpusMemoryPrev"),
         Act::Track(1) => Some("OpusMemoryNext"),
-        Act::LoopIn => Some("ReTrigger"),
+        Act::LoopIn => Some("OpusLoopInRetrigger"),
         Act::Stub(Stub::SlipReverse) => Some("Reverse"),
         Act::FxTapLong(0) => Some("FX1AutoBeat"),
         _ => None,
@@ -119,8 +121,21 @@ impl Action {
             (Self::LoopToggle, Val::On(true, _)) => app.with_deck(n, |a| {
                 if a.loop_active().is_some() { a.loop_exit(); } else { a.auto_loop(a.prefs.loop_beats); }
             }),
+            (Self::LoopRetrigger, Val::On(true, _)) => app.with_deck(n, |a| {
+                if let Some((start, _)) = a.loop_active() { a.seek(start); }
+            }),
             (Self::Jump(dir), Val::On(true, _)) => app.with_deck(n, |a| a.loop_jump(a.prefs.loop_beats * f64::from(dir))),
-            (Self::FxTime(u), Val::Rel(steps)) if steps != 0 => adjust_time(&mut app.px.fx[usize::from(u)], steps),
+            (Self::FxTime(u), Val::Rel(steps)) if steps != 0 => {
+                let unit = &app.px.fx[usize::from(u)];
+                let target = unit.params.assign.iter().position(|&on| on).unwrap_or(crate::fx::MASTER);
+                let bpm = if !unit.auto { unit.tap_bpm } else if target == crate::fx::SAMPLER {
+                    app.prefs.sampler.bpm.clamp(40.0, 499.0)
+                } else {
+                    let deck = if target == crate::fx::MASTER { app.px.master } else { target as u8 };
+                    app.with_deck(deck.min(3), |a| if a.deck.track.is_some() { a.effective_bpm() as f32 } else { 120.0 })
+                };
+                adjust_time(&mut app.px.fx[usize::from(u)], steps, bpm);
+            },
             (Self::DeckSelect, Val::On(true, _)) => app.activate_deck(n),
             (Self::Needle, Val::Needle { step, held }) => {
                 let lock = app.prefs.midi.needle_lock;
@@ -147,7 +162,7 @@ impl Action {
     }
 }
 
-fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32) {
+fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
     use crate::fx::Kind::*;
     let params = &mut fx.params;
     let sp = if params.single { &mut params.one } else { &mut params.slots[0] };
@@ -180,10 +195,9 @@ fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32) {
         Filter | Flanger | Phaser => (10.0, 32000.0),
         _ => return,
     };
-    let ch = params.assign.iter().position(|&on| on).unwrap_or(crate::fx::MASTER);
     let from = sp.time_ms.unwrap_or_else(|| {
-        let bpm = if fx.auto { params.bpm[ch] } else { fx.tap_bpm };
-        (60000.0 / bpm.clamp(20.0, 1000.0) * sp.value.abs()).round()
+        let bpm = if bpm.is_finite() && bpm > 0.0 { bpm.clamp(20.0, 1000.0) } else { 120.0 };
+        (60000.0 / bpm * sp.value.abs()).round()
     });
     sp.time_ms = Some((from + steps as f32).clamp(min, max));
 }

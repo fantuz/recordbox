@@ -3,7 +3,11 @@ use super::*;
 
 fn mapping(header: &str, test_note: u8, jog: bool) -> String {
     let mut csv = format!("@file,1,{header}\n");
-    csv.push_str(&format!("PlayPause,Test transport,Button,90{test_note:02X},0,1,2,3,,,,,,Fast,\n"));
+    csv.push_str(&format!(
+        "PlayPause,Test transport,Button,90{test_note:02X},0,1,2,3,,,,,,Fast,\n"
+    ));
+    csv.push_str("TimeMode4,Shared clock,Button,900E,,,,,,,,,,,\nAutoCue4,Shared Auto Cue,Button,900F,,,,,,,,,,,\n");
+    csv.push_str("Load,Load,Button,9051,0,1,2,3,,,,,,,\n");
     csv.push_str("LoadedIndicator,Load event,Indicator,,,,,,,9B00,9B01,9B02,9B03,,\n");
     if jog {
         csv.push_str("JogPlayPauseIndicatorShort,Deck positions,JogIndicator,,,,,,,BB00,BB01,BB02,BB03,Min=1;Max=72,\n");
@@ -12,12 +16,123 @@ fn mapping(header: &str, test_note: u8, jog: bool) -> String {
     csv
 }
 
+#[test]
+fn shared_time_and_auto_cue_buttons_synchronize_deck_settings() {
+    const TEST: &str =
+        "midi::xdj_rr_rx2_tests::shared_time_and_auto_cue_buttons_synchronize_deck_settings";
+    if std::env::var_os("RECORDBOX_XDJ_SHARED_CLOCK_TEST").is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env("RECORDBOX_XDJ_SHARED_CLOCK_TEST", "1")
+            .env("PREPDECK_DATA", tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let mut app = App::open_library(
+        &Default::default(),
+        None,
+        crate::DeckOptions {
+            disable_play: true,
+            disable_load: false,
+        },
+    );
+    app.prefs.app_mode = 1;
+    app.prefs.perf_four = true;
+    app.prefs.deck.player_time_mode = [0, 1, 0, 1];
+    app.prefs.rb.auto_cue_deck = [true, false, true, false];
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, events) = new_hub(dir.path());
+    app.midi.rx = Some(events);
+    let port = "Pioneer DJ XDJ-RR MIDI";
+    let source = mapping("Pioneer DJ XDJ-RR", 0x55, false);
+    let map = MidiMap::load(port, Some(source.as_bytes()), None).unwrap();
+    let device = Device::mapped(port, port.into(), map, true, None);
+    hub.devices.lock().push(device.clone());
+    hub.snap.lock().count = 4;
+    hub.routing.lock().performance = true;
+    for (note, times, cues) in [
+        (0x0e, [1; 4], [true, false, true, false]),
+        (0x0f, [1; 4], [false; 4]),
+        (0x0e, [0; 4], [false; 4]),
+        (0x0f, [0; 4], [true; 4]),
+    ] {
+        hub.input_message(&device, [0x90, note, 127], 0.0, 0, 0);
+        hub.input_message(&device, [0x80, note, 45], 0.0, 0, 0);
+        apply_pending(&mut app, &hub);
+        assert_eq!(app.prefs.deck.player_time_mode, times);
+        assert_eq!(
+            std::array::from_fn(|i| crate::prefs_bridge::auto_cue_on(&app, i as u8)),
+            cues
+        );
+    }
+    let file = dir.path().join("test-double.wav");
+    crate::demo::write_wav(&file, 8000, &vec![0.25; 64000]).unwrap();
+    let path = file.to_str().unwrap();
+    let id = app
+        .db
+        .insert_track(&crate::model::Track {
+            title: "Clock test".into(),
+            path: path.into(),
+            duration: 4.0,
+            ..Default::default()
+        })
+        .unwrap();
+    app.reload_tracks();
+    let decoded = Arc::new(crate::audio::decode_file(path).unwrap());
+    app.deck_of_mut(1).track = Some(id);
+    app.deck_of_mut(1).audio = Some(decoded.clone());
+    {
+        let mut source = app.player.decks[1].lock();
+        source.audio = Some(decoded);
+        source.pos = 6512.0;
+        source.playing = true;
+    }
+    app.anchor_id = None;
+    let load = |app: &mut App| {
+        hub.input_message(&device, [0x90, 0x51, 127], 0.0, 0, 0);
+        hub.input_message(&device, [0x90, 0x51, 0], 0.0, 0, 0);
+        apply_pending(app, &hub);
+    };
+    load(&mut app);
+    assert!(app.midi.pending_double.is_none() && app.deck.track.is_none());
+    load(&mut app);
+    assert_eq!(app.midi.pending_double, Some((0, 1)));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.midi.pending_double.is_some() && Instant::now() < deadline {
+        app.poll_decks();
+        finish_double(&mut app);
+        std::thread::yield_now();
+    }
+    assert!(app.midi.pending_double.is_none());
+    assert_eq!(app.deck.track, Some(id));
+    let target = app.player.decks[0].lock();
+    assert!(target.playing);
+    assert_eq!(target.pos, 6512.0);
+}
+
 fn new_hub(dir: &Path) -> (Arc<Hub>, crossbeam_channel::Receiver<UiEvent>) {
-    Hub::new(std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default()))), dir.to_owned(), true)
+    Hub::new(
+        std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default()))),
+        dir.to_owned(),
+        true,
+    )
 }
 
 fn audio() -> Arc<crate::audio::Decoded> {
-    Arc::new(crate::audio::Decoded { sr: 1000, raw_frames: 2000, samples: vec![0.25; 4000], damaged: 0, truncated: false })
+    Arc::new(crate::audio::Decoded {
+        sr: 1000,
+        raw_frames: 2000,
+        samples: vec![0.25; 4000],
+        damaged: 0,
+        truncated: false,
+    })
 }
 
 fn packets(dev: &Device) -> Vec<[u8; 3]> {
@@ -42,12 +157,25 @@ fn paired_factory_files_and_native_deltas_resolve_through_the_hub() {
         let alt_path = factory.join(crate::midi_csv::mapping_name(&alternate));
         let plain_path = factory.join(crate::midi_csv::mapping_name(&primary));
         std::fs::write(&alt_path, mapping(&alternate, 0x55, model == "XDJ-RX2")).unwrap();
-        for port in [&primary, &alternate, &format!("MIDIIN ({primary})"), &format!("{model}:MIDI 1 24:0")] {
+        for port in [
+            &primary,
+            &alternate,
+            &format!("MIDIIN ({primary})"),
+            &format!("{model}:MIDI 1 24:0"),
+        ] {
             let (map, source) = hub.load_map_source(port);
-            assert_eq!(source.factory.as_deref(), Some(alt_path.as_path()), "{port}");
+            assert_eq!(
+                source.factory.as_deref(),
+                Some(alt_path.as_path()),
+                "{port}"
+            );
             assert_eq!(map.input_at(0x9355).unwrap().name, "PlayPause");
         }
-        for wrong in [format!("MIDIIN2 ({primary})"), format!("{model}:MIDI 2 24:1"), "MIDIIN (XDJ-RX3)".into()] {
+        for wrong in [
+            format!("MIDIIN2 ({primary})"),
+            format!("{model}:MIDI 2 24:1"),
+            "MIDIIN (XDJ-RX3)".into(),
+        ] {
             assert!(hub.load_map_source(&wrong).1.factory.is_none(), "{wrong}");
         }
         // Exact filenames take precedence even if two independently edited files differ.
@@ -74,7 +202,10 @@ fn both_models_route_play_and_retrigger_load_and_rx2_drives_its_short_jog_ring()
         let map = MidiMap::load(&port, Some(csv.as_bytes()), None).unwrap();
         assert_eq!(map.rejected, 0);
         let dev = Device::mapped(&port, port.clone(), map, true, None);
-        dev.seed_output(ports::Endpoint { name: port, id: "test".into() });
+        dev.seed_output(ports::Endpoint {
+            name: port,
+            id: "test".into(),
+        });
         hub.devices.lock().push(dev.clone());
         hub.snap.lock().count = 4;
         hub.routing.lock().performance = true;
@@ -87,26 +218,52 @@ fn both_models_route_play_and_retrigger_load_and_rx2_drives_its_short_jog_ring()
         assert!(hub.decks[n].lock().playing);
         assert!(!hub.decks[0].lock().playing);
         let start = Instant::now();
-        let state = |a: &Arc<crate::audio::Decoded>| feedback::Deck { audio: Some(Arc::downgrade(a)), loaded: true, ..Default::default() };
+        let state = |a: &Arc<crate::audio::Decoded>| feedback::Deck {
+            audio: Some(Arc::downgrade(a)),
+            loaded: true,
+            ..Default::default()
+        };
         dev.load_illumination(2, true, &state(&decoded), start);
         assert_eq!(packets(&dev), [[0x9b, 1, 127]]);
         let replacement = audio();
-        dev.load_illumination(2, true, &state(&replacement), start + Duration::from_millis(20));
+        dev.load_illumination(
+            2,
+            true,
+            &state(&replacement),
+            start + Duration::from_millis(20),
+        );
         assert_eq!(packets(&dev), [[0x9b, 1, 0]]);
-        dev.load_illumination(2, true, &state(&replacement), start + Duration::from_millis(80));
+        dev.load_illumination(
+            2,
+            true,
+            &state(&replacement),
+            start + Duration::from_millis(80),
+        );
         assert_eq!(packets(&dev), [[0x9b, 1, 127]]);
-        dev.load_illumination(2, true, &state(&replacement), start + Duration::from_millis(240));
+        dev.load_illumination(
+            2,
+            true,
+            &state(&replacement),
+            start + Duration::from_millis(240),
+        );
         assert_eq!(packets(&dev), [[0x9b, 1, 0]]);
         if has_jog {
             let row = dev.map.lock().outputs_at(0xbb01).pop().unwrap();
             assert_eq!(dev.named.lock().jog_interval, Duration::from_millis(12));
             for (angle, position) in [(0, 1), (4, 1), (5, 2), (150, 31), (359, 72)] {
-                dev.set_named("JogPlayPauseIndicatorShort", 2, |e| dev.feedback.jog(e, Some(angle)));
+                dev.set_named("JogPlayPauseIndicatorShort", 2, |e| {
+                    dev.feedback.jog(e, Some(angle))
+                });
                 assert_eq!(dev.feedback.jog(&row, Some(angle)), position);
-                if angle != 4 { assert_eq!(packets(&dev), [[0xbb, 1, position as u8]]); }
-                else { assert!(packets(&dev).is_empty()); }
+                if angle != 4 {
+                    assert_eq!(packets(&dev), [[0xbb, 1, position as u8]]);
+                } else {
+                    assert!(packets(&dev).is_empty());
+                }
             }
-            dev.set_named("JogPlayPauseIndicatorShort", 2, |e| dev.feedback.jog(e, None));
+            dev.set_named("JogPlayPauseIndicatorShort", 2, |e| {
+                dev.feedback.jog(e, None)
+            });
             assert_eq!(packets(&dev), [[0xbb, 1, 0]]);
         }
     }

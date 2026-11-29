@@ -1000,7 +1000,9 @@ mod tests {
         let baseline = inspect(&share, LOCATION)?;
         for delta in [-0.001, 0.001] {
             let mut desired = baseline.grid.clone();
-            desired.anchors[0].time += delta;
+            // Shift every native point, including the preserved irregular endpoints.
+            // Changing only the first would exercise the nonuniform-edit gate.
+            for anchor in &mut desired.anchors { anchor.time += delta; }
             let error = plan(&share, LOCATION, &baseline, &desired).unwrap_err();
             assert!(error.to_string().contains("timestamp range"), "{error:#}");
         }

@@ -23,6 +23,8 @@ The factory Utilities mode controls microphone and booth behavior, standby, sens
 
 ## Verification
 
+The controller feedback guide gives the packet formats and physical checks for the jog indicator, channel meters, Beat FX value and track-load light. [Controller feedback](CONTROLLER-FEEDBACK.md)
+
 From a source checkout, run `recordbox --midi-coverage app/src/midi/profiles/DDJ-GRV6.csv`. The CSV has 246 rows, 776 logical inputs occupying 817 wire addresses, and 601 separate feedback addresses. The 41 additional input addresses carry the fine values for 14-bit controls. E1 lists `96 2E` for right tilt. A public hardware-learned Mixxx mapping records `96 3E` for the same movement. recordbox accepts both. [Hardware-learned right tilt in GitHubuser5o5’s Mixxx mapping](https://github.com/GitHubuser5o5/mixxx-grv6-build/blob/f70acf3716c7f7a05ca433fa0a4e6c1bd400847a/controller/DDJ-GRV6-Custom.midi.xml#L1092-L1098) · [Original DDJ-GRV6 Mixxx project by Jörg Beyer](https://github.com/joergbeyer/dj-controller/tree/2960edb912d8e05c4ff6740c1ce86046a7f85cb8)
 
 For a physical check, load different test tracks on decks 1 and 3, switch the left layer, and press PLAY and a pad on each. Repeat on the right with decks 2 and 4. Turn a single channel fader and color knob, hold and release a drum roll, then change a cue or effect **with the mouse** to verify the feedback path. Check the chosen headphone pair before increasing the master level. Include firmware, operating system, exact input/output port names and deck layer in a hardware report. Software packet replay covers the mapping. Jog feel, physical lamp timing and the controller’s audio output still need a unit.
