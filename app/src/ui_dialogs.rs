@@ -112,8 +112,7 @@ impl LookupServices {
         if let Self::Ready(rows) = self {
             match rows.providers.iter().find(|(p, _)| *p == provider) {
                 Some((_, true)) => None,
-                Some((Provider::Discogs, false)) => Some("Set ONETAGGER_DISCOGS_TOKEN before starting recordbox."),
-                Some(_) => Some("This provider still needs configuration."),
+                Some((_, false)) => provider.setup_hint().or(Some("This provider still needs configuration.")),
                 None => Some("The selected OneTagger CLI does not include this provider."),
             }
         } else {
@@ -122,8 +121,47 @@ impl LookupServices {
     }
 }
 
-fn lookup_window_size(viewport: egui::Vec2) -> egui::Vec2 {
-    (viewport - vec2(32.0, 64.0)).max(vec2(1.0, 1.0)).min(vec2(860.0, 580.0))
+fn show_lookup_window(
+    ctx: &Context, open: &mut bool, selection: bool, running: bool,
+    contents: impl FnOnce(&mut Ui) -> Option<(&'static str, bool)>,
+) -> (bool, bool, bool) {
+    let bounds = ctx.input(|i| {
+        let screen = i.screen_rect();
+        let size = i.viewport().inner_rect.filter(|r| r.is_positive())
+            .map_or(screen.size(), |native| native.size().min(screen.size()));
+        egui::Rect::from_min_size(screen.min, size)
+    });
+    // Window's resize limits apply to its body. Account for the kit frame around
+    // the body and the independently padded title bar on every viewport resize.
+    let frame = kit::dialog_frame(ctx);
+    let title_height = ctx.fonts(|fonts| fonts.row_height(&kit::inter_bold(13.0)))
+        .max(ctx.style().spacing.interact_size.y);
+    let chrome = frame.total_margin().sum()
+        + vec2(0.0, title_height + frame.inner_margin.sum().y + frame.stroke.width);
+    let max = (bounds.size() - chrome - vec2(2.0, 2.0)).max(vec2(1.0, 1.0));
+    kit::dialog(ctx, "Related track metadata").id(egui::Id::new("onetagger_track_review"))
+        .open(open).resizable(true).constrain_to(bounds)
+        .min_size(max.min(vec2(280.0, 160.0))).max_size(max).default_size(max.min(vec2(860.0, 580.0)))
+        .show(ctx, |ui| {
+            kit::apply_style(ui);
+            let buttons = |ui: &mut Ui, primary: Option<(&str, bool)>| ui.horizontal_wrapped(|ui| {
+                let start = primary.is_some_and(|(label, enabled)| ui.add_enabled(enabled, btn(label)).clicked());
+                let cancel = running && ui.add(btn("Cancel lookup")).clicked();
+                let close = ui.add(btn("Close")).clicked();
+                (start, cancel, close)
+            });
+            // A wrapped action row needs its actual height before the scrolling
+            // body claims the remaining space. The measuring widgets are inert.
+            let mut measure = ui.new_child(egui::UiBuilder::new().id_salt("measure_lookup_footer").invisible());
+            let footer = buttons(&mut measure, selection.then_some(("Look up and analyze", false))).response.rect.height();
+            let body = (ui.available_height() - footer - ui.spacing().item_spacing.y).max(1.0);
+            let primary = egui::ScrollArea::both().auto_shrink(false).max_height(body)
+                .min_scrolled_height(1.0).min_scrolled_width(1.0).show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    contents(ui)
+                }).inner;
+            buttons(ui, primary).inner
+        }).and_then(|response| response.inner).unwrap_or_default()
 }
 
 fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mut review: Option<&mut QueryReview>) {
@@ -167,6 +205,10 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mu
         let lookup_title = edition_title(&track.title, &track.mix_name);
         let title = if lookup_title.is_empty() { track.display_title() } else { lookup_title };
         let name = if track.artist.trim().is_empty() { title } else { format!("{} · {title}", track.artist) };
+        // CollapsingHeader normally extends its title on one line and also expands
+        // its entire body to that width. Preserve the entire artist and edition.
+        let width = (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(1.0);
+        let name = egui::WidgetText::from(name).into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::TextStyle::Button);
         egui::CollapsingHeader::new(name).id_salt(("match_track", id))
             .default_open(ids.len() == 1).show(ui, |ui| {
                 if let Some(review) = review.as_deref_mut() {
@@ -276,15 +318,9 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
     let Some(mut dialog) = app.dialogs.match_lookup.take() else { return };
     app.dialogs.lookup_services.poll();
     let mut open = true;
-    let mut close = false;
-    let mut start = false;
     let running = app.match_enrichment_running();
-    let size = lookup_window_size(ctx.screen_rect().size());
-    kit::dialog(ctx, "Related track metadata").id(egui::Id::new("onetagger_track_review"))
-        .open(&mut open).resizable(true).default_size(size).min_size(size.min(vec2(280.0, 160.0))).show(ctx, |ui| {
-        kit::apply_style(ui);
-        let body = (ui.available_height() - ui.spacing().interact_size.y - 2.0 * ui.spacing().item_spacing.y).max(1.0);
-        egui::ScrollArea::vertical().max_height(body).auto_shrink([false, false]).show(ui, |ui| {
+    let selection = matches!(&dialog, MatchLookupDialog::Selection { .. });
+    let (start, cancel, close) = show_lookup_window(ctx, &mut open, selection, running, |ui| {
             match &mut dialog {
                 MatchLookupDialog::Selection { ids, analyze_audio, providers, review } => {
                     let count = ids.len();
@@ -292,6 +328,18 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                     ui.label(format!("{count} selected {noun}"));
                     ui.label("Catalog services receive the approved artist and full mix title. Matching evidence is saved in this library.");
                     ui.add_enabled_ui(!running, |ui| {
+                        if let LookupServices::Ready(services) = &app.dialogs.lookup_services {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.small_button("Select all configured services").clicked() {
+                                    for provider in Provider::ALL {
+                                        if services.providers.contains(&(provider, true)) && !providers.contains(&provider) {
+                                            providers.push(provider);
+                                        }
+                                    }
+                                }
+                                if ui.small_button("Clear services").clicked() { providers.clear(); }
+                            });
+                        }
                         for provider in Provider::ALL {
                             let mut selected = providers.contains(&provider);
                             let label = match provider {
@@ -300,6 +348,9 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                                 Provider::Deezer => "Deezer · release genres and label",
                                 Provider::ItunesGb => "Apple iTunes (UK) · song genre",
                                 Provider::Discogs => "Discogs · release genres, styles and label",
+                                Provider::Beatport => "Beatport · dance track genre, subgenre and release label",
+                                Provider::Jamendo => "Jamendo · independent releases and track genres",
+                                Provider::Spotify => "Spotify (US) · credited recording and release identity",
                             };
                             let reason = app.dialogs.lookup_services.unavailable(provider);
                             if reason.is_some() && selected { providers.retain(|p| *p != provider); selected = false; }
@@ -345,9 +396,14 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                             LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
                             LookupServices::Ready(rows) => {
                                 let n = rows.providers.iter().filter(|(_, configured)| *configured).count();
-                                ui.label(format!("{n} lookup providers available in the selected CLI."));
-                                if matches!(rows.providers.iter().find(|(p, _)| *p == Provider::Discogs), Some((_, false))) {
-                                    ui.label("To enable Discogs, set ONETAGGER_DISCOGS_TOKEN before starting recordbox.");
+                                ui.label(format!("{n} catalog choices configured in the selected CLI. Services confirm access during lookup."));
+                                let setup: Vec<_> = rows.providers.iter().filter_map(|(provider, ready)| {
+                                    if *ready { None } else { provider.setup_hint().map(|hint| (provider, hint)) }
+                                }).collect();
+                                if !setup.is_empty() {
+                                    ui.collapsing("Set up additional catalog services", |ui| {
+                                        for (provider, hint) in setup { ui.label(format!("{} · {hint}", provider.name())); }
+                                    });
                                 }
                             }
                             LookupServices::Failed(msg) => { ui.label(format!("Could not check available providers. {msg}")); }
@@ -380,18 +436,13 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                 MatchLookupDialog::Progress => lookup_review(app, ui, app.match_review_ids(), &[], None),
                 MatchLookupDialog::TooMany(_) => {}
             }
-        });
-        ui.horizontal_wrapped(|ui| {
             if let MatchLookupDialog::Selection { analyze_audio, review, .. } = &dialog {
                 let label = if *analyze_audio { "Look up and analyze" } else { "Look up tags" };
-                start = ui.add_enabled(dialog.can_start(app.dialogs.onetagger_cli.is_some() && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_)), running || review.files.running()), btn(label)).clicked();
-            }
-            if running && ui.add(btn("Cancel lookup")).clicked() {
-                app.cancel_match_enrichment();
-            }
-            close = ui.add(btn("Close")).clicked();
-        });
+                let cli_ready = app.dialogs.onetagger_cli.is_some() && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_));
+                Some((label, dialog.can_start(cli_ready, running || review.files.running())))
+            } else { None }
     });
+    if cancel { app.cancel_match_enrichment(); }
     if start {
         if let (MatchLookupDialog::Selection { ids, analyze_audio, providers, review }, Some(cli)) = (&mut dialog, app.dialogs.onetagger_cli.clone()) {
             app.queue_match_enrichment(ids, &cli, providers, &review.approved);
@@ -419,9 +470,46 @@ mod match_lookup_dialog_tests {
     }
 
     #[test]
-    fn review_size_fits_small_viewports_and_uses_space_on_a_desktop() {
-        assert_eq!(lookup_window_size(vec2(1920.0, 1080.0)), vec2(860.0, 580.0));
-        assert_eq!(lookup_window_size(vec2(480.0, 360.0)), vec2(448.0, 296.0));
+    fn native_resize_keeps_the_scrollable_review_and_all_actions_inside_the_window() {
+        let ctx = Context::default();
+        crate::theme::apply(&ctx);
+        let desktop = vec2(1920.0, 1080.0);
+        // The active native viewport can resize before the next screen rect arrives.
+        for size in [desktop, vec2(480.0, 620.0), vec2(310.0, 360.0)] {
+            let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut output = Default::default();
+            let mut edition = egui::Rect::NOTHING;
+            let mut scroll_clip = egui::Rect::NOTHING;
+            for _ in 0..4 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, desktop)),
+                    ..Default::default()
+                };
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().inner_rect = Some(bounds.translate(vec2(31.0, 53.0)));
+                output = ctx.run(input, |ctx| {
+                    show_lookup_window(ctx, &mut true, true, true, |ui| {
+                        scroll_clip = ui.clip_rect();
+                        ui.group(|ui| {
+                            edition = ui.label("Lookup artist and full title · Meridian Kiln · Circuit Proof (Extended Copper Dub with Alternate Vocal and Instrumental Outro)").rect;
+                        });
+                        for _ in 0..80 { ui.label("Saved catalog evidence"); }
+                        Some(("Look up and analyze", false))
+                    });
+                });
+            }
+            let window = ctx.memory(|m| m.area_rect(egui::Id::new("onetagger_track_review"))).unwrap();
+            assert!(bounds.expand(1.0).contains_rect(window), "{bounds:?} {window:?}");
+            if size == desktop { assert!(window.width() > 850.0 && window.height() > 570.0); }
+            else { assert!(edition.height() > 20.0 && scroll_clip.expand(1.0).contains_rect(edition), "{edition:?} {scroll_clip:?}"); }
+            for name in ["Look up and analyze", "Cancel lookup", "Close"] {
+                let (button, clip) = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => Some((t.visual_bounding_rect(), shape.clip_rect)),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing footer button {name}"));
+                assert!(window.contains_rect(button) && clip.contains_rect(button) && button.top() >= scroll_clip.bottom() - 2.0,
+                    "{name}: {button:?} window {window:?} clip {clip:?} scroll {scroll_clip:?}");
+            }
+        }
     }
 
     #[test]

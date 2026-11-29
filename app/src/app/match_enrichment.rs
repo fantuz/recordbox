@@ -347,10 +347,17 @@ fn run_batch<T>(
                 Err(error) => {
                     let reason = match error.downcast_ref::<ProviderError>() {
                         Some(ProviderError::RateLimited) => "rate limited".to_owned(),
+                        Some(ProviderError::AccountQuota) => "application quota exhausted".to_owned(),
+                        Some(ProviderError::AccessDenied) => "access denied. Check the application credentials and permissions".to_owned(),
                         Some(ProviderError::Unsupported) => "unsupported by this OneTagger CLI".to_owned(),
                         _ => error.to_string(),
                     };
-                    tracks.record(&group, provider, if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) { "Service rate limit reached" } else { "Service unavailable for this lookup" });
+                    tracks.record(&group, provider, match error.downcast_ref::<ProviderError>() {
+                        Some(ProviderError::RateLimited) => "Service rate limit reached",
+                        Some(ProviderError::AccountQuota) => "Configured application quota exhausted",
+                        Some(ProviderError::AccessDenied) => "Access denied. Check the provider credentials and permissions.",
+                        _ => "Service unavailable for this lookup",
+                    });
                     stat.paused = Some(reason.clone());
                     if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) {
                         // Apple storefronts share a quota, even though their catalog results differ.
@@ -810,7 +817,7 @@ mod tests {
         db.conn.execute("INSERT INTO match_enrichment(track_id,path,artist,title,mix_name,evidence) VALUES (?1,?2,?3,?4,?5,?6)",
             rusqlite::params![key.id, key.path, key.artist, key.title, key.mix_name, legacy])?;
         let current = load_evidence(&db.conn, None)?;
-        assert_eq!(selected_query(&t, &Provider::ALL, current.get(&t.id), None).unwrap().missing, [Provider::Itunes, Provider::Deezer, Provider::ItunesGb, Provider::Discogs]);
+        assert_eq!(selected_query(&t, &Provider::ALL, current.get(&t.id), None).unwrap().missing, Provider::ALL[1..]);
 
         let mut a = Db::open(&path)?;
         let mut b = Db::open(&path)?;
@@ -934,6 +941,37 @@ mod tests {
         }));
         assert_eq!(counts, Some((2, 1, 1, 1, 6)));
         assert_eq!(saved, [0, 5, 3]);
+    }
+
+    #[test]
+    fn credential_failures_pause_only_the_affected_catalogs_in_this_lookup() {
+        use Provider::*;
+        let sources = [Spotify, Beatport, Jamendo];
+        let requests = ["First", "Second"].into_iter().enumerate().map(|(id, title)| {
+            let mut track = song(title, title);
+            track.id = id as i64;
+            request(Identity::new(&track), &sources)
+        }).collect();
+        let mut calls = Vec::new();
+        let mut report = None;
+        run_batch(requests, &sources, &AtomicBool::new(false), |event| {
+            if let Event::End(summary) = event { report = Some(summary); }
+            true
+        }, |_| Turn::Ready(()), |provider, _, _| {
+            calls.push(provider);
+            match provider {
+                Spotify => Err(ProviderError::AccountQuota.into()),
+                Beatport => Err(ProviderError::AccessDenied.into()),
+                Jamendo => Ok(LookupOutcome::NoMatch),
+                _ => unreachable!(),
+            }
+        });
+        let report = report.unwrap();
+        assert_eq!(calls, [Spotify, Beatport, Jamendo, Jamendo]);
+        assert_eq!((report.attempted_tracks, report.blocked_tracks), (2, 0));
+        assert_eq!(report.stats[provider_index(Jamendo)].misses, 2);
+        assert!(report.stats[provider_index(Spotify)].paused.as_deref().unwrap().contains("application quota"));
+        assert!(report.stats[provider_index(Beatport)].paused.as_deref().unwrap().contains("access denied"));
     }
 
     #[test]

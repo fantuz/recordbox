@@ -72,12 +72,12 @@ def prepare(work, upstream):
     adapter = (ROOT / "app/src/onetagger.rs").read_text()
     definitions = [
         next(line for line in adapter.splitlines() if line.startswith(name))
-        for name in ["pub const PROVIDER:", "const MAX_TEXT_BYTES:"]
+        for name in ["pub const PROVIDER:", "pub(crate) const MAX_TEXT_BYTES:"]
     ]
     definitions += ["#[derive(Clone, Default)]", rust_fn(adapter, "pub struct MatchTags {"), "impl MatchTags {"]
     definitions += [rust_fn(adapter, "    pub(crate) fn " + name) for name in ["has_verified_identity(", "release_track("]]
     definitions.append("}")
-    definitions += [rust_fn(adapter, "fn " + name) for name in ["valid_text(", "valid_position(", "catalog_id(", "recording_id("]]
+    definitions += [rust_fn(adapter, "fn " + name) for name in ["valid_text(", "valid_position(", "catalog_id(", "recording_id(", "spotify_id("]]
     (src / "onetagger.rs").write_text("\n".join(definitions))
     for path, signature, target in [
         ("app/src/app.rs", "pub fn key_distance(", "key_distance.rs"),
