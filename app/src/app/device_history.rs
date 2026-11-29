@@ -84,12 +84,16 @@ fn resolve(
     Ok(Some((plays, exact)))
 }
 
-fn receipt_key(name: &str, h: &DevHistory, plays: &[Play]) -> String {
+fn receipt_key(name: &str, lib: &DeviceLibrary, history: &DevHistory) -> Option<String> {
+    let first_file = &lib.tracks.get(history.entries.first()?)?.file_path;
+    if first_file.is_empty() {
+        return None;
+    }
     // JSON keeps names and paths with delimiters distinct.
-    format!(
+    Some(format!(
         "device_history_v1:{}",
-        serde_json::json!([name, h.name, plays[0].device_file])
-    )
+        serde_json::json!([name, history.name, first_file])
+    ))
 }
 
 fn receipt(db: &Db, key: &str) -> Result<Option<Receipt>> {
@@ -118,11 +122,22 @@ pub(super) fn import(
     lib: &DeviceLibrary,
     h: &DevHistory,
 ) -> Result<Option<Vec<i64>>> {
+    let Some(key) = receipt_key(device, lib, h) else {
+        return Ok(None);
+    };
     let tx = db.conn.unchecked_transaction()?;
+    let previous = receipt(db, &key)?;
+    // An existing history can only gain new plays at the end. Ordinary rescans
+    // do not need to resolve every old track or deserialize all legacy counters.
+    if previous
+        .as_ref()
+        .is_some_and(|r| r.plays.len() >= h.entries.len())
+    {
+        return Ok(None);
+    }
     let Some((plays, exact)) = resolve(db, lib, h, false)? else {
         return Ok(None);
     };
-    let key = receipt_key(device, h, &plays);
     let ids: Vec<_> = plays.iter().map(|p| p.local_id).collect();
     let old_key = history_key(device, &h.name, &plays[0].device_file);
     let mut counts: HashMap<String, usize> = db
@@ -130,9 +145,9 @@ pub(super) fn import(
         .map(|s| serde_json::from_str(&s))
         .transpose()?
         .unwrap_or_default();
-    let (playlist, done) = if let Some(previous) = receipt(db, &key)? {
+    let (playlist, done) = if let Some(previous) = previous {
         // A player can reuse a history name. Preserve an independently edited local list.
-        if !plays.starts_with(&previous.plays) || previous.plays.len() == plays.len() {
+        if !plays.starts_with(&previous.plays) {
             return Ok(None);
         }
         let copied = db.playlist_tracks(previous.playlist)?;
@@ -207,12 +222,22 @@ pub(crate) fn delete_verified(
     scanned: &DeviceLibrary,
     h: &DevHistory,
 ) -> Result<bool> {
+    let Some(key) = receipt_key(device, scanned, h) else {
+        return Ok(false);
+    };
+    if !db.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+        [&key],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(false);
+    }
     // Prevent another running instance from editing the local copy during removal.
     let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate)?;
     let Some((plays, _)) = resolve(db, scanned, h, true)? else {
         return Ok(false);
     };
-    let Some(saved) = receipt(db, &receipt_key(device, h, &plays))? else {
+    let Some(saved) = receipt(db, &key)? else {
         return Ok(false);
     };
     if saved.plays != plays
@@ -233,6 +258,22 @@ pub(crate) fn delete_verified(
             matches!(current.as_slice(), [item] if item.name == h.name && item.entries == h.entries)
                 && scanned.device_name == live.device_name,
             "The device history changed after scanning"
+        );
+        ensure!(
+            h.entries.iter().all(|id| {
+                scanned
+                    .tracks
+                    .get(id)
+                    .zip(live.tracks.get(id))
+                    .is_some_and(|(before, after)| {
+                        before.title == after.title
+                            && before.artist == after.artist
+                            && before.mix_name == after.mix_name
+                            && before.file_size == after.file_size
+                            && before.duration == after.duration
+                    })
+            }),
+            "The device track metadata changed after scanning"
         );
         let verified = resolve(db, live, h, true)?;
         ensure!(
