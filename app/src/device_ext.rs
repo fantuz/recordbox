@@ -433,20 +433,20 @@ impl App {
 
     /// After the automatic history import: with "Delete from the device after importing the
     /// play history", histories that are fully imported are removed from their devices.
-    pub fn delete_imported_histories(&mut self) -> usize {
+    pub fn delete_imported_histories(&mut self, copied: &[(String, u32)]) -> usize {
         if !self.prefs.delete_history_after_import || self.export_job.is_some() {
             return 0;
         }
         let mut n = 0;
         let mut error = None;
-        for device in self.devices.iter().filter(|d| d.write_blocker.is_none()) {
+        for (root, id) in copied {
+            let Some(device) = self.devices.iter().find(|d| d.root == *root && d.write_blocker.is_none()) else { continue };
             let Some(lib) = &device.lib else { continue };
-            for history in &lib.histories {
-                match device_history::delete_verified(&self.db, Path::new(&device.root), &device.name, lib, history) {
-                    Ok(true) => n += 1,
-                    Ok(false) => {}
-                    Err(e) => { error.get_or_insert(e); }
-                }
+            let Some(history) = lib.histories.iter().find(|h| h.id == *id) else { continue };
+            match device_history::delete_verified(&self.db, Path::new(root), &device.name, lib, history) {
+                Ok(true) => n += 1,
+                Ok(false) => {}
+                Err(e) => { error.get_or_insert(e); }
             }
         }
         if let Some(e) = error { self.toast_err(format!("Could not remove a verified device history: {e}")); }

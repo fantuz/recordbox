@@ -21,6 +21,7 @@ struct Play {
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    removed: bool,
     playlist: i64,
     plays: Vec<Play>,
 }
@@ -96,11 +97,12 @@ fn receipt_key(name: &str, lib: &DeviceLibrary, history: &DevHistory) -> Option<
     ))
 }
 
-fn receipt(db: &Db, key: &str) -> Result<Option<Receipt>> {
+fn receipts(db: &Db, key: &str) -> Result<HashMap<u32, Receipt>> {
     Ok(db
         .setting_checked(key)?
         .map(|s| serde_json::from_str(&s))
-        .transpose()?)
+        .transpose()?
+        .unwrap_or_default())
 }
 
 fn named_node(db: &Db, parent: i64, name: &str, kind: i64) -> Result<Option<i64>> {
@@ -126,7 +128,9 @@ pub(super) fn import(
         return Ok(None);
     };
     let tx = db.conn.unchecked_transaction()?;
-    let previous = receipt(db, &key)?;
+    let mut saved = receipts(db, &key)?;
+    let first_import = saved.is_empty();
+    let previous = saved.remove(&h.id).filter(|r| !r.removed);
     // An existing history can only gain new plays at the end. Ordinary rescans
     // do not need to resolve every old track or deserialize all legacy counters.
     if previous
@@ -165,11 +169,15 @@ pub(super) fn import(
             .map(|s| serde_json::from_str(&s))
             .transpose()?
             .unwrap_or_default();
-        let done = counts
-            .get(&old_key)
-            .copied()
-            .or_else(|| legacy_imported(&old, device, &h.name, &h.entries))
-            .unwrap_or(0);
+        let done = if first_import {
+            counts
+                .get(&old_key)
+                .copied()
+                .or_else(|| legacy_imported(&old, device, &h.name, &h.entries))
+                .unwrap_or(0)
+        } else {
+            0
+        };
         if done > plays.len() {
             return Ok(None);
         }
@@ -208,7 +216,15 @@ pub(super) fn import(
             changed.push(id);
         }
     }
-    db.set_setting_checked(&key, &serde_json::to_string(&Receipt { playlist, plays })?)?;
+    saved.insert(
+        h.id,
+        Receipt {
+            playlist,
+            plays,
+            removed: false,
+        },
+    );
+    db.set_setting_checked(&key, &serde_json::to_string(&saved)?)?;
     counts.insert(old_key, ids.len());
     db.set_setting_checked("imported_history_counts", &serde_json::to_string(&counts)?)?;
     tx.commit()?;
@@ -237,7 +253,8 @@ pub(crate) fn delete_verified(
     let Some((plays, _)) = resolve(db, scanned, h, true)? else {
         return Ok(false);
     };
-    let Some(saved) = receipt(db, &key)? else {
+    let mut family = receipts(db, &key)?;
+    let Some(saved) = family.get_mut(&h.id).filter(|r| !r.removed) else {
         return Ok(false);
     };
     if saved.plays != plays
@@ -283,6 +300,8 @@ pub(crate) fn delete_verified(
         live.histories.retain(|item| item.id != h.id);
         Ok(vec![])
     })?;
+    saved.removed = true;
+    db.set_setting_checked(&key, &serde_json::to_string(&family)?)?;
     tx.commit()?;
     Ok(true)
 }
@@ -350,6 +369,34 @@ mod tests {
     }
 
     #[test]
+    fn different_sessions_with_the_same_name_and_first_song_have_independent_playlists(
+    ) -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = Db::open(&tmp.path().join("library.db"))?;
+        let mut lib = fixture();
+        let mut other = lib.histories[0].clone();
+        other.id += 1;
+        lib.histories.push(other);
+        let a = add(&db, 1, "/local/1.mp3")?;
+        let b = add(&db, 2, "/local/2.mp3")?;
+        for h in &lib.histories {
+            assert_eq!(import(&db, "Drive", &lib, h)?, Some(vec![a, b, a]));
+        }
+        assert_eq!(
+            db.playlists()?
+                .iter()
+                .filter(|p| p.kind == NodeKind::Playlist)
+                .count(),
+            2
+        );
+        assert_eq!(db.track(a).unwrap().play_count, 4);
+        for h in &lib.histories {
+            assert!(import(&db, "Drive", &lib, h)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn committed_plays_keep_order_rollback_together_and_eject_only_the_verified_copy() -> Result<()>
     {
         let tmp = tempfile::tempdir()?;
@@ -403,6 +450,24 @@ mod tests {
             &live.histories[0]
         )?);
         assert!(usb::read_device(&root)?.histories.is_empty());
+        assert_eq!(db.playlist_tracks(pl)?, [a, b, a, b]);
+        // The player can reuse the same name, numeric ID and first song after removal.
+        usb::change_device(&root, |device| {
+            device.histories = fixture().histories;
+            Ok(vec![])
+        })?;
+        let next = usb::read_device(&root)?;
+        assert!(!delete_verified(
+            &db,
+            &root,
+            "Drive",
+            &next,
+            &next.histories[0]
+        )?);
+        assert_eq!(
+            import(&db, "Drive", &next, &next.histories[0])?,
+            Some(vec![a, b, a])
+        );
         assert_eq!(db.playlist_tracks(pl)?, [a, b, a, b]);
         Ok(())
     }

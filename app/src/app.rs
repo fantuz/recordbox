@@ -5263,9 +5263,9 @@ impl App {
         self.devices = devices;
         self.devices_scanned = Some(Instant::now());
         if self.prefs.import_device_history && self.screenshot.is_none() {
-            self.import_device_histories();
+            let copied = self.copy_device_histories();
             // "Delete from the device after importing the play history".
-            if self.delete_imported_histories() > 0 {
+            if self.delete_imported_histories(&copied) > 0 {
                 for d in self.devices.iter_mut().filter(|d| d.lib.is_some()) {
                     match crate::export::usb::read_device(std::path::Path::new(&d.root)) {
                         Ok(lib) => d.lib = Some(lib),
@@ -5367,20 +5367,23 @@ impl App {
     }
 
     /// Import each complete device play history and refresh only the affected local rows.
-    pub fn import_device_histories(&mut self) -> usize {
-        let mut imported = 0;
+    pub fn import_device_histories(&mut self) -> usize { self.copy_device_histories().len() }
+
+    fn copy_device_histories(&mut self) -> Vec<(String, u32)> {
+        let mut copied = Vec::new();
         let mut changed = HashSet::new();
         let mut error = None;
         for device in &self.devices {
             let Some(lib) = &device.lib else { continue };
             for history in &lib.histories {
                 match device_history::import(&self.db, &device.name, lib, history) {
-                    Ok(Some(plays)) => { imported += 1; changed.extend(plays); }
+                    Ok(Some(plays)) => { copied.push((device.root.clone(), history.id)); changed.extend(plays); }
                     Ok(None) => {}
                     Err(e) => { error.get_or_insert(e); }
                 }
             }
         }
+        let imported = copied.len();
         if imported > 0 {
             for id in changed {
                 if let Some(saved) = self.db.track(id) {
@@ -5392,7 +5395,7 @@ impl App {
             self.toast(format!("Imported {imported} play histor{} into the Histories folder.", if imported == 1 { "y" } else { "ies" }));
         }
         if let Some(e) = error { self.toast_err(format!("Could not finish importing a device play history: {e}")); }
-        imported
+        copied
     }
 
     pub fn fs_label(fs: &str) -> &'static str {
