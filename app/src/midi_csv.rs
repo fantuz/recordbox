@@ -671,6 +671,7 @@ fn trial_accepts_only_unambiguous_primary_inputs() {
         for name in [format!("Virtual {model}"), format!("MIDIOUT ({model})"), format!("MIDIIN2 ({model})"),
             format!("{model}:{model} MIDI 2 24:0"), format!("{model}:{model} MIDI 1 24:1"), format!("Other:{model} MIDI 1 24:0")] {
             assert_eq!(trial_profile(&name), None, "{name}");
+            assert!(!factory_matches(&name, model), "secondary endpoint inherited a primary mapping: {name}");
         }
     }
     for name in ["XDJ-RX", "XDJ-RX2", "XDJ-RX30", "OPUS-QUAD 2", "OPUS-QUAD PRO", "DDJ-GRV", "DDJ-GRV60", "DDJ-GRV6 CTRL"] {
@@ -785,18 +786,14 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
         }
         return names;
     }
-    // A known family on another ALSA port can still have its own exact mapping.
-    // Do not select the primary factory/user file for that port.
-    if alsa_endpoint(port).is_some_and(|(client, _, _, _)| import_family(client).is_some()) { return names; }
-    let profile = trial_profile(port);
-    if profile.is_none() && alsa_endpoint(port).is_some_and(|(client, _, _, _)|
-        [TrialProfile::InstinctP8, TrialProfile::Inpulse200].iter().any(|p| p.primary_label(client))) {
-        return names;
+    // A secondary ALSA endpoint can have an exact, port-specific file. It must
+    // never inherit a primary-port factory map, including for built-in families.
+    if let Some((client, _, _, _)) = alsa_endpoint(port) {
+        let known = import_family(client).is_some() || TrialProfile::ALL.iter().any(|profile| profile.primary_label(client));
+        if known && trial_profile(port).is_none() { return names; }
     }
-    if let Some(profile) = profile {
-        for name in std::iter::once(profile.model()).chain(profile.hercules_label()) {
-            if !name.eq_ignore_ascii_case(port) { names.push(name); }
-        }
+    if let Some(profile) = trial_profile(port).filter(|p| !p.model().eq_ignore_ascii_case(port)) {
+        names.push(profile.model());
     }
     if let Some((client, endpoint, _, _)) = alsa_endpoint(port) {
         if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||

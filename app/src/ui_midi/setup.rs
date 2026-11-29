@@ -21,10 +21,12 @@ impl State {
         let Some(path) = path else { return };
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        match std::thread::Builder::new().name("midi-mapping-inventory".into()).spawn(move || {
-            let _ = tx.send(midi::setup::inspect_folder(&path).map_err(|e| e.to_string()));
-            ctx.request_repaint();
-        }) {
+        match std::thread::Builder::new()
+            .name("midi-mapping-inventory".into())
+            .spawn(move || {
+                let _ = tx.send(midi::setup::inspect_folder(&path).map_err(|e| e.to_string()));
+                ctx.request_repaint();
+            }) {
             Ok(_) => self.pending = Some(rx),
             Err(e) => self.result = Some(Err(e.to_string())),
         }
@@ -33,12 +35,19 @@ impl State {
 
 pub(super) fn window(app: &mut App, ctx: &egui::Context) {
     let state = &mut app.midi.win.setup;
-    if !state.open { return; }
+    if !state.open {
+        return;
+    }
     let prefs = &mut app.prefs.midi;
-    if state.requested != prefs.mapping_folder { state.scan(prefs.mapping_folder.clone(), ctx); }
+    if state.requested != prefs.mapping_folder {
+        state.scan(prefs.mapping_folder.clone(), ctx);
+    }
     if let Some(rx) = &state.pending {
         match rx.try_recv() {
-            Ok(result) => { state.result = Some(result); state.pending = None; }
+            Ok(result) => {
+                state.result = Some(result);
+                state.pending = None;
+            }
             Err(mpsc::TryRecvError::Disconnected) => {
                 state.result = Some(Err("The inventory stopped. Choose Rescan folder to try again.".into()));
                 state.pending = None;
@@ -112,7 +121,9 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
         });
     state.open = open;
     if changed {
-        if let Some(hub) = &app.midi.hub { hub.set_auto_setup(&app.prefs.midi); }
+        if let Some(hub) = &app.midi.hub {
+            hub.set_auto_setup(&app.prefs.midi);
+        }
         app.save_prefs();
     }
 }

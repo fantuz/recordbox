@@ -23,7 +23,7 @@ impl Model {
         let encoder = match (self, code.to_be_bytes()) {
             (Self::InstinctP8, [0xb0, 0x30..=0x39 | 0x57..=0x59 | 0x60..=0x6c]) => true,
             (Self::Inpulse200, [0xb1 | 0xb2 | 0xb4 | 0xb5, 0x09 | 0x0a]) => true,
-            (Self::Inpulse200, [0xb0 | 0xb3, 0x01 | 0x02]) => true,
+            (Self::Inpulse200, [0xb0, 0x01 | 0x02] | [0xb3, 0x01]) => true,
             _ => false,
         };
         encoder.then(|| {
@@ -57,7 +57,7 @@ impl Model {
                     _ => 0,
                 });
             }
-            (Self::Inpulse200, [0x96 | 0x97, 0x00..=0x03 | 0x30..=0x33]) => 0x7f,
+            (Self::Inpulse200, [0x96 | 0x97, 0x00..=0x03 | 0x10..=0x13 | 0x30..=0x33]) => 0x7f,
             _ => return None,
         };
         Some(if lit { on } else { 0 })
@@ -96,7 +96,7 @@ mod tests {
                             | 0x31..=0x38 | 0x41..=0x48 | 0x51..=0x53 | 0x56 | 0x5b | 0x5c)
                     }
                     Inpulse200 => matches!((status, key), (0x91 | 0x92, 3 | 5..=7 | 9 | 10 | 12)
-                            | (0x96 | 0x97, 0..=3 | 0x30..=0x33)),
+                            | (0x96 | 0x97, 0..=3 | 0x10..=0x13 | 0x30..=0x33)),
                     _ => unreachable!(),
                 };
                 assert!(
@@ -252,6 +252,85 @@ mod tests {
             let reset = packets(&dev);
             assert!(reset.iter().all(|p| p[0] & 0xf0 == 0x90 && p[2] == 0));
             assert!(reset.contains(&[status, key, 0]));
+        }
+    }
+
+    #[test]
+    fn inpulse_roll_pads_release_to_the_advancing_audio_playhead() {
+        const NAME: &str =
+            "midi::hercules::tests::inpulse_roll_pads_release_to_the_advancing_audio_playhead";
+        if std::env::var_os("RECORDBOX_TEST_INPULSE_ROLL").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env("RECORDBOX_TEST_INPULSE_ROLL", "1")
+                .env("PREPDECK_DATA", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let mut app = App::open_library(
+            &Default::default(),
+            None,
+            crate::DeckOptions {
+                disable_load: false,
+                disable_play: true,
+            },
+        );
+        app.deck_options.disable_play = false;
+        app.prefs.app_mode = 1;
+        app.prefs.quantize = false;
+        let (hub, events) = Hub::new(app.player.decks.clone(), PathBuf::new(), true);
+        app.midi.rx = Some(events);
+        hub.routing.lock().performance = true;
+        let model = Inpulse200;
+        let name = port(model);
+        let dev = Device::mapped(
+            &name,
+            name.clone(),
+            MidiMap::load(&name, Some(model.csv()), None).unwrap(),
+            true,
+            None,
+        );
+        hub.devices.lock().push(dev.clone());
+        let track = Arc::new(crate::audio::Decoded {
+            sr: 8000,
+            raw_frames: 32000,
+            samples: vec![0.3; 64000],
+            damaged: 0,
+            truncated: false,
+        });
+        app.deck_of_mut(1).audio = Some(track.clone());
+        let player = app.player.decks[1].clone();
+        player.lock().audio = Some(track);
+        for (i, divisor) in [16, 8, 4, 2].into_iter().enumerate() {
+            let key = 0x10 + i as u8;
+            {
+                let mut s = player.lock();
+                s.pos = 8000.0;
+                s.playing = true;
+            }
+            hub.input_message(&dev, [0x97, key, 127], 20., 0, 0);
+            apply_pending(&mut app, &hub);
+            let mut s = player.lock();
+            let (a, b) = s.loop_range.expect("right-deck Roll press");
+            assert!(((b - a) - 0.5 / f64::from(divisor)).abs() < 0.0002);
+            assert!(s.slip_loop_held() && !s.slip);
+            crate::audio::render_deck(&mut s, &mut vec![0.; 4800], 2, 8000);
+            drop(s);
+            assert!(hub.decks[0].lock().loop_range.is_none());
+            hub.input_message(&dev, [0x87, key, 70], 45., 0, 0);
+            apply_pending(&mut app, &hub);
+            let mut s = player.lock();
+            crate::audio::render_deck(&mut s, &mut [0.; 2], 2, 8000);
+            assert!(s.loop_range.is_none() && s.slip_pos.is_none());
+            assert!((s.pos - 10401.).abs() < 2., "{divisor}: position {}", s.pos);
         }
     }
 }

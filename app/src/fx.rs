@@ -3535,7 +3535,6 @@ pub(crate) mod rx3_release;
 struct PadChan {
     rx3: rx3_release::Processor,
     rx3_input: rx3_release::Input,
-    rx3_build_up: bool,
     ch: Channel,
     cfx: crate::cfx::Cfx,
     /// The last Beat FX, kept so it can fade out, and the colour effect in use.
@@ -3547,7 +3546,7 @@ struct PadChan {
 
 impl PadChan {
     fn new() -> Self {
-        Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, rx3_build_up: false, ch: Channel::one_slot(), cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX }
+        Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, ch: Channel::one_slot(), cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX }
     }
 
     fn select_rx3(&mut self, set: PadSet, rate: u32) {
@@ -3561,7 +3560,7 @@ impl PadChan {
         }
         if pressed || track_changed && self.rx3_input.press != 0 {
             self.ch.release.held = false;
-            if self.rx3_build_up || build_up {
+            if self.rx3.effect == Some(rx3_release::Effect::BuildUp) || build_up {
                 // A rapid second press can arrive before the audio callback sees OFF.
                 let slot = &mut self.ch.slots[0];
                 slot.tq = crate::fx_lfo::Quant::new();
@@ -3572,7 +3571,6 @@ impl PadChan {
         }
         self.rx3.select(set.rx3, pressed || track_changed);
         self.rx3_input = input;
-        self.rx3_build_up = build_up;
     }
 }
 

@@ -45,6 +45,7 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     app.prefs.app_mode = 1;
     let (hub, rx) = Hub::new(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), true);
     hub.routing.lock().performance = true;
+    *hub.snap.lock() = snapshot(&app);
     app.midi.hub = Some(hub.clone());
     app.midi.rx = Some(rx);
     app.midi.started = true;
@@ -70,7 +71,10 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     assert!(app.midi.win.learn);
     let prior = app.prefs.quantize;
     let key = [0x90, 0x35, 127];
-    hub.input_message(&dev, key, 0.0, 0, 0);
+    let receive = |packet| {
+        hub.input_message(&dev, packet, 0.0, hub.mode_epoch.load(Relaxed), dev.input_epoch.load(Relaxed));
+    };
+    receive(key);
     apply_pending(&mut app, &hub);
     assert_eq!(app.midi.win.learned, 1);
     assert_eq!(app.prefs.quantize, prior);
@@ -78,10 +82,13 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     let restored = MidiMap::load(NAME, Some(factory), Some(&saved)).unwrap();
     assert!(restored.inputs.iter().flatten().any(|i| i.e.name == "Quantize" && i.e.code == 0x9035));
     click(&ctx, &mut app, "LEARN");
-    hub.input_message(&dev, [0x80, 0x35, 0], 0.0, 0, 0);
-    hub.input_message(&dev, key, 0.0, 0, 0);
+    receive([0x80, 0x35, 0]);
+    receive(key);
     apply_pending(&mut app, &hub);
     assert_eq!(app.prefs.quantize, !prior);
     click(&ctx, &mut app, "close");
     assert!(!app.midi.win.open);
+    click(&ctx, &mut app, "MIDI");
+    assert!(app.midi.win.open && !app.midi.win.learn);
+    assert_eq!(app.midi.win.rows[0][0].input, Some(0x9035));
 }

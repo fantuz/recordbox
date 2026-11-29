@@ -34,3 +34,25 @@ The built-in pilot mappings cover DDJ-200, DDJ-400, DDJ-800, DDJ-1000, DDJ-GRV6,
 The RR/RX2 and DDJ-200/400 guide distinguishes startup modes, native file aliases and host-side controls. [RR, RX2, DDJ-200 and DDJ-400](XDJ-RR-RX2-DDJ-200-400.md)
 
 Factory FLX imports include FLX2, FLX4, FLX6 and FLX10. The device guide covers rotary actions, per-bank pads and the limits of software feedback. [DDJ-FLX controller guide](DDJ-FLX.md)
+
+## Measured coverage of native exports
+
+Each entry shows supported rows over declared rows in that direction, before and after this release. Four pairs share a mapping body under different port headers. For pairs the table uses the filename printed here. A row can bind more than one deck or wire. Hardware-only controls, unassigned rows, unverified output encodings and device settings are explained by the per-file CLI report.
+
+| Local factory export | Input in 0.9.5 | Input in 0.9.6 | Output in 0.9.5 | Output in 0.9.6 |
+| --- | ---: | ---: | ---: | ---: |
+| DDJ-1000 | 100/424 | 332/424 | 49/376 | 278/376 |
+| DDJ-200 | 84/90 | 88/90 | 79/85 | 80/85 |
+| DDJ-400 | 159/180 | 178/180 | 118/140 | 135/140 |
+| DDJ-800 | 100/421 | 336/421 | 43/364 | 269/364 |
+| DDJ-FLX10 | 107/442 | 361/442 | 48/386 | 294/386 |
+| DDJ-FLX2 | 84/92 | 88/92 | 72/79 | 73/79 |
+| DDJ-FLX4 | 164/188 | 183/188 | 119/147 | 136/147 |
+| DDJ-FLX6 | unreadable | 225/234 | unreadable | 141/159 |
+| DDJ-GRV6 | 202/255 | 254/255 | 136/178 | 167/178 |
+| OPUS-QUAD | 60/61 | 61/61 | 34/36 | 36/36 |
+| XDJ-AN | 163/184 | 184/184 | 114/132 | 132/132 |
+| XDJ-AZ | 170/190 | 190/190 | 146/165 | 164/165 |
+| XDJ-RR | 143/155 | 155/155 | 84/92 | 92/92 |
+| XDJ-RX2 | 206/261 | 240/261 | 129/171 | 154/171 |
+| XDJ-RX3 | 190/226 | 222/226 | 128/151 | 151/151 |

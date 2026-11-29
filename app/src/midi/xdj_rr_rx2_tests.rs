@@ -85,6 +85,8 @@ fn shared_time_and_auto_cue_buttons_synchronize_deck_settings() {
         })
         .unwrap();
     app.reload_tracks();
+    // Keep the test's audio device closed, then exercise the normal playback policy.
+    app.deck_options.disable_play = false;
     let decoded = Arc::new(crate::audio::decode_file(path).unwrap());
     app.deck_of_mut(1).track = Some(id);
     app.deck_of_mut(1).audio = Some(decoded.clone());
@@ -106,9 +108,10 @@ fn shared_time_and_auto_cue_buttons_synchronize_deck_settings() {
     assert_eq!(app.midi.pending_double, Some((0, 1)));
     let deadline = Instant::now() + Duration::from_secs(3);
     while app.midi.pending_double.is_some() && Instant::now() < deadline {
+        app.poll_load();
         app.poll_decks();
         finish_double(&mut app);
-        std::thread::yield_now();
+        std::thread::sleep(Duration::from_millis(1));
     }
     assert!(app.midi.pending_double.is_none());
     assert_eq!(app.deck.track, Some(id));
@@ -266,5 +269,40 @@ fn both_models_route_play_and_retrigger_load_and_rx2_drives_its_short_jog_ring()
             });
             assert_eq!(packets(&dev), [[0xbb, 1, 0]]);
         }
+    }
+}
+
+#[test]
+fn compact_ddj_native_lamps_follow_load_events_and_real_loop_state() {
+    for model in ["DDJ-200", "DDJ-400"] {
+        let port = format!("MIDIIN ({model})");
+        let mut csv = format!("@file,1,{model}\nLoadedIndicator,Load,Indicator,,,,,,,9F00,9F01,,,,\n");
+        if model == "DDJ-400" {
+            csv.push_str("GetLoopActive,Loop,Indicator,,,,,,,9F04,9F05,,,,\n");
+        }
+        let map = MidiMap::load(&port, None, Some(csv.as_bytes())).unwrap();
+        let (hub, _events) = new_hub(Path::new(""));
+        let device = Device::mapped(&port, port.clone(), map, true, None);
+        device.seed_output(ports::Endpoint { name: port, id: model.into() });
+        hub.devices.lock().push(device.clone());
+        hub.routing.lock().performance = true;
+        hub.engine_outputs();
+        packets(&device);
+        let track = audio();
+        hub.decks[1].lock().audio = Some(track.clone());
+        hub.engine_outputs();
+        assert_eq!(packets(&device), [[0x9f, 1, 127]], "{model}");
+        let state = feedback::Deck { loaded: true, audio: Some(Arc::downgrade(&track)), ..Default::default() };
+        device.load_illumination(2, true, &state, Instant::now()+Duration::from_secs(1));
+        assert_eq!(packets(&device), [[0x9f, 1, 0]], "{model}");
+        hub.decks[1].lock().loop_range = Some((0.5, 1.0));
+        hub.engine_outputs();
+        let lit = packets(&device);
+        if model == "DDJ-400" {
+            assert_eq!(lit, [[0x9f, 5, 127]]);
+            hub.decks[1].lock().loop_range = None;
+            hub.engine_outputs();
+            assert_eq!(packets(&device), [[0x9f, 5, 0]]);
+        } else { assert!(lit.is_empty()); }
     }
 }

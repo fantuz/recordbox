@@ -14,6 +14,22 @@ pub enum Action {
 #[cfg(test)]
 mod tests;
 
+/// Known physical controllers keep their own pad order. A custom virtual
+/// port and the computer keyboard follow the current on-screen layout.
+pub(super) fn port_scale(port: &str) -> Option<bool> {
+    use crate::midi_csv::{imported_model, trial_profile, TrialProfile};
+    if let Some(profile) = trial_profile(port) { return Some(profile == TrialProfile::Grv6); }
+    if let Some(model) = imported_model(port) { return Some(model == "XDJ-AN"); }
+    super::flx_controls::layout_for(port).map(|_| false)
+}
+
+pub(super) fn key_shift_lit(app: &App, n: u8, slot: u8, straight: bool, loaded: bool) -> bool {
+    if !loaded || app.px.pad_mode[usize::from(n)] != PadMode::KeyShift.code() { return false; }
+    let key = key_at_in(key_pad_pos(app.key_shift_page_for(n, straight), usize::from(slot)), straight);
+    let deck = app.deck_of(n);
+    key_lit(key, deck.x.key_shift, deck.x.key_sync)
+}
+
 pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, bool, Act)) {
     let mut row = |display: &str, name: &str, kind, action| {
         add(Tab::Pad, "Keyboard", display, name, kind, true, Act::Keyboard(action))
@@ -32,10 +48,11 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
 }
 
 impl Action {
-    pub(super) fn apply(self, app: &mut App, n: u8, value: Val) {
+    pub(super) fn apply(self, app: &mut App, n: u8, value: Val, port: &str) {
         let Val::On(down, _) = value else { return };
+        let straight = port_scale(port).unwrap_or_else(|| app.key_scale1());
         match self {
-            Self::Pad(slot) => app.with_deck(n, |a| a.keyboard_midi_note(slot, down)),
+            Self::Pad(slot) => app.with_deck(n, |a| a.keyboard_midi_note(slot, down, straight)),
             _ if !down => {}
             Self::Mode => app.with_deck(n, |a| { a.set_pad_mode(PadMode::Keyboard); }),
             Self::Delete(slot) => app.with_deck(n, |a| {
@@ -48,20 +65,20 @@ impl Action {
                     }
                 }
             }),
-            Self::Page(step) => app.step_keyboard_page(n, step),
+            Self::Page(step) => app.step_keyboard_page_for(n, step, straight),
         }
     }
 
-    pub(super) fn led(self, app: &App, n: u8, loaded: bool) -> Led {
+    pub(super) fn led(self, app: &App, n: u8, loaded: bool, straight: bool) -> Led {
         let active = app.px.pad_mode[usize::from(n)] == PadMode::Keyboard.code();
         let on = |lit| if lit { Led::On } else { Led::Off };
         if self == Self::Mode { return on(active); }
         if !active || !loaded { return Led::Off; }
         let deck = app.deck_of(n);
-        let page = app.keyboard_page(n);
+        let page = app.keyboard_page_for(n, straight);
         match self {
             Self::Pad(slot) if !deck.keyboard_selecting() => {
-                let key = key_at_in(key_pad_pos(page, usize::from(slot)), app.key_scale1());
+                let key = key_at_in(key_pad_pos(page, usize::from(slot)), straight);
                 on(key_lit(key, deck.x.key_shift, deck.x.key_sync))
             }
             Self::Pad(slot) | Self::Delete(slot) => {

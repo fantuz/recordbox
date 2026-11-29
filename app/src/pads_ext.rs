@@ -293,10 +293,14 @@ impl App {
 
     /// A KEY SHIFT pad at table position `pos` (0..39).
     pub fn pad_key(&mut self, pos: usize) {
+        self.pad_key_value(key_at_in(pos, self.key_scale1()));
+    }
+
+    pub(crate) fn pad_key_value(&mut self, key: i32) {
         if self.deck.track.is_none() {
             return;
         }
-        match key_press(key_at_in(pos, self.key_scale1()), self.pad_current_key(), self.deck.x.master_tempo) {
+        match key_press(key, self.pad_current_key(), self.deck.x.master_tempo) {
             KeyAct::Set(n) => {
                 self.deck.x.key_sync = false;
                 self.deck.x.key_shift = n.clamp(-12, 12);
@@ -311,12 +315,15 @@ impl App {
     /// A KEYBOARD pad: the key cue plays in the pad's key (the function pads act as in KEY
     /// SHIFT). Without a key cue nothing sounds.
     pub fn pad_keyboard_down(&mut self, pos: usize) -> bool {
+        self.pad_keyboard_value(key_at_in(pos, self.key_scale1()))
+    }
+
+    fn pad_keyboard_value(&mut self, key: i32) -> bool {
         if self.deck_options.disable_play || self.deck.track.is_none() || self.deck.audio.is_none() {
             return false;
         }
         let Some(cue) = self.deck.keyboard_cue().map(|c| c.slot) else { return false };
-        let key = key_at_in(pos, self.key_scale1());
-        self.pad_key(pos);
+        self.pad_key_value(key);
         if key_semis(key).is_none() {
             return false;
         }
@@ -343,36 +350,60 @@ impl App {
     }
 
     pub fn keyboard_page(&self, n: u8) -> u8 {
-        let pages = if self.key_scale1() { self.prefs.pads.keyboard_page_scale1 } else { self.prefs.pads.keyboard_page };
+        self.keyboard_page_for(n, self.key_scale1())
+    }
+
+    pub(crate) fn keyboard_page_for(&self, n: u8, straight: bool) -> u8 {
+        let pages = if straight { self.prefs.pads.keyboard_page_scale1 } else { self.prefs.pads.keyboard_page };
         pages[n as usize].clamp(1, 5)
     }
 
     pub fn step_keyboard_page(&mut self, n: u8, step: i8) {
+        self.step_keyboard_page_for(n, step, self.key_scale1());
+    }
+
+    pub(crate) fn step_keyboard_page_for(&mut self, n: u8, step: i8, straight: bool) {
         if self.deck_of(n).audio.is_none() { return; }
-        let current = self.keyboard_page(n);
+        let current = self.keyboard_page_for(n, straight);
         let next = current.saturating_add_signed(step).clamp(1, 5);
         if current == next { return; }
-        let pages = if self.key_scale1() { &mut self.prefs.pads.keyboard_page_scale1 } else { &mut self.prefs.pads.keyboard_page };
+        let pages = if straight { &mut self.prefs.pads.keyboard_page_scale1 } else { &mut self.prefs.pads.keyboard_page };
         pages[n as usize] = next;
         self.save_prefs();
     }
 
+    pub(crate) fn key_shift_page_for(&self, n: u8, straight: bool) -> u8 {
+        let pages = if straight { self.prefs.pads.key_shift_page_scale1 } else { self.prefs.pads.key_shift_page };
+        pages[usize::from(n)].clamp(1, 5)
+    }
+
+    pub(crate) fn step_key_shift_page_for(&mut self, n: u8, step: i8, straight: bool) {
+        let pages = if straight { &mut self.prefs.pads.key_shift_page_scale1 } else { &mut self.prefs.pads.key_shift_page };
+        let page = &mut pages[usize::from(n)];
+        let next = (*page).clamp(1, 5).saturating_add_signed(step).clamp(1, 5);
+        if *page != next { *page = next; self.save_prefs(); }
+    }
+
     /// A physical pad or computer shortcut first selects the key cue, then plays pitches.
     pub fn keyboard_slot_down(&mut self, slot: u8) -> bool {
+        self.keyboard_slot_down_for(slot, self.key_scale1())
+    }
+
+    fn keyboard_slot_down_for(&mut self, slot: u8, straight: bool) -> bool {
         if self.deck.keyboard_selecting() {
             self.pad_key_cue(i32::from(slot));
             return false;
         }
-        let pos = key_pad_pos(self.keyboard_page(self.px.active), usize::from(slot));
-        self.pad_keyboard_down(pos)
+        let pos = key_pad_pos(self.keyboard_page_for(self.px.active, straight), usize::from(slot));
+        self.pad_keyboard_value(key_at_in(pos, straight))
     }
 
     /// Different held pitches retrigger the same monophonic cue. Only releasing the
     /// last sounding pad ends Gate Cue or Slip. Picker and blank pads own no release.
-    pub fn keyboard_midi_note(&mut self, slot: u8, down: bool) {
+    pub(crate) fn keyboard_midi_note(&mut self, slot: u8, down: bool, straight: bool) {
         let bit = 1u8 << slot;
         if down {
-            if self.keyboard_slot_down(slot) {
+            if self.keyboard_slot_down_for(slot, straight) {
                 self.deck.keyboard.midi_notes |= bit;
             }
         } else if self.deck.keyboard.midi_notes & bit != 0 {

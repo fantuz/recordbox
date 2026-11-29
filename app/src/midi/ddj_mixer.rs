@@ -112,6 +112,9 @@ mod tests {
             map.tag_inputs(|name| registry().tag(name));
             let play = map.handle(&[0x93, 11, 127], 0.0).unwrap();
             assert_eq!((play.deck, play.tag), (4, registry().tag("PlayPause")));
+            let channel_2 = if model == "DDJ-800" { 0x1d } else { 0x11 };
+            let target = map.handle(&[0x94, channel_2, 127], 0.1).unwrap();
+            assert_eq!(target.tag, registry().tag("FX1SelectTarget.CH2"));
             assert!(map.handle(&[0xb1, 0x13, 64], 1.0).is_none());
             let gain = map.handle(&[0xb1, 0x33, 0], 2.0).unwrap();
             assert_eq!((gain.deck, gain.tag), (2, registry().tag("ChannelFader")));
@@ -176,7 +179,7 @@ mod tests {
         e.code = 0x944e;
         assert_eq!(imported_action("DDJ-1000", &e), Some("FX1-2On"));
         // Native rows go through the same mapper, tag indexing and release path used on a real port.
-        let native = b"@file,1,DDJ-800\nPAD2_PadMode2+Shift,Test,Pad,,,,9C11,,,,,9C11,,,,\n";
+        let native = b"@file,1,DDJ-800\nPAD2_PadMode2+Shift,Test,Pad,,,,9C11,,,,,9C11,,,,\nFX1Assign.CH2,Channel 2,Button,9411,,,,,,,,,,,\n";
         let d = Device::mapped(
             "DDJ-800",
             "fixture".into(),
@@ -185,6 +188,10 @@ mod tests {
             None,
         );
         let mut m = d.map.lock();
+        assert_eq!(
+            m.handle(&[0x94, 0x11, 127], 0.0).unwrap().tag,
+            registry().tag("FX1SelectTarget.CH2")
+        );
         assert!(d
             .feedback
             .reset_rows(&m)

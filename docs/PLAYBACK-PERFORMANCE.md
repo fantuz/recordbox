@@ -37,6 +37,11 @@ Playback follows the drawing rate in **Preferences → View → Waveform**. When
 
 The detailed waveform renderer reuses fitted time ranges and batches neighboring pixels with the same contour. Its tests compare each rendered pixel column and color layer with the previous calculation, including track edges and zoom changes. The native `measure_four_playing_detail_waveforms` benchmark measures four moving graphs at different zoom levels. Audio-interface latency and the full window frame time require separate measurements.
 
+In a Linux dev build, a replay of four 1,440-pixel deck waveforms measured the CPU time to construct each frame. Median per-frame time for three repeat runs went from 0.793 to 0.334 ms in 3Band at 2 seconds, 0.751 to 0.343 ms for native PWV7 at 4 seconds, and 1.002 to 0.206 ms for RGB at 1 second. At 16 seconds the direct path measured 0.837 and 0.847 ms, with 16,765 quads in both versions. These are waveform geometry measurements. A separate software-rendered desktop run with one playing deck, routed delay and a 48 kHz stereo sink recorded no missed callback deadlines in either version. With four decks playing, both candidate trials had lower median UI build time, a higher 95th percentile and one callback over budget each. The two baseline trials had zero overruns. Each trial measured 239 UI builds on a shared Linux VM. This test does not establish a four-deck latency improvement on DJ hardware.
+
+A two-deck callback replay also compared an FX rack switched off after use with an unopened rack. At 48 kHz the processed audio was bit-identical and the bypassed rack skipped the FX processor across all 728 warm-up and timed callbacks at 128 and 512 frames. Physical MIDI and audio-interface latency depend on the controller, driver and buffer size.
+
+
 ## Auditioning Rekordbox MP3 timing
 
 A cue stores a time into a track. MP3 encoders can put a short lead-in before

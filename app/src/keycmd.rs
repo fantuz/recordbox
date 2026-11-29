@@ -1244,7 +1244,7 @@ fn pad(app: &mut App, unit: u8, i: u8, down: bool) {
         }
         P::KeyShift => {
             if down {
-                let page = app.prefs.pads.key_shift_page[(n as usize).min(3)];
+                let page = app.key_shift_page_for(n, app.key_scale1());
                 app.with_deck(n, |a| a.pad_key(crate::pads::key_pad_pos(page, idx)));
             }
         }
@@ -1319,7 +1319,7 @@ fn pad_param(app: &mut App, unit: u8, p: u8, dir: i8) {
             app.prefs.pads.beat_jump_page[ni] = crate::pads::jump_page_step(pg, dir > 0, false);
             app.save_prefs();
         }
-        (P::KeyShift, 1) => app.prefs.pads.key_shift_page[ni] = (app.prefs.pads.key_shift_page[ni] as i8 + dir).clamp(1, 5) as u8,
+        (P::KeyShift, 1) => app.step_key_shift_page_for(n, dir, app.key_scale1()),
         (P::Keyboard, 1) => app.step_keyboard_page(n, dir),
         (P::Slicer, 1) => {
             let ri = (app.prefs.pads.slicer_roll[ni] as i32 + dir as i32).max(0) as usize;

@@ -154,7 +154,13 @@ impl Routing {
             let shared = self.held.iter().find(|h| {
                 !independent && h.event.deck == event.deck && same_release(h.event.tag, event.tag)
             });
-            let duplicate = shared.is_some_and(|h| h.event.tag == event.tag);
+            // Equal slot numbers on two keyboards can play different pitches.
+            // Let each port retrigger while keeping the common last-release gate.
+            let duplicate = shared.is_some_and(|h| {
+                let different_layouts = h.dev.pitch_straight.zip(dev.pitch_straight).is_some_and(|(a, b)| a != b);
+                let pitch_pad = different_layouts && registry().get(event.tag).is_some_and(|f| matches!(f.act, Act::Keyboard(keyboard::Action::Pad(_))));
+                h.event.tag == event.tag && !pitch_pad
+            });
             if let Some(first) = shared {
                 // Mixing queued and fast releases can otherwise stop a preview before the
                 // UI has handled its press. Use one ordering for all owners of the gate.
@@ -314,9 +320,8 @@ impl Hub {
     /// user loaders also remain authoritative when the device next connects.
     pub(crate) fn set_profile_trial(&self, dev: &Arc<Device>, on: bool) {
         let Some(profile) = crate::midi_csv::trial_profile(&dev.name) else { return };
-        if dev.needs_auth {
-            return;
-        }
+        // Every profile in this positive primary-port list documents ordinary
+        // USB MIDI operation. Some of these units also have a separate native mode.
         let mut route = self.routing.lock();
         let mut original = dev.profile_original.lock();
         if !dev.alive.load(Relaxed) || original.is_some() == on {

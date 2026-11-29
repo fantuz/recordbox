@@ -54,16 +54,18 @@ impl Layout {
             .and_then(|n| n.strip_suffix('_'))
             .and_then(|n| n.parse::<u8>().ok())
         {
-            let limit = if matches!(mode, "Sampler" | "Keyboard" | "KeyShift" | "BeatJump") {
-                8
-            } else {
-                16
-            };
-            // FLX10 documents shift for Hot Cue deletion and Sampler stop/load.
-            // The Keyboard delete gestures published for GRV6 are model-specific.
-            if !(1..=limit).contains(&pad) || shift && !matches!(mode, "HotCue" | "Sampler") {
+            if !(1..=16).contains(&pad)
+                || shift && !matches!(mode, "HotCue" | "Sampler" | "PadFx1" | "PadFx2" | "BeatJump")
+            {
                 return Some(0);
             }
+            // E1 publishes two wire pages for all banks. These four modes
+            // change a software range or bank while keeping eight physical pads.
+            let pad = if matches!(mode, "Sampler" | "Keyboard" | "KeyShift" | "BeatJump") {
+                (pad - 1) % 8 + 1
+            } else {
+                pad
+            };
             if shift && mode == "Sampler" {
                 return Some(reg.tag(&format!("FlxSamplerStopOrLoad{pad}")));
             }
@@ -280,11 +282,11 @@ impl Action {
                 let idx = slot_index(app, n, pad);
                 let bank = idx / crate::sampler::PADS;
                 let pad = idx % crate::sampler::PADS;
-                let sounding = crate::sampler::SAMPLER
+                let active = crate::sampler::SAMPLER
                     .lock()
                     .as_ref()
-                    .is_some_and(|e| e.slot_state(pad, bank).0);
-                if sounding {
+                    .is_some_and(|e| e.slot_state(pad, bank).0 || e.slot_pending(pad, bank));
+                if active {
                     app.sampler_pad_down(pad, 1.0, true, false);
                 } else if !app.deck_options.disable_load {
                     if let Some(id) = super::controller_controls::selected(app) {

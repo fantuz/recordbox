@@ -126,7 +126,7 @@ pub struct Win {
 
 impl Win {
     fn learn_target(&self) -> Option<(usize, usize)> {
-        if !self.open || !self.learn || self.ask.is_some() || self.alert.is_some() || self.edit.is_some() {
+        if !self.open || self.setup.open || !self.learn || self.ask.is_some() || self.alert.is_some() || self.edit.is_some() {
             return None;
         }
         Some((self.tab, self.sel.get(self.tab).copied().flatten()?))
@@ -166,7 +166,7 @@ pub fn header_button(app: &mut App, ui: &mut Ui, r: Rect) {
         tip.push_str(&format!("\nRecording MIDI diagnostics to {}", path.display()));
     }
     if resp.on_hover_text(tip).clicked() {
-        if !enabled { app.midi.win.setup.open = true; } else if app.midi.win.open {
+        if !enabled { open_setup(&mut app.midi); } else if app.midi.win.open {
             close(&mut app.midi);
         } else {
             if app.midi.win.device.is_empty() && app.midi.devices.len() == 1 {
@@ -179,6 +179,11 @@ pub fn header_button(app: &mut App, ui: &mut Ui, r: Rect) {
 }
 
 // ---------------------------------------------------------------------- window logic
+
+fn open_setup(midi: &mut MidiState) {
+    set_learn(midi, false);
+    midi.win.setup.open = true;
+}
 
 /// Edits are saved when applied. Browsing and closing preserve the source mapping.
 pub fn close(midi: &mut MidiState) {
@@ -718,8 +723,6 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
         let r = at(240.0, 40.0, 405.0, 24.0);
         p.text(r.left_center(), Align2::LEFT_CENTER, label, jf(13.0), hex(0xAEB3B6));
         ui.interact(r, ui.id().with("builtin_profile_info"), Sense::hover()).on_hover_text(profile.setup_tip());
-    } else if let Some(d) = selected.as_ref().filter(|d| d.needs_auth) {
-        p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, format!("{}: rekordbox unlocks this model with a hardware handshake that recordbox does not have. It may not respond.", d.name), jf(13.0), hex(0xE04848));
     } else if let Some((d, profile)) = selected.as_ref().and_then(|d| Some((d, crate::midi_csv::trial_profile(&d.name)?))) {
         let short = profile.model();
         let setup = profile.setup_tip();
@@ -738,12 +741,13 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
             return;
         }
         p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, format!("{short} · this connection only"), jf(13.0), hex(0xAEB3B6));
+    } else if selected.as_ref().is_some_and(|d| d.needs_auth) {
+        p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Native mode requires a hardware handshake. Check the controller's USB MIDI mode.", jf(13.0), hex(0xE04848));
     }
 
     let setup_button = at(W - 184.0, 8.0, 150.0, 24.0);
     if text_button(ui, setup_button, "auto_setup", "Controller setup…", false, live, (false, false)).clicked() {
-        set_learn(&mut app.midi, false);
-        app.midi.win.setup.open = true;
+        open_setup(&mut app.midi);
     }
 
     // ---- DEFAULT
@@ -1172,7 +1176,7 @@ pub fn prefs_rows(app: &mut App, ui: &mut Ui) {
     use crate::ui_kit::{card, radio, sub, toggle_raw};
     let mut changed = false;
     card(ui, "MIDI controllers", |ui| {
-        if ui.button("Controller setup…").clicked() { app.midi.win.setup.open = true; }
+        if ui.button("Controller setup…").clicked() { open_setup(&mut app.midi); }
     });
     if !prefs_rows_shown(app) { return; }
     card(ui, "TakeOver", |ui| {

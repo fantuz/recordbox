@@ -27,7 +27,7 @@ impl Input {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Processor {
-    effect: Option<Effect>,
+    pub(super) effect: Option<Effect>,
     beats: f64,
     gain: f32,
 }

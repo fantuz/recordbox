@@ -10,7 +10,14 @@ PAD9_PadMode1,,Pad,,,9908,,,,,9908,,,,\n\
 PAD9_PadMode1+Shift,,Pad,,,9A08,,,,,9A08,,,,\n\
 PageRight_PadMode1,,Button,,,912C,,,,,912C,,,,\n\
 PadMode6,,Button,,,916B,,,,,916B,,,,\n\
-PAD1_PadMode2,,Pad,,,9910,,,,,9910,,,,\n";
+PAD1_PadMode2,,Pad,,,9910,,,,,9910,,,,\n\
+PadMode5,,Button,,,9169,,,,,9169,,,,\n\
+PAD1_PadMode5,,Pad,,,9940,,,,,9940,,,,\n\
+PAD5_PadMode5,,Pad,,,9944,,,,,9944,,,,\n\
+PageRight_PadMode5,,Button,,,9130,,,,,9130,,,,\n\
+PadMode8,,Button,,,916F,,,,,916F,,,,\n\
+PAD1_PadMode8,,Pad,,,9970,,,,,9970,,,,\n\
+PAD5_PadMode8,,Pad,,,9974,,,,,9974,,,,\n";
 
 #[test]
 fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
@@ -49,6 +56,11 @@ fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
         ("PAD16_PadMode6", "PAD16_PadFx2"),
         ("PAD16_PadMode7", "PAD16_BeatLoop"),
         ("PAD8_PadMode8", "PAD8_KeyShift"),
+        ("PAD9_PadMode5", "PAD1_Keyboard"),
+        ("PAD16_PadMode8", "PAD8_KeyShift"),
+        ("PAD9_PadMode4", "PAD1_Sampler"),
+        ("PAD9_PadMode3+Shift", "PAD1_BeatJump+Shift"),
+        ("PAD16_PadMode6+Shift", "PAD16_PadFx2+Shift"),
     ] {
         assert_ne!(reg.tag(canonical), 0);
         assert_eq!(default.tag(reg, row), Some(reg.tag(canonical)), "{row}");
@@ -57,8 +69,8 @@ fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
         "PAD17_PadMode1",
         "PAD0_PadMode4",
         "PAD1_PadMode5+Shift",
-        "PAD9_PadMode5",
-        "PAD9_PadMode4",
+        "PAD9_PadMode7+Shift",
+        "PAD8_PadMode8+Shift",
     ] {
         assert_eq!(default.tag(reg, row), Some(0), "{row}");
     }
@@ -154,13 +166,15 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     assert_eq!(app.pads.deck[1].scroll[usize::from(PadMode::HotCue.value())], Some(1.0));
     assert_eq!(app.deck_of(1).x.pad_page, 1);
     ten.set_led(registry().tag("PAD9_HotCue"), 2, Led::On);
-    app.prefs.pads.editor_modes = vec![vec!["Sampler".to_owned()]];
+    app.prefs.pads.editor_modes = vec![vec!["User8".to_owned()]];
     sync_layouts(&app.prefs.pads, &hub);
     let offs: Vec<_> = std::iter::from_fn(|| ten.out.lock().queue.pop()).collect();
     assert!(
         offs.contains(&[0x99, 0x08, 0]),
         "an unassigned pad cannot keep the old cue lamp"
     );
+    app.prefs.pads.editor_modes[0][0] = "Sampler".to_owned();
+    sync_layouts(&app.prefs.pads, &hub);
     send(&mut app, &ten, [0x91, 0x1b, 127]);
     assert_eq!(app.px.pad_mode[1], PadMode::Sampler.code());
 
@@ -174,8 +188,14 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     };
     let id = app.db.insert_track(&track).unwrap();
     app.reload_tracks();
-    let folder = app.db.create_node(0, "FLX test", crate::model::NodeKind::Folder, None).unwrap();
-    let playlist = app.db.create_node(folder, "Set", crate::model::NodeKind::Playlist, None).unwrap();
+    let folder = app
+        .db
+        .create_node(0, "FLX test", crate::model::NodeKind::Folder, None)
+        .unwrap();
+    let playlist = app
+        .db
+        .create_node(folder, "Set", crate::model::NodeKind::Playlist, None)
+        .unwrap();
     app.reload_playlists();
     app.set_view(crate::app::View::Playlist(folder));
     crate::prefs_ext::focus_browser_tree(&mut app, true);
@@ -262,4 +282,69 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     send(&mut app, &six, [0x9a, 0x50, 127]);
     assert_eq!(app.deck_of(1).track, None);
     assert_eq!(app.px.active, 0);
+    app.with_deck(1, |a| a.load_track_here(id));
+    wait_loaded(&mut app);
+    let grv6 = controller("DDJ-GRV6", b"@file,1,DDJ-GRV6\n\
+        PAD1_Keyboard,,Pad,,,9940,,,,,9940,,,,\n\
+        PAD5_Keyboard,,Pad,,,9944,,,,,9944,,,,\n\
+        PAD1_KeyShift,,Pad,,,9970,,,,,9970,,,,\n\
+        PAD5_KeyShift,,Pad,,,9974,,,,,9974,,,,\n");
+    mixed_pitch_pads(&mut app, &hub, &ten, &grv6, send);
+}
+
+fn mixed_pitch_pads(
+    app: &mut App, hub: &Arc<Hub>, flx: &Arc<Device>, grv: &Arc<Device>,
+    send: impl Fn(&mut App, &Arc<Device>, [u8; 3]) -> Vec<[u8; 3]>,
+) {
+    app.midi.devices = vec![flx.name.clone(), grv.name.clone()];
+    app.prefs.rb.gate_cue = true;
+    app.prefs.pads.editor_modes[0].push("Keyboard".to_owned());
+    sync_layouts(&app.prefs.pads, hub);
+    app.with_deck(1, |a| {
+        a.deck.x.master_tempo = true;
+        a.set_hot(0, 0.15, None);
+        a.set_playing(false);
+    });
+    let lamps = |app: &mut App, dev: &Arc<Device>, first: u8| {
+        while dev.out.lock().queue.pop().is_some() {}
+        dev.leds.lock().clear();
+        leds(app, hub);
+        let packets: Vec<_> = std::iter::from_fn(|| dev.out.lock().queue.pop()).collect();
+        [first, first + 4].map(|note| packets.iter().find(|p| p[..2] == [0x99, note]).unwrap()[2])
+    };
+    send(app, flx, [0x91, 0x69, 127]);
+    send(app, flx, [0x81, 0x69, 0]);
+    // A remapped Pad FX button selects the saved key cue and then plays pad 1.
+    send(app, flx, [0x99, 0x10, 127]);
+    send(app, flx, [0x89, 0x10, 0]);
+    assert_eq!(app.deck_of(1).keyboard.cue, Some(0));
+    send(app, flx, [0x99, 0x10, 127]);
+    assert_eq!(app.player.decks[1].lock().key_shift, 4.0);
+    assert_eq!(lamps(app, flx, 0x40), [127, 0]);
+    assert_eq!(lamps(app, grv, 0x40), [0, 127]);
+    // Both controllers hold the same logical MIDI row on the same deck.
+    send(app, grv, [0x99, 0x40, 127]);
+    assert_eq!(app.player.decks[1].lock().key_shift, 0.0);
+    assert_eq!(lamps(app, flx, 0x40), [0, 127]);
+    assert_eq!(lamps(app, grv, 0x40), [127, 0]);
+    send(app, flx, [0x89, 0x10, 0]);
+    assert!(app.player.decks[1].lock().playing);
+    send(app, grv, [0x89, 0x40, 0]);
+    assert!(!app.player.decks[1].lock().playing);
+    send(app, flx, [0x91, 0x30, 127]);
+    assert_eq!((app.prefs.pads.keyboard_page[1], app.prefs.pads.keyboard_page_scale1[1]), (3, 3));
+
+    send(app, flx, [0x91, 0x6f, 127]);
+    send(app, flx, [0x99, 0x70, 127]);
+    assert_eq!(app.deck_of(1).x.key_shift, 4);
+    assert_eq!(lamps(app, flx, 0x70), [127, 0]);
+    assert_eq!(lamps(app, grv, 0x70), [0, 127]);
+    send(app, flx, [0x89, 0x70, 0]);
+    send(app, grv, [0x99, 0x70, 127]);
+    assert_eq!(app.deck_of(1).x.key_shift, 0);
+    assert_eq!(lamps(app, grv, 0x70), [127, 0]);
+    assert!(app.key_scale1());
+    assert_eq!(crate::midi::keyboard::port_scale("Virtual keyboard"), None);
+    app.midi.devices.clear();
+    assert!(!app.key_scale1());
 }

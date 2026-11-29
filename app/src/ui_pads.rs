@@ -618,7 +618,6 @@ fn beat_loop_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool) 
 // ------------------------------------------------------------------------------- KEYBOARD / KEY SHIFT
 
 fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboard: bool) {
-    let ni = (n as usize).min(3);
     let loaded = app.deck.track.is_some();
     let mode = if keyboard { PadMode::Keyboard } else { PadMode::KeyShift };
     let edit = keyboard && app.deck.keyboard_selecting();
@@ -653,7 +652,7 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
         }
     };
     if pad_layout {
-        let page = if keyboard { app.keyboard_page(n) } else { app.prefs.pads.key_shift_page[ni].clamp(1, 5) };
+        let page = if keyboard { app.keyboard_page(n) } else { app.key_shift_page_for(n, s1) };
         let (cw, ch) = (((g.area.width() - 6.0) / 4.0).floor(), ((g.area.height() - 2.0) / 2.0).floor());
         let p = ui.painter().with_clip_rect(g.area);
         let font = arial(ui, 12.0);
@@ -674,8 +673,7 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
             if keyboard {
                 app.step_keyboard_page(n, if up { 1 } else { -1 });
             } else {
-                app.prefs.pads.key_shift_page[ni] = if up { page + 1 } else { page - 1 };
-                app.save_prefs();
+                app.step_key_shift_page_for(n, if up { 1 } else { -1 }, s1);
             }
         }
     } else {

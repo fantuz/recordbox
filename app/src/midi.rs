@@ -881,6 +881,10 @@ fn build_registry() -> Vec<Func> {
     for (_, name, target) in GRV6_FX_SELECTOR {
         add(t, "", "", name, b, false, A::FxSelectTarget(target));
     }
+    for (slot, division) in [16, 8, 4, 2].into_iter().enumerate() {
+        add(Tab::Pad, "Hercules", &format!("Roll 1/{division}"), &format!("HerculesRoll1_{division}"),
+            pad, true, A::Rx3(rx3_controls::Action::Slip(slot as u8)));
+    }
     rx3_controls::register(&mut add);
     controller_controls::register(&mut add);
     performance::register(&mut add);
@@ -1045,6 +1049,7 @@ pub struct Device {
     input_id: String,
     feedback: feedback::Codec,
     flx_layout: Option<Mutex<flx_controls::Layout>>,
+    pitch_straight: Option<bool>,
     flx_selecting: [AtomicBool; 4],
     pub map: Mutex<MidiMap>,
     /// A trial temporarily replaces only this connected port's map.
@@ -1053,8 +1058,8 @@ pub struct Device {
     pub factory: bool,
     source: Mutex<MappingSource>,
     /// rekordbox runs a hardware handshake with this model before it treats it as started.
-    /// recordbox does not have one: the device is listed and its messages are read, but it
-    /// is not supported and may not send anything.
+    /// The ordinary MIDI port can still receive and send its documented messages
+    /// when the controller offers a separate generic MIDI mode.
     pub needs_auth: bool,
     output_ready: AtomicBool,
     pub learning: AtomicBool,
@@ -1097,6 +1102,7 @@ impl Device {
             input_id,
             feedback: feedback::Codec::for_port(name),
             flx_layout: flx_controls::layout_for(name).map(Mutex::new),
+            pitch_straight: keyboard::port_scale(name),
             flx_selecting: Default::default(),
             map: Mutex::new(map),
             profile_original: Mutex::new(None),
@@ -1145,8 +1151,8 @@ impl Device {
                 if let Some(name) = opus_controls::native_alias(&input.e) { input.tag = reg.tag(name); }
             }
         }
-        if crate::midi_csv::trial_profile(&self.name) == Some(crate::midi_csv::TrialProfile::Grv6) {
-            // A native GRV6 file names the selector positions like momentary assign buttons.
+        if matches!(self.feedback, feedback::Codec::Grv6 | feedback::Codec::Ddj800 | feedback::Codec::Ddj1000) {
+            // These native files name their rotary selector positions like momentary buttons.
             // A learned button on a different wire keeps its original action.
             for input in m.inputs.iter_mut().flatten().filter(|i| i.e.kind == Kind::Button && i.e.deck == 0) {
                 if let Some(&(_, name, _)) = GRV6_FX_SELECTOR.iter().find(|&&(code, _, target)|
@@ -2871,7 +2877,7 @@ fn finish_double(app: &mut App) {
     {
         let mut s = app.player.decks[n as usize].lock();
         s.pos = pos;
-        s.playing = playing;
+        s.playing = playing && !app.deck_options.disable_play;
     }
     app.push_deck_controls();
 }
@@ -2935,8 +2941,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
     match f.act {
         Act::Flx(action) => action.apply(app, hub, device, n, val),
         Act::Controller(action) => action.apply(app, device, n, val),
-        Act::Performance(action) => action.apply(app, n, val),
-        Act::Keyboard(action) => action.apply(app, n, val),
+        Act::Performance(action) => action.apply(app, n, val, device),
+        Act::Keyboard(action) => action.apply(app, n, val, device),
         Act::Opus(action) => action.apply(app, n, val),
         Act::Rx3(action) => action.apply(app, hub, rx3, n, val, fast_done),
         Act::PlayPause => {
@@ -4118,6 +4124,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
     let (seq_playing, seq_rec, seq_cur) = crate::sampler::SAMPLER.try_lock().and_then(|g| g.as_ref().map(|e| (e.seq.playing, e.seq.rec, e.seq.current()))).unwrap_or((false, false, 0));
     let hercules_samples = std::cell::OnceCell::new();
     for dev in devs {
+        let pitch_straight = dev.pitch_straight.unwrap_or_else(|| app.key_scale1());
         let hercules = hercules::Model::from_profile(crate::midi_csv::trial_profile(&dev.name));
         dev.set_named("FX1BeatMultiplier", 0, |_| feedback::grv6_fx_beat(&app.px.fx[0].params));
         for (tag, deck) in dev.out_keys() {
@@ -4135,8 +4142,9 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::Flx(action) => match action.led(app, &dev, n) { Some(lit) => lit, None => continue },
                 Act::Stub(Stub::PadFxMode(bank)) => on(pad_mode == crate::pads::PadMode::PadFx.code() && app.prefs.fx.padfx.bank[ni].min(1) + 1 == bank),
                 Act::Controller(action) if action.shows_state() => on(action.led(app, n)),
+                Act::Performance(performance::Action::KeyPad(slot)) => on(keyboard::key_shift_lit(app, n, slot, pitch_straight, d.loaded)),
                 Act::Performance(action) => match action.led(app, d.loaded) { Some(lit) => on(lit), None => continue },
-                Act::Keyboard(action) => action.led(app, n, d.loaded),
+                Act::Keyboard(action) => action.led(app, n, d.loaded, pitch_straight),
                 Act::Opus(opus_controls::Action::DeckSelect) => on(dev.opus_layers[ni % 2].load(Relaxed) == n + 1),
                 Act::Opus(opus_controls::Action::LoopToggle) => on(d.looping),
                 // The engine owns transport feedback, including held previews and track end.
@@ -4159,6 +4167,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::PadMode(mode) => on(pad_mode == mode),
                 Act::Rx3(action) => action.led(app, n, d.loaded, d.rx3),
                 Act::HotCue(slot) | Act::HotCueDelete(slot) => match dk.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot as i32) {
+                    Some(_) if hercules.is_some() => Led::On,
                     Some(c) => Led::Value(hot_cue_led(c.color, slot as i32, c.end.is_some(), app.prefs.pads.hot_cue_color)),
                     None => Led::Off,
                 },

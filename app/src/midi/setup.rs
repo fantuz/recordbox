@@ -26,11 +26,17 @@ pub(crate) fn check_folder_choice(folder: &Path, user_dir: &Path) -> io::Result<
     if !folder.is_dir() {
         return Err(io::Error::other("Choose a folder containing .midi.csv files."));
     }
-    let existing = user_dir.ancestors().find(|p| p.exists())
+    let existing = user_dir
+        .ancestors()
+        .find(|p| p.exists())
         .ok_or_else(|| io::Error::other("Cannot resolve the recordbox MIDI Learn folder."))?;
-    let local = existing.canonicalize()?.join(user_dir.strip_prefix(existing).map_err(io::Error::other)?);
+    let local = existing
+        .canonicalize()?
+        .join(user_dir.strip_prefix(existing).map_err(io::Error::other)?);
     if local.starts_with(&folder) || folder.starts_with(&local) {
-        return Err(io::Error::other("Choose a source folder separate from the recordbox MIDI Learn folder."));
+        return Err(io::Error::other(
+            "Choose a source folder separate from the recordbox MIDI Learn folder.",
+        ));
     }
     Ok(folder)
 }
@@ -48,16 +54,32 @@ pub(crate) fn inspect_folder(path: &Path) -> io::Result<Vec<FolderEntry>> {
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let filename = entry.file_name().to_string_lossy().into_owned();
-        let Some(target) = filename.get(..filename.len().saturating_sub(".midi.csv".len())) else { continue };
-        if !filename[target.len()..].eq_ignore_ascii_case(".midi.csv") || !entry.path().is_file() { continue; }
+        let Some(target) = filename.get(..filename.len().saturating_sub(".midi.csv".len())) else {
+            continue;
+        };
+        if !filename[target.len()..].eq_ignore_ascii_case(".midi.csv") || !entry.path().is_file() {
+            continue;
+        }
         let info = midi_csv::read_file(&entry.path()).and_then(|bytes| midi_csv::parse_mapping(&bytes));
         let (usable, description) = match info {
-            Ok(csv) if midi_csv::factory_matches(target, &csv.device) =>
-                (true, format!("{} · {} mapping rows", csv.device, csv.rows().count())),
-            Ok(csv) => (false, format!("Header identifies {}. Use the filename {}.", csv.device, midi_csv::mapping_name(&csv.device))),
+            Ok(csv) if midi_csv::factory_matches(target, &csv.device) => {
+                (true, format!("{} · {} mapping rows", csv.device, csv.rows().count()))
+            }
+            Ok(csv) => (
+                false,
+                format!(
+                    "Header identifies {}. Use the filename {}.",
+                    csv.device,
+                    midi_csv::mapping_name(&csv.device)
+                ),
+            ),
             Err(error) => (false, error.to_string()),
         };
-        rows.push(FolderEntry { filename, description, usable });
+        rows.push(FolderEntry {
+            filename,
+            description,
+            usable,
+        });
     }
     rows.sort_by(|a, b| a.filename.cmp(&b.filename));
     Ok(rows)
@@ -96,7 +118,11 @@ mod tests {
             assert_eq!(parsed.device, model);
             let (map, source) = hub.load_map_source(&port);
             assert_eq!(source.builtin, Some(profile));
-            assert!(map.rejected == 0 && map.live_inputs().count() > 10, "{model} · {} rejected", map.rejected);
+            assert!(
+                map.rejected == 0 && map.live_inputs().count() > 10,
+                "{model} · {} rejected",
+                map.rejected
+            );
             assert!(!map.outputs.is_empty(), "{model}");
             assert!(hub.load_map_source(&format!("MIDIIN2 ({model})")).1.builtin.is_none());
         }
@@ -114,9 +140,12 @@ mod tests {
         Arc::get_mut(&mut hub).unwrap().factory_dirs = vec![installed.clone()];
         let model = "DDJ-400";
         let name = midi_csv::mapping_name(model);
-        fs::write(installed.join(&name), play_map(model,"9045")).unwrap();
-        fs::write(folder.join(&name), play_map(model,"9046")).unwrap();
-        let mut prefs = MidiPrefs { mapping_folder: Some(folder.clone()), ..Default::default() };
+        fs::write(installed.join(&name), play_map(model, "9045")).unwrap();
+        fs::write(folder.join(&name), play_map(model, "9046")).unwrap();
+        let mut prefs = MidiPrefs {
+            mapping_folder: Some(folder.clone()),
+            ..Default::default()
+        };
         hub.set_auto_setup(&prefs);
         assert_eq!(hub.load_map_source(model).1.factory, Some(folder.join(&name)));
         assert!(hub.export_file(&folder.join(&name), b"changed").is_err());
@@ -124,17 +153,38 @@ mod tests {
         hub.write_override(model, learned.as_bytes()).unwrap();
         let (map, source) = hub.load_map_source(model);
         assert!(source.user.is_some() && source.builtin.is_none());
-        assert_eq!(map.live_inputs().find(|v| v.e.code == 0x9046).unwrap().e.name,"Cue");
-        fs::write(folder.join(&name),play_map("Other","9047")).unwrap();
+        assert_eq!(map.live_inputs().find(|v| v.e.code == 0x9046).unwrap().e.name, "Cue");
+        fs::write(folder.join(&name), play_map("Other", "9047")).unwrap();
         assert_eq!(hub.load_map_source(model).1.factory, Some(installed.join(&name)));
         fs::remove_file(installed.join(&name)).unwrap();
         assert_eq!(hub.load_map_source(model).1.builtin.map(|p| p.model()), Some(model));
         prefs.mapping_folder = None;
         prefs.auto_profile = false;
         hub.set_auto_setup(&prefs);
-        let (map,source) = hub.load_map_source(model);
+        let (map, source) = hub.load_map_source(model);
         assert!(source.builtin.is_none() && source.factory.is_none());
         assert_eq!(map.live_inputs().count(), 1);
+    }
+
+    #[test]
+    fn documented_ddj_generic_mode_can_try_and_restore_a_factory_map() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut hub = isolated_hub(&root.join("owned"));
+        Arc::get_mut(&mut hub).unwrap().factory_dirs = vec![root.into()];
+        for model in ["DDJ-200", "DDJ-400", "DDJ-800", "DDJ-1000"] {
+            fs::write(root.join(midi_csv::mapping_name(model)), play_map(model, "9045")).unwrap();
+            let (map, source) = hub.load_map_source(model);
+            let dev = super::super::Device::mapped(model, model.into(), map, true, Some(source));
+            hub.set_profile_trial(&dev, true);
+            assert!(
+                dev.profile_trial_active() && dev.map.lock().input_at(0x900b).is_some(),
+                "{model}"
+            );
+            hub.set_profile_trial(&dev, false);
+            assert_eq!(dev.map.lock().live_inputs().count(), 1);
+            assert!(dev.map.lock().input_at(0x9045).is_some());
+        }
     }
 
     #[test]
@@ -144,7 +194,10 @@ mod tests {
         let pack = temp.path().join("pack");
         fs::create_dir(&pack).unwrap();
         assert!(check_folder_choice(temp.path(), &local).is_err());
-        assert_eq!(check_folder_choice(&pack, &local).unwrap(), pack.canonicalize().unwrap());
+        assert_eq!(
+            check_folder_choice(&pack, &local).unwrap(),
+            pack.canonicalize().unwrap()
+        );
         fs::create_dir_all(&local).unwrap();
         assert!(check_folder_choice(&local, &local).is_err());
     }
@@ -153,14 +206,16 @@ mod tests {
     fn offline_inventory_identifies_model_filename_header_mismatch_and_invalid_files() {
         let temp = tempfile::tempdir().unwrap();
         for (name, contents) in [
-            ("DDJ-FLX4.midi.csv", play_map("DDJ-FLX4","9011")),
-            ("DDJ-800.midi.csv", play_map("DDJ-400","9012")),
+            ("DDJ-FLX4.midi.csv", play_map("DDJ-FLX4", "9011")),
+            ("DDJ-800.midi.csv", play_map("DDJ-400", "9012")),
             ("DDJ-400.midi.csv", "@file,1,DDJ-400\nmalformed\n".into()),
             ("notes.txt", "not a mapping".into()),
-        ] { fs::write(temp.path().join(name), contents).unwrap(); }
+        ] {
+            fs::write(temp.path().join(name), contents).unwrap();
+        }
         fs::create_dir(temp.path().join("Directory.midi.csv")).unwrap();
         let rows = inspect_folder(temp.path()).unwrap();
-        assert_eq!(rows.len(),3);
+        assert_eq!(rows.len(), 3);
         assert!(rows[0].description.contains("line 2") && !rows[0].usable);
         assert!(rows[1].description.contains("DDJ-400") && !rows[1].usable);
         assert!(rows[2].usable);

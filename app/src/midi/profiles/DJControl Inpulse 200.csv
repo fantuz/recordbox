@@ -46,3 +46,9 @@ PAD3_Sampler,Sampler 3,Pad,,9632,9732,,,,9632,9732,,,Fast;,
 PAD3_Sampler+Shift,Shift + Sampler 3,Pad,,963A,973A,,,,,,,,,
 PAD4_Sampler,Sampler 4,Pad,,9633,9733,,,,9633,9733,,,Fast;,
 PAD4_Sampler+Shift,Shift + Sampler 4,Pad,,963B,973B,,,,,,,,,
+
+# ROLL mode, held loops with an advancing background playhead
+HerculesRoll1_16,Roll 1/16,Pad,,9610,9710,,,,9610,9710,,,,
+HerculesRoll1_8,Roll 1/8,Pad,,9611,9711,,,,9611,9711,,,,
+HerculesRoll1_4,Roll 1/4,Pad,,9612,9712,,,,9612,9712,,,,
+HerculesRoll1_2,Roll 1/2,Pad,,9613,9713,,,,9613,9713,,,,

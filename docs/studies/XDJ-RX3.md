@@ -5,7 +5,7 @@ The RX3 can control four recordbox software decks from its two physical decks. T
 ## Connect and select decks
 
 1. Connect the computer to the rear USB-B port. On the RX3 press **SOURCE**, select **SOFTWARE CONTROL**, then press **LOAD 1** and **LOAD 2** for the sides you want to control.
-2. In recordbox select **PERFORMANCE**, open **MIDI**, select the main RX3 MIDI input and click **Try RX3 profile**. **Stop RX3 profile** restores this connection’s previous map. An installed or imported mapping can also be used directly.
+2. In recordbox select **PERFORMANCE**, open **MIDI** and select the main RX3 input. **XDJ-RX3 · built-in test profile** means the bundled map is already active. If a factory or user map is active, **Try RX3 profile** applies the bundled map for this connection and **Stop RX3 profile** restores the prior one. **Controller setup…** shows the selected mapping sources and the automatic-profile preference.
 3. For four decks, choose a four-deck layout in recordbox. On the RX3 waveform screen, touch the left deck number to switch between 1 and 3, or the right deck number to switch between 2 and 4.
 4. For software mixing, select **UTILITY / SHORTCUT → MIXER MODE → MIDI CONTROL**. Selecting **XDJ-RX3** gives the mixer to the hardware. Choose the audio device and headphone outputs separately. AlphaTheta documents the dedicated PC and Mac audio driver. [Operating instructions, pp. 110–111, 116](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=110)
 

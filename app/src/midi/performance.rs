@@ -207,7 +207,7 @@ impl Action {
 
     pub(super) fn led(self, app: &App, loaded: bool) -> Option<bool> {
         Some(match self {
-            Self::Censor(_) | Self::KeyPad(_) => loaded,
+            Self::Censor(_) => loaded,
             Self::Bank(bank) => app.prefs.sampler.bank == bank,
             Self::CfxOn => app.px.cfx_user,
             Self::MfxOn(u) => app.performance() && app.prefs.fx.mfx.enabled && !app.deck_options.disable_play && app.px.fxx.mfx.units[u as usize].on,
@@ -216,7 +216,7 @@ impl Action {
         })
     }
 
-    pub(super) fn apply(self, app: &mut App, n: u8, val: Val) {
+    pub(super) fn apply(self, app: &mut App, n: u8, val: Val, port: &str) {
         use Action::*;
         let ni = usize::from(n);
         match self {
@@ -249,13 +249,13 @@ impl Action {
             }
             _ if !matches!(val, Val::On(true, _)) => {}
             KeyPad(slot) => {
-                let page = app.prefs.pads.key_shift_page[ni];
-                app.with_deck(n, |a| a.pad_key(crate::pads::key_pad_pos(page, slot as usize)));
+                let straight = super::keyboard::port_scale(port).unwrap_or_else(|| app.key_scale1());
+                let pos = crate::pads::key_pad_pos(app.key_shift_page_for(n, straight), usize::from(slot));
+                app.with_deck(n, |a| a.pad_key_value(crate::pads::key_at_in(pos, straight)));
             }
             KeyPage(step) => {
-                let page = &mut app.prefs.pads.key_shift_page[ni];
-                *page = page.saturating_add_signed(step).clamp(1, 5);
-                app.save_prefs();
+                let straight = super::keyboard::port_scale(port).unwrap_or_else(|| app.key_scale1());
+                app.step_key_shift_page_for(n, step, straight);
             }
             Censor(slot) => app.with_deck(n, |a| match slot {
                 0..=3 => a.censor_set_kind(slot),
