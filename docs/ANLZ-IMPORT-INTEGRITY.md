@@ -8,9 +8,9 @@ left unimported: the audible grid model drops preroll beats, which would change
 native PSSI's positional beat indices. It is not clamped or wrapped into an
 incorrect imported grid. Supporting that case requires explicit preservation
 of the source beat indexing. Workbench can still report those signed times as
-read-only evidence. This change does not add PQT2 fractional
-timestamp import; the existing unchanged-grid export path preserves paired
-PQTZ/PQT2 sections. A newly generated PQTZ can continue
+read-only evidence. Classic USB import additionally checks the paired DAT and
+EXT paths, anchors, count and checksum before using the PQT2 revision
+`0x01000002` microsecond fractions. A newly generated PQTZ can continue
 to write a zero shift because its timestamps are already materialized.
 
 Native phrase reuse also requires every source PQTZ record to match the
@@ -20,6 +20,52 @@ shift can make the player extrapolate an additional audible beat before the
 first source record. Its corrected grid is still imported, but native phrases
 are then held rather than attached to the wrong beats; the existing phrase
 analysis fallback remains available. Anchor equality alone is insufficient.
+
+## Beat timing and phrase boundaries
+
+AlphaTheta exposes BPM/Grid and Phrase as separate analysis choices. Its Normal
+mode targets tracks with relatively consistent tempo, Dynamic targets significant
+tempo changes, and high-precision analysis enables Auto. Phrase analysis
+identifies sections such as intro, buildup, breakdown and outro. The phrase
+editor lets the DJ split a section or change its type.
+[rekordbox 7.2.18 manual, pp. 14 and 237](https://cdn.rekordbox.com/files/20260807093645/rekordbox7.2.18_manual_EN.pdf#page=14)
+· [PHRASE EDIT guide, pp. 2–5](https://cdn.rekordbox.com/files/20241203210634/rekordbox7.0.5_Phrase_Edit_operation_guide_EN.pdf#page=2)
+
+Recordbox's beat engine estimates tempo, beat positions and downbeats. Its
+high-precision path combines the legacy beat estimate with a downbeat network
+and a bar-position decoder when the required models are available. The phrase
+analyser then uses the audio and the resulting grid. Its regular-grid path
+uses the first beat, bar phase and tempo. Changing tempo or resetting the
+bar phase selects a fallback that compares energy in three frequency bands
+across groups of bars. Reusing a compatible imported PSSI avoids running
+either phrase estimator.
+
+PQTZ gives each beat a time in milliseconds, tempo in hundredths of a BPM,
+and position in the bar. A PSSI boundary refers to a **one-based position in
+that list**. During DAT import, Recordbox adds a grid anchor when the bar
+phase changes or the recorded timing diverges from the current tempo segment
+by more than 1.1 ms. A gap large enough to insert or drop a beat during
+segment expansion uses the finite source list. The display and editor start
+the first phrase at its recorded beat, including tracks with a pickup before
+that point. [Observed ANLZ beat-grid and song-structure fields](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html)
+
+Changing the playing deck's grid supplies the exact new beat times to sync
+and the metronome, including interior edits that leave the count, first beat
+and last beat intact. The deck also retires an in-flight phrase result and
+checks the native source against the new grid before analysing the audio.
+Rapid edits share one pending refresh. A saved DJ phrase edit keeps its
+assigned beat numbers and takes precedence over automatic results.
+
+The eight-beat regression uses 120 BPM, a 17 ms global offset, a 40 ms timing
+edit on beat 4 and a new downbeat on beat 6. It checks all eight timestamps and
+bar numbers and places the masked PSSI chorus at **2.557 s**. Rebuilding the
+same grid from BPM alone placed it at 2.517 s. A second fixture places four
+beats at 0.1, 0.6, 2.1 and 2.6 s and checks that a six-second track retains
+exactly four entries. These fixtures measure format and playback-grid fidelity.
+Musical boundary detection needs audio with independently labelled phrases
+to measure accuracy.
+
+## PSSI framing
 
 PSSI parsing recognizes versions 0 and 1 with 24-byte entries, validates the
 declared section bounds and entry count, and rotates the XOR mask by the

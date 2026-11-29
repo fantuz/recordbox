@@ -547,6 +547,7 @@ pub struct PlayState {
     pub slip: bool,
     pub slip_hold: bool,
     pub slip_pos: Option<f64>,
+    pub(crate) held_slip_loop: Option<crate::midi::rx3_controls::HeldSlipLoop>,
     /// Beat times of the loaded track (seconds), for BEAT SYNC.
     pub grid: Option<Arc<Vec<f64>>>,
     /// BEAT SYNC: this deck follows the other deck's beat phase while both play.
@@ -610,6 +611,7 @@ impl Default for PlayState {
             slip: false,
             slip_hold: false,
             slip_pos: None,
+            held_slip_loop: None,
             grid: None,
             sync_follow: false,
             sync_bend: 0.0,
@@ -692,7 +694,7 @@ impl Player {
     }
 
     /// The named output device, searched on its own thread (see `output_devices_within`).
-    fn find_device(want: &str, timeout: std::time::Duration) -> Option<cpal::Device> {
+    pub(crate) fn find_device(want: &str, timeout: std::time::Duration) -> Option<cpal::Device> {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let want = want.to_string();
         std::thread::spawn(move || {
@@ -761,7 +763,7 @@ impl Player {
     }
 
     fn open_stream(state: [Arc<Mutex<PlayState>>; 4], device: Option<&str>, lost: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32)> {
-        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+        use cpal::traits::{HostTrait, StreamTrait};
         let host = cpal::default_host();
         let named = device.and_then(|want| Self::find_device(want, std::time::Duration::from_secs(3)));
         // A device that is no longer connected falls back to the default output.
@@ -780,7 +782,7 @@ impl Player {
             .filter(|h| h + 1 < channels && h.abs_diff(first_ch) >= 2);
         let mut pair = Vec::with_capacity(8192);
         let mut cue = Vec::with_capacity(8192);
-        let mut fill = move |out: &mut [f32]| {
+        let fill = move |out: &mut [f32]| {
             route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
                 if headphones.is_empty() {
                     render(&state, master, 2, rate);
@@ -795,23 +797,7 @@ impl Player {
                 lost.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         };
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_output_stream(&config, move |data: &mut [f32], _| {
-                let start = std::time::Instant::now();
-                fill(data);
-                record_time(start, data.len());
-            }, on_error, None)?,
-            cpal::SampleFormat::I8 => converted_output::<i8>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::U8 => converted_output::<u8>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::I16 => converted_output::<i16>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::U16 => converted_output::<u16>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::I32 => converted_output::<i32>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::U32 => converted_output::<u32>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::I64 => converted_output::<i64>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::U64 => converted_output::<u64>(&dev, &config, fill, record_time, on_error)?,
-            cpal::SampleFormat::F64 => converted_output::<f64>(&dev, &config, fill, record_time, on_error)?,
-            other => anyhow::bail!("Unsupported output sample format: {other}"),
-        };
+        let stream = build_output_stream(&dev, &config, cfg.sample_format(), fill, record_time, on_error)?;
         stream.play()?;
         HP_ACTIVE.store(phones.is_some(), std::sync::atomic::Ordering::Relaxed);
         Ok((stream, rate))
@@ -841,6 +827,33 @@ fn route_stereo_output(out: &mut [f32], channels: usize, first: usize, phones: O
             frame[hp + 1] = hp_mix[1].clamp(-1.0, 1.0);
         }
     }
+}
+
+/// Build a stream from a floating-point mix using the selected device's actual sample format.
+pub(crate) fn build_output_stream(
+    dev: &cpal::Device, config: &cpal::StreamConfig, format: cpal::SampleFormat,
+    mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
+    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<cpal::Stream> {
+    use cpal::traits::DeviceTrait;
+    Ok(match format {
+        cpal::SampleFormat::F32 => dev.build_output_stream(config, move |data: &mut [f32], _| {
+            let start = std::time::Instant::now();
+            fill(data);
+            record_time(start, data.len());
+        }, on_error, None)?,
+        cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::U8 => converted_output::<u8>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::I16 => converted_output::<i16>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::U16 => converted_output::<u16>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::I32 => converted_output::<i32>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::U32 => converted_output::<u32>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::I64 => converted_output::<i64>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::U64 => converted_output::<u64>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::F64 => converted_output::<f64>(dev, config, fill, record_time, on_error)?,
+        other => anyhow::bail!("Unsupported output sample format: {other}"),
+    })
 }
 
 fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
@@ -876,6 +889,30 @@ fn cubic(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------- deck DSP
+
+/// The three positions published for the XDJ-RX3 hardware curve switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareCrossfader { Through, Gradual, Sharp }
+
+impl HardwareCrossfader {
+    pub fn from_switch(value: u8) -> Option<Self> {
+        match value { 0 => Some(Self::Through), 64 => Some(Self::Gradual), 127 => Some(Self::Sharp), _ => None }
+    }
+}
+
+/// Both the immediate MIDI path and the UI mixer apply the same gain law.
+pub fn performance_crossfader_gains(pos: f32, curve: Option<HardwareCrossfader>) -> (f32, f32) {
+    match curve {
+        None => crossfader_gains(pos),
+        Some(HardwareCrossfader::Through) => (1.0, 1.0),
+        Some(HardwareCrossfader::Gradual) => crate::deck::crossfader_curve(pos, 0),
+        Some(HardwareCrossfader::Sharp) => crate::deck::crossfader_curve(pos, 32),
+    }
+}
+
+pub fn routed_crossfader_gains(pos: f32, hardware: Option<HardwareCrossfader>, bank: u8) -> (f32, f32) {
+    if hardware.is_some() { performance_crossfader_gains(pos, hardware) } else { crate::deck::crossfader_curve(pos, bank) }
+}
 
 /// Crossfader law for a position `x` from 0.0 (deck A's end) to 1.0 (deck B's end): both decks
 /// at full level in the middle, the far deck falling smoothly (a quarter sine) to silence over
@@ -1803,7 +1840,8 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
     // reversed or scratched, and playback comes back to it when that ends. (Slip reverse
     // does the same without the SLIP button.)
     let slip_action = s.loop_range.is_some() || s.slip_hold || s.dk.reverse || jog != Jog::None;
-    if s.playing && ((s.slip && slip_action) || (s.dk.reverse && s.dk.slip_reverse)) {
+    let forced_slip = (s.dk.reverse && s.dk.slip_reverse) || s.slip_loop_held();
+    if s.playing && ((s.slip && slip_action) || forced_slip) {
         if s.slip_pos.is_none() {
             s.slip_pos = Some(s.pos);
         }
@@ -1814,7 +1852,7 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
             s.pos = (b + lead).clamp(0.0, last);
         }
     }
-    s.dk.slip_return = s.dk.reverse && s.dk.slip_reverse;
+    s.dk.slip_return = forced_slip;
     // A position that is not where the last buffer left it has been moved. As in rekordbox
     // (`doFadeOutAndMovePlayingPos`), what was sounding fades out first (44 frames, raised
     // cosine), then the deck moves and fades in.

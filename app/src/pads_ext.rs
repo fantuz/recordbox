@@ -60,9 +60,6 @@ pub struct DeckPadState {
     pub scroll: [Option<f32>; 21],
     pub slicer: SlicerUi,
     pub censor: CensorUi,
-    /// KEYBOARD: the hot cue the pads play (the key cue), and the edit view.
-    pub key_cue: Option<i32>,
-    pub key_edit: bool,
     /// BEAT JUMP: the logical pad that is down (its arrow is lit).
     pub jump_down: Option<u8>,
     /// A sampler pad of a USER mode is down.
@@ -74,7 +71,33 @@ pub struct DeckPadState {
 
 impl Default for DeckPadState {
     fn default() -> DeckPadState {
-        DeckPadState { scroll: [None; 21], slicer: Default::default(), censor: Default::default(), key_cue: None, key_edit: false, jump_down: None, user_sampler: None, user_held: None }
+        DeckPadState { scroll: [None; 21], slicer: Default::default(), censor: Default::default(), jump_down: None, user_sampler: None, user_held: None }
+    }
+}
+
+/// A key cue and its held pitches belong to the loaded audio. Loading or ejecting a
+/// deck clears both, including when the next track also has a cue in the same slot.
+#[derive(Default)]
+pub struct KeyboardState {
+    pub cue: Option<i32>,
+    pub edit: bool,
+    midi_notes: u8,
+}
+
+impl KeyboardState {
+    pub fn midi_held(&self) -> bool {
+        self.midi_notes != 0
+    }
+}
+
+impl Deck {
+    pub fn keyboard_cue(&self) -> Option<&Cue> {
+        let slot = self.keyboard.cue?;
+        self.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot)
+    }
+
+    pub fn keyboard_selecting(&self) -> bool {
+        self.keyboard.edit || self.keyboard_cue().is_none()
     }
 }
 
@@ -158,14 +181,17 @@ impl App {
         }
         let n = (self.px.active as usize).min(3);
         self.px.pad_mode[n] = mode.code();
+        if mode == PadMode::Keyboard {
+            // Shift + HOT CUE reopens the picker even when Keyboard is already active.
+            self.deck.keyboard.edit = true;
+        }
         self.pads_tick();
         true
     }
 
-    /// The pads show PAD Display (2 x 4 pads) instead of LIST Display. No controller is
-    /// connected to recordbox, so Auto is the list.
+    /// The GRV6 and XDJ-AN have physical performance pads, including in Auto layout.
     pub fn pads_pad_layout(&self) -> bool {
-        pad_layout(self.prefs.pads.layout, 0)
+        pad_layout(self.prefs.pads.layout, u32::from(self.key_scale1()))
     }
 
     /// Once per frame and deck: the slicer follows the pad mode (it is on while its view
@@ -284,21 +310,18 @@ impl App {
 
     /// A KEYBOARD pad: the key cue plays in the pad's key (the function pads act as in KEY
     /// SHIFT). Without a key cue nothing sounds.
-    pub fn pad_keyboard_down(&mut self, pos: usize) {
-        if self.deck.track.is_none() {
-            return;
+    pub fn pad_keyboard_down(&mut self, pos: usize) -> bool {
+        if self.deck_options.disable_play || self.deck.track.is_none() || self.deck.audio.is_none() {
+            return false;
         }
+        let Some(cue) = self.deck.keyboard_cue().map(|c| c.slot) else { return false };
         let key = key_at_in(pos, self.key_scale1());
         self.pad_key(pos);
         if key_semis(key).is_none() {
-            return;
+            return false;
         }
-        let Some(cue) = self.pdr().key_cue else { return };
-        if self.deck.cues.iter().any(|c| c.kind == CueKind::Hot && c.slot == cue) {
-            self.hot_cue_down(cue);
-        } else {
-            self.pd().key_cue = None;
-        }
+        self.hot_cue_down(cue);
+        true
     }
 
     pub fn pad_keyboard_up(&mut self) {
@@ -308,14 +331,53 @@ impl App {
     /// The KEYBOARD edit view: a pad with a hot cue makes it the key cue; an empty pad sets
     /// the hot cue (`setKeyCue` 0x101467360, `onHotCuePadPressed` 0x101468dc4).
     pub fn pad_key_cue(&mut self, slot: i32) {
-        if self.deck.track.is_none() {
+        if self.deck.track.is_none() || self.deck.audio.is_none() {
             return;
         }
         if self.deck.cues.iter().any(|c| c.kind == CueKind::Hot && c.slot == slot) {
-            self.pd().key_cue = Some(slot);
+            self.deck.keyboard.cue = Some(slot);
+            self.deck.keyboard.edit = false;
         } else {
             self.hot_cue_down(slot);
-            self.hot_cue_up();
+        }
+    }
+
+    pub fn keyboard_page(&self, n: u8) -> u8 {
+        let pages = if self.key_scale1() { self.prefs.pads.keyboard_page_scale1 } else { self.prefs.pads.keyboard_page };
+        pages[n as usize].clamp(1, 5)
+    }
+
+    pub fn step_keyboard_page(&mut self, n: u8, step: i8) {
+        if self.deck_of(n).audio.is_none() { return; }
+        let current = self.keyboard_page(n);
+        let next = current.saturating_add_signed(step).clamp(1, 5);
+        if current == next { return; }
+        let pages = if self.key_scale1() { &mut self.prefs.pads.keyboard_page_scale1 } else { &mut self.prefs.pads.keyboard_page };
+        pages[n as usize] = next;
+        self.save_prefs();
+    }
+
+    /// A physical pad or computer shortcut first selects the key cue, then plays pitches.
+    pub fn keyboard_slot_down(&mut self, slot: u8) -> bool {
+        if self.deck.keyboard_selecting() {
+            self.pad_key_cue(i32::from(slot));
+            return false;
+        }
+        let pos = key_pad_pos(self.keyboard_page(self.px.active), usize::from(slot));
+        self.pad_keyboard_down(pos)
+    }
+
+    /// Different held pitches retrigger the same monophonic cue. Only releasing the
+    /// last sounding pad ends Gate Cue or Slip. Picker and blank pads own no release.
+    pub fn keyboard_midi_note(&mut self, slot: u8, down: bool) {
+        let bit = 1u8 << slot;
+        if down {
+            if self.keyboard_slot_down(slot) {
+                self.deck.keyboard.midi_notes |= bit;
+            }
+        } else if self.deck.keyboard.midi_notes & bit != 0 {
+            self.deck.keyboard.midi_notes &= !bit;
+            self.pad_keyboard_up();
         }
     }
 
@@ -1137,7 +1199,7 @@ impl App {
             d.censor.pending_in.map(|t| (t * 1000.0).round() / 1000.0),
             st.pads.censor.active,
             d.censor.adjust,
-            d.key_cue.map(|c| (b'A' + c as u8) as char),
+            self.deck.keyboard_cue().map(|c| (b'A' + c.slot as u8) as char),
             hot,
             self.deck.x.tempo_adj * 100.0,
             self.px.fxx.pad.decks[n].held,

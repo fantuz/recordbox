@@ -424,8 +424,8 @@ fn names(c: &rusqlite::Connection, table: &str) -> Result<HashMap<String, String
         .collect())
 }
 
-/// Beat grid from rekordbox's own analysis file (the PQTZ section of ANLZxxxx.DAT): one
-/// anchor at the first beat and one wherever the tempo changes.
+/// Beat grid from the PQTZ records in ANLZxxxx.DAT. Segment anchors reproduce
+/// regular stretches, including their bar phase. Gaps can require a finite beat list.
 pub fn read_pqtz_grid(dat: &Path) -> Option<BeatGrid> {
     let b = std::fs::read(dat).ok()?;
     parse_pqtz_grid(&b)
@@ -433,16 +433,38 @@ pub fn read_pqtz_grid(dat: &Path) -> Option<BeatGrid> {
 
 pub(crate) fn parse_pqtz_grid(b: &[u8]) -> Option<BeatGrid> {
     let mut anchors = vec![];
-    let mut last_tempo = None;
+    let mut origin: Option<Beat> = None;
+    let mut needs_list = false;
     for beat in pqtz_beats(b)? {
         let beat = beat?;
-        if Some(beat.bpm) != last_tempo {
-            anchors.push(GridAnchor { time: beat.time, bpm: beat.bpm, beat: beat.beat });
-            last_tempo = Some(beat.bpm);
+        if let Some(start) = origin {
+            let interval = 60.0 / start.bpm;
+            let distance = beat.index - start.index;
+            let error = (beat.time - (start.time + distance as f64 * interval)).abs();
+            let bar = 1 + ((usize::from(start.beat - 1) + distance) % 4) as u8;
+            if beat.bpm == start.bpm && beat.beat == bar && error <= PQTZ_TIME_TOLERANCE {
+                continue;
+            }
+            // Tempo segments fill up to half a period before the next anchor. Beyond
+            // that boundary they can add or remove a beat and renumber every phrase.
+            needs_list |= error >= interval * 0.5;
         }
+        anchors.push(GridAnchor { time: beat.time, bpm: beat.bpm, beat: beat.beat });
+        origin = Some(beat);
+    }
+    if needs_list {
+        // Allocate the complete list only for a grid that cannot be represented by segments.
+        let beats = pqtz_beats(b)?.map(|beat| {
+            let beat = beat?;
+            Some(GridAnchor { time: beat.time, bpm: beat.bpm, beat: beat.beat })
+        }).collect::<Option<Vec<_>>>()?;
+        return Some(BeatGrid::from_listed(beats));
     }
     (!anchors.is_empty()).then_some(BeatGrid::from_anchors(anchors))
 }
+
+// Native millisecond timestamps and a reconstructed fractional clock can differ by one tick.
+const PQTZ_TIME_TOLERANCE: f64 = 0.0011;
 
 /// Native phrase beat numbers are positions in PQTZ, so reuse them only when the
 /// audible grid has the same source records at the same positions.
@@ -473,7 +495,7 @@ fn matching_pqtz_prefix(source: impl Iterator<Item = Option<Beat>>, beats: &[Bea
     for entry in source {
         let source = entry?;
         let local = beats.get(source.index)?;
-        if local.index != source.index || local.beat != source.beat || (local.time - source.time).abs() > 0.0011 || (local.bpm - source.bpm).abs() >= 0.01
+        if local.index != source.index || local.beat != source.beat || (local.time - source.time).abs() > PQTZ_TIME_TOLERANCE || (local.bpm - source.bpm).abs() >= 0.01
             || !local.time.is_finite() || !local.bpm.is_finite() {
             return None;
         }
@@ -583,6 +605,45 @@ mod pqtz_tests {
         // Check every record, including one that would not create a new tempo anchor.
         assert!(parse_pqtz_grid(&fixture(-200, &[(1, 12000, 400), (2, 12000, 100)])).is_none());
         assert_eq!(parse_pqtz_grid(&fixture(-100, &[(1, 12000, 100)])).unwrap().anchors[0].time, 0.0);
+    }
+
+    #[test]
+    fn same_tempo_timing_and_bar_edits_keep_phrase_boundaries_on_their_native_beats() {
+        // A 40 ms edit on beat 4 and a new downbeat on beat 6, all still marked 120 BPM.
+        let records = [(1, 12000, 0), (2, 12000, 500), (3, 12000, 1000), (4, 12000, 1540),
+            (1, 12000, 2040), (1, 12000, 2540), (2, 12000, 3040), (3, 12000, 3540)];
+        let dat = fixture(17, &records);
+        let grid = parse_pqtz_grid(&dat).unwrap();
+        assert_eq!(grid.anchors.len(), 3);
+        let beats = grid.beats(3.7);
+        assert_eq!(beats.len(), records.len());
+        assert!(pqtz_indices_match(&dat, &beats));
+        for (beat, (bar, _, ms)) in beats.iter().zip(records) {
+            assert_eq!(((beat.time * 1000.0).round() as u32, u16::from(beat.beat)), (ms + 17, bar));
+        }
+        let s = crate::phrase::Structure { mood: 1, end_beat: 8,
+            phrases: vec![crate::phrase::Phrase { beat: 6, kind: crate::phrase::CHORUS }], rb: None };
+        let mut ext = crate::phrase::pssi(&s);
+        crate::phrase::mask_section(&mut ext);
+        let s = crate::phrase::parse(&ext).unwrap();
+        assert_eq!(crate::phrase::cue_proposals(&s, &beats), [(2.557, "Chorus")]);
+        assert!(crate::phrase_rb::grid_input(&beats).is_none(), "the constant-clock phrase analyser cannot represent a bar reset");
+    }
+
+    #[test]
+    fn a_gap_in_the_dat_keeps_the_original_number_of_beats() {
+        let dat = fixture(0, &[(1, 12000, 100), (2, 12000, 600), (3, 12000, 2100), (4, 12000, 2600)]);
+        let grid = parse_pqtz_grid(&dat).unwrap();
+        assert!(grid.has_listed_beats());
+        let beats = grid.beats(6.0);
+        assert_eq!(beats.iter().map(|b| b.time).collect::<Vec<_>>(), [0.1, 0.6, 2.1, 2.6]);
+        assert!(pqtz_indices_match(&dat, &beats));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ANLZ0000.DAT");
+        std::fs::write(&path, dat).unwrap();
+        assert!(crate::export::anlz::grid_pair::matches_source(&path, &grid));
+        std::fs::write(path.with_extension("EXT"), b"invalid companion").unwrap();
+        assert!(!crate::export::anlz::grid_pair::matches_source(&path, &grid));
     }
 
     #[test]

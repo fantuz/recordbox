@@ -186,12 +186,17 @@ pub fn jog_ring14(angle: i32, o: &Opts) -> u16 {
 /// Named 14-bit meter and jog outputs use the low-seven-bit CC at base + 0x10.
 /// Reject an invalid pair as a unit before either byte enters the output queue.
 pub fn named_messages(e: &Entry, value: u16) -> Option<([u8; 3], Option<[u8; 3]>)> {
+    named_messages_with_lsb(e, value, 0x10)
+}
+
+pub(super) fn named_messages_with_lsb(e: &Entry, value: u16, lsb_offset: u8) -> Option<([u8; 3], Option<[u8; 3]>)> {
     let [status, data] = e.code.to_be_bytes();
     if !matches!(status, 0x80..=0xbf | 0xe0..=0xef) || data > 0x7f { return None; }
     if matches!(e.kind, Kind::IndicatorHiRes | Kind::JogIndicatorHiRes) {
-        if status >> 4 != 0xb || data > 0x6f { return None; }
+        let low = data.checked_add(lsb_offset).filter(|&cc| cc <= 0x7f)?;
+        if status >> 4 != 0xb { return None; }
         let v = value.min(0x3fff);
-        Some(([status, data, (v >> 7) as u8], Some([status, data + 0x10, (v & 0x7f) as u8])))
+        Some(([status, data, (v >> 7) as u8], Some([status, low, (v & 0x7f) as u8])))
     } else {
         Some(([status, data, value.min(127) as u8], None))
     }
@@ -320,6 +325,7 @@ pub struct MidiMap {
     /// Dual deck (DDJ-RX): the deck each side controls (left 1 or 3, right 2 or 4) and
     /// whether that side's DUAL DECK switch is on.
     ddj_rx: bool,
+    pub(super) rx3: bool,
     host: [u8; 2],
     dual_on: [bool; 2],
     mirrored_presses: HashMap<usize, Event>,
@@ -334,9 +340,10 @@ fn key_of(msg: &[u8]) -> Option<usize> {
 
 impl MidiMap {
     pub fn new(device: &str) -> MidiMap {
+        let rx3 = crate::midi_csv::trial_profile(device) == Some(crate::midi_csv::TrialProfile::Rx3);
         let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
         MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
-                  ddj_rx, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
+                  ddj_rx, rx3, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
     }
 
     /// The factory file, when the installed rekordbox has one for the device, then the user's
@@ -632,7 +639,20 @@ impl MidiMap {
             Kind::Button => button_led(v, &e.opts),
             _ => v,
         };
-        [(e.code >> 8) as u8, (e.code & 0xFF) as u8, val & 0x7F]
+        let [status, key] = e.code.to_be_bytes();
+        // RX3 E1 reserves 127 for input presses. Older user maps omit the mode
+        // lamp's Max and request plain On for several banks of coloured pads.
+        let colour = if self.rx3 && val == 127 {
+            match (status, key) {
+                (0x90..=0x93, 0x22..=0x29) => Some((key - 0x22) as usize),
+                (0x95..=0x98, _) => Some((key / 16) as usize),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let val = colour.and_then(|bank| [23, 36, 47, 15, 23, 36, 49, 15].get(bank).copied()).unwrap_or(val);
+        [status, key, val & 0x7F]
     }
 
     // ------------------------------------------------------------------ MIDI Learn rules
@@ -882,6 +902,10 @@ impl OutQueue {
     }
     pub fn pop(&mut self) -> Option<[u8; 3]> {
         self.items.pop_front().map(|x| x.1)
+    }
+    pub fn pop_if_address(&mut self, status: u8, data: u8) -> Option<[u8; 3]> {
+        self.items.front().is_some_and(|(_, msg)| msg[0] == status && msg[1] == data)
+            .then(|| self.pop()).flatten()
     }
     pub fn len(&self) -> usize {
         self.items.len()
@@ -1406,7 +1430,7 @@ mod tests {
         for port in ["OPUS-QUAD", "MIDIIN (OPUS-QUAD)", "OPUS-QUAD:OPUS-QUAD MIDI 1 24:0"] {
             let mut m = MidiMap::load(port, None, Some(csv)).unwrap();
             let names: Vec<_> = m.live_inputs().map(|i| i.e.name.clone()).collect();
-            assert_eq!(names.len(), 162);
+            assert_eq!(names.len(), 291);
             m.tag_inputs(|name| names.iter().position(|n| n == name).unwrap() as u32 + 1);
             let mut check = |msg: [u8; 3], name: &str, deck: u8, expected: Val| {
                 let ev = m.handle(&msg, 1.0).unwrap();
@@ -1442,9 +1466,47 @@ mod tests {
                     assert_eq!(m.led_message(&entries[0], 0), [status, note, 0]);
                 }
             }
-            assert_eq!(m.outputs.len(), 12);
+            assert_eq!(m.outputs.len(), 144);
             assert!(m.handle(&[0xBB, 0x04, 72], 5.0).is_none());
             assert!(m.handle(&[0x95, 0x00, 127], 6.0).is_none(), "RX3 pad packets must not route");
+        }
+    }
+
+    #[test]
+    fn grv6_profile_decodes_shifted_pads_groove_controls_and_split_faders_on_each_layer() {
+        let bytes = include_bytes!("midi/profiles/DDJ-GRV6.csv");
+        let mut m = MidiMap::load("DDJ-GRV6", Some(bytes), None).unwrap();
+        for n in 0..4_u8 {
+            let pad = 0x97 + n * 2;
+            for (status, note, name) in [
+                (pad, 0x07, "PAD8_HotCue"), (pad + 1, 0x07, "PAD8_HotCue+Shift"),
+                (pad, 0x13, "ActivePartDrums"), (pad, 0x17, "FXPartSelectDrumsOn"),
+                (pad, 0x20, "PAD1_BeatJump"), (pad + 1, 0x26, "Parameter1Left_BeatJump"),
+                (pad, 0x34, "PAD5_Sampler"), (pad + 1, 0x34, "PAD5_Sampler+Shift"),
+                (pad, 0x47, "PAD8_Keyboard"), (pad + 1, 0x47, "Parameter1Right_Keyboard"),
+                (pad, 0x57, "PAD8_PadFx1"), (pad + 1, 0x57, "PAD16_PadFx1"),
+                (pad, 0x60, "PAD5_BeatLoop"), (pad, 0x70, "PAD1_KeyShift"),
+                (pad + 1, 0x76, "Parameter1Left_KeyShift"),
+                (0x90 + n, 0x2C, "DrumSwapBankA"), (0x90 + n, 0x30, "DrumTrans1_8"),
+            ] {
+                let code = u16::from_be_bytes([status, note]);
+                assert_eq!(m.input_at(code).unwrap().name, name);
+                let event = m.handle(&[status, note, 127], 1.0).unwrap();
+                assert_eq!((event.deck, event.val), (n + 1, Val::On(true, 127)));
+                let event = m.handle(&[status - 0x10, note, 64], 2.0).unwrap();
+                assert_eq!((event.deck, event.val), (n + 1, Val::On(false, 0)));
+                let out = m.outputs_at(code);
+                assert_eq!(out.len(), 1);
+                assert_eq!(m.led_message(&out[0], 127), [status, note, 127]);
+                assert_eq!(m.led_message(&out[0], 0), [status, note, 0]);
+            }
+            for (cc, name) in [(0x00, "TempoSlider"), (0x13, "ChannelFader"), (0x12, "DrumSwapGain")] {
+                let status = 0xB0 + n;
+                assert_eq!(m.input_at(u16::from_be_bytes([status, cc])).unwrap().name, name);
+                assert!(m.handle(&[status, cc, 64], 3.0).is_none());
+                let event = m.handle(&[status, cc + 0x20, 1], 3.0).unwrap();
+                assert_eq!((event.deck, event.val.position14()), (n + 1, Some(8193)));
+            }
         }
     }
 

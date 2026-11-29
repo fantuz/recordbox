@@ -22,6 +22,8 @@ pub(crate) use match_enrichment::{edition_title, Identity as LookupIdentity, MAT
 mod stem_cache_tests;
 #[cfg(test)]
 mod hot_cue_persistence_tests;
+#[cfg(test)]
+mod phrase_grid_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Col {
@@ -1449,8 +1451,7 @@ pub struct Deck {
     pub cancel_work: Arc<std::sync::atomic::AtomicBool>,
     /// Phrase structure shown under the overview (rekordbox's own, or Recordbox's).
     pub phrases: Option<crate::phrase::Structure>,
-    /// Phrase analysis running in the background for (track id).
-    pub phrases_rx: Option<Receiver<(i64, Option<crate::phrase::Structure>)>>,
+    pub phrase_job: Option<crate::phrase::AnalysisJob>,
     /// rekordbox's own 3-band waveforms for this audio file (detail at 150 per second, and
     /// the 1200-column overview), when the track came from the rekordbox library.
     pub rb_wave: Option<std::sync::Arc<(Vec<[u8; 3]>, Vec<[u8; 3]>)>>,
@@ -1470,6 +1471,7 @@ pub struct Deck {
     pub duration: f64,
     pub cue_preview: bool,
     pub hot_preview: Option<f64>,
+    pub keyboard: crate::pads_ext::KeyboardState,
     pub loop_in: Option<f64>,
     pub last_loop: Option<(f64, f64)>,
     pub grid_undo: Vec<BeatGrid>,
@@ -1496,7 +1498,7 @@ impl Default for Deck {
         Deck {
             cancel_work: Default::default(),
             phrases: None,
-            phrases_rx: None,
+            phrase_job: None,
             rb_wave: None,
             vocal: None,
             vocal_rx: None,
@@ -1512,6 +1514,7 @@ impl Default for Deck {
             duration: 0.0,
             cue_preview: false,
             hot_preview: None,
+            keyboard: Default::default(),
             loop_in: None,
             last_loop: None,
             grid_undo: vec![],
@@ -1734,6 +1737,7 @@ pub struct App {
     pub filter_tags: HashSet<i64>,
     pub filter_tags_all: bool,
     pub player: Player,
+    live_display: LiveDisplay,
     /// The active deck (deck A, or in the 2 Players layout the one last operated). The other
     /// deck is kept in `px` and the two are swapped when the active deck changes.
     pub deck: Deck,
@@ -1835,6 +1839,55 @@ pub struct App {
     match_enrichment: match_enrichment::Enrichment,
 }
 
+/// A missed audio deadline buys the mixer two seconds with fewer scheduled drawing passes.
+/// Input, transport, hardware feedback and the audio buffer run on their own schedules.
+#[derive(Default)]
+struct LiveDisplay {
+    last_overruns: Option<u64>,
+    quiet_until: Option<Instant>,
+}
+
+impl LiveDisplay {
+    fn observe(&mut self, performing: bool, overruns: u64, now: Instant) {
+        if !performing {
+            *self = Self::default();
+            return;
+        }
+        if self.last_overruns.replace(overruns).is_some_and(|old| overruns > old) {
+            self.quiet_until = Some(now + std::time::Duration::from_secs(2));
+        } else if self.quiet_until.is_some_and(|end| end <= now) {
+            self.quiet_until = None;
+        }
+    }
+    fn fps(&self, requested: u8) -> u8 {
+        if self.quiet_until.is_some() && (requested == 0 || requested > 30) { 30 } else { requested }
+    }
+}
+
+#[cfg(test)]
+mod live_display_tests {
+    use super::LiveDisplay;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_recent_audio_deadline_caps_only_scheduled_draws_and_recovers() {
+        let mut state = LiveDisplay::default();
+        let t = Instant::now();
+        state.observe(true, 120, t);
+        assert_eq!(state.fps(0), 0);
+        state.observe(true, 121, t);
+        for (requested, expected) in [(0,30),(40,30),(30,30),(15,15)] { assert_eq!(state.fps(requested),expected); }
+        state.observe(true, 122, t + Duration::from_secs(1));
+        state.observe(true, 122, t + Duration::from_secs(2));
+        assert_eq!(state.fps(40), 30);
+        state.observe(true, 122, t + Duration::from_secs(3));
+        assert_eq!(state.fps(40), 40);
+        state.observe(true, 123, t + Duration::from_secs(4));
+        state.observe(false, 0, t + Duration::from_secs(4));
+        assert_eq!(state.fps(0), 0);
+    }
+}
+
 impl App {
     /// Native windows have independent pointer positions and releases. Keep the decks' drag
     /// available to the sampler in their window and the browser drag available in the library.
@@ -1927,6 +1980,7 @@ impl App {
             filter_color: 0,
             filter_tags: HashSet::new(),
             filter_tags_all: false,
+            live_display: LiveDisplay::default(),
             player: Player::with_device(audio_device.as_deref(), !deck_options.disable_play),
             px: Default::default(),
             dupes: Default::default(),
@@ -2876,6 +2930,7 @@ impl App {
     /// Phrases for the loaded track, worked out on a background thread: rekordbox's own while
     /// its grid is unchanged, else analysed from the decoded audio on the current grid.
     fn start_deck_phrases(&mut self, a: Arc<Decoded>) {
+        self.deck.phrase_job = None;
         let Some(id) = self.deck.track else { return };
         // Phrases edited with PHRASE EDIT take the place of analysed ones.
         if let Some(st) = self.stored_phrases(id) {
@@ -2895,8 +2950,12 @@ impl App {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = self.ctx.clone();
         let classic = self.prefs.classic_phrase_estimator;
-        let cancel = self.deck.cancel_work.clone();
+        let deck_cancel = self.deck.cancel_work.clone();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.deck.phrase_job = Some(crate::phrase::AnalysisJob::Running { result: rx, cancel: cancel.clone() });
         std::thread::spawn(move || {
+            let stopped = || cancel.load(std::sync::atomic::Ordering::Relaxed) || deck_cancel.load(std::sync::atomic::Ordering::Relaxed);
+            if stopped() { return; }
             let from_rb = base.and_then(|b| {
                 let dat = b.with_extension("DAT");
                 let same = crate::export::anlz::grid_pair::matches_source(&dat, &grid);
@@ -2905,12 +2964,10 @@ impl App {
                 }
                 crate::export::anlz::read_pssi(&b.with_extension("EXT")).and_then(|s| crate::phrase::parse(&s))
             });
-            let stopped = || cancel.load(std::sync::atomic::Ordering::Relaxed);
             let r = from_rb.or_else(|| crate::phrase::analyze_audio(&a, &beats, phrase_key, classic, &stopped));
             let _ = tx.send((id, if stopped() { None } else { r }));
             ctx.request_repaint();
         });
-        self.deck.phrases_rx = Some(rx);
     }
 
 /// Vocal detection for the loaded track when neither rekordbox nor an earlier run has it:
@@ -3085,12 +3142,20 @@ impl App {
     }
 
     pub fn poll_phrases(&mut self) {
-        let Some(rx) = &self.deck.phrases_rx else { return };
-        if let Ok((id, r)) = rx.try_recv() {
-            self.deck.phrases_rx = None;
-            if self.deck.track == Some(id) {
-                self.deck.phrases = r;
-            }
+        use crate::phrase::AnalysisJob;
+        match &self.deck.phrase_job {
+            Some(AnalysisJob::Pending(deadline)) if Instant::now() >= *deadline => self.reanalyse_deck_phrases(),
+            Some(AnalysisJob::Running { result, .. }) => match result.try_recv() {
+                Ok((id, phrases)) => {
+                    self.deck.phrase_job = None;
+                    if self.deck.track == Some(id) && !self.deck.x.phrases_edited {
+                        self.deck.phrases = phrases;
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.deck.phrase_job = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            },
+            _ => {}
         }
     }
 
@@ -4120,7 +4185,7 @@ impl App {
     /// so a 30 Hz preference does not request another frame after just 16 ms.
     pub fn repaint_playback(&self, ctx: &egui::Context) {
         let fps = if self.prefs.playback_fps == 0 { crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8 } else { self.prefs.playback_fps };
-        match fps {
+        match self.live_display.fps(fps) {
             fps @ (15 | 30 | 40) => {
                 let delay = 1.0 / f32::from(fps) + ctx.input(|i| i.predicted_dt);
                 ctx.request_repaint_after_secs(delay);
@@ -4156,6 +4221,9 @@ impl App {
                 Ok(None) => {}
             }
         }
+        let perf = self.performance() && running && decks_visible;
+        let overruns = if perf { self.player.buffer_load_history().1 } else { 0 };
+        self.live_display.observe(perf, overruns, Instant::now());
         if running {
             if decks_visible {
                 self.repaint_playback(ctx);
@@ -4212,6 +4280,7 @@ impl App {
             let mut s = self.player.state.lock();
             let keep = (s.pos, s.gain);
             s.playing = false;
+            s.clear_held_slip_loop();
             s.audio = None;
             s.dk.jog = crate::deck::Jog::None;
             s.dk.jog_left = None;
@@ -4311,6 +4380,7 @@ impl App {
                         s.gain = gain;
                         drop(s);
                         self.deck = old;
+                        self.update_metronome();
                         self.deck.cancel_work = Default::default();
                         if let (Some(id), Some(audio)) = (self.deck.track, self.deck.audio.clone()) {
                             self.stems_for_loaded(id);
@@ -4328,7 +4398,11 @@ impl App {
         let dur = if self.deck.duration > 0.0 { self.deck.duration } else { self.deck.track.and_then(|id| self.track(id)).map(|t| t.duration).unwrap_or(0.0) };
         let bpm = g.first_bpm();
         let tempo_changed = bpm != self.deck.grid.first_bpm();
-        self.deck.beats = g.beats(dur);
+        let beats = g.beats(dur);
+        let refresh_phrases = self.deck.audio.is_some() && !self.deck.x.phrases_edited
+            && (g != self.deck.grid || beats.len() != self.deck.beats.len());
+        self.deck.beats = beats;
+        self.deck.x.timing_grid = (!self.deck.beats.is_empty()).then(|| Arc::new(self.deck.beats.iter().map(|b| b.time).collect()));
         self.deck.bpm_text = format!("{bpm:.2}");
         self.deck.grid = g;
         if save {
@@ -4345,12 +4419,19 @@ impl App {
             }
         }
         self.update_metronome();
+        if refresh_phrases {
+            self.deck.phrases = None;
+            let delay = std::time::Duration::from_millis(150);
+            self.deck.phrase_job = self.prefs.phrase_analysis.then(|| crate::phrase::AnalysisJob::Pending(Instant::now() + delay));
+            if self.deck.phrase_job.is_some() { self.ctx.request_repaint_after(delay); }
+        }
     }
 
     pub fn update_metronome(&mut self) {
-        let beats = if self.deck.metronome { Some(Arc::new(self.deck.beats.iter().map(|b| b.time).collect::<Vec<f64>>())) } else { None };
+        let grid = self.deck.x.timing_grid.as_ref();
         let mut s = self.player.state.lock();
-        s.metronome = beats;
+        s.grid = grid.filter(|times| times.len() >= 2).cloned();
+        s.metronome = if self.deck.metronome { grid.cloned() } else { None };
         s.metronome_vol = crate::audio::metronome_level(self.prefs.metronome_vol);
     }
 
@@ -4474,6 +4555,8 @@ impl App {
         }
     }
     pub fn hot_cue_up(&mut self) {
+        // Mouse/key releases and idle UI frames cannot end a controller's held Keyboard note.
+        if self.deck.keyboard.midi_held() { return; }
         // SLIP: letting go of the pad returns to where the track would have been.
         self.player.state.lock().slip_hold = false;
         if let Some(start) = self.deck.hot_preview.take() {
@@ -4505,6 +4588,7 @@ impl App {
 
     /// Work out the active deck's phrases again (after its phrase edits were removed).
     pub fn reanalyse_deck_phrases(&mut self) {
+        self.deck.phrase_job = None;
         self.deck.phrases = None;
         if let Some(a) = self.deck.audio.clone() {
             self.start_deck_phrases(a);

@@ -1,0 +1,435 @@
+use super::*;
+use crate::audio::Decoded;
+use crate::midi::{leds, ports, snapshot, Device, Hub};
+use crate::midi_csv::Opts;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+
+fn row(name: &str, kind: Kind, code: u16) -> Entry {
+    Entry {
+        name: name.into(),
+        function: name.into(),
+        kind,
+        code,
+        deck: 1,
+        opts: Opts::default(),
+        comment: String::new(),
+        user: false,
+    }
+}
+
+#[test]
+fn meter_calibration_and_fx_display_match_the_published_steps() {
+    let mut e = row("ChannelLevel", Kind::Indicator, 0xb302);
+    let rx = Codec::for_port("MIDIIN (XDJ-RX3)");
+    let grv = Codec::for_port("DDJ-GRV6:MIDI 1 134:0");
+    let mut prior = 0;
+    for (db, display) in [
+        (-24, 60),
+        (-15, 65),
+        (-9, 70),
+        (-6, 75),
+        (-3, 79),
+        (0, 84),
+        (3, 89),
+        (6, 94),
+        (9, 99),
+        (12, 104),
+        (15, 109),
+    ] {
+        let peak = 10.0_f32.powf(db as f32 / 20.0);
+        assert_eq!(rx.meter(&e, peak * 0.9999), prior, "{db} dB lower edge");
+        assert_eq!(rx.meter(&e, peak), display, "{db} dB");
+        prior = display;
+    }
+    let mut prior = 0;
+    for code in [0x26, 0x41, 0x57, 0x65, 0x77] {
+        assert_eq!(grv.meter(&e, (code - 1) as f32 / 127.0), prior);
+        assert_eq!(grv.meter(&e, code as f32 / 127.0), code);
+        prior = code;
+    }
+    for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!((rx.meter(&e, invalid), grv.meter(&e, invalid)), (0, 0));
+    }
+    assert_eq!(Codec::for_port("MIDIIN2 (XDJ-RX3)").meter(&e, 1.0), 100);
+    e.code = 0xb303;
+    assert_eq!(rx.meter(&e, 1.0), 100, "user-assigned meter CC");
+    let mut fx = crate::ui_fx::FxUi::new();
+    for (beat, code) in [
+        (0.25, 3),
+        (0.5, 4),
+        (0.75, 0x21),
+        (1.0, 5),
+        (2.0, 6),
+        (4.0, 7),
+        (8.0, 8),
+        (16.0, 9),
+        (32.0, 10),
+        (0.125, 0),
+        (64.0, 0),
+    ] {
+        let kind = if beat == 0.75 {
+            crate::fx::Kind::Delay
+        } else {
+            crate::fx::Kind::Flanger
+        };
+        fx.set_kind(0, kind);
+        fx.set_index(
+            0,
+            crate::fx::beat_table(kind).0.iter().position(|v| *v == beat).unwrap(),
+        );
+        assert_eq!(grv6_fx_beat(&fx.params), code);
+    }
+    fx.params.single = true;
+    fx.set_kind(3, crate::fx::Kind::Reverb);
+    fx.set_index(3, 0);
+    assert_eq!(fx.params.one.value, 1.0);
+    assert_eq!(grv6_fx_beat(&fx.params), 0, "one percent is not one beat");
+    fx.set_kind(3, crate::fx::Kind::Delay);
+    fx.set_index(3, 5);
+    assert_eq!(grv6_fx_beat(&fx.params), 5);
+    fx.params.one.time_ms = Some(250.0);
+    assert_eq!(grv6_fx_beat(&fx.params), 0, "fixed milliseconds");
+}
+
+fn audio() -> Arc<Decoded> {
+    Arc::new(Decoded {
+        sr: 1000,
+        samples: vec![0.0; 8000],
+        raw_frames: 4000,
+        damaged: 0,
+        truncated: false,
+    })
+}
+
+#[test]
+fn native_jog_addresses_wrap_and_load_triggers_follow_replacements() {
+    let rx = Codec::for_port("XDJ-RX3");
+    let op = Codec::for_port("OPUS-QUAD");
+    let plain = Codec::for_port("XDJ-RX2");
+    for deck in 0..4 {
+        let mut cue = row("JogCueMarker", Kind::JogIndicatorHiRes, 0xbb04 + deck);
+        cue.deck = deck as u8 + 1;
+        let data = 4 + deck as u8;
+        assert_eq!(
+            rx.messages(&cue, rx.jog(&cue, Some(359))),
+            Some(([0xbb, data, 2], Some([0xbb, data + 0x20, 103])))
+        );
+        assert_eq!(
+            rx.messages(&cue, rx.jog(&cue, None)),
+            Some(([0xbb, data, 127], Some([0xbb, data + 0x20, 127])))
+        );
+        assert!(!plain.supports(&cue));
+        let other = row("JogPlayPauseIndicator", Kind::JogIndicatorHiRes, 0xbb08 + deck);
+        assert_eq!(
+            rx.messages(&other, 359),
+            Some(([0xbb, 8 + deck as u8, 2], Some([0xbb, 0x18 + deck as u8, 103])))
+        );
+        let mut short = row("JogCueMarker", Kind::JogIndicator, 0xbb04 + deck);
+        short.deck = cue.deck;
+        assert_eq!(
+            [None, Some(0), Some(359)].map(|angle| op.jog(&short, angle)),
+            [0, 1, 72]
+        );
+        let mut loaded = row("LoadedIndicator", Kind::Indicator, 0x9051 + (deck << 8));
+        loaded.deck = cue.deck;
+        assert_eq!([rx.switch(&loaded, true), op.switch(&loaded, true)], [127, 1]);
+        let mut imported = row("LoadedIndicator", Kind::Indicator, 0x9f00 + deck);
+        imported.deck = deck as u8 + 1;
+        assert!(Codec::for_port("DDJ-GRV6").load_trigger(&imported));
+        assert!(!rx.load_trigger(&imported));
+    }
+    assert_eq!(
+        [angle(1.8, false), angle(2.0, true), angle(0.5, false)],
+        [Some(0), Some(180), Some(100)]
+    );
+    assert_eq!(angle(f64::NAN, true), None);
+    let (a, b, c) = (
+        Arc::downgrade(&audio()),
+        Arc::downgrade(&audio()),
+        Arc::downgrade(&audio()),
+    );
+    let mut pulse = LoadPulse::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(pulse.update(true, Some(&a), start), Some(0), "attach to loaded deck");
+    assert_eq!(pulse.update(true, Some(&a), at(10)), None);
+    assert_eq!(pulse.update(true, Some(&b), at(20)), Some(127));
+    assert_eq!(
+        pulse.update(true, Some(&c), at(30)),
+        Some(0),
+        "edge for a rapid second load"
+    );
+    assert_eq!(pulse.update(true, Some(&c), at(79)), None);
+    assert_eq!(pulse.update(true, Some(&c), at(80)), Some(127));
+    assert_eq!(pulse.update(true, Some(&c), at(230)), Some(0));
+    assert_eq!(pulse.update(false, None, at(240)), Some(0));
+    assert_eq!(pulse.update(true, Some(&c), at(250)), Some(0), "restored display");
+    assert_eq!(pulse.update(true, None, at(260)), Some(0));
+    assert_eq!(pulse.update(true, Some(&a), at(270)), Some(127));
+}
+
+fn controller(name: &str, profile: &[u8]) -> Arc<Device> {
+    let map = MidiMap::load(name, Some(profile), None).unwrap();
+    let d = Device::mapped(name, name.into(), map, true, None);
+    d.seed_output(ports::Endpoint {
+        name: name.into(),
+        id: "fixture".into(),
+    });
+    d
+}
+
+fn drain(dev: &Device) -> Vec<[u8; 3]> {
+    let mut out = dev.out.lock();
+    std::iter::from_fn(|| out.queue.pop()).collect()
+}
+
+#[test]
+fn az_imports_keep_their_declared_jog_resolution_and_an_uses_its_own_map() {
+    let files = tempfile::tempdir().unwrap();
+    let (hub, _) = Hub::new(
+        std::array::from_fn(|_| Arc::default()),
+        files.path().join("overrides"),
+        true,
+    );
+    let mut hub = Arc::try_unwrap(hub).ok().unwrap();
+    hub.native_user_dirs.clear();
+    hub.factory_dirs = vec![files.path().to_owned()];
+    for (label, note) in [("XDJ-AZ", "9008"), ("XDJ-AZ MIDI", "9018"), ("XDJ-AN", "9028")] {
+        let file = format!("@file,1,{label}\nPlayPause,Test,Button,,{note},,,,,,,,,,\n");
+        std::fs::write(files.path().join(format!("{label}.midi.csv")), file).unwrap();
+    }
+    for (port, code) in [
+        ("XDJ-AZ", 0x9008),
+        ("MIDIIN (XDJ-AZ MIDI)", 0x9018),
+        ("XDJ-AZ:XDJ-AZ MIDI 24:0", 0x9018),
+        ("MIDIIN (XDJ-AN)", 0x9028),
+    ] {
+        let (map, factory) = hub.load_map(port);
+        assert!(factory && map.input_at(code).is_some(), "{port}");
+    }
+    for port in [
+        "MIDIIN2 (XDJ-AZ MIDI)",
+        "XDJ-AZ:MIDI 2 24:1",
+        "XDJ-AZ MIDI 2",
+        "XDJ-AN Plus",
+    ] {
+        assert!(!hub.load_map(port).1, "{port}");
+    }
+    assert!(!midi_csv::device_matches("XDJ-AN", "XDJ-AZ"));
+    let az = Codec::for_port("MIDIIN (XDJ-AZ MIDI)");
+    for deck in 1..=4 {
+        let mut marker = row("JogCurrentCueIndicator", Kind::JogIndicator, 0xbd03 + u16::from(deck));
+        marker.deck = deck;
+        let data = 3 + deck;
+        assert!(az.supports(&marker));
+        assert_eq!(az.named_alias(&marker), Some("JogCueMarker"));
+        assert_eq!(
+            az.messages(&marker, az.jog(&marker, Some(150))),
+            Some(([0xbd, data, 31], None))
+        );
+        assert_eq!(
+            az.messages(&marker, az.jog(&marker, None)),
+            Some(([0xbd, data, 0], None))
+        );
+        marker.kind = Kind::JogIndicatorHiRes;
+        assert!(az.supports(&marker));
+        assert_eq!(
+            az.messages(&marker, az.jog(&marker, Some(150))),
+            Some(([0xbd, data, 1], Some([0xbd, data + 32, 22])))
+        );
+        assert_eq!(
+            az.messages(&marker, az.jog(&marker, None)),
+            Some(([0xbd, data, 127], Some([0xbd, data + 32, 127])))
+        );
+        let mut trigger = row("LoadedIndicator", Kind::Indicator, 0x9d00 + u16::from(deck - 1));
+        trigger.deck = deck;
+        assert_eq!(az.named_alias(&trigger), Some("LoadIllumination"));
+        assert!(!Codec::for_port("XDJ-AN").supports(&marker));
+        let select = Entry {
+            name: "DeckState".into(),
+            kind: Kind::Button,
+            deck,
+            code: 0x9015 + (u16::from(deck - 1) << 8),
+            ..marker
+        };
+        assert!(!az.supports(&select), "the AZ owns the deck-select lamp");
+    }
+}
+
+#[test]
+fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
+    const CHILD: &str = "RECORDBOX_FEEDBACK_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let test = std::thread::current();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.name().unwrap(), "--nocapture"])
+            .env(CHILD, "1")
+            .env("PREPDECK_DATA", tmp.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    let mut app = crate::app::App::open_library(
+        &Default::default(),
+        None,
+        crate::DeckOptions {
+            disable_play: true,
+            disable_load: false,
+        },
+    );
+    app.prefs.app_mode = 1;
+    app.prefs.perf_four = true;
+    app.prefs.quantize = false;
+    app.prefs.rb.smart_cue = false;
+    let rx = controller("XDJ-RX3", include_bytes!("../profiles/XDJ-RX3.csv"));
+    let op = controller("OPUS-QUAD", include_bytes!("../profiles/OPUS-QUAD.csv"));
+    let grv = controller("DDJ-GRV6", include_bytes!("../profiles/DDJ-GRV6.csv"));
+    let (hub, events) = Hub::new(app.player.decks.clone(), crate::db::data_dir(), false);
+    hub.devices.lock().extend([rx.clone(), op.clone(), grv.clone()]);
+    let tick = |app: &mut crate::app::App| {
+        *hub.snap.lock() = snapshot(app);
+        leds(app, &hub);
+        hub.engine_outputs();
+        [drain(&rx), drain(&op), drain(&grv)]
+    };
+    let [rx_empty, _, _] = tick(&mut app);
+    assert!(rx_empty.windows(2).any(|w| w == [[0xbb, 4, 127], [0xbb, 0x24, 127]]));
+    let decoded = audio();
+    app.deck.track = Some(
+        app.db
+            .insert_track(&crate::model::Track {
+                path: "cue-tone.wav".into(),
+                duration: 4.0,
+                ..Default::default()
+            })
+            .unwrap(),
+    );
+    app.deck.duration = 4.0;
+    app.deck.audio = Some(decoded.clone());
+    app.player.decks[0].lock().audio = Some(decoded);
+    app.player.decks[0].lock().peak = [0.1, 1.0];
+    app.set_hot_cue_at(0, 0.5);
+    let mut cue = app.deck.cues[0].clone();
+    cue.color = 32;
+    app.update_cue(cue);
+    app.set_cue_at(0.75);
+    app.seek(1.5);
+    app.px.fx[0].set_kind(0, crate::fx::Kind::Delay);
+    app.px.fx[0].set_index(0, 4); // 3/4 beats
+    let [r, o, g] = tick(&mut app);
+    for pair in [[[0xbb, 0, 2], [0xbb, 0x20, 44]], [[0xbb, 4, 1], [0xbb, 0x24, 22]]] {
+        assert!(r.windows(2).any(|w| w == pair), "missing RX3 pair {pair:?}");
+    }
+    for (messages, expected) in [
+        (
+            &r,
+            vec![
+                [0xb0, 2, 84],
+                [0x95, 0, 34],
+                [0x95, 8, 34],
+                [0x90, 0x51, 127],
+                [0x9b, 0, 127],
+            ],
+        ),
+        (
+            &o,
+            vec![
+                [0xbb, 0, 61],
+                [0xbb, 4, 31],
+                [0x90, 8, 34],
+                [0x90, 10, 34],
+                [0x90, 0x51, 1],
+                [0x9b, 4, 127],
+                [0x90, 0x13, 127],
+            ],
+        ),
+        (
+            &g,
+            vec![
+                [0xbf, 0, 61],
+                [0xb0, 2, 0x77],
+                [0xb4, 0x64, 0x21],
+                [0x97, 0, 127],
+                [0x98, 0, 127],
+                [0x9f, 0, 127],
+            ],
+        ),
+    ] {
+        for packet in expected {
+            assert!(messages.contains(&packet), "missing {packet:?} in {messages:?}");
+        }
+    }
+    // No wall-clock sleep: force the next position to land inside the throttle interval.
+    for dev in [&rx, &op, &grv] {
+        let mut named = dev.named.lock();
+        named.jog_interval = Duration::from_secs(30);
+        named.last_ring[1] = Some(Instant::now());
+    }
+    app.seek(0.25);
+    app.tempo_step(1);
+    app.reverse_toggle(false);
+    let [r, o, _] = tick(&mut app);
+    assert!(r.iter().all(|p| p[0] != 0xbb), "position throttled");
+    assert!(o.contains(&[0x90, 0x13, 0]) && o.contains(&[0x90, 0x21, 127]));
+    app.tempo_reset();
+    app.reverse_off();
+    app.clear_hot_cue(0);
+    let [r, o, g] = tick(&mut app);
+    assert!(r.contains(&[0x95, 0, 0]) && o.contains(&[0x90, 8, 0]) && g.contains(&[0x97, 0, 0]));
+    assert!(o.contains(&[0x90, 0x13, 127]) && o.contains(&[0x90, 0x21, 0]));
+    let [r, o, g] = tick(&mut app);
+    for packets in [r, o, g] {
+        assert!(
+            packets.iter().all(|p| matches!(p, [0x9b | 0x9f, _, 0])),
+            "unchanged state re-sent {packets:?}"
+        );
+    }
+    // Use the same retiring-worker path as a physical endpoint, with a CPU-only sink.
+    rx.alive.store(false, Relaxed);
+    let mut closing = Vec::new();
+    rx.run_output(|p| {
+        closing.push(*p);
+        Ok(())
+    });
+    assert!(closing.windows(2).any(|w| w == [[0xbb, 4, 127], [0xbb, 0x24, 127]]));
+    assert!(closing.windows(2).any(|w| w == [[0xbb, 0, 0], [0xbb, 0x20, 0]]));
+    assert!(closing.contains(&[0xb0, 2, 0]) && closing.contains(&[0x90, 0x51, 0]));
+    app.unload_track();
+    let [_, o, g] = tick(&mut app);
+    assert!(o.contains(&[0xbb, 4, 0]) && o.contains(&[0xbb, 0, 0]) && o.contains(&[0x90, 0x51, 0]));
+    assert!(g.contains(&[0xbf, 0, 0]) && g.contains(&[0xb0, 2, 0]));
+
+    // The AN export requests a browser refresh by a CC press. Refresh the current
+    // library view, keeping the other deck mappings and stored catalog intact.
+    let map = MidiMap::load(
+        "XDJ-AN",
+        Some(b"@file,1,XDJ-AN\nBrowseRefresh,Refresh,,BB50,,,,,,,,,,,\n"),
+        None,
+    )
+    .unwrap();
+    let an = Device::mapped("XDJ-AN", "fixture".into(), map, true, None);
+    hub.devices.lock().push(an.clone());
+    hub.routing.lock().performance = true;
+    app.midi.rx = Some(events);
+    app.reload_tracks();
+    app.set_view(crate::app::View::Collection);
+    app.search.clear();
+    app.rebuild_list();
+    assert_eq!(app.list.len(), 1);
+    app.search = "absent track".into();
+    hub.input_message(&an, [0xbb, 0x50, 0], 0.0, 0, 0);
+    crate::midi::apply_pending(&mut app, &hub);
+    assert_eq!(app.list.len(), 1, "release");
+    hub.input_message(&an, [0xbb, 0x50, 127], 1.0, 0, 0);
+    crate::midi::apply_pending(&mut app, &hub);
+    assert!(app.list.is_empty());
+    assert_eq!(app.db.all_tracks().unwrap().len(), 1);
+}

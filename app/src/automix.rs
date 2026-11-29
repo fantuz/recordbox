@@ -1023,7 +1023,7 @@ impl Rig for AppRig<'_> {
     }
     fn on_air(&self, d: usize) -> bool {
         let m = self.0.px.mix[d];
-        let (a, b) = crate::audio::crossfader_gains(self.0.px.crossfader);
+        let (a, b) = crate::audio::performance_crossfader_gains(self.0.px.crossfader, self.0.px.hardware_crossfader);
         let x = match m.assign {
             1 => a,
             2 => b,

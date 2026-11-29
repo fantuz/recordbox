@@ -509,13 +509,17 @@ pub fn loop_scaled(beats: &[Beat], l: (f64, f64), factor: f64, sr: u32, duration
 /// (`CueBehaveDispatcher::doLoopMove`): along the grid when there is one.
 pub fn loop_moved(beats: &[Beat], l: (f64, f64), n: i32, sr: u32, duration: f64) -> (f64, f64) {
     let (a, b) = l;
-    let (mut na, mut nb) = match (grid_pos(beats, a), grid_pos(beats, b)) {
+    let (na, nb) = match (grid_pos(beats, a), grid_pos(beats, b)) {
         (Some(pa), Some(pb)) => {
             let len = pb - pa;
             (grid_time(beats, pa + len * n as f64).unwrap_or(a), grid_time(beats, pb + len * n as f64).unwrap_or(b))
         }
         _ => (a + (b - a) * n as f64, b + (b - a) * n as f64),
     };
+    bound_loop(na, nb, sr, duration)
+}
+
+fn bound_loop(mut na: f64, mut nb: f64, sr: u32, duration: f64) -> (f64, f64) {
     let len = nb - na;
     let last = (duration - 2.0 / sr.max(1) as f64).max(len);
     if na < 0.0 {
@@ -934,21 +938,29 @@ impl App {
     /// in the 16 sizes. A running loop is halved or doubled on the beat grid (refused under
     /// the minimum length or past the end of the track); otherwise only the size changes.
     pub fn loop_step(&mut self, dir: i32) {
+        self.select_loop_steps(dir.signum(), true);
+    }
+
+    pub fn select_loop_steps(&mut self, steps: i32, resize_active: bool) {
+        if steps == 0 { return; }
         let sizes = crate::player_ext::LOOP_SIZES;
-        let cur = sizes.iter().position(|s| (*s - self.prefs.loop_beats).abs() < 1e-9).unwrap_or(8) as i32;
-        let next = (cur + dir.signum()).clamp(0, 15);
-        if next == cur {
-            return;
+        let mut index = sizes.iter().position(|s| (*s - self.prefs.loop_beats).abs() < 1e-9).unwrap_or(8) as i32;
+        let target = index.saturating_add(steps).clamp(0, sizes.len() as i32 - 1);
+        while index != target {
+            let dir = (target - index).signum();
+            if let Some(l) = self.loop_active().filter(|_| resize_active) {
+                let sr = self.deck.audio.as_ref().map_or(44100, |a| a.sr);
+                let Some(n) = loop_scaled(&self.deck.beats, l, if dir > 0 { 2.0 } else { 0.5 }, sr, self.deck.duration) else { break };
+                self.player.state.lock().loop_range = Some(n);
+                self.deck.last_loop = Some(n);
+            }
+            index += dir;
         }
-        if let Some(l) = self.loop_active() {
-            let sr = self.deck.audio.as_ref().map(|a| a.sr).unwrap_or(44100);
-            let factor = if dir > 0 { 2.0 } else { 0.5 };
-            let Some(n) = loop_scaled(&self.deck.beats, l, factor, sr, self.deck.duration) else { return };
-            self.player.state.lock().loop_range = Some(n);
-            self.deck.last_loop = Some(n);
+        let size = sizes[index as usize];
+        if size != self.prefs.loop_beats {
+            self.prefs.loop_beats = size;
+            self.save_prefs();
         }
-        self.prefs.loop_beats = sizes[next as usize];
-        self.save_prefs();
     }
 
     /// The 4-beat loop shortcut (`UiPlayer::event4BeatLoop`): only when no loop runs and
@@ -967,6 +979,24 @@ impl App {
         let Some(l) = self.loop_active() else { return };
         let sr = self.deck.audio.as_ref().map(|a| a.sr).unwrap_or(44100);
         let n = loop_moved(&self.deck.beats, l, dir.signum(), sr, self.deck.duration);
+        self.apply_loop_move(l, n);
+    }
+
+    /// Move both loop points by the chosen Beat Jump count, even for a manual
+    /// loop whose length differs from that count or spans a tempo change.
+    pub fn loop_jump(&mut self, count: f64) {
+        let Some(l) = self.loop_active() else {
+            self.beat_jump(count);
+            return;
+        };
+        let offset = |t| grid_pos(&self.deck.beats, t).and_then(|pos| grid_time(&self.deck.beats, pos + count))
+            .unwrap_or(t + count * self.beat_len());
+        let sr = self.deck.audio.as_ref().map_or(44100, |a| a.sr);
+        let n = bound_loop(offset(l.0), offset(l.1), sr, self.deck.duration);
+        self.apply_loop_move(l, n);
+    }
+
+    fn apply_loop_move(&mut self, l: (f64, f64), n: (f64, f64)) {
         if n == l {
             return;
         }
@@ -1354,7 +1384,7 @@ impl App {
     pub(crate) fn push_deck_engine(&mut self, own_bpm: [f64; 4], master_bpm: f64) {
         let perf = self.performance();
         let count = self.deck_count();
-        let gains = crossfader_curve(self.px.crossfader, crate::automix::curve_override(self).unwrap_or(self.prefs.deck.crossfader_curve));
+        let gains = crate::audio::routed_crossfader_gains(self.px.crossfader, self.px.hardware_crossfader, crate::automix::curve_override(self).unwrap_or(self.prefs.deck.crossfader_curve));
         let head = headroom_gain(self.prefs.deck.headroom);
         let smp_master = self.sampler_is_master();
         let master = self.px.master.min(count.saturating_sub(1));

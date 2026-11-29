@@ -102,6 +102,7 @@ impl FxUi {
         }
         let idx = idx.min(table.len() - 1);
         sp.value = table[idx];
+        sp.time_ms = None;
         self.beats[s][pos(sp.kind)] = idx as u8;
         if s < 3 {
             self.idx[s] = idx;
@@ -252,6 +253,7 @@ pub struct FxExtra {
     pub pending: Option<std::time::Instant>,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
+    pub cfx_bypassed: bool,
     pub cfx_multi_kind: [u8; 6],
     pub cfx_multi_on: [bool; 6],
     /// PARAM of each CFX effect.
@@ -263,7 +265,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, cfx_bypassed: false, cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -315,7 +317,7 @@ pub fn cfx_for(app: &App, ch: usize) -> (u8, f32, f32) {
     let x = &app.px.fxx;
     let mut color = if ch == fx::SAMPLER { app.px.sampler.cfx_color } else { app.px.cfx_color[ch.min(4)] };
     // "Apply RELEASE FX on CFX": a held RELEASE FX switches the channel's CFX off too.
-    if app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)]) {
+    if x.cfx_bypassed || (app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)])) {
         color = 0.5;
     }
     if x.cfx_multi {
@@ -382,8 +384,9 @@ pub fn sync(app: &mut App) {
     }
     // PAD FX and MERGE FX work with the FX panel hidden too; outside Performance mode
     // nothing does.
-    let pad_wanted = if perf { app.px.fxx.pad.wanted() } else { [false; 4] };
-    let pad_sets = if perf { app.px.fxx.pad.sets(&app.prefs.fx.padfx) } else { [fx::PadSet::NONE; 4] };
+    let mut pad_wanted = if perf { app.px.fxx.pad.wanted() } else { [false; 4] };
+    let mut pad_sets = if perf { app.px.fxx.pad.sets(&app.prefs.fx.padfx) } else { [fx::PadSet::NONE; 4] };
+    crate::midi::rx3_controls::release_fx(app, &mut pad_wanted, &mut pad_sets);
     let merge = perf && app.prefs.fx.mfx.enabled;
     if !on && !merge && !pad_wanted.iter().any(|w| *w) {
         if let Some(mut g) = fx::RACK.try_lock() {
@@ -641,7 +644,7 @@ fn slot(app: &mut App, ui: &mut Ui, u: usize, s: usize, l: Lay, dx: f32) {
     if down.clicked() && can_down {
         app.px.fx[u].set_index(s, idx - 1);
     }
-    p.text(l.r(192.0 + dx, 29.0, 56.0, 16.0).center(), Align2::CENTER_CENTER, fx::value_text(sp.kind, sp.value), bold(9.0), if table.is_empty() { OFF.c() } else { WHITE.c() });
+    p.text(l.r(192.0 + dx, 29.0, 56.0, 16.0).center(), Align2::CENTER_CENTER, sp.time_ms.map_or_else(|| fx::value_text(sp.kind, sp.value), |ms| format!("{ms:.0} ms")), bold(9.0), if table.is_empty() { OFF.c() } else { WHITE.c() });
     let up = ui.interact(l.r(235.0 + dx, 29.0, 15.0, 16.0), ui.id().with(("fxup", u, s)), Sense::click());
     crate::icons_player::chevron_right(&p, pos2(up.rect.min.x + 6.0, up.rect.center().y), 1.15, if can_up { ARROW } else { ARROW_OFF });
     if up.clicked() && can_up {
@@ -930,7 +933,8 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
                     let Some(kd) = kd else { continue };
                     if ui.selectable_label(kind == kd, name).clicked() {
                         app.px.fxx.cfx_multi_kind[ch] = kd;
-                        app.px.cfx_kind = kd;
+                        app.px.fxx.cfx_bypassed = false;
+                    app.px.cfx_kind = kd;
                         ui.memory_mut(|m| m.close_popup());
                     }
                 }
@@ -942,10 +946,12 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
     // DEFAULT (the mixer's effects: FILTER without hardware) / USER (the chosen effect).
     let user = app.px.cfx_user;
     if choice(ui, l.r(152.0, 3.5, 66.0, 16.0).shrink2(vec2(0.5, 0.0)), "cfxdefault", "DEFAULT", !user).clicked() {
+        app.px.fxx.cfx_bypassed = false;
         app.px.cfx_user = false;
         app.px.cfx_param = app.px.fxx.cfx_params[crate::cfx::DEFAULT_LIST[0] as usize];
     }
     if choice(ui, l.r(220.0, 3.5, 66.0, 16.0).shrink2(vec2(0.5, 0.0)), "cfxuser", "USER", user).clicked() {
+        app.px.fxx.cfx_bypassed = false;
         app.px.cfx_user = true;
         app.px.cfx_param = app.px.fxx.cfx_params[app.px.cfx_kind as usize % 9];
     }

@@ -456,7 +456,7 @@ impl DeckPads {
     /// What the deck's unit is asked for now.
     pub fn engine(&self, pads: &[Pad]) -> PadSet {
         let of = |i: Option<u8>| i.and_then(|i| pads.get(i as usize)).map(|p| p.engine()).unwrap_or(PadSet::NONE);
-        PadSet { beat: of(self.beat).beat, color: of(self.color).color, release: of(self.release).release }
+        PadSet { beat: of(self.beat).beat, color: of(self.color).color, release: of(self.release).release, ..PadSet::NONE }
     }
 
     /// `onBeatShift`: every held pad that has a beat steps it once (`pads`: as they play now).

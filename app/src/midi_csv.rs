@@ -534,20 +534,30 @@ pub(crate) fn alsa_endpoint(name: &str) -> Option<(&str, &str, u16, u16)> {
     Some((client, port, client_id.parse().ok()?, port_id.parse().ok()?))
 }
 
-/// The two built-in, connection-only profiles. Only a positively identified primary input
+/// The built-in, connection-only profiles. Only a positively identified primary input
 /// can be used to try a profile or resolve a model-level Windows mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrialProfile {
     Rx3,
     OpusQuad,
+    Grv6,
 }
 
 impl TrialProfile {
+    const ALL: [Self; 3] = [Self::Rx3, Self::OpusQuad, Self::Grv6];
+
     pub fn model(self) -> &'static str {
         match self {
             Self::Rx3 => "XDJ-RX3",
             Self::OpusQuad => "OPUS-QUAD",
+            Self::Grv6 => "DDJ-GRV6",
         }
+    }
+
+    fn primary_label(self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(self.model())
+            || self == Self::OpusQuad && name.eq_ignore_ascii_case("OPUS-QUAD MIDI")
+            || self == Self::Grv6 && ["DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
     }
 }
 
@@ -557,14 +567,14 @@ fn win_primary_label(name: &str) -> Option<&str> {
 }
 
 pub fn trial_profile(name: &str) -> Option<TrialProfile> {
-    [TrialProfile::Rx3, TrialProfile::OpusQuad].into_iter().find(|profile| {
-        let model = profile.model();
-        let wrapper = win_primary_label(name).is_some_and(|label| label.eq_ignore_ascii_case(model));
-        name.eq_ignore_ascii_case(model) || wrapper || alsa_endpoint(name).is_some_and(|(client, port, _, id)| {
-            id == 0 && client.eq_ignore_ascii_case(model)
-                && (port.eq_ignore_ascii_case(model) || port.eq_ignore_ascii_case("MIDI 1")
-                    || port.get(..model.len()).is_some_and(|s| s.eq_ignore_ascii_case(model))
-                        && port.get(model.len()..).is_some_and(|s| s.eq_ignore_ascii_case(" MIDI 1")))
+    TrialProfile::ALL.into_iter().find(|profile| {
+        let wrapper = win_primary_label(name).is_some_and(|label| profile.primary_label(label));
+        profile.primary_label(name) || wrapper || alsa_endpoint(name).is_some_and(|(client, port, _, id)| {
+            let suffix = port.len().saturating_sub(" MIDI 1".len());
+            id == 0 && profile.primary_label(client)
+                && (profile.primary_label(port) || port.eq_ignore_ascii_case("MIDI 1")
+                    || port.get(suffix..).is_some_and(|s| s.eq_ignore_ascii_case(" MIDI 1"))
+                        && port.get(..suffix).is_some_and(|label| profile.primary_label(label)))
         })
     })
 }
@@ -572,7 +582,7 @@ pub fn trial_profile(name: &str) -> Option<TrialProfile> {
 #[cfg(test)]
 #[test]
 fn trial_accepts_only_unambiguous_primary_inputs() {
-    for profile in [TrialProfile::Rx3, TrialProfile::OpusQuad] {
+    for profile in TrialProfile::ALL {
         let model = profile.model();
         for name in [model.to_owned(), format!("MIDIIN ({model})"),
             format!("{model}:{model} MIDI 1 24:0"), format!("{model}:MIDI 1 134:0")] {
@@ -584,8 +594,15 @@ fn trial_accepts_only_unambiguous_primary_inputs() {
             assert_eq!(trial_profile(&name), None, "{name}");
         }
     }
-    for name in ["XDJ-RX", "XDJ-RX2", "XDJ-RX30", "OPUS-QUAD 2", "OPUS-QUAD PRO"] {
+    for name in ["XDJ-RX", "XDJ-RX2", "XDJ-RX30", "OPUS-QUAD 2", "OPUS-QUAD PRO", "DDJ-GRV", "DDJ-GRV60", "DDJ-GRV6 CTRL"] {
         assert_eq!(trial_profile(name), None);
+    }
+    for name in ["DDJ-GRV6 Midi1", "DDJ-GRV6 MIDI 1", "MIDIIN (DDJ-GRV6 MIDI1)", "DDJ-GRV6:DDJ-GRV6 MIDI1 24:0"] {
+        assert_eq!(trial_profile(name), Some(TrialProfile::Grv6), "{name}");
+        assert!(device_matches(name, "DDJ-GRV6"), "{name}");
+    }
+    for name in ["DDJ-GRV6 MIDI2", "MIDIIN2 (DDJ-GRV6 MIDI1)", "DDJ-GRV6:DDJ-GRV6 MIDI1 24:1"] {
+        assert_eq!(trial_profile(name), None, "{name}");
     }
 }
 
@@ -638,17 +655,63 @@ pub fn legacy_file(dir: &Path, device: &str) -> Option<PathBuf> {
     found
 }
 
+// Paired factory labels share their routing on the primary endpoint. The connected
+// port's own label always wins when a user has customized one of the files.
+const IMPORT_LABELS: &[&[&str]] = &[
+    &["DDJ-FLX2"],
+    &["DDJ-FLX4"],
+    &["DDJ-FLX6"],
+    &["DDJ-FLX10"],
+    &["XDJ-AZ", "XDJ-AZ MIDI"],
+    &["XDJ-AN"],
+    &["OPUS-QUAD", "OPUS-QUAD MIDI"],
+    &["XDJ-RR", "Pioneer DJ XDJ-RR", "Pioneer DJ XDJ-RR MIDI"],
+    &["XDJ-RX2", "Pioneer DJ XDJ-RX2", "Pioneer DJ XDJ-RX2 MIDI"],
+];
+
+fn import_family(label: &str) -> Option<&'static [&'static str]> {
+    IMPORT_LABELS.iter().copied().find(|labels| labels.iter().any(|s| s.eq_ignore_ascii_case(label)))
+}
+
+fn primary_import(port: &str) -> Option<(&str, &'static [&'static str])> {
+    if let Some((client, endpoint, _, id)) = alsa_endpoint(port) {
+        let labels = import_family(client)?;
+        if id != 0 { return None; }
+        if endpoint.eq_ignore_ascii_case("MIDI 1") { return Some((client, labels)); }
+        // ALSA can append a separate " MIDI 1" to the endpoint's full USB label.
+        let end = endpoint.len().saturating_sub(" MIDI 1".len());
+        let label = match endpoint.get(end..) {
+            Some(suffix) if suffix.eq_ignore_ascii_case(" MIDI 1") => endpoint.get(..end)?,
+            _ => endpoint,
+        };
+        return labels.iter().any(|s| s.eq_ignore_ascii_case(label)).then_some((label, labels));
+    }
+    let label = win_primary_label(port).unwrap_or(port);
+    Some((label, import_family(label)?))
+}
+
+pub(crate) fn imported_model(port: &str) -> Option<&'static str> {
+    primary_import(port).map(|(_, labels)| labels[0])
+}
+
 fn names_for_mapping(port: &str) -> Vec<&str> {
     let mut names = vec![port];
-    if let Some(label) = win_primary_label(port) {
-        if let Some(profile) = trial_profile(label).filter(|p| p.model().eq_ignore_ascii_case(label)) {
-            names.push(profile.model());
+    if let Some((label, family)) = primary_import(port) {
+        for candidate in std::iter::once(label).chain(family.iter().copied()) {
+            if !names.iter().any(|s| s.eq_ignore_ascii_case(candidate)) { names.push(candidate); }
         }
+        return names;
+    }
+    // A known family on another ALSA port can still have its own exact mapping.
+    // Do not select the primary factory/user file for that port.
+    if alsa_endpoint(port).is_some_and(|(client, _, _, _)| import_family(client).is_some()) { return names; }
+    if let Some(profile) = trial_profile(port).filter(|p| !p.model().eq_ignore_ascii_case(port)) {
+        names.push(profile.model());
     }
     if let Some((client, endpoint, _, _)) = alsa_endpoint(port) {
         if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||
             endpoint == "MIDI 1" {
-            names.push(client);
+            if !names.contains(&client) { names.push(client); }
         } else if endpoint.starts_with(client) {
             names.push(endpoint);
         }
@@ -663,6 +726,7 @@ pub fn device_matches(port: &str, header: &str) -> bool {
 
 fn duplicate_base(name: &str) -> Option<&str> {
     let (base, number) = name.rsplit_once(' ')?;
+    if base.to_ascii_uppercase().ends_with(" MIDI") && import_family(base).is_some() { return None; }
     number.parse::<u8>().is_ok_and(|n| (2..=16).contains(&n)).then_some(base)
 }
 
@@ -744,15 +808,27 @@ pub fn factory_dirs() -> Vec<PathBuf> {
 }
 
 /// A complete mapping has one device header and can contain comments or empty separators.
+/// Factory FLX6 files contain anonymous read-only indicator slots. Keep their exact bytes
+/// in the CSV without creating a binding or sending any packet to those addresses.
+pub(crate) fn reserved_indicator(raw: &str) -> bool {
+    let mut c = raw.split(',');
+    if c.next() != Some("") || c.next() != Some("") || c.next() != Some("Indicator") { return false; }
+    if !c.by_ref().take(5).all(str::is_empty) { return false; }
+    let Some(code) = c.next() else { return false };
+    if code.len() != 4 || u16::from_str_radix(code,16).is_err() { return false; }
+    if !c.by_ref().take(4).all(str::is_empty) { return false; }
+    c.next().is_some_and(|opts| opts.split(';').any(|o| o == "RO")) && c.next().is_some()
+}
+
 pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
     use std::io::{Error, ErrorKind::InvalidData};
     let file = CsvFile::parse(bytes).map_err(|_| Error::new(InvalidData, "Expected a version 1 MIDI mapping CSV."))?;
     let mut headers = 0;
-    for line in &file.lines {
+    for (index, line) in file.lines.iter().enumerate() {
         if line.raw.split(',').next().is_some_and(|k| k.eq_ignore_ascii_case("@file")) {
             headers += 1;
-        } else if line.row.is_none() && !line.raw.trim_start().starts_with('#') && line.raw.chars().any(|c| c != ',' && !c.is_whitespace()) {
-            return Err(Error::new(InvalidData, "The file contains an invalid MIDI mapping row."));
+        } else if line.row.is_none() && !line.raw.trim_start().starts_with('#') && line.raw.chars().any(|c| c != ',' && !c.is_whitespace()) && !reserved_indicator(&line.raw) {
+            return Err(Error::new(InvalidData, format!("Invalid MIDI mapping row on line {}.", index + 1)));
         }
     }
     if headers != 1 || file.device.trim().is_empty() {

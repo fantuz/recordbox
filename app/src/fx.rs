@@ -241,6 +241,8 @@ pub struct SlotParams {
     pub level: f32,
     /// Beats (or percent for REVERB, ROBOT and PITCH).
     pub value: f32,
+    /// Fixed duration selected by a hardware TIME control. Beat selection resumes tempo sync.
+    pub time_ms: Option<f32>,
     /// Single mode's knob 1 and knob 2 (0..1, 0.5 in multi mode).
     pub knob: [f32; 2],
     /// Single mode's button 1 and button 2 (off in multi mode).
@@ -249,7 +251,7 @@ pub struct SlotParams {
 
 impl SlotParams {
     pub fn new(kind: Kind) -> SlotParams {
-        SlotParams { kind, on: false, level: 0.5, value: default_value(kind), knob: [0.5; 2], btn: [false; 2] }
+        SlotParams { kind, on: false, level: 0.5, value: default_value(kind), time_ms: None, knob: [0.5; 2], btn: [false; 2] }
     }
 }
 
@@ -1850,13 +1852,19 @@ impl Slot {
                 self.fresh = false;
             }
         }
-        let bpm = bpm.clamp(20.0, 1000.0);
+        // A fixed TIME period uses a constant internal clock. Moving the
+        // deck's BPM must not restart or retime a free-running repeat.
+        let bpm = if p.time_ms.is_some() { 120.0 } else { bpm.clamp(20.0, 1000.0) };
         let beat_secs = 60.0 / bpm;
         let (table, _, percent) = beat_table(kind);
         // The effect's time: its beat value, or (no beat control) a beat.
-        let beats = if table.is_empty() || percent { 1.0 } else { p.value.abs().max(0.0625) };
+        let beat_value = if table.is_empty() || percent { 1.0 } else { p.value.abs().max(0.0625) };
+        let secs = p.time_ms.map_or_else(|| (beat_value * beat_secs).clamp(0.010, 32.0), |ms| (ms * 0.001).clamp(0.001, 32.0));
+        let beats = if p.time_ms.is_some() { secs / beat_secs } else { beat_value };
+        // Quantized effects still receive their duration and on/off callbacks; a
+        // free-running period has no beat-grid phase to reacquire on a tempo change.
+        let beat = beat.filter(|_| p.time_ms.is_none());
         let down = !percent && p.value < 0.0;
-        let secs = (beats * beat_secs).clamp(0.010, 32.0);
         let gate_k = 1.0 / (SMOOTH_SECS * r);
         let level = p.level.clamp(0.0, 1.0);
         let (k1, k2) = (p.knob[0].clamp(0.0, 1.0), p.knob[1].clamp(0.0, 1.0));
@@ -1906,7 +1914,7 @@ impl Slot {
         if echo_fam && sync.n > 0 && sync.at[0] == 0 && sync.beat_ms[0] > 0.0 {
             self.qms = sync.beat_ms[0];
         }
-        let q_secs = if echo_fam && self.qms > 0.0 { self.qms * 0.001 } else { secs };
+        let q_secs = if p.time_ms.is_none() && echo_fam && self.qms > 0.0 { self.qms * 0.001 } else { secs };
         if echo_fam {
             if let Some(i) = (0..sync.n).rev().find(|&i| sync.beat_ms[i] > 0.0) {
                 self.qms = sync.beat_ms[i];
@@ -3498,21 +3506,23 @@ impl Unit {
 /// (which one and its beats).
 #[derive(Clone, Copy)]
 pub struct PadSet {
+    pub mute: bool,
     pub beat: Option<SlotParams>,
     pub color: Option<(u8, f32, f32)>,
     pub release: Option<(u8, f32)>,
 }
 
 impl PadSet {
-    pub const NONE: PadSet = PadSet { beat: None, color: None, release: None };
+    pub const NONE: PadSet = PadSet { mute: false, beat: None, color: None, release: None };
 
     pub fn any(&self) -> bool {
-        self.beat.is_some() || self.color.is_some() || self.release.is_some()
+        self.mute || self.beat.is_some() || self.color.is_some() || self.release.is_some()
     }
 }
 
 /// A deck's PAD FX unit: one effect, one Sound Color FX and the release effects.
 struct PadChan {
+    mute_gain: f32,
     ch: Channel,
     cfx: crate::cfx::Cfx,
     /// The last Beat FX, kept so it can fade out, and the colour effect in use.
@@ -3524,7 +3534,7 @@ struct PadChan {
 
 impl PadChan {
     fn new() -> Self {
-        Self { ch: Channel::one_slot(), cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX }
+        Self { mute_gain: 1.0, ch: Channel::one_slot(), cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX }
     }
 }
 
@@ -3661,6 +3671,14 @@ impl Rack {
                     up.bpm = [self.pad_bpm[ch]; CHANNELS];
                     let beat = if self.pad_quantize[ch] { self.beat[ch] } else { None };
                     pc.ch.process(&up, ch, buf, rate, beat);
+                    if set.mute || pc.mute_gain < 1.0 {
+                        let step = 1.0 / (SMOOTH_SECS * rate.max(1) as f32);
+                        for frame in buf.chunks_exact_mut(2) {
+                            pc.mute_gain = if set.mute { (pc.mute_gain - step).max(0.0) } else { (pc.mute_gain + step).min(1.0) };
+                            frame[0] *= pc.mute_gain;
+                            frame[1] *= pc.mute_gain;
+                        }
+                    }
                 }
             }
         }

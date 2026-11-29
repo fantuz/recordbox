@@ -20,17 +20,23 @@ impl Replay {
     }
 
     fn with_decks(decks: [Arc<Mutex<PlayState>>; 4]) -> Self {
+        Self::with_map(decks, FIXTURE)
+    }
+
+    fn with_map(decks: [Arc<Mutex<PlayState>>; 4], csv: &[u8]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let (mut hub, events) = Hub::new(decks, tmp.path().into(), true);
         let setup = Arc::get_mut(&mut hub).unwrap();
         setup.factory_dirs.clear();
         setup.native_user_dirs.clear();
-        hub.write_override(DEVICE, FIXTURE).unwrap();
+        hub.write_override(DEVICE, csv).unwrap();
         let (map, factory) = hub.load_map(DEVICE);
         assert!(!factory);
         assert_eq!(map.rejected, 0);
         let device = Device::mapped(DEVICE, DEVICE.to_owned(), map, factory, None);
-        device.output_ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        device
+            .output_ready
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         hub.routing.lock().performance = true;
         hub.snap.lock().count = 4;
         Self {
@@ -281,6 +287,7 @@ fn groove_packets_update_app_gain_slots_capture_and_led_feedback() {
     assert!(!app.groove_is_played(0, 0));
     assert!(!Path::new(&app.prefs.groove.capture_dir).exists());
     check_successful_capture(&mut app, &replay, Path::new(&profile));
+    check_new_groove_controls(&mut app);
 }
 
 fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
@@ -319,11 +326,29 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
     app.reload_tracks();
     let dir = Path::new(&app.prefs.groove.capture_dir).to_owned();
     assert_eq!(replay.click(app, 1, 0x08), [[0x91, 0x08, 127]]);
+    // The playhead advances between pressing CAPTURE and choosing a slot.
+    app.player.decks[1].lock().pos = (START + RATE) as f64;
+    assert_eq!(
+        app.groove_capture_span(1).unwrap().0,
+        START as f64 / RATE as f64
+    );
     assert_eq!(replay.click(app, 0, 0x02), [[0x90, 0x02, 127]]);
     assert!(app.groove_is_played(0, 2));
     assert_eq!(app.gc.capture_on, Some(1));
     assert!(!dir.exists());
 
+    app.prefs.groove.load_lock = false;
+    app.groove_slot_play(1, 6);
+    assert!(app.groove_is_played(1, 6));
+    replay.feedback(app);
+    assert!(replay.click(app, 1, 0x02).is_empty());
+    assert_eq!(app.gc.capture_on, Some(1));
+    assert!(
+        !dir.exists(),
+        "a playing slot cannot be replaced with a capture"
+    );
+    app.groove_slot_play(1, 6);
+    replay.feedback(app);
     assert_eq!(replay.click(app, 1, 0x02), [[0x91, 0x08, 0]]);
     assert_eq!(app.gc.capture_on, None);
     let path = dir.join("Source_capture.wav");
@@ -356,6 +381,248 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
     assert_eq!((deck, slot, info.length), (1, 6, FRAMES as i64));
     assert_eq!(Path::new(&info.url), path);
     assert_eq!(app.groove_slot(1, 6).unwrap().url, info.url);
+}
+
+fn active_drum_pad(n: usize) -> Option<crate::groove::DrumBeat> {
+    crate::groove::ENGINES[n]
+        .lock()
+        .as_deref()
+        .and_then(Engine::beat_fx)
+}
+
+fn check_rendered_deck(app: &mut App, replay: &Replay) {
+    const RATE: u32 = 44100;
+    let frames = 2 * RATE as usize;
+    let stereo = |left: f32, right: f32| {
+        Arc::new(crate::audio::Decoded {
+            sr: RATE,
+            samples: [left, right].repeat(frames),
+            raw_frames: frames,
+            damaged: 0,
+            truncated: false,
+        })
+    };
+    let mut parts = Vec::with_capacity(frames * 8);
+    for (left, right) in [(0.16, -0.08), (0.08, -0.09), (0.11, -0.04), (0.13, -0.15)] {
+        parts.extend(vec![left; frames]);
+        parts.extend(vec![right; frames]);
+    }
+    let stems = Arc::new(crate::stems::Stems {
+        len: frames,
+        data: parts,
+    });
+    let progressive = crate::stems::Live::test_prefix(frames, &stems.data, 16384);
+    let track = stereo(0.48, -0.36);
+    let mut deck = PlayState::default();
+    deck.deck_no = 1;
+    deck.playing = true;
+    deck.volume = 1.0;
+    deck.stems = Some(stems);
+    deck.audio = Some(track.clone());
+    let mut other = PlayState::default();
+    other.deck_no = 3;
+    other.playing = true;
+    other.volume = 1.0;
+    other.audio = Some(track);
+    let render = |s: &mut PlayState, n: usize| {
+        let mut out = vec![0.0; n * 2];
+        for block in out.chunks_mut(256 * 2) {
+            crate::audio::render_deck(s, block, 2, RATE);
+        }
+        out
+    };
+    let expect = |out: &[f32], k: usize, l: f32, r: f32| {
+        assert!(
+            (out[k * 2] - l).abs() < 0.002 && (out[k * 2 + 1] - r).abs() < 0.002,
+            "frame {k}: {:?} vs {l},{r}",
+            &out[k * 2..k * 2 + 2]
+        );
+    };
+
+    // One deck has four distinct stereo stems and an extra stereo swap. The neighbour plays only its original.
+    app.groove_set_multi(1, true);
+    app.groove_set_deck_gain(1, 50.0); // Unity after the earlier hardware gain sweep.
+    let mut engine = Engine::new(1);
+    engine.prepare_fx();
+    engine.set_clip(
+        0,
+        0,
+        Some(GcClip {
+            audio: stereo(0.09, -0.12),
+            bpm: 120.0,
+            gain: 1.0,
+            first_beat: 0.0,
+        }),
+    );
+    *crate::groove::ENGINES[1].lock() = Some(Box::new(engine));
+    app.groove_poll();
+    crate::groove::ENGINES[1]
+        .lock()
+        .as_mut()
+        .unwrap()
+        .launch(0, 0);
+    expect(&render(&mut deck, 1024), 900, 0.57, -0.48);
+    replay.send([0x91, 0x31, 127]); // 1/4 beat at 120 BPM = 5512.5 output frames.
+    let out = render(&mut deck, 8000);
+    expect(&out, 1378, 0.57, -0.48);
+    expect(&out, 4134, 0.32, -0.28); // Bass, instruments and vocals survive the closed gate.
+    expect(&out, 6890, 0.57, -0.48);
+    let untouched = render(&mut other, 8000);
+    expect(&untouched, 1378, 0.48, -0.36);
+    expect(&untouched, 4134, 0.48, -0.36);
+    replay.send([0x81, 0x31, 49]);
+    expect(&render(&mut deck, 1024), 900, 0.57, -0.48);
+    assert_eq!(deck.pos, 10048.0);
+
+    crate::groove::ENGINES[1]
+        .lock()
+        .as_mut()
+        .unwrap()
+        .stop_all();
+    render(&mut deck, 512);
+    deck.stems = None;
+    replay.send([0x91, 0x30, 127]);
+    let out = render(&mut deck, 5500);
+    for k in [600, 2100, 3700, 4850] {
+        expect(&out, k, 0.48, -0.36);
+    }
+    // While the pad stays down, a completed region of a progressive separation can supply drums.
+    deck.stem_preview = Some(progressive);
+    deck.pos = 4096.0;
+    let out = render(&mut deck, 5000);
+    expect(&out, 600, 0.48, -0.36);
+    expect(&out, 2100, 0.32, -0.28);
+    deck.pos = 26000.0; // Outside the published prefix.
+    let out = render(&mut deck, 5000);
+    expect(&out, 600, 0.48, -0.36);
+    expect(&out, 2100, 0.48, -0.36);
+    replay.send([0x91, 0x30, 0]);
+    replay.feedback(app);
+}
+
+fn check_new_groove_controls(app: &mut App) {
+    use crate::groove::DrumBeat::{Roll, Trans};
+    // Replay the bundled Groove rows, and compare their behavior against the published wire notes.
+    let rows = include_str!("profiles/DDJ-GRV6.csv")
+        .lines()
+        .filter(|row| row.starts_with("@file") || row.starts_with("Drum"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let replay = Replay::with_map(app.player.decks.clone(), rows.as_bytes());
+    replay.hub.devices.lock().push(replay.device.clone());
+    app.midi.rx = Some(replay.events.clone());
+    app.prefs.perf_four = true;
+    for n in 0..4 {
+        app.groove_set_bank(n, 0);
+        app.groove_set_multi(n, false);
+    }
+    app.groove_poll();
+    let initial = replay.feedback(app);
+    for ch in 0..4u8 {
+        let n = usize::from(ch);
+        let on = 0x90 | ch;
+        assert!(initial.contains(&[on, 0x2c, 127]) && initial.contains(&[on, 0x2e, 127]));
+        for (selected, other, bank, multi) in [
+            (0x2d, 0x2c, 1, false),
+            (0x2f, 0x2e, 1, true),
+            (0x2c, 0x2d, 0, true),
+            (0x2e, 0x2f, 0, false),
+        ] {
+            let changes = replay.click(app, ch, selected);
+            assert!(changes.contains(&[on, selected, 127]) && changes.contains(&[on, other, 0]));
+            assert_eq!(
+                (app.gc.set.decks[n].bank, app.gc.set.decks[n].multi),
+                (bank, multi)
+            );
+        }
+        for length in [8, 16, 32, 4] {
+            replay.send([on, 0x2b, 127]);
+            assert_eq!(replay.feedback(app), [[on, 0x2b, 127]]);
+            assert_eq!(app.gc.capture_len, length);
+            replay.send([0x80 | ch, 0x2b, 55]);
+            assert_eq!(replay.feedback(app), [[on, 0x2b, 0]]);
+        }
+        for (offset, denominator) in [8, 4, 2, 1].into_iter().enumerate() {
+            for (note, beat) in [
+                (0x04 + offset as u8, Roll(denominator)),
+                (0x30 + offset as u8, Trans(denominator)),
+            ] {
+                replay.send([on, note, 127]);
+                assert_eq!(
+                    active_drum_pad(n),
+                    Some(beat),
+                    "Fast press must reach audio before the UI polls"
+                );
+                assert_eq!(replay.feedback(app), [[on, note, 127]]);
+                replay.send([0x80 | ch, note, 46]);
+                assert_eq!(active_drum_pad(n), None);
+                assert_eq!(replay.feedback(app), [[on, note, 0]]);
+            }
+        }
+        for kind in [1, 2, 0] {
+            assert!(
+                replay.click(app, ch, 0x27).is_empty(),
+                "lever select has no MIDI output"
+            );
+            assert_eq!(app.gc.set.decks[n].fx_type, kind);
+            replay.send([on, 0x24, 127]);
+            assert_eq!(
+                crate::groove::ENGINES[n]
+                    .lock()
+                    .as_ref()
+                    .unwrap()
+                    .release
+                    .map(|p| p.0),
+                Some(kind)
+            );
+            replay.send([on, 0x24, 0]);
+            assert!(
+                crate::groove::ENGINES[n]
+                    .lock()
+                    .as_ref()
+                    .unwrap()
+                    .release
+                    .is_none()
+            );
+            assert!(replay.feedback(app).is_empty());
+        }
+        replay.send([on, 0x26, 127]);
+        assert!(
+            replay.events.is_empty(),
+            "Shift + push lever is reserved, per the MIDI table"
+        );
+    }
+
+    replay.send([0x90, 0x04, 127]);
+    replay.send([0x90, 0x33, 127]);
+    replay.send([0x93, 0x06, 127]);
+    assert_eq!(active_drum_pad(0), Some(Trans(1)));
+    assert_eq!(active_drum_pad(3), Some(Roll(2)));
+    replay.feedback(app);
+    replay.send([0x90, 0x33, 0]);
+    assert_eq!(
+        active_drum_pad(0),
+        Some(Roll(8)),
+        "the earlier held pad resumes"
+    );
+    let lights = replay.feedback(app);
+    assert!(lights.contains(&[0x90, 0x33, 0]) && lights.contains(&[0x90, 0x04, 127]));
+    app.prefs.perf_four = false;
+    replay.hub.release_hidden_decks(2);
+    app.groove_poll();
+    assert_eq!(active_drum_pad(3), None);
+    assert_eq!(active_drum_pad(0), Some(Roll(8)));
+    replay.hub.release_device(&replay.device);
+    assert_eq!(active_drum_pad(0), None);
+    replay.feedback(app);
+    check_rendered_deck(app, &replay);
+
+    replay.send([0x91, 0x31, 127]);
+    replay.feedback(app);
+    app.prefs.groove.panel = false;
+    app.groove_poll();
+    assert_eq!(active_drum_pad(1), None);
+    assert!(replay.feedback(app).contains(&[0x91, 0x31, 0]));
 }
 
 #[test]

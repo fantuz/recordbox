@@ -29,6 +29,14 @@ RustFFT and Candle's matrix backend already select supported SIMD at runtime.
 Public builds retain their existing CPU compatibility, dependencies and
 numerical backends. The changes keep the existing floating-point mode.
 
+## Live deck rendering
+
+In PERFORMANCE, knobs, lists and panels respond immediately. The waveform, transport position and meters continue to follow the deck signal. EXPORT and EDIT use the motion preference saved in the active library.
+
+Playback follows the drawing rate in **Preferences → View → Waveform**. When the audio callback misses its buffer period, the next two seconds of scheduled playback redraws run at up to 30 frames/s. Another missed period extends that interval. A lower selected rate still applies. Normal drawing resumes after the interval. This changes the display schedule only. MIDI delivery, audio sample rate, buffer configuration and effect processing continue on their existing clocks.
+
+The detailed waveform renderer reuses fitted time ranges and batches neighboring pixels with the same contour. Its tests compare each rendered pixel column and color layer with the previous calculation, including track edges and zoom changes. The native `measure_four_playing_detail_waveforms` benchmark measures four moving graphs at different zoom levels. Audio-interface latency and the full window frame time require separate measurements.
+
 ## Auditioning Rekordbox MP3 timing
 
 A cue stores a time into a track. MP3 encoders can put a short lead-in before

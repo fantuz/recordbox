@@ -709,6 +709,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
         let (short, setup) = match profile {
             crate::midi_csv::TrialProfile::Rx3 => ("RX3", "Try two decks in PERFORMANCE mode. On the XDJ-RX3 choose SOURCE → SOFTWARE CONTROL and press LOAD for each deck. Set MIXER MODE to MIDI CONTROL to use the software mixer."),
             crate::midi_csv::TrialProfile::OpusQuad => ("OPUS-QUAD", "On the OPUS-QUAD choose SOURCE → SOFTWARE CONTROL and press LOAD 1/3 or LOAD 2/4 for each side. Choose a four-deck PERFORMANCE layout to control decks 3 and 4."),
+            crate::midi_csv::TrialProfile::Grv6 => ("DDJ-GRV6", "Connect the DDJ-GRV6 device USB port and select the four-deck PERFORMANCE layout. The DECK buttons switch between decks 1/3 on the left and 2/4 on the right."),
         };
         let label = format!("{} {short} profile", if trial { "Stop" } else { "Try" });
         let r = at(240.0, 40.0, 152.0, 24.0);

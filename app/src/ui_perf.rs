@@ -845,9 +845,11 @@ pub(crate) fn platter_panel(app: &mut App, ui: &mut Ui, o: Pos2, n: u8, is_activ
     // SLIP, Q, MT: 30 x 18 each.
     // SLIP: lit when on; blinks (500 ms) while the track runs on in the background.
     let slip_on = app.deck.x.slip;
-    let blink = slip_on && app.slip_running() && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0;
-    if app.slip_running() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    let slip_running = slip_on && app.slip_running();
+    let now = ui.input(|i| i.time);
+    let blink = slip_running && (now * 2.0) as i64 % 2 == 0;
+    if slip_running {
+        ui.ctx().request_repaint_after_secs((0.5 - now.rem_euclid(0.5)) as f32 + ui.input(|i| i.predicted_dt));
     }
     if tip(flat(ui, at(col_x, ys[0], 30.0, 18.0), "slip", "SLIP", 8.5, if slip_on && !blink { BLUE.c() } else { BTN.c() }, WHITE.c()), app, "Slip").clicked() {
         app.toggle_slip();
@@ -865,18 +867,15 @@ pub(crate) fn platter_panel(app: &mut App, ui: &mut Ui, o: Pos2, n: u8, is_activ
 
 /// A held button repeats every 50 ms after 0.4 s.
 fn repeat(ui: &Ui, resp: &egui::Response) -> bool {
-    ui.ctx().request_repaint();
     let key = resp.id.with("repeat");
-    let now = ui.input(|i| i.time);
-    let held = ui.input(|i| i.pointer.press_start_time()).map(|s| now - s).unwrap_or(0.0);
-    if held > 0.4 {
-        let last = ui.ctx().data(|d| d.get_temp::<f64>(key)).unwrap_or(0.0);
-        if now - last >= 0.05 {
-            ui.ctx().data_mut(|d| d.insert_temp(key, now));
-            return true;
-        }
-    }
-    false
+    let (now, start, dt) = ui.input(|i| (i.time, i.pointer.press_start_time().unwrap_or(i.time), i.predicted_dt));
+    let last = ui.ctx().data(|d| d.get_temp::<f64>(key)).unwrap_or(start);
+    let next = (start + 0.4).max(last + 0.05);
+    let due = now >= next;
+    if due { ui.ctx().data_mut(|d| d.insert_temp(key, now)); }
+    let delay = if due { 0.05 } else { (next - now) as f32 };
+    ui.ctx().request_repaint_after_secs(delay + dt);
+    due
 }
 
 /// A rotary knob 24 pt across: drag up or down to turn (a full sweep over 150 pt), double

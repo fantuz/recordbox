@@ -41,8 +41,8 @@ pub struct DeckExt {
     pub tempo_text: String,
     /// The deck's phrases carry PHRASE EDIT changes (kept per track; CLEAR removes them).
     pub phrases_edited: bool,
-    /// The beats last handed to the audio thread for BEAT SYNC (count, first and last time).
-    pub grid_sig: (usize, u64, u64),
+    /// One immutable timing table per grid edit, shared by sync and the metronome.
+    pub timing_grid: Option<std::sync::Arc<Vec<f64>>>,
     /// Prepared static overview columns for this loaded track (not carried to another track).
     pub overview_cache: crate::ui_player::OverviewCache,
     /// A-GAIN knob drag: pointer y and the gain (dB) when it began.
@@ -147,6 +147,7 @@ pub struct PlayerExt {
     pub master: u8,
     /// Crossfader position: 0.0 = deck A only, 0.5 = both, 1.0 = deck B only.
     pub crossfader: f32,
+    pub hardware_crossfader: Option<crate::audio::HardwareCrossfader>,
     /// Dual Player's dual control: beat jumps move both decks together.
     pub dual_control: bool,
     /// The waveform link: scrubbing or scrolling one enlarged waveform moves both decks.
@@ -156,6 +157,8 @@ pub struct PlayerExt {
     pub mix: [MixStrip; 4],
     /// Headphones MIX and LEVEL knobs (0..1).
     pub hp_mix: f32,
+    pub hp_master_cue: bool,
+    pub hp_preview_cue: bool,
     pub hp_level: f32,
     /// Master level meter as shown (dB, L and R).
     pub master_db: [f32; 2],
@@ -211,7 +214,7 @@ impl MixStrip {
 
 impl Default for PlayerExt {
     fn default() -> Self {
-        PlayerExt { stem_wave_jobs: Default::default(), parked: std::array::from_fn(|_| Deck::default()), parked_backup: [None, None, None, None], active: 0, muted: false, master: 0, crossfader: 0.5, dual_control: false, wave_link: false, mix: [MixStrip::new(1), MixStrip::new(2), MixStrip::new(1), MixStrip::new(2)], hp_mix: 0.5, hp_level: 0.5, master_db: [-120.0; 2], pad_mode: [0; 4], loop_manual: [false; 4], stem_fx: [true; 4], fx: [crate::ui_fx::FxUi::new(), crate::ui_fx::FxUi::new()], cfx_kind: 0, cfx_user: false, cfx_param: 0.5, cfx_color: [0.5; 5], fxx: Default::default(), parked_quantize: [true; 4], parked_loop: [None; 4], sampler: crate::ui_sampler::SamplerUi::new() }
+        PlayerExt { stem_wave_jobs: Default::default(), parked: std::array::from_fn(|_| Deck::default()), parked_backup: [None, None, None, None], active: 0, muted: false, master: 0, crossfader: 0.5, hardware_crossfader: None, dual_control: false, wave_link: false, mix: [MixStrip::new(1), MixStrip::new(2), MixStrip::new(1), MixStrip::new(2)], hp_mix: 0.5, hp_master_cue: true, hp_preview_cue: true, hp_level: 0.5, master_db: [-120.0; 2], pad_mode: [0; 4], loop_manual: [false; 4], stem_fx: [true; 4], fx: [crate::ui_fx::FxUi::new(), crate::ui_fx::FxUi::new()], cfx_kind: 0, cfx_user: false, cfx_param: 0.5, cfx_color: [0.5; 5], fxx: Default::default(), parked_quantize: [true; 4], parked_loop: [None; 4], sampler: crate::ui_sampler::SamplerUi::new() }
     }
 }
 
@@ -693,7 +696,7 @@ impl App {
                 continue;
             }
             let o = &self.px.parked[n as usize];
-            if o.loading.is_some() || o.phrases_rx.is_some() || o.vocal_rx.is_some() {
+            if o.loading.is_some() || o.phrase_job.is_some() || o.vocal_rx.is_some() {
                 self.with_deck(n, |a| {
                     a.poll_load();
                     a.poll_phrases();
@@ -723,7 +726,7 @@ impl App {
         let keys = self.key_controls();
         let hp_on = crate::audio::HP_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
         let (hp_mix, hp_level) = (self.px.hp_mix, crate::mixer::headphones_level(self.px.hp_level));
-        let hp_master = if perf && hp_on { crate::mixer::cue_master_balance(hp_mix) * hp_level } else { 0.0 };
+        let hp_master = if perf && hp_on && self.px.hp_master_cue { crate::mixer::cue_master_balance(hp_mix) * hp_level } else { 0.0 };
         crate::audio::HP_MASTER_GAIN.store(hp_master.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let (isolator, curve, three) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve, self.prefs.stem_parts == 3);
         crate::audio::LIMITER_ON.store(perf, std::sync::atomic::Ordering::Relaxed);
@@ -732,7 +735,7 @@ impl App {
         // The sampler deck as the sync master: every deck is a follower of its tempo.
         let smp_master = self.sampler_is_master();
         crate::audio::MASTER_DECK.store(if smp_master { 255 } else { master }, std::sync::atomic::Ordering::Relaxed);
-        let faders = crate::audio::crossfader_gains(self.px.crossfader);
+        let faders = crate::audio::performance_crossfader_gains(self.px.crossfader, self.px.hardware_crossfader);
         // Each deck's position, own BPM there and key.
         let mut infos = [(0.0f64, 0.0f64, -1i32); 4];
         for n in 0..count {
@@ -766,13 +769,6 @@ impl App {
                 crate::audio::sync_rate(master_bpm, own_bpm)
             } else {
                 1.0 + d.x.tempo_adj
-            };
-            let sig = (d.beats.len(), d.beats.first().map(|b| b.time.to_bits()).unwrap_or(0), d.beats.last().map(|b| b.time.to_bits()).unwrap_or(0));
-            let grid = if sig != d.x.grid_sig {
-                d.x.grid_sig = sig;
-                Some(if d.beats.len() >= 2 { Some(std::sync::Arc::new(d.beats.iter().map(|b| b.time).collect::<Vec<f64>>())) } else { None })
-            } else {
-                None
             };
             let x = d.x.carried_all();
             let st = self.player.decks[n as usize].clone();
@@ -821,9 +817,7 @@ impl App {
             s.eq_on = dual;
             s.eq_gain = if dual { [!x.eq_kill[0] as u8 as f32, !x.eq_kill[1] as u8 as f32, !x.eq_kill[2] as u8 as f32] } else { [1.0; 3] };
             s.sync_follow = synced;
-            if let Some(g) = grid {
-                s.grid = g;
-            }
+
         }
         // The deck engine's own rules on top: sync rate and range, vinyl ramps, crossfader
         // curve and assign, Headroom, EQ type.
@@ -1155,7 +1149,10 @@ impl App {
                 self.with_deck(n, |a| {
                     a.deck.x.phrases_edited = edited;
                     match st {
-                        Some(s) => a.deck.phrases = Some(s),
+                        Some(s) => {
+                            a.deck.phrase_job = None;
+                            a.deck.phrases = Some(s);
+                        }
                         None => a.reanalyse_deck_phrases(),
                     }
                 });
@@ -1275,12 +1272,14 @@ impl App {
         {
             let mut s = self.player.state.lock();
             s.playing = false;
+            s.clear_held_slip_loop();
             s.audio = None;
             s.dk.jog = crate::deck::Jog::None;
             s.dk.jog_left = None;
             s.pos = 0.0;
             s.loop_range = None;
             s.metronome = None;
+            s.grid = None;
             s.stems = None;
             s.stem_preview = None;
             s.stem_on = [true; 4];

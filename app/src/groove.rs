@@ -43,6 +43,38 @@ pub const RFX_BEATS: [(u16, u16); 11] = [(1, 16), (1, 8), (1, 4), (1, 2), (3, 4)
 pub const RFX_DEFAULT: [(u16, u16); 3] = [(1, 2), (1, 4), (1, 1)];
 /// `DrumCaptureManager::setCaptureLengthNext` 0x10076a934: 4 -> 8 -> 16 -> 32 -> 4.
 pub const CAPTURE_LENGTHS: [u32; 4] = [4, 8, 16, 32];
+/// The value is the beat denominator printed on the GRV6's four Groove Circuit pads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrumBeat {
+    Roll(u8),
+    Trans(u8),
+}
+
+impl DrumBeat {
+    fn params(self) -> crate::fx::SlotParams {
+        use crate::fx::{Kind, SlotParams};
+        let (kind, denominator, level) = match self {
+            Self::Roll(d) => (Kind::Roll, d, 1.0),
+            Self::Trans(d) => (Kind::Trans, d, 0.5), // Full-wet gate, open for half of the beat division.
+        };
+        SlotParams { on: true, level, value: 1.0 / f32::from(denominator.max(1)), ..SlotParams::new(kind) }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DrumHold {
+    Beat(DrumBeat),
+    Release,
+}
+
+/// Each MIDI connection hub numbers its deliveries. The start time orders successive hubs.
+pub(crate) type MidiOrder = (std::time::Instant, u64);
+
+struct BeatPad {
+    beat: DrumBeat,
+    order: MidiOrder,
+    down: bool,
+}
 /// The kit that ships with rekordbox (`GrooveCircuitPresetImporter::bundledPresetName`), and
 /// the kits it offers as a download.
 pub const FACTORY_KIT: &str = "4-Floor / Breaks Kit";
@@ -251,6 +283,40 @@ impl Row {
     }
 }
 
+/// The whole separated track, or drum planes already published by the separation worker.
+#[derive(Clone, Copy)]
+pub enum DrumSource<'a> {
+    Complete(&'a crate::stems::Stems),
+    Published(&'a crate::stems::Live, usize),
+}
+
+impl DrumSource<'_> {
+    fn stereo(self, pos: f64) -> (f32, f32) {
+        let len = match self {
+            Self::Complete(st) => st.len,
+            Self::Published(_, ready) => ready,
+        };
+        if len < 2 { return (0.0, 0.0); }
+        let i = (pos as usize).min(len - 2);
+        let fraction = (pos - i as f64).clamp(0.0, 1.0) as f32;
+        let lerp = |a: f32, b: f32| a + (b - a) * fraction;
+        match self {
+            Self::Complete(st) => (lerp(st.data[i], st.data[i + 1]), lerp(st.data[len + i], st.data[len + i + 1])),
+            Self::Published(st, _) => {
+                let channel = |ch| {
+                    if let Some(span) = st.plane_span(ch, i, i + 2) {
+                        lerp(span[0], span[1])
+                    } else {
+                        // Interpolation across the boundary between two published slabs.
+                        lerp(st.sample(ch, i).unwrap_or_default(), st.sample(ch, i + 1).unwrap_or_default())
+                    }
+                };
+                (channel(0), channel(1))
+            }
+        }
+    }
+}
+
 /// What the audio callback knows of the deck for the buffer it is making.
 pub struct DeckIn<'a> {
     /// The deck plays (and is not scanning).
@@ -261,7 +327,7 @@ pub struct DeckIn<'a> {
     pub step: f64,
     /// Beat times of the track (seconds).
     pub grid: Option<&'a [f64]>,
-    pub stems: Option<&'a crate::stems::Stems>,
+    pub stems: Option<DrumSource<'a>>,
     /// The DRUMS part as the deck has it (0 when muted).
     pub drums_gain: f32,
 }
@@ -288,6 +354,13 @@ pub struct Engine {
     pub hold_drums: bool,
     /// DRUM RELEASE FX held: which one (0 brake, 1 echo, 2 back spin) and its beats.
     pub release: Option<(u8, f32)>,
+    /// Last pressed takes precedence; releasing it restores any earlier held pad.
+    beat_pads: Vec<BeatPad>,
+    input_enabled: bool,
+    midi_release: bool,
+    release_order: Option<MidiOrder>,
+    mouse_release: bool,
+    release_choice: (u8, f32),
     /// The deck's tempo, for the release FX's time.
     pub bpm: f32,
     /// For the scripted run: everything works, nothing is heard.
@@ -309,7 +382,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(deck: usize) -> Engine {
-        Engine { rows: std::array::from_fn(|_| Row::new()), deck: deck.min(DECKS - 1), gain: 1.0, single: true, hold_drums: true, release: None, bpm: 120.0, silent: false, mix: vec![0.0; 16384], bus: vec![0.0; 16384], dry: vec![0.0; 16384], rfx: None, wet: 0.0, cut: false, sounding: false, was_playing: false }
+        Engine { rows: std::array::from_fn(|_| Row::new()), deck: deck.min(DECKS - 1), gain: 1.0, single: true, hold_drums: true, release: None, beat_pads: Vec::with_capacity(8), input_enabled: false, midi_release: false, release_order: None, mouse_release: false, release_choice: (0, 0.5), bpm: 120.0, silent: false, mix: vec![0.0; 16384], bus: vec![0.0; 16384], dry: vec![0.0; 16384], rfx: None, wet: 0.0, cut: false, sounding: false, was_playing: false }
     }
 
     /// Make the release FX unit (not on the audio thread: it allocates).
@@ -323,6 +396,8 @@ impl Engine {
         let mut assign = [false; crate::fx::CHANNELS];
         assign[self.deck] = true;
         rack.units[0].params.assign = assign;
+        rack.units[0].params.slots[0] = crate::fx::SlotParams::new(crate::fx::Kind::Roll);
+        rack.units[0].params.slots[1] = crate::fx::SlotParams::new(crate::fx::Kind::Trans);
         rack.units[0].prepare(&assign);
         self.rfx = Some(rack);
     }
@@ -415,7 +490,46 @@ impl Engine {
 
     /// The release FX is heard (held, or still fading back).
     pub fn fx_active(&self) -> bool {
-        self.release.is_some() || self.wet > 0.0
+        self.release.is_some() || self.beat_fx().is_some() || self.wet > 0.0
+    }
+
+    pub fn beat_fx(&self) -> Option<DrumBeat> {
+        self.beat_pads.iter().filter(|pad| pad.down).max_by_key(|pad| pad.order).map(|pad| pad.beat)
+    }
+
+    fn update_release(&mut self) {
+        self.release = (self.midi_release || self.mouse_release).then_some(self.release_choice);
+    }
+
+    fn hold(&mut self, control: DrumHold, down: bool, order: MidiOrder) {
+        match control {
+            DrumHold::Beat(beat) => {
+                // A queued custom binding may reach us after a newer Fast binding.
+                if let Some(pad) = self.beat_pads.iter_mut().find(|p| p.beat == beat) {
+                    if order >= pad.order {
+                        pad.down = down;
+                        pad.order = order;
+                    }
+                } else {
+                    self.beat_pads.push(BeatPad { beat, order, down });
+                }
+            }
+            DrumHold::Release => {
+                if self.release_order.is_none_or(|previous| order >= previous) {
+                    self.release_order = Some(order);
+                    self.midi_release = down;
+                    self.update_release();
+                }
+            }
+        }
+    }
+
+    fn disable_input(&mut self) {
+        self.input_enabled = false;
+        self.beat_pads.clear();
+        self.midi_release = false;
+        self.mouse_release = false;
+        self.update_release();
     }
 
     /// One buffer of `n` frames at `rate`: the slots' sound, and while the release FX is in
@@ -433,6 +547,7 @@ impl Engine {
             self.dry.resize(n * 2, 0.0);
         }
         let rate_f = rate.max(1) as f64;
+        let selected_beat = self.beat_fx();
         // Where the deck is on its grid at the start and the end of the buffer.
         let (b0, bpf) = match d.grid.filter(|_| d.playing) {
             Some(g) => match (crate::audio::beat_pos(g, d.pos / d.sr.max(1) as f64), crate::audio::beat_pos(g, (d.pos + n as f64 * d.step) / d.sr.max(1) as f64)) {
@@ -572,26 +687,27 @@ impl Engine {
                 i += 1;
             }
         }
-        // ---- the drums bus and the release FX
+        // The deck supplies only its separated drums. Slots are also audible when the deck stands.
         let playing_any = self.rows.iter().any(|r| r.playing && (r.target > 0.0 || r.restart.is_some()));
         let auto = self.single && self.hold_drums && playing_any;
-        let held = self.release.filter(|_| d.playing);
-        self.cut = held.is_some() || auto;
+        let drum_source = (d.playing && d.stems.is_some()) || any;
+        let held = self.release.filter(|_| drum_source);
+        let beat_fx = selected_beat.filter(|_| drum_source);
+        let effect_on = held.is_some() || beat_fx.is_some();
+        self.cut = (effect_on && self.rfx.is_some()) || auto;
         let mut wet_out = false;
-        if let (Some(rack), true) = (self.rfx.as_deref_mut(), d.playing || self.wet > 0.0) {
+        if let (Some(rack), true) = (self.rfx.as_deref_mut(), drum_source || self.wet > 0.0) {
             let (dry, bus) = (&mut self.dry[..n * 2], &mut self.bus[..n * 2]);
             let dg = if auto { 0.0 } else { d.drums_gain };
-            match d.stems.filter(|st| dg > 0.0 && st.len > 2 && d.playing) {
+            match d.stems.filter(|_| dg > 0.0 && d.playing) {
                 Some(st) => {
                     // The deck's DRUMS part where the deck is (the part is kept at 44.1 kHz).
                     let k = crate::stems::htdemucs::SAMPLE_RATE as f64 / d.sr.max(1) as f64;
-                    let (lb, rb) = (0usize, st.len);
                     for i in 0..n {
                         let sp = ((d.pos + i as f64 * d.step) * k).max(0.0);
-                        let si = (sp as usize).min(st.len - 2);
-                        let f = (sp - si as f64).min(1.0) as f32;
-                        dry[i * 2] = (st.data[lb + si] + (st.data[lb + si + 1] - st.data[lb + si]) * f) * dg;
-                        dry[i * 2 + 1] = (st.data[rb + si] + (st.data[rb + si + 1] - st.data[rb + si]) * f) * dg;
+                        let (l, r) = st.stereo(sp);
+                        dry[i * 2] = l * dg;
+                        dry[i * 2 + 1] = r * dg;
                     }
                 }
                 None => dry.iter_mut().for_each(|v| *v = 0.0),
@@ -600,22 +716,40 @@ impl Engine {
                 *b = *x + *m;
             }
             let p = &mut rack.units[0].params;
-            p.bpm[self.deck] = self.bpm.clamp(20.0, 1000.0);
+            let bpm = if synced {
+                (bpf * rate_f * 60.0) as f32
+            } else if self.bpm.is_finite() && self.bpm > 0.0 {
+                self.bpm
+            } else {
+                self.rows.iter().filter(|r| r.playing).filter_map(|r| r.clips[r.bank].as_ref())
+                    .map(|c| c.bpm).find(|bpm| bpm.is_finite() && *bpm > 0.0).unwrap_or(120.0)
+            };
+            p.bpm[self.deck] = bpm.clamp(20.0, 1000.0);
             p.release = held;
+            p.slots[0].on = false;
+            p.slots[1].on = false;
+            if let Some(beat) = beat_fx {
+                let slot = usize::from(matches!(beat, DrumBeat::Trans(_)));
+                p.slots[slot] = beat.params();
+            }
+            rack.beat[self.deck] = synced.then_some(b0);
             rack.process(self.deck, bus, rate);
-            if held.is_some() || self.wet > 0.0 {
+            if effect_on || self.wet > 0.0 {
                 // What the deck no longer plays itself comes from here: the effect's sound,
                 // and the dry drums for as long as the deck's own are still fading.
                 let k = 1.0 / (RFX_SMOOTH_SECS * rate as f32);
                 for i in 0..n {
-                    self.wet = if held.is_some() { (self.wet + k).min(1.0) } else { (self.wet - k).max(0.0) };
+                    self.wet = if effect_on { (self.wet + k).min(1.0) } else { (self.wet - k).max(0.0) };
                     let dry_part = 1.0 - self.wet;
-                    mix[i * 2] = bus[i * 2] - dry[i * 2] * dry_part;
-                    mix[i * 2 + 1] = bus[i * 2 + 1] - dry[i * 2 + 1] * dry_part;
+                    if drum_source {
+                        mix[i * 2] = bus[i * 2] - dry[i * 2] * dry_part;
+                        mix[i * 2 + 1] = bus[i * 2 + 1] - dry[i * 2 + 1] * dry_part;
+                    }
                 }
-                wet_out = true;
+                wet_out = drum_source;
             }
-        } else if held.is_none() {
+            if !drum_source { self.wet = 0.0; }
+        } else {
             self.wet = 0.0;
         }
         if self.silent {
@@ -700,17 +834,28 @@ pub fn deck_block(s: &crate::audio::PlayState, audio: &Decoded, speed: f64, stem
         }
     })?;
     let e = g.as_deref_mut()?;
+    let step = audio.sr as f64 / rate.max(1) as f64 * speed;
+    let stems = s.stems.as_deref().filter(|st| st.len > 2).map(DrumSource::Complete).or_else(|| {
+        let live = s.stem_preview.as_deref()?;
+        let ready = live.ready_frames();
+        let ratio = crate::stems::htdemucs::SAMPLE_RATE as f64 / f64::from(audio.sr.max(1));
+        let last = s.pos.max(s.pos + n.saturating_sub(1) as f64 * step).max(0.0) * ratio;
+        // The deck crossfades a growing prefix back into the original at its frontier.
+        // Leave that transition to the deck until every frame in this buffer has usable stems.
+        let edge = f64::from(crate::stems::htdemucs::SAMPLE_RATE) * f64::from(RFX_SMOOTH_SECS);
+        (ready > 2 && (ready == live.len() || last + edge + 2.0 < ready as f64)).then_some(DrumSource::Published(live, ready))
+    });
     let d = DeckIn {
         playing: s.playing && s.search == 0.0,
         pos: s.pos,
         sr: audio.sr,
-        step: audio.sr as f64 / rate.max(1) as f64 * speed,
+        step,
         grid: s.grid.as_deref().map(|v| v.as_slice()),
-        stems: s.stems.as_deref(),
+        stems,
         drums_gain: if s.stem_on[0] { s.stem_iso[0].clamp(0.0, 10.0) } else { 0.0 },
     };
     let some = e.render(&d, n, rate);
-    if e.cut && s.stems.is_some() {
+    if e.cut && stems.is_some() {
         // The other parts as the deck has them, without the drums.
         stem_target[0] = 0.0;
         stem_target[1] = 0.0;
@@ -802,6 +947,14 @@ pub struct DeckSet {
 impl Default for DeckSet {
     fn default() -> DeckSet {
         DeckSet { slots: Default::default(), bank: 0, multi: false, fx_type: 0, fx_beats: RFX_DEFAULT }
+    }
+}
+
+impl DeckSet {
+    fn release_choice(&self) -> (u8, f32) {
+        let kind = self.fx_type.min(2);
+        let (numerator, denominator) = self.fx_beats[usize::from(kind)];
+        (kind, f32::from(numerator) / f32::from(denominator.max(1)))
     }
 }
 
@@ -1072,6 +1225,10 @@ pub struct GrooveUi {
     /// DRUM CAPTURE: the deck it is on (one at most), and its length in beats.
     pub capture_on: Option<u8>,
     pub capture_len: u32,
+    /// The shifted CAPTURE lamp is binary. It follows the length button while held.
+    pub capture_length_held: [bool; DECKS],
+    /// Source track and playhead in seconds when CAPTURE was pressed.
+    capture_start: Option<(i64, f64)>,
     /// The page of the column at the left of the waveforms: 0 zoom, 2 DRUM CAPTURE.
     pub page: u8,
     /// Mouse hold on the DRUM RELEASE FX button of each deck.
@@ -1111,6 +1268,8 @@ impl Default for GrooveUi {
             last: [(false, false); DECKS],
             capture_on: None,
             capture_len: 4,
+            capture_length_held: [false; DECKS],
+            capture_start: None,
             page: 0,
             rfx_held: [false; DECKS],
             meter: [[-120.0; ROWS]; DECKS],
@@ -1132,6 +1291,15 @@ impl Default for GrooveUi {
 
 fn with_engine<R>(deck: usize, f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
     ENGINES[deck.min(DECKS - 1)].lock().as_deref_mut().map(f)
+}
+
+/// Both Fast MIDI delivery and queued UI delivery use the same per-deck hold state.
+pub(crate) fn midi_hold(deck: usize, control: DrumHold, down: bool, order: MidiOrder) -> bool {
+    with_engine(deck, |e| {
+        if down && !e.input_enabled { return false; }
+        e.hold(control, down, order);
+        true
+    }).unwrap_or(false)
 }
 
 impl App {
@@ -1328,7 +1496,10 @@ impl App {
 
     /// The release FX selector's choice, and the beat arrows.
     pub fn groove_select_fx(&mut self, deck: usize, kind: u8) {
-        self.gc.set.decks[deck.min(DECKS - 1)].fx_type = kind.min(2);
+        let set = &mut self.gc.set.decks[deck.min(DECKS - 1)];
+        set.fx_type = kind.min(2);
+        let choice = set.release_choice();
+        with_engine(deck, |e| { e.release_choice = choice; e.update_release(); });
         self.groove_save();
     }
     pub fn groove_fx_beat_step(&mut self, deck: usize, dir: i32) {
@@ -1337,6 +1508,8 @@ impl App {
         let next = beat_step(d.fx_beats[k], dir);
         if next != d.fx_beats[k] {
             d.fx_beats[k] = next;
+            let choice = d.release_choice();
+            with_engine(deck, |e| { e.release_choice = choice; e.update_release(); });
             self.groove_save();
         }
     }
@@ -1352,13 +1525,26 @@ impl App {
         !self.deck_options.disable_play && (self.gc.rfx_held[deck] || self.midi.drum_release[deck])
     }
 
+    pub(crate) fn groove_midi_press(&mut self, deck: usize, control: DrumHold, order: MidiOrder) {
+        if !midi_hold(deck, control, true, order) {
+            // The first press can arrive in the frame that opens the Groove panel.
+            self.groove_poll();
+            midi_hold(deck, control, true, order);
+        }
+    }
+
     // -------------------------------------------------------------------------- capture
     /// DRUM CAPTURE On/Off for a deck: one deck at most (`setCaptureOnOff` 0x10076a87c).
     pub fn groove_capture_toggle(&mut self, deck: u8) {
         if self.gc.capture_on == Some(deck) {
             self.gc.capture_on = None;
+            self.gc.capture_start = None;
         } else if self.groove_visible() && deck < self.deck_count() {
             self.gc.capture_on = Some(deck);
+            self.gc.capture_start = self.deck_of(deck).track.and_then(|id| {
+                let s = self.player.decks[usize::from(deck)].lock();
+                Some((id, s.pos / f64::from(s.audio.as_ref()?.sr.max(1))))
+            });
         }
     }
 
@@ -1371,16 +1557,21 @@ impl App {
         self.gc.capture_len = CAPTURE_LENGTHS[(i + 1) % CAPTURE_LENGTHS.len()];
     }
 
-    /// The seconds a capture on `deck` would take from where it plays now: (start, end).
+    /// The selected capture range, or a preview at the playhead before CAPTURE is pressed.
     pub fn groove_capture_span(&self, deck: u8) -> Option<(f64, f64)> {
         let d = self.deck_of(deck);
-        d.track?;
+        let id = d.track?;
         let beats: Vec<(f64, f64)> = d.beats.iter().map(|b| (b.time, b.bpm)).collect();
         let (pos, sr) = {
             let s = self.player.decks[(deck as usize).min(3)].lock();
             (s.pos, s.audio.as_ref().map(|a| a.sr)?)
         };
-        let (a, b, _, _) = capture_range(&beats, pos / sr.max(1) as f64, self.gc.capture_len as usize, d.duration);
+        let start = match self.gc.capture_start.filter(|_| self.gc.capture_on == Some(deck)) {
+            Some((source, start)) if source == id => start,
+            Some(_) => return None,
+            None => pos / sr.max(1) as f64,
+        };
+        let (a, b, _, _) = capture_range(&beats, start, self.gc.capture_len as usize, d.duration);
         Some((a, b))
     }
 
@@ -1395,12 +1586,17 @@ impl App {
             (d.track.and_then(|id| self.track(id)).cloned(), d.beats.iter().map(|b| (b.time, b.bpm)).collect::<Vec<(f64, f64)>>(), d.duration)
         };
         let Some(track) = track else { return false };
-        let (pos, audio, stems) = {
+        let (audio, stems) = {
             let s = self.player.decks[(src as usize).min(3)].lock();
-            (s.pos, s.audio.clone(), s.stems.clone())
+            (s.audio.clone(), s.stems.clone())
         };
         let Some(audio) = audio else { return false };
-        if self.groove_locked(view_deck, idx, false) {
+        if self.groove_is_played(view_deck, idx) {
+            self.toast_err("Stop the drum loop before replacing it with a capture.");
+            return false;
+        }
+        let Some((source, start)) = self.gc.capture_start else { return false };
+        if source != track.id {
             return false;
         }
         let from_stem = self.prefs.groove.capture_stem != 2;
@@ -1408,7 +1604,6 @@ impl App {
             self.toast_err("Invalid operation. The STEMS function analysis is not complete.");
             return false;
         }
-        let start = pos / audio.sr.max(1) as f64;
         let (a, b, bpm, first) = capture_range(&beats, start, self.gc.capture_len as usize, duration.min(audio.duration()));
         // The DRUMS part is kept at 44.1 kHz; the whole track at its own rate.
         let (sr, samples): (u32, Vec<f32>) = match stems.filter(|_| from_stem) {
@@ -1447,6 +1642,7 @@ impl App {
         // (rekordbox switches the flag of the panel's own deck off after a capture.)
         if self.gc.capture_on == Some(view_deck as u8) {
             self.gc.capture_on = None;
+            self.gc.capture_start = None;
         }
         true
     }
@@ -1589,8 +1785,14 @@ impl App {
     pub fn groove_poll(&mut self) {
         let visible = self.groove_visible();
         let count = usize::from(self.deck_count()).min(DECKS);
-        if !visible {
+        if !visible || self.deck_options.disable_play {
             self.midi.drum_release.fill(false);
+            self.gc.rfx_held.fill(false);
+        }
+        if !visible || self.deck_options.disable_play || self.deck_options.disable_load {
+            self.gc.capture_length_held.fill(false);
+        }
+        if !visible {
             if self.gc.visible_decks == 0 && !self.gc.winding {
                 return;
             }
@@ -1598,12 +1800,12 @@ impl App {
                 // (`onGrooveCircuitDisabled` 0x100f1af0c: capture off, all clips stopped.)
                 self.gc.visible_decks = 0;
                 self.gc.capture_on = None;
+                self.gc.capture_start = None;
                 self.gc.page = 0;
-                self.gc.rfx_held = [false; DECKS];
                 for d in 0..DECKS {
                     with_engine(d, |e| {
                         e.stop_all();
-                        e.release = None;
+                        e.disable_input();
                     });
                 }
             }
@@ -1625,13 +1827,15 @@ impl App {
         }
         // A layout change can hide a deck while its lever is down. Its engine
         // still exists, but the visible-deck loop below will no longer update it.
-        if self.gc.capture_on.is_some_and(|deck| usize::from(deck) >= count) {
+        if self.gc.capture_on.is_some_and(|deck| usize::from(deck) >= count || self.gc.capture_start.is_some_and(|(id, _)| self.deck_of(deck).track != Some(id))) {
             self.gc.capture_on = None;
+            self.gc.capture_start = None;
         }
         for d in count..self.gc.visible_decks {
             self.gc.rfx_held[d] = false;
             self.midi.drum_release[d] = false;
-            with_engine(d, |e| e.release = None);
+            self.gc.capture_length_held[d] = false;
+            with_engine(d, Engine::disable_input);
         }
         self.gc.visible_decks = count;
         self.gc.frames = self.gc.frames.wrapping_add(1);
@@ -1712,18 +1916,26 @@ impl App {
         // Settings to the engines, the mute rule, the meters.
         for d in 0..count {
             let set = &self.gc.set.decks[d];
-            let (single, kind, beat) = (!set.multi, set.fx_type.min(2), set.fx_beats[set.fx_type.min(2) as usize]);
+            let (single, release_choice) = (!set.multi, set.release_choice());
+            let quantize = if d == usize::from(self.px.active) { self.prefs.quantize } else { self.px.parked_quantize[d] };
             let bpm = self.groove_deck_bpm(d);
-            let held = self.groove_release_held(d);
+            let mouse_release = self.gc.rfx_held[d];
+            let input_enabled = !self.deck_options.disable_play;
             let gain = knob_gain(self.gc.gain[d]);
             let mut peaks = [0.0f32; ROWS];
             let launched = with_engine(d, |e| {
                 e.gain = gain;
                 e.single = single;
-                e.release = if held { Some((kind, beat.0 as f32 / beat.1.max(1) as f32)) } else { None };
-                if bpm > 0.0 {
-                    e.bpm = bpm;
+                e.release_choice = release_choice;
+                if let Some(rack) = e.rfx.as_deref_mut() { rack.units[0].params.quantize[d] = quantize; }
+                if input_enabled {
+                    e.input_enabled = true;
+                    e.mouse_release = mouse_release;
+                    e.update_release();
+                } else {
+                    e.disable_input();
                 }
+                e.bpm = bpm;
                 for (r, p) in peaks.iter_mut().enumerate() {
                     *p = e.take_peak(r);
                 }
@@ -1799,6 +2011,9 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod drum_beat_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2078,7 +2293,7 @@ mod tests {
             let mut done = 0;
             while done < frames {
                 let n = 512.min(frames - done);
-                let d = DeckIn { playing: true, pos: *pos, sr: 44100, step: 1.0, grid: Some(&g), stems: Some(&st), drums_gain: 1.0 };
+                let d = DeckIn { playing: true, pos: *pos, sr: 44100, step: 1.0, grid: Some(&g), stems: Some(DrumSource::Complete(&st)), drums_gain: 1.0 };
                 let some = e.render(&d, n, 44100);
                 cut = e.cut;
                 for i in 0..n {

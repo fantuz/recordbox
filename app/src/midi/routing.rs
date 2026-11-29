@@ -55,6 +55,7 @@ impl Platter {
 }
 
 pub(super) fn browsing(act: Act) -> bool {
+    if let Act::Controller(action) = act { return action.browsing() || action.reports(); }
     matches!(
         act,
         Act::Browse
@@ -69,15 +70,19 @@ pub(super) fn browsing(act: Act) -> bool {
 }
 
 pub(super) fn momentary(act: Act) -> bool {
+    if let Act::Rx3(action) = act { return action.momentary(); }
     matches!(
         act,
         Act::Cue
             | Act::HotCue(_)
+            | Act::Keyboard(keyboard::Action::Pad(_))
             | Act::Search(_)
             | Act::PitchBend(_)
             | Act::SamplerPad(..)
             | Act::FxReleaseOn(_)
             | Act::DrumRelease
+            | Act::DrumBeat(_)
+            | Act::DrumCaptureLength
             | Act::FxTapLong(_)
             | Act::FxAssignHold(..)
             | Act::Shift
@@ -107,6 +112,11 @@ impl Routing {
         self.held.iter().any(|h| h.event.deck == deck && registry().get(h.event.tag).is_some_and(|f| f.act == Act::JogTouch))
     }
 
+    pub(super) fn opus_shift(&self, dev: &Arc<Device>, deck: u8) -> bool {
+        self.held.iter().any(|h| Arc::ptr_eq(&h.dev, dev) && (h.event.deck == deck || deck == 0)
+            && registry().get(h.event.tag).is_some_and(|f| f.name == "OpusShift"))
+    }
+
     pub(super) fn search_held(&self, deck: u8) -> bool {
         self.held.iter().any(|held| {
             Some(held.event.deck) == deck.checked_add(1)
@@ -120,10 +130,13 @@ impl Routing {
         let Val::On(down, _) = event.val else {
             return true;
         };
-        let previous = self
-            .held
-            .iter()
-            .position(|h| Arc::ptr_eq(&h.dev, dev) && h.event.entry == event.entry);
+        // A platter can report its release on the opposite Shift address. Both
+        // notes map to JogTouch on the same deck and physical MIDI connection.
+        let touch = registry().get(event.tag).is_some_and(|f| f.act == Act::JogTouch);
+        let previous = self.held.iter().position(|h| {
+            Arc::ptr_eq(&h.dev, dev) && (h.event.entry == event.entry
+                || (touch && h.event.tag == event.tag && h.event.deck == event.deck))
+        });
         if down {
             if previous.is_some() {
                 return false;
@@ -169,7 +182,7 @@ fn same_release(a: u32, b: u32) -> bool {
     let action = |t| registry().get(t).map(|f| f.act);
     matches!(
         (action(a), action(b)),
-        (Some(Act::HotCue(_)), Some(Act::HotCue(_)))
+        (Some(Act::HotCue(_) | Act::Rx3(rx3_controls::Action::Gate(_))), Some(Act::HotCue(_) | Act::Rx3(rx3_controls::Action::Gate(_))))
             | (Some(Act::PitchBend(_)), Some(Act::PitchBend(_)))
     )
 }
@@ -240,6 +253,18 @@ impl Hub {
         }
     }
 
+    /// The RX3 can release a performance pad on its new SHIFT or mode wire. Its
+    /// published banks repeat eight physical slots; other inputs on this deck stay held.
+    pub(super) fn release_rx3_pads(&self, route: &mut Routing, dev: &Arc<Device>, deck: u8, alias: Option<(u8, usize)>) {
+        self.release_matching(route, |held| {
+            if !Arc::ptr_eq(&held.dev, dev) || held.event.deck != deck { return false; }
+            let Some((code, _, _)) = dev.map.lock().release_binding(&held.event) else { return false };
+            let [status, key] = code.to_be_bytes();
+            (0x95..=0x98).contains(&status)
+                && alias.is_none_or(|(slot, current)| slot == key % 8 && held.event.entry != current)
+        });
+    }
+
     /// An input edit or import can remove a held button or reuse its entry for
     /// another wire address. Release its original action before input resumes.
     pub(crate) fn try_edit_mapping(
@@ -291,23 +316,39 @@ impl Hub {
         self.release_holds(&mut route, Some(dev));
         *dev.load_at.lock() = Default::default();
         let mut map = dev.map.lock();
-        let mut offs = Vec::new();
+        // A pending update on either map can outlive this switch. The RX3 current-cue
+        // marker, in particular, requires both CC bytes of its explicit hide value.
+        let offs = if dev.has_output() { dev.feedback.reset_rows(&map) } else { Vec::new() };
         if let Some(previous) = original.take() {
-            if dev.has_output() {
-                // A pending OFF for one of the trial's lamps
-                // may still be queued when the old map is restored.
-                offs.extend(map.outputs.iter().map(|e| (map.led_message(e, 0), e.opts.priority)));
-            }
             *map = previous;
         } else {
             let csv: &[u8] = match profile {
                 crate::midi_csv::TrialProfile::Rx3 => include_bytes!("profiles/XDJ-RX3.csv"),
                 crate::midi_csv::TrialProfile::OpusQuad => include_bytes!("profiles/OPUS-QUAD.csv"),
+                crate::midi_csv::TrialProfile::Grv6 => include_bytes!("profiles/DDJ-GRV6.csv"),
             };
             let pilot = MidiMap::load(&dev.name, Some(csv), None).expect("built-in MIDI profile");
             *original = Some(std::mem::replace(&mut *map, pilot));
         }
         dev.reindex_map(&mut map, &offs);
+    }
+
+    /// The device changes the layer on one side, or leaves PC control on a deck.
+    /// MIDI from another port (including the same model) keeps its own holds.
+    pub(super) fn release_controller_deck(&self, route: &mut Routing, dev: &Arc<Device>, deck: u8) {
+        let Some(n) = deck.checked_sub(1).map(usize::from).filter(|&n| n < 4) else { return };
+        self.release_matching(route, |h| Arc::ptr_eq(&h.dev, dev) && h.event.deck == deck);
+        if route.jog_owner[n].as_ref().is_some_and(|owner| Arc::ptr_eq(owner, dev)) {
+            route.jog_owner[n] = None;
+            self.reset_jog(n);
+        }
+        dev.jog.lock()[n].reset();
+        dev.scan.lock()[n] = Default::default();
+        if route.tempo_sources[n].as_ref().is_some_and(|(port, _)| port.ptr_eq(&Arc::downgrade(dev))) {
+            route.tempo_sources[n] = None;
+            route.tempo_since[n] = self.seq.load(Relaxed);
+            self.takeover.lock()[n] = TempoTakeover::default();
+        }
     }
 
     pub(super) fn release_hidden_decks(&self, count: u8) {
@@ -556,8 +597,13 @@ mod tests {
         let tag = registry().tag("PlayPause");
         hub.set_profile_trial(&rx3, true);
         assert!(rx3.profile_trial_active());
-        assert_eq!(rx3.map.lock().live_inputs().count(), 39);
-        assert_eq!(rx3.out_keys().len(), 4);
+        let expected_reset: std::collections::BTreeSet<_> = {
+            let map = rx3.map.lock();
+            assert_eq!(map.input_at(0x9300).map(|e| e.deck), Some(4));
+            rx3.feedback.reset_rows(&map).into_iter().map(|(packet, _)| packet).collect()
+        };
+        assert!(expected_reset.contains(&[0x98, 0x07, 0]));
+        assert!(expected_reset.contains(&[0xbb, 0x27, 127]));
         hub.input_message(&rx3, [0x90, 0x01, 127], 0.0, 0, 0);
         assert!(!hub.decks[0].lock().playing, "queued before the trial");
         hub.input_message(&rx3, [0x90, 0x01, 127], 1.0, 0, 1);
@@ -569,9 +615,8 @@ mod tests {
         assert!(!hub.decks[0].lock().playing);
         assert_eq!(rx3.map.lock().live_inputs().count(), 1);
         let mut out = rx3.out.lock();
-        let mut messages: Vec<_> = std::iter::from_fn(|| out.queue.pop()).collect();
-        messages.sort();
-        assert_eq!(messages, [[0x90, 0, 0], [0x90, 1, 0], [0x91, 0, 0], [0x91, 1, 0]]);
+        let messages: std::collections::BTreeSet<_> = std::iter::from_fn(|| out.queue.pop()).collect();
+        assert_eq!(messages, expected_reset);
         drop(out);
         hub.input_message(&rx3, [0x90, 0x0B, 127], 2.0, 0, 1);
         assert!(!hub.decks[0].lock().playing, "queued during the trial");
@@ -590,8 +635,10 @@ mod tests {
         opus.output_ready.store(true, std::sync::atomic::Ordering::Relaxed);
         hub.set_profile_trial(&opus, true);
         assert!(opus.profile_trial_active());
-        assert_eq!(opus.map.lock().live_inputs().count(), 162);
-        assert_eq!(opus.out_keys().len(), 12);
+        assert_eq!(opus.map.lock().live_inputs().count(), 291);
+        let mut expected: Vec<_> = opus.map.lock().outputs.iter().map(|e| [(e.code >> 8) as u8, e.code as u8, 0]).collect();
+        expected.sort();
+        assert_eq!(expected.len(), 144);
         hub.input_message(&opus, [0x93, 0, 127], 1.0, 0, 1);
         assert!(hub.decks[3].lock().playing);
         assert!(!hub.decks[0].lock().playing);
@@ -601,8 +648,69 @@ mod tests {
         let mut out = opus.out.lock();
         let mut messages: Vec<_> = std::iter::from_fn(|| out.queue.pop()).collect();
         messages.sort();
-        let expected: Vec<_> = (0x90..=0x93).flat_map(|ch| [[ch, 0, 0], [ch, 1, 0], [ch, 0x12, 0]]).collect();
         assert_eq!(messages, expected);
+    }
+
+    #[test]
+    fn grv6_trial_routes_each_published_deck_layer_and_restores_the_previous_input() {
+        let (hub, _) = hub();
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 4;
+        let track = hub.decks[0].lock().audio.clone();
+        for deck in &hub.decks[1..] { deck.lock().audio = track.clone(); }
+        let controller = controller("DDJ-GRV6:DDJ-GRV6 Midi1 24:0");
+        hub.set_profile_trial(&controller, true);
+        assert!(controller.profile_trial_active());
+        for n in [2_usize, 0, 3, 1] {
+            let status = 0x90 + n as u8;
+            hub.input_message(&controller, [status, 0x0B, 127], 1.0, 0, 1);
+            for (i, deck) in hub.decks.iter().enumerate() {
+                assert_eq!(deck.lock().playing, i == n, "deck {} addressed", n + 1);
+            }
+            hub.input_message(&controller, [status, 0x0B, 0], 1.1, 0, 1);
+            hub.input_message(&controller, [status, 0x0B, 127], 1.2, 0, 1);
+            hub.input_message(&controller, [status, 0x0B, 0], 1.3, 0, 1);
+        }
+        hub.set_profile_trial(&controller, false);
+        assert!(!controller.profile_trial_active());
+        assert_eq!(controller.map.lock().live_inputs().count(), 1);
+        hub.input_message(&controller, [0x93, 0x0B, 127], 2.0, 0, 2);
+        assert!(hub.decks.iter().all(|d| !d.lock().playing));
+    }
+
+    #[test]
+    fn grv6_profile_rows_have_live_actions_and_unique_input_and_feedback_addresses() {
+        use std::collections::BTreeSet;
+        let bytes = include_bytes!("profiles/DDJ-GRV6.csv");
+        let csv = crate::midi_csv::CsvFile::parse(bytes).unwrap();
+        let map = MidiMap::load("DDJ-GRV6", Some(bytes), None).unwrap();
+        let mut inputs = BTreeSet::new();
+        let mut outputs = BTreeSet::new();
+        for row in csv.rows() {
+            for &code in row.input.iter().flatten() {
+                assert!(input_acts(&row.name, row.kind), "input {}", row.name);
+                assert!(inputs.insert(code), "{} duplicates input {code:04X}", row.name);
+                if row.kind.is_14bit() {
+                    assert!(inputs.insert(code + 0x20), "{} overlapping 14-bit input {code:04X}", row.name);
+                }
+            }
+            for &code in row.output.iter().flatten() {
+                assert!(output_acts(&row.name, row.kind), "output {}", row.name);
+                assert!(outputs.insert(code), "{} duplicates output {code:04X}", row.name);
+            }
+        }
+        assert_eq!(map.rejected, 0);
+        assert_eq!((map.live_inputs().count(), inputs.len()), (776, 817));
+        assert_eq!((map.outputs.len(), outputs.len()), (601, 601));
+        // The idle Shift + forward Groove lever, microphone and booth have no app action.
+        for code in [0x9026, 0x9326, 0xB605, 0xB609] { assert!(map.input_at(code).is_none()); }
+        // Channel 16 is reserved for feedback, with independent rings and load lamps.
+        for n in 0..4_u16 {
+            assert!(map.input_at(0x9F00 + n).is_none());
+            assert_eq!(map.outputs_at(0x9F00 + n)[0].name, "LoadIllumination");
+            assert_eq!(map.outputs_at(0xBF00 + n)[0].name, "JogPlayPauseIndicatorShort");
+        }
+        for code in [0x962E, 0x963E] { assert_eq!(map.input_at(code).unwrap().name, "AreaRight"); }
     }
 
     fn drum_map(name: &str, code: u16) -> MidiMap {
@@ -1031,6 +1139,54 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
             hub.acknowledge_overlay(sent[ack_index].3);
             assert!(hub.overlay.lock().iter().eq(&sent[remaining..]));
         }
+    }
+
+    #[test]
+    fn grv6_fx_selector_latches_one_destination_across_edges_and_respects_overrides() {
+        const CHILD: &str = "RECORDBOX_GRV6_FX_SELECTOR_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let thread = std::thread::current();
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread.name().unwrap(), "--nocapture"])
+                .env(CHILD, "1").env("PREPDECK_DATA", dir.path()).output().unwrap();
+            assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+                "{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        app.prefs.app_mode = 1;
+        let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), false);
+        hub.routing.lock().performance = true;
+        app.midi.rx = Some(rx);
+        let port = "MIDIIN (DDJ-GRV6)";
+        let csv = include_bytes!("profiles/DDJ-GRV6.csv");
+        // Native names at the hardware selector, one custom hold and one reassigned switch.
+        let delta = b"@file,1,DDJ-GRV6\nFX1Assign.CH1,,Button,9410,,,,,,,,,,,\nFX1Assign.CH1,,Button,9617,,,,,,,,,,,\nPlayPause,,Button,9411,,,,,,,,,,,\n";
+        let m = MidiMap::load(port, Some(csv), Some(delta)).unwrap();
+        let dev = Device::mapped(port, port.into(), m, false, None);
+        let send = |app: &mut App, note, value| {
+            hub.input_message(&dev, [0x94, note, value], 0.0, 0, 0);
+            apply_pending(app, &hub);
+        };
+        for (note, channel) in [(0x10, 0), (0x13, 3), (0x16, crate::fx::SAMPLER), (0x14, crate::fx::MASTER)] {
+            let expected = std::array::from_fn(|n| n == channel);
+            send(&mut app, note, 127);
+            assert_eq!(app.px.fx[0].params.assign, expected);
+            send(&mut app, note, 0);
+            assert_eq!(app.px.fx[0].params.assign, expected);
+            send(&mut app, note, 127);
+            assert_eq!(app.px.fx[0].params.assign, expected);
+        }
+        let mut m = dev.map.lock();
+        for (packet, act) in [([0x94,0x11,127], Act::PlayPause), ([0x96,0x17,127], Act::FxAssignHold(0,0))] {
+            let tag = m.handle(&packet, 0.0).unwrap().tag;
+            assert_eq!(registry().get(tag).unwrap().act, act);
+        }
+        drop(m);
+        let other = Device::mapped("Other", "Other".into(), MidiMap::load("Other", Some(delta), None).unwrap(), false, None);
+        let tag = other.map.lock().handle(&[0x94,0x10,127], 0.0).unwrap().tag;
+        assert_eq!(registry().get(tag).unwrap().act, Act::FxAssignHold(0,0));
     }
 
     #[test]

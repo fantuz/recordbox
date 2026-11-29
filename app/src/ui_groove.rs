@@ -981,11 +981,11 @@ fn shot_events(app: &mut App, frame: u32, raw: &mut egui::RawInput) {
                         app.groove_load_track(0, 3, id);
                     }
                 } else if name.starts_with("CALL capture on") {
-                    app.gc.capture_on = Some(0);
+                    if app.gc.capture_on != Some(0) { app.groove_capture_toggle(0); }
                 } else if name.starts_with("CALL capture") {
                     app.prefs.groove.capture_stem = 2;
                     app.gc.capture_len = 8;
-                    app.gc.capture_on = Some(0);
+                    if app.gc.capture_on != Some(0) { app.groove_capture_toggle(0); }
                     let ok = app.groove_capture(0, 5);
                     app.prefs.groove.capture_stem = 1;
                     app.gc.capture_len = 4;

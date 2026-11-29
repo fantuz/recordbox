@@ -34,12 +34,23 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod trace;
 pub(crate) mod diagnostics;
+mod feedback;
 mod ports;
 pub(crate) use ports::is_test_input;
 mod performance;
+mod controller_controls;
+mod keyboard;
+mod opus_controls;
+pub(crate) mod rx3_controls;
+#[cfg(test)]
+mod rx3_tests;
+#[cfg(test)]
+mod opus_tests;
 mod routing;
 #[cfg(test)]
 mod grv6_groove_tests;
+#[cfg(test)]
+mod xdj_rr_rx2_tests;
 #[cfg(test)]
 mod tempo_tests;
 #[cfg(test)]
@@ -187,7 +198,7 @@ pub fn in_class(k: Kind) -> Option<InClass> {
 pub const PARAMS: [&str; 2] = ["MidiOutInterval", "JogIndicatorInterval"];
 
 /// Outputs that follow the engine and are sent by row name (`Hub::engine_outputs`).
-pub const NAMED_OUTPUTS: [&str; 7] = ["JogPlayPauseIndicator", "JogPlayPauseIndicatorShort", "ChannelLevel", "LoadedIndicator", "GetLoopActive", "SlipStateForFlashing", "PlayingState"];
+pub const NAMED_OUTPUTS: [&str; 12] = ["JogPlayPauseIndicator", "JogPlayPauseIndicatorShort", "JogCueMarker", "ChannelLevel", "LoadedIndicator", "LoadIllumination", "GetLoopActive", "SlipStateForFlashing", "PlayingState", "TempoResetIndicator", "ReverseIndicator", "FX1BeatMultiplier"];
 
 /// Segmented controller meters use the louder channel's pre-fader linear peak
 /// as a percentage of full scale. Each light stays on above its own threshold.
@@ -227,11 +238,13 @@ pub fn input_acts(name: &str, kind: Kind) -> bool {
 
 /// recordbox drives an output row of this function (a light, a meter, the jog ring).
 pub fn output_source(name: &str) -> bool {
-    NAMED_OUTPUTS.contains(&name) || channel_segment_threshold(name).is_some() || registry().by_name(name).map(|f| act_has_led(f.act) || echo_led(f.act)).unwrap_or(false)
+    name == "JogCurrentCueIndicator" || NAMED_OUTPUTS.contains(&name) || channel_segment_threshold(name).is_some() || registry().by_name(name).map(|f| act_has_led(f.act) || echo_led(f.act)).unwrap_or(false)
 }
 
 /// An explicitly mapped output row with a source in the running application.
 pub fn output_acts(name: &str, kind: Kind) -> bool {
+    if matches!(name, "JogCueMarker" | "JogCurrentCueIndicator") { return matches!(kind, Kind::JogIndicator | Kind::JogIndicatorHiRes); }
+    if matches!(name, "FX1BeatMultiplier" | "LoadIllumination" | "TempoResetIndicator" | "ReverseIndicator") { return kind == Kind::Indicator; }
     if channel_segment_threshold(name).is_some() {
         return matches!(kind, Kind::Indicator | Kind::IndicatorHiRes);
     }
@@ -240,11 +253,29 @@ pub fn output_acts(name: &str, kind: Kind) -> bool {
     !matches!(kind, Kind::Parameter | Kind::JogTimestamp) && output_source(name)
 }
 
+pub(crate) fn mapped_input_acts(device: &str, row: &crate::midi_csv::Row) -> bool {
+    if input_acts(&row.name, row.kind) { return true; }
+    if !row.name.starts_with("CFX") { return false; }
+    let (entries, _) = crate::midi_csv::entries(row, false);
+    !entries.is_empty() && entries.iter().all(|entry| controller_controls::color_alias(device, entry).is_some())
+}
+
+pub(crate) fn mapped_output_acts(device: &str, row: &crate::midi_csv::Row) -> bool {
+    let codec = feedback::Codec::for_port(device);
+    let opus = crate::midi_csv::trial_profile(device) == Some(crate::midi_csv::TrialProfile::OpusQuad);
+    crate::midi_csv::entries(row, false).1.iter().all(|e| codec.supports(e)
+        || controller_controls::color_alias(device, e).is_some()
+        || (opus && opus_controls::native_alias(e).is_some_and(|name| output_acts(name, e.kind))))
+}
+
 /// Which value classes an action does something with (`apply`, `Hub::fast`).
 pub fn act_accepts(a: Act, c: InClass) -> bool {
     use Act as A;
     match a {
+        A::Controller(action) => action.accepts(c),
         A::Performance(action) => action.accepts(c),
+        A::Opus(action) => action.accepts(c),
+        A::Rx3(action) => action.accepts(c),
         A::SamplerVolume | A::FxUnitBeatRot(_) => matches!(c, InClass::Abs | InClass::Rel),
         A::Needle | A::Tempo | A::FxLevel(..) | A::CfxColor(_) | A::SamplerGain | A::Trim | A::Eq(_) | A::StemIsoKnob(_) | A::ChFader | A::HpMix | A::HpLevel | A::CrossFader | A::MasterLevel => c == InClass::Abs,
         A::LoopSize | A::FxReleaseType(_) | A::Browse | A::Zoom | A::LoopMoveRot => c == InClass::Rel,
@@ -259,17 +290,21 @@ pub fn act_accepts(a: Act, c: InClass) -> bool {
 
 /// Buttons whose light shows the button held (they have no state to show).
 pub fn echo_led(a: Act) -> bool {
-    act_accepts(a, InClass::Press) && !act_has_led(a) && !matches!(a, Act::Shift | Act::JogTouch | Act::DrumRelease | Act::Stub(Stub::Reverse))
+    act_accepts(a, InClass::Press) && !matches!(a, Act::Controller(action) if action.reports()) && !act_has_led(a) && !matches!(a, Act::Shift | Act::JogTouch | Act::DrumRelease | Act::DrumReleaseSelect | Act::Stub(Stub::Reverse))
 }
 
 /// The actions whose state `leds` sends to an output row.
 pub fn act_has_led(a: Act) -> bool {
     use Act as A;
     use crate::sampler_ext::SmpAct;
+    if let A::Controller(action) = a { return action.shows_state(); }
     if let A::Performance(action) = a { return action.has_led(); }
+    if let A::Opus(action) = a { return matches!(action, opus_controls::Action::DeckSelect | opus_controls::Action::LoopToggle); }
+    if let A::Rx3(action) = a { return action.has_led(); }
+    if matches!(a, A::Keyboard(_)) { return true; }
     matches!(
         a,
-        A::PlayPause | A::Cue | A::Search(_) | A::Slip | A::Quantize | A::QuantizeAll | A::MasterTempo | A::Sync | A::Master | A::KeySync | A::TempoLed(_) | A::AutoLoop | A::Loop4 | A::Reloop | A::LoopIn | A::LoopOut | A::PitchBend(_) | A::PadMode(_) | A::HotCue(_) | A::HotCueDelete(_) | A::BeatJumpPad(_) | A::BeatLoopPad(_) | A::StemPart(_) | A::StemFx(_) | A::StemSolo | A::DrumSwap(_) | A::DrumCapture | A::FxOn(..) | A::FxMode(_) | A::FxAuto(_) | A::FxTap(_) | A::FxReleaseOn(_) | A::FxAssign(..) | A::SamplerPad(..) | A::SamplerPadStop(_) | A::Smp(SmpAct::Sync | SmpAct::Master | SmpAct::Quantize | SmpAct::SeqPlay | SmpAct::SeqRec) | A::SamplerCue | A::SeqCall(..) | A::HeadCue | A::XfAssign(_) | A::StemIso | A::Panel(_) | A::Related | A::Stub(Stub::Vinyl) | A::Stub(Stub::Reverse)
+        A::PlayPause | A::Cue | A::Search(_) | A::Slip | A::Quantize | A::QuantizeAll | A::MasterTempo | A::Sync | A::Master | A::KeySync | A::TempoLed(_) | A::AutoLoop | A::Loop4 | A::Reloop | A::LoopIn | A::LoopOut | A::PitchBend(_) | A::PadMode(_) | A::HotCue(_) | A::HotCueDelete(_) | A::BeatJumpPad(_) | A::BeatLoopPad(_) | A::StemPart(_) | A::StemFx(_) | A::StemSolo | A::DrumSwap(_) | A::DrumBank(_) | A::DrumMulti(_) | A::DrumBeat(_) | A::DrumCapture | A::DrumCaptureLength | A::FxOn(..) | A::FxMode(_) | A::FxAuto(_) | A::FxTap(_) | A::FxReleaseOn(_) | A::FxAssign(..) | A::SamplerPad(..) | A::SamplerPadStop(_) | A::Smp(SmpAct::Sync | SmpAct::Master | SmpAct::Quantize | SmpAct::SeqPlay | SmpAct::SeqRec) | A::SamplerCue | A::SeqCall(..) | A::HeadCue | A::XfAssign(_) | A::StemIso | A::Panel(_) | A::Related | A::Stub(Stub::Vinyl) | A::Stub(Stub::Reverse)
     )
 }
 
@@ -307,6 +342,10 @@ pub enum Stub {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
     Performance(performance::Action),
+    Controller(controller_controls::Action),
+    Keyboard(keyboard::Action),
+    Opus(opus_controls::Action),
+    Rx3(rx3_controls::Action),
     PlayPause,
     Cue,
     TrackStart,
@@ -352,8 +391,13 @@ pub enum Act {
     StemPart(u8),
     StemFx(u8),
     DrumSwap(u8),
+    DrumBank(u8),
+    DrumMulti(bool),
+    DrumBeat(crate::groove::DrumBeat),
     DrumCapture,
+    DrumCaptureLength,
     DrumRelease,
+    DrumReleaseSelect,
     DrumGain,
     FxLevel(u8, u8),
     FxOn(u8, u8),
@@ -368,6 +412,7 @@ pub enum Act {
     FxReleaseBeat(u8, i32),
     FxReleaseOn(u8),
     FxAssign(u8, u8),
+    FxSelectTarget(u8),
     CfxColor(u8),
     CfxSelect(i32),
     SamplerPad(u8, bool),
@@ -390,6 +435,7 @@ pub enum Act {
     StemIso,
     StemIsoKnob(u8),
     Browse,
+    BrowseRefresh,
     BrowseStep(i32),
     Forward,
     Back,
@@ -545,6 +591,16 @@ fn build_registry() -> Vec<Func> {
         add(t, "STEMS", &format!("Drum Swap {number} Play/Stop"), &format!("DrumSwap{number}"), b, true, A::DrumSwap(slot));
     }
     add(t, "STEMS", "Drum Capture On/Off", "DrumSwapCapture", b, true, A::DrumCapture);
+    add(t, "STEMS", "Drum Capture Length", "DrumSwapCaptureLength", b, true, A::DrumCaptureLength);
+    add(t, "STEMS", "Drum Swap Bank A", "DrumSwapBankA", b, true, A::DrumBank(0));
+    add(t, "STEMS", "Drum Swap Bank B", "DrumSwapBankB", b, true, A::DrumBank(1));
+    add(t, "STEMS", "Drum Swap Single", "DrumSwapSingle", b, true, A::DrumMulti(false));
+    add(t, "STEMS", "Drum Swap Multi", "DrumSwapMulti", b, true, A::DrumMulti(true));
+    for (denominator, suffix, label) in [(8, "1_8", "1/8"), (4, "1_4", "1/4"), (2, "1_2", "1/2"), (1, "1", "1")] {
+        for (name, beat) in [("Roll", crate::groove::DrumBeat::Roll(denominator)), ("Trans", crate::groove::DrumBeat::Trans(denominator))] {
+            add(t, "STEMS", &format!("Drum {name} {label}"), &format!("Drum{name}{suffix}"), b, true, A::DrumBeat(beat));
+        }
+    }
     add(t, "STEMS", "Drum Swap Gain", "DrumSwapGain", T_KNOB14, true, A::DrumGain);
 
     // ---- PAD
@@ -613,6 +669,7 @@ fn build_registry() -> Vec<Func> {
     // ---- FX
     let t = Tab::Fx;
     add(t, "STEMS", "Drum Release FX", "DrumReleaseFx", b, true, A::DrumRelease);
+    add(t, "STEMS", "Select Drum Release FX", "DrumReleaseFxSelect", b, true, A::DrumReleaseSelect);
     for u in 0..2u8 {
         let cat: &'static str = if u == 0 { "FX1" } else { "FX2" };
         for s in 0..3u8 {
@@ -704,6 +761,7 @@ fn build_registry() -> Vec<Func> {
     // ---- BROWSE
     let t = Tab::Browse;
     add(t, "", "Browse", "Browse", rot, false, A::Browse);
+    add(t, "", "Refresh Browser", "BrowseRefresh", b, false, A::BrowseRefresh);
     add(t, "", "Browse Up", "BrowseUp", b, false, A::BrowseStep(-1));
     add(t, "", "Browse Down", "BrowseDown", b, false, A::BrowseStep(1));
     add(t, "", "BrowseForward", "Forward", b, false, A::Forward);
@@ -784,7 +842,14 @@ fn build_registry() -> Vec<Func> {
         }
         add(t, "", "", &format!("{cat}Assign.MASTER"), b, false, A::FxAssignHold(u, crate::fx::MASTER as u8));
     }
+    for (_, name, target) in GRV6_FX_SELECTOR {
+        add(t, "", "", name, b, false, A::FxSelectTarget(target));
+    }
+    rx3_controls::register(&mut add);
+    controller_controls::register(&mut add);
     performance::register(&mut add);
+    keyboard::register(&mut add);
+    opus_controls::register(&mut add);
     v
 }
 
@@ -836,6 +901,8 @@ pub struct Snapshot {
     pub active: u8,
     pub decks: [DeckSnap; 4],
     pub curve: u8,
+    pub hardware_crossfader: Option<crate::audio::HardwareCrossfader>,
+    pub performance_crossfader_curve: u8,
     /// The sampler: the bank, how many pads it has, which are loaded, and whether pads play
     /// (the sequencer's MUTE / ERASE modes give them another meaning).
     pub bank: u8,
@@ -849,7 +916,7 @@ pub struct Snapshot {
 
 impl Default for Snapshot {
     fn default() -> Snapshot {
-        Snapshot { perf: true, count: 2, active: 0, decks: [DeckSnap::default(); 4], curve: 1, bank: 0, smp_pads: 16, smp_loaded: 0, smp_plain: true, velocity_curve: 3, takeover_eq_iso: false, rpm45: false }
+        Snapshot { perf: true, count: 2, active: 0, decks: [DeckSnap::default(); 4], curve: 1, hardware_crossfader: None, performance_crossfader_curve: 16, bank: 0, smp_pads: 16, smp_loaded: 0, smp_plain: true, velocity_curve: 3, takeover_eq_iso: false, rpm45: false }
     }
 }
 
@@ -878,6 +945,7 @@ struct NamedRows {
     last: HashMap<u16, u16>,
     jog_interval: Duration,
     last_ring: [Option<Instant>; 5],
+    loads: [feedback::LoadPulse; 5],
 }
 
 impl NamedRows {
@@ -896,12 +964,20 @@ struct OutState {
     blink: Blinker,
     /// Blinking codes: the entry to light and its priority.
     blinking: HashMap<u16, (Entry, i32)>,
+    /// Neutral packets for the native lamps/displays this connection actually drove.
+    /// Retain an old profile's rows until the connected output has been released.
+    clear_on_close: std::collections::BTreeMap<u16, feedback::Packets>,
     link: ports::FeedbackLink,
 }
 
 impl OutState {
-    fn feedback(&mut self, entry: &Entry, value: u16) {
-        if let Some((first, second)) = crate::midi_map::named_messages(entry, value) {
+    fn feedback(&mut self, codec: feedback::Codec, entry: &Entry, value: u16, neutral: u16) {
+        if let Some((first, second)) = codec.messages(entry, value) {
+            if codec.native() && value != neutral {
+                if let Some(offs) = codec.messages(entry, neutral) {
+                    self.clear_on_close.insert(entry.code, offs);
+                }
+            }
             self.queue.push(first, entry.opts.priority);
             if let Some(low) = second {
                 self.queue.push(low, entry.opts.priority);
@@ -909,13 +985,13 @@ impl OutState {
         }
     }
 
-    fn led(&mut self, map: &MidiMap, entry: &Entry, value: u8) {
+    fn led(&mut self, codec: feedback::Codec, map: &MidiMap, entry: &Entry, value: u8) {
         let value = if entry.kind == Kind::IndicatorHiRes {
             u16::from(value) * 129
         } else {
             u16::from(map.led_message(entry, value)[2])
         };
-        self.feedback(entry, value);
+        self.feedback(codec, entry, value, u16::from(map.led_message(entry, 0)[2]));
     }
 }
 
@@ -929,6 +1005,7 @@ struct MappingSource {
 pub struct Device {
     pub name: String,
     input_id: String,
+    feedback: feedback::Codec,
     pub map: Mutex<MidiMap>,
     /// A trial temporarily replaces only this connected port's map.
     profile_original: Mutex<Option<MidiMap>>,
@@ -954,6 +1031,9 @@ pub struct Device {
     scan: Mutex<[Scan; 4]>,
     /// Last Load press per deck (the DDJ-400 family's double press = Instant Doubles).
     load_at: Mutex<[Option<Instant>; 4]>,
+    controller_reports: Mutex<controller_controls::Reports>,
+    /// Current physical layer on each OPUS side, 1/3 left and 2/4 right.
+    opus_layers: [AtomicU8; 2],
     in_conn: Mutex<Option<midir::MidiInputConnection<()>>>,
     pub received: AtomicU64,
     pub sent: AtomicU64,
@@ -975,6 +1055,7 @@ impl Device {
         let dev = Arc::new(Self {
             name: name.to_string(),
             input_id,
+            feedback: feedback::Codec::for_port(name),
             map: Mutex::new(map),
             profile_original: Mutex::new(None),
             factory,
@@ -987,12 +1068,14 @@ impl Device {
             out_index: Mutex::new(HashMap::new()),
             leds: Mutex::new(HashMap::new()),
             named: Mutex::new(NamedRows::default()),
-            out: Mutex::new(OutState { queue: OutQueue::default(), blink: Blinker::default(), blinking: HashMap::new(), link: ports::FeedbackLink::Idle }),
+            out: Mutex::new(OutState { queue: OutQueue::default(), blink: Blinker::default(), blinking: HashMap::new(), clear_on_close: Default::default(), link: ports::FeedbackLink::Idle }),
             out_cv: Condvar::new(),
             interval_ms: AtomicU64::new(1),
             jog: Mutex::new(std::array::from_fn(|_| Platter::new(cpr))),
             scan: Mutex::new(Default::default()),
             load_at: Mutex::new([None; 4]),
+            controller_reports: Mutex::new(Default::default()),
+            opus_layers: [AtomicU8::new(1), AtomicU8::new(2)],
             in_conn: Mutex::new(None),
             received: AtomicU64::new(0),
             sent: AtomicU64::new(0),
@@ -1009,20 +1092,41 @@ impl Device {
 
     fn reindex_map(&self, m: &mut MidiMap, offs: &[([u8; 3], i32)]) {
         let reg = registry();
-        m.tag_inputs(|n| reg.tag(n));
+        m.tag_inputs(|name| reg.tag(name));
+        for input in m.inputs.iter_mut().flatten().filter(|input| input.tag == 0) {
+            if let Some(alias) = controller_controls::color_alias(&self.name, &input.e) { input.tag = reg.tag(alias); }
+        }
+        let opus = crate::midi_csv::trial_profile(&self.name) == Some(crate::midi_csv::TrialProfile::OpusQuad);
+        if opus {
+            for input in m.inputs.iter_mut().flatten() {
+                if let Some(name) = opus_controls::native_alias(&input.e) { input.tag = reg.tag(name); }
+            }
+        }
+        if crate::midi_csv::trial_profile(&self.name) == Some(crate::midi_csv::TrialProfile::Grv6) {
+            // A native GRV6 file names the selector positions like momentary assign buttons.
+            // A learned button on a different wire keeps its original action.
+            for input in m.inputs.iter_mut().flatten().filter(|i| i.e.kind == Kind::Button && i.e.deck == 0) {
+                if let Some(&(_, name, _)) = GRV6_FX_SELECTOR.iter().find(|&&(code, _, target)|
+                    code == input.e.code && reg.get(input.tag).is_some_and(|f| f.act == Act::FxAssignHold(0, target))) {
+                    input.tag = reg.tag(name);
+                }
+            }
+        }
         let mut idx: HashMap<(u32, u8), Vec<Entry>> = HashMap::new();
         let mut named = NamedRows::default();
-        if let Some(ms) = m.params.get("JogIndicatorInterval").copied().filter(|ms| (1..=1000).contains(ms)) {
+        if let Some(ms) = m.params.get("JogIndicatorInterval").copied().filter(|ms| (1..=1000).contains(ms))
+            .or_else(|| self.feedback.native().then_some(16)) {
             named.jog_interval = Duration::from_millis(ms as u64);
         }
         for o in &m.outputs {
-            let tag = reg.tag(&o.name);
-            if !output_acts(&o.name, o.kind) { continue; }
+            let alias = opus.then(|| opus_controls::native_alias(o)).flatten().or_else(|| controller_controls::color_alias(&self.name, o));
+            let tag = reg.tag(alias.unwrap_or(&o.name));
+            if alias.is_none() && !self.feedback.supports(o) { continue; }
             // A deck's segmented and continuous meters share one update and queue lock.
             let group = if channel_segment_threshold(&o.name).is_some() {
                 Some("ChannelLevel")
             } else {
-                NAMED_OUTPUTS.iter().copied().find(|&name| o.name == name)
+                self.feedback.named_alias(o).or_else(|| NAMED_OUTPUTS.iter().copied().find(|&name| o.name == name))
             };
             if let Some(name) = group {
                 named.entries.entry((name, o.deck)).or_default().push(o.clone());
@@ -1070,6 +1174,8 @@ impl Device {
         drop(source);
         if self.profile_trial_active() { origins.push("temporary controller profile".into()); }
         if origins.is_empty() { origins.push("MIDI Learn only".into()); }
+        let reports = self.controller_reports.lock().summary();
+        if !reports.is_empty() { origins.push(reports); }
         let map = self.map.lock();
         format!("{}; {} input codes, {} output rows, {} rejected", origins.join(" + "), map.live_inputs().count(), map.outputs.len(), map.rejected)
     }
@@ -1111,9 +1217,9 @@ impl Device {
                     out.blink.start(e.code, e.opts.blink, interval);
                     out.blinking.insert(e.code, (e.clone(), e.opts.priority));
                 }
-                Led::On => out.led(&map, &e, 127),
-                Led::Off => out.led(&map, &e, 0),
-                Led::Value(v) => out.led(&map, &e, v),
+                Led::On => out.led(self.feedback, &map, &e, 127),
+                Led::Off => out.led(self.feedback, &map, &e, 0),
+                Led::Value(v) => out.led(self.feedback, &map, &e, v),
             }
         }
         drop(out);
@@ -1123,24 +1229,33 @@ impl Device {
     /// Send a value to the outputs of a row by its name (rows the function registry does
     /// not have: the jog ring, the channel level meters, the loaded indicator). `value` gets
     /// the row and returns the value to send; a value equal to the last one sent is not sent.
-    /// 14-bit rows (IndicatorHiRes, JogIndicatorHiRes) are sent as rekordbox's
-    /// `MidiData::getLongMessage` 0x10132107c builds them: the upper seven bits on the code,
-    /// the lower seven on the code + 0x10.
+    /// 14-bit rows queue both CCs using the destination device's protocol.
     fn set_named(&self, name: &'static str, deck: u8, value: impl Fn(&Entry) -> u16) {
-        let mut named = self.named.lock();
-        let NamedRows { entries, last, .. } = &mut *named;
+        self.send_named(&mut self.named.lock(), name, deck, value);
+    }
+
+    fn send_named(&self, named: &mut NamedRows, name: &'static str, deck: u8, value: impl Fn(&Entry) -> u16) {
+        let NamedRows { entries, last, .. } = named;
         let Some(rows) = entries.get(&(name, deck)) else { return };
         let mut out = self.out.lock();
         let mut sent = false;
         for entry in rows {
             let value = value(entry);
             if last.get(&entry.code) != Some(&value) {
-                out.feedback(entry, value);
+                out.feedback(self.feedback, entry, value, self.feedback.idle_value(entry));
                 last.insert(entry.code, value);
                 sent = true;
             }
         }
         if sent { self.out_cv.notify_one(); }
+    }
+
+    fn load_illumination(&self, deck: u8, visible: bool, state: &feedback::Deck, now: Instant) {
+        let mut named = self.named.lock();
+        if !named.entries.contains_key(&("LoadIllumination", deck)) { return; }
+        if let Some(value) = named.loads[usize::from(deck)].update(visible, state.audio.as_ref(), now) {
+            self.send_named(&mut named, "LoadIllumination", deck, |_| value);
+        }
     }
 
     /// Forget destination-specific output state while preserving current input holds and
@@ -1153,14 +1268,16 @@ impl Device {
         let mut out = self.out.lock();
         named.last.clear();
         named.last_ring = [None; 5];
+        named.loads = Default::default();
         out.blink = Blinker::default();
         out.blinking.clear();
         out.queue = OutQueue::default();
+        out.clear_on_close.clear();
         let echoes = |tag| registry().get(tag).is_some_and(|f| echo_led(f.act));
         leds.retain(|(tag, _), _| echoes(*tag));
         for (key, rows) in index.iter().filter(|((tag, _), _)| echoes(*tag)) {
             let state = *leds.entry(*key).or_insert(Led::Off);
-            for row in rows { out.led(&map, row, if state == Led::On { 127 } else { 0 }); }
+            for row in rows { out.led(self.feedback, &map, row, if state == Led::On { 127 } else { 0 }); }
         }
         out.link = ports::FeedbackLink::Open(endpoint);
         self.output_ready.store(true, Relaxed);
@@ -1185,11 +1302,11 @@ impl Device {
         let Some((key, port)) = desired else { return };
         let Some(lease) = claims.acquire(key) else { return };
         let Ok(output) = midir::MidiOutput::new("recordbox") else { return };
-        let Ok(conn) = output.connect(port, "recordbox-out") else { return };
+        let Ok(mut conn) = output.connect(port, "recordbox-out") else { return };
         self.seed_output(key.clone());
         let device = self.clone();
         let thread = std::thread::Builder::new().name(format!("midi-out {}", self.name)).spawn(move || {
-            device.run_output(conn); // Drops the old OS handle before any input may reopen it.
+            device.run_output(move |packet| conn.send(packet)); // Drops the old handle before releasing the lease.
             drop(lease);
             device.output_closed();
         });
@@ -1202,12 +1319,25 @@ impl Device {
     }
 
     /// The output thread: one message per `MidiOutInterval`, and the 50 ms blink tick.
-    fn run_output(&self, mut connection: midir::MidiOutputConnection) {
+    fn run_output(&self, mut send: impl FnMut(&[u8; 3]) -> Result<(), midir::SendError>) {
         let tick = Duration::from_millis(50);
         let mut next_tick = Instant::now() + tick;
         loop {
             let mut out = self.out.lock();
-            if !self.alive.load(Relaxed) || !matches!(out.link, ports::FeedbackLink::Open(_)) { return; }
+            if !self.alive.load(Relaxed) || !matches!(out.link, ports::FeedbackLink::Open(_)) {
+                let clear = std::mem::take(&mut out.clear_on_close);
+                drop(out);
+                // Only this retiring output owns this handle and its lease. A physical
+                // unplug can already have invalidated it; never retry on a replacement.
+                for (first, second) in clear.into_values() {
+                    for packet in std::iter::once(first).chain(second) {
+                        if send(&packet).is_err() { return; }
+                        self.sent.fetch_add(1, Relaxed);
+                        std::thread::sleep(Duration::from_millis(self.interval_ms.load(Relaxed).clamp(1, 16)));
+                    }
+                }
+                return;
+            }
             if Instant::now() >= next_tick {
                 next_tick = Instant::now() + tick;
                 let changes = out.blink.tick();
@@ -1215,7 +1345,7 @@ impl Device {
                     if let Some(map) = self.map.try_lock() {
                         for (code, on) in changes {
                             if let Some((e, _)) = out.blinking.get(&code).cloned() {
-                                out.led(&map, &e, if on { 127 } else { 0 });
+                                out.led(self.feedback, &map, &e, if on { 127 } else { 0 });
                             }
                         }
                     }
@@ -1223,14 +1353,19 @@ impl Device {
             }
             match out.queue.pop() {
                 Some(msg) => {
+                    // Reserve both halves before unlocking. A newer jog position can
+                    // replace the next pair while the output worker is pacing this one.
+                    let low = self.feedback.paired_lsb(msg).and_then(|cc| out.queue.pop_if_address(msg[0], cc));
                     drop(out);
-                    if let Err(error) = connection.send(&msg) {
-                        trace::record(|| format!("PORT [{}] feedback send failed: {error}", self.name));
-                        return;
+                    for msg in std::iter::once(msg).chain(low) {
+                        if let Err(error) = send(&msg) {
+                            trace::record(|| format!("PORT [{}] feedback send failed: {error}", self.name));
+                            return;
+                        }
+                        self.sent.fetch_add(1, Relaxed);
+                        trace::record(|| format!("OUT [{}] {:02X} {:02X} {:02X}", self.name, msg[0], msg[1], msg[2]));
+                        std::thread::sleep(Duration::from_millis(self.interval_ms.load(Relaxed).clamp(1, 16)));
                     }
-                    self.sent.fetch_add(1, Relaxed);
-                    trace::record(|| format!("OUT [{}] {:02X} {:02X} {:02X}", self.name, msg[0], msg[1], msg[2]));
-                    std::thread::sleep(Duration::from_millis(self.interval_ms.load(Relaxed).clamp(1, 16)));
                 }
                 None if out.blinking.is_empty() => {
                     self.out_cv.wait(&mut out);
@@ -1377,6 +1512,7 @@ pub struct Hub {
 }
 
 struct Preview {
+    gate_latch: bool,
     audio: std::sync::Weak<crate::audio::Decoded>,
     return_frame: Option<f64>,
 }
@@ -1645,7 +1781,7 @@ impl Hub {
             self.wake();
             return;
         }
-        let (event, peer) = {
+        let (event, peer, rx3_transition) = {
             let mut map = dev.map.lock();
             let event = map.handle(&msg, t_ms);
             trace::record(|| {
@@ -1655,10 +1791,14 @@ impl Hub {
                 let deck = row.map(|r| r.deck).unwrap_or_default();
                 format!("IN [{}] {status:02X} {key:02X} {value:02X} -> {name} deck {deck}", dev.name)
             });
-            let Some(event) = event else { return };
-            let peer = map.dual_event(&event);
-            (event, peer)
+            let rx3 = rx3_controls::Transition::from_wire(&map, msg, event);
+            let peer = event.and_then(|event| map.dual_event(&event));
+            (event, peer, rx3)
         };
+        if let Some(transition) = rx3_transition {
+            transition.apply(self, &mut route, dev);
+        }
+        let Some(event) = event else { return };
         self.dispatch(&mut route, dev, event);
         if let Some(peer) = peer {
             self.dispatch(&mut route, dev, peer);
@@ -1666,8 +1806,14 @@ impl Hub {
     }
 
     fn dispatch(&self, route: &mut Routing, dev: &Arc<Device>, mut ev: Event) {
-        let Some(f) = registry().get(ev.tag) else { return };
+        let Some(mut f) = registry().get(ev.tag) else { return };
         if !route.performance && !routing::browsing(f.act) { return; }
+        if matches!(ev.val, Val::On(true, _)) {
+            if let Some(name) = opus_controls::shifted(f.act).filter(|_| route.opus_shift(dev, ev.deck)) {
+                ev.tag = registry().tag(name);
+                f = registry().get(ev.tag).expect("registered OPUS modifier");
+            }
+        }
         // A stateless button echoes its press on the originating controller. Other
         // controllers may hold the same button and release it independently.
         if echo_led(f.act) {
@@ -1695,6 +1841,12 @@ impl Hub {
             let Some(step) = ev.val.needle_step() else { return };
             ev.deck = n as u8 + 1;
             ev.val = Val::Needle { step, held: route.jog_held(ev.deck) };
+        }
+        if let Act::Rx3(action) = f.act {
+            if !action.route(self, route, dev, &mut ev) { return; }
+        }
+        if let Act::Opus(action) = f.act {
+            if !action.route(self, route, dev, &mut ev) { return; }
         }
         if routing::momentary(f.act) {
             if !f.per_deck {
@@ -1746,6 +1898,9 @@ impl Hub {
         if self.cue_preview[n].lock().take().is_some_and(|p| p.belongs_to(&s)) {
             return;
         }
+        if let Some(preview) = self.hot_preview[n].lock().as_mut().filter(|p| p.belongs_to(&s)) {
+            if preview.gate_latch && preview.return_frame.take().is_some() { return; }
+        }
         s.playing = !s.playing;
     }
 
@@ -1773,7 +1928,7 @@ impl Hub {
             true
         } else if (s.pos / sr - cue).abs() < 0.01 {
             if !self.playback_enabled { return true; }
-            *preview = Some(Preview { audio: Arc::downgrade(audio), return_frame: Some(cue * sr) });
+            *preview = Some(Preview { gate_latch: false, audio: Arc::downgrade(audio), return_frame: Some(cue * sr) });
             s.playing = true;
             true
         } else {
@@ -1784,6 +1939,10 @@ impl Hub {
     /// A hot cue pad pressed or released. False: the slot is empty, so the press stores a
     /// hot cue (the interface does that).
     pub fn hot_cue(&self, n: usize, slot: usize, down: bool) -> bool {
+        self.hot_cue_mode(n, slot, down, false)
+    }
+
+    fn hot_cue_mode(&self, n: usize, slot: usize, down: bool, force_gate: bool) -> bool {
         let hot = self.snap.lock().decks[n].hot.get(slot).copied().flatten();
         let mut s = self.decks[n].lock();
         let mut preview = self.hot_preview[n].lock();
@@ -1803,7 +1962,7 @@ impl Hub {
         let Some((start, end)) = hot else { return false };
         let sr = audio.sr as f64;
         if !preview.as_ref().is_some_and(|p| p.belongs_to(&s)) {
-            *preview = Some(Preview { audio: Arc::downgrade(audio), return_frame: None });
+            *preview = Some(Preview { gate_latch: force_gate, audio: Arc::downgrade(audio), return_frame: None });
         }
         self.pads_down[n].store(1, Relaxed);
         // SLIP on a playing deck: the cue sounds while the pad is held.
@@ -1817,7 +1976,7 @@ impl Hub {
         }
         if self.playback_enabled && !s.playing {
             // (Gate Cue: held, it plays and returns; off, it plays on.)
-            if crate::prefs_bridge::GATE_CUE.load(Relaxed) {
+            if force_gate || crate::prefs_bridge::GATE_CUE.load(Relaxed) {
                 if let Some(held) = preview.as_mut() { held.return_frame = Some(start * sr); }
             }
             s.playing = true;
@@ -1866,9 +2025,12 @@ impl Hub {
                 }
             }
             Param::CrossFader => {
-                let g = crate::audio::crossfader_gains(pos);
+                let g = crate::audio::performance_crossfader_gains(pos, snap.hardware_crossfader);
+                let routed = crate::audio::routed_crossfader_gains(pos, snap.hardware_crossfader, snap.performance_crossfader_curve);
                 for i in 0..(snap.count as usize).min(4) {
-                    self.decks[i].lock().fader = match snap.decks[i].assign {
+                    let mut s = self.decks[i].lock();
+                    if s.dk.route != 255 { s.dk.xf = [routed.0, routed.1]; }
+                    s.fader = match snap.decks[i].assign {
                         1 => g.0,
                         2 => g.1,
                         _ => 1.0,
@@ -1948,6 +2110,12 @@ impl Hub {
         let release = matches!(val, Val::On(false, _));
         let over = |p: Param, v: f32| self.overlay.lock().push_back((n as u8, p, v, seq));
         match f.act {
+            Act::DrumBeat(beat) if self.playback_enabled && (press || release) => {
+                crate::groove::midi_hold(n, crate::groove::DrumHold::Beat(beat), press, (self.born, seq))
+            }
+            Act::DrumRelease if self.playback_enabled && (press || release) => {
+                crate::groove::midi_hold(n, crate::groove::DrumHold::Release, press, (self.born, seq))
+            }
             Act::PlayPause => {
                 if press {
                     self.play_pause(n);
@@ -1959,6 +2127,10 @@ impl Hub {
                 let done = if press || release { self.cue(n, press) } else { true };
                 self.transport_leds(n);
                 done
+            }
+            Act::Rx3(rx3_controls::Action::Gate(slot)) => {
+                if press || release { self.hot_cue_mode(n, usize::from(slot), press, true); }
+                true
             }
             Act::HotCue(slot) => {
                 if press || release {
@@ -2068,11 +2240,9 @@ impl Hub {
 
     /// The outputs that follow the engine alone, sent from the interface every frame and,
     /// while it draws no frames, from the hub's own thread: PLAY / CUE, the jog ring
-    /// (`JogPlayPauseIndicator(Short)`, a `JogIndicator` row: `Min + Max * angle / 360`,
-    /// `MidiJogIndicator::setLongValue` 0x101324334; the platter turns at 33 1/3 rpm), the
-    /// channel level meter (`ChannelLevel`, an `Indicator` row: `max(L, R) * 100`,
-    /// `ChannelLevelDeviceUnit::timerCallback` 0x1000d5ca0, here the deck's level before the
-    /// faders as the engine meters it) and `LoadedIndicator` (127 loaded, 0 empty: not traced).
+    /// and current-cue marker from the deck position, the channel meter from its pre-fader
+    /// peak, and the transport indicators from the engine. The device codec supplies the
+    /// physical values where the manufacturer publishes a specific display format.
     pub fn engine_outputs(&self) {
         let devs: Vec<Arc<Device>> = self.devices.lock().iter().filter(|d| d.has_output()).cloned().collect();
         if devs.is_empty() {
@@ -2080,41 +2250,29 @@ impl Hub {
         }
         let snap = *self.snap.lock();
         let now = Instant::now();
-        for n in 0..snap.count.min(4) as usize {
-            self.transport_leds(n);
-            let (loaded, angle, level, looping, slipping, playing) = {
-                let s = self.decks[n].lock();
-                let (looping, slipping, playing) = (s.loop_range.is_some(), s.slip && s.slip_pos.is_some(), s.playing);
-                match s.audio.as_ref() {
-                    Some(a) => {
-                        let secs = s.pos / a.sr.max(1) as f64;
-                        let rpm = if snap.rpm45 { 45.0 } else { 100.0 / 3.0 };
-                        let turn = (secs * rpm * 6.0).rem_euclid(360.0);
-                        (true, turn as i32, s.peak[0].max(s.peak[1]), looping, slipping, playing)
-                    }
-                    None => (false, 360, 0.0, false, false, false),
-                }
+        for n in 0..4 {
+            let visible = n < usize::from(snap.count);
+            let state = if visible {
+                self.transport_leds(n);
+                feedback::Deck::read(&self.decks[n].lock(), snap.decks[n], snap.rpm45)
+            } else {
+                feedback::Deck::default()
             };
             for d in &devs {
+                if !visible && !d.feedback.native() { continue; }
+                if d.feedback.native() { d.load_illumination(n as u8 + 1, visible, &state, now); }
                 for deck in [n as u8 + 1, if n as u8 == snap.active { 0 } else { 255 }] {
                     if deck == 255 {
                         continue;
                     }
-                    if d.named.lock().due(deck, now) {
-                        for name in ["JogPlayPauseIndicator", "JogPlayPauseIndicatorShort"] {
-                            d.set_named(name, deck, |e| match e.kind {
-                                Kind::JogIndicatorHiRes | Kind::IndicatorHiRes => crate::midi_map::jog_ring14(angle, &e.opts),
-                                _ => u16::from(crate::midi_map::jog_ring(angle, &e.opts)),
-                            });
+                    if !state.loaded || d.named.lock().due(deck, now) {
+                        for (name, pos) in [("JogPlayPauseIndicator", state.angle), ("JogPlayPauseIndicatorShort", state.angle), ("JogCueMarker", state.cue_angle)] {
+                            d.set_named(name, deck, |e| d.feedback.jog(e, pos));
                         }
                     }
-                    d.set_named("ChannelLevel", deck, |e| channel_meter_value(e, level));
-                    for (name, on) in [("LoadedIndicator", loaded), ("GetLoopActive", looping), ("SlipStateForFlashing", slipping), ("PlayingState", playing)] {
-                        d.set_named(name, deck, |e| match (on, e.kind) {
-                            (false, _) => 0,
-                            (true, Kind::IndicatorHiRes | Kind::JogIndicatorHiRes) => 16383,
-                            _ => 127,
-                        });
+                    d.set_named("ChannelLevel", deck, |e| d.feedback.meter(e, state.level));
+                    for (name, on) in [("LoadedIndicator", state.loaded), ("GetLoopActive", state.looping), ("SlipStateForFlashing", state.slipping), ("PlayingState", state.playing), ("TempoResetIndicator", state.original_tempo), ("ReverseIndicator", state.reverse)] {
+                        d.set_named(name, deck, |e| d.feedback.switch(e, on));
                     }
                 }
             }
@@ -2226,6 +2384,7 @@ fn jog_scratch(hub: &Hub, n: usize, out: JogOut, input: JogInput) {
 
 /// MIDI state of the app (a field of `App`).
 pub struct MidiState {
+    controller: controller_controls::State,
     pub hub: Option<Arc<Hub>>,
     rx: Option<crossbeam_channel::Receiver<UiEvent>>,
     /// The CoreMIDI client made on the main thread, kept so that port changes are noticed.
@@ -2236,6 +2395,7 @@ pub struct MidiState {
     pub paused_inputs: Vec<String>,
     /// Instant Doubles asked for: (deck, source deck), waiting for the track to be read.
     pending_double: Option<(u8, u8)>,
+    opus_called_memory: [Option<(i64, i64)>; 4],
     /// What the stubs were last asked (for the features other parts are building).
     pub stub_log: Vec<String>,
     /// Software targets that the physical faders have already been compared with.
@@ -2248,11 +2408,12 @@ pub struct MidiState {
     pub(crate) drum_release: [bool; crate::groove::DECKS],
     /// FX1 / FX2 TapBeatWithLongPress held since (a second makes it AUTO).
     tap_held: [Option<Instant>; 2],
+    rx3: rx3_controls::State,
 }
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { hub: None, rx: None, _keeper: None, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2] }
+        MidiState { controller: Default::default(), hub: None, rx: None, _keeper: None, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], rx3: Default::default() }
     }
 }
 
@@ -2361,7 +2522,7 @@ fn snapshot(app: &App) -> Snapshot {
             loaded |= 1 << p;
         }
     }
-    Snapshot { perf: app.performance(), count, active: app.px.active, decks, curve: app.prefs.ch_fader_curve, bank, smp_pads: pads as u8, smp_loaded: loaded, smp_plain: app.px.sampler.seq_mode == 0, velocity_curve: app.prefs.sampler.velocity_curve, takeover_eq_iso: app.prefs.midi.takeover_eq_iso, rpm45: app.prefs.midi.jog_45rpm }
+    Snapshot { perf: app.performance(), count, active: app.px.active, decks, curve: app.prefs.ch_fader_curve, hardware_crossfader: app.px.hardware_crossfader, performance_crossfader_curve: crate::automix::curve_override(app).unwrap_or(app.prefs.deck.crossfader_curve), bank, smp_pads: pads as u8, smp_loaded: loaded, smp_plain: app.px.sampler.seq_mode == 0, velocity_curve: app.prefs.sampler.velocity_curve, takeover_eq_iso: app.prefs.midi.takeover_eq_iso, rpm45: app.prefs.midi.jog_45rpm }
 }
 
 /// The first connection to the system's MIDI server takes about half a second. It is made
@@ -2400,6 +2561,7 @@ impl MidiState {
 
 /// Deliver controller events and refresh their feedback once per frame.
 pub fn poll(app: &mut App) {
+    rx3_controls::refresh_fx(app);
     if !app.midi.started {
         if std::env::var("PREPDECK_MIDI").as_deref() == Ok("off") {
             app.midi.started = true;
@@ -2461,6 +2623,10 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
             UiEvent::Ports { removed, paused } => {
                 if paused.iter().any(|name| !app.midi.paused_inputs.contains(name)) {
                     app.toast_err(format!("MIDI input paused for controllers with conflicting port names ({}). Disconnect one or give their inputs distinct names.", paused.join(", ")));
+                }
+                if app.midi.controller.curve_source.as_ref().is_some_and(|name| removed.contains(name)) {
+                    app.px.hardware_crossfader = None;
+                    app.midi.controller.curve_source = None;
                 }
                 app.midi.paused_inputs = paused;
                 app.midi.devices = hub.devices.lock().iter().map(|d| d.name.clone()).collect();
@@ -2554,9 +2720,13 @@ fn browse_step(app: &mut App, value: i32, encoder: bool) {
         Some(cur) => cur as i64 + step * i64::from(groups),
         None => step * i64::from(groups - 1),
     }.clamp(0, app.list.len() as i64 - 1) as usize;
-    app.set_anchor(next);
+    select_browse_row(app, next);
+}
+
+fn select_browse_row(app: &mut App, row: usize) {
+    app.set_anchor(row);
     app.selected.clear();
-    app.selected.insert(app.list[next]);
+    app.selected.insert(app.list[row]);
     app.scroll_to_selected = true;
 }
 
@@ -2624,17 +2794,36 @@ fn finish_double(app: &mut App) {
 /// the engine side.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64) {
+    if let Act::Rx3(action) = f.act {
+        if action.handle_report(app, device, deck, val) { return; }
+    }
     let press = matches!(val, Val::On(true, _));
     let release = matches!(val, Val::On(false, _));
     let rel = if let Val::Rel(n) = val { n } else { 0 };
     let unit = val.unit();
     // A lever's release belongs to its original deck, even after a layout change
     // hides that deck or the user closes the Groove Circuit panel.
-    if f.act == Act::DrumRelease && release {
-        if let Some(held) = deck.checked_sub(1).and_then(|n| app.midi.drum_release.get_mut(usize::from(n))) {
-            *held = false;
+    if release && (1..=4).contains(&deck) {
+        let n = usize::from(deck - 1);
+        match f.act {
+            Act::DrumRelease => {
+                app.midi.drum_release[n] = false;
+                if !fast_done { crate::groove::midi_hold(n, crate::groove::DrumHold::Release, false, (hub.born, seq)); }
+                return;
+            }
+            Act::DrumBeat(beat) => {
+                if !fast_done { crate::groove::midi_hold(n, crate::groove::DrumHold::Beat(beat), false, (hub.born, seq)); }
+                return;
+            }
+            Act::DrumCaptureLength => { app.gc.capture_length_held[n] = false; return; }
+            _ => {}
         }
-        return;
+    }
+    if let Act::Controller(action) = f.act {
+        if action.reports() {
+            action.record(hub, device, deck, val);
+            if !app.performance() { return; }
+        }
     }
     // Controllers act in PERFORMANCE mode; browsing works in both.
     if !app.performance() && !routing::browsing(f.act) {
@@ -2650,7 +2839,11 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
     };
     let ni = n as usize;
     match f.act {
+        Act::Controller(action) => action.apply(app, device, n, val),
         Act::Performance(action) => action.apply(app, n, val),
+        Act::Keyboard(action) => action.apply(app, n, val),
+        Act::Opus(action) => action.apply(app, n, val),
+        Act::Rx3(action) => action.apply(app, hub, device, n, val, fast_done),
         Act::PlayPause => {
             if press {
                 if fast_done {
@@ -2956,9 +3149,37 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
                 app.groove_capture_toggle(n);
             }
         }
+        Act::DrumBank(bank) => {
+            if press && app.groove_visible() && !app.deck_options.disable_play {
+                app.groove_set_bank(ni, bank);
+            }
+        }
+        Act::DrumMulti(multi) => {
+            if press && app.groove_visible() && !app.deck_options.disable_play {
+                app.groove_set_multi(ni, multi);
+            }
+        }
+        Act::DrumBeat(beat) => {
+            if press && !fast_done && app.groove_visible() && !app.deck_options.disable_play {
+                app.groove_midi_press(ni, crate::groove::DrumHold::Beat(beat), (hub.born, seq));
+            }
+        }
+        Act::DrumCaptureLength => {
+            if press && app.groove_visible() && !app.deck_options.disable_play && !app.deck_options.disable_load {
+                app.groove_capture_length_next();
+                app.gc.capture_length_held[ni] = true;
+            }
+        }
+        Act::DrumReleaseSelect => {
+            if press && app.groove_visible() && !app.deck_options.disable_play {
+                let next = (app.gc.set.decks[ni].fx_type.min(2) + 1) % crate::groove::RFX_NAMES.len() as u8;
+                app.groove_select_fx(ni, next);
+            }
+        }
         Act::DrumRelease => {
             if press && app.groove_visible() && !app.deck_options.disable_play {
                 app.midi.drum_release[ni] = true;
+                if !fast_done { app.groove_midi_press(ni, crate::groove::DrumHold::Release, (hub.born, seq)); }
             }
         }
         Act::DrumGain => {
@@ -3097,6 +3318,11 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
                 fx.params.release = press.then_some((k as u8, crate::fx::RELEASE_BEATS[fx.release_idx[k].min(crate::fx::RELEASE_BEATS.len() - 1)]));
             }
         }
+        Act::FxSelectTarget(target) => {
+            if press {
+                app.px.fx[0].params.assign = std::array::from_fn(|i| i == usize::from(target));
+            }
+        }
         Act::FxAssign(u, ch) => {
             if press {
                 let a = &mut app.px.fx[u as usize % 2].params.assign[(ch as usize).min(crate::fx::CHANNELS - 1)];
@@ -3114,6 +3340,7 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
         }
         Act::CfxSelect(dir) => {
             if press {
+                app.px.fxx.cfx_bypassed = false;
                 let list: Vec<u8> = crate::cfx::LIST.iter().filter_map(|x| x.1).collect();
                 let cur = if app.px.cfx_user { app.px.cfx_kind } else { 0 };
                 let i = list.iter().position(|k| *k == cur).unwrap_or(0) as i32;
@@ -3247,6 +3474,9 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
         Act::Browse => {
             if let Val::Rel(value) = val { browse_step(app, value, true); }
         }
+        Act::BrowseRefresh => {
+            if press { app.rebuild_list(); }
+        }
         Act::BrowseStep(d) => {
             if press { browse_step(app, d, false); }
         }
@@ -3293,7 +3523,7 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
         Act::Load => {
             if press && !app.deck_options.disable_load {
                 // The DDJ-400 and DDJ-FLX4: a second press within 300 ms is Instant Doubles.
-                let double = (device.contains("DDJ-400") || device.contains("DDJ-FLX4"))
+                let double = (device.contains("DDJ-400") || device.contains("DDJ-FLX4") || matches!(crate::midi_csv::trial_profile(device), Some(crate::midi_csv::TrialProfile::Grv6 | crate::midi_csv::TrialProfile::OpusQuad)))
                     && hub.device(device).map(|d| {
                         let mut at = d.load_at.lock();
                         let hit = at[ni].map(|t| t.elapsed() < Duration::from_millis(300)).unwrap_or(false);
@@ -3328,9 +3558,8 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
             }
         }
         Act::Zoom => {
-            if rel != 0 {
-                let z = (app.prefs.zoom as i32 - rel.signum()).clamp(0, ZOOMS.len() as i32 - 1);
-                app.prefs.zoom = z as usize;
+            if rel != 0 && app.performance() {
+                crate::ui_perf_layouts::zoom_step(app, rel.saturating_neg());
             }
         }
         Act::Shift => {
@@ -3487,6 +3716,14 @@ fn vinyl_adjust(app: &mut App, side: usize, which: u8, v: i32) {
     }
     app.push_deck_controls();
 }
+
+// E1 F6. CH SELECT reports the new position; its release leaves that position selected.
+const GRV6_FX_SELECTOR: [(u16, &str, u8); 6] = [
+    (0x9410, "FX1SelectTarget.CH1", 0), (0x9411, "FX1SelectTarget.CH2", 1),
+    (0x9412, "FX1SelectTarget.CH3", 2), (0x9413, "FX1SelectTarget.CH4", 3),
+    (0x9414, "FX1SelectTarget.MASTER", crate::fx::MASTER as u8),
+    (0x9416, "FX1SelectTarget.SAMPLER", crate::fx::SAMPLER as u8),
+];
 
 /// An FX assign set to on or off as the on-screen button does it when it is clicked: the
 /// master alone, or channels without the master.
@@ -3748,22 +3985,25 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
         slip: bool,
         searching: i32,
         reverse: bool,
+        rx3: rx3_controls::PadLights,
     }
     let ds: Vec<D> = (0..4u8)
         .map(|n| {
             if n >= count {
-                return D { loaded: false, looping: false, slip: false, searching: 0, reverse: false };
+                return D { loaded: false, looping: false, slip: false, searching: 0, reverse: false, rx3: Default::default() };
             }
             let s = app.player.decks[n as usize].lock();
-            D { loaded: s.audio.is_some(), looping: s.loop_range.is_some(), slip: s.slip, searching: if s.search > 0.0 { 1 } else if s.search < 0.0 { -1 } else { 0 }, reverse: s.dk.reverse }
+            D { loaded: s.audio.is_some(), looping: s.loop_range.is_some(), slip: s.slip, searching: if s.search > 0.0 { 1 } else if s.search < 0.0 { -1 } else { 0 }, reverse: s.dk.reverse, rx3: rx3_controls::PadLights::read(app, n, &s) }
         })
         .collect();
     let on = |b: bool| if b { Led::On } else { Led::Off };
     let groove_enabled = app.groove_visible() && !app.deck_options.disable_play;
     // Read each mapped Groove deck once, without waiting on its audio callback.
     let drum_slots: [_; crate::groove::DECKS] = std::array::from_fn(|_| std::cell::OnceCell::new());
+    let drum_beats: [_; crate::groove::DECKS] = std::array::from_fn(|_| std::cell::OnceCell::new());
     let (seq_playing, seq_rec, seq_cur) = crate::sampler::SAMPLER.try_lock().and_then(|g| g.as_ref().map(|e| (e.seq.playing, e.seq.rec, e.seq.current()))).unwrap_or((false, false, 0));
     for dev in devs {
+        dev.set_named("FX1BeatMultiplier", 0, |_| feedback::grv6_fx_beat(&app.px.fx[0].params));
         for (tag, deck) in dev.out_keys() {
             let Some(f) = reg.get(tag) else { continue };
             let Some(n) = deck_of(app, deck) else {
@@ -3776,7 +4016,11 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
             let m = app.px.mix[ni];
             let pad_mode = app.px.pad_mode[ni];
             let led = match f.act {
+                Act::Controller(action) if action.shows_state() => on(action.led(app, n)),
                 Act::Performance(action) => match action.led(app, d.loaded) { Some(lit) => on(lit), None => continue },
+                Act::Keyboard(action) => action.led(app, n, d.loaded),
+                Act::Opus(opus_controls::Action::DeckSelect) => on(dev.opus_layers[ni % 2].load(Relaxed) == n + 1),
+                Act::Opus(opus_controls::Action::LoopToggle) => on(d.looping),
                 // The engine owns transport feedback, including held previews and track end.
                 Act::PlayPause | Act::Cue => continue,
                 Act::Search(dir) => on(d.searching == dir),
@@ -3794,12 +4038,23 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::AutoLoop | Act::Loop4 | Act::Reloop | Act::LoopIn | Act::LoopOut => on(d.looping),
                 Act::PitchBend(dir) => on(dk.x.bend == dir),
                 Act::PadMode(mode) => on(pad_mode == mode),
+                Act::Rx3(action) => action.led(app, n, d.loaded, d.rx3),
                 Act::HotCue(slot) | Act::HotCueDelete(slot) => match dk.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot as i32) {
                     Some(c) => Led::Value(hot_cue_led(c.color, slot as i32, c.end.is_some(), app.prefs.pads.hot_cue_color)),
                     None => Led::Off,
                 },
                 Act::BeatJumpPad(_) | Act::BeatLoopPad(_) => on(d.loaded),
                 Act::DrumCapture if groove_enabled && !app.deck_options.disable_load => drum_capture_light(app.gc.capture_on, n),
+                Act::DrumCaptureLength => on(groove_enabled && !app.deck_options.disable_load && app.gc.capture_length_held[ni]),
+                Act::DrumBank(bank) => on(groove_enabled && app.gc.set.decks[ni].bank == bank),
+                Act::DrumMulti(multi) => on(groove_enabled && app.gc.set.decks[ni].multi == multi),
+                Act::DrumBeat(beat) if groove_enabled => {
+                    let state = drum_beats[ni].get_or_init(|| {
+                        crate::groove::ENGINES[ni].try_lock().map(|e| e.as_deref().and_then(crate::groove::Engine::beat_fx))
+                    });
+                    let Some(active) = state else { continue };
+                    on(*active == Some(beat))
+                }
                 Act::DrumSwap(row) if groove_enabled => {
                     let state = drum_slots[ni].get_or_init(|| {
                         crate::groove::ENGINES[ni].try_lock()
@@ -3808,7 +4063,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                     let Some(lights) = state else { continue };
                     lights[usize::from(row)]
                 }
-                Act::DrumSwap(_) | Act::DrumCapture => Led::Off,
+                Act::DrumSwap(_) | Act::DrumCapture | Act::DrumBeat(_) => Led::Off,
                 Act::StemPart(src) => on(app.player.decks[ni].try_lock().map(|s| s.stem_on[(src as usize).min(3)]).unwrap_or(true)),
                 Act::StemFx(row) => on(app.px.stem_fx[(row as usize).min(3)]),
                 Act::StemSolo => on(app.prefs.stem_solo),
@@ -3958,16 +4213,27 @@ mod tests {
 
     #[test]
     fn rx3_trial_preserves_native_and_intentional_local_overrides_on_reconnect() {
+        check_trial_overrides("XDJ-RX3");
+    }
+
+    #[test]
+    fn grv6_trial_preserves_native_and_intentional_local_overrides_on_reconnect() {
+        check_trial_overrides("DDJ-GRV6");
+    }
+
+    fn check_trial_overrides(model: &str) {
         let temp = tempfile::tempdir().unwrap();
         let factory_dir = temp.path().join("factory");
         let native_dir = temp.path().join("native");
         let local_dir = temp.path().join("local");
         std::fs::create_dir(&factory_dir).unwrap();
         std::fs::create_dir(&native_dir).unwrap();
-        let name = "MIDIIN (XDJ-RX3)";
-        let csv = |code| format!("@file,1,XDJ-RX3\nPlayPause,,Button,,{code:04X},,,,,,,,,Fast;,\n");
-        let factory_path = factory_dir.join("XDJ-RX3.midi.csv");
-        let native_path = native_dir.join("XDJ-RX3.midi.csv");
+        let port = format!("MIDIIN ({model})");
+        let name = port.as_str();
+        let csv = |code| format!("@file,1,{model}\nPlayPause,,Button,,{code:04X},,,,,,,,,Fast;,\n");
+        let filename = format!("{model}.midi.csv");
+        let factory_path = factory_dir.join(&filename);
+        let native_path = native_dir.join(&filename);
         std::fs::write(&factory_path, csv(0x9010)).unwrap();
         std::fs::write(&native_path, csv(0x9011)).unwrap();
         let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
