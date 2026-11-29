@@ -171,50 +171,52 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mu
             .default_open(ids.len() == 1).show(ui, |ui| {
                 if let Some(review) = review.as_deref_mut() {
                     ui.add_enabled_ui(!app.match_enrichment_running(), |ui| {
-                    review.files.row(ui, track, &mut review.approved);
-                    let current = review.approved.get(&id).filter(|c| c.applies(track));
-                    match review_query(Some(track), providers, evidence, current) {
-                        Ok(query) => {
-                            ui.label(format!("Catalog query · {} · {}", query.artist, query.title));
-                            if current.is_some() && ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
-                        }
-                        Err(SkipLookup::Suggestion(query)) => {
-                            let origin = if query.origin == LookupOrigin::Filename { "Filename" } else { "Combined Track Title" };
-                            ui.label(format!("{origin} suggests Artist ‘{}’ and Track Title ‘{}’.", query.artist, query.title));
-                            if ui.small_button("Use this artist and title").clicked() {
-                                review.approved.insert(id, LookupChoice::new(track, query));
+                        review.files.row(ui, track, &mut review.approved);
+                        let current = review.approved.get(&id).filter(|c| c.applies(track));
+                        match review_query(Some(track), providers, evidence, current) {
+                            Ok(query) => {
+                                ui.label(format!("Catalog query · {} · {}", query.artist, query.title));
+                                if current.is_some() && ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
                             }
+                            Err(SkipLookup::Suggestion(query)) => {
+                                let origin = if query.origin == LookupOrigin::Filename { "Filename" } else { "Combined Track Title" };
+                                ui.label(format!("{origin} suggests Artist ‘{}’ and Track Title ‘{}’.", query.artist, query.title));
+                                if ui.small_button("Use this artist and title").clicked() {
+                                    review.approved.insert(id, LookupChoice::new(track, query));
+                                }
+                            }
+                            Err(SkipLookup::Fields(reason)) => {
+                                ui.label(reason);
+                                if current.is_some() && ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
+                                ui.weak("Read the file tags, try audio recognition, or edit the track’s Artist and Track Title in Property.");
+                            }
+                            Err(SkipLookup::Conflict) => {
+                                ui.label("This choice differs from the saved recording. Clear the choice to use the saved identity, or correct Artist and Track Title in Property.");
+                                if ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
+                            }
+                            Err(SkipLookup::Cached) => { ui.label("Evidence already saved for every selected service."); }
+                            Err(SkipLookup::Removed) => {}
                         }
-                        Err(SkipLookup::Fields(reason)) => {
-                            ui.label(reason);
-                            if current.is_some() && ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
-                            ui.weak("Read the file tags, try audio recognition, or edit the track’s Artist and Track Title in Property.");
-                        }
-                        Err(SkipLookup::Conflict) => {
-                            ui.label("This choice differs from the saved recording. Clear the choice to use the saved identity, or correct Artist and Track Title in Property.");
-                            if ui.small_button("Clear lookup choice").clicked() { review.approved.remove(&id); }
-                        }
-                        Err(SkipLookup::Cached) => { ui.label("Evidence already saved for every selected service."); }
-                        Err(SkipLookup::Removed) => {}
-                    }
-                    ui.collapsing("Edit lookup artist and full title", |ui| {
-                        let (artist, title) = review.drafts.entry(id).or_insert_with(|| {
-                            review.approved.get(&id).filter(|choice| choice.applies(track)).map(|choice| choice.query.clone())
-                                .or_else(|| catalog_query(track).ok()).map(|query| (query.artist, query.title))
-                                .unwrap_or_else(|| (track.artist.clone(), edition_title(&track.title, &track.mix_name)))
+                        ui.collapsing("Edit lookup artist and full title", |ui| {
+                            let (artist, title) = review.drafts.entry(id).or_insert_with(|| {
+                                review.approved.get(&id).filter(|choice| choice.applies(track)).map(|choice| choice.query.clone())
+                                    .or_else(|| catalog_query(track).ok()).map(|query| (query.artist, query.title))
+                                    .unwrap_or_else(|| (track.artist.clone(), edition_title(&track.title, &track.mix_name)))
+                            });
+                            ui.label("Artist");
+                            ui.text_edit_singleline(artist);
+                            ui.label("Full title including remix or edition");
+                            ui.text_edit_singleline(title);
+                            let proposed = LookupQuery::new(artist, title, "", LookupOrigin::Manual);
+                            if ui.add_enabled(proposed.is_some(), btn("Use for this lookup")).clicked() {
+                                if let Some(query) = proposed { review.approved.insert(id, LookupChoice::new(track, query)); }
+                            }
                         });
-                        ui.label("Artist");
-                        ui.text_edit_singleline(artist);
-                        ui.label("Full title including remix or edition");
-                        ui.text_edit_singleline(title);
-                        let proposed = LookupQuery::new(artist, title, "", LookupOrigin::Manual);
-                        if ui.add_enabled(proposed.is_some(), btn("Use for this lookup")).clicked() {
-                            if let Some(query) = proposed { review.approved.insert(id, LookupChoice::new(track, query)); }
-                        }
-                    });
                     });
                     let bpm = if track.bpm.is_finite() && track.bpm > 0.0 { format!("{:.2}", track.bpm) } else { "missing".into() };
-                    let key = if (0..24).contains(&track.key) { track.key_label(false) } else { "missing".into() };
+                    let key = if (0..24).contains(&track.key) { track.key_label(false) }
+                        else if !track.key_text.trim().is_empty() { format!("{} (unrecognized)", track.key_text.trim()) }
+                        else { "missing".into() };
                     let grid = review.grids.status(id);
                     ui.label(format!("Local preparation · BPM {bpm} · Key {key} · Beat grid {grid}"));
                 }
@@ -290,73 +292,73 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                     ui.label(format!("{count} selected {noun}"));
                     ui.label("Catalog services receive the approved artist and full mix title. Matching evidence is saved in this library.");
                     ui.add_enabled_ui(!running, |ui| {
-                    for provider in Provider::ALL {
-                        let mut selected = providers.contains(&provider);
-                        let label = match provider {
-                            Provider::MusicBrainz => "MusicBrainz · recording genres",
-                            Provider::Itunes => "Apple iTunes (US) · song genre",
-                            Provider::Deezer => "Deezer · release genres and label",
-                            Provider::ItunesGb => "Apple iTunes (UK) · song genre",
-                            Provider::Discogs => "Discogs · release genres, styles and label",
-                        };
-                        let reason = app.dialogs.lookup_services.unavailable(provider);
-                        if reason.is_some() && selected { providers.retain(|p| *p != provider); selected = false; }
-                        if ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut selected, label))
-                            .on_disabled_hover_text(reason.unwrap_or_default()).changed() {
-                            if selected {
-                                providers.push(provider);
-                            } else {
-                                providers.retain(|p| *p != provider);
-                            }
-                        }
-                    }
-                    if providers.is_empty() {
-                        ui.label("Choose at least one service to look up tags.");
-                    } else {
-                        ui.label("Each selected service can add evidence. Saved results are reused. An unavailable service pauses while the others continue.")
-                            .on_hover_text("Each service has its own request interval. A later lookup can retry an unavailable service or a track that had no match.");
-                    }
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Choose OneTagger CLI…").clicked() {
-                            let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
-                            #[cfg(windows)]
-                            let picker = picker.add_filter("Executable", &["exe"]);
-                            if let Some(path) = picker.pick_file() {
-                                if path.is_absolute() && path.is_file() {
-                                    if app.dialogs.onetagger_cli.as_ref() != Some(&path) {
-                                        review.files = Default::default();
-                                        review.approved.retain(|_, choice| !matches!(choice.query.origin, LookupOrigin::Embedded | LookupOrigin::Recognition));
-                                    }
-                                    app.dialogs.lookup_services = LookupServices::check(path.clone(), ctx);
-                                    app.dialogs.onetagger_cli = Some(path);
+                        for provider in Provider::ALL {
+                            let mut selected = providers.contains(&provider);
+                            let label = match provider {
+                                Provider::MusicBrainz => "MusicBrainz · recording genres",
+                                Provider::Itunes => "Apple iTunes (US) · song genre",
+                                Provider::Deezer => "Deezer · release genres and label",
+                                Provider::ItunesGb => "Apple iTunes (UK) · song genre",
+                                Provider::Discogs => "Discogs · release genres, styles and label",
+                            };
+                            let reason = app.dialogs.lookup_services.unavailable(provider);
+                            if reason.is_some() && selected { providers.retain(|p| *p != provider); selected = false; }
+                            if ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut selected, label))
+                                .on_disabled_hover_text(reason.unwrap_or_default()).changed() {
+                                if selected {
+                                    providers.push(provider);
                                 } else {
-                                    app.toast("Select the installed OneTagger CLI executable.");
+                                    providers.retain(|p| *p != provider);
                                 }
                             }
                         }
-                        if let Some(path) = &app.dialogs.onetagger_cli {
-                            ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).on_hover_text(path.display().to_string());
+                        if providers.is_empty() {
+                            ui.label("Choose at least one service to look up tags.");
+                        } else {
+                            ui.label("Each selected service can add evidence. Saved results are reused. An unavailable service pauses while the others continue.")
+                                .on_hover_text("Each service has its own request interval. A later lookup can retry an unavailable service or a track that had no match.");
                         }
-                    });
-                    match &app.dialogs.lookup_services {
-                        LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
-                        LookupServices::Ready(rows) => {
-                            let n = rows.providers.iter().filter(|(_, configured)| *configured).count();
-                            ui.label(format!("{n} lookup providers available in the selected CLI."));
-                            if matches!(rows.providers.iter().find(|(p, _)| *p == Provider::Discogs), Some((_, false))) {
-                                ui.label("To enable Discogs, set ONETAGGER_DISCOGS_TOKEN before starting recordbox.");
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Choose OneTagger CLI…").clicked() {
+                                let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
+                                #[cfg(windows)]
+                                let picker = picker.add_filter("Executable", &["exe"]);
+                                if let Some(path) = picker.pick_file() {
+                                    if path.is_absolute() && path.is_file() {
+                                        if app.dialogs.onetagger_cli.as_ref() != Some(&path) {
+                                            review.files = Default::default();
+                                            review.approved.retain(|_, choice| !matches!(choice.query.origin, LookupOrigin::Embedded | LookupOrigin::Recognition));
+                                        }
+                                        app.dialogs.lookup_services = LookupServices::check(path.clone(), ctx);
+                                        app.dialogs.onetagger_cli = Some(path);
+                                    } else {
+                                        app.toast("Select the installed OneTagger CLI executable.");
+                                    }
+                                }
                             }
+                            if let Some(path) = &app.dialogs.onetagger_cli {
+                                ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).on_hover_text(path.display().to_string());
+                            }
+                        });
+                        match &app.dialogs.lookup_services {
+                            LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
+                            LookupServices::Ready(rows) => {
+                                let n = rows.providers.iter().filter(|(_, configured)| *configured).count();
+                                ui.label(format!("{n} lookup providers available in the selected CLI."));
+                                if matches!(rows.providers.iter().find(|(p, _)| *p == Provider::Discogs), Some((_, false))) {
+                                    ui.label("To enable Discogs, set ONETAGGER_DISCOGS_TOKEN before starting recordbox.");
+                                }
+                            }
+                            LookupServices::Failed(msg) => { ui.label(format!("Could not check available providers. {msg}")); }
+                            LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
                         }
-                        LookupServices::Failed(msg) => { ui.label(format!("Could not check available providers. {msg}")); }
-                        LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
-                    }
-                    ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
-                    let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
-                    review.files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
-                    review.approved.retain(|id, choice| app.track(*id).is_some_and(|t| review.files.retains_choice(t, choice)));
-                    ui.checkbox(analyze_audio, "Also run local track analysis")
-                        .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
+                        ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
+                        let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
+                        review.files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
+                        review.approved.retain(|id, choice| app.track(*id).is_some_and(|t| review.files.retains_choice(t, choice)));
+                        ui.checkbox(analyze_audio, "Also run local track analysis")
+                            .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
                     });
                 }
                 MatchLookupDialog::TooMany(n) => {

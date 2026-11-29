@@ -1,8 +1,8 @@
 //! Keep the proposed network query separate from the library fields used to guard saved evidence.
-use super::edition_title;
+use super::{edition_title, LookupIdentity};
 use crate::{
     model::Track,
-    onetagger::{valid_query, MatchTags, Provider},
+    onetagger::{valid_query, MatchTags, Provider, MAX_TEXT_BYTES},
 };
 use std::path::Path;
 
@@ -27,35 +27,27 @@ pub(crate) struct LookupQuery {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LookupChoice {
     // Bind approval to the exact library row, including its location and mix.
-    identity: (i64, String, String, String, String),
+    identity: LookupIdentity,
     pub query: LookupQuery,
 }
 
 impl LookupChoice {
     pub fn new(t: &Track, query: LookupQuery) -> Self {
         Self {
-            identity: (
-                t.id,
-                t.path.clone(),
-                t.artist.clone(),
-                t.title.clone(),
-                t.mix_name.clone(),
-            ),
+            identity: LookupIdentity::new(t),
             query,
         }
     }
     pub fn applies(&self, t: &Track) -> bool {
-        let (id, path, artist, title, mix) = &self.identity;
-        *id == t.id
-            && path == &t.path
-            && artist == &t.artist
-            && title == &t.title
-            && mix == &t.mix_name
+        self.identity.matches(t)
     }
 }
 
 impl LookupQuery {
     pub(crate) fn new(artist: &str, title: &str, mix: &str, origin: LookupOrigin) -> Option<Self> {
+        if !valid_query(artist, title) || mix.trim().len() > MAX_TEXT_BYTES {
+            return None;
+        }
         let title = edition_title(title, mix);
         valid_query(artist, &title).then(|| Self {
             artist: artist.trim().to_owned(),
@@ -68,7 +60,11 @@ impl LookupQuery {
 /// Only one spaced, top-level dash can identify the boundary. Preserve edition text,
 /// numeric suffixes and hyphens inside names. A download site's name is a poor artist credit.
 fn split_pair(s: &str) -> Option<(&str, &str)> {
-    if s.contains(['/', '\\']) || s.starts_with("._") || s.chars().any(char::is_control) {
+    if s.len() > MAX_TEXT_BYTES * 2 + " — ".len()
+        || s.contains(['/', '\\'])
+        || s.starts_with("._")
+        || s.chars().any(char::is_control)
+    {
         return None;
     }
     let mut closing = Vec::new();

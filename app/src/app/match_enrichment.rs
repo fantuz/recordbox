@@ -15,7 +15,7 @@ const SAVE_RETRY: Duration = Duration::from_millis(150);
 const SAVE_DEADLINE: Duration = Duration::from_secs(5);
 const CANCEL_DRAIN_PER_FRAME: usize = 128;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Identity {
     pub(crate) id: i64,
     pub(crate) path: String,

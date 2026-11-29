@@ -1,0 +1,217 @@
+use super::*;
+use egui::{pos2, vec2, Event, Pos2, Rect, Shape};
+use writeback::Field;
+
+const HELD_REASON: &str = "Desktop analysis registration changed after import. The stored file size and checksum differ from the registered values. Review this track in AlphaTheta Rekordbox before comparing it again.";
+
+struct Reviewer {
+    ctx: Context,
+    review: Review,
+    protected: bool,
+    shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+impl Reviewer {
+    fn new() -> Self {
+        let ctx = Context::default();
+        crate::theme::apply(&ctx);
+        let mut plan = writeback::review_fixture().unwrap();
+        let base = plan.rows.iter().find(|r| r.field == Field::Rating).unwrap().clone();
+        plan.rows = (0..117).map(|index| {
+            let mut row = base.clone();
+            row.track = format!("Track {index:03}");
+            row.local_id = index;
+            match index {
+                7 => row.reason = Some(HELD_REASON.into()),
+                19 | 21 => { row.field = Field::Bpm; row.companion = Some(Field::Grid); }
+                20 => { row.local_id = 19; row.field = Field::Grid; row.companion = Some(Field::Bpm); }
+                _ => {}
+            }
+            row
+        }).collect();
+        let review = Review {
+            desktop: Some("desktop".into()), local: Some("local/library.db".into()), found: true,
+            direction: Some(Direction::WriteBack), recovery: Ok(false), confirm_recovery: false,
+            outbound: Outbound::Preview {
+                page: ReviewPage::new(selection_links(&plan)), plan, selected: BTreeSet::new(),
+                confirm: false, retain_backup: true,
+            },
+        };
+        let mut reviewer = Self { ctx, review, protected: false, shapes: Vec::new() };
+        reviewer.settle();
+        reviewer
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(2200.0, 1300.0))),
+            events, ..Default::default()
+        };
+        self.shapes = self.ctx.run(input, |ctx| {
+            assert_eq!(review_window(ctx, &mut self.review, self.protected, false), (false, false));
+        }).shapes;
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 { self.frame(vec![]); }
+    }
+
+    fn label(&self, label: &str) -> (Rect, Rect) {
+        self.shapes.iter().rev().find_map(|clipped| {
+            let Shape::Text(text) = &clipped.shape else { return None };
+            let bounds = text.galley.rect.translate(text.pos.to_vec2());
+            (text.galley.text() == label && clipped.clip_rect.intersects(bounds)).then_some((bounds, clipped.clip_rect))
+        }).unwrap_or_else(|| panic!("Missing visible label {label:?}"))
+    }
+
+    fn pointer(&mut self, pos: Pos2, pressed: bool) {
+        self.frame(vec![Event::PointerMoved(pos), Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        }]);
+    }
+
+    fn click(&mut self, label: &str) {
+        let pos = self.label(label).0.center();
+        self.pointer(pos, true);
+        self.pointer(pos, false);
+        self.settle();
+    }
+
+    fn drag(&mut self, pos: Pos2, target: Pos2) {
+        self.pointer(pos, true);
+        self.frame(vec![Event::PointerMoved(target)]);
+        self.frame(vec![]);
+        self.pointer(target, false);
+        self.settle();
+    }
+
+    fn window(&self) -> Rect {
+        self.ctx.memory(|m| m.area_rect(egui::Id::new("library_sync_review"))).unwrap()
+    }
+
+    fn selection(&self) -> (&BTreeSet<usize>, bool) {
+        let Outbound::Preview { selected, confirm, .. } = &self.review.outbound else { panic!("Expected preview") };
+        (selected, *confirm)
+    }
+}
+
+#[test]
+fn window_column_and_pane_drags_reallocate_visible_table_space() {
+    let mut ui = Reviewer::new();
+    let initial = ui.window();
+    let initial_body = ui.label("Track 000 · Rating").1;
+    let initial_import = ui.label("At import").0.left();
+    let initial_status = ui.label("Status").0.left();
+    ui.drag(initial.right_bottom() - vec2(2.0, 2.0), initial.min + vec2(1726.0, 874.0));
+    let large = ui.window();
+    let body = ui.label("Track 000 · Rating").1;
+    assert!(large.width() > 1650.0 && large.height() > 840.0, "{large:?}");
+    assert!(body.width() > large.width() - 55.0 && body.height() > initial_body.height() + 130.0, "{body:?}");
+    let wide_import = ui.label("At import").0.left();
+    let wide_status = ui.label("Status").0.left();
+    assert!(wide_import > initial_import + 100.0, "At import {initial_import} → {wide_import}");
+    assert!(wide_status > initial_status + 400.0, "Status {initial_status} → {wide_status}");
+    let reason = ui.label(HELD_REASON).0;
+    assert!(reason.height() > 25.0 && ui.label("Track 008 · Rating").0.top() >= reason.bottom());
+    let footer = ui.label("Review selected changes").0;
+    assert!(footer.top() >= body.bottom() - 6.0 && footer.bottom() > large.bottom() - 40.0);
+
+    let split = egui::containers::panel::PanelState::load(&ui.ctx, egui::Id::new("writeback_library_details")).unwrap().rect;
+    ui.drag(split.center_bottom(), split.center_bottom() - vec2(0.0, 70.0));
+    let expanded_body = ui.label("Track 000 · Rating").1;
+    assert!(expanded_body.height() >= body.height() + 60.0);
+    let import = ui.label("At import").0;
+    let column_edge = pos2(import.left() - 3.0, import.center().y);
+    ui.drag(column_edge, column_edge + vec2(80.0, 0.0));
+    assert!(ui.label("At import").0.left() >= import.left() + 60.0);
+
+    ui.drag(large.right_bottom() - vec2(2.0, 2.0), large.min + vec2(440.0, 370.0));
+    let small = ui.window();
+    let body = ui.label("Track 000 · Rating").1;
+    assert!(small.width() < 480.0 && small.height() < 400.0 && body.height() > 12.0, "{small:?} {body:?}");
+    assert!(small.contains(ui.label("Items per page").0.center()));
+    assert!(small.contains(ui.label("Close").0.center()));
+}
+
+#[test]
+fn page_size_and_navigation_keep_absolute_selection_and_confirmation_gates() {
+    let mut ui = Reviewer::new();
+    ui.click("Select eligible on this page");
+    let mut expected: BTreeSet<_> = (0..=20).collect();
+    expected.remove(&7);
+    assert_eq!(ui.selection(), (&expected, false));
+    ui.click("Next");
+    ui.click("Track 020 · Beat grid");
+    expected.remove(&19);
+    expected.remove(&20);
+    assert_eq!(ui.selection().0, &expected);
+    ui.click("Select eligible on this page");
+    expected.extend(19..40);
+    expected.remove(&21);
+    assert_eq!(ui.selection().0, &expected);
+    ui.click("Next");
+    ui.click("Next");
+    ui.click("20");
+    ui.click("50");
+    ui.label("Page 2 of 3");
+    ui.label("Track 050 · Rating");
+    ui.click("Next");
+    ui.click("50");
+    ui.click("100");
+    ui.label("Page 2 of 2");
+    ui.label("Track 100 · Rating");
+    assert_eq!(ui.selection().0, &expected);
+    ui.click("Select eligible on this page");
+    expected.extend(100..117);
+    assert_eq!(ui.selection().0, &expected);
+    ui.protected = true;
+    ui.settle();
+    ui.click("Review selected changes");
+    assert_eq!(ui.selection(), (&expected, false));
+    ui.protected = false;
+    ui.settle();
+    ui.click("Review selected changes");
+    assert_eq!(ui.selection(), (&expected, true));
+    ui.click("Back to selection");
+    assert_eq!(ui.selection(), (&expected, false));
+    ui.click("Clear selection");
+    assert!(ui.selection().0.is_empty());
+}
+
+#[test]
+fn blocked_filter_counts_blockers_maps_visible_rows_and_restores_an_all_blocked_plan() {
+    let mut ui = Reviewer::new();
+    ui.label("117 changes · 115 eligible · 2 blocked · 0 selected");
+    for _ in 0..5 { ui.click("Next"); }
+    ui.click("Select eligible on this page");
+    let mut expected: BTreeSet<_> = (100..117).collect();
+    assert_eq!(ui.selection().0, &expected);
+    ui.click("Show blocked changes");
+    ui.label("Page 5 of 6");
+    ui.label("Track 082 · Rating");
+    ui.click("Select eligible on this page");
+    expected.extend(82..102);
+    assert_eq!(ui.selection().0, &expected);
+    ui.click("20");
+    ui.click("100");
+    ui.label("Page 1 of 2");
+    ui.click("Select eligible on this page");
+    expected.extend((0..102).filter(|index| ![7, 21].contains(index)));
+    assert_eq!(ui.selection().0, &expected);
+    ui.click("Show blocked changes");
+    assert_eq!(ui.selection().0, &expected);
+
+    let Outbound::Preview { plan, page, selected, .. } = &mut ui.review.outbound else { unreachable!() };
+    for row in &mut plan.rows { row.reason = Some(HELD_REASON.into()); }
+    *page = ReviewPage::new(selection_links(plan));
+    selected.clear();
+    ui.settle();
+    ui.label("117 changes · 0 eligible · 117 blocked · 0 selected");
+    ui.click("Show blocked changes");
+    ui.label("All changes are blocked. Turn on Show blocked changes to review the reasons. Your edits stay in recordbox.");
+    ui.click("Select eligible on this page");
+    assert_eq!(ui.selection(), (&BTreeSet::new(), false));
+    ui.click("Show blocked changes");
+    ui.label("Track 000 · Rating");
+    ui.label(HELD_REASON);
+}

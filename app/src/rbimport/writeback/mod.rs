@@ -5,6 +5,8 @@ mod embedding;
 pub(super) mod grid;
 #[cfg(test)]
 mod integration_tests;
+#[cfg(test)]
+pub(crate) use integration_tests::review_fixture;
 mod location;
 mod registration;
 mod storage;

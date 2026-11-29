@@ -101,6 +101,12 @@ impl Libraries {
     }
 }
 
+pub(crate) fn review_fixture() -> Result<Plan> {
+    let libraries = Libraries::new()?;
+    libraries.edit()?;
+    preview(&libraries.local, &libraries.source)
+}
+
 #[test]
 fn native_catalog_only_opt_out_applies_reviewed_delta_without_a_recovery_copy() -> Result<()> {
     let f = Libraries::new()?;
@@ -249,6 +255,22 @@ fn registered_grid_nudge_rechecks_ownership_and_backs_up_both_tables() -> Result
         .position(|r| r.field == Field::Grid)
         .unwrap();
     assert_eq!(plan.rows[i].reason, None);
+
+    // The 2EX registration is part of the reviewed set even when only DAT and EXT
+    // would be written. A later native file operation also invalidates the old plan.
+    native(&master)?.execute("UPDATE contentFile SET rb_in_progress=1 WHERE ID='2EX'", [])?;
+    let held = preview(&f.local, &f.source)?;
+    let held_grid = held.rows.iter().find(|r| r.field == Field::Grid).unwrap();
+    let reason = held_grid.reason.as_deref().expect("the grid must be held");
+    assert!(reason.contains("ANLZ0000.2EX") && reason.contains("rb_in_progress=1"), "{reason}");
+    let error = apply(&f.local, &f.source, &plan, &[i]).err().expect("stale review must be refused");
+    assert!(format!("{error:#}").contains("rb_in_progress=1"), "{error:#}");
+    assert!(crate::app::grids_match(&Db::open(&f.local)?.grid_checked(id)?.unwrap(), &grid));
+    for (ext, original) in &siblings {
+        assert_eq!(&std::fs::read(dat.with_extension(ext))?, original);
+    }
+    native(&master)?.execute("UPDATE contentFile SET rb_in_progress=0 WHERE ID='2EX'", [])?;
+    assert!(preview(&f.local, &f.source)?.rows.iter().any(|r| r.field == Field::Grid && r.reason.is_none()));
 
     // Another owner claiming the unassigned embedding between review and apply
     // invalidates the selected changes, even when its bytes still match.
