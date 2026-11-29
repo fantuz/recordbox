@@ -48,6 +48,55 @@ pub fn open_match_lookup(app: &mut App, ids: &[i64]) {
     }
 }
 
+#[derive(Default)]
+pub(crate) enum LookupServices {
+    #[default]
+    Unselected,
+    Checking(std::sync::mpsc::Receiver<Result<Vec<(Provider, bool)>, String>>),
+    Ready(Vec<(Provider, bool)>),
+    Failed(String),
+}
+
+impl LookupServices {
+    fn check(path: std::path::PathBuf, ctx: &Context) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let viewport = ctx.viewport_id();
+        let ctx = ctx.clone();
+        match std::thread::Builder::new().name("onetagger-providers".into()).spawn(move || {
+            let _ = tx.send(crate::onetagger::discover(&path).map_err(|e| e.to_string()));
+            ctx.request_repaint_of(viewport);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }) {
+            Ok(_) => Self::Checking(rx),
+            Err(e) => Self::Failed(e.to_string()),
+        }
+    }
+
+    fn poll(&mut self) {
+        if let Self::Checking(rx) = self {
+            *self = match rx.try_recv() {
+                Ok(Ok(rows)) => Self::Ready(rows),
+                Ok(Err(msg)) => Self::Failed(msg),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => Self::Failed("The provider check stopped.".into()),
+            };
+        }
+    }
+
+    fn unavailable(&self, provider: Provider) -> Option<&'static str> {
+        if let Self::Ready(rows) = self {
+            match rows.iter().find(|(p, _)| *p == provider) {
+                Some((_, true)) => None,
+                Some((Provider::Discogs, false)) => Some("Set ONETAGGER_DISCOGS_TOKEN before starting recordbox."),
+                Some(_) => Some("This provider still needs configuration."),
+                None => Some("The selected OneTagger CLI does not include this provider."),
+            }
+        } else {
+            None
+        }
+    }
+}
+
 fn lookup_window_size(viewport: egui::Vec2) -> egui::Vec2 {
     (viewport - vec2(32.0, 64.0)).max(vec2(1.0, 1.0)).min(vec2(860.0, 580.0))
 }
@@ -103,6 +152,7 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64]) {
 
 fn match_lookup_window(app: &mut App, ctx: &Context) {
     let Some(mut dialog) = app.dialogs.match_lookup.take() else { return };
+    app.dialogs.lookup_services.poll();
     let mut open = true;
     let mut close = false;
     let mut start = false;
@@ -128,9 +178,10 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                             Provider::ItunesGb => "Apple iTunes (UK) · song genre",
                             Provider::Discogs => "Discogs · release genres, styles and label",
                         };
-                        let enabled = provider != Provider::Discogs || std::env::var_os("ONETAGGER_DISCOGS_TOKEN").is_some_and(|v| !v.is_empty());
-                        if ui.add_enabled(enabled, egui::Checkbox::new(&mut selected, label))
-                            .on_disabled_hover_text("Set ONETAGGER_DISCOGS_TOKEN to your Discogs personal token before starting recordbox.").changed() {
+                        let reason = app.dialogs.lookup_services.unavailable(provider);
+                        if reason.is_some() && selected { providers.retain(|p| *p != provider); selected = false; }
+                        if ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut selected, label))
+                            .on_disabled_hover_text(reason.unwrap_or_default()).changed() {
                             if selected {
                                 providers.push(provider);
                             } else {
@@ -152,6 +203,7 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                             let picker = picker.add_filter("Executable", &["exe"]);
                             if let Some(path) = picker.pick_file() {
                                 if path.is_absolute() && path.is_file() {
+                                    app.dialogs.lookup_services = LookupServices::check(path.clone(), ctx);
                                     app.dialogs.onetagger_cli = Some(path);
                                 } else {
                                     app.toast("Select the installed OneTagger CLI executable.");
@@ -162,7 +214,18 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                             ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).on_hover_text(path.display().to_string());
                         }
                     });
-                    ui.label("OneTagger CLI 2.4.0 supports MusicBrainz, US iTunes and Deezer. For UK iTunes or Discogs, select a CLI whose lookup --help lists that service.");
+                    match &app.dialogs.lookup_services {
+                        LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
+                        LookupServices::Ready(rows) => {
+                            let n = rows.iter().filter(|(_, configured)| *configured).count();
+                            ui.label(format!("{n} lookup providers available in the selected CLI."));
+                            if matches!(rows.iter().find(|(p, _)| *p == Provider::Discogs), Some((_, false))) {
+                                ui.label("To enable Discogs, set ONETAGGER_DISCOGS_TOKEN before starting recordbox.");
+                            }
+                        }
+                        LookupServices::Failed(msg) => { ui.label(format!("Could not check available providers. {msg}")); }
+                        LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
+                    }
                     ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
                     ui.checkbox(analyze_audio, "Also run local track analysis")
                         .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
@@ -191,7 +254,7 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
         ui.horizontal_wrapped(|ui| {
             if let MatchLookupDialog::Selection { analyze_audio, .. } = &dialog {
                 let label = if *analyze_audio { "Look up and analyze" } else { "Look up tags" };
-                start = ui.add_enabled(dialog.can_start(app.dialogs.onetagger_cli.is_some(), running), btn(label)).clicked();
+                start = ui.add_enabled(dialog.can_start(app.dialogs.onetagger_cli.is_some() && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_)), running), btn(label)).clicked();
             }
             if running && ui.add(btn("Cancel lookup")).clicked() {
                 app.cancel_match_enrichment();
@@ -216,6 +279,14 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
 #[cfg(test)]
 mod match_lookup_dialog_tests {
     use super::*;
+
+    #[test]
+    fn availability_distinguishes_missing_credentials_from_an_older_cli() {
+        let services = LookupServices::Ready(vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)]);
+        assert!(services.unavailable(Provider::MusicBrainz).is_none());
+        assert!(services.unavailable(Provider::Discogs).unwrap().contains("ONETAGGER_DISCOGS_TOKEN"));
+        assert!(services.unavailable(Provider::ItunesGb).unwrap().contains("does not include"));
+    }
 
     #[test]
     fn review_size_fits_small_viewports_and_uses_space_on_a_desktop() {
