@@ -25,17 +25,7 @@ mod model {
         pub release_date: String,
     }
 }
-mod onetagger {
-    #[derive(Clone, Default)]
-    pub struct MatchTags {
-        pub genres: Vec<String>,
-        pub styles: Vec<String>,
-        pub label: String,
-        pub provider: String,
-        pub genre_scope: String,
-        pub release_id: String,
-    }
-}
+mod onetagger;
 mod app {
     use super::*;
     #[derive(Clone)]
@@ -83,6 +73,12 @@ mod app {
         pub mix_name: String,
     }
     impl Identity {
+        pub fn new(t: &model::Track) -> Self {
+            Self {
+                id: t.id, artist: t.artist.clone(), title: t.title.clone(),
+                path: t.path.clone(), mix_name: t.mix_name.clone(),
+            }
+        }
         fn agrees(&self, t: &model::Track) -> bool {
             self.id == t.id
                 && self.artist == t.artist
@@ -127,12 +123,14 @@ mod app {
     }
 }
 mod before;
+mod baseline;
 mod candidate;
 mod legacy;
 mod submit;
 use std::time::Instant;
 
-fn build(n: i64, providers: usize, tagged: bool) -> app::App {
+fn build(n: i64, providers: usize, catalog: &str) -> app::App {
+    let tagged = catalog != "untagged";
     let mut app = app::App::default();
     for i in 0..n {
         let mut t = model::Track {
@@ -239,13 +237,7 @@ fn build(n: i64, providers: usize, tagged: bool) -> app::App {
                 .insert(i, HashSet::from([i % 21, i % 13 + 30]));
         }
         if providers > 0 && i % 10 != 0 {
-            let k = app::Identity {
-                id: i,
-                path: t.path.clone(),
-                artist: t.artist.clone(),
-                title: t.title.clone(),
-                mix_name: t.mix_name.clone(),
-            };
+            let k = app::Identity::new(&t);
             let mut rows = Vec::new();
             for p in 0..providers {
                 let broad = [
@@ -268,7 +260,7 @@ fn build(n: i64, providers: usize, tagged: bool) -> app::App {
                     "Soul",
                     "Electronica",
                 ][(i % 8) as usize];
-                rows.push(onetagger::MatchTags {
+                let mut row = onetagger::MatchTags {
                     provider: ["MusicBrainz", "iTunes", "Deezer"][p].into(),
                     genres: if p == 1 {
                         vec![broad.into()]
@@ -286,7 +278,18 @@ fn build(n: i64, providers: usize, tagged: bool) -> app::App {
                         String::new()
                     },
                     ..Default::default()
-                });
+                };
+                if catalog == "verified" {
+                    row.matched_artist = if t.artist.is_empty() { format!("Artist {}", i % 801) } else { t.artist.clone() };
+                    row.matched_title = if t.mix_name.is_empty() { t.title.clone() } else { format!("{} ({})", t.title, t.mix_name) };
+                    if p == 0 {
+                        row.recording_id = format!("5fb41d35-c38e-48de-98bf-{:012x}", i + 1);
+                    } else {
+                        row.release_id = (i / 12 + 1).to_string();
+                        row.track_id = (i + 1).to_string();
+                    }
+                }
+                rows.push(row);
             }
             app.labels.insert(i, (k, rows));
         }
@@ -302,22 +305,60 @@ fn digest(rows: &[(i64, f64)]) -> u64 {
     })
 }
 
+fn verify_evidence() {
+    let mut app = app::App::default();
+    // A tempo/key tie makes the catalog evidence the only change to order.
+    // 2 shares a number across storefronts, 3 is a sibling track, and 4 shares the artist.
+    for (id, artist, provider, track) in [
+        (1, "", "iTunes", "101"), (2, "", "iTunes GB", "102"), (3, "", "iTunes", "103"),
+        (4, "Lyra", "", ""), (5, "", "", ""),
+    ] {
+        let t = model::Track { id, bpm: 128.0, key: 0, artist: artist.into(), ..Default::default() };
+        if !provider.is_empty() {
+            let row = onetagger::MatchTags {
+                provider: provider.into(), release_id: "20".into(), track_id: track.into(), genre_scope: "track".into(),
+                matched_artist: if id == 1 { "Lyra".into() } else { format!("Artist {id}") },
+                matched_title: format!("Title {id}"), ..Default::default()
+            };
+            app.labels.insert(id, (app::Identity::new(&t), vec![row]));
+        }
+        app.index.insert(id, app.tracks.len());
+        app.tracks.push(t);
+    }
+    app.ext.matches.insert(1, vec![5]);
+    let ids = |rows: Vec<(i64, f64)>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(ids(app.baseline_suggestions(1, 0, 0)), [5, 2, 3, 4]);
+    assert!(app.baseline_suggestions(1, 0, 3).is_empty());
+    assert_eq!(ids(app.suggestions(1, 0, 0)), [5, 4, 3, 2]);
+    assert_eq!(ids(app.suggestions(1, 0, 3)), [4, 3]);
+    assert_eq!(app.related_for(1, 0), [5, 4, 3, 2]);
+    assert!(app.match_explanation(1, 3, None).contains("Shared release (iTunes 20)"));
+    assert!(app.match_explanation(1, 4, None).contains("Shared artist credit (iTunes)"));
+    app.prefs.related.artist = true;
+    assert!(app.related_for(1, 0).is_empty());
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--verify-evidence"] {
+        verify_evidence();
+        return;
+    }
     let count: i64 = args[0].parse().unwrap();
     let providers: usize = args[1].parse().unwrap();
     let repeats: usize = args[2].parse().unwrap();
     let src: i64 = args[3].parse().unwrap();
     assert!(count > src && matches!(providers, 0 | 1 | 3) && repeats > 0);
     let catalog = &args[4];
-    let app = build(count, providers, catalog == "tagged");
+    let app = build(count, providers, catalog);
     for trial in 0..repeats {
         // All versions share the immutable library. Rotate order to distribute
         // thermal drift and reset just the waveform summary cache for a cold rank.
-        let mut versions = match providers {
-            0 => vec!["upstream", "before", "submitted", "candidate"],
-            1 => vec!["before", "submitted", "candidate"],
-            _ => vec!["submitted", "candidate"],
+        let mut versions = match (catalog.as_str(), providers) {
+            ("verified", _) => vec!["baseline", "candidate"],
+            (_, 0) => vec!["upstream", "before", "submitted", "baseline", "candidate"],
+            (_, 1) => vec!["before", "submitted", "baseline", "candidate"],
+            _ => vec!["submitted", "baseline", "candidate"],
         };
         let mut related_ids = None;
         let versions_len = versions.len();
@@ -342,6 +383,7 @@ fn main() {
                         .into_iter()
                         .map(|id| (id, 0.0))
                         .collect(),
+                    ("baseline", 4) => app.baseline_related_for(src, 0).into_iter().map(|id| (id, 0.0)).collect(),
                     ("candidate", 4) => app
                         .related_for(src, 0)
                         .into_iter()
@@ -350,6 +392,7 @@ fn main() {
                     ("upstream", k) => app.legacy_suggestions(src, 0, k),
                     ("before", k) => app.before_suggestions(src, 0, k),
                     ("submitted", k) => app.submit_suggestions(src, 0, k),
+                    ("baseline", k) => app.baseline_suggestions(src, 0, k),
                     ("candidate", k) => app.suggestions(src, 0, k),
                     _ => unreachable!(),
                 };

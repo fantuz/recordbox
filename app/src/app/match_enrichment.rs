@@ -1,7 +1,7 @@
 //! Optional provider evidence belongs to the private catalog. The worker only sees
 //! the chosen artist/title; the UI applies replies to their original catalog rows.
-use super::App;
-use crate::{db::Db, model::Track, onetagger::{valid_query, LookupOutcome, MatchTags, Provider, ProviderError}};
+use super::{App, lookup_query::{agrees_with_evidence, review_query, LookupChoice, LookupCounts, LookupQuery, SkipLookup}};
+use crate::{db::Db, model::Track, onetagger::{ LookupOutcome, MatchTags, Provider, ProviderError}};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -15,10 +15,10 @@ const SAVE_RETRY: Duration = Duration::from_millis(150);
 const SAVE_DEADLINE: Duration = Duration::from_secs(5);
 const CANCEL_DRAIN_PER_FRAME: usize = 128;
 
-#[derive(Clone)]
-struct Identity {
-    id: i64,
-    path: String,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Identity {
+    pub(crate) id: i64,
+    pub(crate) path: String,
     artist: String,
     title: String,
     mix_name: String,
@@ -42,15 +42,14 @@ pub(crate) fn edition_title(title: &str, mix: &str) -> String {
 }
 
 impl Identity {
-    fn new(t: &Track) -> Self {
+    pub(crate) fn new(t: &Track) -> Self {
         Self { id: t.id, path: t.path.clone(), artist: t.artist.clone(), title: t.title.clone(), mix_name: t.mix_name.clone() }
     }
 
-    fn matches(&self, t: &Track) -> bool {
+    pub(crate) fn matches(&self, t: &Track) -> bool {
         self.id == t.id && self.artist == t.artist && self.title == t.title && self.mix_name == t.mix_name && self.path == t.path
     }
 
-    fn lookup_title(&self) -> String { edition_title(&self.title, &self.mix_name) }
 
     /// Guard the catalog identity and merge from the current database snapshot.
     /// Concurrent writers to the same library can fill different sources in either order.
@@ -63,6 +62,9 @@ impl Identity {
         if !ok { return Ok(None); }
         let mut existing = load_evidence(&tx, Some(self.id))?.remove(&self.id)
             .map(|(_, tags)| tags).unwrap_or_default();
+        if tags.has_verified_identity() && !agrees_with_evidence(&existing, &tags.matched_artist, &tags.matched_title, &self.artist, &self.title, &self.mix_name) {
+            return Ok(None);
+        }
         if has_provider(&existing, provider) {
             tx.commit()?;
             return Ok(Some((existing, false)));
@@ -107,15 +109,15 @@ fn has_provider(tags: &[MatchTags], provider: Provider) -> bool {
 struct Request {
     key: Identity,
     missing: Vec<Provider>,
+    query: LookupQuery,
 }
 
-fn selected_query(t: &Track, sources: &[Provider], cached: Option<&(Identity, Vec<MatchTags>)>) -> Option<Request> {
-    if t.title.trim().is_empty() { return None; }
+fn selected_query(t: &Track, sources: &[Provider], cached: Option<&(Identity, Vec<MatchTags>)>,
+    choice: Option<&LookupChoice>) -> Result<Request, SkipLookup> {
     let saved = cached.filter(|(key, _)| key.matches(t)).map_or(&[][..], |(_, tags)| tags.as_slice());
-    let missing: Vec<_> = sources.iter().copied().filter(|p| !has_provider(saved, *p)).collect();
-    if missing.is_empty() { return None; }
-    let key = Identity::new(t);
-    valid_query(&key.artist, &key.lookup_title()).then_some(Request { key, missing })
+    let query = review_query(Some(t), sources, saved, choice)?;
+    let missing = sources.iter().copied().filter(|p| !has_provider(saved, *p)).collect();
+    Ok(Request { key: Identity::new(t), missing, query })
 }
 
 fn load_evidence(conn: &rusqlite::Connection, id: Option<i64>) -> Result<Evidence> {
@@ -135,7 +137,7 @@ fn load_evidence(conn: &rusqlite::Connection, id: Option<i64>) -> Result<Evidenc
             tags.provider = source.to_owned();
         }
         if tags.provider != source || !Provider::ALL.iter().any(|p| p.name() == source)
-            || (tags.genres.is_empty() && tags.styles.is_empty() && tags.label.is_empty()) { continue; }
+            || (tags.genres.is_empty() && tags.styles.is_empty() && tags.label.is_empty() && !tags.has_verified_identity()) { continue; }
         let key = Identity { id: row.get(0)?, path: row.get(1)?, artist: row.get(2)?, title: row.get(3)?, mix_name: row.get(4)? };
         out.entry(key.id).or_insert_with(|| (key, Vec::new())).1.push(tags);
     }
@@ -186,11 +188,12 @@ pub(super) struct Enrichment {
     total: usize,
     checked: usize,
     saved: usize,
-    eligible_skips: usize,
+    selection: LookupCounts,
     cached: [usize; Provider::ALL.len()],
     stale: usize,
     sources: Vec<Provider>,
     review_ids: Vec<i64>,
+    outcomes: TrackReports,
     error: Option<String>,
 }
 
@@ -256,7 +259,20 @@ fn provider_turn(last: &Mutex<Option<Instant>>, gap: Duration) -> Turn<ProviderT
     if remaining.is_zero() { Turn::Ready(ProviderTurn(slot)) } else { Turn::Wait(remaining) }
 }
 
+#[derive(Default)]
+struct TrackReports(HashMap<i64, (Identity, LookupQuery, Vec<(Provider, &'static str)>)>);
+
+impl TrackReports {
+    fn record(&mut self, group: &[Request], provider: Provider, outcome: &'static str) {
+        for req in group.iter().filter(|req| req.missing.contains(&provider)) {
+            let row = self.0.entry(req.key.id).or_insert_with(|| (req.key.clone(), req.query.clone(), Vec::new()));
+            row.2.push((provider, outcome));
+        }
+    }
+}
+
 struct Report {
+    tracks: TrackReports,
     stats: Vec<ProviderStats>,
     attempted_tracks: usize,
     blocked_tracks: usize,
@@ -270,25 +286,29 @@ fn run_batch<T>(
     let mut groups: Vec<Vec<Request>> = Vec::new();
     let mut index = HashMap::new();
     for req in requests {
-        let i = *index.entry((req.key.artist.clone(), req.key.lookup_title())).or_insert_with(|| {
+        let i = *index.entry((req.query.artist.clone(), req.query.title.clone())).or_insert_with(|| {
             groups.push(Vec::new());
             groups.len() - 1
         });
         groups[i].push(req);
     }
     let mut stats: Vec<ProviderStats> = Provider::ALL.iter().map(|_| ProviderStats::default()).collect();
+    let mut tracks = TrackReports::default();
     let mut attempted = HashSet::new();
     let mut blocked = 0;
     'batch: for group in groups {
-        let first = &group[0].key;
-        let title = first.lookup_title();
+        let first = &group[0].query;
+        let title = &first.title;
         // Prefer the selected order among available providers. A busy provider must
         // not hold up another source for this recording while its own clock runs.
         let mut pending = Vec::new();
         for &provider in sources {
             if !group.iter().any(|r| r.missing.contains(&provider)) { continue; }
             let stat = &mut stats[provider_index(provider)];
-            if stat.paused.is_some() { stat.skipped += 1; } else { pending.push(provider); }
+            if stat.paused.is_some() {
+                stat.skipped += 1;
+                tracks.record(&group, provider, "Skipped while this service was paused");
+            } else { pending.push(provider); }
         }
         while !pending.is_empty() {
             if cancel.load(Ordering::Acquire) { break 'batch; }
@@ -302,38 +322,49 @@ fn run_batch<T>(
                 continue;
             };
             let provider = pending.remove(i);
-            if cancel.load(Ordering::Acquire) || !send(Event::Started(provider, title.clone())) { break 'batch; }
+            if cancel.load(Ordering::Acquire) || !send(Event::Started(provider, format!("{} · {title}", first.artist))) { break 'batch; }
             let needs_provider = |req: &&Request| req.missing.contains(&provider);
             attempted.extend(group.iter().filter(needs_provider).map(|req| req.key.id));
-            let result = lookup(provider, &first.artist, &title);
+            let result = lookup(provider, &first.artist, title);
             drop(turn);
             if cancel.load(Ordering::Acquire) { break 'batch; }
             let stat = &mut stats[provider_index(provider)];
             match result {
                 Ok(LookupOutcome::Matched(tags)) => {
+                    tracks.record(&group, provider, "Exact recording identified");
                     stat.hits += 1;
+                    if tags.genres.is_empty() && tags.styles.is_empty() && tags.label.is_empty() {
+                        stat.no_tags += 1;
+                    }
                     for req in group.iter().filter(needs_provider) {
                         if cancel.load(Ordering::Acquire) || !send(Event::Hit(req.key.clone(), provider, tags.as_ref().clone())) {
                             break 'batch;
                         }
                     }
                 }
-                Ok(LookupOutcome::NoMatch) => stat.misses += 1,
-                Ok(LookupOutcome::Ambiguous) => stat.ambiguous += 1,
-                Ok(LookupOutcome::NoTags) => stat.no_tags += 1,
+                Ok(LookupOutcome::NoMatch) => { stat.misses += 1; tracks.record(&group, provider, "No exact recording found"); }
+                Ok(LookupOutcome::Ambiguous) => { stat.ambiguous += 1; tracks.record(&group, provider, "Multiple possible recordings or editions"); }
                 Err(error) => {
                     let reason = match error.downcast_ref::<ProviderError>() {
                         Some(ProviderError::RateLimited) => "rate limited".to_owned(),
+                        Some(ProviderError::AccountQuota) => "application quota exhausted".to_owned(),
+                        Some(ProviderError::AccessDenied) => "access denied. Check the application credentials and permissions".to_owned(),
                         Some(ProviderError::Unsupported) => "unsupported by this OneTagger CLI".to_owned(),
                         _ => error.to_string(),
                     };
+                    tracks.record(&group, provider, match error.downcast_ref::<ProviderError>() {
+                        Some(ProviderError::RateLimited) => "Service rate limit reached",
+                        Some(ProviderError::AccountQuota) => "Configured application quota exhausted",
+                        Some(ProviderError::AccessDenied) => "Access denied. Check the provider credentials and permissions.",
+                        _ => "Service unavailable for this lookup",
+                    });
                     stat.paused = Some(reason.clone());
                     if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) {
                         // Apple storefronts share a quota, even though their catalog results differ.
                         for &other in sources.iter().filter(|&&p| p != provider && p.request_budget() == provider.request_budget()) {
                             let other_stat = &mut stats[provider_index(other)];
                             other_stat.paused = Some(reason.clone());
-                            if pending.contains(&other) { other_stat.skipped += 1; }
+                            if pending.contains(&other) { other_stat.skipped += 1; tracks.record(&group, other, "Skipped because this storefront shares the paused service quota"); }
                             pending.retain(|&p| p != other);
                         }
                     }
@@ -344,7 +375,7 @@ fn run_batch<T>(
         blocked += group.iter().filter(|r| !attempted.contains(&r.key.id)).count();
         if !send(Event::Checked(group.len())) { break; }
     }
-    send(Event::End(Report { stats, attempted_tracks: attempted.len(), blocked_tracks: blocked }));
+    send(Event::End(Report { tracks, stats, attempted_tracks: attempted.len(), blocked_tracks: blocked }));
 }
 
 fn counted(count: usize, singular: &str, plural: &str) -> String {
@@ -370,6 +401,11 @@ impl App {
     }
 
     pub(crate) fn match_enrichment_running(&self) -> bool { self.match_enrichment.worker.as_ref().is_some_and(|w| !w.discarded) }
+    pub(crate) fn last_track_lookup(&self, t: &Track) -> Option<(&LookupQuery, &[(Provider, &'static str)])> {
+        let (key, query, outcomes) = self.match_enrichment.outcomes.0.get(&t.id)?;
+        key.matches(t).then_some((query, outcomes.as_slice()))
+    }
+
     pub(crate) fn match_review_ids(&self) -> &[i64] { &self.match_enrichment.review_ids }
     pub(crate) fn match_enrichment_status(&self) -> &str { &self.match_enrichment.status }
 
@@ -383,6 +419,8 @@ impl App {
         self.match_enrichment.pending_save = None;
         self.match_enrichment.status.clear();
         self.match_enrichment.review_ids.clear();
+        self.match_enrichment.outcomes.0.clear();
+        self.dialogs.match_lookup = None;
     }
 
     pub(crate) fn cancel_match_enrichment(&mut self) {
@@ -393,7 +431,7 @@ impl App {
         }
     }
 
-    pub(crate) fn queue_match_enrichment(&mut self, ids: &[i64], cli: &Path, providers: &[Provider]) {
+    pub(crate) fn queue_match_enrichment(&mut self, ids: &[i64], cli: &Path, providers: &[Provider], approved: &HashMap<i64, LookupChoice>) {
         if let Some(worker) = &self.match_enrichment.worker {
             self.toast(if worker.discarded { "The previous lookup is stopping. Try again in a moment." }
                 else { "A OneTagger lookup is already running." });
@@ -415,22 +453,25 @@ impl App {
             return;
         }
         let mut seen = HashSet::new();
-        let mut skipped = 0;
+        let mut selection = LookupCounts::default();
         let mut cached = [0; Provider::ALL.len()];
         let mut requests = Vec::new();
         self.match_enrichment.review_ids.clear();
+        self.match_enrichment.outcomes.0.clear();
         for &id in ids {
             if !seen.insert(id) { continue; }
             self.match_enrichment.review_ids.push(id);
             for &p in &sources {
                 if has_provider(self.match_tags(id), p) { cached[provider_index(p)] += 1; }
             }
-            let query = self.track(id).and_then(|t| selected_query(t, &sources, self.match_enrichment.evidence.get(&id)));
-            if let Some(query) = query { requests.push(query); } else { skipped += 1; }
+            let query = self.track(id).ok_or(SkipLookup::Removed).and_then(|t|
+                selected_query(t, &sources, self.match_enrichment.evidence.get(&id), approved.get(&id)));
+            selection.record(&query);
+            if let Ok(query) = query { requests.push(query); }
         }
         if requests.is_empty() {
-            let msg = "No tracks to look up. Results are already saved, or the artist and title (including mix name) are empty, contain control characters, or exceed 512 UTF-8 bytes each.";
-            self.match_enrichment.status = msg.into();
+            let msg = selection.summary();
+            self.match_enrichment.status = msg.clone();
             self.toast(msg);
             return;
         }
@@ -457,7 +498,7 @@ impl App {
                 e.total = total;
                 e.saved = 0;
                 e.checked = 0;
-                e.eligible_skips = skipped;
+                e.selection = selection;
                 e.sources = sources;
                 e.cached = cached;
                 e.stale = 0;
@@ -529,7 +570,7 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             Ok(Event::Started(provider, title)) if !cancelled => {
                 let e = &mut self.match_enrichment;
-                e.status = format!("OneTagger · {} · track {} of {} · {title}", provider.name(), e.checked + 1, e.total);
+                e.status = format!("OneTagger · {} · track {} of {} eligible · {} selected · {title}", provider.name(), e.checked + 1, e.total, e.selection.total());
             }
             Ok(Event::Hit(key, provider, tags)) if !cancelled => {
                 self.save_match_hit(PendingSave::new(key, provider, tags));
@@ -550,10 +591,11 @@ impl App {
                 let toast = format!("OneTagger · {outcome} · {} saved", e.saved);
                 let reason = e.error.take().unwrap_or_else(|| outcome.to_owned());
                 e.worker.take();
-                e.status = format!("OneTagger · {reason}. Saved {}. Skipped {}.",
+                e.status = format!("OneTagger · {reason}. Saved {}. {}.",
                     counted(e.saved, "source record", "source records"),
-                    counted(e.eligible_skips, "ineligible or fully cached track", "ineligible or fully cached tracks"));
+                    e.selection.summary());
                 if let Some(report) = report {
+                    e.outcomes = report.tracks;
                     use std::fmt::Write;
                     let _ = write!(e.status, " Attempted {} of {}. {} blocked by provider pauses.", report.attempted_tracks,
                         counted(e.total, "eligible track", "eligible tracks"), report.blocked_tracks);
@@ -568,7 +610,7 @@ impl App {
                             let _ = write!(e.status, ", {}", counted(stat.ambiguous, "ambiguous result", "ambiguous results"));
                         }
                         if stat.no_tags > 0 {
-                            let _ = write!(e.status, ", {}", counted(stat.no_tags, "match without tags", "matches without tags"));
+                            let _ = write!(e.status, ", including {}", counted(stat.no_tags, "identification without extra tags", "identifications without extra tags"));
                         }
                         if let Some(reason) = &stat.paused {
                             let _ = write!(e.status, ", paused ({reason}), {} skipped", counted(stat.skipped, "later query", "later queries"));
@@ -596,11 +638,42 @@ mod tests {
     }
 
     fn request(key: Identity, providers: &[Provider]) -> Request {
-        Request { key, missing: providers.to_vec() }
+        let query = LookupQuery::new(&key.artist, &key.title, &key.mix_name, super::super::lookup_query::LookupOrigin::Catalog).unwrap();
+        Request { key, query, missing: providers.to_vec() }
     }
 
     fn provider_tags(provider: Provider) -> MatchTags {
         MatchTags { provider: provider.name().into(), genres: vec!["House".into()], ..MatchTags::default() }
+    }
+
+    #[test]
+    fn approved_pair_can_save_exact_identity_without_any_enrichment_tags() -> Result<()> {
+        use crate::app::lookup_query::{LookupOrigin, catalog_query};
+        let folder = tempfile::tempdir()?;
+        let mut db = Db::open(&folder.path().join("library.db"))?;
+        let mut track = song("/dj/clip.mp3", "Bellaire - Paris City Jazz");
+        track.artist.clear();
+        track.id = db.insert_track(&track)?;
+        let sources = [Provider::Itunes];
+        let choice = LookupChoice::new(&track, catalog_query(&track).unwrap());
+        assert!(matches!(selected_query(&track, &sources, None, None), Err(SkipLookup::Suggestion(_))));
+        let request = selected_query(&track, &sources, None, Some(&choice)).unwrap();
+        let tags = MatchTags { provider: "iTunes".into(), track_id: "1753987284".into(), release_id: "1753987282".into(),
+            matched_artist: "Bellaire".into(), matched_title: "Paris City Jazz".into(), genre_scope: "track".into(), ..Default::default() };
+        assert!(request.key.save(&mut db, Provider::Itunes, &tags)?.unwrap().1);
+        let saved = load_evidence(&db.conn, Some(track.id))?;
+        assert!(matches!(selected_query(&track, &sources, saved.get(&track.id), None), Err(SkipLookup::Cached)));
+        let missing = selected_query(&track, &Provider::ALL, saved.get(&track.id), None).unwrap();
+        assert_eq!(missing.query.origin, LookupOrigin::Saved);
+        assert_eq!(missing.query.artist, "Bellaire");
+        assert_eq!(missing.query.title, "Paris City Jazz");
+        assert!(!missing.missing.contains(&Provider::Itunes));
+        let changed = MatchTags { provider:"Deezer".into(), matched_title:"Paris City Jazz (Live)".into(), ..tags };
+        assert!(request.key.save(&mut db, Provider::Deezer, &changed)?.is_none());
+        let stored = db.track(track.id).unwrap();
+        assert_eq!(stored.artist, "");
+        assert_eq!(stored.title, track.title);
+        Ok(())
     }
 
     #[test]
@@ -611,7 +684,7 @@ mod tests {
         missing_title.mix_name = "Extended Mix".into();
         let rows = [song("/control", "bad\ntrack"), long_mix, missing_title, song("/valid", "Good mix")];
         let sources = [Provider::Itunes];
-        let requests = rows.iter().filter_map(|t| selected_query(t, &sources, None)).collect();
+        let requests = rows.iter().filter_map(|t| selected_query(t, &sources, None, None).ok()).collect();
         let mut looked_up = Vec::new();
         run_batch(requests, &sources, &AtomicBool::new(false), |_| true, |_| Turn::Ready(()),
             |_, _, title| { looked_up.push(title.to_owned()); Ok(LookupOutcome::NoMatch) });
@@ -676,12 +749,13 @@ mod tests {
         for _ in 0..MATCH_LOOKUP_LIMIT { send_hit(Provider::Deezer); }
         let mut stats: Vec<_> = Provider::ALL.iter().map(|_| ProviderStats::default()).collect();
         stats[provider_index(Provider::Deezer)].ambiguous = 2;
+        stats[provider_index(Provider::Deezer)].hits = 1;
         stats[provider_index(Provider::Deezer)].no_tags = 1;
-        tx.send(Event::End(Report { stats, attempted_tracks: 1, blocked_tracks: 0 })).unwrap();
+        tx.send(Event::End(Report { tracks: TrackReports::default(), stats, attempted_tracks: 1, blocked_tracks: 0 })).unwrap();
         app.poll_match_enrichment();
         assert!(!app.match_enrichment_running(), "canceled replies held the report behind one UI frame per hit");
         assert!(app.match_enrichment_status().contains("library stayed busy"));
-        assert!(app.match_enrichment_status().contains("Deezer · 0 hits, 0 misses, 0 cached tracks, 2 ambiguous results, 1 match without tags."));
+        assert!(app.match_enrichment_status().contains("Deezer · 1 hit, 0 misses, 0 cached tracks, 2 ambiguous results, including 1 identification without extra tags."));
         assert!(app.match_enrichment_status().contains("Saved 1 source record."));
         assert_eq!(app.toasts.last().unwrap().text, "OneTagger · Stopped · 1 saved");
 
@@ -702,14 +776,14 @@ mod tests {
         let mut db = Db::open(&path)?;
         let mut t = song("/detached/disc.flac", "Title");
         t.id = db.insert_track(&t)?;
-        let key = selected_query(&t, &Provider::ALL, None).expect("catalog text is enough").key;
+        let key = selected_query(&t, &Provider::ALL, None, None).expect("catalog text is enough").key;
         for p in Provider::ALL {
             assert!(key.save(&mut db, p, &provider_tags(p))?.unwrap().1);
         }
         drop(db);
         let mut db = Db::open(&path)?;
         let evidence = load_evidence(&db.conn, None)?;
-        assert!(selected_query(&t, &Provider::ALL, evidence.get(&t.id)).is_none());
+        assert!(selected_query(&t, &Provider::ALL, evidence.get(&t.id), None).is_err());
         assert_eq!(evidence[&t.id].1.len(), Provider::ALL.len());
         let local = db.track(t.id).unwrap();
         assert_eq!((local.genre.as_str(), local.label.as_str()), ("Library genre", "Library label"));
@@ -718,7 +792,7 @@ mod tests {
             db.conn.execute(&format!("UPDATE tracks SET {column}='changed' WHERE id=?1"), [t.id])?;
             assert!(key.save(&mut db, Provider::Deezer, &provider_tags(Provider::Deezer))?.is_none());
             assert!(load_evidence(&db.conn, None)?.is_empty());
-            let q = selected_query(&db.track(t.id).unwrap(), &Provider::ALL, evidence.get(&t.id)).unwrap();
+            let q = selected_query(&db.track(t.id).unwrap(), &Provider::ALL, evidence.get(&t.id), None).unwrap();
             assert_eq!(q.missing, Provider::ALL);
             db.conn.execute(&format!("UPDATE tracks SET {column}=?1 WHERE id=?2"), rusqlite::params![previous, t.id])?;
         }
@@ -743,7 +817,7 @@ mod tests {
         db.conn.execute("INSERT INTO match_enrichment(track_id,path,artist,title,mix_name,evidence) VALUES (?1,?2,?3,?4,?5,?6)",
             rusqlite::params![key.id, key.path, key.artist, key.title, key.mix_name, legacy])?;
         let current = load_evidence(&db.conn, None)?;
-        assert_eq!(selected_query(&t, &Provider::ALL, current.get(&t.id)).unwrap().missing, [Provider::Itunes, Provider::Deezer, Provider::ItunesGb, Provider::Discogs]);
+        assert_eq!(selected_query(&t, &Provider::ALL, current.get(&t.id), None).unwrap().missing, Provider::ALL[1..]);
 
         let mut a = Db::open(&path)?;
         let mut b = Db::open(&path)?;
@@ -774,10 +848,10 @@ mod tests {
     fn separate_mix_title_is_sent_once_and_different_editions_stay_distinct() {
         let mut t = song("/track.flac", "Track");
         t.mix_name = "Extended Mix".into();
-        assert_eq!(Identity::new(&t).lookup_title(), "Track (Extended Mix)");
+        assert_eq!(edition_title(&t.title, &t.mix_name), "Track (Extended Mix)");
         for title in ["Track (extended mix)", "Track [Extended Mix]", "Track – Extended Mix"] {
             t.title = title.into();
-            assert_eq!(Identity::new(&t).lookup_title(), title);
+            assert_eq!(edition_title(&t.title, &t.mix_name), title);
         }
         t.title = "Track".into();
         let extended = Identity::new(&t);
@@ -835,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_queries_keep_catalog_outcomes_distinct_and_only_save_tagged_matches() {
+    fn duplicate_queries_save_identified_tracks_even_when_a_provider_has_no_genre() {
         let sources = [Provider::ItunesGb];
         let requests = ["hit", "ambiguous", "ambiguous", "untagged", "missing", "hit"]
             .into_iter().enumerate().map(|(id, title)| {
@@ -851,6 +925,9 @@ mod tests {
                 Event::End(report) => {
                     let stat = &report.stats[provider_index(Provider::ItunesGb)];
                     counts = Some((stat.hits, stat.ambiguous, stat.no_tags, stat.misses, report.attempted_tracks));
+                    assert_eq!(report.tracks.0[&2].2, [(Provider::ItunesGb, "Multiple possible recordings or editions")]);
+                    assert_eq!(report.tracks.0[&3].2, [(Provider::ItunesGb, "Exact recording identified")]);
+                    assert_eq!(report.tracks.0[&4].2, [(Provider::ItunesGb, "No exact recording found")]);
                 }
                 _ => {}
             }
@@ -858,12 +935,43 @@ mod tests {
         }, |_| Turn::Ready(()), |p, _, title| Ok(match title {
             "hit" => LookupOutcome::Matched(Box::new(provider_tags(p))),
             "ambiguous" => LookupOutcome::Ambiguous,
-            "untagged" => LookupOutcome::NoTags,
+            "untagged" => LookupOutcome::Matched(Box::new(MatchTags {provider: p.name().into(), ..Default::default()})),
             "missing" => LookupOutcome::NoMatch,
             _ => unreachable!(),
         }));
-        assert_eq!(counts, Some((1, 1, 1, 1, 6)));
-        assert_eq!(saved, [0, 5]);
+        assert_eq!(counts, Some((2, 1, 1, 1, 6)));
+        assert_eq!(saved, [0, 5, 3]);
+    }
+
+    #[test]
+    fn credential_failures_pause_only_the_affected_catalogs_in_this_lookup() {
+        use Provider::*;
+        let sources = [Spotify, Beatport, Jamendo];
+        let requests = ["First", "Second"].into_iter().enumerate().map(|(id, title)| {
+            let mut track = song(title, title);
+            track.id = id as i64;
+            request(Identity::new(&track), &sources)
+        }).collect();
+        let mut calls = Vec::new();
+        let mut report = None;
+        run_batch(requests, &sources, &AtomicBool::new(false), |event| {
+            if let Event::End(summary) = event { report = Some(summary); }
+            true
+        }, |_| Turn::Ready(()), |provider, _, _| {
+            calls.push(provider);
+            match provider {
+                Spotify => Err(ProviderError::AccountQuota.into()),
+                Beatport => Err(ProviderError::AccessDenied.into()),
+                Jamendo => Ok(LookupOutcome::NoMatch),
+                _ => unreachable!(),
+            }
+        });
+        let report = report.unwrap();
+        assert_eq!(calls, [Spotify, Beatport, Jamendo, Jamendo]);
+        assert_eq!((report.attempted_tracks, report.blocked_tracks), (2, 0));
+        assert_eq!(report.stats[provider_index(Jamendo)].misses, 2);
+        assert!(report.stats[provider_index(Spotify)].paused.as_deref().unwrap().contains("application quota"));
+        assert!(report.stats[provider_index(Beatport)].paused.as_deref().unwrap().contains("access denied"));
     }
 
     #[test]

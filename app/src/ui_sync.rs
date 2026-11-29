@@ -7,7 +7,9 @@ use crate::theme::hex;
 use crate::ui_kit::{self as kit, btn};
 use crossbeam_channel::Receiver;
 use eframe::egui::{self, Context, RichText, Ui};
+use egui_extras::{Column, TableBuilder};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,8 +34,7 @@ enum Outbound {
     Preview {
         plan: Plan,
         selected: BTreeSet<usize>,
-        links: Vec<Option<usize>>,
-        page: usize,
+        page: ReviewPage,
         confirm: bool,
         retain_backup: bool,
     },
@@ -125,10 +126,9 @@ impl Review {
         self.confirm_recovery = false;
         self.outbound = match result {
             Ok(ResultView::Preview(plan)) => Outbound::Preview {
-                links: selection_links(&plan),
+                page: ReviewPage::new(selection_links(&plan)),
                 plan,
                 selected: BTreeSet::new(),
-                page: 0,
                 confirm: false,
                 retain_backup: true,
             },
@@ -159,6 +159,7 @@ fn review_style(ui: &mut Ui) {
     for (v, fill) in [(&mut w.inactive, surface), (&mut w.hovered, hover), (&mut w.active, active), (&mut w.open, active)] {
         v.fg_stroke.color = ink;
         v.bg_fill = fill;
+        v.weak_bg_fill = fill;
         v.bg_stroke = egui::Stroke::new(1.5_f32, ink);
     }
 }
@@ -178,82 +179,146 @@ pub fn show(app: &mut App, ctx: &Context) {
         return;
     };
     review.poll();
+    let (close, import) = review_window(ctx, review, app.prefs.rb.library_protection, app.prefs.auto_analysis);
+    if import || close {
+        app.dialogs.library_sync_review = None;
+    }
+    if import {
+        app.start_rekordbox_sync();
+    }
+}
+
+fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, auto_analysis: bool) -> (bool, bool) {
     let mut open = true;
     let mut close = false;
     let mut import = false;
     let working = review.status().is_some();
+    let selecting = review.direction == Some(Direction::WriteBack) && matches!(review.recovery, Ok(false))
+        && matches!(&review.outbound, Outbound::Preview { plan, confirm: false, .. } if !plan.rows.is_empty());
+    let size = (ctx.screen_rect().size() - egui::vec2(32.0, 64.0))
+        .max(egui::Vec2::splat(1.0)).min(egui::vec2(1040.0, 660.0));
     let mut window = egui::Window::new("Review desktop library sync")
         .id(egui::Id::new("library_sync_review"))
         .collapsible(false)
-        .default_width(620.0)
-        .vscroll(true);
+        .resizable(true)
+        .default_size(size)
+        .min_size(size.min(egui::vec2(340.0, 250.0)))
+        .vscroll(!selecting);
     if !working {
         window = window.open(&mut open);
     }
     window.show(ctx, |ui| {
         review_style(ui);
-        ui.heading("Sync direction");
-        if app.prefs.rb.library_protection {
-            ui.label("Library Protection is enabled. You can preview changes and review interrupted write-back recovery.");
-        }
-        let previous = review.direction;
-        direction_choices(ui, &mut review.direction, !working);
-        ui.separator();
-        if review.direction != previous {
-            review.outbound = Outbound::Ready;
-            review.confirm_recovery = false;
+        if selecting {
+            let height = ui.available_height();
+            let max_details = (height - 185.0).min(height * 0.55).max(40.0);
+            egui::TopBottomPanel::top("writeback_library_details")
+                .frame(egui::Frame::NONE)
+                .resizable(true)
+                .default_height(190.0)
+                .height_range(40.0..=max_details)
+                .show_inside(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("library_sync_paths")
+                        .min_scrolled_height(1.0).auto_shrink(false).show(ui, |ui| {
+                            review_details(review, ui, library_protected);
+                        });
+                });
+            let can_refresh = review.found && review.local.is_some();
+            let mut refresh = false;
+            if let Outbound::Preview { plan, selected, page, confirm, .. } = &mut review.outbound {
+                egui::TopBottomPanel::bottom("writeback_actions").frame(egui::Frame::NONE)
+                    .default_height(ui.spacing().interact_size.y).show_inside(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(!library_protected && !selected.is_empty(), btn("Review selected changes")).clicked() {
+                            *confirm = true;
+                        }
+                        refresh = ui.add_enabled(can_refresh, btn("Refresh preview")).clicked();
+                        close = ui.add(btn("Close")).on_hover_text(
+                            "Close this preview. Your edits stay in the active recordbox library."
+                        ).clicked();
+                    });
+                });
+                preview_rows(ui, plan, selected, page);
+            }
+            if refresh {
+                start_preview(review, ctx);
+            }
+            return;
         }
 
-        let source = review.desktop.as_ref().map(|dir| dir.join("master.db"));
-        let local = review.local.as_deref();
-        match review.direction {
-            Some(Direction::Import) => {
-                library_path(ui, "Read from · AlphaTheta Rekordbox library", source.as_deref());
-                library_path(ui, "Write to · active recordbox library", local);
-            }
-            Some(Direction::WriteBack) => {
-                library_path(ui, "Read from · active recordbox library", local);
-                library_path(ui, "Write to · original AlphaTheta Rekordbox library", source.as_deref());
-            }
-            None => {
-                library_path(ui, "AlphaTheta Rekordbox library", source.as_deref());
-                library_path(ui, "Active recordbox library", local);
-            }
-        }
-        if !review.found {
-            ui.colored_label(ui.visuals().error_fg_color, "Desktop master.db could not be found at the default location.");
-        }
-        if let Err(error) = &review.recovery {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-            if ui.add(btn("Recheck recovery status")).clicked() {
-                review.recovery = Review::check_recovery(review.desktop.as_deref());
-            }
-        }
+        review_details(review, ui, library_protected);
         ui.separator();
         match review.direction {
             Some(Direction::Import) => {
                 ui.label("Import reads a private snapshot of the desktop database and its write-ahead log, plus available analysis and audio metadata.");
                 ui.label("Source changes can replace local metadata, cues, grids and My Tags. Import rebuilds the managed rekordbox playlists and histories using locally accessible tracks. Keep your own playlists outside that folder.");
-                if app.prefs.auto_analysis {
+                if auto_analysis {
                     ui.label("Auto Analysis is enabled. Adding tracks can queue analysis in recordbox.");
                 }
                 if matches!(review.recovery, Ok(true)) {
                     ui.colored_label(ui.visuals().error_fg_color, "An interrupted write-back needs review. Choose Write back to inspect recovery before importing.");
                 }
-                import = ui.add_enabled(!app.prefs.rb.library_protection && review.found && matches!(review.recovery, Ok(false)), btn("Import into recordbox")).clicked();
+                import = ui.add_enabled(!library_protected && review.found && matches!(review.recovery, Ok(false)), btn("Import into recordbox")).clicked();
             }
-            Some(Direction::WriteBack) => writeback_view(review, ui, app.prefs.rb.library_protection),
+            Some(Direction::WriteBack) => writeback_view(review, ui, library_protected),
             None => {}
         }
         if !working {
             close = ui.add(btn("Close")).clicked();
         }
     });
-    if import || close || !open {
-        app.dialogs.library_sync_review = None;
+    (close || !open, import)
+}
+
+fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool) {
+    ui.heading("Sync direction");
+    if library_protected {
+        ui.label("Library Protection is enabled. You can preview changes and review interrupted write-back recovery.");
     }
-    if import {
-        app.start_rekordbox_sync();
+    let previous = review.direction;
+    let working = review.status().is_some();
+    direction_choices(ui, &mut review.direction, !working);
+    if review.direction != previous {
+        review.outbound = Outbound::Ready;
+        review.confirm_recovery = false;
+    }
+    ui.separator();
+    let source = review.desktop.as_ref().map(|dir| dir.join("master.db"));
+    let local = review.local.as_deref();
+    match review.direction {
+        Some(Direction::Import) => {
+            library_path(ui, "Read from · AlphaTheta Rekordbox library", source.as_deref());
+            library_path(ui, "Write to · active recordbox library", local);
+        }
+        Some(Direction::WriteBack) => {
+            library_path(ui, "Read from · active recordbox library", local);
+            library_path(ui, "Write to · original AlphaTheta Rekordbox library", source.as_deref());
+        }
+        None => {
+            library_path(ui, "AlphaTheta Rekordbox library", source.as_deref());
+            library_path(ui, "Active recordbox library", local);
+        }
+    }
+    if !review.found {
+        ui.colored_label(ui.visuals().error_fg_color, "Desktop master.db could not be found at the default location.");
+    }
+    if let Err(error) = &review.recovery {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+        if ui.add(btn("Recheck recovery status")).clicked() {
+            review.recovery = Review::check_recovery(review.desktop.as_deref());
+        }
+    }
+    if let Outbound::Preview { plan, retain_backup, .. } = &mut review.outbound {
+        if matches!(review.recovery, Ok(false)) && !plan.rows.is_empty() {
+            ui.checkbox(retain_backup, "Keep a recovery backup before applying changes (recommended)")
+                .on_hover_text("Keeps a verified copy of the original desktop database and any affected analysis files in your recovery folder.");
+            if !*retain_backup {
+                ui.colored_label(ui.visuals().error_fg_color, RichText::new(
+                    "Backup disabled for this write-back. To undo completed changes, you will need your own backup."
+                ).strong());
+                ui.label("Beat-grid changes use temporary recovery files until the write-back finishes.");
+            }
+        }
     }
 }
 
@@ -353,21 +418,10 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
         Outbound::Preview {
             plan,
             selected,
-            links,
-            page,
             confirm,
             retain_backup,
+            ..
         } => {
-            if !plan.rows.is_empty() {
-                ui.checkbox(retain_backup, "Keep a recovery backup before applying changes (recommended)")
-                    .on_hover_text("Keeps a verified copy of the original desktop database and any affected analysis files in your recovery folder.");
-                if !*retain_backup {
-                    ui.colored_label(ui.visuals().error_fg_color, RichText::new(
-                        "Backup disabled for this write-back. To undo completed changes, you will need your own backup."
-                    ).strong());
-                    ui.label("Beat-grid changes use temporary recovery files until the write-back finishes.");
-                }
-            }
             if *confirm {
                 let count = selected.len();
                 ui.label(format!(
@@ -393,13 +447,10 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                 if !apply {
                     return;
                 }
-            } else {
-                preview_rows(ui, plan, selected, links, page);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!library_protected && !selected.is_empty(), btn("Review selected changes")).clicked() {
-                        *confirm = true;
-                    }
-                });
+            } else if plan.tracked == 0 {
+                ui.label("No tracks have an import baseline for this desktop library. Import it into recordbox before editing tracks for write-back.");
+            } else if plan.rows.is_empty() {
+                ui.label(format!("No changes to review across {} tracked tracks.", plan.tracked));
             }
         }
         Outbound::Applied(receipt) => {
@@ -446,13 +497,14 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
         )
         .clicked()
     {
-        review.start(
-            ui.ctx(),
-            "Comparing recordbox edits with the desktop library…",
-            false,
-            |local, desktop| writeback::preview(local, desktop).map(ResultView::Preview),
-        );
+        start_preview(review, ui.ctx());
     }
+}
+
+fn start_preview(review: &mut Review, ctx: &Context) {
+    review.start(ctx, "Comparing recordbox edits with the desktop library…", false, |local, desktop| {
+        writeback::preview(local, desktop).map(ResultView::Preview)
+    });
 }
 
 /// A row links to itself for a standalone change or to its partner for a coupled BPM/grid.
@@ -490,59 +542,148 @@ fn select_row(selected: &mut BTreeSet<usize>, links: &[Option<usize>], index: us
     }
 }
 
-fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, links: &[Option<usize>], page: &mut usize) {
-    const PAGE_SIZE: usize = 20;
-    if plan.tracked == 0 {
-        ui.label("No tracks have an import baseline for this desktop library. Import it into recordbox before editing tracks for write-back.");
-    } else if plan.rows.is_empty() {
-        ui.label(format!("No changes to review across {} tracked tracks.", plan.tracked));
+struct ReviewPage {
+    links: Vec<Option<usize>>,
+    eligible: Vec<usize>,
+    show_blocked: bool,
+    index: usize,
+    size: usize,
+    shown: Option<(usize, usize)>,
+}
+
+impl ReviewPage {
+    fn new(links: Vec<Option<usize>>) -> Self {
+        let eligible = links.iter().enumerate().filter_map(|(i, link)| link.is_some().then_some(i)).collect();
+        Self { links, eligible, show_blocked: true, index: 0, size: 20, shown: None }
     }
-    if plan.rows.is_empty() {
+
+    fn visible_count(&self) -> usize {
+        if self.show_blocked { self.links.len() } else { self.eligible.len() }
+    }
+
+    fn range(&self) -> Range<usize> {
+        let count = self.visible_count();
+        let start = self.index * self.size;
+        start..count.min(start.saturating_add(self.size))
+    }
+
+    /// Page positions map back to the original plan, which owns selection and BPM/grid links.
+    fn rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.range().map(|position| if self.show_blocked { position } else { self.eligible[position] })
+    }
+
+    fn set_size(&mut self, size: usize) {
+        self.index = self.range().start / size;
+        self.size = size;
+    }
+
+    fn set_show_blocked(&mut self, show: bool) {
+        let anchor = self.rows().next().unwrap_or(0);
+        self.show_blocked = show;
+        let position = if show { anchor } else { self.eligible.partition_point(|&index| index < anchor) };
+        self.index = position.min(self.visible_count().saturating_sub(1)) / self.size;
+        self.shown = None;
+    }
+}
+
+fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: &mut ReviewPage) {
+    let blocked = plan.rows.len() - page.eligible.len();
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.strong(format!("{} · {} eligible · {blocked} blocked · {} selected",
+            changes(plan.rows.len()), page.eligible.len(), selected.len()));
+        let mut show = page.show_blocked;
+        if ui.checkbox(&mut show, "Show blocked changes").changed() {
+            page.set_show_blocked(show);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.label("Items per page");
+        kit::combo_plain("writeback_page_size").width(54.0).selected_text(page.size.to_string()).show_ui(ui, |ui| {
+            for size in [20, 50, 100] {
+                if ui.selectable_label(page.size == size, size.to_string()).clicked() {
+                    page.set_size(size);
+                }
+            }
+        });
+        let pages = page.visible_count().div_ceil(page.size);
+        if pages > 0 {
+            if ui.add_enabled(page.index > 0, btn("Previous")).clicked() {
+                page.index -= 1;
+            }
+            ui.label(format!("Page {} of {pages}", page.index + 1));
+            if ui.add_enabled(page.index + 1 < pages, btn("Next")).clicked() {
+                page.index += 1;
+            }
+        }
+        let has_eligible = page.rows().any(|i| page.links[i].is_some());
+        if ui.add_enabled(has_eligible, btn("Select eligible on this page"))
+            .on_hover_text("Adds eligible changes on this page and their required BPM or beat-grid partners.")
+            .clicked() {
+            for index in page.rows() {
+                select_row(selected, &page.links, index, true);
+            }
+        }
+        if ui.add_enabled(!selected.is_empty(), btn("Clear selection"))
+            .on_hover_text("Clears selected changes on every page.").clicked() {
+            selected.clear();
+        }
+    });
+    if page.visible_count() == 0 {
+        ui.label("All changes are blocked. Turn on Show blocked changes to review the reasons. Your edits stay in recordbox.");
         return;
     }
-    ui.label(format!(
-        "{} to review · {} selected",
-        changes(plan.rows.len()),
-        selected.len()
-    ));
-    let start = *page * PAGE_SIZE;
-    let end = plan.rows.len().min(start + PAGE_SIZE);
-    egui::ScrollArea::both()
-        .id_salt("writeback_changes")
-        .max_height(265.0)
-        .show(ui, |ui| {
-            egui::Grid::new("writeback_rows")
-                .striped(true)
-                .num_columns(5)
-                .max_col_width(135.0)
-                .show(ui, |ui| {
-                    for label in [
-                        "Track and field",
-                        "At import",
-                        "In AlphaTheta Rekordbox",
-                        "From recordbox",
-                        "Status",
-                    ] {
-                        ui.strong(label);
+
+    let reset_scroll = page.shown.replace((page.index, page.size)) != Some((page.index, page.size));
+    egui::ScrollArea::horizontal().id_salt("writeback_horizontal").auto_shrink(false).show(ui, |ui| {
+        // Smaller windows can pan the entire table, including its column headings.
+        let width = ui.available_width().max(620.0);
+        ui.set_width(width);
+        let min = [118.0, 70.0, 96.0, 86.0, 110.0];
+        let extra = width - min.iter().sum::<f32>() - 4.0 * ui.spacing().item_spacing.x - ui.spacing().scroll.allocated_width();
+        let widths_id = ui.make_persistent_id("writeback_column_proportions");
+        let mut shares = ui.data(|d| d.get_temp::<[f32; 5]>(widths_id)).unwrap_or([0.30, 0.14, 0.18, 0.16, 0.22]);
+        let widths: [f32; 5] = std::array::from_fn(|i| min[i] + shares[i] * extra);
+        let top_left = ui.cursor().left_top();
+        let spacing = ui.spacing().item_spacing.x;
+        let row_height = ui.spacing().interact_size.y;
+        let mut table = TableBuilder::new(ui).id_salt("writeback_changes")
+            .striped(true).drag_to_scroll(false)
+            .cell_layout(egui::Layout::top_down(egui::Align::Min))
+            .auto_shrink(false).min_scrolled_height(1.0);
+        for width in widths {
+            // Wrap tall cells to the reviewer's chosen width and let the row grow vertically.
+            table = table.column(Column::exact(width).clip(false));
+        }
+        if reset_scroll {
+            table = table.vertical_scroll_offset(0.0);
+        }
+        let body = table.header(row_height, |mut header| {
+            for text in ["Track and field", "At import", "In AlphaTheta Rekordbox", "From recordbox", "Status"] {
+                header.col(|ui| { ui.add(egui::Label::new(RichText::new(text).strong()).wrap()); });
+            }
+        }).body(|mut body| {
+            for index in page.rows() {
+                let row = &plan.rows[index];
+                body.row(row_height, |mut cells| {
+                    cells.col(|ui| {
+                        ui.push_id(index, |ui| {
+                            let mut checked = selected.contains(&index);
+                            let label = format!("{} · {}", row.track, row.field.label());
+                            if ui.add_enabled(page.links[index].is_some(), egui::Checkbox::new(&mut checked, label)).changed() {
+                                select_row(selected, &page.links, index, checked);
+                            }
+                        });
+                    });
+                    for value in [&row.before, &row.current, &row.proposed] {
+                        cells.col(|ui| { ui.add(egui::Label::new(value.as_str()).selectable(true).wrap()); });
                     }
-                    ui.end_row();
-                    for index in start..end {
-                        let row = &plan.rows[index];
-                        let mut checked = selected.contains(&index);
-                        let label = format!("{} · {}", row.track, row.field.label());
-                        if ui
-                            .add_enabled(links[index].is_some(), egui::Checkbox::new(&mut checked, label))
-                            .changed()
-                        {
-                            select_row(selected, links, index, checked);
-                        }
-                        for value in [&row.before, &row.current, &row.proposed] {
-                            ui.add(egui::Label::new(value.as_str()).selectable(true).wrap());
-                        }
+                    cells.col(|ui| {
                         if let Some(reason) = &row.reason {
-                            ui.label(reason);
+                            ui.add(egui::Label::new(reason.as_str()).selectable(true).wrap());
                         } else if let Some(field) = row.companion {
-                            if links[index].is_some() {
+                            if page.links[index].is_some() {
                                 ui.label(format!("Selected together with {}", field.label()));
                             } else {
                                 ui.label(format!("Requires an eligible {} change", field.label()));
@@ -550,30 +691,34 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, links:
                         } else {
                             ui.label("Eligible");
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
+            }
         });
-    ui.horizontal_wrapped(|ui| {
-        if ui.add(btn("Select eligible on this page")).clicked() {
-            for index in start..end {
-                select_row(selected, links, index, true);
+        // Store each column's share of the extra space so the same split scales with the window.
+        let mut x = top_left.x - spacing * 0.5;
+        let y = top_left.y..=body.inner_rect.bottom();
+        for i in 0..widths.len() - 1 {
+            x += widths[i] + spacing;
+            let edge = egui::Rect::from_x_y_ranges(x..=x, y.clone())
+                .expand2(egui::vec2(ui.style().interaction.resize_grab_radius_side, 0.0));
+            let drag = ui.interact(edge, widths_id.with(i), egui::Sense::drag())
+                .on_hover_and_drag_cursor(egui::CursorIcon::ResizeColumn);
+            if let Some(pointer) = drag.interact_pointer_pos().filter(|_| drag.dragged() && extra > 0.0) {
+                let delta = ((pointer.x - x) / extra).clamp(-shares[i], shares[i + 1]);
+                shares[i] += delta;
+                shares[i + 1] -= delta;
+                ui.data_mut(|d| d.insert_temp(widths_id, shares));
             }
-        }
-        if ui.add_enabled(!selected.is_empty(), btn("Clear selection")).clicked() {
-            selected.clear();
-        }
-        if plan.rows.len() > PAGE_SIZE {
-            if ui.add_enabled(*page > 0, btn("Previous")).clicked() {
-                *page -= 1;
-            }
-            ui.label(format!("Page {} of {}", *page + 1, plan.rows.len().div_ceil(PAGE_SIZE)));
-            if ui.add_enabled(end < plan.rows.len(), btn("Next")).clicked() {
-                *page += 1;
-            }
+            let stroke = if drag.hovered() || drag.dragged() { ui.style().interact(&drag).bg_stroke }
+                else { ui.visuals().widgets.noninteractive.bg_stroke };
+            ui.painter().vline(x, y.clone(), stroke);
         }
     });
 }
+
+#[cfg(test)]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {

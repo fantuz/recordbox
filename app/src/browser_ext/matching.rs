@@ -25,7 +25,11 @@ fn normalized(value: &str) -> String {
 }
 
 fn add_people(people: &mut Vec<String>, mut value: String) {
-    if value.is_empty() || matches!(value.as_str(), "various artists" | "various" | "unknown artist" | "n/a") {
+    let named = |s: &str| !matches!(s, "" | "various artists" | "various" | "unknown artist" | "n/a");
+    if value.contains("  ") || value.chars().any(|c| c != ' ' && c.is_whitespace()) {
+        value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    if !named(&value) {
         return;
     }
     // Most credits name one artist. Move the normalized name into the result
@@ -41,7 +45,7 @@ fn add_people(people: &mut Vec<String>, mut value: String) {
             value = value.replace(sep, ",");
         }
     }
-    people.extend(value.split([',', ';']).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned));
+    people.extend(value.split([',', ';']).map(str::trim).filter(|v| named(v)).map(str::to_owned));
 }
 
 fn credits(t: &Track) -> Vec<String> {
@@ -85,8 +89,29 @@ fn overlap(left: &[String], right: &[String]) -> bool {
     left.iter().any(|v| right.binary_search(v).is_ok())
 }
 
-struct Metadata {
+fn shared_releases<'a>(left: &'a [MatchTags], right: &'a [MatchTags]) -> impl Iterator<Item = &'a MatchTags> {
+    // Compare identifiers only for a shared release in the same service and storefront.
+    // Most pairs have unrelated releases and need no validation or allocation here.
+    left.iter().filter(move |a| !a.release_id.is_empty() && right.iter().any(|b| {
+        if a.release_id != b.release_id || a.provider != b.provider {
+            return false;
+        }
+        let Some((first, second)) = a.release_track().zip(b.release_track()) else { return false };
+        if a.provider == "Discogs" {
+            fn position(s: &str) -> impl Iterator<Item = char> + '_ {
+                s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase)
+            }
+            !position(first).eq(position(second))
+        } else {
+            first != second
+        }
+    }))
+}
+
+struct Metadata<'a> {
+    sources: &'a [MatchTags],
     people: Vec<String>,
+    provider_people: Vec<String>,
     label: String,
     album: String,
     genres: Vec<String>,
@@ -95,13 +120,26 @@ struct Metadata {
     provider_labels: Vec<String>,
 }
 
-impl Metadata {
-    fn new(t: &Track, tags: &[MatchTags]) -> Self {
+impl<'a> Metadata<'a> {
+    fn new(t: &Track, tags: &'a [MatchTags]) -> Self {
+        let people = credits(t);
+        let mut provider_people = Vec::new();
+        if t.artist.trim().is_empty() {
+            for row in tags.iter().filter(|r| r.has_verified_identity()) {
+                add_people(&mut provider_people, normalized(&row.matched_artist));
+            }
+            provider_people.sort_unstable();
+            provider_people.dedup();
+            // A local remixer, original artist or featured credit already supplies this name.
+            provider_people.retain(|p| people.binary_search(p).is_err());
+        }
         let mut provider_labels: Vec<_> = tags.iter().map(|r| normalized(&r.label)).filter(|s| !s.is_empty()).collect();
         provider_labels.sort_unstable();
         provider_labels.dedup();
         Self {
-            people: credits(t),
+            sources: tags,
+            people,
+            provider_people,
             label: normalized(&t.label),
             album: normalized(&t.album),
             genres: genres([t.genre.as_str()]),
@@ -120,6 +158,10 @@ impl Metadata {
         self.genres.binary_search(genre).is_ok() || self.provider_genres.binary_search(genre).is_ok()
     }
 
+    fn has_credit(&self, name: &String) -> bool {
+        self.people.binary_search(name).is_ok() || self.provider_people.binary_search(name).is_ok()
+    }
+
     fn style_matches(&self, style: &String, peer: &Metadata) -> bool {
         let peer_genre = peer.has_genre(style);
         // A style repeated as a genre on both tracks already counts as a genre.
@@ -131,6 +173,8 @@ impl Metadata {
 struct Association {
     comparable: bool,
     credits: usize,
+    provider_credits: usize,
+    provider_release: bool,
     label: bool,
     album: bool,
     genre: bool,
@@ -159,6 +203,10 @@ impl Association {
                 || ((!a.genres.is_empty() || !a.provider_genres.is_empty() || !a.styles.is_empty())
                     && (!b.genres.is_empty() || !b.provider_genres.is_empty() || !b.styles.is_empty())),
             credits: a.people.iter().filter(|p| b.people.binary_search(p).is_ok()).count(),
+            // The two lists on each side are disjoint. Each shared name earns one credit.
+            provider_credits: a.provider_people.iter().filter(|p| b.has_credit(p)).count()
+                + b.provider_people.iter().filter(|p| a.people.binary_search(p).is_ok()).count(),
+            provider_release: shared_releases(a.sources, b.sources).next().is_some(),
             label,
             provider_label,
             album: same(&a.album, &b.album),
@@ -170,11 +218,18 @@ impl Association {
 
     // Build provenance only for a hovered candidate. Ranking the collection needs
     // the same votes, but does not need to allocate provider names for every row.
-    fn provider_reasons(&self, a: &Metadata, b: &Metadata, left: &[MatchTags], right: &[MatchTags]) -> Vec<String> {
-        let mut origins: [Vec<String>; 3] = Default::default();
-        for (owner, peer, tags) in [(a, b, left), (b, a, right)] {
-            for row in tags {
+    fn provider_reasons(&self, a: &Metadata, b: &Metadata) -> Vec<String> {
+        let mut origins: [Vec<String>; 5] = Default::default();
+        for (owner, peer) in [(a, b), (b, a)] {
+            for row in owner.sources {
                 let provider = if row.provider.is_empty() { "OneTagger" } else { &row.provider };
+                if self.provider_credits > 0 && !owner.provider_people.is_empty() && row.has_verified_identity() {
+                    let mut names = Vec::new();
+                    add_people(&mut names, normalized(&row.matched_artist));
+                    if names.iter().any(|p| owner.provider_people.binary_search(p).is_ok() && peer.has_credit(p)) {
+                        origins[3].push(provider.to_owned());
+                    }
+                }
                 let label = normalized(&row.label);
                 if self.provider_label && owner.label.is_empty() && peer.labels().binary_search(&label).is_ok() {
                     let field = if row.release_id.is_empty() { "label" } else { "release label" };
@@ -207,8 +262,13 @@ impl Association {
                 }
             }
         }
+        if self.provider_release {
+            for entry in shared_releases(a.sources, b.sources) {
+                origins[4].push(format!("{} {}", entry.provider, entry.release_id));
+            }
+        }
         let mut reasons = Vec::new();
-        for (field, mut sources) in ["label", "genre", "style"].into_iter().zip(origins) {
+        for (field, mut sources) in ["label", "genre", "style", "artist credit", "release"].into_iter().zip(origins) {
             if !sources.is_empty() {
                 sources.sort_unstable();
                 sources.dedup();
@@ -219,17 +279,18 @@ impl Association {
     }
 
     fn score(&self) -> Option<f64> {
-        if !self.comparable {
+        if !self.comparable && self.provider_credits == 0 && !self.provider_release {
             return None;
         }
         let mut s: f64 = 0.0;
-        if self.credits > 0 {
-            s += 0.5 + (self.credits.min(3) - 1) as f64 * 0.1;
+        let credits = self.credits + self.provider_credits;
+        if credits > 0 {
+            s += 0.5 + (credits.min(3) - 1) as f64 * 0.1;
         }
         if self.label || self.provider_label {
             s += 0.3;
         }
-        if self.album {
+        if self.album || self.provider_release {
             s += 0.15;
         }
         if self.genre || self.provider_genre {
@@ -361,7 +422,13 @@ impl Signals {
         let mut r = Weighted::default();
         r.add(self.tempo_score(8.0), 0.28);
         r.add(self.key_score(), 0.25);
-        r.add(assoc.score(), 0.20);
+        if assoc.comparable {
+            r.add(assoc.score(), 0.20);
+        } else if let Some(score) = assoc.score() {
+            // Only a verified credit or release is comparable. Give that evidence its
+            // share of the association weight without penalizing the other missing fields.
+            r.add(Some(1.0), 0.20 * score);
+        }
         r.add(self.era, 0.08);
         r.add(self.sound, 0.12);
         r.add(self.tags.map(|t| t.1), 0.07);
@@ -518,14 +585,15 @@ impl App {
             if assoc.label {
                 reasons.push("Same library label".into());
             }
-            if assoc.album {
+            if assoc.album && !assoc.provider_release {
                 reasons.push("Same album".into());
             }
             if assoc.genre {
                 reasons.push("Shared library genre".into());
             }
-            if assoc.provider_label || assoc.provider_genre || assoc.provider_style {
-                reasons.extend(assoc.provider_reasons(&a_meta, &b_meta, left, right));
+            if assoc.provider_label || assoc.provider_genre || assoc.provider_style
+                || assoc.provider_credits > 0 || assoc.provider_release {
+                reasons.extend(assoc.provider_reasons(&a_meta, &b_meta));
             }
         }
         if reasons.is_empty() && kind.is_none() {
@@ -688,7 +756,7 @@ mod tests {
         let b = Metadata::new(&right, &second);
         let assoc = Association::compare(&a, &b);
         assert_eq!(assoc.score(), Association::compare(&Metadata::new(&left, &[]), &Metadata::new(&right, std::slice::from_ref(&release))).score());
-        assert_eq!(assoc.provider_reasons(&a, &b, &first, &second), [
+        assert_eq!(assoc.provider_reasons(&a, &b), [
             "Shared label (Deezer release label)",
             "Shared genre (Deezer release genre, MusicBrainz recording genre, iTunes song genre)",
         ]);
@@ -699,7 +767,7 @@ mod tests {
         let b = Metadata::new(&right, &second);
         let assoc = Association::compare(&a, &b);
         assert!(!assoc.provider_label);
-        assert_eq!(assoc.provider_reasons(&a, &b, &[], &second), [
+        assert_eq!(assoc.provider_reasons(&a, &b), [
             "Shared genre (Deezer release genre, MusicBrainz recording genre)",
         ]);
         // A local genre present on both sides needs no provider attribution, even when several services agree.
@@ -707,7 +775,7 @@ mod tests {
         let b = Metadata::new(&right, &second);
         let assoc = Association::compare(&a, &b);
         assert!(assoc.genre && !assoc.provider_genre);
-        assert!(assoc.provider_reasons(&a, &b, &[], &second).is_empty());
+        assert!(assoc.provider_reasons(&a, &b).is_empty());
     }
 
     #[test]
@@ -724,9 +792,115 @@ mod tests {
         let b = Metadata::new(&empty, &right);
         let assoc = Association::compare(&a, &b);
         assert!(assoc.provider_style && !assoc.provider_genre);
-        assert_eq!(assoc.provider_reasons(&a, &b, &left, &right), [
+        assert_eq!(assoc.provider_reasons(&a, &b), [
             "Shared style (Deezer release genre, Style fixture style)",
         ]);
+    }
+
+    fn catalog_track(provider: &str, release: &str, track: &str, artist: &str, title: &str) -> MatchTags {
+        let mut row = MatchTags {
+            provider: provider.into(), release_id: release.into(), matched_artist: artist.into(),
+            matched_title: title.into(), ..Default::default()
+        };
+        if provider == "Discogs" {
+            row.track_position = track.into();
+        } else {
+            row.track_id = track.into();
+        }
+        row
+    }
+
+    #[test]
+    fn verified_artist_supplies_missing_credits_once_and_explains_their_sources() {
+        let mut source = tr(1, 128.0, 0, 0, "", "", "");
+        source.title = "Tonight (feat. Dawn)".into();
+        let candidate = tr(2, 128.0, 0, 0, "Blue Moon & Dawn", "", "");
+        let mut invalid = catalog_track("iTunes", "27", "bad", "Dawn & Blue Moon", "Tonight");
+        let rows = [
+            catalog_track("Deezer", "5", "4", "Blue  Moon & Dawn", "Tonight (feat. Dawn)"),
+            catalog_track("iTunes GB", "7", "6", "Blue Moon & Dawn", "Tonight (feat. Dawn)"),
+            invalid.clone(),
+        ];
+        let peer = Metadata::new(&candidate, &[]);
+        let cached = Metadata::new(&source, &rows);
+        let assoc = Association::compare(&cached, &peer);
+        assert_eq!((assoc.credits, assoc.provider_credits), (1, 1));
+        assert_eq!(assoc.score(), Some(0.6));
+        assert_eq!(assoc.provider_reasons(&cached, &peer), ["Shared artist credit (Deezer, iTunes GB)"]);
+        assert_eq!(Association::compare(&peer, &cached).score(), assoc.score());
+        assert!(!eligible(&RelatedRules { artist: true, ..Default::default() }, &source, &candidate, true));
+
+        let other = [catalog_track("Discogs", "14", "A2", "Blue Moon", "A Different Cut")];
+        let both = Metadata::new(&Track::default(), &other);
+        let assoc = Association::compare(&cached, &both);
+        assert_eq!((assoc.credits, assoc.provider_credits, assoc.score()), (0, 1, Some(0.5)));
+        assert_eq!(assoc.provider_reasons(&cached, &both), ["Shared artist credit (Deezer, Discogs, iTunes GB)"]);
+
+        source.artist = "Other artist".into();
+        let local = Metadata::new(&source, &rows);
+        let assoc = Association::compare(&local, &peer);
+        assert_eq!((assoc.credits, assoc.provider_credits), (1, 0));
+        assert!(assoc.provider_reasons(&local, &peer).is_empty());
+        source.artist.clear();
+        invalid.track_id = "38".into();
+        invalid.matched_title.clear();
+        assert!(Metadata::new(&source, &[invalid]).provider_people.is_empty());
+    }
+
+    #[test]
+    fn shared_release_requires_distinct_entries_in_the_same_catalog_and_counts_once() {
+        let mut source = Track { album: "Night Shift".into(), ..Default::default() };
+        let candidate = source.clone();
+        let left = [
+            catalog_track("Discogs", "72", "B2", "Red", "First Mix"),
+            catalog_track("iTunes", "91", "23", "Red", "First Mix"),
+            catalog_track("Deezer", "81", "21", "Red", "First Mix"),
+        ];
+        let right = [
+            catalog_track("Discogs", "72", "B3", "Blue", "Second Mix"),
+            catalog_track("iTunes", "91", "24", "Blue", "Second Mix"),
+        ];
+        let a = Metadata::new(&source, &left);
+        let b = Metadata::new(&candidate, &right);
+        let assoc = Association::compare(&a, &b);
+        assert!(assoc.album && assoc.provider_release);
+        assert_eq!(assoc.score(), Some(0.15));
+        assert_eq!(assoc.provider_reasons(&a, &b), ["Shared release (Discogs 72, iTunes 91)"]);
+        source.album.clear();
+        let a = Metadata::new(&source, &left);
+        assert_eq!(Association::compare(&a, &b).score(), assoc.score());
+
+        for (provider, release, track) in [
+            ("iTunes", "91", "23"), ("iTunes GB", "91", "24"), ("Deezer", "91", "24"),
+            ("iTunes", "92", "24"), ("Discogs", "72", " b 2 "), ("Discogs", "73", "B3"),
+            ("Deezer", "81", "0"), ("MusicBrainz", "91", "24"), ("Unrecognized", "91", "24"),
+        ] {
+            let other = [catalog_track(provider, release, track, "Blue", "Second Mix")];
+            let b = Metadata::new(&candidate, &other);
+            let assoc = Association::compare(&a, &b);
+            assert!(!assoc.provider_release, "{provider} {release} {track}");
+            assert!(assoc.provider_reasons(&a, &b).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_verified_release_improves_mix_and_association_rank_among_untagged_tracks() {
+        let source = tr(1, 128.0, 0, 0, "", "", "");
+        let peer = tr(3, 128.0, 0, 0, "", "", "");
+        let left = [catalog_track("Deezer", "80", "2", "Ember", "Dusk")];
+        let right = [catalog_track("Deezer", "80", "3", "Lyra", "Dawn")];
+        let a = Metadata::new(&source, &left);
+        let without = Association::compare(&a, &Metadata::new(&peer, &[]));
+        let related = Association::compare(&a, &Metadata::new(&peer, &right));
+        let sig = Signals::new(&source, &peer, None, None, None, None);
+        assert!(related.score() > without.score());
+        assert!(sig.rank(&related) > sig.rank(&without));
+        let ranked = order_rows(vec![
+            RankedTrack { id: 2, score: sig.rank(&without), registered: false },
+            RankedTrack { id: 3, score: sig.rank(&related), registered: false },
+            RankedTrack { id: 4, score: 0.0, registered: true },
+        ]);
+        assert_eq!(ranked.iter().map(|r| r.0).collect::<Vec<_>>(), [4, 3, 2]);
     }
 
     #[test]
@@ -756,17 +930,12 @@ mod tests {
             invalid.bpm = bpm;
             assert!(!eligible(&RelatedRules::default(), &a, &invalid, true));
         }
-        let same_genre = Metadata::new(
-            &a,
-            &[MatchTags { genres: vec!["House".into()], styles: vec!["House".into()], ..Default::default() }],
-        );
+        let same = [MatchTags { genres: vec!["House".into()], styles: vec!["House".into()], ..Default::default() }];
+        let same_genre = Metadata::new(&a, &same);
         let assoc = Association::compare(&same_genre, &same_genre);
         assert!(assoc.genre);
         assert!(!assoc.provider_genre && !assoc.provider_style);
-        let provider_only = Metadata::new(
-            &Track::default(),
-            &[MatchTags { genres: vec!["house".into()], styles: vec!["House".into()], ..Default::default() }],
-        );
+        let provider_only = Metadata::new(&Track::default(), &same);
         let mixed = Association::compare(&provider_only, &Metadata::new(&a, &[]));
         assert!(mixed.provider_genre && !mixed.provider_style);
     }

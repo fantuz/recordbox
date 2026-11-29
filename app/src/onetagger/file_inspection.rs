@@ -1,0 +1,288 @@
+//! Read-only file inspection by the user-selected OneTagger CLI.
+use super::{bounded_output, cli_command, MAX_REPLY_BYTES, MAX_TEXT_BYTES};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::io::{Seek, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct InspectionOptions {
+    pub recognize: bool,
+    pub check_audio: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct FileIdentity {
+    pub artist: Option<String>,
+    pub title: Option<String>,
+    pub isrc: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct EmbeddedTags {
+    #[serde(flatten)]
+    pub identity: FileIdentity,
+    pub version: Option<String>,
+    #[serde(default)]
+    pub version_conflict: bool,
+    pub bpm: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum Embedded {
+    Read(EmbeddedTags),
+    Unreadable,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum Recognition {
+    NotRequested,
+    Matched(FileIdentity),
+    NoMatch,
+    Unavailable,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum AudioCheck {
+    NotChecked,
+    Decoded {
+        frames: u64,
+        sample_rate: u32,
+        channels: u32,
+        checksum_verified: bool,
+    },
+    Failed {
+        detail: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct InspectionReport {
+    schema: u32,
+    pub embedded: Embedded,
+    pub recognition: Recognition,
+    pub audio: AudioCheck,
+}
+
+impl FileIdentity {
+    fn validate(&self) -> Result<()> {
+        for field in [&self.artist, &self.title, &self.isrc] {
+            validate_text(field)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_text(value: &Option<String>) -> Result<()> {
+    ensure!(
+        value.as_deref().is_none_or(|s| s.len() <= MAX_TEXT_BYTES && !s.chars().any(char::is_control)),
+        "OneTagger returned invalid file inspection text"
+    );
+    Ok(())
+}
+
+fn decode(bytes: &[u8], options: InspectionOptions) -> Result<InspectionReport> {
+    ensure!(bytes.len() <= MAX_REPLY_BYTES, "OneTagger file inspection reply exceeds 64 KiB");
+    let report: InspectionReport = serde_json::from_slice(bytes).context("Invalid OneTagger file inspection reply")?;
+    ensure!(report.schema == 1, "Unsupported OneTagger file inspection schema");
+    ensure!(
+        options.recognize != matches!(report.recognition, Recognition::NotRequested)
+            && options.check_audio != matches!(report.audio, AudioCheck::NotChecked),
+        "OneTagger file inspection reply does not match the requested checks"
+    );
+    if let Embedded::Read(tags) = &report.embedded {
+        tags.identity.validate()?;
+        for field in [&tags.version, &tags.bpm, &tags.key] {
+            validate_text(field)?;
+        }
+    }
+    if let Recognition::Matched(identity) = &report.recognition {
+        identity.validate()?;
+        ensure!(
+            identity.artist.as_deref().is_some_and(|s| !s.trim().is_empty())
+                && identity.title.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            "OneTagger returned an incomplete Shazam match"
+        );
+    }
+    match &report.audio {
+        AudioCheck::Decoded { frames, sample_rate, channels, .. } => {
+            ensure!(*frames > 0 && *sample_rate > 0 && *channels > 0, "OneTagger returned invalid decoded audio measurements");
+        }
+        AudioCheck::Failed { detail } => ensure!(
+            detail.as_deref().is_none_or(|s| s.chars().count() <= 256 && !s.chars().any(char::is_control)),
+            "OneTagger returned an invalid audio check failure detail"
+        ),
+        AudioCheck::NotChecked => {}
+    }
+    Ok(report)
+}
+
+#[derive(Serialize)]
+struct FileRequest<'a> {
+    path: &'a Path,
+}
+
+pub(crate) fn inspect_file(
+    cli: &Path,
+    path: &Path,
+    options: InspectionOptions,
+    cancel: &AtomicBool,
+) -> Result<InspectionReport> {
+    let timeout = if options.check_audio { Duration::from_secs(300) } else { Duration::from_secs(75) };
+    inspect_with_timeout(cli, path, options, cancel, timeout)
+}
+
+fn inspect_with_timeout(
+    cli: &Path,
+    path: &Path,
+    options: InspectionOptions,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<InspectionReport> {
+    ensure!(!cancel.load(Ordering::Acquire), "File inspection cancelled");
+    ensure!(!path.as_os_str().is_empty(), "The track has no audio file path");
+    // The player opens relative paths in recordbox's working directory. Resolve them
+    // before starting the CLI in its own empty directory.
+    let path = std::path::absolute(path).context("Could not resolve the audio file path")?;
+    let dir = tempfile::tempdir()?;
+    let mut input = tempfile::tempfile_in(dir.path())?;
+    serde_json::to_writer(&mut input, &FileRequest { path: &path })?;
+    input.write_all(b"\n")?;
+    input.rewind()?;
+    let mut command = cli_command(cli)?;
+    command.current_dir(dir.path()).stdin(input).args(["inspect-file", "--json"]);
+    if options.recognize {
+        command.arg("--recognize");
+    }
+    if options.check_audio {
+        command.arg("--check-audio");
+    }
+    ensure!(!cancel.load(Ordering::Acquire), "File inspection cancelled");
+    let (status, bytes) = bounded_output(command, cancel, timeout)?;
+    if status.code() == Some(2) {
+        bail!("This OneTagger CLI does not support the requested file inspection");
+    }
+    ensure!(status.success(), "OneTagger could not inspect this audio file. Check that its location is accessible.");
+    decode(&bytes, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn tags_only() -> Value {
+        json!({"schema":1, "embedded":{"status":"read","artist":"DJ 夏","version":"Club Mix","bpm":"122.00","key":"9A"},
+            "recognition":{"status":"not_requested"}, "audio":{"status":"not_checked"}})
+    }
+
+    #[cfg(unix)]
+    fn fake_cli(dir: &Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let cli = dir.join("inspect cli");
+        std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cli
+    }
+
+    #[test]
+    fn validates_components_independently_and_requires_complete_decoded_measurements() {
+        let mut reply = tags_only();
+        let parse = |value: &Value, opts| decode(&serde_json::to_vec(value).unwrap(), opts);
+        let local = InspectionOptions::default();
+        let all = InspectionOptions { recognize: true, check_audio: true };
+        assert!(matches!(parse(&reply, local).unwrap().embedded, Embedded::Read(EmbeddedTags { identity: FileIdentity { title: None, .. }, .. })));
+        assert!(parse(&reply, all).is_err());
+        reply["embedded"] = json!({"status":"unreadable"});
+        reply["recognition"] = json!({"status":"matched","artist":"A","title":"T"});
+        reply["audio"] = json!({"status":"decoded","frames":44100,"sample_rate":44100,"channels":2,"checksum_verified":false});
+        assert!(matches!(parse(&reply, all).unwrap().audio, AudioCheck::Decoded { frames: 44100, checksum_verified: false, .. }));
+        assert!(parse(&reply, local).is_err());
+        for field in ["frames", "sample_rate", "channels", "checksum_verified"] {
+            let mut missing = reply.clone();
+            missing["audio"].as_object_mut().unwrap().remove(field);
+            assert!(parse(&missing, all).is_err(), "{field}");
+        }
+        reply["audio"]["frames"] = json!(0);
+        assert!(parse(&reply, all).is_err());
+        reply["audio"] = json!({"status":"failed","detail":"Corrupt frame"});
+        assert!(matches!(parse(&reply, all).unwrap().audio, AudioCheck::Failed { .. }));
+        reply["recognition"]["artist"] = json!("  ");
+        assert!(parse(&reply, all).is_err());
+        for status in ["no_match", "unavailable"] {
+            reply["recognition"] = json!({"status":status});
+            assert!(parse(&reply, all).is_ok());
+        }
+        reply["schema"] = json!(2);
+        assert!(parse(&reply, all).is_err());
+    }
+
+    #[test]
+    fn checks_utf8_byte_limits_for_identity_and_unicode_scalar_limits_for_failure_details() {
+        let opts = InspectionOptions { recognize: true, check_audio: true };
+        let mut reply = tags_only();
+        reply["recognition"] = json!({"status":"matched", "artist":"é".repeat(256), "title":"Title"});
+        reply["audio"] = json!({"status":"failed", "detail":"曲".repeat(256)});
+        let parse = |r: &Value| decode(&serde_json::to_vec(r).unwrap(), opts);
+        assert!(parse(&reply).is_ok());
+        for obj in ["embedded", "recognition"] {
+            let mut too_long = reply.clone();
+            too_long[obj]["artist"] = json!("é".repeat(257));
+            assert!(parse(&too_long).is_err());
+        }
+        reply["audio"]["detail"] = json!("曲".repeat(257));
+        assert!(parse(&reply).is_err());
+        reply["audio"]["detail"] = json!("Unexpected\nline");
+        assert!(parse(&reply).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sends_only_the_absolute_file_path_and_the_opted_in_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let relative = Path::new("collection/$(title); 音楽.flac");
+        for recognize in [false, true] {
+            for check_audio in [false, true] {
+                let opts = InspectionOptions { recognize, check_audio };
+                let mut reply = tags_only();
+                let mut flags = vec!["inspect-file", "--json"];
+                if recognize {
+                    flags.push("--recognize");
+                    reply["recognition"] = json!({"status":"no_match"});
+                }
+                if check_audio {
+                    flags.push("--check-audio");
+                    reply["audio"] = json!({"status":"failed","detail":"Truncated audio"});
+                }
+                let body = format!("test \"$#\" = {} && test \"$*\" = '{}' || exit 2\ncat > \"$0.input\"\necho '{}'", flags.len(), flags.join(" "), reply);
+                let cli = fake_cli(dir.path(), &body);
+                inspect_file(&cli, relative, opts, &AtomicBool::new(false)).unwrap();
+                let input = std::fs::read(dir.path().join("inspect cli.input")).unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), json!({"path": std::path::absolute(relative).unwrap()}));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancels_running_processes_and_bounds_time_and_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let run = |body, timeout| {
+            let cli = fake_cli(dir.path(), body);
+            inspect_with_timeout(&cli, Path::new("audio.flac"), InspectionOptions::default(), &cancel, timeout).unwrap_err().to_string()
+        };
+        assert!(run("yes x | head -c 70000", Duration::from_secs(3)).contains("64 KiB"));
+        assert!(run("exec sleep 30", Duration::from_millis(100)).contains("timed out"));
+        std::thread::scope(|scope| {
+            scope.spawn(|| { std::thread::sleep(Duration::from_millis(100)); cancel.store(true, Ordering::Release); });
+            assert!(run("exec sleep 30", Duration::from_secs(3)).contains("cancelled"));
+        });
+    }
+}

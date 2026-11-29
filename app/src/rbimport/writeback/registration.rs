@@ -2,9 +2,9 @@
 //! the existing native MD5 and size before replacing either value. SHA-256
 //! independently binds the reviewed file to the recovery operation.
 use super::storage::FileChange;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use md5::Md5;
-use rusqlite::{params, Connection};
+use rusqlite::{params, types::ValueRef, Connection, Row};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -14,19 +14,97 @@ struct Registration {
     size: i64,
 }
 
-fn ensure_idle(db: &Connection, id: &str, path: &str) -> Result<()> {
-    let idle: bool = db.query_row(
-            "SELECT rb_local_synced=0 AND coalesce(rb_file_hash_dirty,0)=0 AND coalesce(rb_file_size_dirty,0)=0
-             AND coalesce(rb_in_progress,0)=0 AND coalesce(rb_local_file_status,0)=0 AND coalesce(rb_process_type,0)=0
-             AND coalesce(rb_temp_path,'')='' AND coalesce(rb_insync_hash,'')='' AND coalesce(rb_insync_local_usn,0)=0
-             AND coalesce(rb_data_status,0)=0 AND coalesce(rb_local_data_status,0)=0 AND coalesce(usn,0)=0
-             FROM contentFile WHERE ID=? AND rb_local_deleted=0",
-            [id], |r| r.get(0),
-        ).context("Unrecognized or incomplete native file-registration state")?;
-    ensure!(
-        idle,
-        "{path} has cloud, dirty or pending file-registration state"
-    );
+#[derive(Clone, Copy)]
+enum IdleValue {
+    Zero,
+    ZeroOrNull,
+    EmptyOrNull,
+}
+
+impl IdleValue {
+    fn deviation(self, value: ValueRef<'_>) -> Option<String> {
+        use ValueRef::*;
+        match (self, value) {
+            (Self::ZeroOrNull | Self::EmptyOrNull, Null)
+            | (Self::Zero | Self::ZeroOrNull, Integer(0) | Real(0.0))
+            | (Self::EmptyOrNull, Text(b"")) => None,
+            (Self::Zero, Null) => Some("NULL".into()),
+            (Self::Zero | Self::ZeroOrNull, Integer(n)) => Some(n.to_string()),
+            // Temp paths and sync hashes can identify files or accounts. Never display
+            // their contents, or arbitrary text/blob data from an unexpected schema.
+            (Self::EmptyOrNull, Text(_)) => Some("present".into()),
+            (_, v) => Some(format!("unexpected {}", v.data_type())),
+        }
+    }
+}
+
+fn ensure_idle(row: &Row<'_>, path: &str) -> Result<()> {
+    use IdleValue::*;
+    let mut reasons = Vec::new();
+    let mut file_work = false;
+    for (field, label, idle, may_be_working) in [
+        (
+            "rb_file_hash_dirty",
+            "Checksum update flag",
+            ZeroOrNull,
+            true,
+        ),
+        ("rb_file_size_dirty", "Size update flag", ZeroOrNull, true),
+        (
+            "rb_in_progress",
+            "File operation in-progress flag",
+            ZeroOrNull,
+            true,
+        ),
+        ("rb_process_type", "File operation type", ZeroOrNull, true),
+        ("rb_temp_path", "Temporary file path", EmptyOrNull, true),
+        (
+            "rb_local_file_status",
+            "Local file status",
+            ZeroOrNull,
+            false,
+        ),
+        ("rb_data_status", "Registration status", ZeroOrNull, false),
+        (
+            "rb_local_data_status",
+            "Local registration status",
+            ZeroOrNull,
+            false,
+        ),
+        ("rb_local_synced", "Local sync flag", Zero, false),
+        (
+            "rb_insync_hash",
+            "Recorded sync checksum",
+            EmptyOrNull,
+            false,
+        ),
+        (
+            "rb_insync_local_usn",
+            "Recorded sync revision",
+            ZeroOrNull,
+            false,
+        ),
+        ("usn", "Registration update sequence", ZeroOrNull, false),
+    ] {
+        let value = row.get_ref(field).with_context(|| {
+            format!("Cannot verify {field} in the analysis file registration for {path}")
+        })?;
+        if let Some(detail) = idle.deviation(value) {
+            reasons.push(format!("{label} ({field}={detail})"));
+            file_work |= may_be_working;
+        }
+    }
+    if !reasons.is_empty() {
+        let action = if file_work {
+            "Let analysis or transfers finish in AlphaTheta Rekordbox, quit it and its agent, then refresh the preview."
+        } else {
+            "Keep the edit in recordbox or make it directly in AlphaTheta Rekordbox."
+        };
+        bail!(
+            "{} in the analysis file registration for {path}. {action}",
+            reasons.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -58,16 +136,15 @@ pub(super) fn check_inventory(
         .with_extension("")
         .to_string_lossy()
         .replace('\\', "/");
-    let mut stmt = db.prepare(
-        "SELECT ID,Path,Hash,Size FROM contentFile WHERE ContentID=? AND rb_local_deleted=0",
-    )?;
+    let mut stmt =
+        db.prepare("SELECT * FROM contentFile WHERE ContentID=? AND rb_local_deleted=0")?;
     let mut records = stmt.query([owner])?;
     let mut extensions = std::collections::HashSet::new();
     let mut checked = 0usize;
     let mut embedding_hash = None;
     while let Some(r) = records.next()? {
-        let id: String = r.get(0)?;
-        let recorded: String = r.get(1)?;
+        let id: String = r.get("ID")?;
+        let recorded: String = r.get("Path")?;
         let normalized = recorded.replace('\\', "/");
         let (stem, ext) = normalized
             .strip_prefix('/')
@@ -86,9 +163,9 @@ pub(super) fn check_inventory(
             extensions.len() <= 64,
             "Too many registered analysis companions"
         );
-        ensure_idle(db, &id, &recorded)?;
-        let hash: String = r.get(2)?;
-        let size: i64 = r.get(3)?;
+        ensure_idle(r, &recorded)?;
+        let hash: String = r.get("Hash")?;
+        let size: i64 = r.get("Size")?;
         ensure!(
             hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
             "Unsupported native file checksum for {recorded}"
@@ -158,7 +235,7 @@ fn registrations(
                 .replace('\\', "/")
         );
         let mut matches = db.prepare(
-            "SELECT ID,ContentID,Path,Hash,Size,rb_local_path FROM contentFile
+            "SELECT * FROM contentFile
              WHERE ltrim(replace(Path,char(92),'/'),'/')=? COLLATE NOCASE AND rb_local_deleted=0",
         )?;
         let mut candidates = matches.query([path.trim_start_matches('/')])?;
@@ -166,12 +243,13 @@ fn registrations(
             ensure!(!has_files, "The desktop registration for {path} is missing");
             continue;
         };
-        let id: String = row.get(0)?;
-        let registered_owner: String = row.get(1)?;
-        let registered_path: String = row.get(2)?;
-        let hash: String = row.get(3)?;
-        let size: i64 = row.get(4)?;
-        let local: Option<String> = row.get(5)?;
+        let id: String = row.get("ID")?;
+        let registered_owner: String = row.get("ContentID")?;
+        let registered_path: String = row.get("Path")?;
+        let registration_state = ensure_idle(row, &path);
+        let hash: String = row.get("Hash")?;
+        let size: i64 = row.get("Size")?;
+        let local: Option<String> = row.get("rb_local_path")?;
         ensure!(
             candidates.next()?.is_none()
                 && registered_owner == owner
@@ -179,7 +257,7 @@ fn registrations(
                     == path.trim_start_matches('/'),
             "Ambiguous native file registration for {path}"
         );
-        ensure_idle(db, &id, &path)?;
+        registration_state?;
         let target = source.join(&file.relative_path);
         check_local_path(local, &target, &path)?;
         let (stem, extension) = path
@@ -243,6 +321,15 @@ pub(super) fn update(
 mod tests {
     use super::*;
 
+    fn file_registry() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE contentFile(ID PRIMARY KEY, ContentID, Path, Hash, Size, rb_local_path,
+           rb_insync_hash, rb_insync_local_usn, rb_file_hash_dirty, rb_local_file_status, rb_in_progress,
+           rb_process_type, rb_temp_path, rb_file_size_dirty, rb_data_status, rb_local_data_status,
+           rb_local_deleted, rb_local_synced, usn, rb_local_usn, updated_at);")?;
+        Ok(db)
+    }
+
     #[test]
     fn a_mismatched_owner_digest_or_cloud_registration_blocks_the_grid() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -254,11 +341,7 @@ mod tests {
         original[4..8].copy_from_slice(&28u32.to_be_bytes());
         original[8..12].copy_from_slice(&28u32.to_be_bytes());
         std::fs::write(&target, original)?;
-        let db = Connection::open_in_memory()?;
-        db.execute_batch("CREATE TABLE contentFile(ID PRIMARY KEY, ContentID, Path, Hash, Size, rb_local_path,
-           rb_insync_hash, rb_insync_local_usn, rb_file_hash_dirty, rb_local_file_status, rb_in_progress,
-           rb_process_type, rb_temp_path, rb_file_size_dirty, rb_data_status, rb_local_data_status,
-           rb_local_deleted, rb_local_synced, usn, rb_local_usn, updated_at);")?;
+        let db = file_registry()?;
         db.execute(
             "INSERT INTO contentFile(ID,ContentID,Path,Hash,Size,rb_local_deleted,rb_local_synced)
                     VALUES('f','1','/PIONEER/USBANLZ/P001/ANLZ0000.DAT',?1,?2,0,0)",
@@ -334,7 +417,13 @@ mod tests {
         db.execute("DELETE FROM contentFile WHERE ID='alias'", [])?;
         assert!(check(&db, "other", dir.path(), &changes).is_err());
         db.execute("UPDATE contentFile SET rb_in_progress=1", [])?;
-        assert!(check(&db, "1", dir.path(), &changes).is_err());
+        let reason = check(&db, "1", dir.path(), &changes)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("rb_in_progress=1") && reason.contains(source),
+            "{reason}"
+        );
         db.execute(
             "UPDATE contentFile SET rb_in_progress=0, Hash='outdated'",
             [],
@@ -343,6 +432,94 @@ mod tests {
         assert!(update(&db, "1", dir.path(), &changes, &mut usn, "now").is_err());
         assert_eq!(usn, 1);
         assert_eq!(std::fs::read(&target)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn inventory_names_each_blocking_field_and_analysis_companion() -> Result<()> {
+        let db = file_registry()?;
+        let dir = tempfile::tempdir()?;
+        let share = dir.path().join("share");
+        let source = "/PIONEER/USBANLZ/P001/ANLZ0000.DAT";
+        let dat = share.join(source.trim_start_matches('/'));
+        std::fs::create_dir_all(dat.parent().unwrap())?;
+        for ext in ["DAT", "EXT", "2EX", "3EX"] {
+            let bytes = format!("inventory fixture {ext}");
+            std::fs::write(dat.with_extension(ext), &bytes)?;
+            db.execute(
+                "INSERT INTO contentFile(ID, ContentID, Path, Hash, Size, rb_local_deleted,
+                    rb_local_synced, rb_local_usn) VALUES(?1,'track',?2,?3,?4,0,0,27)",
+                params![
+                    ext,
+                    source.replace(".DAT", &format!(".{ext}")),
+                    format!("{:x}", Md5::digest(&bytes)),
+                    i64::try_from(bytes.len())?
+                ],
+            )?;
+        }
+        let inventory = |db: &Connection| check_inventory(db, "track", &share, source);
+        inventory(&db)?; // Optional NULLs and a local update sequence are normal.
+        db.execute_batch("UPDATE contentFile SET rb_file_hash_dirty=0, rb_file_size_dirty=0,
+            rb_in_progress=0, rb_process_type=0, rb_temp_path='', rb_local_file_status=0,
+            rb_data_status=0, rb_local_data_status=0, rb_insync_hash='', rb_insync_local_usn=0, usn=0")?;
+        inventory(&db)?;
+        for (ext, setting, reported) in [
+            ("DAT", "rb_file_hash_dirty=1", "rb_file_hash_dirty=1"),
+            ("EXT", "rb_file_size_dirty=1", "rb_file_size_dirty=1"),
+            ("2EX", "rb_in_progress=1", "rb_in_progress=1"),
+            ("3EX", "rb_process_type=7", "rb_process_type=7"),
+            ("DAT", "rb_temp_path='private'", "rb_temp_path=present"),
+            ("EXT", "rb_local_file_status=91", "rb_local_file_status=91"),
+            ("2EX", "rb_data_status=-8", "rb_data_status=-8"),
+            ("3EX", "rb_local_data_status=1", "rb_local_data_status=1"),
+            ("DAT", "rb_local_synced=1", "rb_local_synced=1"),
+            ("EXT", "rb_insync_hash='private'", "rb_insync_hash=present"),
+            ("2EX", "rb_insync_local_usn=23", "rb_insync_local_usn=23"),
+            ("3EX", "usn=46", "usn=46"),
+            ("2EX", "rb_local_synced=NULL", "rb_local_synced=NULL"),
+            (
+                "DAT",
+                "rb_process_type='private'",
+                "rb_process_type=unexpected Text",
+            ),
+            (
+                "EXT",
+                "rb_insync_hash=x'0102'",
+                "rb_insync_hash=unexpected Blob",
+            ),
+        ] {
+            let trial = db.unchecked_transaction()?;
+            trial.execute(
+                &format!("UPDATE contentFile SET {setting} WHERE ID=?"),
+                [ext],
+            )?;
+            let reason = inventory(&trial).unwrap_err().to_string();
+            assert!(
+                reason.contains(&format!("ANLZ0000.{ext}")) && reason.contains(reported),
+                "{reason}"
+            );
+            assert!(!reason.contains("private"), "{reason}");
+        }
+        db.execute(
+            "UPDATE contentFile SET rb_file_hash_dirty=1, rb_temp_path='private',
+            rb_insync_hash='private', usn=11 WHERE ID='2EX'",
+            [],
+        )?;
+        let reason = inventory(&db).unwrap_err().to_string();
+        for detail in [
+            "ANLZ0000.2EX",
+            "rb_file_hash_dirty=1",
+            "rb_temp_path=present",
+            "rb_insync_hash=present",
+            "usn=11",
+            "refresh the preview",
+        ] {
+            assert!(reason.contains(detail), "{reason}");
+        }
+        assert!(
+            !reason.contains("private") && !reason.contains("rb_in_progress"),
+            "{reason}"
+        );
         Ok(())
     }
 }

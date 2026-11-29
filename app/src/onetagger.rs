@@ -1,5 +1,5 @@
-//! Read-only OneTagger lookup for Related Tracks. Only the artist and title cross
-//! the process boundary. The tagging, audio recognition and file commands are separate.
+//! Read-only OneTagger integration. Catalog requests carry an artist and full title.
+//! Local file inspection has a separate capability, command and user controls.
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, Write};
@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+pub(crate) mod file_inspection;
+
 pub const PROVIDER: &str = "MusicBrainz";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Provider {
@@ -17,15 +19,21 @@ pub(crate) enum Provider {
     Deezer,
     ItunesGb,
     Discogs,
+    Beatport,
+    Jamendo,
+    Spotify,
 }
 
 impl Provider {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::MusicBrainz,
         Self::Itunes,
         Self::Deezer,
         Self::ItunesGb,
         Self::Discogs,
+        Self::Beatport,
+        Self::Jamendo,
+        Self::Spotify,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -35,6 +43,9 @@ impl Provider {
             Self::Deezer => "Deezer",
             Self::ItunesGb => "iTunes GB",
             Self::Discogs => "Discogs",
+            Self::Beatport => "Beatport",
+            Self::Jamendo => "Jamendo",
+            Self::Spotify => "Spotify US",
         }
     }
 
@@ -45,6 +56,19 @@ impl Provider {
             Self::Deezer => "deezer",
             Self::ItunesGb => "itunes-gb",
             Self::Discogs => "discogs",
+            Self::Beatport => "beatport",
+            Self::Jamendo => "jamendo",
+            Self::Spotify => "spotify",
+        }
+    }
+
+    pub(crate) fn setup_hint(self) -> Option<&'static str> {
+        match self {
+            Self::Discogs => Some("Set ONETAGGER_DISCOGS_TOKEN before starting recordbox."),
+            Self::Beatport => Some("Set ONETAGGER_BEATPORT_TOKEN to an authorized Beatport access token before starting recordbox."),
+            Self::Jamendo => Some("Set ONETAGGER_JAMENDO_CLIENT_ID to your Jamendo application ID before starting recordbox."),
+            Self::Spotify => Some("Set ONETAGGER_SPOTIFY_CLIENT_ID and ONETAGGER_SPOTIFY_CLIENT_SECRET for an authorized Spotify application before starting recordbox."),
+            _ => None,
         }
     }
 
@@ -58,7 +82,7 @@ impl Provider {
     pub(crate) fn gap(self) -> Duration {
         Duration::from_secs(match self {
             Self::Itunes | Self::ItunesGb => 3,
-            Self::Deezer | Self::MusicBrainz | Self::Discogs => 1,
+            Self::Deezer | Self::MusicBrainz | Self::Discogs | Self::Beatport | Self::Jamendo | Self::Spotify => 1,
         })
     }
 }
@@ -66,6 +90,8 @@ impl Provider {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProviderError {
     RateLimited,
+    AccountQuota,
+    AccessDenied,
     Unsupported,
 }
 
@@ -73,6 +99,8 @@ impl std::fmt::Display for ProviderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::RateLimited => "Provider asked OneTagger to pause",
+            Self::AccountQuota => "The configured application reached its provider quota",
+            Self::AccessDenied => "The service denied access to the configured application",
             Self::Unsupported => "This executable does not support the requested lookup",
         })
     }
@@ -80,7 +108,7 @@ impl std::fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {}
 
-const MAX_TEXT_BYTES: usize = 512;
+pub(crate) const MAX_TEXT_BYTES: usize = 512;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(75);
 
@@ -91,11 +119,14 @@ pub struct MatchTags {
     pub styles: Vec<String>,
     pub label: String,
     pub provider: String,
+    pub matched_artist: String,
+    pub matched_title: String,
     pub recording_id: String,
     pub track_id: String,
     pub release_id: String,
     pub genre_scope: String,
     pub track_position: String,
+    pub track_slug: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,10 +134,47 @@ pub(crate) enum LookupOutcome {
     Matched(Box<MatchTags>),
     NoMatch,
     Ambiguous,
-    NoTags,
 }
 
 impl MatchTags {
+    /// A release-level ID is meaningful only with its own catalog's track identification.
+    pub(crate) fn release_track(&self) -> Option<&str> {
+        if self.provider == "Spotify US" {
+            return (spotify_id(&self.track_id) && spotify_id(&self.release_id)
+                && self.recording_id.is_empty() && self.track_position.is_empty()).then_some(self.track_id.as_str());
+        }
+        if !catalog_id(&self.release_id) || !self.recording_id.is_empty() {
+            return None;
+        }
+        match self.provider.as_str() {
+            "Discogs" if self.track_id.is_empty() && valid_position(&self.track_position) => {
+                Some(self.track_position.trim())
+            }
+            "iTunes" | "iTunes GB" | "Deezer" | "Beatport" | "Jamendo"
+                if catalog_id(&self.track_id) && self.track_position.is_empty() =>
+            {
+                Some(&self.track_id)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_verified_identity(&self) -> bool {
+        if !valid_text(&self.matched_artist) || !valid_text(&self.matched_title) {
+            return false;
+        }
+        if self.provider == PROVIDER {
+            return recording_id(&self.recording_id)
+                && self.track_id.is_empty()
+                && self.release_id.is_empty()
+                && self.track_position.is_empty();
+        }
+        if self.provider == "Jamendo" && self.release_id.is_empty() {
+            return catalog_id(&self.track_id) && self.recording_id.is_empty() && self.track_position.is_empty();
+        }
+        self.release_track().is_some()
+    }
+
     pub(crate) fn source_url(&self) -> Option<String> {
         match self.provider.as_str() {
             PROVIDER if recording_id(&self.recording_id) => Some(format!(
@@ -133,6 +201,11 @@ impl MatchTags {
                     self.release_id
                 ))
             }
+            "Beatport" if catalog_id(&self.track_id) && valid_slug(&self.track_slug) => {
+                Some(format!("https://www.beatport.com/track/{}/{}", self.track_slug, self.track_id))
+            }
+            "Jamendo" if catalog_id(&self.track_id) => Some(format!("https://www.jamendo.com/track/{}", self.track_id)),
+            "Spotify US" if spotify_id(&self.track_id) => Some(format!("https://open.spotify.com/track/{}", self.track_id)),
             "Deezer" if catalog_id(&self.track_id) => {
                 Some(format!("https://www.deezer.com/track/{}", self.track_id))
             }
@@ -167,6 +240,8 @@ struct Candidate {
     genre_scope: String,
     #[serde(default)]
     track_position: String,
+    #[serde(default)]
+    track_slug: String,
     artist: String,
     title: String,
     #[serde(default)]
@@ -206,6 +281,14 @@ fn recording_id(s: &str) -> bool {
                 b.is_ascii_hexdigit()
             }
         })
+}
+
+fn spotify_id(s: &str) -> bool {
+    s.len() == 22 && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn valid_slug(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 200 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn catalog_id(s: &str) -> bool {
@@ -271,24 +354,24 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Loo
             && identity(&hit.title) == identity(request.title),
         "OneTagger returned a different recording or edition"
     );
+    ensure!(provider == Provider::Beatport || hit.track_slug.is_empty(), "Unexpected catalog path segment");
     let scope = match provider {
-        Provider::MusicBrainz => {
-            ensure!(
-                recording_id(&hit.recording_id) && hit.track_position.is_empty(),
-                "Invalid MusicBrainz recording ID"
-            );
-            "recording"
-        }
+        Provider::MusicBrainz => "recording",
         Provider::Discogs => {
-            ensure!(
-                catalog_id(&hit.release_id)
-                    && valid_position(&hit.track_position)
-                    && hit.track_id.is_empty()
-                    && hit.recording_id.is_empty()
-                    && hit.genre_scope == "release",
-                "Invalid Discogs release or track position"
-            );
+            ensure!(hit.genre_scope == "release", "Invalid Discogs tag scope");
             "release"
+        }
+        Provider::Beatport => {
+            ensure!(hit.genre_scope == "track", "Invalid Beatport genre scope");
+            "track"
+        }
+        Provider::Jamendo => {
+            ensure!(hit.genre_scope == "track" && hit.styles.is_empty() && hit.label.is_empty(), "Unexpected Jamendo metadata scope");
+            "track"
+        }
+        Provider::Spotify => {
+            ensure!(hit.genre_scope == "none" && hit.genres.is_empty() && hit.styles.is_empty() && hit.label.is_empty(), "Spotify lookup reports recording identity only");
+            "none"
         }
         Provider::Itunes | Provider::ItunesGb | Provider::Deezer => {
             let scope = if provider != Provider::Deezer {
@@ -296,14 +379,6 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Loo
             } else {
                 "release"
             };
-            ensure!(
-                catalog_id(&hit.track_id)
-                    && catalog_id(&hit.release_id)
-                    && hit.recording_id.is_empty()
-                    && hit.track_position.is_empty(),
-                "Invalid track or release ID for {}",
-                provider.name()
-            );
             ensure!(
                 hit.genre_scope == scope
                     && hit.styles.is_empty()
@@ -321,20 +396,26 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Loo
         hit.label.is_empty() || valid_text(&hit.label),
         "OneTagger returned an invalid label"
     );
-    if genres.is_empty() && styles.is_empty() && label.is_empty() {
-        return Ok(LookupOutcome::NoTags);
-    }
-    Ok(LookupOutcome::Matched(Box::new(MatchTags {
+    let tags = MatchTags {
         genres,
         styles,
         label: label.to_owned(),
         provider: reply.provider,
+        matched_artist: hit.artist.trim().to_owned(),
+        matched_title: hit.title.trim().to_owned(),
         recording_id: hit.recording_id,
         track_id: hit.track_id,
         release_id: hit.release_id,
         genre_scope: scope.into(),
         track_position: hit.track_position,
-    })))
+        track_slug: if valid_slug(&hit.track_slug) { hit.track_slug } else { String::new() },
+    };
+    ensure!(
+        tags.has_verified_identity(),
+        "Invalid identifier or track position for {}",
+        provider.name()
+    );
+    Ok(LookupOutcome::Matched(Box::new(tags)))
 }
 
 fn check_exit(status: ExitStatus, provider: Provider) -> Result<()> {
@@ -342,6 +423,8 @@ fn check_exit(status: ExitStatus, provider: Provider) -> Result<()> {
         Some(0) => Ok(()),
         Some(2) => Err(anyhow::Error::new(ProviderError::Unsupported).context(format!("This executable does not support the requested {} lookup. Select a compatible OneTagger CLI.", provider.name()))),
         Some(3) => Err(anyhow::Error::new(ProviderError::RateLimited).context(format!("{} asked OneTagger to pause. Try this provider again later.", provider.name()))),
+        Some(4) if provider == Provider::Spotify => Err(anyhow::Error::new(ProviderError::AccountQuota)),
+        Some(5) if provider.setup_hint().is_some() => Err(anyhow::Error::new(ProviderError::AccessDenied)),
         _ => bail!("OneTagger could not complete the {} lookup ({status}).", provider.name()),
     }
 }
@@ -489,6 +572,8 @@ struct Adapter {
 #[derive(Deserialize)]
 struct Capabilities {
     schema: u8,
+    #[serde(default)]
+    file_inspection: u32,
     providers: Vec<Adapter>,
 }
 
@@ -508,13 +593,19 @@ fn legacy_providers(help: &str) -> Result<Vec<(Provider, bool)>> {
     let known: Vec<_> = Provider::ALL
         .into_iter()
         .filter(|p| list.split(',').any(|name| name.trim() == p.cli_id()))
-        .map(|p| (p, true))
+        // Help lists compiled commands. It cannot verify account configuration.
+        .map(|p| (p, p.setup_hint().is_none()))
         .collect();
     ensure!(!known.is_empty(), "No recognized lookup providers");
     Ok(known)
 }
 
-pub(crate) fn discover(cli: &Path) -> Result<Vec<(Provider, bool)>> {
+pub(crate) struct InstalledServices {
+    pub(crate) providers: Vec<(Provider, bool)>,
+    pub(crate) file_inspection: bool,
+}
+
+pub(crate) fn discover(cli: &Path) -> Result<InstalledServices> {
     let dir = tempfile::tempdir()?;
     let run = |args: &[&str]| {
         let mut cmd = cli_command(cli)?;
@@ -528,7 +619,7 @@ pub(crate) fn discover(cli: &Path) -> Result<Vec<(Provider, bool)>> {
             status.success(),
             "This executable has no catalog lookup command"
         );
-        return legacy_providers(std::str::from_utf8(&help)?);
+        return Ok(InstalledServices { providers: legacy_providers(std::str::from_utf8(&help)?)?, file_inspection: false });
     }
     ensure!(status.success(), "Could not read the CLI provider list");
     let caps: Capabilities = serde_json::from_slice(&data)?;
@@ -546,7 +637,7 @@ pub(crate) fn discover(cli: &Path) -> Result<Vec<(Provider, bool)>> {
             known.push((p, adapter.configured));
         }
     }
-    Ok(known)
+    Ok(InstalledServices { providers: known, file_inspection: caps.file_inspection == 1 })
 }
 
 #[cfg(test)]
@@ -571,10 +662,53 @@ mod tests {
             "genres":["House","house","Deep House"],"styles":[],"label":""}]})
     }
 
+    #[test]
+    fn specialist_catalogs_validate_recording_release_and_tag_scope() {
+        let request = Request { artist: ARTIST, title: TITLE };
+        let candidate = json!({"artist":ARTIST, "title":TITLE, "track_id":"123", "release_id":"45",
+            "genre_scope":"track", "genres":["House"], "styles":[], "label":""});
+        let read = |provider: Provider, candidate: &Value| {
+            let reply = json!({"schema":2,"provider":provider.name(),"status":"matched","candidates":[candidate]});
+            decode(&serde_json::to_vec(&reply).unwrap(), &request, provider).map(matched_tags)
+        };
+        let mut jam = candidate.clone();
+        jam["release_id"] = json!("");
+        let single = read(Provider::Jamendo, &jam).unwrap();
+        assert!(single.has_verified_identity());
+        assert!(single.release_track().is_none());
+        assert_eq!(single.source_url().as_deref(), Some("https://www.jamendo.com/track/123"));
+        jam["release_id"] = json!("45");
+        assert_eq!(read(Provider::Jamendo, &jam).unwrap().release_track(), Some("123"));
+        jam["styles"] = json!(["Techno"]);
+        assert!(read(Provider::Jamendo, &jam).is_err());
+        let mut beat = candidate.clone();
+        beat["styles"] = json!(["Deep House"]);
+        beat["label"] = json!("Fixture label");
+        beat["track_slug"] = json!("summer-dub");
+        assert_eq!(read(Provider::Beatport, &beat).unwrap().source_url().as_deref(), Some("https://www.beatport.com/track/summer-dub/123"));
+        beat["track_slug"] = json!("../account");
+        assert!(read(Provider::Beatport, &beat).unwrap().source_url().is_none());
+        beat["release_id"] = json!("catalog:45");
+        assert!(read(Provider::Beatport, &beat).is_err());
+        let mut spotify = json!({"artist":ARTIST,"title":TITLE,"track_id":"0123456789ABCDEFabcdef",
+            "release_id":"abcdef0123456789ABCDEF","genre_scope":"none"});
+        let song = read(Provider::Spotify, &spotify).unwrap();
+        assert!(song.has_verified_identity() && song.genres.is_empty() && song.styles.is_empty());
+        assert_eq!(song.source_url().as_deref(), Some("https://open.spotify.com/track/0123456789ABCDEFabcdef"));
+        spotify["genres"] = json!(["artist genre"]);
+        assert!(read(Provider::Spotify, &spotify).is_err());
+        spotify["genres"] = json!([]);
+        spotify["track_id"] = json!("0123456789AB/DEFabcdef");
+        assert!(read(Provider::Spotify, &spotify).is_err());
+        beat["release_id"] = json!("45");
+        beat["title"] = json!("Original edition");
+        assert!(read(Provider::Beatport, &beat).is_err());
+    }
+
     fn matched_tags(outcome: LookupOutcome) -> MatchTags {
         match outcome {
             LookupOutcome::Matched(tags) => *tags,
-            other => panic!("expected a tagged match, got {other:?}"),
+            other => panic!("expected a verified match, got {other:?}"),
         }
     }
 
@@ -592,9 +726,14 @@ mod tests {
         assert_eq!(tags.genres, ["House", "Deep House"]);
         assert_eq!(tags.provider, PROVIDER);
         assert_eq!(tags.recording_id, MBID);
+        assert_eq!(tags.matched_artist, "l'été &   東京");
+        assert_eq!(tags.matched_title, "CAFÉ \"Blue\" (Dub Mix)");
         let mut empty = matched();
         empty["candidates"][0]["genres"] = json!([]);
-        assert_eq!(parse(&empty).unwrap(), LookupOutcome::NoTags);
+        let identified = matched_tags(parse(&empty).unwrap());
+        assert!(identified.has_verified_identity() && identified.genres.is_empty());
+        let saved = serde_json::to_value(&identified).unwrap();
+        assert_eq!(serde_json::from_value::<MatchTags>(saved).unwrap(), identified);
         for (status, expected) in [
             ("no_match", LookupOutcome::NoMatch),
             ("ambiguous", LookupOutcome::Ambiguous),
@@ -614,6 +753,8 @@ mod tests {
             ),
             ("artist", json!("Other Artist")),
             ("title", json!("Café \"Blue\" (Radio Mix)")),
+            ("release_id", json!("234")),
+            ("track_id", json!("12")),
             ("genres", json!(["bad\nvalue"])),
             ("genres", json!(["house\n"])),
             ("genres", json!(vec!["house"; 65])),
@@ -660,7 +801,9 @@ mod tests {
             let found = matched_tags(decode_item(candidate.clone()).unwrap());
             let mut untagged = candidate.clone();
             untagged["genres"] = json!([]);
-            assert_eq!(decode_item(untagged).unwrap(), LookupOutcome::NoTags);
+            let identified = matched_tags(decode_item(untagged).unwrap());
+            assert!(identified.has_verified_identity() && identified.genres.is_empty());
+            assert_eq!((&*identified.matched_artist, &*identified.matched_title), (ARTIST, TITLE));
             let ambiguous =
                 json!({"schema":2,"provider":provider.name(),"status":"ambiguous","candidates":[]});
             assert_eq!(
@@ -710,6 +853,7 @@ mod tests {
             "genre_scope":"release","styles":["Deep House"],"label":"Fixture"});
         let found =
             matched_tags(decode(&bytes(item.clone()), &request(), Provider::Discogs).unwrap());
+        assert!(found.has_verified_identity());
         assert_eq!(
             found.source_url().as_deref(),
             Some("https://www.discogs.com/release/431")
@@ -741,6 +885,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn older_source_rows_keep_their_release_without_inventing_an_artist_credit() {
+        let old: MatchTags = serde_json::from_value(json!({
+            "provider":"Deezer", "track_id":"18", "release_id":"7", "genre_scope":"release", "genres":["House"]
+        })).unwrap();
+        assert!(old.matched_artist.is_empty() && old.matched_title.is_empty());
+        assert!(!old.has_verified_identity());
+        assert_eq!(old.release_track(), Some("18"));
+        let mut partial = MatchTags { matched_artist: "Artist".into(), ..old };
+        assert!(!partial.has_verified_identity());
+        partial.matched_title = "Full Title (Edit)".into();
+        assert!(partial.has_verified_identity());
+        partial.release_id = "0".into();
+        assert!(!partial.has_verified_identity() && partial.release_track().is_none());
+    }
+
     #[cfg(unix)]
     fn helper(directory: &Path, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -757,10 +917,10 @@ mod tests {
         let cli = helper(
             temp.path(),
             r#"test "$1 $2" = 'lookup-providers --json' || exit 9
-echo '{"schema":1,"providers":[{"id":"itunes-gb","configured":true},{"id":"discogs","configured":false}]}'"#,
+echo '{"schema":1,"file_inspection":1,"providers":[{"id":"itunes-gb","configured":true},{"id":"discogs","configured":false}]}'"#,
         );
         assert_eq!(
-            discover(&cli).unwrap(),
+            { let caps = discover(&cli).unwrap(); assert!(caps.file_inspection); caps.providers },
             [(Provider::ItunesGb, true), (Provider::Discogs, false)]
         );
         let cli = helper(
@@ -770,7 +930,7 @@ test "$1 $2" = 'lookup --help' || exit 9
 echo 'Usage: onetagger-cli lookup --json --provider <PROVIDER> [possible values: musicbrainz, itunes, deezer]'"#,
         );
         assert_eq!(
-            discover(&cli).unwrap(),
+            { let caps = discover(&cli).unwrap(); assert!(!caps.file_inspection); caps.providers },
             [
                 (Provider::MusicBrainz, true),
                 (Provider::Itunes, true),
@@ -780,6 +940,10 @@ echo 'Usage: onetagger-cli lookup --json --provider <PROVIDER> [possible values:
         assert_eq!(
             legacy_providers("Usage: onetagger-cli lookup --json").unwrap(),
             [(Provider::MusicBrainz, true)]
+        );
+        assert_eq!(
+            legacy_providers("Usage: onetagger-cli lookup --json --provider [possible values: deezer, beatport]").unwrap(),
+            [(Provider::Deezer, true), (Provider::Beatport, false)]
         );
         assert!(legacy_providers("Usage: something else").is_err());
     }
@@ -818,12 +982,7 @@ echo 'Usage: onetagger-cli lookup --json --provider <PROVIDER> [possible values:
     #[test]
     fn catalog_provider_is_explicit_and_query_contains_only_artist_and_title() {
         let dir = tempfile::tempdir().unwrap();
-        for provider in [
-            Provider::Itunes,
-            Provider::Deezer,
-            Provider::ItunesGb,
-            Provider::Discogs,
-        ] {
+        for provider in Provider::ALL.into_iter().filter(|p| *p != Provider::MusicBrainz) {
             let reply =
                 json!({"schema":2,"provider":provider.name(),"status":"no_match","candidates":[]});
             let script = format!(
@@ -847,6 +1006,25 @@ echo '{}'"#,
             )
             .unwrap();
             assert_eq!(input, serde_json::to_value(request()).unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lookup_reports_only_account_failures_supported_by_the_selected_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        for (code, provider, expected) in [
+            (4, Provider::Spotify, Some(ProviderError::AccountQuota)),
+            (4, Provider::Jamendo, None),
+            (5, Provider::Beatport, Some(ProviderError::AccessDenied)),
+            (5, Provider::Jamendo, Some(ProviderError::AccessDenied)),
+            (5, Provider::Spotify, Some(ProviderError::AccessDenied)),
+            (5, Provider::Itunes, None),
+        ] {
+            let cli = helper(dir.path(), &format!("cat >/dev/null\nexit {code}"));
+            let err = lookup_provider(&cli, ARTIST, TITLE, provider, &cancel).unwrap_err();
+            assert_eq!(err.downcast_ref::<ProviderError>().copied(), expected);
         }
     }
 
