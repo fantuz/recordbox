@@ -15,7 +15,7 @@ use std::time::Instant;
 
 mod hardware_setup;
 mod match_enrichment;
-pub(crate) use match_enrichment::MATCH_LOOKUP_LIMIT;
+pub(crate) use match_enrichment::{edition_title, MATCH_LOOKUP_LIMIT};
 #[cfg(test)]
 mod stem_cache_tests;
 #[cfg(test)]
@@ -1540,6 +1540,7 @@ pub struct Dialogs {
     pub match_lookup: Option<crate::ui_dialogs::MatchLookupDialog>,
     /// Chosen by the user in this session. An imported library cannot supply an executable.
     pub onetagger_cli: Option<std::path::PathBuf>,
+    pub(crate) lookup_services: crate::ui_dialogs::LookupServices,
     pub confirm_clear_stems: bool,
     pub library_sync_review: Option<crate::ui_sync::Review>,
     pub prefs_tab: u8,
