@@ -813,7 +813,23 @@ pub fn begin_frame(app: &mut App, ctx: &egui::Context) {
         // From five frames before the picture is asked for, everything snaps to its target.
         (*f, *f + 5 >= pic && (app.rb_job.is_none() || *f + 5 >= 1200 + bench))
     });
-    motion::begin_frame(ctx, &app.db, shot);
+    let performance = app.performance();
+    motion::begin_frame(ctx, &app.db, shot, performance);
+    // The stock egui controls (menus, combo boxes and check boxes) have their own clock.
+    let id = Id::new("performance_widget_animation");
+    let previous = ctx.data(|d| d.get_temp::<f32>(id));
+    match (performance, previous) {
+        (true, None) => {
+            let duration = ctx.style().animation_time;
+            ctx.data_mut(|d| d.insert_temp(id, duration));
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        }
+        (false, Some(duration)) => {
+            ctx.all_styles_mut(|s| s.animation_time = duration);
+            ctx.data_mut(|d| d.remove::<f32>(id));
+        }
+        _ => {}
+    }
     FRAME_NO.with(|f| f.set(f.get() + 1));
     if shot.is_some() { crate::feel_selftest::frame_start(app, ctx); }
 }
@@ -847,7 +863,7 @@ pub fn prefs_item(app: &mut App, ui: &mut Ui) {
     let mut pick = None;
     crate::ui_prefs_item::item(ui, "RecordboxMotion", 170.0, |it| {
         it.title("Interface motion");
-        it.hint("Choose how controls, lists and panels animate. Off shows state changes immediately.");
+        it.hint("Choose how controls, lists and panels animate in EXPORT and EDIT. PERFORMANCE always shows state changes immediately.");
         for (i, l) in [motion::Level::Full, motion::Level::Reduced, motion::Level::Off].into_iter().enumerate() {
             if it.radio(52.0, 56.0 + 26.0 * i as f32, cur == l, l.name()) {
                 pick = Some(l);

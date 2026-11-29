@@ -186,7 +186,7 @@ thread_local! {
 
 /// Start of a frame (main.rs, before anything is drawn). `shot`: the frame number of a
 /// `--screenshot` run and whether its picture is about to be taken.
-pub fn begin_frame(ctx: &egui::Context, db: &crate::db::Db, shot: Option<(u32, bool)>) {
+pub fn begin_frame(ctx: &egui::Context, db: &crate::db::Db, shot: Option<(u32, bool)>, performance: bool) {
     // This app's preference follows its library. A new GUI context performs a fresh read.
     let loaded = egui::Id::new("recordbox_motion_setting");
     if ctx.data(|d| d.get_temp::<bool>(loaded)) != Some(true) {
@@ -195,7 +195,7 @@ pub fn begin_frame(ctx: &egui::Context, db: &crate::db::Db, shot: Option<(u32, b
         ctx.data_mut(|d| d.insert_temp(loaded, true));
     }
     let poll = start_clock(ctx);
-    if poll && shot.is_none() {
+    if poll && shot.is_none() && !performance {
         SYSTEM_REDUCE.set(query_reduce_motion());
     }
     let mut l = setting();
@@ -208,6 +208,7 @@ pub fn begin_frame(ctx: &egui::Context, db: &crate::db::Db, shot: Option<(u32, b
             l = Level::Reduced;
         }
     }
+    if performance { l = Level::Off; }
     if LEVEL.replace(l as u8) != l as u8 {
         STORE.with(|s| { for state in &s.0 { state.borrow_mut().map.clear(); } });
     }
@@ -574,6 +575,21 @@ pub fn save_setting(db: &crate::db::Db, l: Level) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn performance_snaps_controls_and_restores_the_editor_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("motion.db")).unwrap();
+        db.set_setting("recordbox_motion", "1");
+        let ctx = egui::Context::default();
+        let run_mode = |performance| {
+            let _ = ctx.run(Default::default(), |ctx| begin_frame(ctx, &db, None, performance));
+            (setting(), level())
+        };
+        assert_eq!(run_mode(false), (Level::Reduced, Level::Reduced));
+        assert_eq!(run_mode(true), (Level::Reduced, Level::Off));
+        assert_eq!(run_mode(false), (Level::Reduced, Level::Reduced));
+    }
 
     /// The level is one global: the tests that set it run one at a time.
 
