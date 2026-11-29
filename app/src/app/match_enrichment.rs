@@ -187,6 +187,7 @@ pub(super) struct Enrichment {
     cached: [usize; Provider::ALL.len()],
     stale: usize,
     sources: Vec<Provider>,
+    review_ids: Vec<i64>,
     error: Option<String>,
 }
 
@@ -320,6 +321,15 @@ fn run_batch<T>(
                         _ => error.to_string(),
                     };
                     stat.paused = Some(reason.clone());
+                    if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) {
+                        // Apple storefronts share a quota, even though their catalog results differ.
+                        for &other in sources.iter().filter(|&&p| p != provider && p.request_budget() == provider.request_budget()) {
+                            let other_stat = &mut stats[provider_index(other)];
+                            other_stat.paused = Some(reason.clone());
+                            if pending.contains(&other) { other_stat.skipped += 1; }
+                            pending.retain(|&p| p != other);
+                        }
+                    }
                     if !send(Event::Paused(provider, reason)) { break 'batch; }
                 }
             }
@@ -353,6 +363,7 @@ impl App {
     }
 
     pub(crate) fn match_enrichment_running(&self) -> bool { self.match_enrichment.worker.as_ref().is_some_and(|w| !w.discarded) }
+    pub(crate) fn match_review_ids(&self) -> &[i64] { &self.match_enrichment.review_ids }
     pub(crate) fn match_enrichment_status(&self) -> &str { &self.match_enrichment.status }
 
     /// Called on the UI thread before replacing the catalog. All writes run on
@@ -364,6 +375,7 @@ impl App {
         }
         self.match_enrichment.pending_save = None;
         self.match_enrichment.status.clear();
+        self.match_enrichment.review_ids.clear();
     }
 
     pub(crate) fn cancel_match_enrichment(&mut self) {
@@ -399,8 +411,10 @@ impl App {
         let mut skipped = 0;
         let mut cached = [0; Provider::ALL.len()];
         let mut requests = Vec::new();
+        self.match_enrichment.review_ids.clear();
         for &id in ids {
             if !seen.insert(id) { continue; }
+            self.match_enrichment.review_ids.push(id);
             for &p in &sources {
                 if has_provider(self.match_tags(id), p) { cached[provider_index(p)] += 1; }
             }
@@ -426,7 +440,7 @@ impl App {
                 let delivered = tx.send(event).is_ok();
                 ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
                 delivered
-            }, |p| provider_turn(&LAST_FINISHED[provider_index(p)], p.gap()),
+            }, |p| provider_turn(&LAST_FINISHED[provider_index(p.request_budget())], p.gap()),
                |p, artist, title| crate::onetagger::lookup_provider(&cli, artist, title, p, &flag));
         }) {
             Ok(thread) => {
@@ -678,7 +692,7 @@ mod tests {
         let mut db = Db::open(&path)?;
         let evidence = load_evidence(&db.conn, None)?;
         assert!(selected_query(&t, &Provider::ALL, evidence.get(&t.id)).is_none());
-        assert_eq!(evidence[&t.id].1.len(), 3);
+        assert_eq!(evidence[&t.id].1.len(), Provider::ALL.len());
         let local = db.track(t.id).unwrap();
         assert_eq!((local.genre.as_str(), local.label.as_str()), ("Library genre", "Library label"));
         for column in ["artist", "title", "mix_name", "path"] {
@@ -711,7 +725,7 @@ mod tests {
         db.conn.execute("INSERT INTO match_enrichment(track_id,path,artist,title,mix_name,evidence) VALUES (?1,?2,?3,?4,?5,?6)",
             rusqlite::params![key.id, key.path, key.artist, key.title, key.mix_name, legacy])?;
         let current = load_evidence(&db.conn, None)?;
-        assert_eq!(selected_query(&t, &Provider::ALL, current.get(&t.id)).unwrap().missing, [Provider::Itunes, Provider::Deezer]);
+        assert_eq!(selected_query(&t, &Provider::ALL, current.get(&t.id)).unwrap().missing, [Provider::Itunes, Provider::Deezer, Provider::ItunesGb, Provider::Discogs]);
 
         let mut a = Db::open(&path)?;
         let mut b = Db::open(&path)?;
@@ -761,18 +775,19 @@ mod tests {
     #[test]
     fn duplicate_queries_share_provider_calls_and_paused_services_leave_other_sources_running() {
         use Provider::*;
+        let sources = [MusicBrainz, Itunes, Deezer];
         let songs = [("one", "same"), ("two", "next"), ("three", "same"), ("four", "later")];
         let requests = songs.into_iter().enumerate().map(|(i,(path,title))| {
             let mut t = song(path, title);
             t.id = i as i64;
             // This row already has iTunes. The matching second copy needs it.
-            request(Identity::new(&t), if i == 0 { &[MusicBrainz, Deezer] } else { &Provider::ALL })
+            request(Identity::new(&t), if i == 0 { &[MusicBrainz, Deezer] } else { &sources })
         }).collect();
         let mut calls = vec![];
         let mut hits = vec![];
         let mut report = vec![];
         let mut checked = 0;
-        run_batch(requests, &Provider::ALL, &AtomicBool::new(false), |event| {
+        run_batch(requests, &sources, &AtomicBool::new(false), |event| {
             match event {
                 Event::Hit(key, p, _) => hits.push((key.id, p)),
                 Event::Checked(n) => checked += n,
@@ -799,6 +814,20 @@ mod tests {
         assert_eq!(report[provider_index(MusicBrainz)].skipped, 2);
         assert_eq!(report[provider_index(Deezer)].skipped, 2);
         assert_eq!((report[provider_index(Itunes)].hits, report[provider_index(Itunes)].misses), (2, 1));
+    }
+
+    #[test]
+    fn storefronts_share_apples_cooldown_and_other_catalogs_continue() {
+        use Provider::*;
+        let sources = [ItunesGb, Itunes, Discogs];
+        let requests = vec![request(Identity::new(&song("one", "Title")), &sources)];
+        let mut calls = vec![];
+        run_batch(requests, &sources, &AtomicBool::new(false), |_| true, |_| Turn::Ready(()), |p, _, _| {
+            calls.push(p);
+            if p == ItunesGb { Err(ProviderError::RateLimited.into()) } else { Ok(None) }
+        });
+        assert_eq!(calls, [ItunesGb, Discogs]);
+        assert_eq!(ItunesGb.request_budget(), Itunes.request_budget());
     }
 
     #[test]

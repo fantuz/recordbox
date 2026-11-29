@@ -48,79 +48,147 @@ pub fn open_match_lookup(app: &mut App, ids: &[i64]) {
     }
 }
 
+fn lookup_window_size(viewport: egui::Vec2) -> egui::Vec2 {
+    (viewport - vec2(32.0, 64.0)).max(vec2(1.0, 1.0)).min(vec2(860.0, 580.0))
+}
+
+fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64]) {
+    if ids.is_empty() { return; }
+    ui.separator();
+    ui.strong("Track review");
+    for &id in ids {
+        let Some(track) = app.track(id) else { continue };
+        let evidence = app.match_tags(id);
+        let title = track.display_title();
+        let name = if track.artist.trim().is_empty() { title } else { format!("{} · {title}", track.artist) };
+        egui::CollapsingHeader::new(name).id_salt(("match_track", id))
+            .default_open(ids.len() == 1).show(ui, |ui| {
+                let local = |ui: &mut Ui| {
+                    ui.strong("In your library");
+                    for (field, value) in [("Mix", &track.mix_name), ("Genre", &track.genre), ("Label", &track.label)] {
+                        if !value.trim().is_empty() { ui.label(format!("{field} · {value}")); }
+                    }
+                    if track.mix_name.is_empty() && track.genre.is_empty() && track.label.is_empty() {
+                        ui.weak("No mix, genre or label saved.");
+                    }
+                };
+                let sources = |ui: &mut Ui| {
+                    ui.strong("Saved lookup evidence");
+                    if evidence.is_empty() { ui.weak("No evidence saved for this track."); }
+                    for hit in evidence {
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(url) = hit.source_url() { ui.hyperlink_to(&hit.provider, url); }
+                            else { ui.label(&hit.provider); }
+                            if !hit.track_position.is_empty() { ui.label(format!("Position {}", hit.track_position)); }
+                        });
+                        let scope = match hit.genre_scope.as_str() { "release" => "Release genre", "recording" => "Recording genre", _ => "Track genre" };
+                        if !hit.genres.is_empty() { ui.label(format!("{scope} · {}", hit.genres.join(", "))); }
+                        if !hit.styles.is_empty() {
+                            let field = if hit.genre_scope == "release" { "Release style" } else { "Style" };
+                            ui.label(format!("{field} · {}", hit.styles.join(", ")));
+                        }
+                        if !hit.label.is_empty() { ui.label(format!("Release label · {}", hit.label)); }
+                    }
+                };
+                if ui.available_width() >= 560.0 {
+                    ui.columns(2, |columns| { local(&mut columns[0]); sources(&mut columns[1]); });
+                } else {
+                    local(ui);
+                    ui.add_space(4.0);
+                    sources(ui);
+                }
+            });
+    }
+}
+
 fn match_lookup_window(app: &mut App, ctx: &Context) {
     let Some(mut dialog) = app.dialogs.match_lookup.take() else { return };
     let mut open = true;
     let mut close = false;
     let mut start = false;
     let running = app.match_enrichment_running();
-    kit::dialog(ctx, "Related track metadata").open(&mut open).default_width(440.0).show(ctx, |ui| {
+    let size = lookup_window_size(ctx.screen_rect().size());
+    kit::dialog(ctx, "Related track metadata").id(egui::Id::new("onetagger_track_review"))
+        .open(&mut open).resizable(true).default_size(size).min_size(size.min(vec2(280.0, 160.0))).show(ctx, |ui| {
         kit::apply_style(ui);
-        match &mut dialog {
-            MatchLookupDialog::Selection { ids, analyze_audio, providers } => {
-                let count = ids.len();
-                let noun = if count == 1 { "track" } else { "tracks" };
-                ui.label(format!("{count} selected {noun}"));
-                ui.label("OneTagger sends only the catalog artist and title, including any mix name, to each service you select. Matching evidence is saved in this library. Audio file tags stay unchanged.");
-                for provider in Provider::ALL {
-                    let mut selected = providers.contains(&provider);
-                    let label = match provider {
-                        Provider::MusicBrainz => "MusicBrainz · recording genres",
-                        Provider::Itunes => "Apple iTunes (US) · song genre",
-                        Provider::Deezer => "Deezer · release genres and label",
-                    };
-                    if ui.checkbox(&mut selected, label).changed() {
-                        if selected {
-                            providers.push(provider);
-                        } else {
-                            providers.retain(|p| *p != provider);
-                        }
-                    }
-                }
-                if providers.is_empty() {
-                    ui.label("Choose at least one service to look up tags.");
-                } else {
-                    ui.label("Each selected service can add evidence. Saved results are reused. An unavailable service pauses while the others continue.")
-                        .on_hover_text("Each service has its own request interval. A later lookup can retry an unavailable service or a track that had no match.");
-                }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Choose OneTagger CLI…").clicked() {
-                        let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
-                        #[cfg(windows)]
-                        let picker = picker.add_filter("Executable", &["exe"]);
-                        if let Some(path) = picker.pick_file() {
-                            if path.is_absolute() && path.is_file() {
-                                app.dialogs.onetagger_cli = Some(path);
+        let body = (ui.available_height() - ui.spacing().interact_size.y - 2.0 * ui.spacing().item_spacing.y).max(1.0);
+        egui::ScrollArea::vertical().max_height(body).auto_shrink([false, false]).show(ui, |ui| {
+            match &mut dialog {
+                MatchLookupDialog::Selection { ids, analyze_audio, providers } => {
+                    let count = ids.len();
+                    let noun = if count == 1 { "track" } else { "tracks" };
+                    ui.label(format!("{count} selected {noun}"));
+                    ui.label("OneTagger sends only the catalog artist and title, including any mix name, to each service you select. Matching evidence is saved in this library. Audio file tags stay unchanged.");
+                    for provider in Provider::ALL {
+                        let mut selected = providers.contains(&provider);
+                        let label = match provider {
+                            Provider::MusicBrainz => "MusicBrainz · recording genres",
+                            Provider::Itunes => "Apple iTunes (US) · song genre",
+                            Provider::Deezer => "Deezer · release genres and label",
+                            Provider::ItunesGb => "Apple iTunes (UK) · song genre",
+                            Provider::Discogs => "Discogs · release genres, styles and label",
+                        };
+                        let enabled = provider != Provider::Discogs || std::env::var_os("ONETAGGER_DISCOGS_TOKEN").is_some_and(|v| !v.is_empty());
+                        if ui.add_enabled(enabled, egui::Checkbox::new(&mut selected, label))
+                            .on_disabled_hover_text("Set ONETAGGER_DISCOGS_TOKEN to your Discogs personal token before starting recordbox.").changed() {
+                            if selected {
+                                providers.push(provider);
                             } else {
-                                app.toast("Select the installed OneTagger CLI executable.");
+                                providers.retain(|p| *p != provider);
                             }
                         }
                     }
-                    if let Some(path) = &app.dialogs.onetagger_cli {
-                        ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).on_hover_text(path.display().to_string());
+                    if providers.is_empty() {
+                        ui.label("Choose at least one service to look up tags.");
+                    } else {
+                        ui.label("Each selected service can add evidence. Saved results are reused. An unavailable service pauses while the others continue.")
+                            .on_hover_text("Each service has its own request interval. A later lookup can retry an unavailable service or a track that had no match.");
                     }
-                });
-                ui.label("Apple iTunes and Deezer require OneTagger CLI 2.4.0 or later.");
-                ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
-                ui.checkbox(analyze_audio, "Also run local track analysis")
-                    .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Choose OneTagger CLI…").clicked() {
+                            let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
+                            #[cfg(windows)]
+                            let picker = picker.add_filter("Executable", &["exe"]);
+                            if let Some(path) = picker.pick_file() {
+                                if path.is_absolute() && path.is_file() {
+                                    app.dialogs.onetagger_cli = Some(path);
+                                } else {
+                                    app.toast("Select the installed OneTagger CLI executable.");
+                                }
+                            }
+                        }
+                        if let Some(path) = &app.dialogs.onetagger_cli {
+                            ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).on_hover_text(path.display().to_string());
+                        }
+                    });
+                    ui.label("OneTagger CLI 2.4.0 supports MusicBrainz, US iTunes and Deezer. For UK iTunes or Discogs, select a CLI whose lookup --help lists that service.");
+                    ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
+                    ui.checkbox(analyze_audio, "Also run local track analysis")
+                        .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
+                }
+                MatchLookupDialog::TooMany(n) => {
+                    ui.label(format!("{n} tracks selected. Choose up to {MATCH_LOOKUP_LIMIT} tracks for each lookup."));
+                }
+                MatchLookupDialog::Progress => {}
             }
-            MatchLookupDialog::TooMany(n) => {
-                ui.label(format!("{n} tracks selected. Choose up to {MATCH_LOOKUP_LIMIT} tracks for each lookup."));
+            let status = app.match_enrichment_status();
+            if !status.is_empty() {
+                ui.separator();
+                if matches!(dialog, MatchLookupDialog::Progress) {
+                    ui.label(status);
+                } else {
+                    ui.collapsing("Last lookup in this library", |ui| { ui.label(status); });
+                }
             }
-            MatchLookupDialog::Progress => {}
-        }
-        let status = app.match_enrichment_status();
-        if !status.is_empty() {
-            ui.separator();
-            if matches!(dialog, MatchLookupDialog::Progress) {
-                ui.label(status);
-            } else {
-                ui.collapsing("Last lookup in this library", |ui| { ui.label(status); });
-            }
-        }
-        ui.horizontal(|ui| {
+            let ids = match &dialog {
+                MatchLookupDialog::Selection { ids, .. } => ids.as_slice(),
+                MatchLookupDialog::Progress => app.match_review_ids(),
+                MatchLookupDialog::TooMany(_) => &[],
+            };
+            lookup_review(app, ui, ids);
+        });
+        ui.horizontal_wrapped(|ui| {
             if let MatchLookupDialog::Selection { analyze_audio, .. } = &dialog {
                 let label = if *analyze_audio { "Look up and analyze" } else { "Look up tags" };
                 start = ui.add_enabled(dialog.can_start(app.dialogs.onetagger_cli.is_some(), running), btn(label)).clicked();
@@ -148,6 +216,12 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
 #[cfg(test)]
 mod match_lookup_dialog_tests {
     use super::*;
+
+    #[test]
+    fn review_size_fits_small_viewports_and_uses_space_on_a_desktop() {
+        assert_eq!(lookup_window_size(vec2(1920.0, 1080.0)), vec2(860.0, 580.0));
+        assert_eq!(lookup_window_size(vec2(480.0, 360.0)), vec2(448.0, 296.0));
+    }
 
     #[test]
     fn every_selection_starts_metadata_only_and_large_requests_are_never_truncated() {

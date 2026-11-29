@@ -15,16 +15,26 @@ pub(crate) enum Provider {
     MusicBrainz,
     Itunes,
     Deezer,
+    ItunesGb,
+    Discogs,
 }
 
 impl Provider {
-    pub(crate) const ALL: [Self; 3] = [Self::MusicBrainz, Self::Itunes, Self::Deezer];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::MusicBrainz,
+        Self::Itunes,
+        Self::Deezer,
+        Self::ItunesGb,
+        Self::Discogs,
+    ];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::MusicBrainz => PROVIDER,
             Self::Itunes => "iTunes",
             Self::Deezer => "Deezer",
+            Self::ItunesGb => "iTunes GB",
+            Self::Discogs => "Discogs",
         }
     }
 
@@ -33,13 +43,22 @@ impl Provider {
             Self::MusicBrainz => "musicbrainz",
             Self::Itunes => "itunes",
             Self::Deezer => "deezer",
+            Self::ItunesGb => "itunes-gb",
+            Self::Discogs => "discogs",
+        }
+    }
+
+    pub(crate) fn request_budget(self) -> Self {
+        match self {
+            Self::ItunesGb => Self::Itunes,
+            other => other,
         }
     }
 
     pub(crate) fn gap(self) -> Duration {
         Duration::from_secs(match self {
-            Self::Itunes => 3,
-            Self::Deezer | Self::MusicBrainz => 1,
+            Self::Itunes | Self::ItunesGb => 3,
+            Self::Deezer | Self::MusicBrainz | Self::Discogs => 1,
         })
     }
 }
@@ -76,6 +95,7 @@ pub struct MatchTags {
     pub track_id: String,
     pub release_id: String,
     pub genre_scope: String,
+    pub track_position: String,
 }
 
 impl MatchTags {
@@ -85,10 +105,24 @@ impl MatchTags {
                 "https://musicbrainz.org/recording/{}",
                 self.recording_id
             )),
-            "iTunes" if catalog_id(&self.track_id) && catalog_id(&self.release_id) => {
+            "iTunes" | "iTunes GB"
+                if catalog_id(&self.track_id) && catalog_id(&self.release_id) =>
+            {
                 Some(format!(
-                    "https://music.apple.com/us/album/{}?i={}",
-                    self.release_id, self.track_id
+                    "https://music.apple.com/{}/album/{}?i={}",
+                    if self.provider == "iTunes GB" {
+                        "gb"
+                    } else {
+                        "us"
+                    },
+                    self.release_id,
+                    self.track_id
+                ))
+            }
+            "Discogs" if catalog_id(&self.release_id) && valid_position(&self.track_position) => {
+                Some(format!(
+                    "https://www.discogs.com/release/{}",
+                    self.release_id
                 ))
             }
             "Deezer" if catalog_id(&self.track_id) => {
@@ -123,6 +157,8 @@ struct Candidate {
     release_id: String,
     #[serde(default)]
     genre_scope: String,
+    #[serde(default)]
+    track_position: String,
     artist: String,
     title: String,
     #[serde(default)]
@@ -146,6 +182,10 @@ fn identity(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+fn valid_position(s: &str) -> bool {
+    s.len() <= 32 && valid_text(s)
 }
 
 fn recording_id(s: &str) -> bool {
@@ -222,13 +262,24 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Opt
     let scope = match provider {
         Provider::MusicBrainz => {
             ensure!(
-                recording_id(&hit.recording_id),
+                recording_id(&hit.recording_id) && hit.track_position.is_empty(),
                 "Invalid MusicBrainz recording ID"
             );
             "recording"
         }
-        Provider::Itunes | Provider::Deezer => {
-            let scope = if provider == Provider::Itunes {
+        Provider::Discogs => {
+            ensure!(
+                catalog_id(&hit.release_id)
+                    && valid_position(&hit.track_position)
+                    && hit.track_id.is_empty()
+                    && hit.recording_id.is_empty()
+                    && hit.genre_scope == "release",
+                "Invalid Discogs release or track position"
+            );
+            "release"
+        }
+        Provider::Itunes | Provider::ItunesGb | Provider::Deezer => {
+            let scope = if provider != Provider::Deezer {
                 "track"
             } else {
                 "release"
@@ -236,7 +287,8 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Opt
             ensure!(
                 catalog_id(&hit.track_id)
                     && catalog_id(&hit.release_id)
-                    && hit.recording_id.is_empty(),
+                    && hit.recording_id.is_empty()
+                    && hit.track_position.is_empty(),
                 "Invalid track or release ID for {}",
                 provider.name()
             );
@@ -267,6 +319,7 @@ fn decode(bytes: &[u8], request: &Request<'_>, provider: Provider) -> Result<Opt
             track_id: hit.track_id,
             release_id: hit.release_id,
             genre_scope: scope.into(),
+            track_position: hit.track_position,
         }),
     )
 }
@@ -488,7 +541,11 @@ mod tests {
 
     #[test]
     fn store_evidence_keeps_the_id_and_scope_of_each_service() {
-        for (provider, scope) in [(Provider::Itunes, "track"), (Provider::Deezer, "release")] {
+        for (provider, scope) in [
+            (Provider::Itunes, "track"),
+            (Provider::ItunesGb, "track"),
+            (Provider::Deezer, "release"),
+        ] {
             let bytes = |item: Value| {
                 serde_json::to_vec(&json!({"schema":2,"provider":provider.name(),"status":"matched","candidates":[item]})).unwrap()
             };
@@ -516,6 +573,50 @@ mod tests {
             }
             assert!(decode(&bytes(candidate), &request(), Provider::MusicBrainz).is_err());
         }
+    }
+
+    #[test]
+    fn discogs_release_position_and_uk_storefront_have_distinct_source_links() {
+        let bytes = |item: Value| {
+            serde_json::to_vec(
+                &json!({"schema":2,"provider":"Discogs","status":"matched","candidates":[item]}),
+            )
+            .unwrap()
+        };
+        let item = json!({"artist":ARTIST,"title":TITLE,"release_id":"431","track_position":"B2",
+            "genre_scope":"release","styles":["Deep House"],"label":"Fixture"});
+        let found = decode(&bytes(item.clone()), &request(), Provider::Discogs)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            found.source_url().as_deref(),
+            Some("https://www.discogs.com/release/431")
+        );
+        assert_eq!(
+            (found.track_position.as_str(), found.styles[0].as_str()),
+            ("B2", "Deep House")
+        );
+        for (k, v) in [
+            ("track_id", "99"),
+            ("track_position", ""),
+            ("track_position", "B\n2"),
+            ("release_id", "0001"),
+            ("genre_scope", "track"),
+        ] {
+            let mut bad = item.clone();
+            bad[k] = json!(v);
+            assert!(decode(&bytes(bad), &request(), Provider::Discogs).is_err());
+        }
+        let uk = MatchTags {
+            provider: "iTunes GB".into(),
+            track_id: "41".into(),
+            release_id: "7".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            uk.source_url().as_deref(),
+            Some("https://music.apple.com/gb/album/7?i=41")
+        );
     }
 
     #[cfg(unix)]
@@ -560,7 +661,12 @@ mod tests {
     #[test]
     fn catalog_provider_is_explicit_and_query_contains_only_artist_and_title() {
         let dir = tempfile::tempdir().unwrap();
-        for provider in [Provider::Itunes, Provider::Deezer] {
+        for provider in [
+            Provider::Itunes,
+            Provider::Deezer,
+            Provider::ItunesGb,
+            Provider::Discogs,
+        ] {
             let reply =
                 json!({"schema":2,"provider":provider.name(),"status":"no_match","candidates":[]});
             let script = format!(
