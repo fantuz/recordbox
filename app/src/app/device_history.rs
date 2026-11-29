@@ -406,11 +406,23 @@ mod tests {
             *lib = fixture();
             Ok(vec![])
         })?;
-        let lib = usb::read_device(&root)?;
-        let h = &lib.histories[0];
         let db = Db::open(&tmp.path().join("library.db"))?;
         let a = add(&db, 1, "/local/1.mp3")?;
         let b = add(&db, 2, "/local/2.mp3")?;
+        let foreign = usb::read_device(&root)?;
+        assert!(resolve(&db, &foreign, &foreign.histories[0], true)?.is_none());
+        // Only a recordbox export carries the local source paths in device.json.
+        let sources: HashMap<_, _> = fixture()
+            .tracks
+            .into_values()
+            .map(|t| (t.file_path, t.source))
+            .collect();
+        std::fs::write(
+            root.join(".Recordbox/device.json"),
+            serde_json::to_vec(&sources)?,
+        )?;
+        let lib = usb::read_device(&root)?;
+        let h = &lib.histories[0];
         db.conn.execute_batch("CREATE TRIGGER fail_receipt BEFORE INSERT ON settings
             WHEN NEW.key LIKE 'device_history_v1:%' BEGIN SELECT RAISE(ABORT,'simulated write failure'); END")?;
         assert!(import(&db, "Drive", &lib, h).is_err());
