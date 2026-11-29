@@ -15,7 +15,7 @@ use std::time::Instant;
 
 mod hardware_setup;
 mod match_enrichment;
-pub(crate) use match_enrichment::MATCH_LOOKUP_LIMIT;
+pub(crate) use match_enrichment::{edition_title, MATCH_LOOKUP_LIMIT};
 #[cfg(test)]
 mod stem_cache_tests;
 #[cfg(test)]

@@ -108,10 +108,13 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64]) {
     for &id in ids {
         let Some(track) = app.track(id) else { continue };
         let evidence = app.match_tags(id);
-        let title = track.display_title();
+        let lookup_title = edition_title(&track.title, &track.mix_name);
+        let eligible = crate::onetagger::valid_query(&track.artist, &lookup_title);
+        let title = if lookup_title.is_empty() { track.display_title() } else { lookup_title };
         let name = if track.artist.trim().is_empty() { title } else { format!("{} · {title}", track.artist) };
         egui::CollapsingHeader::new(name).id_salt(("match_track", id))
             .default_open(ids.len() == 1).show(ui, |ui| {
+                if !eligible { ui.label("Lookup needs a valid catalog artist and title for this track."); }
                 let local = |ui: &mut Ui| {
                     ui.strong("In your library");
                     for (field, value) in [("Mix", &track.mix_name), ("Genre", &track.genre), ("Label", &track.label)] {

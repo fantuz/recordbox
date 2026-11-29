@@ -24,6 +24,23 @@ struct Identity {
     mix_name: String,
 }
 
+pub(crate) fn edition_title(title: &str, mix: &str) -> String {
+    let title = title.trim();
+    if title.is_empty() { return String::new(); }
+    let mix = mix.trim();
+    let mix = mix.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+        .or_else(|| mix.strip_prefix('[').and_then(|s| s.strip_suffix(']'))).unwrap_or(mix).trim();
+    if mix.is_empty() { return title.to_owned(); }
+    let lower = title.to_lowercase();
+    let qualifier = mix.to_lowercase();
+    if lower.contains(&format!("({qualifier})")) || lower.contains(&format!("[{qualifier}]"))
+        || [" - ", " – ", " — "].iter().any(|sep| lower.ends_with(&format!("{sep}{qualifier}"))) {
+        title.to_owned()
+    } else {
+        format!("{title} ({mix})")
+    }
+}
+
 impl Identity {
     fn new(t: &Track) -> Self {
         Self { id: t.id, path: t.path.clone(), artist: t.artist.clone(), title: t.title.clone(), mix_name: t.mix_name.clone() }
@@ -33,21 +50,7 @@ impl Identity {
         self.id == t.id && self.artist == t.artist && self.title == t.title && self.mix_name == t.mix_name && self.path == t.path
     }
 
-    fn lookup_title(&self) -> String {
-        let title = self.title.trim();
-        let mix = self.mix_name.trim();
-        let mix = mix.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
-            .or_else(|| mix.strip_prefix('[').and_then(|s| s.strip_suffix(']'))).unwrap_or(mix).trim();
-        if mix.is_empty() { return title.to_owned(); }
-        let lower = title.to_lowercase();
-        let qualifier = mix.to_lowercase();
-        if lower.contains(&format!("({qualifier})")) || lower.contains(&format!("[{qualifier}]"))
-            || [" - ", " – ", " — "].iter().any(|sep| lower.ends_with(&format!("{sep}{qualifier}"))) {
-            title.to_owned()
-        } else {
-            format!("{title} ({mix})")
-        }
-    }
+    fn lookup_title(&self) -> String { edition_title(&self.title, &self.mix_name) }
 
     /// Guard the catalog identity and merge from the current database snapshot.
     /// Concurrent writers to the same library can fill different sources in either order.
@@ -594,7 +597,9 @@ mod tests {
     fn invalid_catalog_text_skips_only_its_own_track_including_a_long_mix_name() {
         let mut long_mix = song("/long", "Track");
         long_mix.mix_name = "東".repeat(170);
-        let rows = [song("/control", "bad\ntrack"), long_mix, song("/valid", "Good mix")];
+        let mut missing_title = song("/empty", " ");
+        missing_title.mix_name = "Extended Mix".into();
+        let rows = [song("/control", "bad\ntrack"), long_mix, missing_title, song("/valid", "Good mix")];
         let sources = [Provider::Itunes];
         let requests = rows.iter().filter_map(|t| selected_query(t, &sources, None)).collect();
         let mut looked_up = Vec::new();
