@@ -437,24 +437,19 @@ impl App {
         if !self.prefs.delete_history_after_import || self.export_job.is_some() {
             return 0;
         }
-        let counts: HashMap<String, usize> = self.db.setting("imported_history_counts").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let mut doomed: Vec<(String, u32)> = vec![];
-        for d in self.devices.iter().filter(|d| d.write_blocker.is_none()) {
-            let Some(lib) = &d.lib else { continue };
-            for h in &lib.histories {
-                let head = h.entries.first().and_then(|e| lib.tracks.get(e)).map(|t| t.file_path.clone()).unwrap_or_default();
-                let key = history_key(&d.name, &h.name, &head);
-                if counts.get(&key).map(|n| *n >= h.entries.len()).unwrap_or(false) {
-                    doomed.push((d.root.clone(), h.id));
+        let mut n = 0;
+        let mut error = None;
+        for device in self.devices.iter().filter(|d| d.write_blocker.is_none()) {
+            let Some(lib) = &device.lib else { continue };
+            for history in &lib.histories {
+                match device_history::delete_verified(&self.db, Path::new(&device.root), &device.name, lib, history) {
+                    Ok(true) => n += 1,
+                    Ok(false) => {}
+                    Err(e) => { error.get_or_insert(e); }
                 }
             }
         }
-        let mut n = 0;
-        for (root, id) in doomed {
-            if usb::delete_history(Path::new(&root), id).is_ok() {
-                n += 1;
-            }
-        }
+        if let Some(e) = error { self.toast_err(format!("Could not remove a verified device history: {e}")); }
         if n > 0 {
             self.toast(format!("{n} imported play histor{} deleted from the device.", if n == 1 { "y was" } else { "ies were" }));
         }

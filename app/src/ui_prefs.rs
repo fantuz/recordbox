@@ -13,8 +13,6 @@ use egui::{pos2, vec2, Color32, Context, Rect, RichText, Ui};
 
 // Settings another part of the app has to act on. While one is false its control is shown
 // switched off with the reason, so nothing in the window pretends to work.
-/// The device writer deletes an imported history (reads `prefs.delete_history_after_import`).
-const HISTORY_DELETE_WIRED: bool = true;
 /// The device writer stores `prefs.device_bg_color`.
 const BG_COLOR_WRITTEN: bool = false;
 // The player (ui_player.rs) is to act on these; set each to true once it does.
@@ -1390,7 +1388,8 @@ pub(crate) fn page_dj_system(app: &mut App, ui: &mut Ui, tab: usize) {
             });
             card(ui, "History", |ui| {
                 toggle(ui, &mut app.prefs.import_device_history, "Import the play history automatically");
-                toggle_if(app, ui, HISTORY_DELETE_WIRED, |p| &mut p.delete_history_after_import, "Delete from the device after importing the play history", "recordbox does not remove histories from a device yet; imported histories are left on it.");
+                toggle(ui, &mut app.prefs.delete_history_after_import, "Delete from the device after importing the play history");
+                note(ui, "Removal requires a complete saved playlist in the same order and an exact exported file match for every play. Histories matched by title and artist stay on the device.");
             });
         }
         _ => {
