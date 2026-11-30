@@ -7,7 +7,7 @@ pub(super) mod grid;
 mod integration_tests;
 #[cfg(test)]
 pub(crate) use integration_tests::review_fixture;
-mod location;
+pub(in crate::rbimport) mod location;
 mod registration;
 mod storage;
 
@@ -113,7 +113,7 @@ impl Edit {
 }
 
 pub(super) struct ImportTrack {
-    uuid: String,
+    pub(super) uuid: String,
     rating: Option<(i64, String)>,
     bpm: Option<(i64, String)>,
     key_id: Option<String>,
