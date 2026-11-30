@@ -1,0 +1,52 @@
+@file,1,DJControl Instinct P8
+# Authored from Hercules Instinct P8 MIDI 1.1, channel 1. Both decks share the USB MIDI channel.
+
+# Transport, headphone monitoring and library
+PlayPause,Play / pause,Button,,9021,9051,,,,9021,9051,,,Fast;,
+Cue,Cue,Button,,9022,9052,,,,9022,9052,,,Fast;,
+Sync,Sync,Button,,9023,9053,,,,9023,9053,,,,
+Master,Shift + sync,Button,,9026,9056,,,,9026,9056,,,,
+Load,Load selected track,Button,,905F,9060,,,,,,,,,
+HeadphoneCue,Headphones,Button,,905B,905C,,,,905B,905C,,,,
+Browse,Browser encoder,Rotary,B038,,,,,,,,,,Value=0;,
+Forward,Browser push,Button,902B,,,,,,,,,,,
+HerculesScratch,Scratch on both decks,Button,902D,,,,,902D,,,,,,
+
+# Platter and mixer
+JogTouch,Platter top,JogTouch,,9061,9062,,,,,,,,RO;,
+JogPitchBend,Platter edge,JogRotate,,B030,B032,,,,,,,,RO;,
+JogScratch,Platter top turn,JogRotate,,B069,B06B,,,,,,,,RO;,
+ChannelFader,Channel fader,KnobSlider,,B040,B042,,,,,,,,Fast;,
+EQLow,Bass,KnobSlider,,B044,B050,,,,,,,,Fast;,
+EQMid,Mid,KnobSlider,,B046,B052,,,,,,,,Fast;,
+EQHigh,Treble,KnobSlider,,B048,B054,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B056,,,,,,,,,,Fast;,
+
+# Loop encoder in each hardware pad mode and shifted loop pads
+LoopHalfDouble,Loop size in pad mode 1,Rotary,,B034,B036,,,,,,,,Value=0;,
+LoopHalfDouble,Loop size in pad mode 2,Rotary,,B057,B063,,,,,,,,Value=0;,
+LoopHalfDouble,Loop size in pad mode 3,Rotary,,B059,B065,,,,,,,,Value=0;,
+LoopHalfDouble,Loop size in pad mode 4,Rotary,,B061,B067,,,,,,,,Value=0;,
+AutoLoop,Loop encoder press,Button,,9057,9058,,,,,,,,,
+LoopIn,Shift + loop pad 1,Button,,901D,904D,,,,,,,,,
+LoopOut,Shift + loop pad 2,Button,,901E,904E,,,,,,,,,
+LoopHalf,Shift + loop pad 3,Button,,901F,904F,,,,,,,,,
+LoopDouble,Shift + loop pad 4,Button,,9020,9050,,,,,,,,,
+
+# Cue and sample banks selected on the controller
+PAD1_HotCue,HotCue 1,Pad,,9001,9031,,,,9001,9031,,,Fast;,
+PAD1_HotCue+Shift,Shift + HotCue 1,Pad,,9005,9035,,,,9005,9035,,,,
+PAD2_HotCue,HotCue 2,Pad,,9002,9032,,,,9002,9032,,,Fast;,
+PAD2_HotCue+Shift,Shift + HotCue 2,Pad,,9006,9036,,,,9006,9036,,,,
+PAD3_HotCue,HotCue 3,Pad,,9003,9033,,,,9003,9033,,,Fast;,
+PAD3_HotCue+Shift,Shift + HotCue 3,Pad,,9007,9037,,,,9007,9037,,,,
+PAD4_HotCue,HotCue 4,Pad,,9004,9034,,,,9004,9034,,,Fast;,
+PAD4_HotCue+Shift,Shift + HotCue 4,Pad,,9008,9038,,,,9008,9038,,,,
+PAD1_Sampler,Sampler 1,Pad,,9011,9041,,,,9011,9041,,,Fast;,
+PAD1_Sampler+Shift,Shift + Sampler 1,Pad,,9015,9045,,,,9015,9045,,,,
+PAD2_Sampler,Sampler 2,Pad,,9012,9042,,,,9012,9042,,,Fast;,
+PAD2_Sampler+Shift,Shift + Sampler 2,Pad,,9016,9046,,,,9016,9046,,,,
+PAD3_Sampler,Sampler 3,Pad,,9013,9043,,,,9013,9043,,,Fast;,
+PAD3_Sampler+Shift,Shift + Sampler 3,Pad,,9017,9047,,,,9017,9047,,,,
+PAD4_Sampler,Sampler 4,Pad,,9014,9044,,,,9014,9044,,,Fast;,
+PAD4_Sampler+Shift,Shift + Sampler 4,Pad,,9018,9048,,,,9018,9048,,,,

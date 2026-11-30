@@ -264,11 +264,7 @@ pub(crate) fn span(app: &App) -> Option<f64> {
 pub(crate) fn zoom_step(app: &mut App, dir: i32) -> bool {
     let f = zoom_family(layout(app));
     let z = &mut app.prefs.perf_lay.zoom[f];
-    let new = match dir {
-        0 => ZOOM_RESET,
-        d if d < 0 => z.saturating_sub(1),
-        _ => (*z + 1).min(6),
-    };
+    let new = if dir == 0 { ZOOM_RESET } else { i32::from(*z).saturating_add(dir).clamp(0, 6) as u8 };
     let changed = new != *z;
     *z = new;
     if changed {
@@ -1400,54 +1396,17 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
     if app.stem_wave_preparing() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     } else if let Some(w) = app.deck.x.stem_wave.as_ref().filter(|_| stem_view).map(|s| &s.1).or(app.deck.wave.as_ref()) {
-        let fps = WAVE_FPS;
-        let n = w.frames.len();
+        let native = app.deck.rb_wave.as_ref().filter(|_| !stem_view).map(|rw| rw.0.as_slice());
+        let detail = crate::ui_player::DetailWave::new(w, native, app.prefs.wave_color, dur);
         let half = (xr - xl) / 2.0;
         let mut rows = crate::ui_kit::Bars::new();
-        let mut y = lane.min.y;
-        while y < lane.max.y {
-            let (t0, t1) = (t_of(y), t_of(y + 1.0));
-            if t1 >= 0.0 && t0 <= dur {
-                let a = ((t0 * fps).max(0.0) as usize).min(n);
-                let b = (((t1 * fps).ceil()) as usize).clamp(a + 1, n.max(a + 1)).min(n);
-                if a < n {
-                    let mut m = [0u8; 8];
-                    for f in &w.frames[a..b.max(a + 1).min(n)] {
-                        for k in 0..8 {
-                            m[k] = m[k].max(f[k]);
-                        }
-                    }
-                    let s = crate::ui_player::DETAIL_FULL_SCALE;
-                    let mut put = |h: f32, col: Color32| {
-                        let hh = h * half;
-                        if app.prefs.wave_half {
-                            rows.rect(Rect::from_min_max(pos2(xr - 2.0 * hh, y), pos2(xr, y + 1.0)), col);
-                        } else {
-                            rows.rect(Rect::from_min_max(pos2(xc - hh, y), pos2(xc + hh, y + 1.0)), col);
-                        }
-                    };
-                    if app.prefs.wave_color >= 2 {
-                        let [lo, mi, hi] = match &app.deck.rb_wave {
-                            Some(rw) if !rw.0.is_empty() && !stem_view => {
-                                let ia = ((t0.max(0.0) * 150.0) as usize).min(rw.0.len() - 1);
-                                let ib = ((t1.max(0.0) * 150.0).ceil() as usize).clamp(ia + 1, rw.0.len());
-                                rw.0[ia..ib].iter().fold([0u8; 3], |acc, v| [acc[0].max(v[0]), acc[1].max(v[1]), acc[2].max(v[2])])
-                            }
-                            _ => crate::export::anlz::three_band_detail(&m),
-                        };
-                        let f = |v: u8| (v as f32 / 127.0).min(1.0) * s;
-                        put(f(lo), WAVE_LOW);
-                        put(f(mi), WAVE_MID);
-                        put(f(hi), WAVE_HIGH);
-                    } else {
-                        for (h, c) in crate::ui_player::wave_bars(app.prefs.wave_color, Waveform::disp(&m)) {
-                            put(h * s, c);
-                        }
-                    }
-                }
+        detail.runs(lane.min.y, lane.max.y, |y| (t_of(y), t_of(y + 1.0)), |top, bottom, bars| {
+            for (h, color) in bars {
+                let hh = h * half;
+                let (left, right) = if app.prefs.wave_half { (xr - 2.0 * hh, xr) } else { (xc - hh, xc + hh) };
+                rows.rect(Rect::from_min_max(pos2(left, top), pos2(right, bottom)), color);
             }
-            y += 1.0;
-        }
+        });
         rows.paint(&p);
     } else if app.deck.track.is_some() {
         p.text(pos2(xc, cy + 20.0), Align2::CENTER_CENTER, if app.deck.loading.is_some() { "Loading…" } else { "Analyzing…" }, arial(11.0), DIM.c());

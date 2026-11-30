@@ -1,0 +1,30 @@
+# DDJ-GRV6 four-deck MIDI profile
+
+In **PERFORMANCE → MIDI**, select the DDJ-GRV6 input and click **Try DDJ-GRV6 profile**. Connect the computer to the rear USB-C port marked for **device connection**. Select a four-deck layout to use all four decks. Use DECK 1 or 3 on the left and DECK 2 or 4 on the right. Choose the audio device, master output and headphones output separately in **Preferences → Audio**. [Operating instructions, pp. 19–20, 51 and 170](https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-GRV6/DDJ-GRV6_DRI1927A_manual.pdf)
+
+The trial lasts for the current connection. **Stop DDJ-GRV6 profile** restores the mapping you were using. Reconnecting follows your usual factory, Rekordbox and recordbox mapping preferences, including an intentionally empty local override. The trial button recognizes the exact DDJ-GRV6 primary input, including model-qualified MIDI 1 names, the Windows MIDIIN wrapper and the first ALSA endpoint. [Built-in profile](../../app/src/midi/profiles/DDJ-GRV6.csv)
+
+## Controls
+
+| Section | What the profile controls |
+| --- | --- |
+| Browser | Turn the smart selector to scroll, push to enter a folder or track list, or tilt to navigate. Shift + turn zooms the waveform. Shift + tilt moves to the list or pane edge. BACK switches focus, Shift + BACK toggles the playlist palette, VIEW changes the browser layout and Shift + VIEW toggles the selected track in Tag List. DISCOVER and Shift + DISCOVER reach Track Suggestion and Related Tracks. PREVIEW auditions the selected track, and Shift + PREVIEW advances 30 seconds. LOAD 1–4 addresses the indicated deck. |
+| Transport and jogs | Play/pause, cue, track start, Slip/Vinyl, Quantize/tap BPM, sync/master, key sync/reset, master tempo/range and 14-bit tempo faders. Jog top touch and rotation, rim bend and shifted search are independent on each layer. |
+| Loops and memory | IN, OUT, four-beat loop on long IN, RELOOP/EXIT, Active Loop, memory store and delete. CALL selects a memory point or halves/doubles the active loop. |
+| Mixer | Four 14-bit channel faders, trims, three-band EQ, color knobs and a 14-bit crossfader. Shift + channel CUE selects Stem ISO. Master and channel cue, master level, headphones level and headphones mix use the software mixer. Shift + fader uses the controller’s discrete play, cue or sync messages and the configured crossfader A/B assignments. |
+| Beat FX | Fourteen named effects, level/depth, beat down/up, auto/tap tempo, on/off and release. The channel selector chooses deck 1–4, sampler or master for FX unit 1. The beat indicator shows the supported timed values in the E1 table. |
+| Pad modes | Hot Cue (Shift deletes), Stems, Beat Jump, Sampler (Shift stops), Keyboard, Pad FX (Shift accesses pads 9–16), Beat Loop and Key Shift. In Keyboard, select a hot cue, then play its pitches. Shift + pads 7/8 changes pages in Keyboard, Key Shift and Beat Jump. |
+| Groove Circuit | Drum gain, four swap slots per bank, banks A/B, Single/Multi, Capture and capture length. Hold a Roll button for 1/8, 1/4, 1/2 or 1 beat. Shift + hold applies Trans. Hold the release lever in either direction for the selected effect. Shift + pull selects the next release effect. |
+| Feedback | Deck transport, loop, pad and mode lights, mixer cue and effect lights, four channel meters, track-load illumination and 72-position jog rings. The E1 pad lamp messages use off/on values. |
+
+Enable **STEMS** and **GROOVE CIRCUIT** in **Preferences → Extensions → STEMS** for the drum controls. Arm Capture and press a slot to put the captured audio into that slot. The Stems pad layout follows recordbox’s four separated parts. Pads 1–4 control vocals, instruments, bass and drums. Pads 5–8 select the same parts for effects. [Groove Circuit and pad modes, operating instructions, pp. 70–78 and 86–90](https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-GRV6/DDJ-GRV6_DRI1927A_manual.pdf#page=70)
+
+The factory Utilities mode controls microphone and booth behavior, standby, sensor settings and other device preferences. The built-in profile reserves those settings, the Android mono/stereo switch and the undocumented Shift + forward release-lever function. Deck-layer messages act on the addressed deck. A physical Dual Deck chord needs a wire capture to determine whether the firmware already sends the second deck’s packets. [MIDI message list E1](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-GRV6/DDJ-GRV6_MIDI_Message_List_E1.pdf)
+
+## Verification
+
+The controller feedback guide gives the packet formats and physical checks for the jog indicator, channel meters, Beat FX value and track-load light. [Controller feedback](CONTROLLER-FEEDBACK.md)
+
+From a source checkout, run `recordbox --midi-coverage app/src/midi/profiles/DDJ-GRV6.csv`. The CSV has 246 rows, 776 logical inputs occupying 817 wire addresses, and 601 separate feedback addresses. The 41 additional input addresses carry the fine values for 14-bit controls. E1 lists `96 2E` for right tilt. A public hardware-learned Mixxx mapping records `96 3E` for the same movement. recordbox accepts both. [Hardware-learned right tilt in GitHubuser5o5’s Mixxx mapping](https://github.com/GitHubuser5o5/mixxx-grv6-build/blob/f70acf3716c7f7a05ca433fa0a4e6c1bd400847a/controller/DDJ-GRV6-Custom.midi.xml#L1092-L1098) · [Original DDJ-GRV6 Mixxx project by Jörg Beyer](https://github.com/joergbeyer/dj-controller/tree/2960edb912d8e05c4ff6740c1ce86046a7f85cb8)
+
+For a physical check, load different test tracks on decks 1 and 3, switch the left layer, and press PLAY and a pad on each. Repeat on the right with decks 2 and 4. Turn a single channel fader and color knob, hold and release a drum roll, then change a cue or effect **with the mouse** to verify the feedback path. Check the chosen headphone pair before increasing the master level. Include firmware, operating system, exact input/output port names and deck layer in a hardware report. Software packet replay covers the mapping. Jog feel, physical lamp timing and the controller’s audio output still need a unit.

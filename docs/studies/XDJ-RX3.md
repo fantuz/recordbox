@@ -1,29 +1,47 @@
-# Experimental XDJ-RX3 MIDI profile
+# XDJ-RX3 MIDI profile
 
-Use the XDJ-RX3 as a two-deck MIDI controller for recordbox in **PERFORMANCE**. The profile uses messages published by AlphaTheta. Verification so far covers software replay. Physical response, feedback LEDs and audio routing still need a check on an RX3. [XDJ-RX3 MIDI message list, E1](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_MIDI_Message_List_E1.pdf)
+The RX3 can control four recordbox software decks from its two physical decks. The bundled profile uses the deck labels and performance-pad layouts from AlphaTheta’s operating instructions. The MIDI addresses and display encodings come from the RX3 MIDI Message List E1. Verification covers software packet replay and audio rendering. Physical response and firmware-specific behavior still need confirmation on an RX3. [MIDI Message List E1](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_MIDI_Message_List_E1.pdf) · [Operating instructions](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf)
 
-## Connect the two decks
+## Connect and select decks
 
-1. Connect the computer to the rear USB-B port on the RX3.
-2. Press **SOURCE**, choose **SOFTWARE CONTROL**, then press **LOAD 1** and **LOAD 2** to assign both decks. You can also assign just one. Leave the deck selectors on 1 and 2 for this profile.
-3. Open recordbox in **PERFORMANCE**, open the **MIDI** window and select the RX3's main MIDI input.
-4. Click **Try RX3 profile**. Click **Stop RX3 profile** to return to the mapping you were using. The trial applies to this connection and leaves saved assignments on disk.
+1. Connect the computer to the rear USB-B port. On the RX3 press **SOURCE**, select **SOFTWARE CONTROL**, then press **LOAD 1** and **LOAD 2** for the sides you want to control.
+2. In recordbox select **PERFORMANCE**, open **MIDI** and select the main RX3 input. **XDJ-RX3 · built-in test profile** means the bundled map is already active. If a factory or user map is active, **Try RX3 profile** applies the bundled map for this connection and **Stop RX3 profile** restores the prior one. **Controller setup…** shows the selected mapping sources and the automatic-profile preference.
+3. For four decks, choose a four-deck layout in recordbox. On the RX3 waveform screen, touch the left deck number to switch between 1 and 3, or the right deck number to switch between 2 and 4.
+4. For software mixing, select **UTILITY / SHORTCUT → MIXER MODE → MIDI CONTROL**. Selecting **XDJ-RX3** gives the mixer to the hardware. Choose the audio device and headphone outputs separately. AlphaTheta documents the dedicated PC and Mac audio driver. [Operating instructions, pp. 110–111, 116](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=110)
 
-Loading a track from another source on the RX3 takes that deck out of software control. The mixer can continue to operate as a standalone mixer. To use mapped software mixer controls, choose **Utility** or **Shortcut → MIXER MODE → MIDI CONTROL** on the unit. Audio-device selection is separate. AlphaTheta documents its dedicated audio driver for PC and Mac. [Operating instructions, pp. 110–111 and 116](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=110)
+## Decks, browser and mixer
 
-## Controls in the trial
-
-| Group | Controls |
+| Group | Bundled profile behavior |
 | --- | --- |
-| Decks 1 and 2 | PLAY/PAUSE, CUE, jog top touch and rotation, jog rim pitch bend and 14-bit tempo slider |
-| Pads in HOT CUE mode | Eight unshifted pads per deck, input only |
-| Mixer in MIDI CONTROL mode | Trim, high/mid/low EQ and channel fader on each channel, plus the crossfader |
-| Feedback from recordbox | PLAY and CUE lamps on each deck |
+| Transport | PLAY/PAUSE, CUE, search, previous/next track, reverse, SLIP, QUANTIZE, master deck, BEAT SYNC, tempo range and master tempo. Hold BEAT SYNC for Instant Doubles. A second LOAD press within 300 ms also requests Instant Doubles. |
+| Jog and tempo | The platter top controls scratch in Vinyl mode and the rim controls bend. SHIFT plus rotation searches. The pitch fader uses its 14-bit pair. The RX3’s five VINYL SPEED ADJUST values set the software braking time. |
+| Needle and time | Touch the RX3 overview to seek. Needle Lock permits a seek during playback while the mapped platter is touched. A finger-off value leaves the position alone. Tap the time display for time mode or hold for Auto Cue. |
+| Loops and memory | LOOP IN and OUT, long-press IN for four beats, RELOOP/EXIT, memory cue set/delete and both CALL buttons. CALL steps through memory cues or halves/doubles a running loop. |
+| Browse and load | Rotate to select a track or folder, press to enter, BACK to return and LOAD to load the selected track on the addressed deck. SHIFT plus rotation zooms the waveform, SHIFT plus BACK changes browser area and SHIFT plus TAG opens related tracks. TRACK FILTER works from either modifier state. |
+| Mixer | Four software-channel trims, three-band EQ, faders, headphone CUE, headphone level and cue/master mix, MASTER CUE and LINK CUE for browser preview monitoring, master level and crossfader. The three-position physical curve switch reports hex 00 for THRU, 40 for gradual and 7F for sharp. AUX TRIM controls the software sampler. |
+| Colour FX | SPACE, DUB ECHO, SWEEP, NOISE, CRUSH and FILTER, with a selection lamp, four channel COLOR knobs and the shared PARAMETER knob. |
+| Beat FX | All 14 labeled effects, BEAT left/right, tap/auto BPM, relative TIME, LEVEL/DEPTH and ON/OFF. SHIFT plus ON/OFF selects the next effect. The hardware selector and on-screen Beat FX banks share addresses. The X-PAD touch and physical ON/OFF send the same button packet and both toggle the software effect. |
+| Beat FX target | CH1, CH2, MASTER, software decks assigned to crossfader A or B, and the software sampler at AUX. MIC clears the software target because its audio is processed by the hardware. Changing a software crossfader assignment updates the selected A/B group. |
 
-The CSV has 20 input rows. Deck expansion gives 39 logical bindings on 41 input addresses because each tempo slider uses two CC addresses. Two output rows drive the four lamps. You can inspect the profile offline with `recordbox --midi-coverage app/src/midi/profiles/XDJ-RX3.csv` from a source checkout. [Profile CSV](../../app/src/midi/profiles/XDJ-RX3.csv)
+The hardware serializes shift combinations into separate messages. A layer switch or a pad-bank change releases holds from that connection on the affected deck. Recordbox also releases an active gate if a pad comes up on its alternate SHIFT address. [Bundled mapping](../../app/src/midi/profiles/XDJ-RX3.csv)
 
-## Check the hardware
+## Performance pads
 
-Load a short local track on each software deck. Press PLAY on physical deck 1 and then deck 2. Check that each starts its own track. Next click PLAY in recordbox to check that the correct physical lamp follows a change originating on the computer. Repeat with CUE. For a test report, record the firmware version from **Utility → GENERAL → VERSION No.**, the OS, the exact MIDI port names and the controls that responded in each direction. A Linux hardware report gives the example port name `XDJ-RX3:XDJ-RX3 MIDI 1 28:0`. The ALSA address can vary. [Linux port report](https://github.com/chrisle/rbxport/pull/274)
+The table follows the positions printed on the RX3. The primary bank and its SHIFT pad-mode button use separate notes. An imported software mapping may assign these same physical banks to Keyboard, Key Shift, Pad FX or Sampler. The imported function names determine what those banks do. [Operating instructions, pp. 76–84](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=76)
 
-Screen browsing, waveform transfer, jog displays, calibrated level-meter output and standalone USB export are outside this MIDI profile. The RX3 publishes its own display encodings. Its 14-bit jog display uses two CC addresses spaced by 0x20, and its channel meter has an explicit dB-to-CC table. The five-segment WeGO meter in recordbox uses a different encoding. [RX3 display and meter tables](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_MIDI_Message_List_E1.pdf)
+| Pad-mode button | Primary bank | SHIFT plus pad-mode button |
+| --- | --- | --- |
+| HOT CUE | Eight hot cues in their assigned colours. SHIFT plus a pad deletes the cue. | Gate Cue. On a paused deck, a stored cue plays while its pad is held. PLAY converts the preview to ongoing playback. |
+| BEAT LOOP | ¼, ½, 1, 2, 4, 8, 16 and 32 beats | Beat Loop 2. ¾, 1, 1½, 3, 5, 6, 7 and 9 beats. Press the active length again to exit. |
+| SLIP LOOP | 1/16, ⅛, ¼, ½, 1, 2, ⅓ and ¾ beat. During playback each pad loops while held. The signal returns to the position the track reached in the background, including when the deck’s SLIP switch is off. | Release FX. The eight pads provide short Vinyl Brake, short Backspin, one-beat Echo Out, Mute, long Vinyl Brake, long Backspin, Build Up and Ducking. Holding SHIFT when pressing a pad latches its effect. Press the same shifted pad again to clear it. |
+| BEAT JUMP | Back/forward pairs of 1, 2, 4 and 8 beats | Beat Jump 2. Back/forward pairs of ½, 2, 4 and 16 beats. With a running loop the same pads move both loop points and preserve the position within the loop. |
+
+Short and long brake/backspin use ½ beat and four beats in recordbox. The standalone manual describes the lengths qualitatively. Selecting Release FX starts buffering the current track for Backspin. Pressing another pad starts its effect immediately. Build Up and Ducking use recordbox interpretations. Build Up halves a one-beat roll each beat through ½, ¼, ⅛ and 1/16. Ducking lowers the level on each beat, recovers over half a beat and fades to silence over four beats. Changing pad banks, disabling the profile, replacing a track or disconnecting clears a latched release effect. [Operating instructions, pp. 82–84](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=82)
+
+## Feedback and hardware checks
+
+The profile drives transport, loop, headphone, mode and FX lamps, hot cue colours, the independent channel meters, the current-position and cue markers on all four jog-display channels, the steady LOAD lamp and its track-change pulse. RX3 jog angles span 0–359 degrees with a separate high/low CC pair. The published 7F/7F pair hides an empty cue marker. [Controller feedback and packet checks](CONTROLLER-FEEDBACK.md)
+
+The RX3 continues to render its own screens. The published MIDI interface supplies individual controls and jog indicators. Audio waveform transfer, artwork, on-device library transfer, USB media handling, microphone and booth audio, hardware recording, and effect-specific X-PAD slider calibration require other interfaces or the standalone unit. E1 lists MIDI software-control status separately from the hardware MIXER MODE switch. [MIDI Message List E1](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_MIDI_Message_List_E1.pdf)
+
+For a physical test, load different local tracks on decks 1 and 3. Hold a cue or Slip Loop on deck 1, switch the left deck to 3 and release. Check the responding track, returning playhead and lamps. Then check a computer-originated cue, a second successful load, and a track with silence followed by a loud passage against the jog marker, LOAD pulse and channel meter. Record the firmware version from **UTILITY → GENERAL → VERSION No.**, the OS, the exact input/output port names and the tested deck layers. One Linux report identifies the primary port as `XDJ-RX3:XDJ-RX3 MIDI 1 28:0`. The ALSA client address may vary. [Physical validation guide](CONTROLLER-FEEDBACK.md) · [Linux port report](https://github.com/chrisle/rbxport/pull/274)

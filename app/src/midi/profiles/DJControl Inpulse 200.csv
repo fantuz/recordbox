@@ -1,0 +1,54 @@
+@file,1,DJControl Inpulse 200
+# Authored from Hercules original Inpulse 200 MIDI Commands version 1.0.
+
+# Transport, browser and loop
+PlayPause,Play / pause,Button,,9107,9207,,,,9107,9207,,,Fast;,
+Cue,Cue,Button,,9106,9206,,,,9106,9206,,,Fast;,
+Sync,Sync,Button,,9105,9205,,,,9105,9205,,,,
+Vinyl,Vinyl,Button,,9103,9203,,,,9103,9203,,,,
+HeadphoneCue,Headphones,Button,,910C,920C,,,,910C,920C,,,,
+Load,Load selected track,Button,,910D,920D,,,,,,,,,
+LoopIn,Loop in,Button,,9109,9209,,,,9109,9209,,,,
+LoopOut,Loop out,Button,,910A,920A,,,,910A,920A,,,,
+4BeatLoopLongPress,Hold loop in,Button,,910B,920B,,,,,,,,,
+JogTouch,Platter touch,JogTouch,,9108,9208,,,,,,,,Fast;,
+Browse,Browser encoder,Rotary,B001,,,,,,,,,,Value=0;,
+Forward,Browser push,Button,9000,,,,,,,,,,,
+
+# Platter and paired high-resolution controls
+JogPitchBend,Platter edge,JogRotate,,B109,B209,,,,,,,,RO;,
+JogScratch,Platter top turn,JogRotate,,B10A,B20A,,,,,,,,RO;,
+ChannelFader,Channel fader,KnobSliderHiRes,,B100,B200,,,,,,,,Fast;,
+EQLow,Bass,KnobSliderHiRes,,B102,B202,,,,,,,,Fast;,
+EQHigh,Treble,KnobSliderHiRes,,B104,B204,,,,,,,,Fast;,
+Gain,Gain,KnobSliderHiRes,,B105,B205,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSliderHiRes,,B108,B208,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSliderHiRes,B000,,,,,,,,,,Fast;,
+MasterLevel,Master volume,KnobSliderHiRes,B003,,,,,,,,,,Fast;,
+HeadphonesVolume,Headphone volume,KnobSliderHiRes,B004,,,,,,,,,,Fast;,
+CFXParameterCH1,Deck A color knob,KnobSliderHiRes,B101,,,,,,,,,,Fast;,
+CFXParameterCH2,Deck B color knob,KnobSliderHiRes,B201,,,,,,,,,,Fast;,
+
+# Hardware-selected hotcue and sampler pads. Shifted input has independent notes.
+PAD1_HotCue,HotCue 1,Pad,,9600,9700,,,,9600,9700,,,Fast;,
+PAD1_HotCue+Shift,Shift + HotCue 1,Pad,,9608,9708,,,,,,,,,
+PAD2_HotCue,HotCue 2,Pad,,9601,9701,,,,9601,9701,,,Fast;,
+PAD2_HotCue+Shift,Shift + HotCue 2,Pad,,9609,9709,,,,,,,,,
+PAD3_HotCue,HotCue 3,Pad,,9602,9702,,,,9602,9702,,,Fast;,
+PAD3_HotCue+Shift,Shift + HotCue 3,Pad,,960A,970A,,,,,,,,,
+PAD4_HotCue,HotCue 4,Pad,,9603,9703,,,,9603,9703,,,Fast;,
+PAD4_HotCue+Shift,Shift + HotCue 4,Pad,,960B,970B,,,,,,,,,
+PAD1_Sampler,Sampler 1,Pad,,9630,9730,,,,9630,9730,,,Fast;,
+PAD1_Sampler+Shift,Shift + Sampler 1,Pad,,9638,9738,,,,,,,,,
+PAD2_Sampler,Sampler 2,Pad,,9631,9731,,,,9631,9731,,,Fast;,
+PAD2_Sampler+Shift,Shift + Sampler 2,Pad,,9639,9739,,,,,,,,,
+PAD3_Sampler,Sampler 3,Pad,,9632,9732,,,,9632,9732,,,Fast;,
+PAD3_Sampler+Shift,Shift + Sampler 3,Pad,,963A,973A,,,,,,,,,
+PAD4_Sampler,Sampler 4,Pad,,9633,9733,,,,9633,9733,,,Fast;,
+PAD4_Sampler+Shift,Shift + Sampler 4,Pad,,963B,973B,,,,,,,,,
+
+# ROLL mode, held loops with an advancing background playhead
+HerculesRoll1_16,Roll 1/16,Pad,,9610,9710,,,,9610,9710,,,,
+HerculesRoll1_8,Roll 1/8,Pad,,9611,9711,,,,9611,9711,,,,
+HerculesRoll1_4,Roll 1/4,Pad,,9612,9712,,,,9612,9712,,,,
+HerculesRoll1_2,Roll 1/2,Pad,,9613,9713,,,,9613,9713,,,,

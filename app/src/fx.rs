@@ -241,6 +241,8 @@ pub struct SlotParams {
     pub level: f32,
     /// Beats (or percent for REVERB, ROBOT and PITCH).
     pub value: f32,
+    /// Fixed duration selected by a hardware TIME control. Beat selection resumes tempo sync.
+    pub time_ms: Option<f32>,
     /// Single mode's knob 1 and knob 2 (0..1, 0.5 in multi mode).
     pub knob: [f32; 2],
     /// Single mode's button 1 and button 2 (off in multi mode).
@@ -249,7 +251,7 @@ pub struct SlotParams {
 
 impl SlotParams {
     pub fn new(kind: Kind) -> SlotParams {
-        SlotParams { kind, on: false, level: 0.5, value: default_value(kind), knob: [0.5; 2], btn: [false; 2] }
+        SlotParams { kind, on: false, level: 0.5, value: default_value(kind), time_ms: None, knob: [0.5; 2], btn: [false; 2] }
     }
 }
 
@@ -1850,13 +1852,19 @@ impl Slot {
                 self.fresh = false;
             }
         }
-        let bpm = bpm.clamp(20.0, 1000.0);
+        // A fixed TIME period uses a constant internal clock. Moving the
+        // deck's BPM must not restart or retime a free-running repeat.
+        let bpm = if p.time_ms.is_some() { 120.0 } else { bpm.clamp(20.0, 1000.0) };
         let beat_secs = 60.0 / bpm;
         let (table, _, percent) = beat_table(kind);
         // The effect's time: its beat value, or (no beat control) a beat.
-        let beats = if table.is_empty() || percent { 1.0 } else { p.value.abs().max(0.0625) };
+        let beat_value = if table.is_empty() || percent { 1.0 } else { p.value.abs().max(0.0625) };
+        let secs = p.time_ms.map_or_else(|| (beat_value * beat_secs).clamp(0.010, 32.0), |ms| (ms * 0.001).clamp(0.001, 32.0));
+        let beats = if p.time_ms.is_some() { secs / beat_secs } else { beat_value };
+        // Quantized effects still receive their duration and on/off callbacks; a
+        // free-running period has no beat-grid phase to reacquire on a tempo change.
+        let beat = beat.filter(|_| p.time_ms.is_none());
         let down = !percent && p.value < 0.0;
-        let secs = (beats * beat_secs).clamp(0.010, 32.0);
         let gate_k = 1.0 / (SMOOTH_SECS * r);
         let level = p.level.clamp(0.0, 1.0);
         let (k1, k2) = (p.knob[0].clamp(0.0, 1.0), p.knob[1].clamp(0.0, 1.0));
@@ -1906,7 +1914,7 @@ impl Slot {
         if echo_fam && sync.n > 0 && sync.at[0] == 0 && sync.beat_ms[0] > 0.0 {
             self.qms = sync.beat_ms[0];
         }
-        let q_secs = if echo_fam && self.qms > 0.0 { self.qms * 0.001 } else { secs };
+        let q_secs = if p.time_ms.is_none() && echo_fam && self.qms > 0.0 { self.qms * 0.001 } else { secs };
         if echo_fam {
             if let Some(i) = (0..sync.n).rev().find(|&i| sync.beat_ms[i] > 0.0) {
                 self.qms = sync.beat_ms[i];
@@ -3286,11 +3294,13 @@ impl Slot {
 pub(crate) struct Ring {
     pub(crate) buf: Vec<f32>,
     pub(crate) w: usize,
+    /// Available history after an RX3 release bank changes source tracks.
+    valid: usize,
 }
 
 impl Ring {
     pub(crate) fn new() -> Ring {
-        Ring { buf: vec![0.0; RING_LEN * 2], w: 0 }
+        Ring { buf: vec![0.0; RING_LEN * 2], w: 0, valid: RING_LEN }
     }
 
     /// The history at a fractional frame index (wrapping).
@@ -3305,6 +3315,7 @@ impl Ring {
 
     pub(crate) fn write(&mut self, buf: &[f32]) {
         let mut input = &buf[..buf.len() / 2 * 2];
+        self.valid = self.valid.saturating_add(input.len() / 2).min(RING_LEN);
         while !input.is_empty() {
             let destination = &mut self.buf[self.w * 2..];
             let count = input.len().min(destination.len());
@@ -3400,6 +3411,9 @@ impl Channel {
                     self.release.brake.speeds(k);
                 }
             }
+            let before_press = if self.ring.valid == RING_LEN { RING_LEN } else {
+                self.ring.valid.saturating_sub(frames).saturating_sub(self.release.t as usize)
+            };
             let gk = 1.0 / (SMOOTH_SECS * r);
             for n in 0..frames {
                 let rel = &mut self.release;
@@ -3425,6 +3439,7 @@ impl Channel {
                         // backwards at rekordbox's speed, weighted and filtered by the speed.
                         let (h0, ring) = (rel.start as i64 - 1, &self.ring);
                         rel.spin.frame(|k| {
+                            if k >= before_press { return (0.0, 0.0); }
                             let i = (h0 - k as i64).rem_euclid(RING_LEN as i64) as usize;
                             (ring.buf[i * 2], ring.buf[i * 2 + 1])
                         })
@@ -3498,21 +3513,28 @@ impl Unit {
 /// (which one and its beats).
 #[derive(Clone, Copy)]
 pub struct PadSet {
+    pub(crate) rx3: Option<rx3_release::Effect>,
+    pub(crate) rx3_input: rx3_release::Input,
     pub beat: Option<SlotParams>,
     pub color: Option<(u8, f32, f32)>,
     pub release: Option<(u8, f32)>,
 }
 
 impl PadSet {
-    pub const NONE: PadSet = PadSet { beat: None, color: None, release: None };
+    pub const NONE: PadSet = PadSet { rx3: None, rx3_input: rx3_release::Input::NONE, beat: None, color: None, release: None };
 
     pub fn any(&self) -> bool {
-        self.beat.is_some() || self.color.is_some() || self.release.is_some()
+        self.rx3.is_some() || self.beat.is_some() || self.color.is_some() || self.release.is_some()
     }
 }
 
+#[path = "fx_rx3_release.rs"]
+pub(crate) mod rx3_release;
+
 /// A deck's PAD FX unit: one effect, one Sound Color FX and the release effects.
 struct PadChan {
+    rx3: rx3_release::Processor,
+    rx3_input: rx3_release::Input,
     ch: Channel,
     cfx: crate::cfx::Cfx,
     /// The last Beat FX, kept so it can fade out, and the colour effect in use.
@@ -3524,7 +3546,31 @@ struct PadChan {
 
 impl PadChan {
     fn new() -> Self {
-        Self { ch: Channel::one_slot(), cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX }
+        Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, ch: Channel::one_slot(), cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX }
+    }
+
+    fn select_rx3(&mut self, set: PadSet, rate: u32) {
+        let input = set.rx3_input;
+        let track_changed = input.track != 0 && input.track != self.rx3_input.track;
+        let pressed = input.press != 0 && input.press != self.rx3_input.press;
+        let build_up = set.rx3 == Some(rx3_release::Effect::BuildUp);
+        if track_changed {
+            self.ch.ring.valid = 0;
+            if self.rx3_input.press != 0 { self.ch.release.gate = 0.0; }
+        }
+        if pressed || track_changed && self.rx3_input.press != 0 {
+            self.ch.release.held = false;
+            if self.rx3.effect == Some(rx3_release::Effect::BuildUp) || build_up {
+                // A rapid second press can arrive before the audio callback sees OFF.
+                let slot = &mut self.ch.slots[0];
+                slot.tq = crate::fx_lfo::Quant::new();
+                slot.roll = crate::fx_roll::RollFx::new(crate::fx_roll::RollKind::Roll, rate as f32);
+                slot.was_on = false;
+                slot.gate = 0.0;
+            }
+        }
+        self.rx3.select(set.rx3, pressed || track_changed);
+        self.rx3_input = input;
     }
 }
 
@@ -3589,7 +3635,7 @@ impl Rack {
     }
 
     fn pads_busy(&self) -> bool {
-        self.pads.iter().zip(&self.pad_set).any(|(p, s)| p.as_ref().is_some_and(|p| s.any() || p.idle < 20 * 48000))
+        self.pads.iter().zip(&self.pad_set).any(|(p, s)| p.as_ref().is_some_and(|p| s.any() || s.rx3_input.record || p.idle < 20 * 48000))
     }
 
     /// Something is assigned and switched on (or held, or still fading): the effects must run.
@@ -3633,34 +3679,45 @@ impl Rack {
             }
             let set = self.pad_set[ch];
             if let Some(pc) = self.pads[ch].as_deref_mut() {
+                pc.select_rx3(set, rate);
                 if set.any() {
                     pc.idle = 0;
                 } else {
                     pc.idle = pc.idle.saturating_add((buf.len() / 2) as u32);
                 }
-                if pc.idle < 20 * 48000 {
+                if pc.idle >= 20 * 48000 && set.rx3_input.record {
                     pc.ch.remember(buf);
-                    if let Some((k, c, p)) = set.color {
-                        pc.color = (k, p);
-                        pc.cfx.process(k, c, p, buf, rate);
-                    } else {
-                        // (Centre: the effect glides out and leaves the path.)
-                        pc.cfx.process(pc.color.0, 0.5, pc.color.1, buf, rate);
-                    }
-                    let mut up = UnitParams::new();
-                    match set.beat {
-                        Some(sp) => {
-                            pc.last = sp;
-                            up.slots[0] = sp;
-                        }
-                        None => up.slots[0] = SlotParams { on: false, ..pc.last },
-                    }
-                    up.slots[1].on = false;
-                    up.slots[2].on = false;
-                    up.release = set.release;
-                    up.bpm = [self.pad_bpm[ch]; CHANNELS];
+                } else if pc.idle < 20 * 48000 {
+                    let bpm = self.pad_bpm[ch];
+                    let step = f64::from(if bpm.is_finite() { bpm.clamp(20.0, 1000.0) } else { 120.0 }) / (60.0 * f64::from(rate.max(1)));
                     let beat = if self.pad_quantize[ch] { self.beat[ch] } else { None };
-                    pc.ch.process(&up, ch, buf, rate, beat);
+                    let mut offset = 0;
+                    while offset < buf.len() / 2 {
+                        let count = pc.rx3.segment(buf.len() / 2 - offset, step);
+                        let chunk = &mut buf[offset * 2..(offset + count) * 2];
+                        pc.ch.remember(chunk);
+                        if let Some((k, c, p)) = set.color {
+                            pc.color = (k, p);
+                            pc.cfx.process(k, c, p, chunk, rate);
+                        } else {
+                            pc.cfx.process(pc.color.0, 0.5, pc.color.1, chunk, rate);
+                        }
+                        let mut up = UnitParams::new();
+                        match pc.rx3.roll().or(set.beat) {
+                            Some(sp) => {
+                                pc.last = sp;
+                                up.slots[0] = sp;
+                            }
+                            None => up.slots[0] = SlotParams { on: false, ..pc.last },
+                        }
+                        up.slots[1].on = false;
+                        up.slots[2].on = false;
+                        up.release = set.release;
+                        up.bpm = [bpm; CHANNELS];
+                        pc.ch.process(&up, ch, chunk, rate, beat.map(|b| b + offset as f64 * step));
+                        pc.rx3.finish(chunk, step, rate);
+                        offset += count;
+                    }
                 }
             }
         }

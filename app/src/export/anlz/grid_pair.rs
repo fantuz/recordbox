@@ -85,7 +85,13 @@ pub(crate) fn matches_source(dat: &Path, grid: &BeatGrid) -> bool {
         if !p.metadata().ok()?.is_file() { return None; }
         std::fs::File::open(p).ok()
     };
-    regular(dat).zip(regular(&dat.with_extension("EXT")))
+    let ext = dat.with_extension("EXT");
+    if ext.metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        // A DAT alone can contain a finite list with real gaps. An existing
+        // companion still has to pass the usual paired path and fractional checks.
+        return crate::rbimport::read_pqtz_grid(dat).is_some_and(|g| crate::app::grids_match(&g, grid));
+    }
+    regular(dat).zip(regular(&ext))
         .and_then(|(dat, ext)| read(dat, ext)).is_some_and(|g| crate::app::grids_match(&g, grid))
 }
 

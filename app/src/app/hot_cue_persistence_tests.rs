@@ -8,7 +8,7 @@ mod first_analysis;
 mod keyboard;
 
 // Set PREPDECK_DATA only in a child process so that opening an App cannot touch another test's library.
-fn isolated(test: &str, run: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+pub(super) fn isolated(test: &str, run: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     const CHILD: &str = "RECORDBOX_HOT_CUE_TEST";
     let name = test.split_once("::").unwrap().1;
     if std::env::var(CHILD).as_deref() == Ok(name) {

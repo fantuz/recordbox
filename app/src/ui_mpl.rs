@@ -393,7 +393,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
         let lp = p.with_clip_rect(Rect::from_min_max(pos2(lr.min.x - 3.0, lr.min.y), lr.max).intersect(ui.clip_rect()));
         let x_of = |t: f64| lr.min.x + ((t - v0) * pps) as f32;
         let t_of = |x: f32| v0 + (x - lr.min.x) as f64 / pps;
-        lane_wave(app, &lp, lr, d, v0, pps, four);
+        lane_wave(app, &lp, lr, d, v0, pps);
         let dk = app.deck_of(d as u8);
         let (top, bot) = (lr.min.y + 1.5, lr.max.y - 1.5);
         // Beats: a small grey mark at both edges; bars red, joined by a white line.
@@ -519,52 +519,23 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
 }
 
 /// One lane's waveform: the deck's track from `v0` seconds on, `pps` pt per second.
-fn lane_wave(app: &App, p: &Painter, lr: Rect, d: usize, v0: f64, pps: f64, four: bool) {
+fn lane_wave(app: &App, p: &Painter, lr: Rect, d: usize, v0: f64, pps: f64) {
     let dk = app.deck_of(d as u8);
     let Some(w) = dk.wave.as_ref() else { return };
-    let n = w.frames.len();
-    let fps = WAVE_FPS;
+    let native = dk.rb_wave.as_ref().map(|rw| rw.0.as_slice());
+    let detail = crate::ui_player::DetailWave::new(w, native, app.prefs.wave_color, dk.duration);
     let mid = lr.center().y;
     let half = lr.height() / 2.0;
-    let _ = four;
-    let dur = dk.duration;
     let mut cols = kit::Bars::new();
-    let mut x = lr.min.x;
-    while x < lr.max.x {
+    detail.runs(lr.min.x, lr.max.x, |x| {
         let t0 = v0 + (x - lr.min.x) as f64 / pps;
-        let t1 = t0 + 1.0 / pps;
-        if t1 >= 0.0 && t0 <= dur {
-            let a = ((t0 * fps).max(0.0) as usize).min(n);
-            let b = ((t1 * fps).ceil() as usize).clamp(a + 1, n.max(a + 1)).min(n);
-            if a < n {
-                let mut m = [0u8; 8];
-                for f in &w.frames[a..b.max(a + 1).min(n)] {
-                    for k in 0..8 {
-                        m[k] = m[k].max(f[k]);
-                    }
-                }
-                let bars: Vec<(f32, Color32)> = if app.prefs.wave_color >= 2 {
-                    let [lo, mi, hi] = match &dk.rb_wave {
-                        Some(rw) if !rw.0.is_empty() => {
-                            let ia = ((t0.max(0.0) * 150.0) as usize).min(rw.0.len() - 1);
-                            let ib = ((t1.max(0.0) * 150.0).ceil() as usize).clamp(ia + 1, rw.0.len());
-                            rw.0[ia..ib].iter().fold([0u8; 3], |acc, v| [acc[0].max(v[0]), acc[1].max(v[1]), acc[2].max(v[2])])
-                        }
-                        _ => crate::export::anlz::three_band_detail(&m),
-                    };
-                    let s = |v: u8| (v as f32 / 127.0).min(1.0) * crate::ui_player::DETAIL_FULL_SCALE;
-                    vec![(s(lo), WAVE_LOW), (s(mi), WAVE_MID), (s(hi), WAVE_HIGH)]
-                } else {
-                    crate::ui_player::wave_bars(app.prefs.wave_color, Waveform::disp(&m)).into_iter().map(|(h, c)| (h * crate::ui_player::DETAIL_FULL_SCALE, c)).collect()
-                };
-                for (h, col) in bars {
-                    let hh = (h * half).max(0.5);
-                    cols.column(x + 0.5, mid - hh, mid + hh, col);
-                }
-            }
+        (t0, t0 + 1.0 / pps)
+    }, |left, right, bars| {
+        for (h, color) in bars {
+            let hh = (h * half).max(0.5);
+            cols.rect(Rect::from_min_max(pos2(left, mid - hh), pos2(right, mid + hh)), color);
         }
-        x += 1.0;
-    }
+    });
     cols.paint(p);
 }
 

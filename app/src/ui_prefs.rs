@@ -612,10 +612,7 @@ fn prefs_body(app: &mut App, ui: &mut Ui, height: f32) {
                 7 if sub_tab == 0 => page_deck(app, ui),
                 7 if sub_tab == 1 => {
                     page_mixer(app, ui);
-                    // TakeOver, Needle Lock and JOG cards while a controller is connected.
-                    if crate::ui_midi::prefs_rows_shown(app) {
-                        crate::ui_midi::prefs_rows(app, ui);
-                    }
+                    crate::ui_midi::prefs_rows(app, ui);
                 }
                 7 if sub_tab == 2 => crate::ui_fx::prefs_effect_page(app, ui),
                 7 if sub_tab == 3 => page_sampler(app, ui),

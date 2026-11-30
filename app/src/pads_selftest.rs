@@ -285,10 +285,10 @@ impl App {
                     a.set_hot_cue_at(0, t);
                 }
             }),
-            click("KEYBOARD edit button (the hot cue pads show)", beside(84.0, 20.0)),
             click("KEYBOARD edit: pad A (becomes the key cue)", hot(0, 0).center()),
-            click("KEYBOARD edit button (back to the keys)", beside(84.0, 20.0)),
             hold("KEYBOARD pad +10 held (the key cue plays 10 semitones up)", cell(0, 2).center()),
+            click("KEYBOARD edit button reopens the Hot Cue picker", beside(84.0, 20.0)),
+            click("KEYBOARD reselect Hot Cue A", hot(0, 0).center()),
             call("key back to 0", |a| a.pad_key(36)),
             // SLICER
             set(PadMode::Slicer),

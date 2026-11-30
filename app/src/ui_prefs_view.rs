@@ -120,7 +120,7 @@ fn display_type(app: &mut App, ui: &mut Ui, mode: Mode) {
         let p = &mut app.prefs;
         it.child(20.0, 56.0, |it| {
             it.sub(32.0, 0.0, "Playback animation");
-            it.hint("Maximum frame rate during playback.");
+            it.hint("Maximum playback redraw rate. PERFORMANCE temporarily caps it at 30 frames/s when the audio callback misses its buffer deadline.");
             let rates = [(15, "15 frames/s"), (30, "30 frames/s"), (40, "40 frames/s"), (0, "Display rate")];
             let current = if p.playback_fps == 0 && p.rb.draw_rate != 0 { 40 } else { p.playback_fps };
             let label = rates.iter().find(|(fps, _)| *fps == current).map_or("Display rate", |(_, label)| *label);

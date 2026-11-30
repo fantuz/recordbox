@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Content size of the window, and its title bar.
+mod setup;
+
 pub const W: f32 = 1000.0;
 pub const H: f32 = 600.0;
 const TITLE_H: f32 = 28.0;
@@ -98,6 +100,7 @@ pub struct Win {
     /// Column widths after the user dragged a header edge (None: rekordbox's widths).
     pub widths: Option<[f32; 6]>,
     pub open: bool,
+    setup: setup::State,
     /// Top-left of the content on screen.
     pub pos: Option<Pos2>,
     /// The selected device ("" = Please Select).
@@ -123,7 +126,7 @@ pub struct Win {
 
 impl Win {
     fn learn_target(&self) -> Option<(usize, usize)> {
-        if !self.open || !self.learn || self.ask.is_some() || self.alert.is_some() || self.edit.is_some() {
+        if !self.open || self.setup.open || !self.learn || self.ask.is_some() || self.alert.is_some() || self.edit.is_some() {
             return None;
         }
         Some((self.tab, self.sel.get(self.tab).copied().flatten()?))
@@ -149,33 +152,38 @@ fn shown_tabs() -> Vec<usize> {
 /// plan label (`MainComponent::resized`: 30 x 16 at y 8); `r` is that rectangle.
 pub fn header_button(app: &mut App, ui: &mut Ui, r: Rect) {
     let enabled = app.midi.connected();
-    // Without a controller the window closes (rekordbox: `updateMidiLearnButton`).
-    if !enabled && app.midi.win.open {
-        close(&mut app.midi);
-    }
-    let resp = ui.interact(r.expand2(vec2(2.0, 4.0)), ui.id().with("midi_button"), if enabled { Sense::click() } else { Sense::hover() });
-    // Arial Bold, JUCE height 12. Disabled: #363636 as measured on the reference
-    // (performance/01); enabled: the bar's white (not captured).
-    let col = if !enabled { gy(0x363636) } else if app.midi.win.open { BLUE.c() } else { crate::ui_feel::hl(&resp, gy(0xE6E6E6), WHITE.c()) };
+
+    let resp = ui.interact(r.expand2(vec2(2.0, 4.0)), ui.id().with("midi_button"), Sense::click());
+    // Keep controller setup available before the first controller is connected.
+    let col = if app.midi.win.setup.open || app.midi.win.open { BLUE.c() } else { crate::ui_feel::hl(&resp, gy(0xE6E6E6), WHITE.c()) };
     ui.painter().text(r.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, "MIDI", caps(10.7), col);
     app.midi.win.at.insert("MIDI".into(), r.center());
     let base = "MIDI LEARN :\nSelect a function, enable LEARN, then move a control on the selected device. LEARN pauses its current mappings until you turn it off.";
     let mut tip = if !app.midi.paused_inputs.is_empty() {
         format!("{base}\nMIDI input is paused for {} because the names conflict. Disconnect one or give their inputs distinct names.", app.midi.paused_inputs.join(", "))
-    } else if enabled { base.to_string() } else { format!("{base}\nThis can be used after a MIDI controller is connected.") };
+    } else if enabled { base.to_string() } else { "Open controller setup to choose a mapping folder or see the included profiles.".to_owned() };
     if let Some(path) = crate::midi::trace::path() {
         tip.push_str(&format!("\nRecording MIDI diagnostics to {}", path.display()));
     }
-    if resp.on_hover_text(tip).clicked() && enabled {
-        if app.midi.win.open {
+    if resp.on_hover_text(tip).clicked() {
+        if !enabled { open_setup(&mut app.midi); } else if app.midi.win.open {
             close(&mut app.midi);
         } else {
+            if app.midi.win.device.is_empty() && app.midi.devices.len() == 1 {
+                let name = app.midi.devices[0].clone();
+                select_device(&mut app.midi, &name);
+            }
             app.midi.win.open = true;
         }
     }
 }
 
 // ---------------------------------------------------------------------- window logic
+
+fn open_setup(midi: &mut MidiState) {
+    set_learn(midi, false);
+    midi.win.setup.open = true;
+}
 
 /// Edits are saved when applied. Browsing and closing preserve the source mapping.
 pub fn close(midi: &mut MidiState) {
@@ -243,6 +251,10 @@ fn rows_of(map: &crate::midi_map::MidiMap) -> Vec<Vec<LearnRow>> {
     let mut ins: Vec<&crate::midi_csv::Entry> = map.live_inputs().map(|i| &i.e).collect();
     ins.sort_by_key(|e| e.code);
     let mut used = vec![false; map.outputs.len()];
+    let mut outputs_by_action = HashMap::<(&str, u8), Vec<usize>>::new();
+    for (index, output) in map.outputs.iter().enumerate().filter(|(_, o)| !o.opts.ro) {
+        outputs_by_action.entry((&output.name, output.deck)).or_default().push(index);
+    }
     let mk = |e: &crate::midi_csv::Entry, input: Option<u16>, output: Option<&crate::midi_csv::Entry>| {
         let f = reg.by_name(&e.name)?;
         let t = tab_index(f.tab)?;
@@ -253,8 +265,10 @@ fn rows_of(map: &crate::midi_map::MidiMap) -> Vec<Vec<LearnRow>> {
             continue;
         }
         // Its output: the same function and deck, the same code first.
-        let same = |o: &crate::midi_csv::Entry| !o.opts.ro && o.name == e.name && o.deck == e.deck;
-        let oi = map.outputs.iter().enumerate().position(|(i, o)| !used[i] && same(o) && o.code == e.code).or_else(|| map.outputs.iter().enumerate().position(|(i, o)| !used[i] && same(o)));
+        let oi = outputs_by_action.get(&(e.name.as_str(), e.deck)).and_then(|indices| {
+            let mut available = indices.iter().copied().filter(|i| !used[*i]);
+            available.clone().find(|i| map.outputs[*i].code == e.code).or_else(|| available.next())
+        });
         if let Some((t, row)) = mk(e, Some(e.code), oi.map(|i| &map.outputs[i])) {
             if let Some(i) = oi {
                 used[i] = true;
@@ -607,6 +621,7 @@ fn menu_item(ui: &mut Ui, label: &str, sub: bool) -> egui::Response {
 
 /// The window, when it is open.
 pub fn window(app: &mut App, ctx: &egui::Context) {
+    setup::window(app, ctx);
     if !app.midi.win.open {
         return;
     }
@@ -619,7 +634,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     let previous_target = app.midi.win.learn_target();
     let origin = *app.midi.win.pos.get_or_insert(pos2(100.0, 128.0));
     let outer = Rect::from_min_size(origin - vec2(0.0, TITLE_H), vec2(W, H + TITLE_H));
-    let modal = app.midi.win.alert.is_some() || app.midi.win.ask.is_some();
+    let modal = app.midi.win.alert.is_some() || app.midi.win.ask.is_some() || app.midi.win.setup.open;
     let mut close_now = false;
     egui::Area::new(egui::Id::new("midi_setting")).order(egui::Order::Foreground).fixed_pos(outer.min).show(ctx, |ui| {
         ui.set_clip_rect(outer.expand(1.0));
@@ -703,14 +718,15 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
     } else {
         app.midi.win.at = at_map;
     }
-    if let Some(d) = selected.as_ref().filter(|d| d.needs_auth) {
-        p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, format!("{}: rekordbox unlocks this model with a hardware handshake that recordbox does not have. It may not respond.", d.name), jf(13.0), hex(0xE04848));
+    if let Some(profile) = selected.as_ref().and_then(|d| d.automatic_profile()).filter(|_| !trial) {
+        let label = format!("{} · built-in test profile", profile.model());
+        let r = at(240.0, 40.0, 405.0, 24.0);
+        p.text(r.left_center(), Align2::LEFT_CENTER, label, jf(13.0), hex(0xAEB3B6));
+        ui.interact(r, ui.id().with("builtin_profile_info"), Sense::hover()).on_hover_text(profile.setup_tip());
     } else if let Some((d, profile)) = selected.as_ref().and_then(|d| Some((d, crate::midi_csv::trial_profile(&d.name)?))) {
-        let (short, setup) = match profile {
-            crate::midi_csv::TrialProfile::Rx3 => ("RX3", "Try two decks in PERFORMANCE mode. On the XDJ-RX3 choose SOURCE → SOFTWARE CONTROL and press LOAD for each deck. Set MIXER MODE to MIDI CONTROL to use the software mixer."),
-            crate::midi_csv::TrialProfile::OpusQuad => ("OPUS-QUAD", "On the OPUS-QUAD choose SOURCE → SOFTWARE CONTROL and press LOAD 1/3 or LOAD 2/4 for each side. Choose a four-deck PERFORMANCE layout to control decks 3 and 4."),
-        };
-        let label = format!("{} {short} profile", if trial { "Stop" } else { "Try" });
+        let short = profile.model();
+        let setup = profile.setup_tip();
+        let label = if trial { "Stop trial".to_owned() } else { "Try profile".to_owned() };
         let r = at(240.0, 40.0, 152.0, 24.0);
         let button = text_button(ui, r, "controller_trial", &label, trial, live, (false, false));
         if tip(button, setup).clicked() {
@@ -724,7 +740,14 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
             ui.ctx().request_repaint();
             return;
         }
-        p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, "Experimental · this connection only", jf(13.0), hex(0xAEB3B6));
+        p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, format!("{short} · this connection only"), jf(13.0), hex(0xAEB3B6));
+    } else if selected.as_ref().is_some_and(|d| d.needs_auth) {
+        p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Native mode requires a hardware handshake. Check the controller's USB MIDI mode.", jf(13.0), hex(0xE04848));
+    }
+
+    let setup_button = at(W - 184.0, 8.0, 150.0, 24.0);
+    if text_button(ui, setup_button, "auto_setup", "Controller setup…", false, live, (false, false)).clicked() {
+        open_setup(&mut app.midi);
     }
 
     // ---- DEFAULT
@@ -936,6 +959,9 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
         for r in range {
             let (rr, resp) = ui.allocate_exact_size(vec2(body.width() - 10.0, ROW), if live { Sense::click() } else { Sense::hover() });
             let row = app.midi.win.rows[tab][r].clone();
+            if let Some(Act::Rx3(action)) = registry().by_name(&row.name).map(|f| f.act) {
+                if let Some(hint) = action.hint() { resp.clone().on_hover_text(hint); }
+            }
             let selected = app.midi.win.sel[tab] == Some(r);
             let p = ui.painter().clone();
             p.rect_filled(rr, 0.0, if selected { hex(0x352A79) } else if r % 2 == 1 { gy(0x131314) } else { gy(0x0A0A0B) });
@@ -1149,6 +1175,10 @@ pub fn prefs_rows_shown(app: &App) -> bool {
 pub fn prefs_rows(app: &mut App, ui: &mut Ui) {
     use crate::ui_kit::{card, radio, sub, toggle_raw};
     let mut changed = false;
+    card(ui, "MIDI controllers", |ui| {
+        if ui.button("Controller setup…").clicked() { open_setup(&mut app.midi); }
+    });
+    if !prefs_rows_shown(app) { return; }
     card(ui, "TakeOver", |ui| {
         sub(ui, "Takeover when switching to EQ/STEM ISO");
         crate::ui_kit::combo_row(ui, 22.0, |ui| {
@@ -1412,6 +1442,17 @@ mod tests {
 
     fn e(name: &str, code: u16, ro: bool) -> Entry {
         Entry { name: name.into(), function: name.into(), kind: Kind::Button, deck: 1, code, opts: Opts { ro, ..Default::default() }, comment: String::new(), user: false }
+    }
+
+    #[test]
+    fn mapping_review_pairs_each_output_once_and_prefers_the_matching_wire() {
+        let data = b"@file,1,Test\nPlayPause,,Button,,900B,,,,,9010,,,,,\nPlayPause,,Button,,900C,,,,,900B,,,,,\nCue,,Button,,900D,,,,,,,,,,\n";
+        let map = crate::midi_map::MidiMap::load("Test", Some(data), None).unwrap();
+        let rows = rows_of(&map);
+        let pair = |wire| rows.iter().flatten().find(|r| r.input == Some(wire)).and_then(|r| r.output);
+        assert_eq!(pair(0x900b), Some(0x900b));
+        assert_eq!(pair(0x900c), Some(0x9010));
+        assert_eq!(pair(0x900d), None);
     }
 
     #[test]

@@ -235,6 +235,10 @@ pub struct PadsPrefs {
     /// KEYBOARD and KEY SHIFT pages per deck (1..5, start 2).
     pub keyboard_page: [u8; 4],
     pub key_shift_page: [u8; 4],
+    /// The GRV6's straight row of eight pitches starts at page 3 (0 through +7).
+    pub keyboard_page_scale1: [u8; 4],
+    /// The straight eight-pad Key Shift layout on GRV6 and XDJ-AN.
+    pub key_shift_page_scale1: [u8; 4],
     /// The Pad Editor's changes: for USER 1..8, the 16 items that differ from the template
     /// shipped with rekordbox (None: the template's), as "function=...,value=..." lines.
     pub user: Vec<Vec<Option<String>>>,
@@ -250,7 +254,7 @@ pub struct PadsPrefs {
 
 impl Default for PadsPrefs {
     fn default() -> PadsPrefs {
-        PadsPrefs { layout: 1, beat_jump_page: [5; 4], hot_cue_color: 4, slicer_length: [2; 4], slicer_roll: [4; 4], keyboard_page: [2; 4], key_shift_page: [2; 4], user: vec![vec![None; 16]; 8], user_shown: [false; 8], editor_modes: Vec::new(), editor_assign: 0, editor_slot: 0 }
+        PadsPrefs { layout: 1, beat_jump_page: [5; 4], hot_cue_color: 4, slicer_length: [2; 4], slicer_roll: [4; 4], keyboard_page: [2; 4], key_shift_page: [2; 4], keyboard_page_scale1: [3; 4], key_shift_page_scale1: [3; 4], user: vec![vec![None; 16]; 8], user_shown: [false; 8], editor_modes: Vec::new(), editor_assign: 0, editor_slot: 0 }
     }
 }
 
@@ -434,6 +438,11 @@ pub fn key_semis(key: i32) -> Option<i32> {
         1004..=1007 => Some(KEY_ABS[(key - 1004) as usize]),
         _ => None,
     }
+}
+
+/// Both the on-screen key and its MIDI lamp indicate the deck's selected pitch.
+pub fn key_lit(key: i32, current: i32, sync: bool) -> bool {
+    (key == KEY_SYNC && sync) || ((-12..=12).contains(&key) && current == key)
 }
 
 /// A pad's label; `list`: on one line (LIST Display replaces the line break with a space).

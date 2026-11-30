@@ -1,9 +1,26 @@
-//! Phrase analysis (song structure) for tracks rekordbox has not analysed, and the PSSI section
-//! the players read. Layout and the RB6+ XOR mask follow rekordcrate (src/anlz.rs); the
-//! segmentation and labels are Recordbox's own, tuned against rekordbox's phrases for the
-//! user's library (rekordbox's models are not used).
+//! Song structures and the PSSI section players read. The reference-compatible
+//! analyser works on a regular beat grid. The classic estimator uses the actual
+//! bar times when the grid varies or the user selects it explicitly.
 
 use crate::model::Beat;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+
+pub enum AnalysisJob {
+    /// Coalesce successive grid edits before scanning the audio again.
+    Pending(std::time::Instant),
+    Running {
+        result: crossbeam_channel::Receiver<(i64, Option<Structure>)>,
+        cancel: Arc<AtomicBool>,
+    },
+}
+
+impl Drop for AnalysisJob {
+    fn drop(&mut self) {
+        if let Self::Running { cancel, .. } = self {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 /// High-mood phrase kinds (the mood rekordbox gives most dance music).
 pub const INTRO: u16 = 1;
@@ -260,8 +277,7 @@ pub fn index_at(s: &Structure, beat: u16) -> Option<usize> {
     if s.phrases.is_empty() || beat > s.end_beat.max(s.phrases.last().map(|p| p.beat).unwrap_or(0)) {
         return None;
     }
-    let i = s.phrases.partition_point(|p| p.beat <= beat);
-    Some(i.saturating_sub(1))
+    s.phrases.partition_point(|p| p.beat <= beat).checked_sub(1)
 }
 
 /// PHRASE EDIT > CUT: split the phrase containing `beat` so that a new phrase of the same
@@ -472,6 +488,20 @@ mod tests {
         assert_eq!(cue_proposals(&structure, &beats), [(2.0, "Verse 2")]);
         structure.mood = 2;
         assert_eq!(cue_proposals(&structure, &beats), [(2.0, "Verse 4")]);
+    }
+
+    #[test]
+    fn a_pickup_before_the_first_phrase_cannot_relabel_or_cut_it() {
+        let mut s = parse(&pssi_fixture(1, 3, true)).unwrap();
+        let original = pssi(&s);
+        for beat in [0, 1, 15] {
+            assert_eq!(index_at(&s, beat), None);
+            assert!(!set_kind(&mut s, beat, 5));
+            assert!(!cut(&mut s, beat));
+        }
+        assert_eq!(pssi(&s), original);
+        assert_eq!(index_at(&s, 16), Some(0));
+        assert_eq!(index_at(&s, 64), Some(1));
     }
 
     #[test]

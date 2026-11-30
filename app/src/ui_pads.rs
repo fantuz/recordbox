@@ -422,7 +422,7 @@ fn hot_cue_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, pi
     let p = ui.painter().with_clip_rect(sc.view);
     let o = sc.origin();
     let font = arial(ui, if pad_layout { 15.0 } else { 12.0 });
-    let key_cue = app.pads.deck[(n as usize).min(3)].key_cue;
+    let key_cue = app.deck.keyboard_cue().map(|c| c.slot);
     for slot in 0..16usize {
         let (col, row) = if pad_layout { (slot % 4, slot / 4) } else if g.v2 { (0, slot) } else { (slot / 4, slot % 4) };
         let pr = if g.v2 && !pad_layout { v2_cell(&sc, cw, slot) } else { Rect::from_min_size(o + vec2(col as f32 * (cw + 2.0), row as f32 * (ch + 2.0)), vec2(cw, ch)) };
@@ -492,7 +492,7 @@ fn hot_cue_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, pi
     }
     // A pad held while paused plays until it is let go (and SLIP comes back).
     let held = app.deck.hot_preview.is_some() || app.player.state.lock().slip_hold;
-    if held && !ui.input(|i| i.pointer.any_down()) && !crate::keycmd::holding(n) {
+    if held && !ui.input(|i| i.pointer.any_down()) && !app.midi.pad_held(n) && !crate::keycmd::holding(n) {
         app.hot_cue_up();
     }
 }
@@ -618,12 +618,11 @@ fn beat_loop_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool) 
 // ------------------------------------------------------------------------------- KEYBOARD / KEY SHIFT
 
 fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboard: bool) {
-    let ni = (n as usize).min(3);
     let loaded = app.deck.track.is_some();
     let mode = if keyboard { PadMode::Keyboard } else { PadMode::KeyShift };
-    let edit = keyboard && app.pads.deck[ni].key_edit;
+    let edit = keyboard && app.deck.keyboard_selecting();
     if keyboard {
-        keyboard_controls(app, ui, g, n);
+        keyboard_controls(app, ui, g);
     }
     if edit {
         // The edit view: the hot cue pads, to choose or set the key cue.
@@ -635,10 +634,7 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
     let s1 = app.key_scale1();
     let look_of = |pos: usize| -> Look {
         let key = key_at_in(pos, s1);
-        let lit = match key {
-            KEY_SYNC => key_sync,
-            k => key_semis(k).is_some_and(|s| s == current) && (-12..=12).contains(&k),
-        };
+        let lit = loaded && key_lit(key, current, key_sync);
         let mut look = Look::pad(loaded, lit);
         // (The 0 pad keeps a #4B4B4B outline while it is not the key in use.)
         if key == 0 && !lit {
@@ -656,7 +652,7 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
         }
     };
     if pad_layout {
-        let page = if keyboard { app.prefs.pads.keyboard_page[ni] } else { app.prefs.pads.key_shift_page[ni] }.clamp(1, 5);
+        let page = if keyboard { app.keyboard_page(n) } else { app.key_shift_page_for(n, s1) };
         let (cw, ch) = (((g.area.width() - 6.0) / 4.0).floor(), ((g.area.height() - 2.0) / 2.0).floor());
         let p = ui.painter().with_clip_rect(g.area);
         let font = arial(ui, 12.0);
@@ -674,13 +670,11 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
         }
         let tip = if keyboard { "Change the page of the KEYBOARD mode." } else { "Change the page of the KEY SHIFT mode." };
         if let Some(up) = page_buttons(app, ui, g.ctrl(50.0), "keypage", page > 1, page < 5, tip) {
-            let np = if up { page + 1 } else { page - 1 }.clamp(1, 5);
             if keyboard {
-                app.prefs.pads.keyboard_page[ni] = np;
+                app.step_keyboard_page(n, if up { 1 } else { -1 });
             } else {
-                app.prefs.pads.key_shift_page[ni] = np;
+                app.step_key_shift_page_for(n, if up { 1 } else { -1 }, s1);
             }
-            app.save_prefs();
         }
     } else {
         // LIST Display: the 32 listed keys in columns of four, from +12 down.
@@ -710,7 +704,7 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
     }
     if keyboard {
         let held = app.deck.hot_preview.is_some() || app.player.state.lock().slip_hold;
-        if held && !ui.input(|i| i.pointer.any_down()) && !crate::keycmd::holding(n) {
+        if held && !ui.input(|i| i.pointer.any_down()) && !app.midi.pad_held(n) && !crate::keycmd::holding(n) {
             app.pad_keyboard_up();
         }
     }
@@ -718,11 +712,10 @@ fn key_view(app: &mut App, ui: &mut Ui, g: Geom, n: u8, pad_layout: bool, keyboa
 
 /// KEYBOARD's two controls beside the pull-down (`KeyboardView::resized` 0x101463f90): the
 /// edit button, 20 x 18 at 84 pt, and the key cue pull-down, 35 x 18, 10 pt after it.
-fn keyboard_controls(app: &mut App, ui: &mut Ui, g: Geom, n: u8) {
-    let ni = (n as usize).min(3);
+fn keyboard_controls(app: &mut App, ui: &mut Ui, g: Geom) {
     let p = ui.painter().clone();
     let er = g.beside_pull(84.0, 20.0);
-    let edit = app.pads.deck[ni].key_edit;
+    let edit = app.deck.keyboard_selecting();
     let resp = ui.interact(er, ui.id().with("kbedit"), Sense::click());
     // (`settingBtn.svg` / `settingOnBtn.svg`: a cog, white, or #007DE1 while editing.)
     let col = if edit { hex(0x007DE1) } else { WHITE.c() };
@@ -733,10 +726,10 @@ fn keyboard_controls(app: &mut App, ui: &mut Ui, g: Geom, n: u8) {
         p.line_segment([er.center() + d * 4.6, er.center() + d * 7.0], Stroke::new(2.0_f32, col));
     }
     if crate::ui_player::tip(resp, app, "KEYBOARD Edit button:\nSet or select a Hot Cue to use in a KEYBOARD function.\nIf you click a Hot Cue already set, you can use it in a KEYBOARD function.").clicked() {
-        app.pads.deck[ni].key_edit = !edit;
+        app.deck.keyboard.edit = !edit;
     }
     let kr = g.beside_pull(114.0, 35.0);
-    let key_cue = app.pads.deck[ni].key_cue.filter(|s| app.deck.cues.iter().any(|c| c.kind == CueKind::Hot && c.slot == *s));
+    let key_cue = app.deck.keyboard_cue().map(|c| c.slot);
     let resp = ui.interact(kr, ui.id().with("kbcue"), Sense::click());
     p.rect_filled(kr, 2.0, crate::ui_feel::hl(&resp, PULL.c(), blend(PULL.c(), Color32::WHITE, 0.1)));
     let text = key_cue.map(|s| ((b'A' + s as u8) as char).to_string()).unwrap_or_else(|| "---".into());
@@ -752,7 +745,7 @@ fn keyboard_controls(app: &mut App, ui: &mut Ui, g: Geom, n: u8) {
         ui.set_min_width(110.0);
         for s in &slots {
             if ui.selectable_label(key_cue == Some(*s), format!("HOT CUE {}", (b'A' + *s as u8) as char)).clicked() {
-                app.pads.deck[ni].key_cue = Some(*s);
+                app.pad_key_cue(*s);
                 ui.memory_mut(|m| m.close_popup());
             }
         }

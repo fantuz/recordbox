@@ -550,6 +550,9 @@ impl App {
         if let Some(t) = self.ext.credit.tick(self.deck.track, playing, dt, dur) {
             self.history_add_now(t);
         }
+        // A changed device or channel assignment ends the old preview before audition resumes.
+        let pairs = self.preview_output_pairs();
+        self.ext.preview.stop_if_output_changed(self.prefs.audio_device.as_deref(), pairs);
         // The preview follows the master volume and ends with the window's focus.
         let vol = self.player.state.lock().volume;
         // Preferences > Audio > Preview Volume: the middle of the slider is the master volume.
@@ -630,9 +633,16 @@ impl App {
     }
 
     // ---------------------------------------------------------------- preview
+    fn preview_output_pairs(&self) -> crate::preview::OutputPairs {
+        crate::preview::OutputPairs { master: self.prefs.audio_channel, headphones: self.prefs.hp_channel }
+    }
+
     /// Audition `track` from `frac` (0–1) of its length without loading it.
     pub fn preview_play(&mut self, track: i64, frac: f64) {
         if self.deck_options.disable_play { return self.toast_err("Preview is disabled for this session (--disable-play)."); }
+        if self.prefs.hp_channel.is_some() && !self.px.hp_preview_cue {
+            return self.toast("Turn on LINK CUE to monitor the browser preview in headphones.");
+        }
         let Some(t) = self.track(track).cloned() else { return };
         if t.missing {
             return self.toast_err("File can not be found at the registered location.\nSelect [Relocate] from the right-click menu to register it again.");
@@ -640,7 +650,8 @@ impl App {
         let gain = if t.gain_db.is_finite() { 10f32.powf(t.gain_db / 20.0).min(4.0) } else { 1.0 };
         let dev = self.prefs.audio_device.clone();
         let ctx = self.ctx.clone();
-        self.ext.preview.play(track, &t.path, frac, gain, dev.as_deref(), &ctx);
+        let pairs = self.preview_output_pairs();
+        self.ext.preview.play(track, &t.path, frac, gain, dev.as_deref(), pairs, &ctx);
         if let Some(e) = self.ext.preview.error.clone() {
             self.toast_err(format!("Audio output unavailable: {e}"));
         }

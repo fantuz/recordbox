@@ -43,6 +43,10 @@ pub type Snap = (f32, f32, bool, bool);
 /// One FX unit as the interface holds it.
 pub struct FxUi {
     pub params: UnitParams,
+    /// Explicit hardware ON commands remain audible when the panel is collapsed.
+    /// Slots 0–2 are Multi and slot 3 is Single. These are session state.
+    pub(crate) hardware_slots: [bool; 4],
+    pub(crate) hardware_release: Option<(u8, f32)>,
     /// Index into each multi slot's beat table, and single mode's.
     pub idx: [usize; 3],
     pub one_idx: usize,
@@ -69,12 +73,13 @@ impl FxUi {
         let params = UnitParams::new();
         let defaults: [u8; 36] = std::array::from_fn(|i| fx::INFO[i].def as u8);
         let idx = [fx::beat_table(params.slots[0].kind).1, fx::beat_table(params.slots[1].kind).1, fx::beat_table(params.slots[2].kind).1];
-        FxUi { params, idx, one_idx: fx::beat_table(params.one.kind).1, beats: [defaults; 4], snaps: [None; 36], release_kind: 0, release_idx: [fx::RELEASE[0].1, fx::RELEASE[1].1, fx::RELEASE[2].1], auto: true, tap: fx::Tap::new(), tap_bpm: 120.0 }
+        FxUi { params, hardware_slots: [false; 4], hardware_release: None, idx, one_idx: fx::beat_table(params.one.kind).1, beats: [defaults; 4], snaps: [None; 36], release_kind: 0, release_idx: [fx::RELEASE[0].1, fx::RELEASE[1].1, fx::RELEASE[2].1], auto: true, tap: fx::Tap::new(), tap_bpm: 120.0 }
     }
 
     /// Put effect `k` in slot `s` (0..2 = the multi slots, 3 = single mode): switched off,
     /// at the beat value it was left at; single mode takes the effect's snapshot.
     pub fn set_kind(&mut self, s: usize, k: Kind) {
+        self.hardware_slots[s] = false;
         let table = fx::beat_table(k).0;
         let idx = (self.beats[s][pos(k)] as usize).min(table.len().saturating_sub(1));
         let mut sp = fx::SlotParams::new(k);
@@ -102,12 +107,30 @@ impl FxUi {
         }
         let idx = idx.min(table.len() - 1);
         sp.value = table[idx];
+        sp.time_ms = None;
         self.beats[s][pos(sp.kind)] = idx as u8;
         if s < 3 {
             self.idx[s] = idx;
         } else {
             self.one_idx = idx;
         }
+    }
+
+    /// Settings sent to the audio graph. Hidden GUI-only slots and their
+    /// channel assignments must stay bypassed when another unit is armed.
+    fn routed(&self, panel: bool, master_release: bool) -> UnitParams {
+        let mut p = self.params;
+        if panel {
+            p.release = self.hardware_release.or(p.release);
+        } else {
+            p.one.on &= self.hardware_slots[3];
+            for (i, slot) in p.slots.iter_mut().enumerate() { slot.on &= self.hardware_slots[i]; }
+            p.release = self.hardware_release;
+        }
+        if master_release { p.release = None; }
+        let active = if p.single { p.one.on } else { p.slots.iter().any(|s| s.on) };
+        if !panel && !active && p.release.is_none() { p.assign.fill(false); }
+        p
     }
 
     /// What is kept between sessions.
@@ -252,6 +275,8 @@ pub struct FxExtra {
     pub pending: Option<std::time::Instant>,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
+    pub cfx_bypassed: bool,
+    pub(crate) hardware_color: [bool; fx::CHANNELS],
     pub cfx_multi_kind: [u8; 6],
     pub cfx_multi_on: [bool; 6],
     /// PARAM of each CFX effect.
@@ -263,7 +288,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -315,7 +340,7 @@ pub fn cfx_for(app: &App, ch: usize) -> (u8, f32, f32) {
     let x = &app.px.fxx;
     let mut color = if ch == fx::SAMPLER { app.px.sampler.cfx_color } else { app.px.cfx_color[ch.min(4)] };
     // "Apply RELEASE FX on CFX": a held RELEASE FX switches the channel's CFX off too.
-    if app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)]) {
+    if x.cfx_bypassed || (app.prefs.fx.effect.release_on_cfx && app.px.fx.iter().any(|f| f.params.release.is_some() && f.params.assign[ch.min(5)])) {
         color = 0.5;
     }
     if x.cfx_multi {
@@ -326,8 +351,14 @@ pub fn cfx_for(app: &App, ch: usize) -> (u8, f32, f32) {
     }
 }
 
-/// Once per frame: hand the units' settings and each channel's tempo to the audio thread.
-/// The rack (its delay lines) is made the first time the FX panel is used.
+/// Hardware COLOR knobs own their individual strips until centered or edited on screen.
+pub(crate) fn routed_color(app: &App, ch: usize) -> (u8, f32, f32) {
+    let (kind, color, param) = cfx_for(app, ch);
+    let audible = app.performance() && (app.prefs.perf_fx || app.px.fxx.hardware_color[ch]);
+    (kind, if audible { color } else { 0.5 }, param)
+}
+
+/// Hand the active controller or panel settings and channel tempos to the audio thread.
 pub fn sync(app: &mut App) {
     if !app.px.fxx.loaded {
         app.px.fxx.loaded = true;
@@ -365,7 +396,25 @@ pub fn sync(app: &mut App) {
         app.save_prefs();
     }
     let perf = app.performance();
-    let on = perf && app.prefs.perf_fx;
+    let panel = perf && app.prefs.perf_fx;
+    if !perf {
+        for unit in &mut app.px.fx {
+            unit.hardware_slots = [false; 4];
+            if unit.hardware_release.take().is_some() { unit.params.release = None; }
+        }
+        app.px.fxx.hardware_color.fill(false);
+    }
+    // A single Release FX belongs to the master bus, independently of the unit's assigns.
+    let master_release = app.prefs.fx.effect.release_units == 1;
+    let release = if master_release && perf {
+        app.px.fx[0].hardware_release.or(if panel { app.px.fx[0].params.release } else { None })
+    } else { None };
+    let settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release));
+    let master_cfx = routed_color(app, fx::MASTER);
+    let mut sampler_cfx = routed_color(app, fx::SAMPLER);
+    if !app.prefs.sampler.cfx_on_sampler { sampler_cfx.1 = 0.5; }
+    let on = panel || (perf && (release.is_some() || (master_cfx.1 - 0.5).abs() > 0.011 || (sampler_cfx.1 - 0.5).abs() > 0.011
+        || settings.iter().any(|p| p.assign.iter().any(|&assigned| assigned))));
     // A deck that left PAD FX (or Performance mode) lets go of everything its pads held.
     for d in 0..4usize {
         let p = &app.px.fxx.pad.decks[d];
@@ -382,8 +431,9 @@ pub fn sync(app: &mut App) {
     }
     // PAD FX and MERGE FX work with the FX panel hidden too; outside Performance mode
     // nothing does.
-    let pad_wanted = if perf { app.px.fxx.pad.wanted() } else { [false; 4] };
-    let pad_sets = if perf { app.px.fxx.pad.sets(&app.prefs.fx.padfx) } else { [fx::PadSet::NONE; 4] };
+    let mut pad_wanted = if perf { app.px.fxx.pad.wanted() } else { [false; 4] };
+    let mut pad_sets = if perf { app.px.fxx.pad.sets(&app.prefs.fx.padfx) } else { [fx::PadSet::NONE; 4] };
+    crate::midi::rx3_controls::release_fx(app, &mut pad_wanted, &mut pad_sets);
     let merge = perf && app.prefs.fx.mfx.enabled;
     if !on && !merge && !pad_wanted.iter().any(|w| *w) {
         if let Some(mut g) = fx::RACK.try_lock() {
@@ -414,38 +464,25 @@ pub fn sync(app: &mut App) {
     bpm[fx::MASTER] = bpm[m];
     quantize[fx::MASTER] = quantize[m];
     bpm[fx::SAMPLER] = app.prefs.sampler.bpm.clamp(40.0, 499.0);
-    let master_cfx = cfx_for(app, fx::MASTER);
     if merge {
         // (Read before the rack is locked: MERGE FX restarts its repeat grid on a playing deck.)
         for n in 0..app.deck_count().min(4) {
             app.px.fxx.mfx.playing[n as usize] = app.with_deck(n, |a| a.player.state.lock().playing);
         }
     }
-    // With RELEASE FX > Unit Number 1 the one RELEASE FX is the master's (FX1's panel).
-    let master_release = app.prefs.fx.effect.release_units == 1;
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
-        let settings = app.px.fx.each_ref().map(|unit| {
-            let mut params = unit.params;
-            if !on {
-                params.assign.fill(false);
-            }
-            params
-        });
-        let mut rack = fx::lock_prepared(&fx::RACK, settings, pad_wanted, pad_sets, master_release && on, merge);
+        let mut rack = fx::lock_prepared(&fx::RACK, settings, pad_wanted, pad_sets, panel && master_release || release.is_some(), merge);
         rack.performance = perf;
         rack.enabled = on;
         rack.master_cfx_set = master_cfx;
-        for (u, ui) in rack.units.iter_mut().zip(app.px.fx.iter()) {
-            let mut p = ui.params;
-            p.bpm = if ui.auto { bpm } else { [ui.tap_bpm; fx::CHANNELS] };
-            p.quantize = quantize;
-            if master_release {
-                p.release = None;
-            }
-            u.params = p;
+        rack.sampler_cfx_set = sampler_cfx;
+        for ((unit, ui), mut params) in rack.units.iter_mut().zip(&app.px.fx).zip(settings) {
+            params.bpm = if ui.auto { bpm } else { [ui.tap_bpm; fx::CHANNELS] };
+            params.quantize = quantize;
+            unit.params = params;
         }
-        rack.master_release = if master_release && on { app.px.fx[0].params.release } else { None };
+        rack.master_release = release;
         rack.master_bpm = if app.px.fx[0].auto { bpm[fx::MASTER] } else { app.px.fx[0].tap_bpm };
         for d in 0..4 {
             rack.pad_bpm[d] = bpm[d];
@@ -606,6 +643,7 @@ fn slot(app: &mut App, ui: &mut Ui, u: usize, s: usize, l: Lay, dx: f32) {
     p.rect_filled(name_r, 2.0, if sp.on { BLUE.c() } else { crate::ui_feel::hl(&nresp, BTN.c(), lighten(BTN.c())) });
     p.text(name_r.center(), Align2::CENTER_CENTER, fx::name(sp.kind), caps(8.75), WHITE.c());
     if tip(nresp, app, "Turns the effect on/off.").clicked() {
+        app.px.fx[u].hardware_slots[s] = false;
         let f = &mut app.px.fx[u].params;
         if single { f.one.on = !sp.on } else { f.slots[s].on = !sp.on }
     }
@@ -641,7 +679,7 @@ fn slot(app: &mut App, ui: &mut Ui, u: usize, s: usize, l: Lay, dx: f32) {
     if down.clicked() && can_down {
         app.px.fx[u].set_index(s, idx - 1);
     }
-    p.text(l.r(192.0 + dx, 29.0, 56.0, 16.0).center(), Align2::CENTER_CENTER, fx::value_text(sp.kind, sp.value), bold(9.0), if table.is_empty() { OFF.c() } else { WHITE.c() });
+    p.text(l.r(192.0 + dx, 29.0, 56.0, 16.0).center(), Align2::CENTER_CENTER, sp.time_ms.map_or_else(|| fx::value_text(sp.kind, sp.value), |ms| format!("{ms:.0} ms")), bold(9.0), if table.is_empty() { OFF.c() } else { WHITE.c() });
     let up = ui.interact(l.r(235.0 + dx, 29.0, 15.0, 16.0), ui.id().with(("fxup", u, s)), Sense::click());
     crate::icons_player::chevron_right(&p, pos2(up.rect.min.x + 6.0, up.rect.center().y), 1.15, if can_up { ARROW } else { ARROW_OFF });
     if up.clicked() && can_up {
@@ -801,7 +839,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
             p.rect_stroke(rel_r, 2.0, Stroke::new(1.0_f32, crate::motion::mix(OUTLINE.into(), BLUE.c(), press)), egui::StrokeKind::Inside);
             p.text(rel_r.center(), Align2::CENTER_CENTER, fx::RELEASE[rk].0, caps(8.75), crate::motion::mix(WHITE.c(), hex(0x3C8CFF), press));
             let ridx = app.px.fx[u].release_idx[rk].min(fx::RELEASE_BEATS.len() - 1);
-            app.px.fx[u].params.release = if held { Some((rk as u8, fx::RELEASE_BEATS[ridx])) } else { None };
+            app.px.fx[u].params.release = if held { Some((rk as u8, fx::RELEASE_BEATS[ridx])) } else { app.px.fx[u].hardware_release };
             if held {
                 ui.ctx().request_repaint();
             }
@@ -861,6 +899,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
 fn color_knob(app: &mut App, ui: &mut Ui, kc: egui::Pos2, c: usize) {
     let v = if c == fx::SAMPLER { app.px.sampler.cfx_color } else { app.px.cfx_color[c] };
     if let Some(nv) = fx_knob(ui, kc, ("cfxcolor", c), v, 0.5, true) {
+        app.px.fxx.hardware_color[c] = false;
         let nv = if (nv - 0.5).abs() < 0.015 { 0.5 } else { nv };
         if c == fx::SAMPLER {
             app.px.sampler.cfx_color = nv;
@@ -930,7 +969,8 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
                     let Some(kd) = kd else { continue };
                     if ui.selectable_label(kind == kd, name).clicked() {
                         app.px.fxx.cfx_multi_kind[ch] = kd;
-                        app.px.cfx_kind = kd;
+                        app.px.fxx.cfx_bypassed = false;
+                    app.px.cfx_kind = kd;
                         ui.memory_mut(|m| m.close_popup());
                     }
                 }
@@ -942,10 +982,12 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
     // DEFAULT (the mixer's effects: FILTER without hardware) / USER (the chosen effect).
     let user = app.px.cfx_user;
     if choice(ui, l.r(152.0, 3.5, 66.0, 16.0).shrink2(vec2(0.5, 0.0)), "cfxdefault", "DEFAULT", !user).clicked() {
+        app.px.fxx.cfx_bypassed = false;
         app.px.cfx_user = false;
         app.px.cfx_param = app.px.fxx.cfx_params[crate::cfx::DEFAULT_LIST[0] as usize];
     }
     if choice(ui, l.r(220.0, 3.5, 66.0, 16.0).shrink2(vec2(0.5, 0.0)), "cfxuser", "USER", user).clicked() {
+        app.px.fxx.cfx_bypassed = false;
         app.px.cfx_user = true;
         app.px.cfx_param = app.px.fxx.cfx_params[app.px.cfx_kind as usize % 9];
     }

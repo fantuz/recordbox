@@ -1,0 +1,75 @@
+use super::*;
+use crate::phrase::{AnalysisJob, Phrase, Structure};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+fn wait_for_phrases(app: &mut App) {
+    let start = Instant::now();
+    while app.deck.phrase_job.is_some() {
+        app.poll_phrases();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn changed_grid_replaces_native_and_pending_phrases_but_preserves_a_dj_edit() -> anyhow::Result<()> {
+    super::hot_cue_persistence_tests::isolated(concat!(module_path!(), "::changed_grid_replaces_native_and_pending_phrases_but_preserves_a_dj_edit"), |dir| {
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        app.prefs.phrase_analysis = true;
+        app.prefs.classic_phrase_estimator = true;
+        let path = dir.join("phrase-tone.wav");
+        let path = path.to_str().unwrap();
+        let id = app.db.insert_track(&Track { path: path.into(), duration: 40.0, analyzed: 1, ..Default::default() })?;
+        app.reload_tracks();
+        let rate = 8000u32;
+        let frames = rate as usize * 40;
+        let audio = Arc::new(Decoded { sr: rate, samples: vec![0.1; frames * 2], raw_frames: frames, damaged: 0, truncated: false });
+        app.deck.track = Some(id);
+        app.deck.duration = audio.duration();
+        app.deck.audio = Some(audio.clone());
+        let original = BeatGrid::constant(0.1, 120.0, 1);
+        app.set_deck_grid(original.clone(), false);
+        let source = Structure { mood: 3, phrases: vec![Phrase { beat: 9, kind: 8 }], end_beat: 80, rb: None };
+        let overrides = crate::export::anlz::Overrides { sections: Default::default(), grid_same: false,
+            pssi: Some(crate::phrase::pssi(&source)), device: Default::default(), pvdi: None };
+        let native = crate::export::anlz::build_with("/Contents/phrase-tone.wav", &app.deck.beats, &Waveform::default(), &[], 0, rate, Some(&overrides));
+        let base = dir.join("ANLZ0000");
+        std::fs::write(base.with_extension("DAT"), native.dat)?;
+        std::fs::write(base.with_extension("EXT"), native.ext)?;
+        app.db.set_setting_checked("rb_anlz", &serde_json::to_string(&HashMap::from([(path, base)]))?)?;
+        app.start_deck_phrases(audio);
+        wait_for_phrases(&mut app);
+        assert_eq!(app.deck.phrases.as_ref(), Some(&source));
+
+        // Simulate an old result queued immediately before replacing the interior timing.
+        let install_old_job = |app: &mut App| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            tx.send((id, Some(source.clone()))).unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            app.deck.phrase_job = Some(AnalysisJob::Running { result: rx, cancel: cancel.clone() });
+            cancel
+        };
+        let canceled = install_old_job(&mut app);
+        let mut revised = original.clone();
+        revised.anchors.extend([GridAnchor { time: 8.14, bpm: 120.0, beat: 1 }, GridAnchor { time: 16.1, bpm: 120.0, beat: 1 }]);
+        app.set_deck_grid(revised.clone(), true);
+        assert!(canceled.load(Ordering::Relaxed));
+        assert!(app.deck.phrases.is_none());
+        wait_for_phrases(&mut app);
+        let inferred = app.deck.phrases.clone().expect("replacement grid received phrases");
+        assert_eq!(inferred.mood, 1);
+        assert!(!app.deck.x.phrases_edited);
+
+        let canceled = install_old_job(&mut app);
+        let edited = Structure { mood: 2, phrases: vec![Phrase { beat: 5, kind: 9 }], end_beat: 80, rb: None };
+        app.store_phrases(id, Some(edited.clone()));
+        assert!(canceled.load(Ordering::Relaxed));
+        app.set_deck_grid(original, true);
+        app.poll_phrases();
+        assert!(app.deck.phrase_job.is_none() && app.deck.x.phrases_edited);
+        assert_eq!(app.deck.phrases.as_ref(), Some(&edited));
+        assert_eq!(app.stored_phrases(id), Some(edited));
+        Ok(())
+    })
+}

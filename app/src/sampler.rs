@@ -381,6 +381,10 @@ impl Engine {
         (true, (v.pos / frames as f64) as f32)
     }
 
+    pub(crate) fn slot_pending(&self, pad: usize, bank: usize) -> bool {
+        self.voices[pad % PADS].pending.is_some_and(|(pending_bank, _, _)| pending_bank == bank % BANKS)
+    }
+
     /// Peak of a pad since the last call (for its level meter), and of the sampler's output.
     pub fn take_pad_peak(&mut self, pad: usize) -> f32 {
         std::mem::take(&mut self.voices[pad % PADS].peak)

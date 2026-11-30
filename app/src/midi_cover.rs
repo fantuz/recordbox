@@ -1,6 +1,6 @@
 //! Read-only coverage of the inputs and outputs declared in one controller CSV.
 
-use crate::midi::{input_acts, output_acts};
+use crate::midi::{input_acts, mapped_input_acts, mapped_output_acts};
 use crate::midi_csv::{self, Kind};
 use crate::midi_map::NO_FUNCTION;
 use std::ffi::OsString;
@@ -9,6 +9,28 @@ use std::path::Path;
 
 pub fn cli() -> bool {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|arg| arg == "--midi-coverage-summary") {
+        if args.len() < 2 || args[0] != "--midi-coverage-summary" || args[1..].iter().any(|a| a.is_empty() || a.to_string_lossy().starts_with("--")) {
+            eprintln!("Usage: recordbox --midi-coverage-summary FILE [FILE ...]");
+            std::process::exit(2);
+        }
+        let mut results = Vec::new();
+        let mut failed = false;
+        for file in &args[1..] {
+            match inspect(Path::new(file), io::sink()) {
+                Ok(summary) => results.push(summary),
+                Err(error) => {
+                    eprintln!("MIDI coverage failed for {file:?}: {error}");
+                    failed = true;
+                }
+            }
+        }
+        let mut stdout = io::BufWriter::new(io::stdout().lock());
+        if serde_json::to_writer_pretty(&mut stdout, &results).is_err() || writeln!(stdout).and_then(|_| stdout.flush()).is_err() || failed {
+            std::process::exit(1);
+        }
+        return true;
+    }
     match requested_file(&args) {
         Ok(Some(file)) => {
             if let Err(error) = report(file, io::BufWriter::new(io::stdout().lock())) {
@@ -40,7 +62,7 @@ fn requested_file(args: &[OsString]) -> Result<Option<&Path>, &'static str> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 struct Counts {
     supported: usize,
     unsupported: usize,
@@ -77,7 +99,23 @@ fn display_field(text: &str) -> String {
         .collect()
 }
 
-pub fn report(file: &Path, mut out: impl Write) -> io::Result<()> {
+#[derive(serde::Serialize)]
+struct Summary {
+    file: std::path::PathBuf,
+    device: String,
+    rows: usize,
+    unassigned: usize,
+    reserved_indicators: usize,
+    inputs: Counts,
+    outputs: Counts,
+    settings: Counts,
+}
+
+pub fn report(file: &Path, out: impl Write) -> io::Result<()> {
+    inspect(file, out).map(|_| ())
+}
+
+fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
     let csv = midi_csv::parse_mapping(&midi_csv::read_file(file)?)?;
     writeln!(out, "MIDI mapping: {}", display_field(&csv.device))?;
     writeln!(
@@ -108,18 +146,38 @@ pub fn report(file: &Path, mut out: impl Write) -> io::Result<()> {
         )?;
         if row.kind == Kind::Parameter {
             let state = settings.classify(&row.name, input_acts(&row.name, row.kind));
-            writeln!(out, "  setting {state}")?;
+            write!(out, "  setting {state}")?;
+            if row.name == "JogRatency" { write!(out, " (reserved, marked unused in the device mapping)")?; }
+            writeln!(out)?;
             continue;
         }
         let has_input = row.input.iter().any(Option::is_some);
         let has_output = row.output.iter().any(Option::is_some);
         if has_input {
-            let state = inputs.classify(&row.name, input_acts(&row.name, row.kind));
+            let state = inputs.classify(&row.name, mapped_input_acts(&csv.device, row));
             write!(out, "  input {state}")?;
         }
         if has_output {
-            let state = outputs.classify(&row.name, output_acts(&row.name, row.kind));
+            let state = outputs.classify(&row.name, mapped_output_acts(&csv.device, row));
             write!(out, "  output {state}")?;
+            if row.name == "DeckState" && midi_csv::imported_model(&csv.device) == Some("XDJ-AZ")
+                && row.output.iter().any(|code| *code == Some(0x9015)) {
+                write!(out, "  (XDJ-AZ controls its own deck-select lamp, per the E1 MIDI list)")?;
+            }
+        }
+        if crate::midi_csv::trial_profile(&csv.device) == Some(crate::midi_csv::TrialProfile::Grv6) {
+            match row.name.as_str() {
+                "DrumRelease+Shift" => write!(out, "  (the published MIDI table assigns no action to this lever direction with Shift)")?,
+                "DemoModeSetting" | "AutoStandbySetting" => write!(out, "  (incoming hardware value in MIDI diagnostics; device preference writes unavailable)")?,
+                "CustomPartLayout" | "SlipModeFlashingSetting" | "SlipButtonFlashingSetting" | "FaderStartSetting" |
+                "CrossFaderCutLagSetting" | "MicBoothOutputSetting" | "HeadphoneMonoSplitSetting" |
+                "MicRecOutSetting" | "BackSpinLengthSetting" => write!(out, "  (hardware preference; output values require a verified device specification)")?,
+                _ => {}
+            }
+        }
+        if midi_csv::imported_model(&csv.device) == Some("DDJ-200")
+            && matches!((row.name.as_str(), row.input[0]), ("TransitionFX", Some(0x9659)) | ("PhraseSync", Some(0x965a))) {
+            write!(out, "  (DDJ-200 operating instructions list the TRANSITION FX button as unused with rekordbox dj)")?;
         }
         if !has_input && !has_output {
             unassigned += 1;
@@ -131,13 +189,33 @@ pub fn report(file: &Path, mut out: impl Write) -> io::Result<()> {
     inputs.write(&mut out, "Input rows")?;
     outputs.write(&mut out, "Output rows")?;
     settings.write(&mut out, "Device settings")?;
-    out.flush()
+    let reserved_indicators = csv.lines.iter().filter(|l| l.row.is_none() && midi_csv::reserved_indicator(&l.raw)).count();
+    if reserved_indicators > 0 { writeln!(out, "Reserved output slots without a function: {reserved_indicators}")?; }
+    out.flush()?;
+    Ok(Summary { file: file.into(), device: csv.device, rows, unassigned, reserved_indicators, inputs, outputs, settings })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::midi_csv::{Opts, Row};
+
+    #[test]
+    fn flx6_anonymous_indicator_slots_round_trip_without_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controller.csv");
+        let reserved = ",,Indicator,,,,,,B420,,,,,RO;Priority=99,";
+        let bytes = format!("@file,1,DDJ-FLX6\r\n{reserved}\r\n");
+        std::fs::write(&path, bytes.as_bytes()).unwrap();
+        let summary = inspect(&path, io::sink()).unwrap();
+        assert_eq!((summary.reserved_indicators, summary.rows, summary.outputs.supported), (1, 0, 0));
+        let map = midi_csv::parse_mapping(bytes.as_bytes()).unwrap();
+        assert_eq!(map.to_bytes(), bytes.as_bytes());
+        for invalid in [reserved.replace("RO;", ""), reserved.replace("B420", "BAD!"), reserved.replacen("Indicator,", "Button,", 1)] {
+            let err = midi_csv::parse_mapping(format!("@file,1,DDJ-FLX6\n{invalid}").as_bytes()).err().unwrap();
+            assert!(err.to_string().contains("line 2"));
+        }
+    }
 
     #[test]
     fn requires_one_explicit_file_for_coverage() {
