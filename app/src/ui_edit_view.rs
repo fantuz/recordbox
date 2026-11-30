@@ -13,7 +13,8 @@ use crate::ui_edit::*;
 use crate::ui_kit as kit;
 use eframe::egui;
 use egui::{pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Stroke, Ui};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 const SKIN: &str = "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/skins/";
 const ICON: Color32 = hex(0x969696);
@@ -52,6 +53,71 @@ impl Default for Map {
 impl Map {
     pub fn at(&self, name: &str) -> Option<Pos2> {
         self.rects.get(name).map(|r| r.center())
+    }
+}
+
+const EDIT_WAVE_CACHE_ENTRIES: usize = 32;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EditWaveKey {
+    score: usize,
+    wave: usize,
+    rect: [u32; 4],
+    mode: u8,
+    b0: u64,
+    ppb: u64,
+    scale: u32,
+    skip_muted: bool,
+}
+
+struct EditWaveEntry {
+    key: EditWaveKey,
+    // Retaining both Arcs makes their addresses safe cache identities even if a project is
+    // replaced and the allocator would otherwise reuse one of its buffers.
+    _score: Arc<ScoreSet>,
+    _wave: Arc<Waveform>,
+    mesh: Arc<egui::Mesh>,
+}
+
+/// Static EDIT waveform meshes. Cursors, selections, cues and play positions remain dynamic
+/// overlays; the expensive score-to-song sampling is retained across their repaint frames.
+#[derive(Default)]
+pub struct EditWaveCache {
+    entries: VecDeque<EditWaveEntry>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+impl EditWaveCache {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn mesh(&mut self, r: Rect, s: &Arc<ScoreSet>, w: &Arc<Waveform>, mode: u8, b0: f64, ppb: f64, scale: f32, skip_muted: bool) -> Arc<egui::Mesh> {
+        let key = EditWaveKey {
+            score: Arc::as_ptr(s) as usize,
+            wave: Arc::as_ptr(w) as usize,
+            rect: [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()],
+            mode,
+            b0: b0.to_bits(),
+            ppb: ppb.to_bits(),
+            scale: scale.to_bits(),
+            skip_muted,
+        };
+        if let Some(index) = self.entries.iter().position(|entry| entry.key == key) {
+            let entry = self.entries.remove(index).expect("cache entry disappeared");
+            let mesh = entry.mesh.clone();
+            self.entries.push_back(entry);
+            return mesh;
+        }
+        let mesh = Arc::new(score_wave_mesh(r, s, w, mode, b0, ppb, scale, skip_muted));
+        if self.entries.len() == EDIT_WAVE_CACHE_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(EditWaveEntry { key, _score: s.clone(), _wave: w.clone(), mesh: mesh.clone() });
+        #[cfg(test)]
+        { self.rebuilds += 1; }
+        mesh
     }
 }
 
@@ -352,7 +418,7 @@ fn player_panel(app: &mut App, ui: &mut Ui, r: Rect) {
     // Artwork; with a track loaded the pointer over it shows the eject button.
     let art = Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(58.0, 58.0));
     let art_path = app.edit.project.as_ref().map(|p| p.track.artwork.clone()).unwrap_or_default();
-    let own = crate::ui_browser::artwork_texture(app, &art_path);
+    let own = crate::ui_feel::list_artwork(app, &art_path);
     match own.or_else(|| skin(app, "p0510_artwork50_.png")) {
         Some(t) => paint_tex(&p, &t, art, WHITE.c()),
         None => {
@@ -491,20 +557,21 @@ fn wave_max(w: &Waveform, ms0: f64, ms1: f64) -> Option<[u8; 8]> {
 
 /// Bars of one waveform column in the chosen waveform colours: (share of half the height,
 /// colour), drawn in order.
-fn column_bars(mode: u8, m: &[u8; 8]) -> Vec<(f32, Color32)> {
+fn column_bars(mode: u8, m: &[u8; 8]) -> crate::ui_player::WaveBars {
     if mode >= 2 {
         let [lo, mi, hi] = crate::export::anlz::three_band_detail(m);
         let s = |v: u8| (v as f32 / 127.0).min(1.0) * crate::ui_player::DETAIL_FULL_SCALE;
-        vec![(s(lo), WAVE_LOW), (s(mi), WAVE_MID), (s(hi), WAVE_HIGH)]
+        crate::ui_player::WaveBars::three([(s(lo), WAVE_LOW), (s(mi), WAVE_MID), (s(hi), WAVE_HIGH)])
     } else {
-        crate::ui_player::wave_bars(mode, Waveform::disp(m)).into_iter().map(|(h, c)| (h * crate::ui_player::DETAIL_FULL_SCALE, c)).collect()
+        crate::ui_player::wave_bars(mode, Waveform::disp(m)).scaled(crate::ui_player::DETAIL_FULL_SCALE)
     }
 }
 
-/// Draw the score's waveform over `r`: timeline beats `b0`.. at `ppb` points a beat, each
+/// Build the score's waveform over `r`: timeline beats `b0`.. at `ppb` points a beat, each
 /// column read from the song where the position score points.
-fn score_wave(p: &egui::Painter, r: Rect, s: &ScoreSet, w: &Waveform, mode: u8, b0: f64, ppb: f64, scale: f32, skip_muted: bool) {
-    let mut bars = kit::Bars::new();
+fn score_wave_mesh(r: Rect, s: &ScoreSet, w: &Waveform, mode: u8, b0: f64, ppb: f64, scale: f32, skip_muted: bool) -> egui::Mesh {
+    let layers = if mode < 2 { 1 } else { 3 };
+    let mut bars = kit::Bars::with_capacity((r.width().ceil().max(0.0) as usize).saturating_mul(layers));
     let (mid, half) = (r.center().y, r.height() / 2.0);
     let len = s.len();
     let db = 1.0 / ppb;
@@ -530,13 +597,15 @@ fn score_wave(p: &egui::Painter, r: Rect, s: &ScoreSet, w: &Waveform, mode: u8, 
             }
         }
     }
-    bars.paint(p);
+    bars.into_mesh()
+}
+
+fn score_wave(cache: &mut EditWaveCache, p: &egui::Painter, r: Rect, s: &Arc<ScoreSet>, w: &Arc<Waveform>, mode: u8, b0: f64, ppb: f64, scale: f32, skip_muted: bool) {
+    p.add(egui::Shape::mesh(cache.mesh(r, s, w, mode, b0, ppb, scale, skip_muted)));
 }
 
 fn whole_waveform(app: &mut App, ui: &mut Ui, r: Rect) {
-    let Some(pr) = app.edit.project.as_ref() else { return };
-    let s = pr.session.cur.clone();
-    let sel = pr.session.selection;
+    let Some((s, sel, wave_data)) = app.edit.project.as_ref().map(|pr| (pr.session.cur.clone(), pr.session.selection, pr.wave.clone())) else { return };
     let p = ui.painter().with_clip_rect(r);
     app.edit.map.whole = r;
     let len = s.len().max(1.0);
@@ -548,8 +617,8 @@ fn whole_waveform(app: &mut App, ui: &mut Ui, r: Rect) {
         p.rect_filled(Rect::from_min_max(pos2(x, r.min.y), pos2(x + 1.0, r.max.y)), 0.0, BAR);
         k += 32.0;
     }
-    if let Some(w) = &pr.wave {
-        score_wave(&p, r.shrink2(vec2(0.0, 2.0)), &s, w, app.prefs.wave_color, 0.0, ppb, 1.0, true);
+    if let Some(w) = &wave_data {
+        score_wave(&mut app.edit.wave_cache, &p, r.shrink2(vec2(0.0, 2.0)), &s, w, app.prefs.wave_color, 0.0, ppb, 1.0, true);
     }
     let x_of = |b: f64| r.min.x + (b * ppb) as f32;
     // The part the enlarged waveform shows, and the selection.
@@ -653,7 +722,7 @@ fn detail(app: &mut App, ui: &mut Ui, d: Rect) {
     }
     lines.paint(&p);
     if let Some(w) = &wave_data {
-        score_wave(&p, wave, &s, w, app.prefs.wave_color, v0, ppb, 1.0, false);
+        score_wave(&mut app.edit.wave_cache, &p, wave, &s, w, app.prefs.wave_color, v0, ppb, 1.0, false);
     }
     // Muted ranges.
     for m in s.mute.iter().filter(|m| m.muted) {
@@ -1082,19 +1151,24 @@ fn tool_panel(app: &mut App, ui: &mut Ui, r: Rect, glyph_y: f32) {
     if icon_btn(app, ui, trash, "trash", "edit/trashBox.svg", count > 0, del.then_some(BLUE.c()), "Show/hide the palette delete button:\nShows/hides the delete button of each waveform.").clicked() {
         app.edit.palette_delete = !del;
     }
-    // Rows, then the "+" button; scrolls when there are more than fit.
+    // Rows, then the "+" button. Only visible palette rows build waveform geometry; a project
+    // can contain 100 clips and rebuilding all of them at every playback frame is wasteful.
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(body));
     cui.set_clip_rect(body.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical().id_salt("edit_palette").auto_shrink([false, false]).show(&mut cui, |ui| {
+    egui::ScrollArea::vertical().id_salt("edit_palette").auto_shrink([false, false]).show_viewport(&mut cui, |ui, viewport| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        ui.add_space(2.0);
         let ids: Vec<u32> = app.edit.project.as_ref().map(|p| p.session.palettes.iter().map(|c| c.id).collect()).unwrap_or_default();
-        for (i, id) in ids.into_iter().enumerate() {
-            let (row, _) = ui.allocate_exact_size(vec2(body.width(), 82.0), Sense::hover());
-            palette_row(app, ui, Rect::from_min_size(row.min + vec2(2.0, 0.0), vec2(body.width() - 4.0, 80.0)), id, i, del);
+        let content_h = 2.0 + ids.len() as f32 * 82.0 + 34.0;
+        ui.set_min_size(vec2(body.width(), content_h));
+        let origin = ui.max_rect().min;
+        for i in visible_palette_rows(viewport, ids.len()) {
+            let row = Rect::from_min_size(origin + vec2(2.0, 2.0 + i as f32 * 82.0), vec2(body.width() - 4.0, 80.0));
+            palette_row(app, ui, row, ids[i], i, del);
         }
-        let (row, resp) = ui.allocate_exact_size(vec2(body.width(), 34.0), Sense::click());
-        let add = Rect::from_min_size(row.min + vec2(2.0, 0.0), vec2(body.width() - 4.0, 34.0));
+        let add_y = 2.0 + ids.len() as f32 * 82.0;
+        if viewport.max.y < add_y || viewport.min.y > add_y + 34.0 { return; }
+        let add = Rect::from_min_size(origin + vec2(2.0, add_y), vec2(body.width() - 4.0, 34.0));
+        let resp = ui.interact(add, ui.id().with("edit_palette_add"), Sense::click());
         let p = ui.painter().clone();
         p.rect_filled(add, 0.0, BAR);
         let can_add = can(app, &Cmd::AddToPalette);
@@ -1123,9 +1197,14 @@ fn tool_panel(app: &mut App, ui: &mut Ui, r: Rect, glyph_y: f32) {
     }
 }
 
+fn visible_palette_rows(viewport: Rect, count: usize) -> std::ops::Range<usize> {
+    let first = (((viewport.min.y - 2.0) / 82.0).floor().max(0.0) as usize).min(count);
+    let last = (((viewport.max.y - 2.0) / 82.0).ceil().max(0.0) as usize + 1).min(count);
+    first..last
+}
+
 fn palette_row(app: &mut App, ui: &mut Ui, r: Rect, id: u32, index: usize, del: bool) {
-    let Some(pr) = app.edit.project.as_ref() else { return };
-    let Some(clip) = pr.session.palettes.iter().find(|c| c.id == id).cloned() else { return };
+    let Some((clip, wave_data)) = app.edit.project.as_ref().and_then(|pr| pr.session.palettes.iter().find(|c| c.id == id).cloned().map(|clip| (clip, pr.wave.clone()))) else { return };
     // (The row itself first, so that its controls, added after it, get their clicks.)
     let row = ui.interact(r, ui.id().with(("edit_pal_row", id)), Sense::click());
     let p = ui.painter().clone();
@@ -1143,8 +1222,8 @@ fn palette_row(app: &mut App, ui: &mut Ui, r: Rect, id: u32, index: usize, del: 
         p.rect_filled(Rect::from_min_max(pos2(x, wr.min.y), pos2(x + 1.0, wr.max.y)), 0.0, Color32::BLACK);
         k += step;
     }
-    if let Some(w) = &pr.wave {
-        score_wave(&p.with_clip_rect(wr), wr, &clip.clip, w, app.prefs.wave_color, 0.0, ppb, 1.2, true);
+    if let Some(w) = &wave_data {
+        score_wave(&mut app.edit.wave_cache, &p.with_clip_rect(wr), wr, &clip.clip, w, app.prefs.wave_color, 0.0, ppb, 1.2, true);
     }
     let (pal_playing, pal_pos) = {
         let e = EDIT.lock();
@@ -1488,4 +1567,61 @@ fn render_dialog(app: &mut App, ctx: &egui::Context, mut dlg: RenderDlg) -> Opti
         return None;
     }
     Some(Modal::Render(dlg))
+}
+
+#[cfg(test)]
+mod waveform_tests {
+    use super::*;
+
+    fn fixture() -> (Arc<ScoreSet>, Arc<Waveform>) {
+        let beats = (0..=64).map(|n| (120.0, n as f64 * 500.0)).collect();
+        let score = Arc::new(ScoreSet::new(7, 120.0, SongGrid::new(beats, 0, 32_000.0, 120.0), Prepared::default()));
+        let wave = Arc::new(Waveform { frames: (0..4_800).map(|i| std::array::from_fn(|b| ((i * (b + 3) + 17 * b) % 251) as u8)).collect() });
+        (score, wave)
+    }
+
+    #[test]
+    fn fixed_edit_columns_match_the_allocation_based_layers() {
+        for mode in 0..=3 {
+            for n in 0..=255u8 {
+                let sample = [n, 255 - n, n.rotate_left(1), n.rotate_right(1), n / 2, 127, 31, 223];
+                let expected: Vec<_> = if mode >= 2 {
+                    let [lo, mi, hi] = crate::export::anlz::three_band_detail(&sample);
+                    let s = |v: u8| (v as f32 / 127.0).min(1.0) * crate::ui_player::DETAIL_FULL_SCALE;
+                    vec![(s(lo), WAVE_LOW), (s(mi), WAVE_MID), (s(hi), WAVE_HIGH)]
+                } else {
+                    crate::ui_player::wave_bars(mode, Waveform::disp(&sample)).into_iter().map(|(h, c)| (h * crate::ui_player::DETAIL_FULL_SCALE, c)).collect()
+                };
+                assert_eq!(column_bars(mode, &sample).into_iter().collect::<Vec<_>>(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn static_edit_mesh_reuses_exact_inputs_and_bounds_retained_views() {
+        let (score, wave) = fixture();
+        let r = Rect::from_min_size(pos2(12.5, 30.0), vec2(128.0, 48.0));
+        let mut cache = EditWaveCache::default();
+        let first = cache.mesh(r, &score, &wave, 2, 0.0, 8.0, 1.0, false);
+        assert_eq!(cache.rebuilds, 1);
+        assert!(first.indices.len() <= 128 * 3 * 6, "mesh work is bounded by display width");
+        let same = cache.mesh(r, &score, &wave, 2, 0.0, 8.0, 1.0, false);
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!(cache.rebuilds, 1);
+        cache.mesh(r, &score, &wave, 2, 1.0, 8.0, 1.0, false);
+        cache.mesh(r, &Arc::new((*score).clone()), &wave, 2, 1.0, 8.0, 1.0, false);
+        assert_eq!(cache.rebuilds, 3, "viewport and immutable score identity invalidate");
+        for n in 0..EDIT_WAVE_CACHE_ENTRIES + 5 {
+            cache.mesh(r, &score, &wave, 1, n as f64, 8.0, 1.0, false);
+        }
+        assert_eq!(cache.entries.len(), EDIT_WAVE_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn palette_virtualization_covers_visible_rows_and_clamps_edges() {
+        assert_eq!(visible_palette_rows(Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 200.0)), 100), 0..4);
+        assert_eq!(visible_palette_rows(Rect::from_min_max(pos2(0.0, 820.0), pos2(200.0, 984.0)), 100), 9..13);
+        assert_eq!(visible_palette_rows(Rect::from_min_max(pos2(0.0, 8_150.0), pos2(200.0, 8_400.0)), 100), 99..100);
+        assert_eq!(visible_palette_rows(Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 200.0)), 0), 0..0);
+    }
 }

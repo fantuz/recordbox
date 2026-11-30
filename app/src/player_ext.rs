@@ -101,29 +101,69 @@ struct StemWaveJob {
 /// Playback uses the mix minus the other parts for instruments when the original rate matches.
 fn render_stem_wave(stems: &crate::stems::Stems, on: [bool; 4], original: Option<&crate::audio::Decoded>) -> Waveform {
     let n = stems.len;
+    let channels: [(&[f32], &[f32]); 4] = std::array::from_fn(|src| {
+        (
+            &stems.data[src * 2 * n..(src * 2 + 1) * n],
+            &stems.data[(src * 2 + 1) * n..(src * 2 + 2) * n],
+        )
+    });
+    let original = original.filter(|_| on[2]);
+    let original_frames = original.map_or(0, crate::audio::Decoded::frames);
+    let samples = (0..n).map(|i| {
+        let mut mono = 0.0f32;
+        match original {
+            Some(a) => {
+                // Keep the old accumulation order exactly: subtract each muted model part,
+                // then add the decoded original while it has frames left.
+                for src in [0, 1, 3] {
+                    if !on[src] {
+                        let (l, r) = channels[src];
+                        mono += -1.0 * 0.5 * (l[i] + r[i]);
+                    }
+                }
+                if i < original_frames {
+                    mono += 0.5 * (a.samples[i * 2] + a.samples[i * 2 + 1]);
+                }
+            }
+            None => {
+                for (src, enabled) in on.iter().enumerate() {
+                    if *enabled {
+                        let (l, r) = channels[src];
+                        mono += 1.0 * 0.5 * (l[i] + r[i]);
+                    }
+                }
+            }
+        }
+        mono
+    });
+    crate::analysis::waveform_samples(samples, crate::stems::htdemucs::SAMPLE_RATE as f64)
+}
+
+#[cfg(test)]
+fn render_stem_wave_buffered_reference(
+    stems: &crate::stems::Stems,
+    on: [bool; 4],
+    original: Option<&crate::audio::Decoded>,
+) -> Waveform {
+    let n = stems.len;
     let mut mono = vec![0.0f32; n];
     let mut add = |src: usize, k: f32| {
-        let (l, r) = (&stems.data[src * 2 * n..(src * 2 + 1) * n], &stems.data[(src * 2 + 1) * n..(src * 2 + 2) * n]);
-        for i in 0..n {
-            mono[i] += k * 0.5 * (l[i] + r[i]);
-        }
+        let (l, r) = (&stems.data[src * 2 * n..(src * 2 + 1) * n],
+            &stems.data[(src * 2 + 1) * n..(src * 2 + 2) * n]);
+        for i in 0..n { mono[i] += k * 0.5 * (l[i] + r[i]); }
     };
     match original.filter(|_| on[2]) {
         Some(a) => {
             for src in [0, 1, 3] {
-                if !on[src] {
-                    add(src, -1.0);
-                }
+                if !on[src] { add(src, -1.0); }
             }
             for (i, m) in mono.iter_mut().enumerate().take(a.frames()) {
                 *m += 0.5 * (a.samples[i * 2] + a.samples[i * 2 + 1]);
             }
         }
         None => {
-            for (src, on) in on.iter().enumerate() {
-                if *on {
-                    add(src, 1.0);
-                }
+            for (src, enabled) in on.iter().enumerate() {
+                if *enabled { add(src, 1.0); }
             }
         }
     }
@@ -1496,6 +1536,43 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_stem_wave_matches_the_buffered_mix_for_every_mask() {
+        let n: usize = 5_003;
+        let data = (0usize..8).flat_map(|plane| {
+            (0usize..n).map(move |i| {
+                let raw =
+                    (i.wrapping_mul((plane + 3) * 97).wrapping_add(plane * 211) % 2_003) as f32;
+                (raw - 1_001.0) / 1_001.0 * (0.08 + plane as f32 * 0.007)
+            })
+        }).collect();
+        let stems = crate::stems::Stems { len: n, data };
+        // A shorter original exercises the suffix where the old buffer contains only the
+        // subtraction of muted parts.
+        let original_frames = n - 137;
+        let samples = (0usize..original_frames).flat_map(|i| {
+            let x = ((i.wrapping_mul(313).wrapping_add(17) % 1_009) as f32 - 504.0) / 504.0;
+            [x * 0.21, x * -0.13]
+        }).collect();
+        let original = crate::audio::Decoded {
+            sr: crate::stems::htdemucs::SAMPLE_RATE,
+            samples,
+            raw_frames: original_frames,
+            damaged: 0,
+            truncated: false,
+        };
+
+        for bits in 0u8..16 {
+            let on = std::array::from_fn(|part| bits & (1 << part) != 0);
+            for decoded in [None, Some(&original)] {
+                let expected = render_stem_wave_buffered_reference(&stems, on, decoded).to_bytes();
+                let actual = render_stem_wave(&stems, on, decoded).to_bytes();
+                assert_eq!(actual, expected,
+                    "mask={bits:04b}, original={}", decoded.is_some());
+            }
+        }
+    }
 
     fn grid(n: usize) -> Vec<Beat> {
         // 120 BPM from 1.0 s; the first beat is a downbeat.

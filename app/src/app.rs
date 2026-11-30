@@ -4095,6 +4095,40 @@ impl App {
         }
     }
 
+    /// Install newly measured display data on every resident deck carrying this track. A track
+    /// can be loaded on several Performance decks at once; updating only the active one leaves
+    /// parked copies (and their prepared overview columns) on the analysis they loaded with.
+    fn refresh_analyzed_decks(&mut self, id: i64, wave: Waveform, duration: f64, vocal: Option<Vec<u8>>) {
+        let decks: Vec<u8> = (0..4).filter(|n| self.deck_of(*n).track == Some(id)).collect();
+        let grid = self.db.grid(id);
+        let vocal = vocal.map(|levels| std::sync::Arc::new((crate::vocal_rb::hop_seconds(), levels)));
+        let count = decks.len();
+        let mut wave = Some(wave);
+        for (index, n) in decks.into_iter().enumerate() {
+            let wave = if index + 1 == count {
+                wave.take().unwrap()
+            } else {
+                wave.as_ref().unwrap().clone()
+            };
+            let grid = grid.clone();
+            let vocal = vocal.clone();
+            self.with_deck(n, |app| {
+                app.deck.x.overview_cache.clear();
+                app.deck.wave = Some(wave);
+                if app.deck.audio.is_none() {
+                    app.deck.duration = duration;
+                }
+                // Native/imported vocal data has precedence over an optional new estimate.
+                if app.deck.vocal.is_none() {
+                    app.deck.vocal = vocal;
+                }
+                if let Some(grid) = grid {
+                    app.set_deck_grid(grid, false);
+                }
+            });
+        }
+    }
+
     pub fn apply_analysis(&mut self, id: i64, r: Result<crate::analysis::AnalysisResult, String>) {
         let cleared_hot_slots = self.cleared_analysis_hot_slots.remove(&id).unwrap_or_default();
         let previous = self.analysis_previous_status.remove(&id);
@@ -4171,9 +4205,6 @@ impl App {
                 self.match_audio.get_mut().remove(&id);
                 if let Some(v) = &res.vocal {
                     let _ = self.db.save_vocal(id, v);
-                    if self.deck.track == Some(id) && self.deck.vocal.is_none() {
-                        self.deck.vocal = Some(std::sync::Arc::new((crate::vocal_rb::hop_seconds(), v.clone())));
-                    }
                 }
                 if let Some(g) = &save_grid {
                     let _ = self.db.save_grid(id, g);
@@ -4199,16 +4230,7 @@ impl App {
                         }
                     }
                 }
-                if self.deck.track == Some(id) {
-                    self.deck.x.overview_cache.clear();
-                    self.deck.wave = Some(res.wave);
-                    if self.deck.audio.is_none() {
-                        self.deck.duration = res.duration;
-                    }
-                    if let Some(g) = self.db.grid(id) {
-                        self.set_deck_grid(g, false);
-                    }
-                }
+                self.refresh_analyzed_decks(id, res.wave, res.duration, res.vocal);
             }
         }
         if let Some(pk) = locked_peak.filter(|p| *p > 0.0) {

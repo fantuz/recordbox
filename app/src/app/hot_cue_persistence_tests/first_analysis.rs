@@ -10,6 +10,80 @@ fn load_both_decks(app: &mut App, id: i64) {
     load(app, 1, id);
 }
 
+fn prepare_overviews(app: &mut App, decks: &[u8]) {
+    let ctx = eframe::egui::Context::default();
+    let output = ctx.run(Default::default(), |ctx| {
+        let painter = ctx.layer_painter(eframe::egui::LayerId::background());
+        let area = eframe::egui::Rect::from_min_size(
+            eframe::egui::pos2(0.0, 0.0),
+            eframe::egui::vec2(400.0, 24.0),
+        );
+        for &n in decks {
+            app.with_deck(n, |app| {
+                assert!(crate::ui_player::paint_deck_overview(app, &painter, area, 8.0, 0.0));
+            });
+        }
+    });
+    assert!(!output.shapes.is_empty());
+}
+
+#[test]
+fn completed_analysis_refreshes_every_deck_carrying_the_track() -> Result<()> {
+    isolated(concat!(module_path!(), "::completed_analysis_refreshes_every_deck_carrying_the_track"), |profile| {
+        let mut app = open_app();
+        let id = add_track(&mut app, &profile.join("on-both-decks.wav"))?;
+        let old_grid = BeatGrid::constant(0.125, 118.0, 2);
+        let old_wave = Waveform { frames: vec![[7; 8]; 1_200] };
+        app.db.save_grid(id, &old_grid)?;
+        app.db.save_wave(id, &old_wave, &old_wave.preview_bytes(400))?;
+        load_both_decks(&mut app, id);
+        // Deck 4 remains resident even though the current layout exposes fewer decks.
+        load(&mut app, 3, id);
+        app.activate_deck(1);
+        // Exercise the regression with every copy's old overview columns already prepared.
+        prepare_overviews(&mut app, &[0, 1, 3]);
+        assert_eq!(app.px.active, 1);
+        for n in [0, 1, 3] {
+            assert_eq!(app.deck_of(n).wave.as_ref().unwrap().frames, old_wave.frames);
+            assert_eq!(app.deck_of(n).grid, old_grid);
+        }
+
+        let new_grid = BeatGrid::constant(0.375, 126.0, 3);
+        let new_wave = Waveform { frames: vec![[173; 8]; 1_200] };
+        let vocal = vec![0, 1, 4, 2, 0];
+        // This is an explicit reanalysis: the grid measured by the worker may replace the grid
+        // that was present when the request was submitted.
+        app.grid_requested.insert(id, Some(old_grid));
+        app.apply_analysis(id, Ok(AnalysisResult {
+            duration: 8.0,
+            raw_samples: 352_800,
+            sample_rate: 44_100,
+            bpm: 126.0,
+            grid: Some(new_grid.clone()),
+            key: -1,
+            wave: new_wave.clone(),
+            gain_db: 0.0,
+            peak: 0.5,
+            vocal: Some(vocal.clone()),
+        }));
+
+        assert_eq!(app.px.active, 1, "refreshing parked decks must restore the active deck");
+        for n in [0, 1, 3] {
+            let deck = app.deck_of(n);
+            assert_eq!(deck.track, Some(id));
+            assert_eq!(deck.wave.as_ref().unwrap().frames, new_wave.frames, "deck {n} waveform");
+            assert_eq!(deck.grid, new_grid, "deck {n} grid");
+            assert_eq!(deck.beats.first().map(|beat| beat.time), Some(0.375), "deck {n} beat list");
+            assert_eq!(deck.vocal.as_ref().map(|levels| levels.1.as_slice()), Some(vocal.as_slice()), "deck {n} vocal display");
+            let audio_grid = app.player.decks[n as usize].lock().grid.clone().unwrap();
+            assert_eq!(audio_grid.first().copied(), Some(0.375), "deck {n} audio timing grid");
+        }
+        assert_eq!(app.db.wave(id).unwrap().frames, new_wave.frames);
+        assert_eq!(app.db.grid(id), Some(new_grid));
+        Ok(())
+    })
+}
+
 #[test]
 fn bulk_missing_analysis_queues_only_unique_incomplete_tracks() -> Result<()> {
     isolated(concat!(module_path!(), "::bulk_missing_analysis_queues_only_unique_incomplete_tracks"), |profile| {

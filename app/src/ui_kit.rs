@@ -787,7 +787,15 @@ pub struct Bars {
 
 impl Bars {
     pub fn new() -> Self {
-        Bars { mesh: egui::Mesh::default() }
+        Self::with_capacity(0)
+    }
+    /// Allocate enough room for `rectangles` bars up front. `Mesh::add_colored_rect`
+    /// appends four vertices and six indices.
+    pub fn with_capacity(rectangles: usize) -> Self {
+        let mut mesh = egui::Mesh::default();
+        mesh.vertices.reserve(rectangles.saturating_mul(4));
+        mesh.indices.reserve(rectangles.saturating_mul(6));
+        Bars { mesh }
     }
     pub fn rect(&mut self, r: egui::Rect, c: egui::Color32) {
         if c.a() > 0 && r.width() > 0.0 && r.height() > 0.0 {
@@ -805,6 +813,25 @@ impl Bars {
         if !self.mesh.is_empty() {
             p.add(egui::Shape::mesh(self.mesh));
         }
+    }
+}
+
+#[cfg(test)]
+mod bars_tests {
+    use super::*;
+
+    #[test]
+    fn reserved_bars_have_the_same_deterministic_mesh() {
+        let fill = |mut bars: Bars| {
+            bars.rect(Rect::from_min_max(pos2(1.0, 2.0), pos2(5.0, 8.0)), Color32::from_rgb(1, 2, 3));
+            bars.column(9.5, 12.0, 4.0, Color32::from_rgb(4, 5, 6));
+            bars.into_mesh()
+        };
+        let plain = fill(Bars::new());
+        let reserved = fill(Bars::with_capacity(12));
+        assert_eq!(reserved, plain);
+        assert!(reserved.vertices.capacity() >= 12 * 4);
+        assert!(reserved.indices.capacity() >= 12 * 6);
     }
 }
 

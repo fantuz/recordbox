@@ -514,7 +514,9 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
         app.mpl_wave_click(d, t, cue);
     }
     if app.player.decks.iter().any(|s| s.lock().playing) {
-        ui.ctx().request_repaint();
+        // Keep the linked lanes in step with playback without bypassing the waveform redraw
+        // preference or PERFORMANCE's audio-overrun governor.
+        app.repaint_playback(ui.ctx());
     }
 }
 
