@@ -135,6 +135,39 @@ fn window_column_and_pane_drags_reallocate_visible_table_space() {
 }
 
 #[test]
+fn writeback_keeps_details_and_actions_in_place_as_preview_loads() {
+    let mut ui = Reviewer::new();
+    let Outbound::Preview { plan, page, .. } = std::mem::replace(&mut ui.review.outbound, Outbound::Ready) else {
+        panic!("Expected preview fixture");
+    };
+    ui.settle();
+    let positions = |ui: &Reviewer| {
+        let labels = ["Sync direction", "Read from · active recordbox library",
+            "Write to · original AlphaTheta Rekordbox library", "Review selected changes", "Close"];
+        labels.map(|label| ui.label(label).0.left_top() - ui.window().min)
+    };
+    let ready = positions(&ui);
+    assert!((ready[1].y - ready[2].y).abs() < 1.0 && ready[2].x > ready[1].x + 300.0);
+    let import = ui.label("Import · AlphaTheta Rekordbox → recordbox").0;
+    let write_back = ui.label("Write back · recordbox → AlphaTheta Rekordbox").0;
+    assert!((import.left() - write_back.left()).abs() < 1.0 && write_back.top() > import.bottom());
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    ui.review.outbound = Outbound::Working { label: "Comparing libraries…", writing: false, rx };
+    ui.settle();
+    ui.label("Comparing libraries…");
+    let loading = positions(&ui);
+    tx.send(Ok(ResultView::Preview { plan, page })).unwrap();
+    ui.review.poll();
+    ui.settle();
+    ui.label("Track 000 · Rating");
+    let loaded = positions(&ui);
+    for ((ready, loading), loaded) in ready.into_iter().zip(loading).zip(loaded) {
+        assert!((ready - loading).length() < 1.0 && (ready - loaded).length() < 1.0,
+            "ready {ready:?}, loading {loading:?}, loaded {loaded:?}");
+    }
+}
+
+#[test]
 fn page_size_and_navigation_keep_absolute_selection_and_confirmation_gates() {
     let mut ui = Reviewer::new();
     ui.click("Select eligible on this page");

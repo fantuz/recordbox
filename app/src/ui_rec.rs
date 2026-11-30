@@ -19,6 +19,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
+use std::time::Instant;
 
 // rekordbox's words.
 const MSG_COMPLETE: &str = "Recording completed. The recorded file has been saved. The file can be found at Recordings in Tree View.";
@@ -158,6 +159,11 @@ struct Post {
     page: usize,
 }
 
+struct SavingOnQuit {
+    session: rec::Session,
+    started: Instant,
+}
+
 #[derive(Default)]
 pub struct RecUi {
     session: Option<rec::Session>,
@@ -191,6 +197,8 @@ pub struct RecUi {
     /// "Now recording. Quit rekordbox?" is asking; the answer was Yes (the window may close).
     pub quit_ask: bool,
     pub quit_ok: bool,
+    saving_on_quit: Option<SavingOnQuit>,
+    quit_save_error: Option<String>,
     /// Where the question's Yes and No are (the scripted run).
     quit_pts: Option<(Pos2, Pos2)>,
     /// The separate-files window's top left (the scripted run).
@@ -283,6 +291,9 @@ impl App {
 
     /// Start a recording now (`RecControlPanel::startRecording`).
     pub fn rec_start(&mut self) -> bool {
+        if self.rec.saving_on_quit.is_some() {
+            return false;
+        }
         if self.deck_options.disable_play {
             self.toast_err("Recording requires audio output. Playback is disabled for this session (--disable-play).");
             return false;
@@ -308,6 +319,7 @@ impl App {
             Ok(s) => {
                 self.rec.session = Some(s);
                 self.rec.armed = false;
+                self.rec.quit_ok = false;
                 self.rec.log.clear();
                 self.rec.log_at = 0.0;
                 self.rec.peak = 0.0;
@@ -343,7 +355,9 @@ impl App {
             None => {}
         }
         if done.frames == 0 || !done.file.is_file() {
-            let _ = std::fs::remove_file(&done.file);
+            if done.frames > 0 || done.error.is_some() {
+                let _ = std::fs::remove_file(&done.file);
+            }
             self.rec.last = vec![];
             return;
         }
@@ -358,6 +372,9 @@ impl App {
     /// first press arms the recording and a second one takes that back; a press while
     /// recording stops it.
     pub fn rec_button(&mut self) {
+        if self.rec.saving_on_quit.is_some() {
+            return;
+        }
         if self.rec.session.is_some() {
             self.rec_stop();
         } else if self.prefs.rec.start_on_audio {
@@ -409,6 +426,9 @@ impl App {
     /// Once per frame: the level and the trigger, the three-hour limit, the on-air log, and
     /// the steps after a recording.
     pub fn poll_rec(&mut self) {
+        if self.rec.saving_on_quit.is_some() {
+            return;
+        }
         let now = self.ctx.input(|i| i.time);
         let prefs_open = now - self.rec.prefs_seen < 0.5;
         let wanted = self.rec_panel_shown() || self.rec.session.is_some() || self.rec.armed || prefs_open;
@@ -728,6 +748,9 @@ fn hms_ms(ms: f64) -> String {
 /// rewritten, and the tag information window.
 pub fn windows(app: &mut App, ctx: &egui::Context) {
     quit_guard(app, ctx);
+    if quit_pending(app) {
+        return;
+    }
     let Some(mut post) = app.rec.posts.pop_front() else { return };
     match post.stage {
         Stage::AskSplit => split_window(app, ctx, &mut post),
@@ -750,12 +773,45 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
 
 /// Quitting while recording (`RekordboxApplication::systemRequestedQuit` 0x10084394c): an
 /// alert with no title and no icon, "Now recording. Quit rekordbox?" (here with recordbox's
-/// name), Yes / No. Yes stops the recording at once (`RecControlPanel::stopRecSync`: the file
-/// is finished, the steps after a recording are not run) and the app quits; No keeps both.
+/// name), Yes / No. Yes stops the recording and waits for the file to finish before closing.
+/// No keeps recording.
 pub const MSG_QUIT: &str = "Now recording. Quit recordbox?";
 
+pub(crate) fn needs_quit_confirmation(app: &App) -> bool {
+    app.rec.recording() && !app.rec.quit_ok
+}
+
+pub(crate) fn quit_pending(app: &App) -> bool {
+    app.rec.quit_ask || app.rec.saving_on_quit.is_some() || app.rec.quit_save_error.is_some()
+}
+
 fn quit_guard(app: &mut App, ctx: &egui::Context) {
-    if ctx.input(|i| i.viewport().close_requested()) && app.rec.recording() && !app.rec.quit_ok {
+    let close_requested = ctx.input(|i| i.viewport().close_requested());
+    if let Some(error) = &app.rec.quit_save_error {
+        let dismissed = egui::Modal::new("recording_quit_save_error".into()).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
+            kit::apply_style(ui);
+            ui.set_max_width(440.0);
+            ui.heading("Recording could not be finalized");
+            ui.label(error);
+            ui.add(btn("Keep recordbox open")).clicked()
+        }).inner;
+        if close_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else if dismissed {
+            app.rec.quit_save_error = None;
+        }
+        return;
+    }
+    if app.rec.saving_on_quit.is_some() {
+        if close_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        finish_recording_on_quit(app, ctx);
+        return;
+    }
+    if close_requested && needs_quit_confirmation(app)
+        && crate::shutdown::active_library_write(app).is_none()
+    {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.rec.quit_ask = true;
     }
@@ -791,15 +847,55 @@ fn quit_guard(app: &mut App, ctx: &egui::Context) {
     match answer {
         Some(0) => {
             app.rec.quit_ask = false;
-            app.rec.quit_ok = true;
-            app.rec_stop();
-            // (Only the file is finished; the questions and the tag window are not shown.)
-            app.rec.posts.clear();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if let Some(session) = app.rec.session.take() {
+                app.rec.armed = false;
+                session.request_stop(rec::engine());
+                app.rec.saving_on_quit = Some(SavingOnQuit { session, started: Instant::now() });
+                ctx.request_repaint();
+            }
         }
         Some(_) => app.rec.quit_ask = false,
         None => {}
     }
+}
+
+fn finish_recording_on_quit(app: &mut App, ctx: &egui::Context) {
+    let Some(saving) = app.rec.saving_on_quit.as_mut() else { return };
+    let Some(result) = saving.session.take_finished() else {
+        egui::Modal::new("saving_recording_on_quit".into()).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
+            kit::apply_style(ui);
+            ui.heading("Saving recording");
+            ui.spinner();
+            ui.label(format!("Waiting for the recording file to finish · {} s", saving.started.elapsed().as_secs()));
+        });
+        return;
+    };
+    let temporary_file = rec::recording_name(&saving.session.wav);
+    app.rec.saving_on_quit = None;
+    app.rec.log.clear();
+    let done = match result {
+        Ok(done) => done,
+        Err(_) => {
+            app.rec.quit_save_error = Some(format!("Check for a partial recording at {}", temporary_file.display()));
+            ctx.request_repaint();
+            return;
+        }
+    };
+    app.rec.last_frames = done.frames;
+    app.rec.last_dropped = done.dropped;
+    if let Some(error) = done.error {
+        let reason = if error == rec::RecError::DiskFull { "The disk ran out of space. " } else { "" };
+        app.rec.quit_save_error = Some(format!("{reason}Check the recording at {}", done.file.display()));
+        ctx.request_repaint();
+        return;
+    }
+    if done.frames == 0 {
+        app.rec.last.clear();
+    }
+    // Quit saves the recording itself. The normal post-processing steps run on Stop.
+    app.rec.posts.clear();
+    app.rec.quit_ok = true;
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
 /// "You can separate the recorded file ..." (`RecAutoTrackSplitComponent`, 580 x 400).

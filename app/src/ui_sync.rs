@@ -14,6 +14,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+const DETAIL_COLUMNS_MIN_WIDTH: f32 = 700.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {
     Import,
@@ -21,7 +23,7 @@ enum Direction {
 }
 
 enum ResultView {
-    Preview(Plan),
+    Preview { plan: Plan, page: ReviewPage },
     Applied(Receipt),
     Recovered(RecoveryFiles),
 }
@@ -297,8 +299,8 @@ impl Review {
         self.recovery = Self::check_recovery(self.desktop.as_deref());
         self.confirm_recovery = false;
         self.outbound = match result {
-            Ok(ResultView::Preview(plan)) => Outbound::Preview {
-                page: ReviewPage::new(selection_links(&plan)),
+            Ok(ResultView::Preview { plan, page }) => Outbound::Preview {
+                page,
                 plan,
                 selected: BTreeSet::new(),
                 confirm: false,
@@ -338,9 +340,9 @@ fn review_style(ui: &mut Ui) {
 
 fn direction_choices(ui: &mut Ui, direction: &mut Option<Direction>, enabled: bool) {
     ui.add_enabled_ui(enabled, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         ui.vertical(|ui| {
             ui.radio_value(direction, Some(Direction::Import), "Import · AlphaTheta Rekordbox → recordbox");
-            ui.add_space(2.0);
             ui.radio_value(direction, Some(Direction::WriteBack), "Write back · recordbox → AlphaTheta Rekordbox");
         });
     });
@@ -370,8 +372,7 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
     let mut close = false;
     let mut import = false;
     let working = importing || review.status().is_some();
-    let selecting = review.direction == Some(Direction::WriteBack) && matches!(review.recovery, Ok(false))
-        && matches!(&review.outbound, Outbound::Preview { plan, confirm: false, .. } if !plan.rows.is_empty());
+    let write_back = review.direction == Some(Direction::WriteBack);
     let size = (ctx.screen_rect().size() - egui::vec2(32.0, 64.0))
         .max(egui::Vec2::splat(1.0)).min(egui::vec2(1040.0, 660.0));
     let mut window = egui::Window::new("Review desktop library sync")
@@ -380,13 +381,13 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
         .resizable(true)
         .default_size(size)
         .min_size(size.min(egui::vec2(340.0, 250.0)))
-        .vscroll(!selecting);
+        .vscroll(!write_back);
     if !working {
         window = window.open(&mut open);
     }
     window.show(ctx, |ui| {
         review_style(ui);
-        if selecting {
+        if write_back {
             let height = ui.available_height();
             let max_details = (height - 185.0).min(height * 0.55).max(40.0);
             egui::TopBottomPanel::top("writeback_library_details")
@@ -400,26 +401,42 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                             review_details(review, ui, library_protected, importing);
                         });
                 });
-            let can_refresh = review.sources.writeback_available() && review.local.is_some();
+            if review.direction != Some(Direction::WriteBack) {
+                return;
+            }
+            let normal_review = matches!(review.recovery, Ok(false));
+            let confirming = matches!(review.outbound, Outbound::Preview { confirm: true, .. });
+            let can_refresh = normal_review && !confirming && !working
+                && review.sources.writeback_available() && review.local.is_some();
+            let can_review_selected = normal_review && !confirming && !library_protected && !working
+                && matches!(&review.outbound, Outbound::Preview { selected, .. } if !selected.is_empty());
+            let preview_label = if matches!(review.outbound, Outbound::Ready) { "Preview changes" } else { "Refresh preview" };
             let mut refresh = false;
-            if let Outbound::Preview { plan, selected, page, confirm, .. } = &mut review.outbound {
-                egui::TopBottomPanel::bottom("writeback_actions").frame(egui::Frame::NONE)
-                    .default_height(ui.spacing().interact_size.y).show_inside(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(!library_protected && !selected.is_empty(), btn("Review selected changes")).clicked() {
+            egui::TopBottomPanel::bottom("writeback_actions").frame(egui::Frame::NONE)
+                .default_height(ui.spacing().interact_size.y).show_inside(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(can_review_selected, btn("Review selected changes")).clicked() {
+                        if let Outbound::Preview { confirm, .. } = &mut review.outbound {
                             *confirm = true;
                         }
-                        refresh = ui.add_enabled(can_refresh, btn("Refresh preview")).clicked();
-                        close = ui.add(btn("Close")).on_hover_text(
-                            "Close this preview. Your edits stay in the active recordbox library."
-                        ).clicked();
-                    });
+                    }
+                    refresh = ui.add_enabled(can_refresh, btn(preview_label).min_size(egui::vec2(132.0, 22.0))).clicked();
+                    close = ui.add_enabled(!working, btn("Close")).on_hover_text(
+                        "Close this review. Your edits stay in the active recordbox library."
+                    ).clicked();
                 });
-                preview_rows(ui, plan, selected, page);
-            }
+            });
             if refresh {
                 start_preview(review, ctx);
             }
+            if let Outbound::Preview { plan, selected, page, confirm: false, .. } = &mut review.outbound {
+                if normal_review && !plan.rows.is_empty() {
+                    preview_rows(ui, plan, selected, page);
+                    return;
+                }
+            }
+            egui::ScrollArea::vertical().id_salt("writeback_messages").auto_shrink(false)
+                .show(ui, |ui| writeback_view(review, ui, library_protected));
             return;
         }
 
@@ -485,12 +502,21 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
             if review.sources.selected != previous {
                 review.media = MediaFolders::default();
             }
-            library_path(ui, "Write to · active recordbox library", local);
+            let selected = review.sources.source();
+            let file = selected.map(|c| c.dir.join("master.db"));
+            library_paths(ui, ("Read from · AlphaTheta Rekordbox library", file.as_deref()),
+                ("Write to · active recordbox library", local));
+            if let Some(source) = selected {
+                ui.label(format!("Source location · {}", source.origin));
+                if source.share != source.dir.join("share") {
+                    library_path(ui, "Analysis folder", Some(&source.share));
+                }
+            }
         }
         Some(Direction::WriteBack) => {
-            library_path(ui, "Read from · active recordbox library", local);
             let standard = review.desktop.as_ref().map(|dir| dir.join("master.db"));
-            library_path(ui, "Write to · original AlphaTheta Rekordbox library", standard.as_deref());
+            library_paths(ui, ("Read from · active recordbox library", local),
+                ("Write to · original AlphaTheta Rekordbox library", standard.as_deref()));
             if review.sources.scan.is_some() {
                 ui.label("Checking the installed desktop library…");
             } else if !review.sources.writeback_available() && !matches!(review.recovery, Ok(true)) {
@@ -500,13 +526,13 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
         }
         None => {
             let import_db = review.sources.source().map(|c| c.dir.join("master.db"));
-            library_path(ui, "AlphaTheta Rekordbox library", import_db.as_deref());
+            library_paths(ui, ("AlphaTheta Rekordbox library", import_db.as_deref()),
+                ("Active recordbox library", local));
             if review.sources.scan.is_some() {
                 ui.label("Looking for AlphaTheta libraries…");
             } else if import_db.is_none() {
                 ui.label("Choose Import to review detected locations or select master.db.");
             }
-            library_path(ui, "Active recordbox library", local);
         }
     }
     if let Err(error) = &review.recovery {
@@ -554,19 +580,22 @@ fn import_source_controls(ui: &mut Ui, sources: &mut ImportSources, enabled: boo
     if let Some(error) = &sources.picker_error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
-    let selected = sources.source();
-    let file = selected.map(|c| c.dir.join("master.db"));
-    library_path(ui, "Read from · AlphaTheta Rekordbox library", file.as_deref());
-    if let Some(source) = selected {
-        ui.label(format!("Source location · {}", source.origin));
-        if source.share != source.dir.join("share") {
-            library_path(ui, "Analysis folder", Some(&source.share));
-        }
+}
+
+fn library_paths(ui: &mut Ui, read: (&str, Option<&Path>), write: (&str, Option<&Path>)) {
+    if ui.available_width() >= DETAIL_COLUMNS_MIN_WIDTH {
+        ui.columns(2, |columns| {
+            library_path(&mut columns[0], read.0, read.1);
+            library_path(&mut columns[1], write.0, write.1);
+        });
+    } else {
+        library_path(ui, read.0, read.1);
+        library_path(ui, write.0, write.1);
     }
 }
 
 fn library_path(ui: &mut Ui, label: &str, path: Option<&Path>) {
-    ui.label(RichText::new(label).strong());
+    ui.add(egui::Label::new(RichText::new(label).strong()).wrap());
     ui.add(
         egui::Label::new(
             path.map(display_library_path)
@@ -732,25 +761,15 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                 },
             );
         }
-    } else if ui
-        .add_enabled(
-            review.sources.writeback_available() && review.local.is_some(),
-            btn(if matches!(review.outbound, Outbound::Ready) {
-                "Preview changes"
-            } else {
-                "Refresh preview"
-            }),
-        )
-        .clicked()
-    {
-        start_preview(review, ui.ctx());
     }
 }
 
 fn start_preview(review: &mut Review, ctx: &Context) {
     review.start(ctx, "Comparing recordbox edits with the desktop library…", false, |local, desktop| {
         verify_standard_source(desktop)?;
-        writeback::preview(local, desktop).map(ResultView::Preview)
+        let plan = writeback::preview(local, desktop)?;
+        let page = ReviewPage::new(selection_links(&plan));
+        Ok(ResultView::Preview { plan, page })
     });
 }
 

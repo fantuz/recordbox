@@ -24,7 +24,7 @@ fn root_frame(gui: &mut Gui) {
 #[test]
 fn a_parked_deck_keeps_receiving_stems_as_modes_and_library_windows_change() -> Result<()> {
     isolated("modes::a_parked_deck_keeps_receiving_stems_as_modes_and_library_windows_change", |dir| {
-        let mut gui = Gui { app: open_app(), pending_docked_size: None };
+        let mut gui = Gui { app: open_app(), pending_docked_size: None, shutdown: Default::default() };
         let app = &mut gui.app;
         app.prefs.stems_auto_download = false;
         let (id, _) = track(app, dir, "deck-four.wav")?;

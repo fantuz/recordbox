@@ -536,6 +536,23 @@ impl App {
         }
     }
 
+    /// Ask the CLI to reap its children and let the quit UI wait for it between frames.
+    pub(crate) fn stop_lookup_for_close(&mut self) -> bool {
+        let e = &mut self.match_enrichment;
+        let Some(worker) = &mut e.worker else { return false };
+        worker.stop();
+        e.pending_save = None;
+        if worker.thread.is_finished() {
+            e.worker.take();
+            e.status = "OneTagger lookup stopped.".into();
+            false
+        } else {
+            worker.discarded = true;
+            e.status = "Stopping OneTagger lookup…".into();
+            true
+        }
+    }
+
     pub(crate) fn queue_match_enrichment(&mut self, ids: &[i64], cli: &Path, providers: &[Provider], approved: &HashMap<i64, LookupChoice>) {
         if let Some(worker) = &self.match_enrichment.worker {
             self.toast(if worker.discarded { "The previous lookup is stopping. Try again in a moment." }
@@ -656,6 +673,9 @@ impl App {
         if worker.discarded {
             if worker.thread.is_finished() {
                 self.match_enrichment.worker.take();
+                if !self.match_enrichment.status.is_empty() {
+                    self.match_enrichment.status = "OneTagger lookup stopped.".into();
+                }
             } else {
                 self.ctx.request_repaint_after(SAVE_RETRY);
             }

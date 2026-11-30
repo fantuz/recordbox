@@ -575,6 +575,10 @@ pub fn shot_view(app: &mut App, name: &str) -> bool {
 
 /// Poll editor jobs and queued menu actions once per application frame. Only the main
 /// window handles a request to quit; closing the detached browser reattaches it.
+pub(crate) fn needs_quit_confirmation(app: &App) -> bool {
+    is_edit(app) && !app.edit.quit_ok && app.edit.project.as_ref().is_some_and(|p| p.session.modified())
+}
+
 pub fn frame(app: &mut App, ctx: &egui::Context) {
     app.edit.map.rects.clear();
     poll_loading(app);
@@ -594,7 +598,9 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         e.muted = m;
     }
     // The window's close button: ask about unsaved changes first.
-    if ctx.input(|i| i.viewport().close_requested()) && !app.edit.quit_ok && app.edit.project.as_ref().map(|p| p.session.modified()).unwrap_or(false) {
+    if ctx.input(|i| i.viewport().close_requested()) && needs_quit_confirmation(app)
+        && crate::shutdown::active_library_write(app).is_none()
+    {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.edit.modal = Some(Modal::SavePrompt(Pending::Quit));
     }
