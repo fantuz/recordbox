@@ -50,8 +50,26 @@ pub(in crate::rbimport) fn read_optional(vendor: &Path, relative: &str) -> Resul
         bytes.len() as u64 == meta.len(),
         "Settings file changed during inspection"
     );
-    let text = String::from_utf8(bytes).context("Unreadable settings encoding")?;
-    Ok(Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()))
+    let text = if relative.ends_with(".settings")
+        && (bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
+    {
+        ensure!(bytes.len() % 2 == 0, "Incomplete UTF-16 settings file");
+        let little = bytes[0] == 0xff;
+        std::char::decode_utf16(bytes[2..].chunks_exact(2).map(|p| {
+            if little {
+                u16::from_le_bytes([p[0], p[1]])
+            } else {
+                u16::from_be_bytes([p[0], p[1]])
+            }
+        }))
+        .collect::<std::result::Result<String, _>>()
+        .context("Unreadable UTF-16 settings encoding")?
+    } else {
+        String::from_utf8(bytes).context("Unreadable settings encoding")?
+    };
+    Ok(Some(
+        text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
+    ))
 }
 
 pub(in crate::rbimport) fn xml_directories(text: &str) -> Result<Vec<String>> {

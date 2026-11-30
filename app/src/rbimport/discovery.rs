@@ -24,17 +24,12 @@ pub(crate) struct Discovery {
 
 impl Discovery {
     fn add(&mut self, candidate: Candidate) -> usize {
-        if let Some(i) = self
-            .candidates
-            .iter()
-            .position(|c| c.dir == candidate.dir)
-        {
+        if let Some(i) = self.candidates.iter().position(|c| c.dir == candidate.dir) {
             return i;
         }
         self.candidates.push(candidate);
         self.candidates.len() - 1
     }
-
 }
 
 const MISSING: &str = "No AlphaTheta desktop master.db was found. Choose the local master.db or connect its drive. For Dropbox or Google Drive, make the database and its WAL available offline first.";
@@ -312,7 +307,7 @@ impl Search<'_> {
             || "rekordboxAgent/storage/options.json".to_owned(),
             |f| format!("{f}/rekordbox3.settings"),
         );
-        if plain_entry(vendor)?.is_none() {
+        if plain_entry(&vendor.join(&relative))?.is_none() {
             return Ok(());
         }
         let Some(text) = read_optional(vendor, &relative)? else {
@@ -326,6 +321,10 @@ impl Search<'_> {
         } else {
             agent_paths(&text)?
         };
+        ensure!(
+            paths.len() <= 64,
+            "Too many distinct location settings to inspect automatically"
+        );
         let origin = format!("Location from {}", vendor.join(relative).display());
         let mut share = None;
         let mut databases = Vec::new();
@@ -420,7 +419,11 @@ fn discover_in(
 }
 
 pub(crate) fn discover_installed() -> Discovery {
-    discover_in(&profile_roots(), dirs::home_dir().as_deref(), &cloud::roots())
+    discover_in(
+        &profile_roots(),
+        dirs::home_dir().as_deref(),
+        &cloud::roots(),
+    )
 }
 
 pub(crate) fn discover() -> Discovery {
@@ -531,6 +534,33 @@ mod tests {
         let result = discover_in(&[library.join("Pioneer"), settings_dir], None, &[]);
         assert_eq!(result.candidates.len(), 2);
         assert_eq!(result.candidates[result.selected.unwrap()].dir, current);
+        Ok(())
+    }
+
+    #[test]
+    fn utf16_xml_locations_preserve_unicode_and_endianness() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let vendor = tmp.path().join("Pioneer");
+        let current = fixture(&tmp.path().join("曲"))?;
+        settings(&vendor, "rekordbox", &current)?;
+        let file = vendor.join("rekordbox/rekordbox3.settings");
+        let original = fs::read_to_string(&file)?;
+        for little in [true, false] {
+            let encoded: Vec<u8> = std::iter::once(0xfeff)
+                .chain(original.encode_utf16())
+                .flat_map(|ch| {
+                    if little {
+                        ch.to_le_bytes()
+                    } else {
+                        ch.to_be_bytes()
+                    }
+                })
+                .collect();
+            fs::write(&file, &encoded)?;
+            let result = discover_in(std::slice::from_ref(&vendor), None, &[]);
+            assert_eq!(result.candidates[result.selected.unwrap()].dir, current);
+            assert_eq!(fs::read(&file)?, encoded);
+        }
         Ok(())
     }
 

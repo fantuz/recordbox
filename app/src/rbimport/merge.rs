@@ -1,5 +1,5 @@
 //! Apply one validated desktop snapshot to Recordbox's private collection.
-use super::RbLibrary;
+use super::{ImportSource, RbLibrary};
 use crate::db::Db;
 use crate::model::{NodeKind, Track};
 use anyhow::{Context, Result};
@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) struct Summary {
     pub added: usize,
+    pub added_ids: Vec<i64>,
     pub updated: usize,
     pub first: bool,
 }
@@ -16,6 +17,64 @@ fn setting_json<T: serde::de::DeserializeOwned + Default>(db: &Db, name: &str) -
         Some(json) => serde_json::from_str(&json).with_context(|| format!("reading {name}")),
         None => Ok(T::default()),
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TrackFingerprint {
+    path: String,
+    uuid: Option<String>,
+    stamp: String,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ImportHistory {
+    source: Option<ImportSource>,
+    tracks: HashMap<String, TrackFingerprint>,
+}
+
+fn import_history(
+    db: &Db,
+    lib: &RbLibrary,
+    writeback_source: Option<&str>,
+) -> Result<ImportHistory> {
+    let mut history = ImportHistory {
+        source: lib.import_source.clone(),
+        tracks: HashMap::new(),
+    };
+    if let Some(json) = db.setting_checked("rb_import_history")? {
+        let saved: ImportHistory =
+            serde_json::from_str(&json).context("reading rb_import_history")?;
+        if history.source.is_some() && saved.source == history.source {
+            return Ok(saved);
+        }
+    } else if let Some(source) = writeback_source {
+        // Older versions stored content IDs without the originating database or audio
+        // path. Carry over only rows whose native baseline proves that association.
+        let mut legacy: HashMap<String, String> = setting_json(db, "rb_sync_fingerprints")?;
+        if !legacy.is_empty() {
+            let mut stmt = db.conn.prepare(
+                "SELECT native_id, MIN(path), MIN(uuid) FROM native_edit_baseline WHERE source=?1
+                 GROUP BY native_id HAVING COUNT(DISTINCT path)=1 AND COUNT(DISTINCT uuid)=1",
+            )?;
+            let rows = stmt.query_map([source], |r| {
+                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            for row in rows {
+                let (id, path, uuid) = row?;
+                if let Some(stamp) = legacy.remove(&id) {
+                    history.tracks.insert(
+                        id,
+                        TrackFingerprint {
+                            path,
+                            uuid: Some(uuid),
+                            stamp,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    Ok(history)
 }
 
 pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
@@ -42,8 +101,9 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
             lib.tracks.len(), lib.tracks.len() + lib.not_local
         );
     }
-    let mut seen: HashMap<String, String> = setting_json(db, "rb_sync_fingerprints")?;
-    let first = seen.is_empty();
+    let source = lib.source.as_ref().map(serde_json::to_string).transpose()?;
+    let mut history = import_history(db, lib, source.as_deref())?;
+    let first = history.tracks.is_empty();
     // My Tag categories and tags, matched by name.
     let mut tag_id: HashMap<(String, String), i64> = HashMap::new();
     let mut rb_tag_ids: HashSet<i64> = HashSet::new();
@@ -62,7 +122,8 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
             rb_tag_ids.insert(tid);
         }
     }
-    let (mut added, mut updated) = (0, 0);
+    let mut added_ids = Vec::new();
+    let mut updated = 0;
     let mut idmap: HashMap<String, i64> = HashMap::new();
     // Where rekordbox's own analysis of each audio file lives (used by the USB export).
     let mut rb_anlz: HashMap<String, String> = setting_json(db, "rb_anlz")?;
@@ -74,7 +135,6 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
         }
     }
     db.set_setting_checked("rb_anlz", &serde_json::to_string(&rb_anlz)?)?;
-    let source = lib.source.as_ref().map(serde_json::to_string).transpose()?;
     let mut unique = HashSet::new();
     let duplicated: HashSet<_> = lib
         .tracks
@@ -89,9 +149,12 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
             continue;
         }
         // known: synced before; changed: rekordbox edited it since the last sync.
-        let changed = seen
-            .get(&rt.rb_id)
-            .is_some_and(|previous| previous != &rt.fingerprint);
+        let uuid = rt.native.as_ref().map(|n| n.uuid.as_str());
+        let changed = history.tracks.get(&rt.rb_id).is_some_and(|previous| {
+            previous.path == rt.xt.track.path
+                && previous.uuid.as_deref() == uuid
+                && previous.stamp != rt.fingerprint
+        }) && !duplicated.contains(rt.xt.track.path.as_str());
         let mut existing = db.track_at_path(&rt.xt.track.path)?;
         // Libraries synced before the key's spelling was kept: fill it in once, where the
         // stored key is still rekordbox's own (not analysed over or chosen by the user).
@@ -118,7 +181,7 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
                     }
                 }
                 let id = db.insert_track(&t)?;
-                added += 1;
+                added_ids.push(id);
                 (id, true)
             }
             Some(t) => (t.id, false),
@@ -213,10 +276,23 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
             db.conn
                 .execute("DELETE FROM native_edit_baseline WHERE track_id=?1", [id])?;
         }
-        seen.insert(rt.rb_id.clone(), rt.fingerprint.clone());
+        if duplicated.contains(rt.xt.track.path.as_str()) {
+            history.tracks.remove(&rt.rb_id);
+        } else {
+            history.tracks.insert(
+                rt.rb_id.clone(),
+                TrackFingerprint {
+                    path: rt.xt.track.path.clone(),
+                    uuid: uuid.map(str::to_owned),
+                    stamp: rt.fingerprint.clone(),
+                },
+            );
+        }
         idmap.insert(rt.rb_id.clone(), id);
     }
-    db.set_setting_checked("rb_sync_fingerprints", &serde_json::to_string(&seen)?)?;
+    db.set_setting_checked("rb_import_history", &serde_json::to_string(&history)?)?;
+    db.conn
+        .execute("DELETE FROM settings WHERE key='rb_sync_fingerprints'", [])?;
     // Playlists: rebuild the mirrored folder.
     if let Some(old) = db.setting_checked("rb_folder_id")? {
         let old: i64 = old
@@ -286,7 +362,8 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
     }
     tx.commit()?;
     Ok(Summary {
-        added,
+        added: added_ids.len(),
+        added_ids,
         updated,
         first,
     })
@@ -328,6 +405,10 @@ mod tests {
             extra: Default::default(),
         };
         RbLibrary {
+            import_source: Some(ImportSource {
+                database: "/fixture/desktop/master.db".into(),
+                cipher_salt: Some([1; 16]),
+            }),
             source: None,
             tracks: vec![RbTrack {
                 rb_id: "7".into(),
@@ -348,9 +429,103 @@ mod tests {
             tag_categories: vec![],
             not_local: 0,
             remapped: 0,
+            missing_examples: Vec::new(),
             smart_lists: 0,
             histories: vec![],
         }
+    }
+
+    #[test]
+    fn switching_databases_establishes_a_new_baseline_for_shared_audio() -> Result<()> {
+        for (other_path, other_salt, stamp) in [
+            ("/other/master.db", Some([1; 16]), "v2"),
+            ("/fixture/desktop/master.db", Some([2; 16]), "v2"),
+            ("/other/master.db", None, "v1"),
+        ] {
+            let db = Db::open(Path::new(":memory:"))?;
+            let mut original = library("v1", "Library A");
+            if other_salt.is_none() {
+                original.import_source.as_mut().unwrap().cipher_salt = None;
+            }
+            let first = apply(&db, &original)?;
+            let id = first.added_ids[0];
+            let mut local = db.track(id).unwrap();
+            local.title = "My local title".into();
+            db.update_track(&local)?;
+            let mut cues = db.cues(id)?;
+            cues[0].comment = "My local cue".into();
+            db.replace_cues(id, &cues)?;
+            db.save_grid(id, &BeatGrid::constant(0.75, 120.0, 1))?;
+
+            let mut other = library(stamp, "Library B");
+            other.import_source = Some(ImportSource {
+                database: other_path.into(),
+                cipher_salt: other_salt,
+            });
+            let switched = apply(&db, &other)?;
+            assert!(switched.first && switched.added_ids.is_empty());
+            assert_eq!(switched.updated, 0);
+            assert_eq!(db.track(id).unwrap().title, "My local title");
+            assert_eq!(db.cues(id)?[0].comment, "My local cue");
+            assert_eq!(
+                db.grid_checked(id)?.unwrap(),
+                BeatGrid::constant(0.75, 120.0, 1)
+            );
+            other.tracks[0].fingerprint = "edited in B".into();
+            assert_eq!(apply(&db, &other)?.updated, 1);
+            assert_eq!(db.track(id).unwrap().title, "Library B");
+            assert_eq!(apply(&db, &original)?.updated, 0);
+            assert_eq!(db.track(id).unwrap().title, "Library B");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_fingerprints_only_follow_the_proven_database_path_and_uuid() -> Result<()> {
+        let new_uuid = "b75305d7-74ab-4c94-ad6d-ef535274c604";
+        for (same_source, same_path, same_uuid) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let db = Db::open(Path::new(":memory:"))?;
+            let mut lib = library("new", "Rekordbox edit");
+            lib.source = Some(serde_json::from_value(serde_json::json!({
+                "folder": "/fixture/desktop", "salt": "synthetic"
+            }))?);
+            lib.tracks[0].native = super::super::writeback::ImportTrack::from_row(
+                &HashMap::from([("UUID".into(), rusqlite::types::Value::Text(new_uuid.into()))]),
+                None,
+                "",
+                None,
+            );
+            let mut local = lib.tracks[0].xt.track.clone();
+            local.title = "My edit".into();
+            let id = db.insert_track(&local)?;
+            let source = if same_source {
+                serde_json::to_string(&lib.source)?
+            } else {
+                "other".into()
+            };
+            db.conn.execute(
+                "INSERT INTO native_edit_baseline(track_id,field,source,native_id,uuid,path,value,proof)
+                 VALUES (?1,'Rating',?2,'7',?3,?4,'2','2')",
+                rusqlite::params![id, source, if same_uuid {new_uuid} else {"old identity"},
+                    if same_path { &local.path } else { "/elsewhere.wav" }],
+            )?;
+            db.set_setting_checked("rb_sync_fingerprints", r#"{"7":"old"}"#)?;
+            let proven = same_source && same_path && same_uuid;
+            assert_eq!(apply(&db, &lib)?.updated, usize::from(proven));
+            assert_eq!(
+                db.track(id).unwrap().title,
+                if proven { "Rekordbox edit" } else { "My edit" }
+            );
+            assert!(db.setting("rb_sync_fingerprints").is_none());
+            lib.tracks[0].fingerprint = "newer".into();
+            assert_eq!(apply(&db, &lib)?.updated, 1);
+        }
+        Ok(())
     }
 
     #[test]
@@ -441,6 +616,7 @@ mod tests {
             [
                 "rb_folder_id",
                 "rb_sync_fingerprints",
+                "rb_import_history",
                 "rb_anlz",
                 "rb_removed_paths",
             ]

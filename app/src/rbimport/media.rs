@@ -2,6 +2,7 @@
 use super::discovery::{cloud, plain_entry};
 use anyhow::{ensure, Context, Result};
 use std::borrow::Cow;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -88,7 +89,10 @@ impl MediaMapping {
 }
 
 fn windows_filename(s: &str) -> bool {
-    if s.ends_with(['.', ' ']) || s.contains(['<', '>', '"', '|', '?', '*']) {
+    if s.ends_with(['.', ' '])
+        || s.contains([':', '<', '>', '"', '|', '?', '*'])
+        || s.chars().any(char::is_control)
+    {
         return false;
     }
     let stem = s
@@ -144,6 +148,84 @@ fn corroborates(current: &str, previous: &str) -> bool {
     })
 }
 
+// Only an exact audio reference from the collection may touch a mounted network
+// drive or UNC share. Database discovery and mapping destinations stay local.
+fn native_audio_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let mut parts = path.components();
+        let Some(Component::Prefix(p)) = parts.next() else {
+            return false;
+        };
+        let supported = match p.kind() {
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+            Prefix::UNC(host, share) | Prefix::VerbatimUNC(host, share) => [host, share]
+                .iter()
+                .all(|s| s.to_str().is_some_and(windows_filename)),
+            _ => false,
+        };
+        supported
+            && parts.all(|p| match p {
+                Component::Normal(s) => s.to_str().is_some_and(windows_filename),
+                Component::RootDir | Component::CurDir | Component::ParentDir => true,
+                _ => false,
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        cloud::local_drive(path)
+    }
+}
+
+// Check metadata from the volume root down. Stop at a dataless directory before
+// looking up its children. Resolve ordinary symlinks first so the target and
+// its ancestors receive the same checks, even when the track lives on a NAS.
+fn available_native(path: &Path, links_left: u8) -> bool {
+    if !native_audio_path(path) {
+        return false;
+    }
+    for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if !part.is_absolute() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(part) else {
+            return false;
+        };
+        if cloud::is_online_only_metadata(&meta) {
+            return false;
+        }
+        if meta.file_type().is_symlink() {
+            let Some(budget) = links_left.checked_sub(1) else {
+                return false;
+            };
+            let (Ok(target), Some(parent), Ok(suffix)) =
+                (fs::read_link(part), part.parent(), path.strip_prefix(part))
+            else {
+                return false;
+            };
+            let mut resolved = parent.join(target);
+            if !suffix.as_os_str().is_empty() {
+                resolved.push(suffix);
+            }
+            return available_native(&resolved, budget);
+        }
+        if cloud::redirected(part, &meta) {
+            return false;
+        }
+        if part == path {
+            return meta.is_file();
+        }
+        if !meta.is_dir() {
+            return false;
+        }
+    }
+    false
+}
+
 pub(crate) fn resolve(
     recorded: &str,
     original: Option<&str>,
@@ -151,26 +233,11 @@ pub(crate) fn resolve(
     mapping: Option<&MediaMapping>,
 ) -> Option<ResolvedMedia> {
     let native = Path::new(recorded);
-    if native.is_absolute()
-        && !native.components().any(|c| c == Component::ParentDir)
-        && cloud::local_drive(native)
-    {
-        // Preserve the source spelling used as the existing collection's key.
-        // Local Unix symlinks are common in music libraries; also check the
-        // resolved target for online-only files before allowing a later read.
-        let available = cloud::is_local_file(native);
-        #[cfg(unix)]
-        let available = available
-            || (!cloud::online_only(native)
-                && native
-                    .canonicalize()
-                    .is_ok_and(|p| p != native && cloud::is_local_file(&p)));
-        if available {
-            return Some(ResolvedMedia {
-                path: native.to_owned(),
-                remapped: false,
-            });
-        }
+    if !native.components().any(|c| c == Component::ParentDir) && available_native(native, 16) {
+        return Some(ResolvedMedia {
+            path: native.to_owned(),
+            remapped: false,
+        });
     }
     let mapping = mapping?;
     let path = mapping.translate(recorded, expected_bytes).or_else(|| {
@@ -187,6 +254,21 @@ pub(crate) fn resolve(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(windows)]
+    #[test]
+    fn exact_network_audio_is_supported_without_scanning_a_share() {
+        assert!(native_audio_path(Path::new(
+            r"\\music-server\sets\House\Été.wav"
+        )));
+        assert!(native_audio_path(Path::new(r"Z:\House\Été.wav")));
+        assert!(!native_audio_path(Path::new(r"\\.\pipe\stream")));
+        assert!(!native_audio_path(Path::new(
+            r"\\music-server\sets\NUL.wav"
+        )));
+        assert!(!native_audio_path(Path::new(r"Z:\House\Mix.wav:alternate")));
+        assert!(source_path(r"\\music-server\sets\House").is_none());
+    }
 
     #[test]
     fn maps_complete_foreign_folder_into_an_explicit_local_account() -> Result<()> {
@@ -285,6 +367,12 @@ mod tests {
                 .unwrap()
                 .remapped
         );
+        let cyclic = parent.join("cyclic");
+        std::os::unix::fs::symlink("cyclic", &cyclic)?;
+        assert!(!available_native(&cyclic, 16));
+        let linked_dir = parent.join("linked");
+        std::os::unix::fs::symlink("Dropbox", &linked_dir)?;
+        assert!(available_native(&linked_dir.join("link.wav"), 16));
         Ok(())
     }
 }

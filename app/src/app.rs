@@ -2090,7 +2090,8 @@ impl App {
         if let Some(discovery) = discovery.as_ref().filter(|_| rb_source.is_none()) {
             app.rb_import_report = Some(discovery.message.clone());
         }
-        if private_tracks_readable && app.tracks.is_empty() && app.db.setting("demo_added").is_none() && (rb_source.is_none() || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err())) {
+        let has_desktop_candidate = discovery.as_ref().is_some_and(|d| !d.candidates.is_empty());
+        if private_tracks_readable && app.tracks.is_empty() && app.db.setting("demo_added").is_none() && (!has_desktop_candidate || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err())) {
             app.db.set_setting("demo_added", "1");
             let files = crate::demo::ensure_demo_files();
             for f in files {
@@ -2528,7 +2529,8 @@ impl App {
         let mut replaced: Vec<i64> = vec![];
         let stamps = self.db.media_stamps();
         for t in self.tracks.iter_mut() {
-            let meta = std::fs::metadata(&t.path).ok();
+            let meta = std::fs::metadata(&t.path).ok()
+                .filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m));
             t.missing = meta.is_none();
             if queued.contains(&t.id) {
                 t.analyzed = 3;
@@ -3840,13 +3842,16 @@ impl App {
         };
         let source = job.source.clone();
         self.rb_job = None;
+        let locations = result.as_ref().ok().filter(|lib| !lib.missing_examples.is_empty())
+            .map(|lib| format!("\nUnavailable recorded locations\n{}", lib.missing_examples.join("\n")))
+            .unwrap_or_default();
         match result.and_then(|lib| self.apply_rekordbox(lib)) {
             Ok(summary) => {
-                self.rb_import_report = Some(format!("{source}\n{summary}"));
+                self.rb_import_report = Some(format!("{source}\n{summary}{locations}"));
                 self.toast(summary);
             }
             Err(e) => {
-                self.rb_import_report = Some(format!("{source}\n{e:#}"));
+                self.rb_import_report = Some(format!("{source}\n{e:#}{locations}"));
                 self.toast_err(format!("Desktop import: {e:#}"));
             }
         }
@@ -3866,27 +3871,25 @@ impl App {
             }
             self.refresh_cue_counts(t);
         }
-        let mut msg = if first {
-            format!("Loaded your rekordbox library: {added} tracks, with cues, grids, My Tags and playlists. rekordbox's own files were not changed.")
-        } else if added + updated > 0 {
-            format!("Synced from rekordbox: {added} new, {updated} updated.")
-        } else {
-            "Sync complete. No new or updated tracks.".to_string()
-        };
+        let active = lib.tracks.len() + lib.not_local;
+        let mut msg = format!(
+            "{active} active tracks in the source, {} with locally available audio. {added} added, {updated} updated in recordbox.",
+            lib.tracks.len()
+        );
         if lib.not_local > 0 {
-            msg.push_str(&format!(" {} track(s) without an accessible local file were left out.", lib.not_local));
+            msg.push_str(&format!(" {} unavailable. Review the recorded music locations in desktop library sync.", lib.not_local));
         }
         if first && lib.smart_lists > 0 {
-            msg.push_str(&format!(" {} intelligent playlist(s) use a condition recordbox doesn't have and were not copied.", lib.smart_lists));
+            msg.push_str(&format!(" {} intelligent playlists use an unsupported condition and were skipped.", lib.smart_lists));
         }
-        let active = lib.tracks.len() + lib.not_local;
-        msg = format!("{active} active tracks in the source, {} with locally available audio. {msg}", lib.tracks.len());
         if lib.remapped > 0 {
             msg.push_str(&format!(" {} matched using the selected music folder.", lib.remapped));
         }
         if added > 0 && self.prefs.auto_analysis {
             // Waveforms and loudness are Recordbox's own; grids and keys from rekordbox are kept.
-            let todo: Vec<i64> = self.tracks.iter().filter(|t| t.analyzed == 0 && !t.missing).map(|t| t.id).collect();
+            let todo: Vec<i64> = result.added_ids.into_iter()
+                .filter(|id| self.index.get(id).is_some_and(|&i| self.tracks[i].analyzed == 0 && !self.tracks[i].missing))
+                .collect();
             self.analyze(&todo, false);
         }
         Ok(msg)

@@ -221,6 +221,7 @@ mod snapshot_tests {
             let mapping = media::MediaMapping::new(r"C:\Users\Other\Dropbox\Music", music.clone())?;
             let lib = load_selected(&source, &dir.join("snapshots"), Some(&mapping))?;
             assert_eq!((lib.tracks.len(), lib.not_local, lib.remapped), (1, 1, 1));
+            assert_eq!(lib.missing_examples, ["/Music/Sets/Offline.wav"]);
             assert_eq!(Path::new(&lib.tracks[0].xt.track.path), song);
             assert!(lib.tracks[0].native.is_none());
             assert_eq!(bytes()?, before);
@@ -351,7 +352,16 @@ pub struct RbTrack {
     pub anlz_base: Option<std::path::PathBuf>,
 }
 
+/// Import comparisons also need an identity for plaintext and relocated libraries,
+/// which are intentionally ineligible for native writeback.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ImportSource {
+    database: PathBuf,
+    cipher_salt: Option<[u8; 16]>,
+}
+
 pub struct RbLibrary {
+    import_source: Option<ImportSource>,
     source: Option<writeback::Source>,
     pub tracks: Vec<RbTrack>,
     /// Playlist tree; `track_keys` are rekordbox content IDs in playlist order.
@@ -362,6 +372,7 @@ pub struct RbLibrary {
     pub not_local: usize,
     /// Tracks matched under the local music folder explicitly chosen for this import.
     pub remapped: usize,
+    pub missing_examples: Vec<String>,
     /// Intelligent playlists that use a condition Recordbox has no equivalent for (not copied).
     pub smart_lists: usize,
     /// Play histories (rekordbox's Histories tree); `track_keys` are content IDs.
@@ -972,6 +983,7 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
     let mut tracks = vec![];
     let mut not_local = 0;
     let mut remapped = 0;
+    let mut missing_examples = Vec::new();
     for r in rows(c, "SELECT * FROM djmdContent WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)")? {
         let rb_id = text(r["ID"].clone());
         let recorded = text(r["FolderPath"].clone());
@@ -979,6 +991,22 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
         let expected_bytes = r.get("FileSize").and_then(|v| u64::try_from(int(v)).ok()).unwrap_or(0);
         let Some(audio) = media::resolve(&recorded, original.as_deref(), expected_bytes, mapping) else {
             not_local += 1;
+            if missing_examples.len() < 3 {
+                let path_label = |path: &str| {
+                    let absolute = path.starts_with('/') || path.starts_with(r"\\")
+                        || (path.as_bytes().get(1) == Some(&b':') && matches!(path.as_bytes().get(2), Some(b'/' | b'\\')));
+                    (absolute && !path.contains("://") && !path.chars().any(char::is_control))
+                        .then(|| path.chars().take(260).collect::<String>())
+                };
+                if let Some(mut example) = path_label(&recorded) {
+                    if let Some(old) = original.as_deref().filter(|p| *p != recorded).and_then(path_label) {
+                        example.push_str(&format!(" (original: {old})"));
+                    }
+                    if !missing_examples.contains(&example) {
+                        missing_examples.push(example);
+                    }
+                }
+            }
             continue;
         };
         remapped += usize::from(audio.remapped);
@@ -1104,12 +1132,14 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
     };
     smart_lists += cx.smart;
     Ok(RbLibrary {
+        import_source: None,
         source: None,
         tracks,
         playlists,
         tag_categories: tag_categories.into_iter().map(|(_, n, t)| (n, t)).collect(),
         not_local,
         remapped,
+        missing_examples,
         smart_lists,
         histories,
     })
@@ -1144,6 +1174,10 @@ fn read_source(src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media
     let encrypted = &header != b"SQLite format 3\0";
     let c = open_checked_snapshot(&copy, encrypted)?;
     let mut library = read_mapped_library(&c, share, mapping)?;
+    library.import_source = Some(ImportSource {
+        database: src.join("master.db").canonicalize()?,
+        cipher_salt: encrypted.then_some(header),
+    });
     anyhow::ensure!(!writeback::pending(src)?, "Native recovery became pending during import; try again after recovery");
     if encrypted && share == src.join("share") {
         library.source = writeback::Source::read(&c, src).ok();

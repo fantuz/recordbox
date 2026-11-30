@@ -113,7 +113,7 @@ impl Edit {
 }
 
 pub(super) struct ImportTrack {
-    uuid: String,
+    pub(super) uuid: String,
     rating: Option<(i64, String)>,
     bpm: Option<(i64, String)>,
     key_id: Option<String>,
