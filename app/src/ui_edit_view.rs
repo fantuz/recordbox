@@ -1341,9 +1341,12 @@ fn modals(app: &mut App, ctx: &egui::Context) {
                     save_project(app, false, Some(what));
                 }
                 Some(1) => {
-                    // The changes are dropped: nothing asks again on the way out.
-                    if let Some(p) = app.edit.project.as_mut() {
-                        p.session.mark_saved();
+                    // A later recording or library error can keep the app open after a quit approval.
+                    // Preserve the editor's unsaved state until the window actually closes.
+                    if !matches!(&what, Pending::Quit) {
+                        if let Some(p) = app.edit.project.as_mut() {
+                            p.session.mark_saved();
+                        }
                     }
                     run_pending(app, what);
                 }

@@ -809,7 +809,7 @@ fn quit_guard(app: &mut App, ctx: &egui::Context) {
         finish_recording_on_quit(app, ctx);
         return;
     }
-    if close_requested && needs_quit_confirmation(app)
+    if close_requested && needs_quit_confirmation(app) && !crate::ui_edit::needs_quit_confirmation(app)
         && crate::shutdown::active_library_write(app).is_none()
     {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -854,7 +854,10 @@ fn quit_guard(app: &mut App, ctx: &egui::Context) {
                 ctx.request_repaint();
             }
         }
-        Some(_) => app.rec.quit_ask = false,
+        Some(_) => {
+            app.rec.quit_ask = false;
+            app.edit.quit_ok = false;
+        }
         None => {}
     }
 }
@@ -876,6 +879,7 @@ fn finish_recording_on_quit(app: &mut App, ctx: &egui::Context) {
     let done = match result {
         Ok(done) => done,
         Err(_) => {
+            app.edit.quit_ok = false;
             app.rec.quit_save_error = Some(format!("Check for a partial recording at {}", temporary_file.display()));
             ctx.request_repaint();
             return;
@@ -884,6 +888,7 @@ fn finish_recording_on_quit(app: &mut App, ctx: &egui::Context) {
     app.rec.last_frames = done.frames;
     app.rec.last_dropped = done.dropped;
     if let Some(error) = done.error {
+        app.edit.quit_ok = false;
         let reason = if error == rec::RecError::DiskFull { "The disk ran out of space. " } else { "" };
         app.rec.quit_save_error = Some(format!("{reason}Check the recording at {}", done.file.display()));
         ctx.request_repaint();

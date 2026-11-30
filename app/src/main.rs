@@ -370,6 +370,24 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shutdown.begin(&mut self.app, ctx);
         if self.shutdown.service(&mut self.app, ctx) {
+            if let Some(window) = &self.app.library_window {
+                let reattach = ctx.show_viewport_immediate(
+                    DetachedLibrary::id(), window.builder.clone(), |child, class| {
+                        if class == egui::ViewportClass::Embedded || child.input(|i| i.viewport().close_requested()) {
+                            return true;
+                        }
+                        egui::CentralPanel::default().show(child, |ui| {
+                            ui.label("Shutdown progress is in the main window.");
+                        });
+                        false
+                    },
+                );
+                if reattach {
+                    if let Some(window) = self.app.library_window.take() {
+                        self.pending_docked_size = window.reattach(ctx);
+                    }
+                }
+            }
             return;
         }
         let bench_t0 = std::time::Instant::now();
@@ -531,7 +549,10 @@ impl eframe::App for Gui {
         step!(cue_tools::windows(app, ctx));
         step!(ui_midi::window(app, ctx));
         step!(ui_rec::windows(app, ctx));
-        self.shutdown.show_write_wait(app, ctx);
+        // A naturally completed recording can remove the close guard during this frame.
+        if !self.shutdown.show_write_wait(app, ctx) {
+            self.shutdown.begin(app, ctx);
+        }
         ui_feel::end_frame(app, ctx);
 
         if app.analysis_total > 0 || app.importing.is_some() || app.export_job.is_some() {

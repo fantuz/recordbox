@@ -85,13 +85,17 @@ impl Shutdown {
                 && !crate::ui_rec::needs_quit_confirmation(app)
                 && !crate::ui_rec::quit_pending(app)
             {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.phase = Phase::StoppingLookup(Instant::now());
+                ctx.request_repaint();
             }
         }
     }
 
-    pub(crate) fn show_write_wait(&mut self, app: &App, ctx: &egui::Context) {
-        let Some(since) = self.write_wait else { return };
+    pub(crate) fn show_write_wait(&mut self, app: &App, ctx: &egui::Context) -> bool {
+        let Some(since) = self.write_wait else {
+            return false;
+        };
         let write = active_library_write(app);
         let mut keep_open = false;
         let mut continue_quit = false;
@@ -123,6 +127,7 @@ impl Shutdown {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint_after(POLL);
+        true
     }
 
     pub(crate) fn owns_window(&self) -> bool {
