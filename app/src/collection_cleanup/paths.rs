@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 mod provider_roots;
+#[cfg(windows)]
+pub(crate) use provider_roots::desktop_cloud_registrations;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum PathStatus {

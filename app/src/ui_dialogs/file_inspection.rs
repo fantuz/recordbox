@@ -6,6 +6,7 @@ use crate::app::{
 use crate::model::Track;
 use crate::onetagger::file_inspection::{
     inspect_file, AudioCheck, Embedded, FileIdentity, InspectionOptions, InspectionReport, Recognition,
+    RecognitionMatch,
 };
 use eframe::egui;
 use std::collections::HashMap;
@@ -81,7 +82,7 @@ impl FileSnapshot {
 #[derive(Clone)]
 struct CachedRecognition {
     snapshot: FileSnapshot,
-    identity: FileIdentity,
+    matched: RecognitionMatch,
 }
 
 /// Reuse only a confirmed match for a file that can still be identified locally.
@@ -109,9 +110,9 @@ fn inspect_with_recognition_cache(
             return (Err("Audio file changed during inspection. Inspect it again.".into()), false);
         }
         if let Some(hit) = cached {
-            report.recognition = Recognition::Matched(hit.identity.clone());
-        } else if let Recognition::Matched(identity) = &report.recognition {
-            cache.insert(path.into(), CachedRecognition { snapshot, identity: identity.clone() });
+            report.recognition = Recognition::Matched(hit.matched.clone());
+        } else if let Recognition::Matched(matched) = &report.recognition {
+            cache.insert(path.into(), CachedRecognition { snapshot, matched: matched.clone() });
         }
     }
     (Ok(report), reused)
@@ -406,9 +407,15 @@ impl FileInspection {
                 Recognition::NotRequested => {}
                 Recognition::NoMatch => { ui.label("Shazam returned no match."); }
                 Recognition::Unavailable => { ui.label("Shazam recognition was unavailable for this file."); }
-                Recognition::Matched(identity) => {
+                Recognition::Matched(hit) => {
                     ui.strong("Shazam match");
-                    show_identity(ui, identity);
+                    show_identity(ui, &hit.identity);
+                    if let Some(genre) = &hit.primary_genre {
+                        ui.label(format!("Primary genre · {genre}"));
+                    }
+                    if let Some(url) = &hit.track_url {
+                        ui.hyperlink_to("Open on Shazam", url);
+                    }
                     approve_candidate(ui, track, candidate(report, LookupOrigin::Recognition), approved);
                 }
             }
@@ -444,7 +451,7 @@ fn candidate(report: &InspectionReport, origin: LookupOrigin) -> Option<LookupQu
             _ => return None,
         },
         LookupOrigin::Recognition => match &report.recognition {
-            Recognition::Matched(identity) => (identity, ""),
+            Recognition::Matched(hit) => (&hit.identity, ""),
             _ => return None,
         },
         _ => return None,
@@ -458,6 +465,7 @@ fn disagrees(a: &str, b: &str) -> bool {
 
 fn sources_differ(report: &InspectionReport) -> bool {
     let (Embedded::Read(tags), Recognition::Matched(hit)) = (&report.embedded, &report.recognition) else { return false; };
+    let hit = &hit.identity;
     let title = edition_title(tags.identity.title.as_deref().unwrap_or_default(), tags.version.as_deref().unwrap_or_default());
     let isrc = |id: &FileIdentity| id.isrc.as_deref().unwrap_or_default().replace('-', "");
     disagrees(tags.identity.artist.as_deref().unwrap_or_default(), hit.artist.as_deref().unwrap_or_default())
@@ -495,7 +503,8 @@ mod tests {
     fn report() -> InspectionReport {
         serde_json::from_value(json!({"schema":1,
             "embedded":{"status":"read","artist":"A","title":"T","version":"Dub Mix","isrc":"US-ABC-26-12345"},
-            "recognition":{"status":"matched","artist":"A","title":"T","isrc":"USABC2612345"},
+            "recognition":{"status":"matched","artist":"A","title":"T","isrc":"USABC2612345",
+                "primary_genre":"Dance","track_url":"https://www.shazam.com/song/1234/example-track"},
             "audio":{"status":"not_checked"}})).unwrap()
     }
 
@@ -528,7 +537,9 @@ mod tests {
         let (repeat, reused) = inspect_with_recognition_cache(path, options, &mut cache, read_local_checks);
         let repeat = repeat.unwrap();
         assert!(reused);
-        assert!(matches!(repeat.recognition, Recognition::Matched(_)));
+        let Recognition::Matched(hit) = repeat.recognition else { panic!("Missing cached Shazam match"); };
+        assert_eq!(hit.primary_genre.as_deref(), Some("Dance"));
+        assert_eq!(hit.track_url.as_deref(), Some("https://www.shazam.com/song/1234/example-track"));
         assert!(matches!(repeat.audio, AudioCheck::Failed { .. }));
 
         let (changed, reused) = inspect_with_recognition_cache(path, options, &mut cache, |requested| {
@@ -596,9 +607,9 @@ mod tests {
         track.title = "T".into();
         assert!(!differs_from_library(&track, &file));
         assert!(differs_from_library(&track, &hit));
-        if let Recognition::Matched(identity) = &mut report.recognition { identity.title = Some("t (dub mix)".into()); }
+        if let Recognition::Matched(hit) = &mut report.recognition { hit.identity.title = Some("t (dub mix)".into()); }
         assert!(!sources_differ(&report));
-        if let Recognition::Matched(identity) = &mut report.recognition { identity.isrc = Some("GBABC2623456".into()); }
+        if let Recognition::Matched(hit) = &mut report.recognition { hit.identity.isrc = Some("GBABC2623456".into()); }
         assert!(sources_differ(&report));
         if let Embedded::Read(tags) = &mut report.embedded { tags.version_conflict = true; }
         assert!(candidate(&report, LookupOrigin::Embedded).is_none());
