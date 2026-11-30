@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::onetagger::{InstalledServices, Provider};
 use crate::app::lookup_query::{catalog_query, review_query, LookupChoice, LookupCounts, LookupOrigin, LookupQuery, SkipLookup};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 mod file_inspection;
 mod grid_review;
 use grid_review::GridReview;
@@ -18,6 +19,7 @@ pub(crate) struct QueryReview {
     files: file_inspection::FileInspection,
     grids: GridReview,
     submitted: bool,
+    reanalyze_audio: bool,
 }
 
 impl QueryReview {
@@ -117,6 +119,13 @@ impl LookupServices {
             }
         } else {
             None
+        }
+    }
+
+    pub(crate) fn lookup_delay(&self, provider: Provider) -> Duration {
+        match self {
+            Self::Ready(services) => services.lookup_delay(provider),
+            _ => Duration::ZERO,
         }
     }
 }
@@ -410,11 +419,18 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                             LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
                         }
                         ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
+                        if providers.contains(&Provider::Itunes) && providers.contains(&Provider::ItunesGb) {
+                            ui.weak("Apple US and UK share a request limit. Select one storefront for a quicker pass.");
+                        }
                         let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
                         review.files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
                         review.approved.retain(|id, choice| app.track(*id).is_some_and(|t| review.files.retains_choice(t, choice)));
-                        ui.checkbox(analyze_audio, "Also run local track analysis")
-                            .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
+                        ui.checkbox(analyze_audio, "Also analyze tracks that are not yet analyzed")
+                            .on_hover_text("Queues local analysis using your current settings alongside catalog lookup.");
+                        if *analyze_audio {
+                            ui.checkbox(&mut review.reanalyze_audio, "Include tracks that already have analysis")
+                                .on_hover_text("Re-analyzes tracks using your current settings and respects Analysis Lock.");
+                        }
                     });
                 }
                 MatchLookupDialog::TooMany(n) => {
@@ -447,7 +463,11 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
         if let (MatchLookupDialog::Selection { ids, analyze_audio, providers, review }, Some(cli)) = (&mut dialog, app.dialogs.onetagger_cli.clone()) {
             app.queue_match_enrichment(ids, &cli, providers, &review.approved);
             if *analyze_audio {
-                app.reanalyze(ids);
+                if review.reanalyze_audio {
+                    app.reanalyze(ids);
+                } else {
+                    app.analyze(ids, false);
+                }
             }
             review.submitted = true;
         }
@@ -463,7 +483,7 @@ mod match_lookup_dialog_tests {
 
     #[test]
     fn availability_distinguishes_missing_credentials_from_an_older_cli() {
-        let services = LookupServices::Ready(InstalledServices {providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)], file_inspection: false});
+        let services = LookupServices::Ready(InstalledServices {providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)], file_inspection: false, lookup_delays: Vec::new()});
         assert!(services.unavailable(Provider::MusicBrainz).is_none());
         assert!(services.unavailable(Provider::Discogs).unwrap().contains("ONETAGGER_DISCOGS_TOKEN"));
         assert!(services.unavailable(Provider::ItunesGb).unwrap().contains("does not include"));

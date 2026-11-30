@@ -510,6 +510,7 @@ fn bounded_output(
         .context("Could not start the selected OneTagger CLI")?;
     let stdout = child.stdout.take().expect("piped stdout");
     let (sender, receiver) = mpsc::channel();
+    let waiter = std::thread::current();
     let started = Instant::now();
     let outcome = (|| -> Result<(ExitStatus, Vec<u8>)> {
         std::thread::Builder::new()
@@ -520,6 +521,7 @@ fn bounded_output(
                     .take(MAX_REPLY_BYTES as u64 + 1)
                     .read_to_end(&mut bytes);
                 let _ = sender.send(read.map(|_| bytes));
+                waiter.unpark();
             })?;
         let mut bytes = None;
         loop {
@@ -549,7 +551,9 @@ fn bounded_output(
                     return Ok((status, output));
                 }
             }
-            std::thread::sleep(Duration::from_millis(50));
+            // EOF wakes the worker promptly. Keep a short bounded wait for cancellation
+            // and for the child exit if it closed stdout before terminating.
+            std::thread::park_timeout(Duration::from_millis(50).min(timeout.saturating_sub(started.elapsed())));
         }
     })();
     // Covers timeout, cancellation, a reader/spawn error and an oversize reply.
@@ -567,6 +571,8 @@ fn bounded_output(
 struct Adapter {
     id: String,
     configured: bool,
+    #[serde(default)]
+    lookup_delay_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -603,6 +609,14 @@ fn legacy_providers(help: &str) -> Result<Vec<(Provider, bool)>> {
 pub(crate) struct InstalledServices {
     pub(crate) providers: Vec<(Provider, bool)>,
     pub(crate) file_inspection: bool,
+    pub(crate) lookup_delays: Vec<(Provider, Duration)>,
+}
+
+impl InstalledServices {
+    pub(crate) fn lookup_delay(&self, provider: Provider) -> Duration {
+        self.lookup_delays.iter().find_map(|(p, delay)| (*p == provider).then_some(*delay))
+            .unwrap_or_default()
+    }
 }
 
 pub(crate) fn discover(cli: &Path) -> Result<InstalledServices> {
@@ -619,7 +633,11 @@ pub(crate) fn discover(cli: &Path) -> Result<InstalledServices> {
             status.success(),
             "This executable has no catalog lookup command"
         );
-        return Ok(InstalledServices { providers: legacy_providers(std::str::from_utf8(&help)?)?, file_inspection: false });
+        return Ok(InstalledServices {
+            providers: legacy_providers(std::str::from_utf8(&help)?)?,
+            file_inspection: false,
+            lookup_delays: Vec::new(),
+        });
     }
     ensure!(status.success(), "Could not read the CLI provider list");
     let caps: Capabilities = serde_json::from_slice(&data)?;
@@ -628,6 +646,7 @@ pub(crate) fn discover(cli: &Path) -> Result<InstalledServices> {
         "Unsupported OneTagger provider list"
     );
     let mut known = Vec::new();
+    let mut lookup_delays = Vec::new();
     for adapter in caps.providers {
         if let Some(p) = Provider::ALL.into_iter().find(|p| p.cli_id() == adapter.id) {
             ensure!(
@@ -635,9 +654,19 @@ pub(crate) fn discover(cli: &Path) -> Result<InstalledServices> {
                 "Duplicate OneTagger provider"
             );
             known.push((p, adapter.configured));
+            // Only these adapters advertise a guaranteed delay before every lookup's
+            // first request. Keep the full host-side gap for legacy replies and any
+            // providers that do not yet have this contract.
+            if matches!(p, Provider::Itunes | Provider::ItunesGb | Provider::MusicBrainz | Provider::Deezer) {
+                if let Some(delay) = adapter.lookup_delay_ms.map(Duration::from_millis)
+                    .filter(|delay| !delay.is_zero() && *delay <= p.gap())
+                {
+                    lookup_delays.push((p, delay));
+                }
+            }
         }
     }
-    Ok(InstalledServices { providers: known, file_inspection: caps.file_inspection == 1 })
+    Ok(InstalledServices { providers: known, file_inspection: caps.file_inspection == 1, lookup_delays })
 }
 
 #[cfg(test)]
@@ -917,11 +946,17 @@ mod tests {
         let cli = helper(
             temp.path(),
             r#"test "$1 $2" = 'lookup-providers --json' || exit 9
-echo '{"schema":1,"file_inspection":1,"providers":[{"id":"itunes-gb","configured":true},{"id":"discogs","configured":false}]}'"#,
+echo '{"schema":1,"file_inspection":1,"providers":[{"id":"itunes-gb","configured":true,"lookup_delay_ms":3000},{"id":"discogs","configured":false,"lookup_delay_ms":1000},{"id":"deezer","configured":true,"lookup_delay_ms":1500},{"id":"musicbrainz","configured":true}]}'"#,
         );
+        let caps = discover(&cli).unwrap();
+        assert!(caps.file_inspection);
+        assert_eq!(caps.lookup_delay(Provider::ItunesGb), Duration::from_secs(3));
+        for provider in [Provider::Itunes, Provider::Discogs, Provider::Deezer, Provider::MusicBrainz] {
+            assert_eq!(caps.lookup_delay(provider), Duration::ZERO);
+        }
         assert_eq!(
-            { let caps = discover(&cli).unwrap(); assert!(caps.file_inspection); caps.providers },
-            [(Provider::ItunesGb, true), (Provider::Discogs, false)]
+            caps.providers,
+            [(Provider::ItunesGb, true), (Provider::Discogs, false), (Provider::Deezer, true), (Provider::MusicBrainz, true)]
         );
         let cli = helper(
             temp.path(),
@@ -930,7 +965,7 @@ test "$1 $2" = 'lookup --help' || exit 9
 echo 'Usage: onetagger-cli lookup --json --provider <PROVIDER> [possible values: musicbrainz, itunes, deezer]'"#,
         );
         assert_eq!(
-            { let caps = discover(&cli).unwrap(); assert!(!caps.file_inspection); caps.providers },
+            { let caps = discover(&cli).unwrap(); assert!(!caps.file_inspection); assert!(caps.lookup_delays.is_empty()); caps.providers },
             [
                 (Provider::MusicBrainz, true),
                 (Provider::Itunes, true),

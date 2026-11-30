@@ -11,14 +11,137 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::SystemTime;
 
 type RowReport = Result<InspectionReport, String>;
+type RecognitionCache = HashMap<String, CachedRecognition>;
 
 enum Event {
-    Row(LookupIdentity, Box<RowReport>),
-    Finished,
+    Row(LookupIdentity, Box<RowReport>, bool),
+    Finished(RecognitionCache),
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct FileSnapshot {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    file_identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    file_identity: (u64, [u8; 16]),
+}
+
+impl FileSnapshot {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = std::fs::metadata(path).ok()?;
+        if !metadata.is_file() || crate::rbimport::discovery::cloud::is_online_only_metadata(&metadata) {
+            return None;
+        }
+        #[cfg(windows)]
+        let (metadata, file_identity) = Self::windows_identity(path)?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            file_identity: (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+            #[cfg(windows)]
+            file_identity,
+        })
+    }
+
+    #[cfg(windows)]
+    fn windows_identity(path: &Path) -> Option<(std::fs::Metadata, (u64, [u8; 16]))> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem as winfs;
+
+        // Request attributes only. Cache validation should not read or hydrate audio.
+        let file = std::fs::OpenOptions::new().access_mode(winfs::FILE_READ_ATTRIBUTES).open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || crate::rbimport::discovery::cloud::is_online_only_metadata(&metadata) {
+            return None;
+        }
+        let mut id = winfs::FILE_ID_INFO::default();
+        let found = unsafe {
+            winfs::GetFileInformationByHandleEx(
+                file.as_raw_handle(), winfs::FileIdInfo, (&mut id as *mut winfs::FILE_ID_INFO).cast(),
+                std::mem::size_of::<winfs::FILE_ID_INFO>() as u32,
+            )
+        };
+        (found != 0).then_some((metadata, (id.VolumeSerialNumber, id.FileId.Identifier)))
+    }
+}
+
+#[derive(Clone)]
+struct CachedRecognition {
+    snapshot: FileSnapshot,
+    identity: FileIdentity,
+}
+
+/// Reuse only a confirmed match for a file that can still be identified locally.
+/// Always run the requested tag and audio checks, and fence against edits mid-job.
+fn inspect_with_recognition_cache(
+    path: &str,
+    options: InspectionOptions,
+    cache: &mut RecognitionCache,
+    inspect: impl FnOnce(InspectionOptions) -> RowReport,
+) -> (RowReport, bool) {
+    debug_assert!(options.recognize);
+    let before = FileSnapshot::read(Path::new(path));
+    if cache.get(path).is_some_and(|hit| before.as_ref() != Some(&hit.snapshot)) {
+        cache.remove(path);
+    }
+    let cached = cache.get(path);
+    let reused = cached.is_some();
+    let mut report = match inspect(InspectionOptions { recognize: !reused, ..options }) {
+        Ok(report) => report,
+        Err(error) => return (Err(error), false),
+    };
+    if let Some(snapshot) = before {
+        if FileSnapshot::read(Path::new(path)).as_ref() != Some(&snapshot) {
+            cache.remove(path);
+            return (Err("Audio file changed during inspection. Inspect it again.".into()), false);
+        }
+        if let Some(hit) = cached {
+            report.recognition = Recognition::Matched(hit.identity.clone());
+        } else if let Recognition::Matched(identity) = &report.recognition {
+            cache.insert(path.into(), CachedRecognition { snapshot, identity: identity.clone() });
+        }
+    }
+    (Ok(report), reused)
+}
+
+/// Use a second worker for purely local batches. Jobs start on demand so a
+/// slow file only holds up the worker assigned to it.
+fn inspect_local_tracks(
+    tracks: Vec<LookupIdentity>,
+    parallel: bool,
+    stop: &AtomicBool,
+    inspect: impl Fn(LookupIdentity) + Sync,
+) {
+    let remaining = Mutex::new(tracks.into_iter());
+    let run = || {
+        while !stop.load(Ordering::Acquire) {
+            let track = remaining.lock().unwrap().next();
+            let Some(track) = track else { break; };
+            inspect(track);
+        }
+    };
+    if parallel {
+        thread::scope(|scope| {
+            let _extra = thread::Builder::new().name("onetagger-local-inspection".into())
+                .spawn_scoped(scope, &run);
+            run();
+        });
+    } else {
+        run();
+    }
 }
 
 struct Job {
@@ -43,6 +166,7 @@ struct Outcomes {
     errors: usize,
     unreadable_tags: usize,
     matches: usize,
+    reused_recognition: usize,
     no_match: usize,
     unavailable: usize,
     decoded: usize,
@@ -74,6 +198,9 @@ impl Outcomes {
         if self.unreadable_tags > 0 { text.push_str(&format!("\nUnreadable file tags · {}", self.unreadable_tags)); }
         if opts.recognize {
             text.push_str(&format!("\nShazam · {} matched · {} unmatched · {} unavailable", self.matches, self.no_match, self.unavailable));
+            if self.reused_recognition > 0 {
+                text.push_str(&format!(" · {} reused", self.reused_recognition));
+            }
         }
         if opts.check_audio {
             text.push_str(&format!("\nWhole-file decode · {} passed · {} failed", self.decoded, self.failed_decode));
@@ -94,6 +221,7 @@ pub(crate) struct FileInspection {
     options: InspectionOptions,
     job: Option<Job>,
     reports: HashMap<i64, (LookupIdentity, RowReport)>,
+    recognitions: RecognitionCache,
     status: String,
 }
 
@@ -119,11 +247,12 @@ impl FileInspection {
         self.poll(app);
         ui.separator();
         ui.strong("File inspection");
-        ui.label("Read embedded artist, title, version, ISRC, BPM and key with the selected OneTagger CLI.");
+        ui.label("Inspect embedded tags, recognize recordings, or verify audio here. Catalog lookup below uses the approved artist and title.");
         let available = supported && cli.is_some() && (1..=MATCH_LOOKUP_LIMIT).contains(&ids.len());
         let mut start = false;
         ui.add_enabled_ui(available && !self.running(), |ui| {
-            ui.checkbox(&mut self.options.recognize, "Recognize with Shazam (sends an audio fingerprint for each selected file)");
+            ui.checkbox(&mut self.options.recognize, "Recognize with Shazam (sends an audio fingerprint)")
+                .on_hover_text("Shazam matches can be reused for unchanged files while this review is open.");
             ui.checkbox(&mut self.options.check_audio, "Decode each complete audio file locally and check its native checksum when available");
             start = ui.button("Inspect selected files").clicked();
         });
@@ -165,19 +294,36 @@ impl FileInspection {
         let ctx = ctx.clone();
         let cli = cli.to_owned();
         let options = self.options;
+        self.recognitions.retain(|path, _| tracks.iter().any(|track| &track.path == path));
+        let mut recognitions = self.recognitions.clone();
         let worker = thread::Builder::new().name("onetagger-file-inspection".into()).spawn(move || {
             let repaint = || {
                 ctx.request_repaint_of(viewport);
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             };
-            for track in tracks {
-                if stop.load(Ordering::Acquire) { break; }
-                let report = inspect_file(&cli, Path::new(&track.path), options, &stop).map_err(|e| e.to_string());
-                if stop.load(Ordering::Acquire) { break; }
-                if tx.send(Event::Row(track, Box::new(report))).is_err() { return; }
-                repaint();
+            let inspect = |path: &str, options| {
+                inspect_file(&cli, Path::new(path), options, &stop).map_err(|error| error.to_string())
+            };
+            let publish = |track, report, reused| {
+                if !stop.load(Ordering::Acquire) && tx.send(Event::Row(track, Box::new(report), reused)).is_ok() {
+                    repaint();
+                }
+            };
+            if options.recognize {
+                for track in tracks {
+                    if stop.load(Ordering::Acquire) { break; }
+                    let (report, reused) = inspect_with_recognition_cache(&track.path, options, &mut recognitions,
+                        |requested| inspect(&track.path, requested));
+                    publish(track, report, reused);
+                }
+            } else {
+                let parallel = tracks.len() > 1 && thread::available_parallelism().is_ok_and(|cores| cores.get() > 1);
+                inspect_local_tracks(tracks, parallel, &stop, |track| {
+                    let report = inspect(&track.path, options);
+                    publish(track, report, false);
+                });
             }
-            let _ = tx.send(Event::Finished);
+            let _ = tx.send(Event::Finished(recognitions));
             repaint();
         });
         match worker {
@@ -190,17 +336,21 @@ impl FileInspection {
         let Some(job) = &mut self.job else { return; };
         let end = loop {
             match job.rx.try_recv() {
-                Ok(Event::Row(key, report)) => {
+                Ok(Event::Row(key, report, reused)) => {
                     job.processed += 1;
                     if app.track(key.id).is_some_and(|t| key.matches(t)) {
                         job.outcomes.count(&report);
+                        job.outcomes.reused_recognition += usize::from(reused);
                         self.reports.insert(key.id, (key, *report));
                     } else {
                         job.stale += 1;
                     }
                 }
-                Ok(Event::Finished) if job.cancel.load(Ordering::Acquire) => break "File inspection cancelled",
-                Ok(Event::Finished) => break "File inspection complete",
+                Ok(Event::Finished(recognitions)) => {
+                    self.recognitions = recognitions;
+                    break if job.cancel.load(Ordering::Acquire) { "File inspection cancelled" }
+                        else { "File inspection complete" };
+                }
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => break "File inspection stopped unexpectedly",
             }
@@ -348,6 +498,89 @@ mod tests {
     }
 
     #[test]
+    fn reuses_only_confirmed_recognition_and_rechecks_the_whole_audio_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("track.wav");
+        std::fs::write(&file, b"unchanged").unwrap();
+        let path = file.to_str().unwrap();
+        let options = InspectionOptions { recognize: true, check_audio: true };
+        let mut cache = RecognitionCache::new();
+
+        let (first, reused) = inspect_with_recognition_cache(path, options, &mut cache, |requested| {
+            assert_eq!(requested, options);
+            let mut matched = report();
+            matched.audio = AudioCheck::Decoded { frames: 48_000, sample_rate: 48_000, channels: 2, checksum_verified: true };
+            Ok(matched)
+        });
+        assert!(matches!(first.unwrap().recognition, Recognition::Matched(_)));
+        assert!(!reused);
+
+        let read_local_checks = |requested: InspectionOptions| {
+            assert!(!requested.recognize);
+            assert!(requested.check_audio);
+            let mut local = report();
+            local.recognition = Recognition::NotRequested;
+            local.audio = AudioCheck::Failed { detail: Some("invalid audio".into()) };
+            Ok(local)
+        };
+        let (repeat, reused) = inspect_with_recognition_cache(path, options, &mut cache, read_local_checks);
+        let repeat = repeat.unwrap();
+        assert!(reused);
+        assert!(matches!(repeat.recognition, Recognition::Matched(_)));
+        assert!(matches!(repeat.audio, AudioCheck::Failed { .. }));
+
+        let (changed, reused) = inspect_with_recognition_cache(path, options, &mut cache, |requested| {
+            std::fs::write(&file, b"new audio bytes").unwrap();
+            read_local_checks(requested)
+        });
+        assert!(changed.unwrap_err().contains("changed during inspection"));
+        assert!(!reused);
+        assert!(cache.is_empty());
+
+        for missed in [Recognition::NoMatch, Recognition::Unavailable] {
+            let (reply, reused) = inspect_with_recognition_cache(path, options, &mut cache, |requested| {
+                assert_eq!(requested, options);
+                let mut unmatched = report();
+                unmatched.recognition = missed;
+                unmatched.audio = AudioCheck::Failed { detail: None };
+                Ok(unmatched)
+            });
+            assert!(reply.is_ok());
+            assert!(!reused);
+            assert!(cache.is_empty());
+        }
+    }
+
+    #[test]
+    fn local_inspection_runs_two_tracks_and_stops_before_taking_more_when_cancelled() {
+        use std::sync::Condvar;
+        use std::time::Duration;
+
+        let stop = AtomicBool::new(false);
+        let (started, active) = mpsc::channel();
+        let (gate, gate_open) = (Mutex::new(false), Condvar::new());
+        let tracks = (1..=3).map(|id| LookupIdentity::new(&Track { id, ..Default::default() })).collect();
+
+        thread::scope(|scope| {
+            scope.spawn(|| inspect_local_tracks(tracks, true, &stop, |track| {
+                started.send(track.id).unwrap();
+                let pending = gate.lock().unwrap();
+                drop(gate_open.wait_while(pending, |open| !*open).unwrap());
+            }));
+
+            let first = active.recv_timeout(Duration::from_secs(2));
+            let second = active.recv_timeout(Duration::from_secs(2));
+            stop.store(true, Ordering::Release);
+            *gate.lock().unwrap() = true;
+            gate_open.notify_all();
+            let mut started_ids = [first.unwrap(), second.unwrap()];
+            started_ids.sort();
+            assert_eq!(started_ids, [1, 2]);
+        });
+        assert!(active.try_recv().is_err());
+    }
+
+    #[test]
     fn preserves_file_editions_and_flags_a_different_recognition_or_catalog_mix() {
         let mut report = report();
         let file = candidate(&report, LookupOrigin::Embedded).unwrap();
@@ -425,7 +658,7 @@ mod tests {
         files.job = Some(Job { rx, cancel: cancel.clone(), total: 1, processed: 0, stale: 0, outcomes: Default::default() });
         files.set_scope("second library", &[7], Some(Path::new("/selected/cli")), true);
         assert!(cancel.load(Ordering::Acquire));
-        assert!(tx.send(Event::Finished).is_err());
+        assert!(tx.send(Event::Finished(RecognitionCache::new())).is_err());
         assert!(!files.running());
     }
 }

@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::io::{Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
+
+// A closed dialog can still be reaping its last child when another opens.
+static SHAZAM_INSPECTION: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InspectionOptions {
@@ -13,7 +17,7 @@ pub(crate) struct InspectionOptions {
     pub check_audio: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(crate) struct FileIdentity {
     pub artist: Option<String>,
     pub title: Option<String>,
@@ -163,6 +167,11 @@ fn inspect_with_timeout(
     if options.check_audio {
         command.arg("--check-audio");
     }
+    let _recognition_slot = if options.recognize {
+        Some(SHAZAM_INSPECTION.lock().map_err(|_| anyhow::anyhow!("Shazam inspection stopped unexpectedly"))?)
+    } else {
+        None
+    };
     ensure!(!cancel.load(Ordering::Acquire), "File inspection cancelled");
     let (status, bytes) = bounded_output(command, cancel, timeout)?;
     if status.code() == Some(2) {
