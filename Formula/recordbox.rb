@@ -2,8 +2,8 @@ class Recordbox < Formula
   desc "Local DJ library, track analysis, set preparation and classic USB export"
   homepage "https://github.com/fantuz/recordbox"
   url "https://github.com/fantuz/recordbox.git",
-      tag:      "v0.9.8",
-      revision: "152d7e50da0d379f8adf0ae634be4a76a94bedca"
+      tag:      "v0.9.10",
+      revision: "a4ed190d67e8a9c43392eb2eb85b6285156fdded"
   license "MIT"
 
   depends_on "python@3.13" => :build
