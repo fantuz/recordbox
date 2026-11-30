@@ -146,6 +146,11 @@ to turn green before tagging avoids a second Apple Silicon build request; free
 hosted runner availability remains best effort. Existing tags are never moved,
 and this workflow improvement only applies to tags containing it.
 
+If a tag build cannot acquire a runner, maintainers can run **Publish a
+validated release bundle** from the default branch with the existing tag. It
+requires a complete, successful `main` build for that exact tagged commit and
+verifies the bundle before making the release public.
+
 `packaging/prepare_release.py` validates the notes, complete archive/checksum set,
 and each archive's manifest, source revision, runtime/file hashes and target,
 together with the native smoke evidence.

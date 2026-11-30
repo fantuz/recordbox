@@ -23,12 +23,14 @@ def select_build(read, repository, commit, tag, source_version, now=None):
         raise ValueError("Require the exact source SHA and VERSION tag")
     now = now or datetime.now(timezone.utc)
     base = f"/repos/{repository}"
-    query = urlencode({"event": "push", "branch": "main", "head_sha": commit,
-                       "status": "success", "per_page": 20})
+    # GitHub's status filter can omit a completed run from exact-SHA results.
+    # Check the run's status and conclusion below before considering artifacts.
+    query = urlencode({"event": "push", "branch": "main", "head_sha": commit, "per_page": 20})
     runs = read(f"{base}/actions/workflows/build.yml/runs?{query}")["workflow_runs"]
     packages = [f"recordbox-{platform}-{arch}-{commit}" for platform, arch in TARGETS]
     smoke = [f"smoke-{platform}-{arch}-{commit}" for platform, arch in TARGETS]
-    required = set(packages + smoke + [f"release-bundle-{commit}"])
+    bundle = f"release-bundle-{commit}"
+    required = set(packages + smoke + [bundle])
     for run in runs:
         if not (positive_id(run.get("id")) and run.get("event") == "push"
                 and run.get("head_branch") == "main" and run.get("head_sha") == commit
@@ -67,7 +69,8 @@ def select_build(read, repository, commit, tag, source_version, now=None):
         if valid and set(selected) == required and len(set(selected.values())) == len(required):
             return {"reuse_run_id": str(run["id"]),
                     "package_ids": ",".join(str(selected[name]) for name in packages),
-                    "smoke_ids": ",".join(str(selected[name]) for name in smoke)}
+                    "smoke_ids": ",".join(str(selected[name]) for name in smoke),
+                    "bundle_id": str(selected[bundle])}
     return None
 
 
@@ -84,7 +87,7 @@ def main():
         except (ReleaseError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             # Discovery is optional. Failure after selection/download must NOT fall back.
             print(f"No reusable main build selected ({type(error).__name__}); building all native targets.")
-    outputs = selection or {"reuse_run_id": "", "package_ids": "", "smoke_ids": ""}
+    outputs = selection or {"reuse_run_id": "", "package_ids": "", "smoke_ids": "", "bundle_id": ""}
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, value in outputs.items():
             output.write(f"{key}={value}\n")

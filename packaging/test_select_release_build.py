@@ -47,9 +47,11 @@ class SelectionTests(unittest.TestCase):
         return selector.select_build(self.read, REPOSITORY, COMMIT, kwargs.get("tag", "v0.5.1"),
                                      "0.5.1", now=NOW)
 
-    def test_complete_exact_main_run_selects_immutable_ids_not_the_release_bundle(self):
-        self.assertEqual(self.select(), {"reuse_run_id": "123", "package_ids": "1,2,3,4", "smoke_ids": "5,6,7,8"})
+    def test_complete_exact_main_run_selects_immutable_ids(self):
+        self.assertEqual(self.select(), {"reuse_run_id": "123", "package_ids": "1,2,3,4",
+                                         "smoke_ids": "5,6,7,8", "bundle_id": "9"})
         self.assertIn("event=push&branch=main&head_sha=" + COMMIT, self.calls[0])
+        self.assertNotIn("status=", self.calls[0])
 
     def test_wrong_version_is_rejected_before_any_api_call(self):
         with self.assertRaises(ValueError):
@@ -121,7 +123,7 @@ class SelectionTests(unittest.TestCase):
                     github.return_value.api.side_effect = ReleaseError("unavailable")
                     selector.main()
                     self.assertEqual(github.call_count, int(event == "push" and ref.startswith("refs/tags/v")))
-                self.assertEqual(output.read_text(), "reuse_run_id=\npackage_ids=\nsmoke_ids=\n")
+                self.assertEqual(output.read_text(), "reuse_run_id=\npackage_ids=\nsmoke_ids=\nbundle_id=\n")
 
 
 class WorkflowGateTests(unittest.TestCase):

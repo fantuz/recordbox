@@ -1,0 +1,76 @@
+name: Publish a validated release bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable version tag on main
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: recordbox-release-publication-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Find the successful main build for the tagged commit
+        id: validated
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD_BOX_RELEASE_TAG: ${{ inputs.tag }}
+          PYTHONPATH: packaging
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+
+          from publish_release import GitHub, stable_version
+          from select_release_build import select_build
+
+          tag = os.environ['RECORD_BOX_RELEASE_TAG']
+          stable_version(tag)
+          commit = subprocess.check_output(['git', 'rev-parse', f'refs/tags/{tag}^{{commit}}'], text=True).strip()
+          subprocess.run(['git', 'merge-base', '--is-ancestor', commit, os.environ['GITHUB_SHA']], check=True)
+          version = subprocess.check_output(['git', 'show', f'{commit}:VERSION'], text=True).strip()
+          github = GitHub(os.environ['GH_TOKEN'])
+          selection = select_build(lambda path: github.api('GET', path), os.environ['GITHUB_REPOSITORY'],
+                                   commit, tag, version)
+          if not selection:
+              raise SystemExit('No complete, successful main build with current artifacts for this tag.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f"commit={commit}\nrun_id={selection['reuse_run_id']}\n"
+                           f"bundle_id={selection['bundle_id']}\n")
+          PY
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.validated.outputs.run_id }}
+          artifact-ids: ${{ steps.validated.outputs.bundle_id }}
+          merge-multiple: true
+          path: release
+      - name: Verify the bundle and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD_BOX_RELEASE_TAG: ${{ inputs.tag }}
+          RECORD_BOX_RELEASE_COMMIT: ${{ steps.validated.outputs.commit }}
+        run: >-
+          python packaging/publish_release.py --repository "$GITHUB_REPOSITORY"
+          --tag "$RECORD_BOX_RELEASE_TAG" --source-commit "$RECORD_BOX_RELEASE_COMMIT"
+          --directory release --publish
