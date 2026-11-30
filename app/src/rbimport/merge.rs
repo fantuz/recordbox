@@ -19,7 +19,29 @@ fn setting_json<T: serde::de::DeserializeOwned + Default>(db: &Db, name: &str) -
 }
 
 pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
+    if lib.tracks.is_empty() {
+        if lib.not_local == 0 {
+            anyhow::bail!("The selected AlphaTheta database contains 0 active tracks. Check the source master.db in desktop library sync.");
+        }
+        anyhow::bail!(
+            "recordbox could access audio for 0 of {} active track records in the selected AlphaTheta database. Check the file locations in Rekordbox, connect the music drive or sync the cloud files locally, then import again.",
+            lib.not_local
+        );
+    }
     let tx = db.conn.unchecked_transaction()?;
+    // Tracks the user removed from recordbox stay removed. An entirely excluded
+    // snapshot must not replace the current playlist mirror with empty lists.
+    let removed: HashSet<String> = setting_json(db, "rb_removed_paths")?;
+    if lib
+        .tracks
+        .iter()
+        .all(|rt| removed.contains(&rt.xt.track.path))
+    {
+        anyhow::bail!(
+            "recordbox could access audio for {} of {} active track records in the selected AlphaTheta database. Every accessible file is on recordbox's removed list. Use Track → Restore Removed Tracks to recover them.",
+            lib.tracks.len(), lib.tracks.len() + lib.not_local
+        );
+    }
     let mut seen: HashMap<String, String> = setting_json(db, "rb_sync_fingerprints")?;
     let first = seen.is_empty();
     // My Tag categories and tags, matched by name.
@@ -52,8 +74,6 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
         }
     }
     db.set_setting_checked("rb_anlz", &serde_json::to_string(&rb_anlz)?)?;
-    // Tracks the user removed from Recordbox stay removed.
-    let removed: HashSet<String> = setting_json(db, "rb_removed_paths")?;
     let source = lib.source.as_ref().map(serde_json::to_string).transpose()?;
     let mut unique = HashSet::new();
     let duplicated: HashSet<_> = lib
@@ -182,13 +202,16 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
                 db.set_track_tag(id, *t, false)?;
             }
         }
-        if let Some(source) = &source {
-            if duplicated.contains(rt.xt.track.path.as_str()) {
-                db.conn
-                    .execute("DELETE FROM native_edit_baseline WHERE track_id=?1", [id])?;
-            } else {
-                super::writeback::record_import(db, id, rt, source, fresh)?;
-            }
+        if let Some(proven_source) = source
+            .as_ref()
+            .filter(|_| rt.native.is_some() && !duplicated.contains(rt.xt.track.path.as_str()))
+        {
+            super::writeback::record_import(db, id, rt, proven_source, fresh)?;
+        } else if !fresh {
+            // Retire an old proof if the current source can no longer
+            // establish a unique writable track.
+            db.conn
+                .execute("DELETE FROM native_edit_baseline WHERE track_id=?1", [id])?;
         }
         seen.insert(rt.rb_id.clone(), rt.fingerprint.clone());
         idmap.insert(rt.rb_id.clone(), id);
@@ -324,6 +347,7 @@ mod tests {
             }],
             tag_categories: vec![],
             not_local: 0,
+            remapped: 0,
             smart_lists: 0,
             histories: vec![],
         }
@@ -353,6 +377,26 @@ mod tests {
     }
 
     #[test]
+    fn import_without_native_identity_retires_a_previous_writeback_baseline() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let lib = library("v1", "Local track");
+        let id = db.insert_track(&lib.tracks[0].xt.track)?;
+        db.conn.execute(
+            "INSERT INTO native_edit_baseline(track_id,field,source,native_id,uuid,path,value,proof)
+             VALUES(?1,'Rating','old library','7','old identity',?2,'2','2')",
+            rusqlite::params![id, lib.tracks[0].xt.track.path],
+        )?;
+        apply(&db, &lib)?;
+        let proofs: i64 = db.conn.query_row(
+            "SELECT count(*) FROM native_edit_baseline WHERE track_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(proofs, 0);
+        Ok(())
+    }
+
+    #[test]
     fn desktop_sync_rolls_back_tracks_mirror_and_fingerprints_on_write_failure() -> Result<()> {
         let db = Db::open(Path::new(":memory:"))?;
         apply(&db, &library("v1", "Old"))?;
@@ -376,6 +420,68 @@ mod tests {
         db.conn.execute_batch("DROP TRIGGER fail_sync")?;
         assert_eq!(apply(&db, &library("v2", "New"))?.updated, 1);
         assert_eq!(db.all_tracks()?[0].title, "New");
+        Ok(())
+    }
+
+    #[test]
+    fn zero_eligible_tracks_preserve_the_previous_sync_and_local_edits() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let initial = library("v1", "Original playlist");
+        apply(&db, &initial)?;
+        let mut track = db.all_tracks()?.remove(0);
+        track.title = "Local edit".into();
+        db.update_track(&track)?;
+        let playlist = db
+            .playlists()?
+            .into_iter()
+            .find(|p| p.name == "Original playlist")
+            .unwrap();
+        db.set_setting_checked("rb_anlz", r#"{"existing":"analysis"}"#)?;
+        let markers = || {
+            [
+                "rb_folder_id",
+                "rb_sync_fingerprints",
+                "rb_anlz",
+                "rb_removed_paths",
+            ]
+            .map(|k| db.setting(k))
+        };
+
+        for (not_local, removed, diagnostic) in [
+            (0, false, "0 active tracks"),
+            (3, false, "0 of 3 active track records"),
+            (2, true, "1 of 3 active track records"),
+        ] {
+            let mut next = library("v2", "Replacement");
+            next.not_local = not_local;
+            if removed {
+                db.set_setting_checked(
+                    "rb_removed_paths",
+                    &serde_json::to_string(&[&track.path])?,
+                )?;
+            } else {
+                next.tracks.clear();
+            }
+            next.tag_categories
+                .push(("Replacement category".into(), vec![]));
+            let before = markers();
+            let error = apply(&db, &next)
+                .err()
+                .expect("zero eligible tracks must stop before merging");
+            assert!(error.to_string().contains(diagnostic), "{error}");
+            assert_eq!(markers(), before);
+            assert!(db
+                .playlists()?
+                .iter()
+                .any(|p| p.id == playlist.id && p.name == playlist.name));
+            assert_eq!(db.playlist_tracks(playlist.id)?, [track.id]);
+            assert_eq!(db.track(track.id).unwrap().title, "Local edit");
+            assert_eq!(db.cues(track.id)?[0].comment, "Source cue");
+            assert!(!db
+                .mytags()?
+                .iter()
+                .any(|tag| tag.name == "Replacement category"));
+        }
         Ok(())
     }
 

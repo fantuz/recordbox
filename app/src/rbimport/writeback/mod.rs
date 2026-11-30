@@ -7,7 +7,7 @@ pub(super) mod grid;
 mod integration_tests;
 #[cfg(test)]
 pub(crate) use integration_tests::review_fixture;
-mod location;
+pub(in crate::rbimport) mod location;
 mod registration;
 mod storage;
 

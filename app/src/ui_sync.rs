@@ -2,6 +2,8 @@
 //! requires its own field preview, selection and confirmation.
 use crate::app::App;
 use crate::db::Db;
+use crate::rbimport::discovery::{self, Candidate, Discovery};
+use crate::rbimport::media::MediaMapping;
 use crate::rbimport::writeback::{self, Plan, Receipt, RecoveryFiles};
 use crate::theme::hex;
 use crate::ui_kit::{self as kit, btn};
@@ -43,10 +45,178 @@ enum Outbound {
     Failed(String),
 }
 
+/// Keep the user's import choice separate from the installed library verified for writing.
+#[derive(Default)]
+struct ImportSources {
+    discovery: Discovery,
+    scan: Option<Receiver<Discovery>>,
+    selected: Option<usize>,
+    writeback_index: Option<usize>,
+    picker_error: Option<String>,
+}
+
+impl ImportSources {
+    fn new(discovery: Discovery, default: Option<&Path>) -> Self {
+        let selected = discovery.selected;
+        let writeback_index = selected.filter(|&index| {
+            discovery.candidates.get(index).zip(default)
+                .is_some_and(|(source, dir)| is_standard_source(source, dir))
+        });
+        Self { discovery, selected, writeback_index, ..Default::default() }
+    }
+
+    fn searching(ctx: &Context) -> Self {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let mut sources = Self::default();
+        match std::thread::Builder::new().name("rb-library-discovery".into()).spawn(move || {
+            let _ = tx.send(discovery::discover());
+            ctx.request_repaint();
+        }) {
+            Ok(_) => sources.scan = Some(rx),
+            Err(error) => sources.discovery.message = format!("Could not start library discovery. Choose master.db manually. {error}"),
+        }
+        sources
+    }
+
+    fn poll(&mut self, default: Option<&Path>) {
+        let Some(rx) = &self.scan else { return };
+        let scan = match rx.try_recv() {
+            Ok(scan) => scan,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => Discovery {
+                message: "Library discovery stopped early. Choose master.db manually.".into(), ..Default::default()
+            },
+        };
+        let mut found = Self::new(scan, default);
+        if let Some(manual) = self.source().cloned() {
+            found.select(manual);
+        } else if self.picker_error.is_some() {
+            found.selected = None;
+            found.picker_error = self.picker_error.take();
+        }
+        *self = found;
+    }
+
+    fn source(&self) -> Option<&Candidate> {
+        self.selected.and_then(|i| self.discovery.candidates.get(i))
+    }
+
+    fn writeback_available(&self) -> bool {
+        self.writeback_index.is_some() && self.selected == self.writeback_index
+    }
+
+    fn select(&mut self, candidate: Candidate) {
+        // A known library may have a separate analysis root recorded by rekordboxAgent.
+        let index = self.discovery.candidates.iter().position(|known| known.dir == candidate.dir)
+            .unwrap_or_else(|| {
+                self.discovery.candidates.push(candidate);
+                self.discovery.candidates.len() - 1
+            });
+        self.selected = Some(index);
+        self.picker_error = None;
+    }
+
+    fn choose_file(&mut self, file: &Path) {
+        let chosen = (|| -> anyhow::Result<Candidate> {
+            anyhow::ensure!(file.file_name().is_some_and(|n| n.eq_ignore_ascii_case("master.db")),
+                "Choose the AlphaTheta desktop database named master.db. The active recordbox collection is library.db.");
+            let source = discovery::manual(file.to_owned())?;
+            anyhow::ensure!(file.canonicalize()? == source.dir.join("master.db").canonicalize()?,
+                "Choose the master.db that belongs to this collection.");
+            Ok(source)
+        })();
+        match chosen {
+            Ok(candidate) => self.select(candidate),
+            Err(err) => {
+                self.selected = None;
+                self.picker_error = Some(format!("{err:#}"));
+            }
+        }
+    }
+}
+
+/// The alias belongs to this review and is passed to the inbound worker only.
+#[derive(Default)]
+struct MediaFolders {
+    enabled: bool,
+    recorded: String,
+    local: Option<PathBuf>,
+    mapping: Option<MediaMapping>,
+    error: Option<String>,
+}
+
+impl MediaFolders {
+    fn validate(&mut self) {
+        self.mapping = None;
+        self.error = None;
+        if self.enabled {
+            if let Some(local) = &self.local {
+                match MediaMapping::new(&self.recorded, local.to_owned()) {
+                    Ok(mapping) => self.mapping = Some(mapping),
+                    Err(error) => self.error = Some(format!("{error:#}")),
+                }
+            }
+        }
+    }
+
+    fn ready(&self) -> bool {
+        !self.enabled || self.mapping.is_some()
+    }
+
+    fn controls(&mut self, ui: &mut Ui) {
+        let mut changed = ui.checkbox(&mut self.enabled, "Map a music folder for this import").changed();
+        if self.enabled {
+            ui.label("Use this when the music moved to another drive, Dropbox, or Google Drive. Choose the locally available copy of the same folder.");
+            ui.label("Original music folder as recorded in AlphaTheta Rekordbox");
+            changed |= ui.add(egui::TextEdit::singleline(&mut self.recorded)
+                .hint_text(r"D:\Music or /Users/dj/Music")).changed();
+            if ui.add(btn("Choose local music folder…")).clicked() {
+                if let Some(path) = rfd::FileDialog::new().set_title("Choose the matching local music folder").pick_folder() {
+                    self.local = Some(path);
+                    changed = true;
+                }
+            }
+            if let Some(local) = &self.local {
+                library_path(ui, "Local music folder", Some(local));
+            }
+        }
+        if changed {
+            self.validate();
+        }
+        if self.enabled {
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            } else if self.mapping.is_none() {
+                ui.label("Enter the original folder and choose its local counterpart to continue.");
+            }
+        }
+    }
+}
+
+fn is_standard_source(source: &Candidate, default: &Path) -> bool {
+    let Ok(default) = default.canonicalize() else { return false };
+    if !source.dir.canonicalize().is_ok_and(|dir| dir == default) {
+        return false;
+    }
+    // The standard share may not exist yet on a library without analysis.
+    let standard_share = default.join("share");
+    source.share == standard_share || source.share == source.dir.join("share")
+        || source.share.canonicalize().is_ok_and(|share| standard_share.canonicalize().is_ok_and(|s| s == share))
+}
+
+fn verify_standard_source(default: &Path) -> anyhow::Result<()> {
+    let current = ImportSources::new(discovery::discover_installed(), Some(default));
+    anyhow::ensure!(current.writeback_available(),
+        "The active AlphaTheta database or analysis folder changed or could not be verified. Reopen desktop library sync before writing.");
+    Ok(())
+}
+
 pub struct Review {
     desktop: Option<PathBuf>,
     local: Option<PathBuf>,
-    found: bool,
+    sources: ImportSources,
+    media: MediaFolders,
     direction: Option<Direction>,
     outbound: Outbound,
     recovery: Result<bool, String>,
@@ -54,14 +224,15 @@ pub struct Review {
 }
 
 impl Review {
-    pub fn new(db: &Db) -> Self {
+    pub fn new(db: &Db, ctx: &Context) -> Self {
         let desktop = crate::rbimport::default_library_dir();
-        let found = desktop.as_ref().is_some_and(|dir| dir.join("master.db").is_file());
+        let sources = ImportSources::searching(ctx);
         let recovery = Self::check_recovery(desktop.as_deref());
         Self {
             desktop,
             local: db.conn.path().filter(|p| !p.is_empty()).map(PathBuf::from),
-            found,
+            sources,
+            media: MediaFolders::default(),
             direction: None,
             outbound: Outbound::Ready,
             recovery,
@@ -112,6 +283,7 @@ impl Review {
     }
 
     fn poll(&mut self) {
+        self.sources.poll(self.desktop.as_deref());
         let Outbound::Working { rx, .. } = &self.outbound else {
             return;
         };
@@ -179,20 +351,25 @@ pub fn show(app: &mut App, ctx: &Context) {
         return;
     };
     review.poll();
-    let (close, import) = review_window(ctx, review, app.prefs.rb.library_protection, app.prefs.auto_analysis);
-    if import || close {
+    let (close, import) = review_window(ctx, review, app.prefs.rb.library_protection, app.prefs.auto_analysis,
+        app.rb_job.is_some(), app.rb_import_report.as_deref());
+    let request = if import {
+        review.sources.source().cloned().map(|source| (source, review.media.mapping.clone()))
+    } else { None };
+    if close {
         app.dialogs.library_sync_review = None;
     }
-    if import {
-        app.start_rekordbox_sync();
+    if let Some((source, mapping)) = request {
+        app.start_rekordbox_sync(source, mapping);
     }
 }
 
-fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, auto_analysis: bool) -> (bool, bool) {
+fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, auto_analysis: bool,
+    importing: bool, import_report: Option<&str>) -> (bool, bool) {
     let mut open = true;
     let mut close = false;
     let mut import = false;
-    let working = review.status().is_some();
+    let working = importing || review.status().is_some();
     let selecting = review.direction == Some(Direction::WriteBack) && matches!(review.recovery, Ok(false))
         && matches!(&review.outbound, Outbound::Preview { plan, confirm: false, .. } if !plan.rows.is_empty());
     let size = (ctx.screen_rect().size() - egui::vec2(32.0, 64.0))
@@ -220,10 +397,10 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                 .show_inside(ui, |ui| {
                     egui::ScrollArea::vertical().id_salt("library_sync_paths")
                         .min_scrolled_height(1.0).auto_shrink(false).show(ui, |ui| {
-                            review_details(review, ui, library_protected);
+                            review_details(review, ui, library_protected, importing);
                         });
                 });
-            let can_refresh = review.found && review.local.is_some();
+            let can_refresh = review.sources.writeback_available() && review.local.is_some();
             let mut refresh = false;
             if let Outbound::Preview { plan, selected, page, confirm, .. } = &mut review.outbound {
                 egui::TopBottomPanel::bottom("writeback_actions").frame(egui::Frame::NONE)
@@ -246,22 +423,39 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
             return;
         }
 
-        review_details(review, ui, library_protected);
+        review_details(review, ui, library_protected, importing);
         ui.separator();
         match review.direction {
             Some(Direction::Import) => {
                 ui.label("Import reads a private snapshot of the desktop database and its write-ahead log, plus available analysis and audio metadata.");
                 ui.label("Source changes can replace local metadata, cues, grids and My Tags. Import rebuilds the managed rekordbox playlists and histories using locally accessible tracks. Keep your own playlists outside that folder.");
+                ui.add_enabled_ui(!importing, |ui| review.media.controls(ui));
                 if auto_analysis {
                     ui.label("Auto Analysis is enabled. Adding tracks can queue analysis in recordbox.");
                 }
                 if matches!(review.recovery, Ok(true)) {
                     ui.colored_label(ui.visuals().error_fg_color, "An interrupted write-back needs review. Choose Write back to inspect recovery before importing.");
                 }
-                import = ui.add_enabled(!library_protected && review.found && matches!(review.recovery, Ok(false)), btn("Import into recordbox")).clicked();
+                if importing {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Reading the selected AlphaTheta library…");
+                    });
+                } else {
+                    import = ui.add_enabled(!library_protected && review.sources.scan.is_none()
+                        && review.sources.source().is_some() && review.media.ready()
+                        && matches!(review.recovery, Ok(false)), btn("Import into recordbox")).clicked();
+                }
             }
             Some(Direction::WriteBack) => writeback_view(review, ui, library_protected),
             None => {}
+        }
+        if !importing && review.direction != Some(Direction::WriteBack) {
+            if let Some(report) = import_report {
+                ui.separator();
+                ui.label(RichText::new("Last desktop import").strong());
+                ui.add(egui::Label::new(report).selectable(true).wrap());
+            }
         }
         if !working {
             close = ui.add(btn("Close")).clicked();
@@ -270,37 +464,50 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
     (close || !open, import)
 }
 
-fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool) {
+fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, importing: bool) {
     ui.heading("Sync direction");
     if library_protected {
         ui.label("Library Protection is enabled. You can preview changes and review interrupted write-back recovery.");
     }
     let previous = review.direction;
     let working = review.status().is_some();
-    direction_choices(ui, &mut review.direction, !working);
+    direction_choices(ui, &mut review.direction, !working && !importing);
     if review.direction != previous {
         review.outbound = Outbound::Ready;
         review.confirm_recovery = false;
     }
     ui.separator();
-    let source = review.desktop.as_ref().map(|dir| dir.join("master.db"));
     let local = review.local.as_deref();
     match review.direction {
         Some(Direction::Import) => {
-            library_path(ui, "Read from · AlphaTheta Rekordbox library", source.as_deref());
+            let previous = review.sources.selected;
+            import_source_controls(ui, &mut review.sources, !importing);
+            if review.sources.selected != previous {
+                review.media = MediaFolders::default();
+            }
             library_path(ui, "Write to · active recordbox library", local);
         }
         Some(Direction::WriteBack) => {
             library_path(ui, "Read from · active recordbox library", local);
-            library_path(ui, "Write to · original AlphaTheta Rekordbox library", source.as_deref());
+            let standard = review.desktop.as_ref().map(|dir| dir.join("master.db"));
+            library_path(ui, "Write to · original AlphaTheta Rekordbox library", standard.as_deref());
+            if review.sources.scan.is_some() {
+                ui.label("Checking the installed desktop library…");
+            } else if !review.sources.writeback_available() && !matches!(review.recovery, Ok(true)) {
+                ui.colored_label(ui.visuals().error_fg_color,
+                    "Write-back requires the verified standard desktop database and its standard analysis folder. Choose Import to review the detected sources.");
+            }
         }
         None => {
-            library_path(ui, "AlphaTheta Rekordbox library", source.as_deref());
+            let import_db = review.sources.source().map(|c| c.dir.join("master.db"));
+            library_path(ui, "AlphaTheta Rekordbox library", import_db.as_deref());
+            if review.sources.scan.is_some() {
+                ui.label("Looking for AlphaTheta libraries…");
+            } else if import_db.is_none() {
+                ui.label("Choose Import to review detected locations or select master.db.");
+            }
             library_path(ui, "Active recordbox library", local);
         }
-    }
-    if !review.found {
-        ui.colored_label(ui.visuals().error_fg_color, "Desktop master.db could not be found at the default location.");
     }
     if let Err(error) = &review.recovery {
         ui.colored_label(ui.visuals().error_fg_color, error);
@@ -322,6 +529,42 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool) {
     }
 }
 
+fn import_source_controls(ui: &mut Ui, sources: &mut ImportSources, enabled: bool) {
+    if sources.scan.is_some() {
+        ui.label("Looking for AlphaTheta libraries…");
+    } else if sources.discovery.selected.is_none() && !sources.discovery.message.is_empty() {
+        ui.label(&sources.discovery.message);
+    }
+    ui.add_enabled_ui(enabled, |ui| {
+        if sources.discovery.candidates.len() > 1 || sources.selected.is_none() {
+            for (i, candidate) in sources.discovery.candidates.iter().enumerate() {
+                let file = display_library_path(&candidate.dir.join("master.db"));
+                if ui.radio_value(&mut sources.selected, Some(i), format!("{} · {file}", candidate.origin)).clicked() {
+                    sources.picker_error = None;
+                }
+            }
+        }
+        if ui.add(btn("Choose master.db…")).clicked() {
+            if let Some(file) = rfd::FileDialog::new().set_title("Select the AlphaTheta desktop master.db")
+                .add_filter("AlphaTheta desktop database", &["db"]).pick_file() {
+                sources.choose_file(&file);
+            }
+        }
+    });
+    if let Some(error) = &sources.picker_error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    let selected = sources.source();
+    let file = selected.map(|c| c.dir.join("master.db"));
+    library_path(ui, "Read from · AlphaTheta Rekordbox library", file.as_deref());
+    if let Some(source) = selected {
+        ui.label(format!("Source location · {}", source.origin));
+        if source.share != source.dir.join("share") {
+            library_path(ui, "Analysis folder", Some(&source.share));
+        }
+    }
+}
+
 fn library_path(ui: &mut Ui, label: &str, path: Option<&Path>) {
     ui.label(RichText::new(label).strong());
     ui.add(
@@ -336,7 +579,7 @@ fn library_path(ui: &mut Ui, label: &str, path: Option<&Path>) {
 
 /// Format an absolute Windows drive or share for the path label. Keep the native path
 /// for every filesystem operation, particularly when SQLite returns a verbatim path.
-fn display_library_path(path: &Path) -> String {
+pub(crate) fn display_library_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let sep = |b: u8| matches!(b, b'/' | b'\\');
     let bytes = raw.as_bytes();
@@ -483,12 +726,15 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                 ui.ctx(),
                 if retain_backup { "Backing up and applying the selected changes…" } else { "Applying the selected changes…" },
                 true,
-                move |local, desktop| writeback::apply_with_backup(local, desktop, &plan, &rows, retain_backup).map(ResultView::Applied),
+                move |local, desktop| {
+                    verify_standard_source(desktop)?;
+                    writeback::apply_with_backup(local, desktop, &plan, &rows, retain_backup).map(ResultView::Applied)
+                },
             );
         }
     } else if ui
         .add_enabled(
-            review.found && review.local.is_some(),
+            review.sources.writeback_available() && review.local.is_some(),
             btn(if matches!(review.outbound, Outbound::Ready) {
                 "Preview changes"
             } else {
@@ -503,6 +749,7 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
 
 fn start_preview(review: &mut Review, ctx: &Context) {
     review.start(ctx, "Comparing recordbox edits with the desktop library…", false, |local, desktop| {
+        verify_standard_source(desktop)?;
         writeback::preview(local, desktop).map(ResultView::Preview)
     });
 }
@@ -726,6 +973,94 @@ mod tests {
     use egui::{Color32, Shape};
 
     #[test]
+    fn manual_import_keeps_configured_analysis_root_and_cannot_enable_writeback_to_a_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let standard = temp.path().join("rekordbox");
+        let other = temp.path().join("archive");
+        for dir in [&standard, &other] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("master.db"), b"fixture").unwrap();
+        }
+        let default = discovery::manual(standard.clone()).unwrap();
+        let mut archived = discovery::manual(other.clone()).unwrap();
+        archived.share = temp.path().join("separate-analysis");
+        let mut sources = ImportSources::new(Discovery {
+            candidates: vec![default.clone(), archived.clone()], selected: Some(0), message: String::new(),
+        }, Some(&standard));
+        assert!(sources.writeback_available());
+        sources.choose_file(&other.join("master.db"));
+        assert_eq!(sources.source().unwrap().share, archived.share);
+        assert_eq!(sources.discovery.candidates.len(), 2);
+        assert!(!sources.writeback_available());
+        sources.choose_file(&standard.join("library.db"));
+        assert!(sources.source().is_none());
+        assert!(sources.picker_error.as_deref().unwrap().contains("master.db"));
+        sources.choose_file(&standard.join("master.db"));
+        assert!(sources.writeback_available());
+        let mut undecided = ImportSources::new(Discovery {
+            candidates: vec![default], selected: None, message: "Conflicting locations".into(),
+        }, Some(&standard));
+        assert!(undecided.source().is_none());
+        undecided.choose_file(&standard.join("master.db"));
+        assert!(undecided.source().is_some());
+        assert!(!undecided.writeback_available());
+        let mut alternate_analysis = discovery::manual(standard.clone()).unwrap();
+        alternate_analysis.share = archived.share;
+        assert!(!is_standard_source(&alternate_analysis, &standard));
+    }
+
+    #[test]
+    fn background_discovery_preserves_a_selection_made_in_the_file_picker() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut candidates = Vec::new();
+        for name in ["standard", "picked"] {
+            let dir = temp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("master.db"), b"fixture").unwrap();
+            candidates.push(discovery::manual(dir).unwrap());
+        }
+        let mut sources = ImportSources::default();
+        let standard = candidates[0].dir.clone();
+        let picked = candidates[1].dir.clone();
+        let share = picked.join("custom-analysis");
+        candidates[1].share = share.clone();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        sources.scan = Some(rx);
+        sources.choose_file(&picked.join("master.db"));
+        assert_eq!(sources.source().unwrap().dir, picked);
+        tx.send(Discovery { candidates, selected: Some(0), message: String::new() }).unwrap();
+        sources.poll(Some(&standard));
+        let selected = sources.source().unwrap();
+        assert!(sources.scan.is_none());
+        assert_eq!(selected.dir, picked);
+        assert_eq!(selected.share, share);
+        assert!(!sources.writeback_available());
+    }
+
+    #[test]
+    fn requested_audio_mapping_must_be_valid_until_explicitly_disabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("DJ Music");
+        std::fs::create_dir(&local).unwrap();
+        let mut folders = MediaFolders { enabled: true, ..Default::default() };
+        folders.validate();
+        assert!(!folders.ready());
+        folders.local = Some(local);
+        folders.validate();
+        assert!(!folders.ready());
+        assert!(folders.error.is_some());
+        folders.recorded = r"D:\Music".into();
+        folders.validate();
+        assert!(folders.ready() && folders.mapping.is_some());
+        folders.recorded.clear();
+        folders.validate();
+        assert!(!folders.ready());
+        folders.enabled = false;
+        folders.validate();
+        assert!(folders.ready() && folders.mapping.is_none());
+    }
+
+    #[test]
     fn library_path_labels_format_windows_drives_and_shares_and_preserve_other_namespaces() {
         for (native, label) in [
             (r"\\?\C:\Users\DJ\master.db", r"C:\Users\DJ\master.db"),
@@ -756,7 +1091,7 @@ mod tests {
             (false, Some(path), "Remaining recovery files"),
         ] {
             let mut review = Review {
-                desktop: None, local: None, found: false, direction: Some(Direction::WriteBack),
+                desktop: None, local: None, sources: ImportSources::default(), media: MediaFolders::default(), direction: Some(Direction::WriteBack),
                 outbound: Outbound::Applied(Receipt { applied: 1, backup: dir.clone().filter(|_| retain), remaining_staging: dir.clone().filter(|_| !retain) }),
                 recovery: Ok(false), confirm_recovery: false,
             };
@@ -799,7 +1134,7 @@ mod tests {
         for (label, writing) in [("Preview", false), ("Apply", true), ("Recovery", true)] {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let mut review = Review {
-                desktop: None, local: None, found: true, direction: Some(Direction::WriteBack),
+                desktop: None, local: None, sources: ImportSources::default(), media: MediaFolders::default(), direction: Some(Direction::WriteBack),
                 outbound: Outbound::Working { label, writing, rx }, recovery: Ok(false), confirm_recovery: false,
             };
             assert!(!cancelled(Some(&review), root, None));

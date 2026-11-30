@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_SETTINGS: u64 = 2 * 1024 * 1024;
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+pub(in crate::rbimport) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -21,7 +21,7 @@ fn is_link(metadata: &fs::Metadata) -> bool {
     }
 }
 
-fn read_optional(vendor: &Path, relative: &str) -> Result<Option<String>> {
+pub(in crate::rbimport) fn read_optional(vendor: &Path, relative: &str) -> Result<Option<String>> {
     let path = vendor.join(relative);
     let mut directory = vendor.to_owned();
     for next in Path::new(relative).components() {
@@ -54,7 +54,7 @@ fn read_optional(vendor: &Path, relative: &str) -> Result<Option<String>> {
     Ok(Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()))
 }
 
-fn xml_directories(text: &str) -> Result<Vec<String>> {
+pub(in crate::rbimport) fn xml_directories(text: &str) -> Result<Vec<String>> {
     let mut paths = Vec::new();
     let mut reader = Reader::from_str(text);
     let mut depth = 0usize;
@@ -114,13 +114,13 @@ fn xml_directories(text: &str) -> Result<Vec<String>> {
 }
 
 #[derive(Clone, Copy)]
-enum Setting {
+pub(in crate::rbimport) enum Setting {
     DatabaseDirectory,
     DatabaseFile,
     AnalysisRoot,
 }
 
-fn agent_paths(text: &str) -> Result<Vec<(Setting, String)>> {
+pub(in crate::rbimport) fn agent_paths(text: &str) -> Result<Vec<(Setting, String)>> {
     let root: serde_json::Value = serde_json::from_str(text)?;
     let options = root.as_object().context("Expected a rekordboxAgent options object")?;
     let mut paths = Vec::new();

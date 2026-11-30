@@ -4,21 +4,27 @@ Open the two arrows at the bottom left of the collection browser or choose **Fil
 
 | Direction | Source | Destination |
 | --- | --- | --- |
-| **Import · AlphaTheta Rekordbox → recordbox** | A snapshot of the installed AlphaTheta desktop `master.db` | The active recordbox `library.db` |
+| **Import · AlphaTheta Rekordbox → recordbox** | A snapshot of the selected AlphaTheta desktop `master.db` | The active recordbox `library.db` |
 | **Write back · recordbox → AlphaTheta Rekordbox** | Selected edits in the active recordbox collection | The installed AlphaTheta desktop library and any analysis files included in the review |
 
-Opening the chooser lets you inspect both paths. On Windows the expected AlphaTheta database is `%APPDATA%\Pioneer\rekordbox\master.db`. On macOS it is `~/Library/Pioneer/rekordbox/master.db`. If the desktop or agent settings identify a different library or a custom analysis-file folder, the write-back pilot stops. The recordbox footer identifies its own active library. **File → Show Library Folder** opens its directory.
+The footer identifies the active **recordbox** collection. For example, `%APPDATA%\Recordbox\library.db` is the destination on a typical Windows installation. **File → Show Library Folder** opens its directory. The import review shows the **AlphaTheta Rekordbox** source separately. Standard source paths include `%APPDATA%\Pioneer\rekordbox\master.db` on Windows and `~/Library/Pioneer/rekordbox/master.db` on macOS.
 
 ## Import into recordbox
 
-Choose **Import · AlphaTheta Rekordbox → recordbox**, then **Import into recordbox** to start the import.
+Choose **Import · AlphaTheta Rekordbox → recordbox** and check **Read from**. On Windows and macOS, recordbox checks the Pioneer and AlphaTheta profiles. It reads the Agent’s configured location, then the versioned desktop settings and standard database locations. A relocated collection may use its own analysis folder. If settings disagree or a configured drive is unavailable, review the candidates or use **Choose master.db…**. Select the database used by the AlphaTheta installation you want to import.
+
+The chooser can also suggest local copies in known Dropbox or Google Drive layouts. Cloud copies require an explicit selection. Make the database, its current write-ahead log and the music available offline before importing. The chooser checks named locations, so use **Choose master.db…** for a custom backup folder. These source choices draw on the desktop discovery work in Library Workbench. [Library Workbench](https://github.com/fantuz/rekordbox-migration-helper) · [recordbox source discovery](../app/src/rbimport/discovery.rs)
+
+If your music moved, enable **Map a music folder for this import**. For example, enter the saved folder `D:\DJ\Music` and choose its local counterpart `/Users/dj/Music`. recordbox first tries the recorded path, then looks under the chosen folder using the same relative path. The mapping applies to this import. It changes where recordbox looks for audio and gives those remapped tracks no native write-back association.
+
+Choose **Import into recordbox** and read the result in the review. A source with zero active tracks can indicate a different or empty AlphaTheta profile. If there are active records but no accessible audio, check the music drive, offline cloud availability and the saved folder prefix. An import with no eligible tracks stops before replacing managed playlists, histories or local edits. [Desktop reader](../app/src/rbimport.rs) · [Collection merge](../app/src/rbimport/merge.rs)
 
 | What Recordbox touches | What happens |
 | --- | --- |
 | Desktop `master.db` and its write-ahead log | Recordbox takes a temporary private snapshot. A nonempty rollback journal requires closing rekordbox and retrying. It opens the copy read-only with SQLCipher and checks database integrity and the expected schema before importing. |
 | The source’s `share` folder and referenced audio | Recordbox can read beat-grid files, check artwork and file paths, and read audio tags or embedded artwork to fill missing details. Only source tracks whose file path resolves to a file on this computer qualify. |
 | Recordbox’s data folder | The snapshot is staged here. Confirming sync commits tracks, cues, grids, My Tags, imported playlists and sync state together in Recordbox’s collection. A database write failure rolls back the merge. Reading embedded artwork can also create a local artwork cache entry. |
-| USB devices and cloud accounts | Device exports have their own Sync Manager. Desktop library sync makes no provider API requests. An on-demand file can still be hydrated by the operating system when an application reads it. |
+| USB devices and cloud accounts | Device exports have their own Sync Manager. Desktop discovery uses local folders and cloud-client metadata, without a provider account login. It skips files the operating system marks as online-only. |
 
 ### What happens to existing Recordbox work?
 
@@ -40,7 +46,7 @@ On Linux, run `PREPDECK_DATA="$(mktemp -d)" ./recordbox`. Both examples keep the
 
 ## Write reviewed changes to AlphaTheta Rekordbox
 
-The write-back pilot targets desktop libraries with a recognized native schema. An unexpected SQL trigger on a table that would be edited blocks the write because it could change additional records. Start with a disposable AlphaTheta profile on the rekordbox version you use. Native application acceptance requires reopening that library in AlphaTheta Rekordbox and checking the selected tracks there.
+The write-back pilot targets the verified standard desktop library and its standard analysis folder, with a recognized native schema. A custom database or analysis folder, a manually chosen backup and a cloud copy are import sources. An unexpected SQL trigger on a table that would be edited blocks the write because it could change additional records. Start with a disposable AlphaTheta profile on the rekordbox version you use. Native application acceptance requires reopening that library in AlphaTheta Rekordbox and checking the selected tracks there.
 
 1. Import from that desktop library to establish a baseline, then edit the tracks in recordbox. The comparison uses saved values, so changes made by Auto Analysis can also appear for review. An older Recordbox collection needs an import with the pilot before edits can be attributed to that native library.
 2. Choose **Write back · recordbox → AlphaTheta Rekordbox** and preview the changes. The comparison needs an unambiguous track in the same native library and a saved baseline. For example, if both libraries had two stars at import and you set four in recordbox, the proposed rating is four. If AlphaTheta Rekordbox now has five, the conflict is skipped. If both already show four, there is nothing to apply.

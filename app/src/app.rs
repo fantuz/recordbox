@@ -25,6 +25,30 @@ mod hot_cue_persistence_tests;
 #[cfg(test)]
 mod phrase_grid_tests;
 
+#[cfg(test)]
+#[test]
+fn desktop_library_reload_preserves_the_last_readable_track_list() -> anyhow::Result<()> {
+    hot_cue_persistence_tests::isolated(concat!(module_path!(), "::desktop_library_reload_preserves_the_last_readable_track_list"), |dir| {
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        let id = app.db.insert_track(&Track {
+            path: dir.join("track.mp3").to_string_lossy().into_owned(),
+            title: "First title".into(),
+            ..Default::default()
+        })?;
+        assert!(app.reload_all());
+        let index = app.index[&id];
+        app.db.conn.execute("UPDATE tracks SET title=x'00' WHERE id=?1", [id])?;
+        assert!(!app.reload_all());
+        assert_eq!(app.index[&id], index);
+        assert_eq!(app.tracks[index].title, "First title");
+        assert!(app.toasts.iter().any(|t| t.error && t.text.contains("library.db") && t.text.contains("title")));
+        app.db.conn.execute("UPDATE tracks SET title='Recovered' WHERE id=?1", [id])?;
+        assert!(app.reload_all());
+        assert_eq!(app.tracks[app.index[&id]].title, "Recovered");
+        Ok(())
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Col {
     Num,
@@ -1792,7 +1816,8 @@ pub struct App {
     /// Device windows and per-device state (device_ext.rs).
     pub device_ui: crate::device_ext::DeviceUi,
     /// Background snapshot + read of the rekordbox library, started at launch.
-    pub rb_job: Option<crossbeam_channel::Receiver<anyhow::Result<Option<crate::rbimport::RbLibrary>>>>,
+    pub rb_job: Option<DesktopImport>,
+    pub(crate) rb_import_report: Option<String>,
     pub devices: Vec<DeviceInfo>,
     pub devices_scanned: Option<Instant>,
     /// Drives already checked for player cue edits while connected.
@@ -1886,6 +1911,11 @@ mod live_display_tests {
         state.observe(false, 0, t + Duration::from_secs(4));
         assert_eq!(state.fps(0), 0);
     }
+}
+
+pub struct DesktopImport {
+    source: String,
+    result: crossbeam_channel::Receiver<anyhow::Result<crate::rbimport::RbLibrary>>,
 }
 
 impl App {
@@ -2008,6 +2038,7 @@ impl App {
             export_report: None,
             device_ui: Default::default(),
             rb_job: None,
+            rb_import_report: None,
             devices: vec![],
             devices_scanned: None,
             edits_checked: HashSet::new(),
@@ -2048,14 +2079,18 @@ impl App {
             crate::ui_edit::attach_menu(&mut app);
             crate::menus::wake_on_menu(&app.ctx);
         }
-        app.reload_all();
+        let private_tracks_readable = app.reload_all();
         app.reload_library_ext();
         if let Some(e) = app.player.error.clone() {
             app.toast_err(format!("Audio output unavailable: {e}"));
         }
         // First start: add original demo loops (like the bundled demo tracks of the original).
-        let rb_library = app.prefs.import_rekordbox_at_startup && crate::rbimport::library_dir().is_some();
-        if app.tracks.is_empty() && app.db.setting("demo_added").is_none() && (!rb_library || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err())) {
+        let discovery = app.prefs.import_rekordbox_at_startup.then(crate::rbimport::discovery::discover_installed);
+        let rb_source = discovery.as_ref().and_then(|d| d.selected.and_then(|i| d.candidates.get(i))).cloned();
+        if let Some(discovery) = discovery.as_ref().filter(|_| rb_source.is_none()) {
+            app.rb_import_report = Some(discovery.message.clone());
+        }
+        if private_tracks_readable && app.tracks.is_empty() && app.db.setting("demo_added").is_none() && (rb_source.is_none() || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err())) {
             app.db.set_setting("demo_added", "1");
             let files = crate::demo::ensure_demo_files();
             for f in files {
@@ -2086,8 +2121,8 @@ impl App {
         if std::env::var("PREPDECK_OPEN_PREFS").is_ok() {
             app.dialogs.prefs_open = true;
         }
-        if rb_library && (app.screenshot.is_none() || std::env::var("PREPDECK_SHOT_SYNC").is_ok()) {
-            app.start_rekordbox_sync();
+        if let Some(source) = rb_source.filter(|_| private_tracks_readable && (app.screenshot.is_none() || std::env::var("PREPDECK_SHOT_SYNC").is_ok())) {
+            app.start_rekordbox_sync(source, None);
         }
         if app.screenshot.is_some() {
             // Optional state for checking other screens: PREPDECK_SHOT_VIEW=playlists|devices|grid|hotcue|prefs|mytag|smart|export|info
@@ -2464,9 +2499,11 @@ impl App {
     }
 
     // ------------------------------------------------------------------ loading
-    pub fn reload_all(&mut self) {
+    pub fn reload_all(&mut self) -> bool {
+        if !self.reload_tracks() {
+            return false;
+        }
         self.ext.panel_cache = [None, None];
-        self.reload_tracks();
         self.reload_match_evidence();
         self.previews = self.db.previews().unwrap_or_default();
         self.match_audio.get_mut().clear();
@@ -2474,11 +2511,20 @@ impl App {
         self.hot_positions = self.db.hot_positions().unwrap_or_default();
         self.reload_playlists();
         self.reload_tags();
+        true
     }
-    pub fn reload_tracks(&mut self) {
+    pub fn reload_tracks(&mut self) -> bool {
+        let tracks = match self.db.all_tracks() {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                let path = self.db.conn.path().unwrap_or("the active recordbox library");
+                self.toast_err(format!("Could not read the track list from {path}. {error:#}"));
+                return false;
+            }
+        };
         self.invalidate_track_metadata();
         let queued: HashSet<i64> = self.tracks.iter().filter(|t| t.analyzed == 3).map(|t| t.id).collect();
-        self.tracks = self.db.all_tracks().unwrap_or_default();
+        self.tracks = tracks;
         let mut replaced: Vec<i64> = vec![];
         let stamps = self.db.media_stamps();
         for t in self.tracks.iter_mut() {
@@ -2505,6 +2551,7 @@ impl App {
             self.toast(format!("{} audio file(s) changed on disk since they were analysed. Their waveforms are being measured again; check their beat grids.", replaced.len()));
             self.analyze(&replaced, true);
         }
+        true
     }
     /// Move a playlist/folder before or after `target`, or into `target` when it is a folder.
     /// Refuses to put a folder inside itself or one of its own subfolders.
@@ -3751,64 +3798,66 @@ impl App {
 
     pub fn review_rekordbox_sync(&mut self) {
         if self.can_review_library_sync() && self.dialogs.library_sync_review.is_none() {
-            self.dialogs.library_sync_review = Some(crate::ui_sync::Review::new(&self.db));
+            self.dialogs.library_sync_review = Some(crate::ui_sync::Review::new(&self.db, &self.ctx));
         }
     }
 
     /// Copy rekordbox's library into Recordbox's data folder and read the copy, off the UI thread.
     /// rekordbox's own files are only read (byte copy), never opened by a database or written.
-    pub fn start_rekordbox_sync(&mut self) {
+    pub fn start_rekordbox_sync(&mut self, source: crate::rbimport::discovery::Candidate, mapping: Option<crate::rbimport::media::MediaMapping>) {
         if crate::prefs_bridge::import_protected(self) {
             return;
         }
-        if !self.can_review_library_sync() || self.dialogs.library_sync_review.is_some() {
+        if !self.can_review_library_sync() || self.dialogs.library_sync_review.as_ref().is_some_and(|review| review.status().is_some()) {
             return;
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = self.ctx.clone();
         let dest = crate::db::data_dir().join("rekordbox-copy");
+        let label = crate::ui_sync::display_library_path(&source.dir.join("master.db"));
         match std::thread::Builder::new().name("rb-library-sync".into()).spawn(move || {
-            let _ = tx.send(crate::rbimport::load_installed(&dest));
+            let _ = tx.send(crate::rbimport::load_selected(&source, &dest, mapping.as_ref()));
             ctx.request_repaint();
         }) {
-            Ok(_) => self.rb_job = Some(rx),
-            Err(e) => self.toast_err(format!("Could not start desktop library sync: {e}")),
+            Ok(_) => {
+                self.rb_import_report = Some(format!("Reading {label} …"));
+                self.rb_job = Some(DesktopImport { source: label, result: rx });
+            }
+            Err(e) => {
+                let message = format!("Could not start desktop import from {label}: {e}");
+                self.rb_import_report = Some(message.clone());
+                self.toast_err(message);
+            }
         }
     }
 
     pub fn poll_rekordbox_sync(&mut self) {
-        let Some(rx) = &self.rb_job else { return };
-        let r = match rx.try_recv() {
+        let Some(job) = &self.rb_job else { return };
+        let result = match job.result.try_recv() {
             Ok(result) => result,
             Err(crossbeam_channel::TryRecvError::Empty) => return,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                self.rb_job = None;
-                self.toast_err("Desktop library sync stopped before the source snapshot could be imported.");
-                return;
-            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => Err(anyhow::anyhow!("The source snapshot worker stopped before returning a result.")),
         };
+        let source = job.source.clone();
         self.rb_job = None;
-        match r {
-            Ok(Some(lib)) => self.apply_rekordbox(lib),
-            Ok(None) => self.toast_err("The rekordbox source database could not be found."),
-            Err(e) => self.toast_err(format!("Could not import the desktop rekordbox library: {e:#}")),
+        match result.and_then(|lib| self.apply_rekordbox(lib)) {
+            Ok(summary) => {
+                self.rb_import_report = Some(format!("{source}\n{summary}"));
+                self.toast(summary);
+            }
+            Err(e) => {
+                self.rb_import_report = Some(format!("{source}\n{e:#}"));
+                self.toast_err(format!("Desktop import: {e:#}"));
+            }
         }
     }
 
-    /// Merge a rekordbox library read from a snapshot. New tracks are added; a track that
-    /// rekordbox changed since the last sync gets rekordbox's metadata, grid, cues and My Tags;
-    /// one it did not change keeps any edits made in Recordbox. The playlist tree is mirrored
-    /// into the "rekordbox" folder, which is rebuilt on every sync.
-    pub fn apply_rekordbox(&mut self, lib: crate::rbimport::RbLibrary) {
-        let result = match crate::rbimport::merge::apply(&self.db, &lib) {
-            Ok(summary) => summary,
-            Err(e) => {
-                self.toast_err(format!("Could not sync the Recordbox collection: {e:#}"));
-                return;
-            }
-        };
+    /// Commit a reviewed snapshot, then refresh the collection and any loaded cues.
+    fn apply_rekordbox(&mut self, lib: crate::rbimport::RbLibrary) -> anyhow::Result<String> {
+        use anyhow::Context as _;
+        let result = crate::rbimport::merge::apply(&self.db, &lib).context("Import into the recordbox collection")?;
         let (added, updated, first) = (result.added, result.updated, result.first);
-        self.reload_all();
+        anyhow::ensure!(self.reload_all(), "The import was saved to recordbox, but the collection view could not be refreshed. Reopen the library to see the saved changes.");
         // The loaded track may have new cues or a new grid now.
         if let Some(t) = self.deck.track {
             self.deck.cues = self.db.cues(t).unwrap_or_default();
@@ -3830,12 +3879,17 @@ impl App {
         if first && lib.smart_lists > 0 {
             msg.push_str(&format!(" {} intelligent playlist(s) use a condition recordbox doesn't have and were not copied.", lib.smart_lists));
         }
-        self.toast(msg);
+        let active = lib.tracks.len() + lib.not_local;
+        msg = format!("{active} active tracks in the source, {} with locally available audio. {msg}", lib.tracks.len());
+        if lib.remapped > 0 {
+            msg.push_str(&format!(" {} matched using the selected music folder.", lib.remapped));
+        }
         if added > 0 && self.prefs.auto_analysis {
             // Waveforms and loudness are Recordbox's own; grids and keys from rekordbox are kept.
             let todo: Vec<i64> = self.tracks.iter().filter(|t| t.analyzed == 0 && !t.missing).map(|t| t.id).collect();
             self.analyze(&todo, false);
         }
+        Ok(msg)
     }
 
     pub fn import_xml(&mut self, path: &std::path::Path) {

@@ -7,6 +7,8 @@
 
 #[cfg(test)]
 mod grid_oracle;
+pub(crate) mod discovery;
+pub(crate) mod media;
 pub(crate) mod merge;
 pub(crate) mod writeback;
 
@@ -30,8 +32,10 @@ pub fn default_library_dir() -> Option<PathBuf> {
 }
 
 /// Where rekordbox keeps its library on this machine, if it is installed.
+#[cfg(test)]
 pub fn library_dir() -> Option<PathBuf> {
-    default_library_dir().filter(|dir| dir.join("master.db").is_file())
+    let found = discovery::discover();
+    found.candidates.get(found.selected?).map(|source| source.dir.clone())
 }
 
 fn stamp(path: &Path) -> std::io::Result<Option<(u64, SystemTime)>> {
@@ -57,6 +61,7 @@ fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
     };
     for attempt in 0..5 {
         let copy = tempfile::Builder::new().prefix("sync-").tempdir_in(&parent)?;
+        discovery::available(src_dir)?;
         let before = versions()?;
         let result = (|| -> std::io::Result<()> {
             std::fs::copy(src.join("master.db"), copy.path().join("master.db"))?;
@@ -77,9 +82,15 @@ fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
 /// Open a snapshot copy made by [`snapshot`]. The connection is read-only, but SQLite still
 /// needs to read the copied WAL, so the copy (never the original) must be in a writable folder.
 pub fn open_snapshot(db: &Path) -> Result<rusqlite::Connection> {
+    open_checked_snapshot(db, true)
+}
+
+fn open_checked_snapshot(db: &Path, encrypted: bool) -> Result<rusqlite::Connection> {
     let c = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .with_context(|| format!("opening {}", db.display()))?;
-    c.pragma_update(None, "key", MASTER_DB_KEY)?;
+    if encrypted {
+        c.pragma_update(None, "key", MASTER_DB_KEY)?;
+    }
     // Fails with "file is not a database" when the key or format does not match.
     let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0)).context("the rekordbox library could not be read (unsupported version?)")?;
     if n == 0 {
@@ -174,6 +185,50 @@ mod snapshot_tests {
     }
 
     #[test]
+    fn imports_selected_cloud_copy_and_mapped_audio_from_its_private_wal() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().canonicalize()?;
+        let music = dir.join("Music");
+        std::fs::create_dir_all(music.join("Sets"))?;
+        let song = music.join("Sets/Track.wav");
+        std::fs::write(&song, b"local audio")?;
+        for encrypted in [false, true] {
+            let db_dir = dir.join(if encrypted { "Dropbox/rekordbox" } else { "Google Drive/My Drive/rekordbox" });
+            std::fs::create_dir_all(&db_dir)?;
+            let db = rusqlite::Connection::open(db_dir.join("master.db"))?;
+            if encrypted {
+                db.pragma_update(None, "key", MASTER_DB_KEY)?;
+            }
+            db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")?;
+            for (table, cols) in REQUIRED_SCHEMA {
+                db.execute(&format!("CREATE TABLE {table} ({})", cols.join(", ")), [])?;
+            }
+            for table in ["djmdArtist", "djmdAlbum", "djmdGenre", "djmdLabel"] {
+                db.execute(&format!("CREATE TABLE {table} (ID, Name, rb_local_deleted)"), [])?;
+            }
+            db.execute_batch("ALTER TABLE djmdContent ADD COLUMN FileSize;
+                ALTER TABLE djmdContent ADD COLUMN OrgFolderPath;
+                PRAGMA wal_checkpoint(TRUNCATE);")?;
+            db.execute("INSERT INTO djmdContent(ID, FolderPath, OrgFolderPath, FileSize, rb_local_deleted)
+                VALUES('1','/Music/Sets/Track.wav',?1,11,0)", [r"C:\Users\Other\Dropbox\Music\Sets\Track.wav"])?;
+            db.execute("INSERT INTO djmdContent(ID,FolderPath,rb_local_deleted) VALUES('2','/Music/Sets/Offline.wav',0)", [])?;
+            let bytes = || -> std::io::Result<_> {
+                Ok((std::fs::read(db_dir.join("master.db"))?, std::fs::read(db_dir.join("master.db-wal"))?))
+            };
+            let before = bytes()?;
+            assert!(!before.1.is_empty());
+            let source = discovery::manual(db_dir.join("master.db"))?;
+            let mapping = media::MediaMapping::new(r"C:\Users\Other\Dropbox\Music", music.clone())?;
+            let lib = load_selected(&source, &dir.join("snapshots"), Some(&mapping))?;
+            assert_eq!((lib.tracks.len(), lib.not_local, lib.remapped), (1, 1, 1));
+            assert_eq!(Path::new(&lib.tracks[0].xt.track.path), song);
+            assert!(lib.tracks[0].native.is_none());
+            assert_eq!(bytes()?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn desktop_snapshot_rejects_source_dest_overlap_and_nonempty_rollback_journal() -> Result<()> {
         let root = tempfile::tempdir()?;
         let src = root.path().join("source");
@@ -197,8 +252,7 @@ mod snapshot_tests {
 
 #[cfg(test)]
 mod schema_tests {
-    #[test]
-    fn optional_histories_distinguish_absent_from_unreadable() -> anyhow::Result<()> {
+    fn desktop_fixture() -> anyhow::Result<rusqlite::Connection> {
         let db = rusqlite::Connection::open_in_memory()?;
         for (table, columns) in super::REQUIRED_SCHEMA {
             db.execute(&format!("CREATE TABLE {table} ({})", columns.join(", ")), [])?;
@@ -206,6 +260,48 @@ mod schema_tests {
         for table in ["djmdArtist", "djmdAlbum", "djmdGenre", "djmdLabel"] {
             db.execute(&format!("CREATE TABLE {table}(ID, Name, rb_local_deleted)"), [])?;
         }
+        Ok(db)
+    }
+
+    #[test]
+    fn unset_deletion_flags_are_read_only_and_offline_counts_exclude_tombstones() -> anyhow::Result<()> {
+        let db = desktop_fixture()?;
+        let dir = tempfile::tempdir()?;
+        let song = dir.path().join("track.mp3");
+        std::fs::write(&song, b"fixture")?;
+        db.execute_batch("ALTER TABLE djmdContent ADD COLUMN ArtistID;
+            ALTER TABLE djmdContent ADD COLUMN UUID;
+            INSERT INTO djmdArtist VALUES('a','Artist',NULL);
+            INSERT INTO djmdPlaylist(ID,Name,ParentID) VALUES('p','Playlist','root');
+            INSERT INTO djmdSongPlaylist VALUES('p','track',1,NULL),('p','deleted',2,1);
+            INSERT INTO djmdCue(ContentID,InMsec,Comment,rb_local_deleted) VALUES
+                ('explicit',100,'Visible',NULL),('explicit',200,'Deleted',1);
+            INSERT INTO djmdMyTag(ID,Name,ParentID) VALUES('c','Category','root'),('t','Tag','c');
+            INSERT INTO djmdSongMyTag(ContentID,MyTagID) VALUES('track','t');")?;
+        for (id, flag) in [("track", None), ("explicit", Some(0)), ("deleted", Some(1))] {
+            db.execute("INSERT INTO djmdContent(ID, FolderPath, ArtistID, UUID, rb_local_deleted)
+                VALUES(?1,?2,'a','00000000-0000-4000-a000-000000000007',?3)",
+                rusqlite::params![id, song.to_string_lossy().as_ref(), flag])?;
+        }
+        db.execute("INSERT INTO djmdContent(ID, FolderPath) VALUES('offline',?1)", [dir.path().join("absent.mp3").to_string_lossy().as_ref()])?;
+        let lib = super::read_library(&db, dir.path())?;
+        assert_eq!(lib.tracks.len(), 2);
+        assert_eq!(lib.not_local, 1);
+        let track = lib.tracks.iter().find(|t| t.rb_id == "track").unwrap();
+        assert_eq!(track.xt.track.artist, "Artist");
+        assert_eq!(track.tags, [("Category".to_owned(), "Tag".to_owned())]);
+        assert!(track.native.is_none());
+        let explicit = lib.tracks.iter().find(|t| t.rb_id == "explicit").unwrap();
+        assert_eq!(explicit.xt.cues.len(), 1);
+        assert_eq!(explicit.xt.cues[0].comment, "Visible");
+        assert!(explicit.native.is_none());
+        assert_eq!(lib.playlists[0].track_keys, ["track"]);
+        Ok(())
+    }
+
+    #[test]
+    fn optional_histories_distinguish_absent_from_unreadable() -> anyhow::Result<()> {
+        let db = desktop_fixture()?;
         let share = std::path::Path::new(".");
         assert!(super::read_library(&db, share)?.histories.is_empty());
         db.execute_batch("CREATE TABLE djmdHistory(ID, Seq, Name, Attribute, ParentID, rb_local_deleted);
@@ -240,7 +336,7 @@ mod schema_tests {
 use crate::importer::{XmlNode, XmlTrack};
 use crate::model::*;
 use rusqlite::types::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One rekordbox track as Recordbox needs it, plus what is used to notice later changes.
 pub struct RbTrack {
@@ -264,6 +360,8 @@ pub struct RbLibrary {
     pub tag_categories: Vec<(String, Vec<String>)>,
     /// Tracks without a local file (streaming services or moved files).
     pub not_local: usize,
+    /// Tracks matched under the local music folder explicitly chosen for this import.
+    pub remapped: usize,
     /// Intelligent playlists that use a condition Recordbox has no equivalent for (not copied).
     pub smart_lists: usize,
     /// Play histories (rekordbox's Histories tree); `track_keys` are content IDs.
@@ -418,7 +516,7 @@ fn rows(c: &rusqlite::Connection, sql: &str) -> Result<Vec<HashMap<String, Value
 }
 
 fn names(c: &rusqlite::Connection, table: &str) -> Result<HashMap<String, String>> {
-    Ok(rows(c, &format!("SELECT ID, Name FROM {table} WHERE rb_local_deleted = 0"))?
+    Ok(rows(c, &format!("SELECT ID, Name FROM {table} WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"))?
         .into_iter()
         .map(|mut r| (text(r.remove("ID").unwrap_or(Value::Null)), text(r.remove("Name").unwrap_or(Value::Null))))
         .collect())
@@ -795,11 +893,26 @@ fn desktop_cue_color(slot: Option<i32>, looped: bool, color: Option<i64>, palett
 /// Read everything Recordbox imports from a snapshot opened with [`open_snapshot`].
 /// `share_dir` is rekordbox's "share" folder, where its analysis files and artwork live.
 pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibrary> {
+    read_mapped_library(c, share_dir, None)
+}
+
+fn catalog_asset(share: &Path, recorded: &str) -> Option<PathBuf> {
+    // Rekordbox prefixes share-relative names with one slash, even on Windows.
+    let relative = recorded.strip_prefix('/').unwrap_or(recorded);
+    if relative.is_empty() || relative.contains(['\\', ':']) || relative.chars().any(char::is_control)
+        || relative.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return None;
+    }
+    let path = share.join(relative);
+    discovery::cloud::is_local_file(&path).then_some(path)
+}
+
+fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
     let artists = names(c, "djmdArtist")?;
     let albums = names(c, "djmdAlbum")?;
     let genres = names(c, "djmdGenre")?;
     let labels = names(c, "djmdLabel")?;
-    let keys: HashMap<String, String> = rows(c, "SELECT ID, ScaleName FROM djmdKey WHERE rb_local_deleted = 0")?
+    let keys: HashMap<String, String> = rows(c, "SELECT ID, ScaleName FROM djmdKey WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)")?
         .into_iter()
         .map(|mut r| (text(r.remove("ID").unwrap_or(Value::Null)), text(r.remove("ScaleName").unwrap_or(Value::Null))))
         .collect();
@@ -808,10 +921,14 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
     // Cues per track, with their newest change time for the fingerprint.
     let mut cues: HashMap<String, Vec<Cue>> = HashMap::new();
     let mut cue_stamp: HashMap<String, String> = HashMap::new();
+    let mut unconfirmed_cue_flags = HashSet::new();
     let modern_colors: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('djmdCue') WHERE name = 'ColorTableIndex')", [], |r| r.get(0))?;
     let palette = if modern_colors { "ColorTableIndex" } else { "NULL" };
-    for r in rows(c, &format!("SELECT ContentID, InMsec, OutMsec, Kind, Color, {palette} AS palette, ActiveLoop, Comment, updated_at FROM djmdCue WHERE rb_local_deleted = 0 ORDER BY InMsec"))? {
+    for r in rows(c, &format!("SELECT ContentID, InMsec, OutMsec, Kind, Color, {palette} AS palette, ActiveLoop, Comment, updated_at, rb_local_deleted FROM djmdCue WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL) ORDER BY InMsec"))? {
         let cid = text(r["ContentID"].clone());
+        if matches!(r["rb_local_deleted"], Value::Null) {
+            unconfirmed_cue_flags.insert(cid.clone());
+        }
         let kind = int(&r["Kind"]);
         let start = int(&r["InMsec"]).max(0) as f64 / 1000.0;
         let out = int(&r["OutMsec"]);
@@ -829,7 +946,7 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
     }
 
     // My Tag: categories are rows whose parent is "root".
-    let tag_rows = rows(c, "SELECT ID, Name, ParentID, Seq, Attribute FROM djmdMyTag WHERE rb_local_deleted = 0 ORDER BY Seq")?;
+    let tag_rows = rows(c, "SELECT ID, Name, ParentID, Seq, Attribute FROM djmdMyTag WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL) ORDER BY Seq")?;
     let mut tag_categories: Vec<(String, String, Vec<String>)> = vec![];
     let mut tag_of: HashMap<String, (String, String)> = HashMap::new();
     for r in tag_rows.iter().filter(|r| text(r["ParentID"].clone()) == "root") {
@@ -844,7 +961,7 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
         }
     }
     let mut song_tags: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for r in rows(c, "SELECT ContentID, MyTagID FROM djmdSongMyTag WHERE rb_local_deleted = 0")? {
+    for r in rows(c, "SELECT ContentID, MyTagID FROM djmdSongMyTag WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)")? {
         if let Some(t) = tag_of.get(&text(r["MyTagID"].clone())) {
             song_tags.entry(text(r["ContentID"].clone())).or_default().push(t.clone());
         }
@@ -854,18 +971,23 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
     let mut cue_identities = writeback::cues::identities(c).ok();
     let mut tracks = vec![];
     let mut not_local = 0;
-    for r in rows(c, "SELECT * FROM djmdContent WHERE rb_local_deleted = 0")? {
+    let mut remapped = 0;
+    for r in rows(c, "SELECT * FROM djmdContent WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)")? {
         let rb_id = text(r["ID"].clone());
-        let path = text(r["FolderPath"].clone());
-        if !Path::new(&path).is_file() {
+        let recorded = text(r["FolderPath"].clone());
+        let original = r.get("OrgFolderPath").cloned().map(text);
+        let expected_bytes = r.get("FileSize").and_then(|v| u64::try_from(int(v)).ok()).unwrap_or(0);
+        let Some(audio) = media::resolve(&recorded, original.as_deref(), expected_bytes, mapping) else {
             not_local += 1;
             continue;
-        }
+        };
+        remapped += usize::from(audio.remapped);
+        let path = audio.path.to_string_lossy().into_owned();
         let g = |k: &str| r.get(k).cloned().map(text).unwrap_or_default();
         let n = |k: &str| r.get(k).map(int).unwrap_or(0);
         let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let image = g("ImagePath");
-        let artwork = if image.is_empty() { String::new() } else { share_dir.join(image.trim_start_matches('/')).to_string_lossy().to_string() };
+        let artwork = catalog_asset(share_dir, &image).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let t = Track {
             path: path.clone(),
             title: g("Title"),
@@ -898,17 +1020,24 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
             date_created: g("DateCreated"),
             play_count: n("DJPlayCount").max(0) as u32,
             autoload_hotcue: g("HotCueAutoLoad") != "off",
-            artwork: if Path::new(&artwork).is_file() { artwork } else { String::new() },
+            artwork,
             analyzed: 0,
             ..Default::default()
         };
         let anlz = g("AnalysisDataPath");
-        let grid_bytes = (!anlz.is_empty()).then(|| std::fs::read(share_dir.join(anlz.trim_start_matches('/'))).ok()).flatten();
+        let dat = catalog_asset(share_dir, &anlz);
+        let grid_bytes = dat.as_ref().and_then(|p| std::fs::read(p).ok());
         let grid = grid_bytes.as_deref().and_then(parse_pqtz_grid);
         let cue_identity = cue_identities.as_mut().map(|ids| ids.remove(&rb_id)
             .unwrap_or_else(writeback::empty_cue_identity));
-        let native = writeback::ImportTrack::from_row(&r, cue_identity, &anlz, grid_bytes.as_deref().filter(|_| grid.is_some()));
-        let anlz_base = (!anlz.is_empty()).then(|| share_dir.join(anlz.trim_start_matches('/')).with_extension("")).filter(|p| p.with_extension("DAT").is_file());
+        // Library Workbench reads NULL deletion flags as active. The native
+        // writer requires explicit active flags to identify the same records.
+        let native = if audio.remapped || matches!(r["rb_local_deleted"], Value::Null) || unconfirmed_cue_flags.contains(&rb_id) {
+            None
+        } else {
+            writeback::ImportTrack::from_row(&r, cue_identity, &anlz, grid_bytes.as_deref().filter(|_| grid.is_some()))
+        };
+        let anlz_base = dat.filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("DAT"))).map(|p| p.with_extension(""));
         let tags = song_tags.remove(&rb_id).unwrap_or_default();
         let mut tag_names: Vec<String> = tags.iter().map(|(c, t)| format!("{c}/{t}")).collect();
         tag_names.sort();
@@ -918,9 +1047,9 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
     }
 
     // Playlist tree.
-    let pl = rows(c, "SELECT ID, Seq, Name, Attribute, ParentID, SmartList FROM djmdPlaylist WHERE rb_local_deleted = 0 ORDER BY Seq")?;
+    let pl = rows(c, "SELECT ID, Seq, Name, Attribute, ParentID, SmartList FROM djmdPlaylist WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL) ORDER BY Seq")?;
     let mut members: HashMap<String, Vec<(i64, String)>> = HashMap::new();
-    for r in rows(c, "SELECT PlaylistID, ContentID, TrackNo FROM djmdSongPlaylist WHERE rb_local_deleted = 0")? {
+    for r in rows(c, "SELECT PlaylistID, ContentID, TrackNo FROM djmdSongPlaylist WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)")? {
         members.entry(text(r["PlaylistID"].clone())).or_default().push((int(&r["TrackNo"]), text(r["ContentID"].clone())));
     }
     let mut smart_lists = 0;
@@ -962,10 +1091,10 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
     )?;
     let histories = if has_history {
         // A failed query must not turn an existing history mirror into an empty tree.
-        let hist = rows(c, "SELECT ID, Seq, Name, Attribute, ParentID FROM djmdHistory WHERE rb_local_deleted = 0 ORDER BY Seq")
+        let hist = rows(c, "SELECT ID, Seq, Name, Attribute, ParentID FROM djmdHistory WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL) ORDER BY Seq")
             .context("reading rekordbox history folders")?;
         let mut hmembers: HashMap<String, Vec<(i64, String)>> = HashMap::new();
-        for r in rows(c, "SELECT HistoryID, ContentID, TrackNo FROM djmdSongHistory WHERE rb_local_deleted = 0")
+        for r in rows(c, "SELECT HistoryID, ContentID, TrackNo FROM djmdSongHistory WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)")
             .context("reading rekordbox history tracks")? {
             hmembers.entry(text(r["HistoryID"].clone())).or_default().push((int(&r["TrackNo"]), text(r["ContentID"].clone())));
         }
@@ -980,24 +1109,45 @@ pub fn read_library(c: &rusqlite::Connection, share_dir: &Path) -> Result<RbLibr
         playlists,
         tag_categories: tag_categories.into_iter().map(|(_, n, t)| (n, t)).collect(),
         not_local,
+        remapped,
         smart_lists,
         histories,
     })
 }
 
 /// Snapshot the installed rekordbox library into `dest_dir` and read it.
+#[cfg(test)]
 pub fn load_installed(dest_dir: &Path) -> Result<Option<RbLibrary>> {
-    let Some(src) = library_dir() else { return Ok(None) };
-    Ok(Some(load_from(&src, dest_dir)?))
+    let found = discovery::discover();
+    match found.selected.and_then(|index| found.candidates.get(index)) {
+        Some(source) => Ok(Some(load_selected(source, dest_dir, None)?)),
+        None => Ok(None),
+    }
 }
 
+pub(crate) fn load_selected(source: &discovery::Candidate, dest_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
+    read_source(&source.dir, &source.share, dest_dir, mapping)
+}
+
+#[cfg(test)]
 pub(super) fn load_from(src: &Path, dest_dir: &Path) -> Result<RbLibrary> {
+    read_source(src, &src.join("share"), dest_dir, None)
+}
+
+fn read_source(src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
+    use std::io::Read;
     anyhow::ensure!(!writeback::pending(src)?, "Recover the interrupted native write before importing this library");
     let db = snapshot(src, dest_dir)?;
-    let c = open_snapshot(&db.path().join("master.db"))?;
-    let mut library = read_library(&c, &src.join("share"))?;
+    let copy = db.path().join("master.db");
+    let mut header = [0; 16];
+    std::fs::File::open(&copy)?.read_exact(&mut header).context("Reading the desktop database snapshot header")?;
+    let encrypted = &header != b"SQLite format 3\0";
+    let c = open_checked_snapshot(&copy, encrypted)?;
+    let mut library = read_mapped_library(&c, share, mapping)?;
     anyhow::ensure!(!writeback::pending(src)?, "Native recovery became pending during import; try again after recovery");
-    library.source = writeback::Source::read(&c, src).ok();
+    if encrypted && share == src.join("share") {
+        library.source = writeback::Source::read(&c, src).ok();
+    }
     Ok(library)
 }
 

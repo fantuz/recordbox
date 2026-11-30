@@ -30,7 +30,8 @@ impl Reviewer {
             row
         }).collect();
         let review = Review {
-            desktop: Some("desktop".into()), local: Some("local/library.db".into()), found: true,
+            desktop: Some("desktop".into()), local: Some("local/library.db".into()), sources: ImportSources { selected: Some(0), writeback_index: Some(0), ..Default::default() },
+            media: MediaFolders::default(),
             direction: Some(Direction::WriteBack), recovery: Ok(false), confirm_recovery: false,
             outbound: Outbound::Preview {
                 page: ReviewPage::new(selection_links(&plan)), plan, selected: BTreeSet::new(),
@@ -48,7 +49,7 @@ impl Reviewer {
             events, ..Default::default()
         };
         self.shapes = self.ctx.run(input, |ctx| {
-            assert_eq!(review_window(ctx, &mut self.review, self.protected, false), (false, false));
+            assert_eq!(review_window(ctx, &mut self.review, self.protected, false, false, None), (false, false));
         }).shapes;
     }
 
@@ -214,4 +215,42 @@ fn blocked_filter_counts_blockers_maps_visible_rows_and_restores_an_all_blocked_
     ui.click("Show blocked changes");
     ui.label("Track 000 · Rating");
     ui.label(HELD_REASON);
+}
+
+#[test]
+fn inbound_review_displays_the_reviewed_source_and_the_last_result() {
+    let ctx = Context::default();
+    crate::theme::apply(&ctx);
+    let directory = PathBuf::from("relocated-desktop");
+    let source_path = display_library_path(&directory.join("master.db"));
+    let source = Candidate {
+        share: directory.join("share"),
+        dir: directory,
+        origin: "From Agent settings".into(),
+    };
+    let scan = Discovery {
+        candidates: vec![source], selected: Some(0), message: "From Agent settings".into(),
+    };
+    let result = "42 source tracks, 0 accessible local files.";
+    let mut review = Review {
+        desktop: Some("standard".into()), local: Some("local/library.db".into()),
+        sources: ImportSources::new(scan, None), media: MediaFolders::default(),
+        direction: Some(Direction::Import), recovery: Ok(false), confirm_recovery: false,
+        outbound: Outbound::Ready,
+    };
+    for importing in [true, false] {
+        let mut frame = || ctx.run(Default::default(), |ctx| {
+            assert_eq!(review_window(ctx, &mut review, false, false, importing, Some(result)), (false, false));
+        });
+        frame();
+        let output = frame();
+        let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            Shape::Text(text) => Some(text.galley.text()), _ => None,
+        }).collect();
+        assert!(labels.contains(&source_path.as_str()), "{labels:?}");
+        assert!(labels.contains(&"Source location · From Agent settings"));
+        assert_eq!(labels.contains(&"Reading the selected AlphaTheta library…"), importing);
+        assert_eq!(labels.contains(&result), !importing);
+        assert_eq!(labels.contains(&"Import into recordbox"), !importing);
+    }
 }
