@@ -850,22 +850,8 @@ pub(crate) fn overview(app: &mut App, ui: &mut Ui, o: Pos2, w: f32, g: &DeckGeo,
     }
     // Vocal row: where the vocal is, brighter where it is stronger.
     if voc > 0.0 {
-        if let Some(v) = &app.deck.vocal {
-            let (step, levels) = (v.0, &v.1);
-            let n = width.max(1.0) as usize;
-            let (y0, y1) = (o.y + g.hdr_h + 2.0, o.y + g.hdr_h + 5.0);
-            let mut bars = crate::ui_kit::Bars::new();
-            for i in 0..n {
-                let t0 = i as f64 / n as f64 * dur;
-                let t1 = (i + 1) as f64 / n as f64 * dur;
-                let (a, b) = ((t0 / step) as usize, ((t1 / step) as usize).max((t0 / step) as usize + 1));
-                let lvl = levels.get(a.min(levels.len())..b.min(levels.len())).and_then(|s| s.iter().max().copied()).unwrap_or(0);
-                if lvl > 0 {
-                    bars.column(x0 + i as f32 + 0.5, y0, y1, hex(0x4FC3D9).gamma_multiply(0.35 + 0.65 * (lvl.min(4) as f32 / 4.0)));
-                }
-            }
-            bars.paint(&p);
-        }
+        let (y0, y1) = (o.y + g.hdr_h + 2.0, o.y + g.hdr_h + 5.0);
+        crate::ui_player::paint_vocal_overview(app, &p, x0, width, dur, y0, y1);
     }
     // Phrase row: one block per phrase, with its name when the row is the tall one.
     if phr > 0.0 {
@@ -1393,13 +1379,15 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
         lines.paint(&p);
     }
     let stem_view = app.stem_wave_shown();
-    if app.stem_wave_preparing() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-    } else if let Some(w) = app.deck.x.stem_wave.as_ref().filter(|_| stem_view).map(|s| &s.1).or(app.deck.wave.as_ref()) {
+    if !app.stem_wave_preparing() {
+      if let Some(w) = app.deck.x.stem_wave.as_ref().filter(|_| stem_view).map(|s| &s.1).or(app.deck.wave.as_ref()) {
         let native = app.deck.rb_wave.as_ref().filter(|_| !stem_view).map(|rw| rw.0.as_slice());
         let detail = crate::ui_player::DetailWave::new(w, native, app.prefs.wave_color, dur);
         let half = (xr - xl) / 2.0;
-        let mut rows = crate::ui_kit::Bars::new();
+        let layers = if app.prefs.wave_color < 2 { 1 } else { 3 };
+        let screen_rows = lane.height().ceil().max(0.0) as usize;
+        let source_windows = (((tb - tt).abs() * crate::model::WAVE_FPS).ceil().max(0.0) as usize).saturating_add(2);
+        let mut rows = crate::ui_kit::Bars::with_capacity(screen_rows.min(source_windows).saturating_mul(layers));
         detail.runs(lane.min.y, lane.max.y, |y| (t_of(y), t_of(y + 1.0)), |top, bottom, bars| {
             for (h, color) in bars {
                 let hh = h * half;
@@ -1408,27 +1396,16 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
             }
         });
         rows.paint(&p);
-    } else if app.deck.track.is_some() {
+      } else if app.deck.track.is_some() {
         p.text(pos2(xc, cy + 20.0), Align2::CENTER_CENTER, if app.deck.loading.is_some() { "Loading…" } else { "Analyzing…" }, arial(11.0), DIM.c());
+      }
     }
     // Vocal positions: a thin band just inside the beat marks (left); phrases: a band along
     // the right edge, each with its name at its start.
     if let (true, Some(v)) = (app.prefs.vocal_enlarged, &app.deck.vocal) {
         let (step, levels) = (v.0, &v.1);
         let mut band = crate::ui_kit::Bars::new();
-        let mut y = lane.min.y;
-        while y < lane.max.y {
-            let t0 = t_of(y);
-            if t0 >= 0.0 && t0 <= dur {
-                let a = (t0 / step) as usize;
-                let b = ((t_of(y + 1.0) / step) as usize).max(a + 1);
-                let lvl = levels.get(a.min(levels.len())..b.min(levels.len())).and_then(|s| s.iter().max().copied()).unwrap_or(0);
-                if lvl > 0 {
-                    band.rect(Rect::from_min_max(pos2(xl + 5.0, y), pos2(xl + 7.0, y + 1.0)), hex(0x4FC3D9).gamma_multiply(0.35 + 0.65 * (lvl.min(4) as f32 / 4.0)));
-                }
-            }
-            y += 1.0;
-        }
+        crate::ui_player::vocal_runs(lane.min.y, lane.max.y, step, levels, dur, |y| (t_of(y), t_of(y + 1.0)), |top, bottom, level| band.rect(Rect::from_min_max(pos2(xl + 5.0, top), pos2(xl + 7.0, bottom)), crate::ui_player::vocal_color(level)));
         band.paint(&p);
     }
     if let (true, Some(st), false) = (app.prefs.phrase_enlarged, &app.deck.phrases, app.deck.beats.is_empty()) {

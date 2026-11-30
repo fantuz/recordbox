@@ -292,18 +292,35 @@ pub const LOW_CUT: f64 = 200.0;
 pub const HIGH_CUT: f64 = 2500.0;
 
 pub fn waveform(mono: &[f32], sr: f64) -> Waveform {
+    waveform_samples(mono.iter().copied(), sr)
+}
+
+/// Build the stored waveform from a stream of mono samples. Keeping only the current
+/// 1/150-second accumulator lets callers such as the STEM waveform mixer avoid materialising
+/// another whole-track mono buffer. The frame boundaries and arithmetic deliberately match
+/// `waveform`'s original indexed implementation byte for byte.
+pub(crate) fn waveform_samples(samples: impl ExactSizeIterator<Item = f32>, sr: f64) -> Waveform {
     let hop = sr / WAVE_FPS;
-    let n = (mono.len() as f64 / hop).ceil() as usize;
+    let n = (samples.len() as f64 / hop).ceil() as usize;
     let mut lp1 = Biquad::new("lp", LOW_CUT, 0.707, sr, 0.0);
     let mut lp2 = Biquad::new("lp", LOW_CUT, 0.707, sr, 0.0);
     let mut hp1 = Biquad::new("hp", HIGH_CUT, 0.707, sr, 0.0);
     let mut hp2 = Biquad::new("hp", HIGH_CUT, 0.707, sr, 0.0);
     let mut mh = Biquad::new("hp", LOW_CUT, 0.707, sr, 0.0);
     let mut ml = Biquad::new("lp", HIGH_CUT, 0.707, sr, 0.0);
-    let mut peak = vec![[0f32; 4]; n];
-    let mut sq = vec![[0f64; 4]; n];
-    let mut cnt = vec![0u32; n];
-    for (i, &x) in mono.iter().enumerate() {
+    let mut frames = vec![[0u8; 8]; n];
+    let mut frame = 0usize;
+    let mut peak = [0f32; 4];
+    let mut sq = [0f64; 4];
+    let mut cnt = 0u32;
+    let finish = |out: &mut [u8; 8], peak: &[f32; 4], sq: &[f64; 4], cnt: u32| {
+        for k in 0..4 {
+            out[k] = (peak[k].min(1.0) * 255.0).round() as u8;
+            let rms = (sq[k] / cnt.max(1) as f64).sqrt();
+            out[4 + k] = (rms * 510.0).round().min(255.0) as u8;
+        }
+    };
+    for (i, x) in samples.enumerate() {
         let x = x as f64;
         let lo = lp2.run(lp1.run(x));
         let hi = hp2.run(hp1.run(x));
@@ -312,23 +329,22 @@ pub fn waveform(mono: &[f32], sr: f64) -> Waveform {
         if fi >= n {
             break;
         }
-        for (k, v) in [x, lo, mi, hi].iter().enumerate() {
-            peak[fi][k] = peak[fi][k].max(v.abs() as f32);
-            sq[fi][k] += v * v;
+        if fi != frame {
+            finish(&mut frames[frame], &peak, &sq, cnt);
+            frame = fi;
+            peak = [0.0; 4];
+            sq = [0.0; 4];
+            cnt = 0;
         }
-        cnt[fi] += 1;
+        for (k, v) in [x, lo, mi, hi].iter().enumerate() {
+            peak[k] = peak[k].max(v.abs() as f32);
+            sq[k] += v * v;
+        }
+        cnt += 1;
     }
-    let frames = (0..n)
-        .map(|i| {
-            let mut o = [0u8; 8];
-            for k in 0..4 {
-                o[k] = (peak[i][k].min(1.0) * 255.0).round() as u8;
-                let rms = (sq[i][k] / cnt[i].max(1) as f64).sqrt();
-                o[4 + k] = (rms * 510.0).round().min(255.0) as u8;
-            }
-            o
-        })
-        .collect();
+    if cnt > 0 {
+        finish(&mut frames[frame], &peak, &sq, cnt);
+    }
     Waveform { frames }
 }
 
@@ -1037,6 +1053,72 @@ mod loudness_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Allocation-based implementation retained as a byte-for-byte oracle for the streaming
+    /// path, including its frame boundaries and rounding.
+    fn buffered_waveform_reference(mono: &[f32], sr: f64) -> Waveform {
+        let hop = sr / WAVE_FPS;
+        let n = (mono.len() as f64 / hop).ceil() as usize;
+        let mut lp1 = Biquad::new("lp", LOW_CUT, 0.707, sr, 0.0);
+        let mut lp2 = Biquad::new("lp", LOW_CUT, 0.707, sr, 0.0);
+        let mut hp1 = Biquad::new("hp", HIGH_CUT, 0.707, sr, 0.0);
+        let mut hp2 = Biquad::new("hp", HIGH_CUT, 0.707, sr, 0.0);
+        let mut mh = Biquad::new("hp", LOW_CUT, 0.707, sr, 0.0);
+        let mut ml = Biquad::new("lp", HIGH_CUT, 0.707, sr, 0.0);
+        let mut peak = vec![[0f32; 4]; n];
+        let mut sq = vec![[0f64; 4]; n];
+        let mut cnt = vec![0u32; n];
+        for (i, &x) in mono.iter().enumerate() {
+            let x = x as f64;
+            let lo = lp2.run(lp1.run(x));
+            let hi = hp2.run(hp1.run(x));
+            let mi = ml.run(mh.run(x));
+            let fi = ((i as f64) / hop) as usize;
+            if fi >= n { break; }
+            for (k, v) in [x, lo, mi, hi].iter().enumerate() {
+                peak[fi][k] = peak[fi][k].max(v.abs() as f32);
+                sq[fi][k] += v * v;
+            }
+            cnt[fi] += 1;
+        }
+        let frames = (0..n).map(|i| {
+            let mut out = [0u8; 8];
+            for k in 0..4 {
+                out[k] = (peak[i][k].min(1.0) * 255.0).round() as u8;
+                let rms = (sq[i][k] / cnt[i].max(1) as f64).sqrt();
+                out[4 + k] = (rms * 510.0).round().min(255.0) as u8;
+            }
+            out
+        }).collect();
+        Waveform { frames }
+    }
+
+    #[test]
+    fn streamed_waveform_is_byte_exact_at_frame_boundaries() {
+        let cases: [(usize, f64); 8] = [
+            (0, 44_100.0),
+            (1, 44_100.0),
+            (293, 44_100.0),
+            (294, 44_100.0),
+            (295, 44_100.0),
+            (8_821, 44_117.0),
+            (16_003, 48_000.0),
+            (7_777, 22_050.0),
+        ];
+        for (len, sr) in cases {
+            let mono: Vec<f32> = (0usize..len).map(|i| {
+                let noise = ((i.wrapping_mul(7_919).wrapping_add(101) % 2_003) as f32
+                    - 1_001.0) / 1_001.0;
+                let impulse = if i % 997 == 0 { 1.15 } else { 0.0 };
+                noise * 0.37 + impulse
+            }).collect();
+            let expected = buffered_waveform_reference(&mono, sr).to_bytes();
+            assert_eq!(waveform_samples(mono.iter().copied(), sr).to_bytes(), expected,
+                "len={len}, sr={sr}");
+            assert_eq!(waveform(&mono, sr).to_bytes(), expected,
+                "slice adapter len={len}, sr={sr}");
+        }
+    }
 
     fn click_track(bpm: f64, secs: f64, sr: f64, offset: f64) -> Vec<f32> {
         let n = (secs * sr) as usize;

@@ -128,14 +128,14 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
     let ic = pos2(b.min.x + 8.0, cy);
     match t.analyzed {
         3 => {
-            // Analysing: a ring that fills with the progress of the analysis run.
+            // Analysing: a ring that fills with the progress of the analysis run. Results wake
+            // the UI as they arrive, so a fixed origin shows exact progress without keeping an
+            // otherwise idle library (and GPU) awake just to rotate the arc.
             let total = app.analysis_total.max(1) as f32;
             let frac = (app.analysis_done as f32 / total).clamp(0.0, 1.0);
-            let tt = app.ctx.input(|i| i.time) as f32;
             ring(&p, ic, 4.6, 0.0, std::f32::consts::TAU, Stroke::new(1.4, gy(0x4A4A4A)));
-            ring(&p, ic, 4.6, tt * 4.0, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6, BLUE));
+            ring(&p, ic, 4.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6, BLUE));
             p.text(pos2(b.min.x + 15.0, cy), Align2::LEFT_CENTER, format!("{}%", (frac * 100.0) as i32), FontId::proportional(8.0), DIM2.c());
-            app.ctx.request_repaint_after(std::time::Duration::from_millis(100));
             tips.push("Now Analyzing");
         }
         2 => {

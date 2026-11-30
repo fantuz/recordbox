@@ -138,6 +138,9 @@ pub struct EditState {
     pub quit_ok: bool,
     /// Where things were last drawn, for the scripted pointer run.
     pub map: crate::ui_edit_view::Map,
+    /// Retained static waveform geometry for the whole view, detail view and visible palette
+    /// rows. Dynamic edit markers are painted separately.
+    pub wave_cache: crate::ui_edit_view::EditWaveCache,
     /// Commands from the menu bar and the keys, run at the start of the next frame.
     pub queue: Vec<Cmd>,
     pub(crate) menu: Option<MenuItems>,
@@ -153,7 +156,7 @@ pub struct EditState {
 
 impl Default for EditState {
     fn default() -> Self {
-        EditState { project: None, loading: None, zoom: ZOOM_DEFAULT, view_start: 0.0, gesture: Gesture::None, modal: None, palette_delete: false, renaming: None, zoom_ctrl_open: true, job: None, quit_ok: false, map: Default::default(), queue: vec![], menu: None, menu_shown: vec![], edited: None, attr_filter: None, attr_popup: false }
+        EditState { project: None, loading: None, zoom: ZOOM_DEFAULT, view_start: 0.0, gesture: Gesture::None, modal: None, palette_delete: false, renaming: None, zoom_ctrl_open: true, job: None, quit_ok: false, map: Default::default(), wave_cache: Default::default(), queue: vec![], menu: None, menu_shown: vec![], edited: None, attr_filter: None, attr_popup: false }
     }
 }
 
@@ -339,6 +342,7 @@ fn finish_load(app: &mut App, id: i64, audio: Arc<Decoded>, project: Option<(Pat
         }
         e.gain = if t.gain_db.is_finite() { 10f32.powf(t.gain_db / 20.0).min(4.0) } else { 1.0 };
     }
+    app.edit.wave_cache.clear();
     app.edit.project = Some(Project { session, wave: app.db.wave(id).map(Arc::new), track: t, audio, file, song });
     app.edit.zoom = ZOOM_DEFAULT;
     app.edit.view_start = 0.0;
@@ -361,6 +365,7 @@ pub fn unload(app: &mut App) {
     };
     drop(freed);
     app.edit.project = None;
+    app.edit.wave_cache.clear();
     app.edit.gesture = Gesture::None;
     app.edit.renaming = None;
     app.edit.palette_delete = false;
@@ -596,7 +601,13 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     for c in std::mem::take(&mut app.edit.queue) {
         run(app, c);
     }
-    if playing() { app.repaint_playback(ctx); }
+    // Palette rows are virtualized: an off-screen clip still needs the shared playback clock
+    // for its audio/meters, but must not force every hidden waveform to be constructed.
+    let moving = {
+        let edit = EDIT.lock();
+        edit.main.playing || edit.any_pal_playing()
+    };
+    if moving { app.repaint_playback(ctx); }
 }
 
 /// EDIT mode's keys: those of the mapping chosen in Preferences > Keyboard (rekordbox's

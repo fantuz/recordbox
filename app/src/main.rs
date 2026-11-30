@@ -257,6 +257,10 @@ fn windowed(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized != Some(true)) && !main_fullscreen(ctx)
 }
 
+fn decks_drawable_for_transport(decks_visible: bool, minimized: Option<bool>) -> bool {
+    decks_visible && minimized != Some(true)
+}
+
 fn main_fullscreen(ctx: &egui::Context) -> bool {
     #[cfg(target_os = "linux")]
     if let Some(fullscreen) = x11_fullscreen::main_fullscreen(ctx) {
@@ -503,7 +507,12 @@ impl eframe::App for Gui {
                 }
             });
         }
-        app.update_transport(ctx, decks_visible);
+        // A minimized root has no visible deck animation. Keep transport housekeeping on the
+        // existing hidden-deck cadence instead of rendering waveforms at playback speed while
+        // the detached library (or another application) is in front.
+        let decks_drawable =
+            decks_drawable_for_transport(decks_visible, ctx.input(|i| i.viewport().minimized));
+        app.update_transport(ctx, decks_drawable);
         // Preferences rows of other files' features take effect (prefs_bridge.rs).
         if app.dialogs.prefs_open || app.ctx.cumulative_pass_nr() < 3 {
             app.prefs_bridge();
@@ -964,7 +973,15 @@ impl DeckOptions {
 
 #[cfg(test)]
 mod launch_tests {
-    use super::DeckOptions;
+    use super::{decks_drawable_for_transport, DeckOptions};
+
+    #[test]
+    fn minimized_decks_use_the_hidden_transport_cadence() {
+        assert!(decks_drawable_for_transport(true, None));
+        assert!(decks_drawable_for_transport(true, Some(false)));
+        assert!(!decks_drawable_for_transport(true, Some(true)));
+        assert!(!decks_drawable_for_transport(false, Some(false)));
+    }
 
     #[test]
     fn redocking_defers_size_constraints_until_the_window_manager_restores_the_player() {

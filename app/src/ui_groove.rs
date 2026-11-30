@@ -249,7 +249,9 @@ pub fn row(app: &mut App, ui: &mut Ui, decks: &[Rect]) {
     dropped_files(app, ui);
     dialogs(app, ui.ctx());
     if (0..DECKS).any(|d| groove::ENGINES[d].lock().as_deref().is_some_and(|e| e.sounding || e.any_played())) || app.gc.capture_on.is_some() {
-        ui.ctx().request_repaint();
+        // The panel's playheads and capture feedback follow the common playback clock. A bare
+        // repaint here would raise the whole PERFORMANCE window to the display refresh rate.
+        app.repaint_playback(ui.ctx());
     }
 }
 

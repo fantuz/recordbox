@@ -228,10 +228,13 @@ fn mini_wave(a: &crate::audio::Decoded) -> Vec<u8> {
         .collect()
 }
 
-fn decode_in_background(ui: &mut SamplerUi, idx: usize, path: String) {
+fn decode_in_background(ui: &mut SamplerUi, idx: usize, path: String, ctx: egui::Context) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(crate::audio::decode_file(&path).map(Arc::new).map_err(|e| e.to_string()));
+        // Loading has no animated UI. Wake once when there is a result instead of making the
+        // PERFORMANCE window poll the receiver at the monitor's refresh rate.
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     });
     ui.loading.retain(|(i, _)| *i != idx);
     ui.loading.push((idx, rx));
@@ -291,7 +294,8 @@ impl App {
         if let Some(e) = sampler::SAMPLER.lock().as_mut() {
             e.set_clip(idx % PADS, idx / PADS, None);
         }
-        decode_in_background(&mut self.px.sampler, idx, path);
+        let ctx = self.ctx.clone();
+        decode_in_background(&mut self.px.sampler, idx, path, ctx);
     }
 
     pub fn sampler_eject(&mut self, idx: usize) {
@@ -342,7 +346,8 @@ impl App {
             for (i, path) in saved {
                 // A file that is gone leaves its slot empty (rekordbox removes it the same way).
                 if std::path::Path::new(&path).exists() {
-                    decode_in_background(&mut self.px.sampler, i, path);
+                    let ctx = self.ctx.clone();
+                    decode_in_background(&mut self.px.sampler, i, path, ctx);
                 } else {
                     self.prefs.sampler.slots[i] = None;
                 }
@@ -495,8 +500,10 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
             app.px.sampler.pad_db[pad] = crate::mixer::meter_fall(app.px.sampler.pad_db[pad], db, dt);
         }
     }
-    if states.iter().any(|s| s.0) || app.px.sampler.pad_db.iter().any(|d| *d > -100.0) || !app.px.sampler.loading.is_empty() || sv.playing {
-        ui.ctx().request_repaint();
+    if states.iter().any(|s| s.0) || app.px.sampler.pad_db.iter().any(|d| *d > -100.0) || sv.playing {
+        // Sampler playback can outlive every deck transport, so it owns a frame request here;
+        // use the same capped schedule as the deck waveforms rather than an immediate loop.
+        app.repaint_playback(ui.ctx());
     }
     // MUTE and ERASE only last while the sequencer plays; EDIT is not available then.
     if !sv.playing {
@@ -1313,6 +1320,35 @@ fn edit_panel(app: &mut App, ui: &mut Ui, er: Rect, idx: usize, slot_w: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_sampler_decode_wakes_the_root_viewport() {
+        let ctx = egui::Context::default();
+        let (send, wakes) = std::sync::mpsc::channel();
+        let ui_thread = std::thread::current().id();
+        ctx.set_request_repaint_callback(move |info| {
+            if std::thread::current().id() != ui_thread && info.delay.is_zero() {
+                let _ = send.send(info.viewport_id);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut sampler = SamplerUi::new();
+        decode_in_background(
+            &mut sampler,
+            0,
+            dir.path().join("missing.wav").to_string_lossy().into_owned(),
+            ctx,
+        );
+        assert_eq!(
+            wakes.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            egui::ViewportId::ROOT
+        );
+        assert!(sampler.loading[0]
+            .1
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap()
+            .is_err());
+    }
 
     /// (Where rekordbox is not installed there is nothing to check: the engine's own click
     /// is used.)

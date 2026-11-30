@@ -257,8 +257,8 @@ pub fn player_panel(app: &mut App, ui: &mut Ui) {
     let art = Rect::from_min_size(pos2(sx(main, 95.0), my + 11.0), vec2(48.0, 48.0));
     match &track {
         Some(t) => {
-            if let Some(tex) = crate::ui_browser::artwork_texture(app, &t.artwork) {
-                p.image(tex.id(), fit_rect(art, tex.size_vec2()), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            if let Some(tex) = crate::ui_feel::list_artwork(app, &t.artwork) {
+                p.image(tex.id(), fit_rect(art, tex.size_vec2()), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), crate::ui_feel::art_tint(&t.artwork));
             } else {
                 p.rect_filled(art, 0.0, gy(0x141414));
                 draw_note_icon(&p, art);
@@ -340,11 +340,11 @@ impl WaveBars {
         WaveBars { layers: [(height, color), (0.0, Color32::TRANSPARENT), (0.0, Color32::TRANSPARENT)], len: 1 }
     }
 
-    fn three(layers: [(f32, Color32); 3]) -> Self {
+    pub(crate) fn three(layers: [(f32, Color32); 3]) -> Self {
         WaveBars { layers, len: 3 }
     }
 
-    fn scaled(mut self, scale: f32) -> Self {
+    pub(crate) fn scaled(mut self, scale: f32) -> Self {
         for (height, _) in &mut self.layers[..self.len] {
             *height *= scale;
         }
@@ -382,6 +382,7 @@ pub fn wave_bars(mode: u8, v: [u8; 4]) -> WaveBars {
 }
 
 type NativeWaveform = std::sync::Arc<(Vec<[u8; 3]>, Vec<[u8; 3]>)>;
+type VocalAnalysis = std::sync::Arc<(f64, Vec<u8>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct OverviewKey {
@@ -393,6 +394,12 @@ struct OverviewKey {
     native_ptr: usize,
     native_len: usize,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OverviewMeshKey { x: u32, base: u32, scale: u32, played: usize }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VocalOverviewKey { source_ptr: usize, source_len: usize, step: u64, duration: u64, width: usize }
 
 #[derive(Clone, Copy)]
 struct OverviewColumn {
@@ -406,10 +413,19 @@ struct OverviewColumn {
 pub struct OverviewCache {
     key: Option<OverviewKey>,
     columns: Vec<OverviewColumn>,
+    mesh_key: Option<OverviewMeshKey>,
+    mesh: Option<std::sync::Arc<egui::Mesh>>,
     // Keep native identity alive while its pointer is part of the key.
     native: Option<NativeWaveform>,
+    vocal_key: Option<VocalOverviewKey>,
+    vocal_columns: Vec<u8>,
+    vocal: Option<VocalAnalysis>,
     #[cfg(test)]
     rebuilds: usize,
+    #[cfg(test)]
+    mesh_rebuilds: usize,
+    #[cfg(test)]
+    vocal_rebuilds: usize,
 }
 
 impl OverviewCache {
@@ -417,7 +433,7 @@ impl OverviewCache {
         *self = Self::default();
     }
 
-    fn prepared(&mut self, track: Option<i64>, wave: &Waveform, width: usize, mode: u8, native: Option<&NativeWaveform>) -> &[OverviewColumn] {
+    fn ensure_prepared(&mut self, track: Option<i64>, wave: &Waveform, width: usize, mode: u8, native: Option<&NativeWaveform>) {
         let key = OverviewKey {
             track,
             wave_ptr: wave.frames.as_ptr() as usize,
@@ -430,11 +446,42 @@ impl OverviewCache {
         if self.key != Some(key) {
             self.columns = prepare_overview(wave, width, mode, native.map(|w| w.1.as_slice()));
             self.key = Some(key);
+            self.mesh_key = None;
+            self.mesh = None;
             self.native = native.cloned();
             #[cfg(test)]
             { self.rebuilds += 1; }
         }
+    }
+    #[cfg(test)]
+    fn prepared(&mut self, track: Option<i64>, wave: &Waveform, width: usize, mode: u8, native: Option<&NativeWaveform>) -> &[OverviewColumn] {
+        self.ensure_prepared(track, wave, width, mode, native);
         &self.columns
+    }
+
+    fn prepared_mesh(&mut self, track: Option<i64>, wave: &Waveform, width: usize, mode: u8, native: Option<&NativeWaveform>, x: f32, base: f32, scale: f32, duration: f64, pos: f64) -> std::sync::Arc<egui::Mesh> {
+        self.ensure_prepared(track, wave, width, mode, native);
+        let played = played_columns(self.columns.len(), duration, pos);
+        let key = OverviewMeshKey { x: x.to_bits(), base: base.to_bits(), scale: scale.to_bits(), played };
+        if self.mesh_key != Some(key) {
+            self.mesh = Some(std::sync::Arc::new(overview_bars_for_played(&self.columns, x, base, scale, played).into_mesh()));
+            self.mesh_key = Some(key);
+            #[cfg(test)]
+            { self.mesh_rebuilds += 1; }
+        }
+        self.mesh.as_ref().expect("an overview mesh was prepared").clone()
+    }
+
+    fn prepared_vocal(&mut self, vocal: &VocalAnalysis, width: usize, duration: f64) -> &[u8] {
+        let key = VocalOverviewKey { source_ptr: std::sync::Arc::as_ptr(vocal) as usize, source_len: vocal.1.len(), step: vocal.0.to_bits(), duration: duration.to_bits(), width };
+        if self.vocal_key != Some(key) {
+            self.vocal_columns = prepare_vocal_columns(vocal.0, &vocal.1, width, duration);
+            self.vocal_key = Some(key);
+            self.vocal = Some(vocal.clone());
+            #[cfg(test)]
+            { self.vocal_rebuilds += 1; }
+        }
+        &self.vocal_columns
     }
 }
 
@@ -468,24 +515,87 @@ fn prepare_overview(wave: &Waveform, width: usize, mode: u8, native: Option<&[[u
     }).collect()
 }
 
-fn overview_bars(columns: &[OverviewColumn], r: Rect, base: f32, duration: f64, pos: f64, scale: f32) -> crate::ui_kit::Bars {
-    let mut bars = crate::ui_kit::Bars::new();
+fn played_columns(len: usize, duration: f64, pos: f64) -> usize {
+    if len == 0 { return 0; }
+    let (mut lo, mut hi) = (0, len);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if (mid as f64 / len as f64) * duration < pos { lo = mid + 1; } else { hi = mid; }
+    }
+    lo
+}
+
+fn overview_bars_for_played(columns: &[OverviewColumn], x0: f32, base: f32, scale: f32, played: usize) -> crate::ui_kit::Bars {
+    let mut bars = crate::ui_kit::Bars::with_capacity(columns.iter().map(|column| column.bars.len).sum());
     for (i, column) in columns.iter().enumerate() {
-        let x = r.min.x + i as f32 + 0.5;
-        let played = (i as f64 / columns.len() as f64) * duration < pos;
+        let x = x0 + i as f32 + 0.5;
         for (index, (height, color)) in column.bars.into_iter().enumerate() {
-            let color = if played { column.played_colors[index] } else { color };
+            let color = if i < played { column.played_colors[index] } else { color };
             bars.column(x, base, base - height * scale, color);
         }
     }
     bars
 }
 
+#[cfg(test)]
+fn overview_bars(columns: &[OverviewColumn], r: Rect, base: f32, duration: f64, pos: f64, scale: f32) -> crate::ui_kit::Bars {
+    overview_bars_for_played(columns, r.min.x, base, scale, played_columns(columns.len(), duration, pos))
+}
+
+fn vocal_level(step: f64, levels: &[u8], t0: f64, t1: f64) -> u8 {
+    let a = (t0 / step) as usize;
+    let b = ((t1 / step) as usize).max(a + 1);
+    levels.get(a.min(levels.len())..b.min(levels.len())).and_then(|s| s.iter().max().copied()).unwrap_or(0).min(4)
+}
+
+fn prepare_vocal_columns(step: f64, levels: &[u8], width: usize, duration: f64) -> Vec<u8> {
+    (0..width).map(|i| vocal_level(step, levels, i as f64 / width as f64 * duration, (i + 1) as f64 / width as f64 * duration)).collect()
+}
+
+fn vocal_column_runs(levels: &[u8], mut emit: impl FnMut(usize, usize, u8)) {
+    let (mut start, mut current) = (0, 0);
+    for (i, level) in levels.iter().copied().chain(std::iter::once(0)).enumerate() {
+        let level = level.min(4);
+        if level != current {
+            if current > 0 { emit(start, i, current); }
+            start = i;
+            current = level;
+        }
+    }
+}
+
+pub(crate) fn vocal_runs(start: f32, end: f32, step: f64, levels: &[u8], duration: f64, times: impl Fn(f32) -> (f64, f64), mut emit: impl FnMut(f32, f32, u8)) {
+    let (mut x, mut run_start, mut current) = (start, start, 0);
+    while x < end {
+        let (t0, t1) = times(x);
+        let level = if t0 >= 0.0 && t0 <= duration { vocal_level(step, levels, t0, t1) } else { 0 };
+        if level != current {
+            if current > 0 { emit(run_start, x, current); }
+            run_start = x;
+            current = level;
+        }
+        x += 1.0;
+    }
+    if current > 0 { emit(run_start, x, current); }
+}
+
+pub(crate) fn vocal_color(level: u8) -> Color32 {
+    hex(0x4FC3D9).gamma_multiply(0.35 + 0.65 * (level.min(4) as f32 / 4.0))
+}
+
+pub(crate) fn paint_vocal_overview(app: &mut App, painter: &egui::Painter, x0: f32, width: f32, duration: f64, y0: f32, y1: f32) {
+    let Some(vocal) = app.deck.vocal.clone() else { return };
+    let levels = app.deck.x.overview_cache.prepared_vocal(&vocal, width.max(1.0) as usize, duration);
+    let mut bars = crate::ui_kit::Bars::new();
+    vocal_column_runs(levels, |from, to, level| bars.rect(Rect::from_min_max(pos2(x0 + from as f32, y0.min(y1)), pos2(x0 + to as f32, y0.max(y1))), vocal_color(level)));
+    bars.paint(painter);
+}
+
 pub(crate) fn paint_deck_overview(app: &mut App, painter: &egui::Painter, area: Rect, duration: f64, pos: f64) -> bool {
     let Some(wave) = app.deck.wave.as_ref() else { return false };
     let width = area.width().max(1.0) as usize;
-    let columns = app.deck.x.overview_cache.prepared(app.deck.track, wave, width, app.prefs.wave_color, app.deck.rb_wave.as_ref());
-    overview_bars(columns, area, area.max.y, duration, pos, area.height() / 24.0).paint(painter);
+    let mesh = app.deck.x.overview_cache.prepared_mesh(app.deck.track, wave, width, app.prefs.wave_color, app.deck.rb_wave.as_ref(), area.min.x, area.max.y, area.height() / 24.0, duration, pos);
+    if !mesh.is_empty() { painter.add(Shape::mesh(mesh)); }
     true
 }
 
@@ -576,6 +686,26 @@ mod waveform_cache_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn overview_mesh_and_vocal_caches_reuse_stable_inputs() {
+        let wave = wave(37);
+        let mut cache = OverviewCache::default();
+        let first = cache.prepared_mesh(Some(1), &wave, 10, 2, None, 12.25, 40.0, 1.25, 100.0, 11.0);
+        let same_column = cache.prepared_mesh(Some(1), &wave, 10, 2, None, 12.25, 40.0, 1.25, 100.0, 19.999);
+        assert!(std::sync::Arc::ptr_eq(&first, &same_column));
+        let next_column = cache.prepared_mesh(Some(1), &wave, 10, 2, None, 12.25, 40.0, 1.25, 100.0, 20.001);
+        assert!(!std::sync::Arc::ptr_eq(&same_column, &next_column));
+        assert_eq!(cache.mesh_rebuilds, 2);
+
+        let vocal = std::sync::Arc::new((0.1, vec![0, 1, 1, 4, 0]));
+        let expected = cache.prepared_vocal(&vocal, 10, 2.0).to_vec();
+        let mut expanded = vec![0; expected.len()];
+        vocal_column_runs(&expected, |from, to, level| expanded[from..to].fill(level));
+        assert_eq!(expanded, expected);
+        cache.prepared_vocal(&vocal, 10, 2.0);
+        assert_eq!(cache.vocal_rebuilds, 1);
     }
 
     #[test]
@@ -691,22 +821,8 @@ pub(crate) fn draw_overview(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
     }
     // Vocal positions (rekordbox's vocal detection): a band along the top, brighter where the
     // vocal level is higher.
-    if let (true, Some(v)) = (app.prefs.show_vocal, &app.deck.vocal) {
-        let (step, levels) = (v.0, &v.1);
-        let w = r.width().max(1.0) as usize;
-        let mut bars = crate::ui_kit::Bars::new();
-        for i in 0..w {
-            let t0 = i as f64 / w as f64 * dur;
-            let t1 = (i + 1) as f64 / w as f64 * dur;
-            let (a, b) = ((t0 / step) as usize, ((t1 / step) as usize).max((t0 / step) as usize + 1));
-            let lvl = levels.get(a.min(levels.len())..b.min(levels.len())).and_then(|s| s.iter().max().copied()).unwrap_or(0);
-            if lvl > 0 {
-                let x = r.min.x + i as f32 + 0.5;
-                let col = hex(0x4FC3D9).gamma_multiply(0.35 + 0.65 * (lvl.min(4) as f32 / 4.0));
-                bars.column(x, r.min.y + 1.0, r.min.y + 3.5, col);
-            }
-        }
-        bars.paint(&p);
+    if app.prefs.show_vocal && app.deck.vocal.is_some() {
+        paint_vocal_overview(app, &p, r.min.x, r.width(), dur, r.min.y + 1.0, r.min.y + 3.5);
     }
     // Phrase bar (as rekordbox shows phrase analysis): one coloured block per phrase.
     if let (Some(st), false, true) = (&app.deck.phrases, app.deck.beats.is_empty(), app.prefs.show_phrase_bar) {
@@ -866,13 +982,14 @@ pub(crate) fn draw_detail_at(app: &mut App, ui: &mut Ui, r: Rect, pos: f64, cx_o
         }
     }
     let stem_view = app.stem_wave_shown();
-    if app.stem_wave_preparing() {
-        // Empty while the waveform of the sounding parts is worked out.
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-    } else if let Some(w) = app.deck.x.stem_wave.as_ref().filter(|_| stem_view).map(|s| &s.1).or(app.deck.wave.as_ref()) {
+    if !app.stem_wave_preparing() {
+      if let Some(w) = app.deck.x.stem_wave.as_ref().filter(|_| stem_view).map(|s| &s.1).or(app.deck.wave.as_ref()) {
         let native = app.deck.rb_wave.as_ref().filter(|_| !stem_view).map(|rw| rw.0.as_slice());
         let detail = DetailWave::new(w, native, app.prefs.wave_color, dur);
-        let mut cols = crate::ui_kit::Bars::new();
+        let layers = if app.prefs.wave_color < 2 { 1 } else { 3 };
+        let screen_columns = r.width().ceil().max(0.0) as usize;
+        let source_windows = ((span * WAVE_FPS).ceil().max(0.0) as usize).saturating_add(2);
+        let mut cols = crate::ui_kit::Bars::with_capacity(screen_columns.min(source_windows).saturating_mul(layers));
         detail.runs(r.min.x, r.max.x, |x| (t_of(x), t_of(x + 1.0)), |left, right, bars| {
             let half = r.height() / 2.0;
             for (h, color) in bars {
@@ -888,8 +1005,9 @@ pub(crate) fn draw_detail_at(app: &mut App, ui: &mut Ui, r: Rect, pos: f64, cx_o
             }
         });
         cols.paint(&p);
-    } else if app.deck.track.is_some() {
+      } else if app.deck.track.is_some() {
         p.text(r.center() + vec2(60.0, 0.0), Align2::LEFT_CENTER, if app.deck.loading.is_some() { "Loading…" } else { "Analyzing…" }, FontId::proportional(12.0), fixed(0x969696).c());
+      }
     }
     // Preferences > View: vocal positions and phrases on the enlarged waveform. Vocals are a
     // thin band just inside the beat marks; phrases a band along the other edge, each with
@@ -897,20 +1015,8 @@ pub(crate) fn draw_detail_at(app: &mut App, ui: &mut Ui, r: Rect, pos: f64, cx_o
     if let (true, Some(v)) = (app.prefs.vocal_enlarged, &app.deck.vocal) {
         let (step, levels) = (v.0, &v.1);
         let (y0, y1) = (fy(r.min.y + 5.0), fy(r.min.y + 7.0));
-        let mut x = r.min.x;
         let mut band = crate::ui_kit::Bars::new();
-        while x < r.max.x {
-            let t0 = t_of(x);
-            if t0 >= 0.0 && t0 <= dur {
-                let a = (t0 / step) as usize;
-                let b = ((t_of(x + 1.0) / step) as usize).max(a + 1);
-                let lvl = levels.get(a.min(levels.len())..b.min(levels.len())).and_then(|s| s.iter().max().copied()).unwrap_or(0);
-                if lvl > 0 {
-                    band.rect(Rect::from_two_pos(pos2(x, y0), pos2(x + 1.0, y1)), hex(0x4FC3D9).gamma_multiply(0.35 + 0.65 * (lvl.min(4) as f32 / 4.0)));
-                }
-            }
-            x += 1.0;
-        }
+        vocal_runs(r.min.x, r.max.x, step, levels, dur, |x| (t_of(x), t_of(x + 1.0)), |left, right, level| band.rect(Rect::from_two_pos(pos2(left, y0), pos2(right, y1)), vocal_color(level)));
         band.paint(&p);
     }
     if let (true, Some(st), false) = (app.prefs.phrase_enlarged, &app.deck.phrases, app.deck.beats.is_empty()) {
