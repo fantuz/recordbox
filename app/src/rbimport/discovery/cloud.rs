@@ -303,10 +303,20 @@ fn dropbox_accounts(roots: &mut Vec<(PathBuf, &'static str)>, config: &Path) {
     }
 }
 
-fn local_roots(home: &Path, configs: &[PathBuf]) -> Vec<(PathBuf, &'static str)> {
+fn local_roots(
+    home: &Path,
+    configs: &[PathBuf],
+    registrations: &[(PathBuf, &'static str)],
+) -> Vec<(PathBuf, &'static str)> {
     let mut roots = Vec::new();
     for config in configs {
         dropbox_accounts(&mut roots, config);
+    }
+    for (path, provider) in registrations {
+        // A bare drive is only accepted by the separate Google Drive volume-label check.
+        if path.parent().is_some() {
+            add_root(&mut roots, path, provider);
+        }
     }
     for (name, provider) in [
         ("Dropbox", "Dropbox"),
@@ -362,7 +372,11 @@ pub(super) fn roots() -> Vec<(PathBuf, &'static str)> {
         home.join(".dropbox/info.json"),
         home.join("Library/Application Support/Dropbox/info.json"),
     ];
-    let mut roots = local_roots(&home, &configs);
+    #[cfg(windows)]
+    let registrations = crate::collection_cleanup::paths::desktop_cloud_registrations();
+    #[cfg(not(windows))]
+    let registrations = [];
+    let mut roots = local_roots(&home, &configs, &registrations);
     #[cfg(windows)]
     for disk in drive_volumes() {
         add_root(&mut roots, &disk, "Google Drive");
@@ -423,59 +437,145 @@ fn google_volume_label(label: &str) -> bool {
     })
 }
 
-/// Only fixed layouts and one level of team/customer folders are probed; opening
-/// database contents is reserved for the explicitly chosen import.
-pub(super) fn candidates(root: &Path) -> Vec<PathBuf> {
-    if !directory(root) {
-        return Vec::new();
+struct ScanBudget {
+    deadline: Instant,
+    folders_left: usize,
+    entries_left: usize,
+    partial: bool,
+}
+
+impl ScanBudget {
+    fn new() -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_secs(2),
+            folders_left: 128,
+            entries_left: 4096,
+            partial: false,
+        }
     }
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let mut found = Vec::new();
-    let mut probe = |folder: &Path| {
+
+    fn has_time(&mut self) -> bool {
+        let available = Instant::now() < self.deadline;
+        self.partial |= !available;
+        available
+    }
+
+    fn probe(
+        &mut self,
+        folder: &Path,
+        provider: &'static str,
+        found: &mut Vec<(PathBuf, &'static str)>,
+    ) -> bool {
+        if !self.has_time() || self.folders_left == 0 {
+            self.partial = true;
+            return false;
+        }
+        self.folders_left -= 1;
         if !directory(folder) {
-            return;
+            return true;
         }
         for layout in LIBRARY_DIRS {
-            if Instant::now() >= deadline {
-                break;
+            if !self.has_time() {
+                return false;
             }
             let db = folder.join(layout).join("master.db");
-            if !found.contains(&db) && is_local_file(&db) {
-                found.push(db);
+            if !found.iter().any(|(path, _)| path == &db) && is_local_file(&db) {
+                found.push((db, provider));
             }
         }
-    };
-    // Test the most common layouts before enumerating a potentially large team root.
-    probe(root);
-    let my_drive = root.join("My Drive");
-    if Instant::now() < deadline {
-        probe(&my_drive);
+        true
     }
-    if Instant::now() < deadline {
-        if let Ok(entries) = fs::read_dir(root) {
-            let mut teams = 0;
-            for entry in entries.take(128).flatten() {
-                if Instant::now() >= deadline || teams >= 24 {
+}
+
+pub(super) struct CandidateScan {
+    pub files: Vec<(PathBuf, &'static str)>,
+    pub partial: bool,
+}
+
+/// Share a cooperative budget across all accounts, using the Workbench limits.
+/// Probe fixed layouts first, then a single level of team/customer directories.
+/// Opening database contents is reserved for the explicitly chosen import.
+pub(super) fn candidates(roots: &[(PathBuf, &'static str)]) -> CandidateScan {
+    candidates_with_budget(roots, ScanBudget::new())
+}
+
+fn candidates_with_budget(roots: &[(PathBuf, &'static str)], mut budget: ScanBudget) -> CandidateScan {
+    let mut files = Vec::new();
+    budget.partial |= roots.len() >= MAX_ROOTS;
+    collect_candidates(roots, &mut budget, &mut files);
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    CandidateScan {
+        files,
+        partial: budget.partial,
+    }
+}
+
+fn collect_candidates(
+    roots: &[(PathBuf, &'static str)],
+    budget: &mut ScanBudget,
+    files: &mut Vec<(PathBuf, &'static str)>,
+) {
+    // A large first account must not delay fixed-layout probes in later accounts.
+    for (root, provider) in roots {
+        if !budget.probe(root, provider, files)
+            || !budget.probe(&root.join("My Drive"), provider, files)
+        {
+            return;
+        }
+    }
+    for (root, provider) in roots {
+        if !budget.has_time() {
+            return;
+        }
+        // Recheck after the first pass. An account may have been disconnected or freed.
+        if !directory(root) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        let my_drive = root.join("My Drive");
+        let mut teams = 0;
+        for (index, entry) in entries.enumerate() {
+            if !budget.has_time() || budget.entries_left == 0 {
+                budget.partial = true;
+                return;
+            }
+            if index == 128 {
+                budget.partial = true;
+                break;
+            }
+            budget.entries_left -= 1;
+            let Ok(entry) = entry else { continue };
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(['.', '$']) || entry.path() == my_drive {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|m| m.is_dir()) {
+                if teams == 24 {
+                    budget.partial = true;
                     break;
                 }
-                let name = entry.file_name();
-                if name.to_string_lossy().starts_with(['.', '$']) || entry.path() == my_drive {
-                    continue;
-                }
-                if entry.file_type().is_ok_and(|m| m.is_dir()) {
-                    teams += 1;
-                    probe(&entry.path());
+                teams += 1;
+                if !budget.probe(&entry.path(), provider, files) {
+                    return;
                 }
             }
         }
     }
-    found.sort();
-    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn candidate_paths(root: &Path) -> Vec<PathBuf> {
+        candidates(&[(root.to_owned(), "Test provider")])
+            .files
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect()
+    }
 
     fn library(root: &Path, relative: &str) -> PathBuf {
         let db = root.join(relative).join("master.db");
@@ -504,7 +604,7 @@ mod tests {
             .unwrap(),
         );
         fs::write(&config, data).unwrap();
-        let roots = local_roots(&home, &[config]);
+        let roots = local_roots(&home, &[config], &[]);
         assert_eq!(
             roots
                 .iter()
@@ -512,10 +612,10 @@ mod tests {
                 .count(),
             2
         );
-        let candidates = candidates(&team);
+        let candidates = candidate_paths(&team);
         assert_eq!(candidates, [db]);
         assert!(!candidates.contains(&deep));
-        assert!(super::candidates(&home.join("Dropbox")).is_empty());
+        assert!(candidate_paths(&home.join("Dropbox")).is_empty());
     }
 
     #[test]
@@ -528,13 +628,72 @@ mod tests {
         let a_db = library(&a, "My Drive/PIONEER/Master");
         let b_db = library(&b, "Pioneer/rekordbox");
         library(&accounts, "OtherProvider/archive");
-        let roots = local_roots(&home, &[]);
+        let roots = local_roots(&home, &[], &[]);
         assert_eq!(roots.len(), 2);
         assert!(roots
             .iter()
             .all(|(_, provider)| *provider == "Google Drive"));
-        assert_eq!(candidates(&a), [a_db]);
-        assert_eq!(candidates(&b), [b_db]);
+        assert_eq!(candidate_paths(&a), [a_db]);
+        assert_eq!(candidate_paths(&b), [b_db]);
+    }
+
+    #[test]
+    fn registered_locations_find_custom_local_folders_and_skip_unavailable_ones() {
+        let case = tempfile::tempdir().unwrap();
+        let home = case.path().canonicalize().unwrap();
+        let mirror = home.join("Mirrored collection");
+        let team = home.join("Team music");
+        fs::create_dir(&mirror).unwrap();
+        fs::create_dir(&team).unwrap();
+        let registrations = [
+            (mirror.clone(), "Google Drive"),
+            (mirror.clone(), "Google Drive"),
+            (team.clone(), "Dropbox"),
+            (home.join("Disconnected provider"), "Dropbox"),
+            (PathBuf::from("relative/provider"), "Google Drive"),
+            (home.ancestors().find(|p| p.is_absolute() && p.parent().is_none()).unwrap_or(&home).to_owned(), "Google Drive"),
+        ];
+        assert_eq!(
+            local_roots(&home, &[], &registrations),
+            [(mirror, "Google Drive"), (team, "Dropbox")]
+        );
+    }
+
+    #[test]
+    fn fixed_layouts_in_all_accounts_are_probed_before_bounded_fallback() {
+        let case = tempfile::tempdir().unwrap();
+        let home = case.path().canonicalize().unwrap();
+        let dropbox = home.join("Dropbox");
+        let drive = home.join("Google Drive");
+        let dropbox_db = library(&dropbox, "rekordbox7");
+        library(&dropbox, "Team/rekordbox");
+        let drive_db = library(&drive, "My Drive/PIONEER/Master");
+        let roots = [(dropbox, "Dropbox"), (drive, "Google Drive")];
+        let mut budget = ScanBudget::new();
+        budget.folders_left = 4;
+        let scan = candidates_with_budget(&roots, budget);
+        assert_eq!(scan.files, [(dropbox_db, "Dropbox"), (drive_db, "Google Drive")]);
+        assert!(scan.partial);
+    }
+
+    #[test]
+    fn shared_entry_and_time_limits_return_partial_results() {
+        let case = tempfile::tempdir().unwrap();
+        let root = case.path().canonicalize().unwrap().join("Dropbox");
+        let direct = library(&root, "");
+        library(&root, "Team/rekordbox");
+        let roots = [(root, "Dropbox")];
+        let mut budget = ScanBudget::new();
+        budget.entries_left = 0;
+        let scan = candidates_with_budget(&roots, budget);
+        assert_eq!(scan.files, [(direct, "Dropbox")]);
+        assert!(scan.partial);
+
+        let mut budget = ScanBudget::new();
+        budget.deadline = Instant::now();
+        let scan = candidates_with_budget(&roots, budget);
+        assert!(scan.files.is_empty());
+        assert!(scan.partial);
     }
 
     #[test]
@@ -560,7 +719,7 @@ mod tests {
         for bytes in [b"bad json".to_vec(), vec![b' '; MAX_CONFIG as usize + 1]] {
             fs::write(&config, bytes).unwrap();
             assert_eq!(
-                local_roots(&home, std::slice::from_ref(&config)),
+                local_roots(&home, std::slice::from_ref(&config), &[]),
                 [(home.join("Dropbox"), "Dropbox")]
             );
         }
@@ -593,6 +752,6 @@ stream /mnt/GoogleDrive fuse.rclone rw 0 0
         fs::create_dir(&root).unwrap();
         std::os::unix::fs::symlink(&external, root.join("master.db")).unwrap();
         std::os::unix::fs::symlink(home.join("other"), root.join("team")).unwrap();
-        assert!(candidates(&root).is_empty());
+        assert!(candidate_paths(&root).is_empty());
     }
 }
