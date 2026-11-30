@@ -1,7 +1,7 @@
 //! Read-only file inspection by the user-selected OneTagger CLI.
 use super::{bounded_output, cli_command, MAX_REPLY_BYTES, MAX_TEXT_BYTES};
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io::{Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +22,16 @@ pub(crate) struct FileIdentity {
     pub artist: Option<String>,
     pub title: Option<String>,
     pub isrc: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct RecognitionMatch {
+    #[serde(flatten)]
+    pub identity: FileIdentity,
+    #[serde(default, deserialize_with = "shazam_primary_genre")]
+    pub primary_genre: Option<String>,
+    #[serde(default, deserialize_with = "shazam_track_url")]
+    pub track_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,7 +56,7 @@ pub(crate) enum Embedded {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum Recognition {
     NotRequested,
-    Matched(FileIdentity),
+    Matched(RecognitionMatch),
     NoMatch,
     Unavailable,
 }
@@ -83,6 +93,38 @@ impl FileIdentity {
     }
 }
 
+fn shazam_primary_genre<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    // A malformed optional field must not hide the artist and title.
+    let serde_json::Value::String(genre) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    let valid = genre.len() <= 128
+        && !genre.trim().is_empty()
+        && !genre.chars().any(|ch| {
+            ch.is_control() || matches!(ch,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+        });
+    Ok(valid.then_some(genre))
+}
+
+fn shazam_track_url<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let serde_json::Value::String(url) = serde_json::Value::deserialize(input)? else {
+        return Ok(None);
+    };
+    let valid = url.strip_prefix("https://www.shazam.com/song/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(id, slug)| {
+            !id.starts_with('0')
+                && id.bytes().all(|b| b.is_ascii_digit())
+                && id.parse::<u64>().is_ok()
+                && slug.len() <= 200
+                && slug.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                && slug.bytes().any(|b| b.is_ascii_alphanumeric())
+        });
+    Ok(valid.then_some(url))
+}
+
 fn validate_text(value: &Option<String>) -> Result<()> {
     ensure!(
         value.as_deref().is_none_or(|s| s.len() <= MAX_TEXT_BYTES && !s.chars().any(char::is_control)),
@@ -106,7 +148,8 @@ fn decode(bytes: &[u8], options: InspectionOptions) -> Result<InspectionReport> 
             validate_text(field)?;
         }
     }
-    if let Recognition::Matched(identity) = &report.recognition {
+    if let Recognition::Matched(hit) = &report.recognition {
+        let identity = &hit.identity;
         identity.validate()?;
         ensure!(
             identity.artist.as_deref().is_some_and(|s| !s.trim().is_empty())
@@ -230,6 +273,71 @@ mod tests {
         }
         reply["schema"] = json!(2);
         assert!(parse(&reply, all).is_err());
+    }
+
+    #[test]
+    fn optional_shazam_evidence_keeps_legacy_matches_and_filters_each_field() {
+        let options = InspectionOptions { recognize: true, check_audio: false };
+        let mut reply = tags_only();
+        reply["recognition"] = json!({"status":"matched","artist":"A","title":"T"});
+        let parse = |reply: &Value| {
+            let report = decode(&serde_json::to_vec(reply).unwrap(), options).unwrap();
+            let Recognition::Matched(hit) = report.recognition else { panic!("Missing Shazam match"); };
+            assert_eq!(hit.identity.artist.as_deref(), Some("A"));
+            assert_eq!(hit.identity.title.as_deref(), Some("T"));
+            hit
+        };
+
+        let legacy = parse(&reply);
+        assert!(legacy.primary_genre.is_none());
+        assert!(legacy.track_url.is_none());
+
+        let genre = "é".repeat(64);
+        let link = "https://www.shazam.com/song/18446744073709551615/example-track_2";
+        reply["recognition"]["primary_genre"] = json!(genre);
+        reply["recognition"]["track_url"] = json!(link);
+        let valid = parse(&reply);
+        assert_eq!(valid.primary_genre.as_deref(), Some(genre.as_str()));
+        assert_eq!(valid.track_url.as_deref(), Some(link));
+
+        for optional_genre in [json!("é".repeat(65)), json!("Dance\tPop"), json!("Dance\u{202e}"),
+            json!("  "), json!(["Dance"])] {
+            reply["recognition"]["primary_genre"] = optional_genre;
+            let hit = parse(&reply);
+            assert!(hit.primary_genre.is_none());
+            assert_eq!(hit.track_url.as_deref(), Some(link));
+        }
+        reply["recognition"]["primary_genre"] = json!("Dance");
+        for invalid in [
+            "http://www.shazam.com/song/1/slug",
+            "https://shazam.com/song/1/slug",
+            "https://www.shazam.com.example/song/1/slug",
+            "https://user@www.shazam.com/song/1/slug",
+            "https://www.shazam.com:443/song/1/slug",
+            "https://www.shazam.com/track/1/slug",
+            "https://www.shazam.com/song//slug",
+            "https://www.shazam.com/song/0/slug",
+            "https://www.shazam.com/song/01/slug",
+            "https://www.shazam.com/song/+1/slug",
+            "https://www.shazam.com/song/１/slug",
+            "https://www.shazam.com/song/18446744073709551616/slug",
+            "https://www.shazam.com/song/1/",
+            "https://www.shazam.com/song/1/___-",
+            "https://www.shazam.com/song/1/slug/extra",
+            "https://www.shazam.com/song/1/sl%75g",
+            "https://www.shazam.com/song/1/slug?source=lookup",
+            "https://www.shazam.com/song/1/slug#details",
+            "https://www.shazam.com/song/1/slug\n",
+        ] {
+            reply["recognition"]["track_url"] = json!(invalid);
+            let hit = parse(&reply);
+            assert!(hit.track_url.is_none(), "accepted {invalid:?}");
+            assert_eq!(hit.primary_genre.as_deref(), Some("Dance"));
+        }
+        reply["recognition"]["track_url"] = json!(format!("https://www.shazam.com/song/1/{}", "a".repeat(201)));
+        assert!(parse(&reply).track_url.is_none());
+        reply["recognition"]["track_url"] = json!({"id":1});
+        assert!(parse(&reply).track_url.is_none());
     }
 
     #[test]
