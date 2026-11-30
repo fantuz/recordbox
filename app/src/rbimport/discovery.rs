@@ -430,17 +430,19 @@ pub(crate) fn discover() -> Discovery {
     let clouds = cloud::roots();
     let mut report = discover_in(&profile_roots(), dirs::home_dir().as_deref(), &clouds);
     let suggest_cloud_copy = report.message == MISSING;
-    for (root, provider) in &clouds {
-        for path in cloud::candidates(root) {
-            if let Some(dir) = path.parent() {
-                if let Ok(Some(candidate)) = database(dir, &format!("{provider} local copy")) {
-                    report.add(candidate);
-                }
+    let scan = cloud::candidates(&clouds);
+    for (path, provider) in scan.files {
+        if let Some(dir) = path.parent() {
+            if let Ok(Some(candidate)) = database(dir, &format!("{provider} local copy")) {
+                report.add(candidate);
             }
         }
     }
     if suggest_cloud_copy && !report.candidates.is_empty() {
         report.message = "Choose the local Dropbox or Google Drive library copy to import.".into();
+    }
+    if scan.partial {
+        report.message.push_str(" The cloud folder search reached its automatic limit. Choose master.db manually if your library is missing from the list.");
     }
     report
 }

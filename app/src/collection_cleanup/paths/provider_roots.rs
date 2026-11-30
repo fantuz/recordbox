@@ -127,14 +127,52 @@ pub(super) fn discover(home: &Path) -> Roots {
 }
 
 #[cfg(windows)]
+pub(crate) fn desktop_cloud_registrations() -> Vec<(PathBuf, &'static str)> {
+    registry::desktop_roots()
+}
+
+#[cfg(any(windows, test))]
+fn desktop_cloud_account<'a>(
+    registration: &[u16],
+    sid: Option<&'a [u16]>,
+) -> Option<(&'static str, &'a [u16])> {
+    let name = String::from_utf16(registration).ok()?.to_ascii_lowercase();
+    let provider = match name.split('!').next()? {
+        "dropbox" => "Dropbox",
+        "googledrive" | "googledrivefs" | "google-drive" | "google drive" => "Google Drive",
+        _ => return None,
+    };
+    // Read only this exact value name under UserSyncRoots. No default or
+    // alternate-account value may substitute for an unavailable process SID.
+    let sid = sid.filter(|sid| {
+        sid.len() > 1 && sid.last() == Some(&0) && !sid[..sid.len() - 1].contains(&0)
+    })?;
+    Some((provider, sid))
+}
+
+#[cfg(windows)]
 mod registry {
-    use super::Roots;
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr};
+    use super::{desktop_cloud_account, Roots};
+    use std::{
+        ffi::OsString,
+        mem::{size_of, size_of_val},
+        os::windows::ffi::OsStringExt,
+        path::PathBuf,
+        ptr,
+    };
     use windows_sys::Win32::{
         Foundation::{
-            ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+            CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS,
+            ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
         },
-        System::Registry::*,
+        Security::{
+            Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenUser, TOKEN_QUERY,
+            TOKEN_USER,
+        },
+        System::{
+            Registry::*,
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
     };
 
     struct Key(HKEY);
@@ -154,41 +192,146 @@ mod registry {
     }
 
     pub(super) fn read_roots(roots: &mut Roots) -> Result<(), ()> {
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            visit_registrations(hive, 256, |manager, name| {
+                if let Some(key) = user_roots(manager, name)? {
+                    read_entries(&key, roots)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    fn visit_registrations(
+        hive: HKEY,
+        limit: u32,
+        mut visitor: impl FnMut(&Key, &[u16]) -> Result<(), ()>,
+    ) -> Result<(), ()> {
         let branch: Vec<_> = r"Software\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager"
             .encode_utf16()
             .chain([0])
             .collect();
-        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            let Some(manager) = open(hive, &branch)? else {
-                continue;
-            };
-            for i in 0..=256 {
-                let mut name = [0u16; 256];
-                let mut n = name.len() as u32;
-                match unsafe {
-                    RegEnumKeyExW(
-                        manager.0,
-                        i,
-                        name.as_mut_ptr(),
-                        &mut n,
-                        ptr::null(),
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                    )
-                } {
-                    ERROR_NO_MORE_ITEMS => break,
-                    ERROR_SUCCESS if i < 256 => {}
-                    _ => return Err(()),
-                }
-                let mut table = name[..n as usize].to_vec();
-                table.extend(r"\UserSyncRoots".encode_utf16().chain([0]));
-                if let Some(key) = open(manager.0, &table)? {
-                    read_entries(&key, roots)?;
-                }
+        let Some(manager) = open(hive, &branch)? else {
+            return Ok(());
+        };
+        for i in 0..=limit {
+            let mut name = [0u16; 256];
+            let mut n = name.len() as u32;
+            match unsafe {
+                RegEnumKeyExW(
+                    manager.0,
+                    i,
+                    name.as_mut_ptr(),
+                    &mut n,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } {
+                ERROR_NO_MORE_ITEMS => break,
+                ERROR_SUCCESS if i < limit => visitor(&manager, &name[..n as usize])?,
+                _ => return Err(()),
             }
         }
         Ok(())
+    }
+
+    fn user_roots(manager: &Key, name: &[u16]) -> Result<Option<Key>, ()> {
+        let mut table = name.to_vec();
+        table.extend(r"\UserSyncRoots".encode_utf16().chain([0]));
+        open(manager.0, &table)
+    }
+
+    fn current_sid() -> Option<Vec<u16>> {
+        let mut token = ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        // Pointer-aligned buffer for TOKEN_USER and its SID (at most 68 bytes).
+        let mut buffer = [0usize; 32];
+        let mut size = 0;
+        let got = unsafe {
+            let got = GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(&buffer) as u32,
+                &mut size,
+            );
+            CloseHandle(token);
+            got
+        };
+        if got == 0 || size < size_of::<TOKEN_USER>() as u32 {
+            return None;
+        }
+        let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let mut value = ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW(sid, &mut value) } == 0 || value.is_null() {
+            return None;
+        }
+        // Windows returns a NUL-terminated string allocated with LocalAlloc.
+        let mut sid = Vec::new();
+        for index in 0..256 {
+            let unit = unsafe { *value.add(index) };
+            sid.push(unit);
+            if unit == 0 {
+                break;
+            }
+        }
+        unsafe { LocalFree(value.cast()) };
+        (sid.len() > 1 && sid.last() == Some(&0)).then_some(sid)
+    }
+
+    pub(super) fn desktop_roots() -> Vec<(PathBuf, &'static str)> {
+        let Some(sid) = current_sid() else {
+            return Vec::new();
+        };
+        let mut roots = Vec::new();
+        let mut data = [0u16; 4097];
+        for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let _ = visit_registrations(hive, 128, |manager, name| {
+                let Some((provider, account)) = desktop_cloud_account(name, Some(&sid)) else {
+                    return Ok(());
+                };
+                if roots.len() >= 24 {
+                    return Ok(());
+                }
+                let Ok(Some(key)) = user_roots(manager, name) else {
+                    return Ok(());
+                };
+                let mut bytes = size_of_val(&data) as u32;
+                let mut kind = REG_NONE;
+                let result = unsafe {
+                    RegGetValueW(
+                        key.0,
+                        ptr::null(),
+                        account.as_ptr(),
+                        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                        &mut kind,
+                        data.as_mut_ptr().cast(),
+                        &mut bytes,
+                    )
+                };
+                if result == ERROR_SUCCESS
+                    && matches!(kind, REG_SZ | REG_EXPAND_SZ)
+                    && bytes >= 4
+                    && bytes <= size_of_val(&data) as u32
+                    && bytes % 2 == 0
+                {
+                    let path = &data[..bytes as usize / 2 - 1];
+                    if !path.contains(&0) && !path.contains(&(b'%' as u16)) {
+                        let entry = (OsString::from_wide(path).into(), provider);
+                        if !roots.contains(&entry) {
+                            roots.push(entry);
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
+        roots
     }
 
     fn read_entries(key: &Key, roots: &mut Roots) -> Result<(), ()> {
@@ -243,6 +386,31 @@ mod registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_reads_only_known_providers_by_exact_process_account() {
+        let wide = |name: &str| name.encode_utf16().collect::<Vec<_>>();
+        let sid = wide("S-1-5-21-1234\0");
+        for (key, provider) in [
+            ("Dropbox!provider", "Dropbox"),
+            ("GoogleDriveFS!provider", "Google Drive"),
+            ("GOOGLE-DRIVE!provider", "Google Drive"),
+        ] {
+            assert_eq!(
+                desktop_cloud_account(&wide(key), Some(&sid)),
+                Some((provider, sid.as_slice()))
+            );
+            assert!(desktop_cloud_account(&wide(key), None).is_none());
+            assert!(desktop_cloud_account(&wide(key), Some(&[0])).is_none());
+        }
+        for key in [
+            "OneDrive!provider",
+            "DropboxBackup!provider",
+            "GoogleDriveFake",
+        ] {
+            assert!(desktop_cloud_account(&wide(key), Some(&sid)).is_none());
+        }
+    }
 
     #[test]
     fn offline_custom_paths_remain_protected_and_incomplete_data_is_reported() {
