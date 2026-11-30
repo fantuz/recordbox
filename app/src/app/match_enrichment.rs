@@ -6,7 +6,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,8 @@ pub(crate) const MATCH_LOOKUP_LIMIT: usize = 100;
 const SAVE_RETRY: Duration = Duration::from_millis(150);
 const SAVE_DEADLINE: Duration = Duration::from_secs(5);
 const CANCEL_DRAIN_PER_FRAME: usize = 128;
+const MAX_ACTIVE_LOOKUPS: usize = 4;
+const LOOKUP_WAIT: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Identity {
@@ -162,7 +164,6 @@ struct Worker {
 impl Worker {
     fn stop(&self) {
         self.cancel.store(true, Ordering::Release);
-        self.thread.thread().unpark();
     }
 
     fn next_event(&self, cancelled: bool) -> Result<Event, mpsc::TryRecvError> {
@@ -278,10 +279,92 @@ struct Report {
     blocked_tracks: usize,
 }
 
+#[derive(Default)]
+struct LookupSlots {
+    running: Mutex<usize>,
+    available: Condvar,
+}
+
+struct LookupSlot<'a>(&'a LookupSlots);
+
+impl LookupSlots {
+    fn acquire(&self, cancel: &AtomicBool) -> Option<LookupSlot<'_>> {
+        let mut running = self.running.lock().unwrap();
+        while *running == MAX_ACTIVE_LOOKUPS && !cancel.load(Ordering::Acquire) {
+            (running, _) = self.available.wait_timeout(running, LOOKUP_WAIT).unwrap();
+        }
+        if cancel.load(Ordering::Acquire) { return None; }
+        *running += 1;
+        Some(LookupSlot(self))
+    }
+}
+
+impl Drop for LookupSlot<'_> {
+    fn drop(&mut self) {
+        *self.0.running.lock().unwrap() -= 1;
+        self.0.available.notify_one();
+    }
+}
+
+enum LaneEvent {
+    Started(usize, Provider),
+    Finished(usize, Provider, LaneOutcome),
+}
+
+enum LaneOutcome {
+    Lookup(Result<LookupOutcome>),
+    Skipped { shared_quota: bool },
+}
+
+fn run_lane<T>(
+    groups: &[Vec<Request>], lane: &[Provider], cancel: &AtomicBool,
+    slots: &LookupSlots, send: mpsc::Sender<LaneEvent>,
+    reserve: impl Fn(Provider) -> Turn<T>,
+    lookup: impl Fn(Provider, &str, &str) -> Result<LookupOutcome>,
+) {
+    let mut paused = HashMap::new();
+    for (index, group) in groups.iter().enumerate() {
+        let query = &group[0].query;
+        for &provider in lane {
+            if cancel.load(Ordering::Acquire) { return; }
+            if !group.iter().any(|r| r.missing.contains(&provider)) { continue; }
+            let outcome = if let Some(&shared_index) = paused.get(&provider) {
+                LaneOutcome::Skipped { shared_quota: shared_index == Some(index) }
+            } else {
+                let turn = loop {
+                    if cancel.load(Ordering::Acquire) { return; }
+                    match reserve(provider) {
+                        Turn::Ready(turn) => break turn,
+                        Turn::Wait(delay) => thread::park_timeout(delay.min(LOOKUP_WAIT)),
+                    }
+                };
+                // A service waiting on its own cooldown holds no global slot.
+                let Some(slot) = slots.acquire(cancel) else { return; };
+                if send.send(LaneEvent::Started(index, provider)).is_err() { return; }
+                let result = lookup(provider, &query.artist, &query.title);
+                drop(turn);
+                drop(slot);
+                if cancel.load(Ordering::Acquire) { return; }
+                if let Err(error) = &result {
+                    paused.insert(provider, None);
+                    if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) {
+                        for &other in lane.iter().filter(|&&p| p != provider) {
+                            paused.insert(other, Some(index));
+                        }
+                    }
+                }
+                LaneOutcome::Lookup(result)
+            };
+            if send.send(LaneEvent::Finished(index, provider, outcome)).is_err() { return; }
+        }
+    }
+}
+
 fn run_batch<T>(
     requests: Vec<Request>, sources: &[Provider], cancel: &AtomicBool,
-    mut send: impl FnMut(Event) -> bool, mut reserve: impl FnMut(Provider) -> Turn<T>,
-    mut lookup: impl FnMut(Provider, &str, &str) -> Result<LookupOutcome>,
+    mut send: impl FnMut(Event) -> bool,
+    reserve: impl Fn(Provider) -> Turn<T> + Sync,
+    lookup: impl Fn(Provider, &str, &str) -> Result<LookupOutcome> + Sync,
 ) {
     let mut groups: Vec<Vec<Request>> = Vec::new();
     let mut index = HashMap::new();
@@ -292,59 +375,75 @@ fn run_batch<T>(
         });
         groups[i].push(req);
     }
+    let mut lanes: Vec<Vec<Provider>> = Vec::new();
+    for &provider in sources {
+        if !groups.iter().flatten().any(|r| r.missing.contains(&provider)) { continue; }
+        if let Some(lane) = lanes.iter_mut().find(|lane| lane[0].request_budget() == provider.request_budget()) {
+            lane.push(provider);
+        } else {
+            lanes.push(vec![provider]);
+        }
+    }
+    let mut remaining: Vec<_> = groups.iter().map(|group| {
+        sources.iter().filter(|p| group.iter().any(|r| r.missing.contains(p))).count()
+    }).collect();
     let mut stats: Vec<ProviderStats> = Provider::ALL.iter().map(|_| ProviderStats::default()).collect();
     let mut tracks = TrackReports::default();
     let mut attempted = HashSet::new();
     let mut blocked = 0;
-    'batch: for group in groups {
-        let first = &group[0].query;
-        let title = &first.title;
-        // Prefer the selected order among available providers. A busy provider must
-        // not hold up another source for this recording while its own clock runs.
-        let mut pending = Vec::new();
-        for &provider in sources {
-            if !group.iter().any(|r| r.missing.contains(&provider)) { continue; }
-            let stat = &mut stats[provider_index(provider)];
-            if stat.paused.is_some() {
-                stat.skipped += 1;
-                tracks.record(&group, provider, "Skipped while this service was paused");
-            } else { pending.push(provider); }
+    let slots = LookupSlots::default();
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        for lane in &lanes {
+            let (groups, slots, reserve, lookup, tx) = (&groups, &slots, &reserve, &lookup, tx.clone());
+            scope.spawn(move || run_lane(groups, lane, cancel, slots, tx, reserve, lookup));
         }
-        while !pending.is_empty() {
-            if cancel.load(Ordering::Acquire) { break 'batch; }
-            let mut wait = Duration::MAX;
-            let next = pending.iter().enumerate().find_map(|(i, &p)| match reserve(p) {
-                Turn::Ready(turn) => Some((i, turn)),
-                Turn::Wait(d) => { wait = wait.min(d); None }
-            });
-            let Some((i, turn)) = next else {
-                thread::park_timeout(wait);
-                continue;
+        drop(tx);
+        let mut deliver = |event| {
+            if send(event) { return true; }
+            // The UI has gone away. Ensure any active children also terminate.
+            cancel.store(true, Ordering::Release);
+            false
+        };
+        'batch: for event in rx {
+            let (index, provider, outcome) = match event {
+                LaneEvent::Started(index, provider) => {
+                    let group = &groups[index];
+                    attempted.extend(group.iter().filter(|r| r.missing.contains(&provider)).map(|r| r.key.id));
+                    let query = &group[0].query;
+                    if !cancel.load(Ordering::Acquire) && !deliver(Event::Started(provider, format!("{} · {}", query.artist, query.title))) { break; }
+                    continue;
+                }
+                LaneEvent::Finished(index, provider, outcome) => (index, provider, outcome),
             };
-            let provider = pending.remove(i);
-            if cancel.load(Ordering::Acquire) || !send(Event::Started(provider, format!("{} · {title}", first.artist))) { break 'batch; }
-            let needs_provider = |req: &&Request| req.missing.contains(&provider);
-            attempted.extend(group.iter().filter(needs_provider).map(|req| req.key.id));
-            let result = lookup(provider, &first.artist, title);
-            drop(turn);
-            if cancel.load(Ordering::Acquire) { break 'batch; }
+            if cancel.load(Ordering::Acquire) { continue; }
+            let group = &groups[index];
             let stat = &mut stats[provider_index(provider)];
-            match result {
-                Ok(LookupOutcome::Matched(tags)) => {
-                    tracks.record(&group, provider, "Exact recording identified");
+            match outcome {
+                LaneOutcome::Skipped { shared_quota } => {
+                    stat.skipped += 1;
+                    tracks.record(group, provider, if shared_quota { "Skipped because this storefront shares the paused service quota" }
+                        else { "Skipped while this service was paused" });
+                }
+                LaneOutcome::Lookup(Ok(LookupOutcome::Matched(tags))) => {
+                    tracks.record(group, provider, "Exact recording identified");
                     stat.hits += 1;
-                    if tags.genres.is_empty() && tags.styles.is_empty() && tags.label.is_empty() {
-                        stat.no_tags += 1;
-                    }
-                    for req in group.iter().filter(needs_provider) {
-                        if cancel.load(Ordering::Acquire) || !send(Event::Hit(req.key.clone(), provider, tags.as_ref().clone())) {
+                    if tags.genres.is_empty() && tags.styles.is_empty() && tags.label.is_empty() { stat.no_tags += 1; }
+                    for req in group.iter().filter(|r| r.missing.contains(&provider)) {
+                        if cancel.load(Ordering::Acquire) || !deliver(Event::Hit(req.key.clone(), provider, tags.as_ref().clone())) {
                             break 'batch;
                         }
                     }
                 }
-                Ok(LookupOutcome::NoMatch) => { stat.misses += 1; tracks.record(&group, provider, "No exact recording found"); }
-                Ok(LookupOutcome::Ambiguous) => { stat.ambiguous += 1; tracks.record(&group, provider, "Multiple possible recordings or editions"); }
-                Err(error) => {
+                LaneOutcome::Lookup(Ok(LookupOutcome::NoMatch)) => {
+                    stat.misses += 1;
+                    tracks.record(group, provider, "No exact recording found");
+                }
+                LaneOutcome::Lookup(Ok(LookupOutcome::Ambiguous)) => {
+                    stat.ambiguous += 1;
+                    tracks.record(group, provider, "Multiple possible recordings or editions");
+                }
+                LaneOutcome::Lookup(Err(error)) => {
                     let reason = match error.downcast_ref::<ProviderError>() {
                         Some(ProviderError::RateLimited) => "rate limited".to_owned(),
                         Some(ProviderError::AccountQuota) => "application quota exhausted".to_owned(),
@@ -352,7 +451,7 @@ fn run_batch<T>(
                         Some(ProviderError::Unsupported) => "unsupported by this OneTagger CLI".to_owned(),
                         _ => error.to_string(),
                     };
-                    tracks.record(&group, provider, match error.downcast_ref::<ProviderError>() {
+                    tracks.record(group, provider, match error.downcast_ref::<ProviderError>() {
                         Some(ProviderError::RateLimited) => "Service rate limit reached",
                         Some(ProviderError::AccountQuota) => "Configured application quota exhausted",
                         Some(ProviderError::AccessDenied) => "Access denied. Check the provider credentials and permissions.",
@@ -360,20 +459,26 @@ fn run_batch<T>(
                     });
                     stat.paused = Some(reason.clone());
                     if matches!(error.downcast_ref::<ProviderError>(), Some(ProviderError::RateLimited)) {
-                        // Apple storefronts share a quota, even though their catalog results differ.
+                        // Both storefronts share Apple's quota. Each lane applies the
+                        // pause before issuing any subsequent request in that budget.
                         for &other in sources.iter().filter(|&&p| p != provider && p.request_budget() == provider.request_budget()) {
-                            let other_stat = &mut stats[provider_index(other)];
-                            other_stat.paused = Some(reason.clone());
-                            if pending.contains(&other) { other_stat.skipped += 1; tracks.record(&group, other, "Skipped because this storefront shares the paused service quota"); }
-                            pending.retain(|&p| p != other);
+                            stats[provider_index(other)].paused = Some(reason.clone());
                         }
                     }
-                    if !send(Event::Paused(provider, reason)) { break 'batch; }
+                    if !deliver(Event::Paused(provider, reason)) { break; }
                 }
             }
+            remaining[index] -= 1;
+            // A fast catalog may have moved to a later track. A track only counts
+            // as finished when all of its requested sources have resolved or paused.
+            if remaining[index] == 0 {
+                blocked += group.iter().filter(|r| !attempted.contains(&r.key.id)).count();
+                if !deliver(Event::Checked(group.len())) { break; }
+            }
         }
-        blocked += group.iter().filter(|r| !attempted.contains(&r.key.id)).count();
-        if !send(Event::Checked(group.len())) { break; }
+    });
+    for (_, _, outcomes) in tracks.0.values_mut() {
+        outcomes.sort_by_key(|(provider, _)| sources.iter().position(|p| p == provider));
     }
     send(Event::End(Report { tracks, stats, attempted_tracks: attempted.len(), blocked_tracks: blocked }));
 }
@@ -483,12 +588,15 @@ impl App {
         let flag = cancel.clone();
         let ctx = self.ctx.clone();
         let selected = sources.clone();
+        let gaps = Provider::ALL.map(|provider| {
+            provider.gap().saturating_sub(self.dialogs.lookup_services.lookup_delay(provider))
+        });
         match thread::Builder::new().name("onetagger-lookup".into()).spawn(move || {
             run_batch(requests, &selected, &flag, |event| {
                 let delivered = tx.send(event).is_ok();
                 ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
                 delivered
-            }, |p| provider_turn(&LAST_FINISHED[provider_index(p.request_budget())], p.gap()),
+            }, |p| provider_turn(&LAST_FINISHED[provider_index(p.request_budget())], gaps[provider_index(p)]),
                |p, artist, title| crate::onetagger::lookup_provider(&cli, artist, title, p, &flag));
         }) {
             Ok(thread) => {
@@ -570,13 +678,19 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             Ok(Event::Started(provider, title)) if !cancelled => {
                 let e = &mut self.match_enrichment;
-                e.status = format!("OneTagger · {} · track {} of {} eligible · {} selected · {title}", provider.name(), e.checked + 1, e.total, e.selection.total());
+                e.status = format!("OneTagger · {} of {} eligible tracks finished · Last request · {} · {title}",
+                    e.checked, e.total, provider.name());
             }
             Ok(Event::Hit(key, provider, tags)) if !cancelled => {
                 self.save_match_hit(PendingSave::new(key, provider, tags));
                 if self.match_enrichment.pending_save.is_some() { return; }
             }
-            Ok(Event::Checked(n)) if !cancelled => self.match_enrichment.checked += n,
+            Ok(Event::Checked(n)) if !cancelled => {
+                let e = &mut self.match_enrichment;
+                e.checked += n;
+                e.status = format!("OneTagger · {} of {} eligible tracks finished · {} selected",
+                    e.checked, e.total, e.selection.total());
+            }
             Ok(Event::Paused(provider, why)) if !cancelled => {
                 self.match_enrichment.status = format!("{} paused for this lookup · {why}", provider.name());
             }
@@ -685,10 +799,10 @@ mod tests {
         let rows = [song("/control", "bad\ntrack"), long_mix, missing_title, song("/valid", "Good mix")];
         let sources = [Provider::Itunes];
         let requests = rows.iter().filter_map(|t| selected_query(t, &sources, None, None).ok()).collect();
-        let mut looked_up = Vec::new();
+        let looked_up = Mutex::new(Vec::new());
         run_batch(requests, &sources, &AtomicBool::new(false), |_| true, |_| Turn::Ready(()),
-            |_, _, title| { looked_up.push(title.to_owned()); Ok(LookupOutcome::NoMatch) });
-        assert_eq!(looked_up, ["Good mix"]);
+            |_, _, title| { looked_up.lock().unwrap().push(title.to_owned()); Ok(LookupOutcome::NoMatch) });
+        assert_eq!(looked_up.into_inner().unwrap(), ["Good mix"]);
     }
 
     #[test]
@@ -857,11 +971,11 @@ mod tests {
         let extended = Identity::new(&t);
         t.mix_name = "Radio Edit".into();
         assert!(!extended.matches(&t));
-        let mut calls = Vec::new();
+        let calls = Mutex::new(Vec::new());
         let sources = [Provider::MusicBrainz];
         run_batch(vec![request(extended, &sources), request(Identity::new(&t), &sources)], &sources, &AtomicBool::new(false),
-            |_| true, |_| Turn::Ready(()), |_, _, title| { calls.push(title.to_owned()); Ok(LookupOutcome::NoMatch) });
-        assert_eq!(calls, ["Track (Extended Mix)", "Track (Radio Edit)"]);
+            |_| true, |_| Turn::Ready(()), |_, _, title| { calls.lock().unwrap().push(title.to_owned()); Ok(LookupOutcome::NoMatch) });
+        assert_eq!(calls.into_inner().unwrap(), ["Track (Extended Mix)", "Track (Radio Edit)"]);
     }
 
     #[test]
@@ -875,7 +989,7 @@ mod tests {
             // This row already has iTunes. The matching second copy needs it.
             request(Identity::new(&t), if i == 0 { &[MusicBrainz, Deezer] } else { &sources })
         }).collect();
-        let mut calls = vec![];
+        let calls = Mutex::new(Vec::new());
         let mut hits = vec![];
         let mut report = vec![];
         let mut checked = 0;
@@ -891,7 +1005,7 @@ mod tests {
             }
             true
         }, |_| Turn::Ready(()), |p, _, title| {
-            calls.push((p, title.to_owned()));
+            calls.lock().unwrap().push((p, title.to_owned()));
             match (p, title) {
                 (MusicBrainz, _) => Err(ProviderError::RateLimited.into()),
                 (Deezer, _) => Err(ProviderError::Unsupported.into()),
@@ -899,8 +1013,10 @@ mod tests {
                 _ => Ok(LookupOutcome::Matched(Box::new(provider_tags(p)))),
             }
         });
+        let mut calls = calls.into_inner().unwrap();
+        calls.sort_by_key(|(provider, _)| provider_index(*provider));
         assert_eq!(calls.iter().map(|(p,t)| (*p,t.as_str())).collect::<Vec<_>>(),
-            [(MusicBrainz, "same"), (Itunes, "same"), (Deezer, "same"), (Itunes, "next"), (Itunes, "later")]);
+            [(MusicBrainz, "same"), (Itunes, "same"), (Itunes, "next"), (Itunes, "later"), (Deezer, "same")]);
         assert_eq!(hits, [(2, Itunes), (3, Itunes)]);
         assert_eq!(checked, 4);
         assert_eq!(report[provider_index(MusicBrainz)].skipped, 2);
@@ -952,13 +1068,13 @@ mod tests {
             track.id = id as i64;
             request(Identity::new(&track), &sources)
         }).collect();
-        let mut calls = Vec::new();
+        let calls = Mutex::new(Vec::new());
         let mut report = None;
         run_batch(requests, &sources, &AtomicBool::new(false), |event| {
             if let Event::End(summary) = event { report = Some(summary); }
             true
         }, |_| Turn::Ready(()), |provider, _, _| {
-            calls.push(provider);
+            calls.lock().unwrap().push(provider);
             match provider {
                 Spotify => Err(ProviderError::AccountQuota.into()),
                 Beatport => Err(ProviderError::AccessDenied.into()),
@@ -967,7 +1083,9 @@ mod tests {
             }
         });
         let report = report.unwrap();
-        assert_eq!(calls, [Spotify, Beatport, Jamendo, Jamendo]);
+        let mut calls = calls.into_inner().unwrap();
+        calls.sort_by_key(|p| provider_index(*p));
+        assert_eq!(calls, [Beatport, Jamendo, Jamendo, Spotify]);
         assert_eq!((report.attempted_tracks, report.blocked_tracks), (2, 0));
         assert_eq!(report.stats[provider_index(Jamendo)].misses, 2);
         assert!(report.stats[provider_index(Spotify)].paused.as_deref().unwrap().contains("application quota"));
@@ -979,11 +1097,13 @@ mod tests {
         use Provider::*;
         let sources = [ItunesGb, Itunes, Discogs];
         let requests = vec![request(Identity::new(&song("one", "Title")), &sources)];
-        let mut calls = vec![];
+        let calls = Mutex::new(Vec::new());
         run_batch(requests, &sources, &AtomicBool::new(false), |_| true, |_| Turn::Ready(()), |p, _, _| {
-            calls.push(p);
+            calls.lock().unwrap().push(p);
             if p == ItunesGb { Err(ProviderError::RateLimited.into()) } else { Ok(LookupOutcome::NoMatch) }
         });
+        let mut calls = calls.into_inner().unwrap();
+        calls.sort_by_key(|p| provider_index(*p));
         assert_eq!(calls, [ItunesGb, Discogs]);
         assert_eq!(ItunesGb.request_budget(), Itunes.request_budget());
     }
@@ -991,31 +1111,82 @@ mod tests {
     #[test]
     fn cancellation_after_lookup_discards_the_reply_and_stops_before_the_next_source() {
         let cancel = AtomicBool::new(false);
-        let mut checked = vec![];
+        let sources = [Provider::Itunes, Provider::ItunesGb];
+        let attempted = Mutex::new(Vec::new());
         let mut hits = 0;
         let mut ended = false;
-        run_batch(vec![request(Identity::new(&song("one","song")), &Provider::ALL)], &Provider::ALL, &cancel,
+        run_batch(vec![request(Identity::new(&song("one","song")), &sources)], &sources, &cancel,
             |e| { match e { Event::Hit(..) => hits += 1, Event::End(_) => ended = true, _ => () }; true },
             |_| Turn::Ready(()), |p,_,_| {
-                checked.push(p);
+                attempted.lock().unwrap().push(p);
                 cancel.store(true, Ordering::Release);
                 Ok(LookupOutcome::Matched(Box::new(provider_tags(p))))
             });
-        assert_eq!(checked, [Provider::MusicBrainz]);
+        assert_eq!(attempted.into_inner().unwrap(), [Provider::Itunes]);
         assert!(ended && hits == 0);
     }
 
     #[test]
     fn a_cooling_provider_yields_to_an_available_source_for_the_same_track() {
         let sources = [Provider::MusicBrainz, Provider::Itunes];
-        let mut cooling = true;
-        let mut calls = vec![];
+        let ready = AtomicBool::new(false);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let calls = Mutex::new(Vec::new());
         run_batch(vec![request(Identity::new(&song("/x", "song")), &sources)], &sources, &AtomicBool::new(false),
             |_| true, |p| {
-                if p == Provider::MusicBrainz && std::mem::take(&mut cooling) { Turn::Wait(Duration::from_secs(60)) }
+                if p == Provider::MusicBrainz && !ready.load(Ordering::Acquire) && Instant::now() < deadline { Turn::Wait(Duration::from_millis(10)) }
                 else { Turn::Ready(()) }
-            }, |p,_,_| { calls.push(p); Ok(LookupOutcome::NoMatch) });
-        assert_eq!(calls, [Provider::Itunes, Provider::MusicBrainz]);
+            }, |p,_,_| {
+                calls.lock().unwrap().push(p);
+                if p == Provider::Itunes { ready.store(true, Ordering::Release); }
+                Ok(LookupOutcome::NoMatch)
+            });
+        assert_eq!(calls.into_inner().unwrap(), [Provider::Itunes, Provider::MusicBrainz]);
+    }
+
+    #[test]
+    fn an_independent_catalog_can_reach_later_tracks_while_apple_preserves_storefront_order() {
+        use Provider::*;
+        let sources = [MusicBrainz, ItunesGb, Deezer, Itunes];
+        let requests = ["first", "second"].into_iter().enumerate().map(|(id, title)| {
+            let mut t = song(title, title);
+            t.id = id as i64;
+            request(Identity::new(&t), &sources)
+        }).collect();
+        let (release, musicbrainz) = mpsc::channel();
+        let musicbrainz = Mutex::new(musicbrainz);
+        let overlapped = AtomicBool::new(false);
+        let apple = Mutex::new(Vec::new());
+        let mut looked_up = 0;
+        let mut checked = 0;
+        run_batch(requests, &sources, &AtomicBool::new(false), |event| {
+            match event {
+                Event::Checked(n) => { assert!(overlapped.load(Ordering::Acquire)); checked += n; }
+                Event::End(report) => {
+                    looked_up = report.attempted_tracks;
+                    for outcomes in report.tracks.0.values().map(|(_, _, outcomes)| outcomes) {
+                        assert_eq!(outcomes.iter().map(|(p, _)| *p).collect::<Vec<_>>(), sources);
+                    }
+                }
+                _ => {}
+            }
+            true
+        }, |_| Turn::Ready(()), |provider, _, title| {
+            match (provider, title) {
+                (MusicBrainz, "first") => {
+                    overlapped.store(musicbrainz.lock().unwrap().recv_timeout(Duration::from_secs(3)).is_ok(), Ordering::Release);
+                }
+                (Deezer, "second") => release.send(()).unwrap(),
+                (Itunes | ItunesGb, _) => apple.lock().unwrap().push((provider, title.to_owned())),
+                _ => {}
+            }
+            Ok(LookupOutcome::NoMatch)
+        });
+        assert!(overlapped.load(Ordering::Acquire));
+        assert_eq!((looked_up, checked), (2, 2));
+        let apple = apple.into_inner().unwrap();
+        assert_eq!(apple.iter().map(|(p, title)| (*p, title.as_str())).collect::<Vec<_>>(),
+            [(ItunesGb, "first"), (Itunes, "first"), (ItunesGb, "second"), (Itunes, "second")]);
     }
 
     #[test]

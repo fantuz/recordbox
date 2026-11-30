@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::onetagger::{InstalledServices, Provider};
 use crate::app::lookup_query::{catalog_query, review_query, LookupChoice, LookupCounts, LookupOrigin, LookupQuery, SkipLookup};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 mod file_inspection;
 mod grid_review;
 use grid_review::GridReview;
@@ -18,6 +19,7 @@ pub(crate) struct QueryReview {
     files: file_inspection::FileInspection,
     grids: GridReview,
     submitted: bool,
+    reanalyze_audio: bool,
 }
 
 impl QueryReview {
@@ -67,7 +69,10 @@ impl MatchLookupDialog {
 
 pub fn open_match_lookup(app: &mut App, ids: &[i64]) {
     if app.match_enrichment_running() {
-        app.dialogs.match_lookup = Some(MatchLookupDialog::Progress);
+        // Keep the open selection and its file inspection when invoked again.
+        if app.dialogs.match_lookup.is_none() {
+            app.dialogs.match_lookup = Some(MatchLookupDialog::Progress);
+        }
     } else if !matches!(&app.dialogs.match_lookup, Some(MatchLookupDialog::Selection { ids: current, .. }) if current == ids) {
         app.dialogs.match_lookup = Some(MatchLookupDialog::for_selection(ids));
     }
@@ -117,6 +122,13 @@ impl LookupServices {
             }
         } else {
             None
+        }
+    }
+
+    pub(crate) fn lookup_delay(&self, provider: Provider) -> Duration {
+        match self {
+            Self::Ready(services) => services.lookup_delay(provider),
+            _ => Duration::ZERO,
         }
     }
 }
@@ -193,7 +205,9 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mu
                             suggestions.push((*id, LookupChoice::new(track, query)));
                         }
                     }
-                    if ui.button("Use all pairs listed above").clicked() { review.approved.extend(suggestions); }
+                    if ui.add_enabled(!app.match_enrichment_running(), egui::Button::new("Use all pairs listed above")).clicked() {
+                        review.approved.extend(suggestions);
+                    }
                     ui.weak("Open a track below to choose or edit a single pair.");
                 });
             }
@@ -371,7 +385,7 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                         }
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
-                            if ui.button("Choose OneTagger CLI…").clicked() {
+                            if ui.add_enabled(!review.files.running(), egui::Button::new("Choose OneTagger CLI…")).clicked() {
                                 let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
                                 #[cfg(windows)]
                                 let picker = picker.add_filter("Executable", &["exe"]);
@@ -410,12 +424,24 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                             LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
                         }
                         ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
-                        let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
-                        review.files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
-                        review.approved.retain(|id, choice| app.track(*id).is_some_and(|t| review.files.retains_choice(t, choice)));
-                        ui.checkbox(analyze_audio, "Also run local track analysis")
-                            .on_hover_text("Queues Analyze Track using your current analysis settings. The lookup runs separately.");
+                        if providers.contains(&Provider::Itunes) && providers.contains(&Provider::ItunesGb) {
+                            ui.weak("Apple US and UK share a request limit. Select one storefront for a quicker pass.");
+                        }
+                        ui.checkbox(analyze_audio, "Also analyze tracks that are not yet analyzed")
+                            .on_hover_text("Queues local analysis using your current settings alongside catalog lookup.");
+                        if *analyze_audio {
+                            ui.checkbox(&mut review.reanalyze_audio, "Include tracks that already have analysis")
+                                .on_hover_text("Re-analyzes tracks using your current settings and respects Analysis Lock.");
+                        }
                     });
+                    let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
+                    // Catalog workers own a snapshot of their approved queries. File inspection
+                    // can run alongside them and offer new evidence for the next lookup.
+                    review.files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
+                    if running && review.files.running() {
+                        ui.weak("The active lookup uses its approved queries. Inspection results can be used in a later lookup.");
+                    }
+                    review.approved.retain(|id, choice| app.track(*id).is_some_and(|t| review.files.retains_choice(t, choice)));
                 }
                 MatchLookupDialog::TooMany(n) => {
                     ui.label(format!("{n} tracks selected. Choose up to {MATCH_LOOKUP_LIMIT} tracks for each lookup."));
@@ -439,6 +465,7 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
             if let MatchLookupDialog::Selection { analyze_audio, review, .. } = &dialog {
                 let label = if *analyze_audio { "Look up and analyze" } else { "Look up tags" };
                 let cli_ready = app.dialogs.onetagger_cli.is_some() && !matches!(app.dialogs.lookup_services, LookupServices::Checking(_));
+                // A user who inspects first can review the identities before sending queries.
                 Some((label, dialog.can_start(cli_ready, running || review.files.running())))
             } else { None }
     });
@@ -447,7 +474,11 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
         if let (MatchLookupDialog::Selection { ids, analyze_audio, providers, review }, Some(cli)) = (&mut dialog, app.dialogs.onetagger_cli.clone()) {
             app.queue_match_enrichment(ids, &cli, providers, &review.approved);
             if *analyze_audio {
-                app.reanalyze(ids);
+                if review.reanalyze_audio {
+                    app.reanalyze(ids);
+                } else {
+                    app.analyze(ids, false);
+                }
             }
             review.submitted = true;
         }
@@ -463,7 +494,7 @@ mod match_lookup_dialog_tests {
 
     #[test]
     fn availability_distinguishes_missing_credentials_from_an_older_cli() {
-        let services = LookupServices::Ready(InstalledServices {providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)], file_inspection: false});
+        let services = LookupServices::Ready(InstalledServices {providers: vec![(Provider::MusicBrainz, true), (Provider::Discogs, false)], file_inspection: false, lookup_delays: Vec::new()});
         assert!(services.unavailable(Provider::MusicBrainz).is_none());
         assert!(services.unavailable(Provider::Discogs).unwrap().contains("ONETAGGER_DISCOGS_TOKEN"));
         assert!(services.unavailable(Provider::ItunesGb).unwrap().contains("does not include"));
