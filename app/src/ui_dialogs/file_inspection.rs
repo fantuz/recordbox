@@ -254,7 +254,9 @@ impl FileInspection {
             ui.checkbox(&mut self.options.recognize, "Recognize with Shazam (sends an audio fingerprint)")
                 .on_hover_text("Shazam matches can be reused for unchanged files while this review is open.");
             ui.checkbox(&mut self.options.check_audio, "Decode each complete audio file locally and check its native checksum when available");
-            start = ui.button("Inspect selected files").clicked();
+            start = ui.button("Inspect selected files")
+                .on_hover_text("You can start this while an approved catalog lookup is running.")
+                .clicked();
         });
         if start {
             if let Some(cli) = cli { self.start(app, ids, cli, ui.ctx()); }
