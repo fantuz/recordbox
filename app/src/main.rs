@@ -114,6 +114,7 @@ mod prefs_selftest;
 mod prefs_shell;
 mod rbimport;
 mod recorder;
+mod shutdown;
 mod stems;
 mod stem_export;
 mod ui_stem_export;
@@ -161,6 +162,7 @@ use app::App;
 struct Gui {
     app: App,
     pending_docked_size: Option<egui::Vec2>,
+    shutdown: shutdown::Shutdown,
 }
 
 const MAIN_MIN_SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
@@ -299,6 +301,9 @@ impl eframe::App for Gui {
     /// PREPDECK_SHOT_DRAG (with --screenshot): drag hot cue A 100 px to the right with real
     /// pointer events, to check marker dragging end to end; the result goes to stderr.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shutdown.owns_window() || (raw.viewport_id == egui::ViewportId::ROOT && raw.viewport().close_requested()) {
+            return;
+        }
         ui_groove::frame_hook(&mut self.app, raw);
         app_hooks::raw_input(&mut self.app, raw);
         if self.app.screenshot.is_some() && raw.viewport_id == egui::ViewportId::ROOT {
@@ -363,6 +368,28 @@ impl eframe::App for Gui {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.shutdown.begin(&mut self.app, ctx);
+        if self.shutdown.service(&mut self.app, ctx) {
+            if let Some(window) = &self.app.library_window {
+                let reattach = ctx.show_viewport_immediate(
+                    DetachedLibrary::id(), window.builder.clone(), |child, class| {
+                        if class == egui::ViewportClass::Embedded || child.input(|i| i.viewport().close_requested()) {
+                            return true;
+                        }
+                        egui::CentralPanel::default().show(child, |ui| {
+                            ui.label("Shutdown progress is in the main window.");
+                        });
+                        false
+                    },
+                );
+                if reattach {
+                    if let Some(window) = self.app.library_window.take() {
+                        self.pending_docked_size = window.reattach(ctx);
+                    }
+                }
+            }
+            return;
+        }
         let bench_t0 = std::time::Instant::now();
         let app = &mut self.app;
         ui_feel::begin_frame(app, ctx);
@@ -522,9 +549,10 @@ impl eframe::App for Gui {
         step!(cue_tools::windows(app, ctx));
         step!(ui_midi::window(app, ctx));
         step!(ui_rec::windows(app, ctx));
-        let library_writing = collection_cleanup::ui::applying(app)
-            || app.dialogs.library_sync_review.as_ref().is_some_and(ui_sync::Review::writing);
-        guard_library_write_close(ctx, library_writing, &mut app.edit.quit_ok, &mut app.rec.quit_ok);
+        // A naturally completed recording can remove the close guard during this frame.
+        if !self.shutdown.show_write_wait(app, ctx) {
+            self.shutdown.begin(app, ctx);
+        }
         ui_feel::end_frame(app, ctx);
 
         if app.analysis_total > 0 || app.importing.is_some() || app.export_job.is_some() {
@@ -608,10 +636,12 @@ impl eframe::App for Gui {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        midi::trace::finish();
-        prefs_bridge::on_exit(&mut self.app);
-        self.app.save_prefs();
-        let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        if self.shutdown.needs_exit_fallback() {
+            midi::trace::finish();
+            prefs_bridge::on_exit(&mut self.app);
+            self.app.save_prefs();
+            let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
     }
 }
 
@@ -1125,6 +1155,6 @@ fn main() -> eframe::Result<()> {
         if bench_on() {
             eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
         }
-        Ok(Box::new(Gui { app, pending_docked_size: None }))
+        Ok(Box::new(Gui { app, pending_docked_size: None, shutdown: Default::default() }))
     }))
 }

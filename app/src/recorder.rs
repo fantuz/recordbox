@@ -698,7 +698,7 @@ pub enum RecError {
 /// What a finished recording hands back.
 #[derive(Clone, Debug)]
 pub struct Recorded {
-    /// The finished file (`.wav`; the `.rbrec` name is gone).
+    /// The finished WAV, the temporary path of a failed recording, or the discarded empty take.
     pub file: PathBuf,
     /// Its length in 44.1 kHz frames.
     pub frames: u64,
@@ -762,6 +762,14 @@ impl Session {
 
     pub fn finished(&self) -> bool {
         self.handle.as_ref().map(|h| h.is_finished()).unwrap_or(true)
+    }
+
+    /// Collect the writer's outcome only once it can be joined without waiting.
+    pub(crate) fn take_finished(&mut self) -> Option<std::thread::Result<Recorded>> {
+        if !self.finished() {
+            return None;
+        }
+        self.handle.take().map(|handle| handle.join())
     }
 
     /// Stop and wait for the file.
@@ -849,19 +857,24 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
         }
     }
     let dropped = engine.dropped.load(Relaxed);
-    let frames = match writer.finish() {
-        Ok(f) => f,
-        Err(_) => {
-            error.get_or_insert(RecError::Write);
-            0
+    let (frames, file) = match writer.finish() {
+        Ok(0) if error.is_none() => {
+            // Discard an empty take before publishing it, on the writer thread.
+            if std::fs::remove_file(&tmp).is_err() {
+                error = Some(RecError::Write);
+            }
+            (0, tmp)
         }
-    };
-    // The `.rbrec` name comes off once the file is whole.
-    let file = match move_recording(&tmp, &wav) {
-        Ok(()) => wav,
+        Ok(frames) => match move_recording(&tmp, &wav) {
+            Ok(()) => (frames, wav),
+            Err(_) => {
+                error.get_or_insert(RecError::Write);
+                (frames, tmp)
+            }
+        },
         Err(_) => {
             error.get_or_insert(RecError::Write);
-            tmp
+            (0, tmp)
         }
     };
     Recorded { file, frames, splits, auto_stopped, error, dropped }
@@ -1458,6 +1471,55 @@ mod tests {
         assert!(move_recording(&take, &dest).is_err());
         assert_eq!(std::fs::read(&take).unwrap(), b"new recording");
         assert_eq!(std::fs::read(&dest).unwrap(), b"existing recording");
+    }
+
+    #[test]
+    fn collecting_a_recording_on_quit_never_waits_for_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = leak();
+        let wav = dir.path().join("take.wav");
+        let mut session = Session::start_on(engine, wav.clone(), settings()).unwrap();
+        engine.tap(&ramp(1, 64), 2, 44100);
+
+        // The stop request can arrive while the real-time tap is still writing its block.
+        engine.busy.store(true, SeqCst);
+        session.request_stop(engine);
+        let pending = std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let probe = &mut session;
+            scope.spawn(move || {
+                let _ = tx.send(probe.take_finished().is_none());
+            });
+            let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+            engine.busy.store(false, SeqCst);
+            result
+        });
+        assert_eq!(pending, Ok(true));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !session.finished() {
+            assert!(std::time::Instant::now() < deadline, "recording writer did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let done = session.take_finished().unwrap().unwrap();
+        assert_eq!(done.error, None);
+        assert_eq!(done.file, wav);
+        assert_eq!(done.frames, 64);
+        assert!(!recording_name(&wav).exists());
+        assert!(session.take_finished().is_none());
+    }
+
+    #[test]
+    fn completing_an_empty_take_discards_it_before_reporting_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = leak();
+        let wav = dir.path().join("empty.wav");
+        let session = Session::start_on(engine, wav.clone(), settings()).unwrap();
+        let done = session.finish(engine);
+        assert_eq!(done.error, None);
+        assert_eq!(done.frames, 0);
+        assert!(!wav.exists());
+        assert!(!recording_name(&wav).exists());
     }
 
     #[test]

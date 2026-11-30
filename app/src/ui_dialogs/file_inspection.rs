@@ -8,6 +8,7 @@ use crate::onetagger::file_inspection::{
     inspect_file, AudioCheck, Embedded, FileIdentity, InspectionOptions, InspectionReport, Recognition,
     RecognitionMatch,
 };
+use crate::ui_kit::btn;
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -246,19 +247,26 @@ impl FileInspection {
     pub(super) fn controls(&mut self, app: &App, ui: &mut egui::Ui, ids: &[i64], cli: Option<&Path>, supported: bool) {
         self.set_scope(app.db.active_library_path(), ids, cli, supported);
         self.poll(app);
-        ui.separator();
         ui.strong("File inspection");
-        ui.label("Inspect embedded tags, recognize recordings, or verify audio here. Catalog lookup below uses the approved artist and title.");
+        ui.label("Read embedded tags, recognize recordings with Shazam, or verify audio before choosing a lookup identity.");
         let available = supported && cli.is_some() && (1..=MATCH_LOOKUP_LIMIT).contains(&ids.len());
-        let mut start = false;
         ui.add_enabled_ui(available && !self.running(), |ui| {
             ui.checkbox(&mut self.options.recognize, "Recognize with Shazam (sends an audio fingerprint)")
                 .on_hover_text("Shazam matches can be reused for unchanged files while this review is open.");
             ui.checkbox(&mut self.options.check_audio, "Decode each complete audio file locally and check its native checksum when available");
-            start = ui.button("Inspect selected files")
+        });
+        let start = ui.horizontal_wrapped(|ui| {
+            let start = ui.add_enabled(available && !self.running(), btn("Inspect selected files"))
                 .on_hover_text("You can start this while an approved catalog lookup is running.")
                 .clicked();
-        });
+            let can_cancel = self.job.as_ref().is_some_and(|job| !job.cancel.load(Ordering::Acquire));
+            if ui.add_enabled(can_cancel, btn("Cancel file inspection")).clicked() {
+                if let Some(job) = &self.job {
+                    job.cancel.store(true, Ordering::Release);
+                }
+            }
+            start
+        }).inner;
         if start {
             if let Some(cli) = cli { self.start(app, ids, cli, ui.ctx()); }
         } else if !supported || cli.is_none() {
@@ -271,9 +279,6 @@ impl FileInspection {
                     ui.label("Cancelling file inspection…");
                 } else {
                     ui.label(format!("File inspection · {} of {} tracks processed", job.processed, job.total));
-                    if ui.button("Cancel file inspection").clicked() {
-                        job.cancel.store(true, Ordering::Release);
-                    }
                 }
             });
         } else if !self.status.is_empty() {

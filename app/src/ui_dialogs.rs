@@ -158,7 +158,7 @@ fn show_lookup_window(
             kit::apply_style(ui);
             let buttons = |ui: &mut Ui, primary: Option<(&str, bool)>| ui.horizontal_wrapped(|ui| {
                 let start = primary.is_some_and(|(label, enabled)| ui.add_enabled(enabled, btn(label)).clicked());
-                let cancel = running && ui.add(btn("Cancel lookup")).clicked();
+                let cancel = (selection || running) && ui.add_enabled(running, btn("Cancel lookup")).clicked();
                 let close = ui.add(btn("Close")).clicked();
                 (start, cancel, close)
             });
@@ -328,6 +328,136 @@ fn lookup_review(app: &App, ui: &mut Ui, ids: &[i64], providers: &[Provider], mu
     }
 }
 
+fn lookup_cli_setup(app: &mut App, ui: &mut Ui, review: &mut QueryReview, running: bool) {
+    ui.horizontal_wrapped(|ui| {
+        if ui.add_enabled(!running && !review.files.running(), btn("Choose OneTagger CLI…")).clicked() {
+            let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
+            #[cfg(windows)]
+            let picker = picker.add_filter("Executable", &["exe"]);
+            if let Some(path) = picker.pick_file() {
+                if path.is_absolute() && path.is_file() {
+                    if app.dialogs.onetagger_cli.as_ref() != Some(&path) {
+                        review.files = Default::default();
+                        review.approved.retain(|_, choice| !matches!(choice.query.origin, LookupOrigin::Embedded | LookupOrigin::Recognition));
+                    }
+                    app.dialogs.lookup_services = LookupServices::check(path.clone(), ui.ctx());
+                    app.dialogs.onetagger_cli = Some(path);
+                } else {
+                    app.toast("Select the installed OneTagger CLI executable.");
+                }
+            }
+        }
+        ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
+    });
+    if let Some(path) = &app.dialogs.onetagger_cli {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        ui.label(format!("Selected executable · {name}")).on_hover_text(path.display().to_string());
+    }
+    match &app.dialogs.lookup_services {
+        LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
+        LookupServices::Ready(rows) => {
+            let n = rows.providers.iter().filter(|(_, configured)| *configured).count();
+            ui.label(format!("{n} catalog choices configured in the selected CLI. Services confirm access during lookup."));
+            let setup: Vec<_> = rows.providers.iter().filter_map(|(provider, ready)| {
+                if *ready { None } else { provider.setup_hint().map(|hint| (provider, hint)) }
+            }).collect();
+            if !setup.is_empty() {
+                ui.collapsing("Set up additional catalog services", |ui| {
+                    for (provider, hint) in setup { ui.label(format!("{} · {hint}", provider.name())); }
+                });
+            }
+        }
+        LookupServices::Failed(msg) => { ui.label(format!("Could not check available providers. {msg}")); }
+        LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
+    }
+}
+
+fn lookup_catalog_options(
+    ui: &mut Ui,
+    services: &LookupServices,
+    providers: &mut Vec<Provider>,
+    analyze_audio: &mut bool,
+    reanalyze_audio: &mut bool,
+    running: bool,
+) {
+    ui.strong("Catalog lookup");
+    ui.label("Catalog services receive the approved artist and full mix title. Matching evidence is saved in this library.");
+    ui.add_enabled_ui(!running, |ui| {
+        let configured = match services {
+            LookupServices::Ready(services) => Some(&services.providers),
+            _ => None,
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(configured.is_some(), egui::Button::new("Select all configured services").small()).clicked() {
+                if let Some(configured) = configured {
+                    for provider in Provider::ALL {
+                        if configured.contains(&(provider, true)) && !providers.contains(&provider) {
+                            providers.push(provider);
+                        }
+                    }
+                }
+            }
+            if ui.add_enabled(configured.is_some(), egui::Button::new("Clear services").small()).clicked() {
+                providers.clear();
+            }
+        });
+        for provider in Provider::ALL {
+            let mut selected = providers.contains(&provider);
+            let label = match provider {
+                Provider::MusicBrainz => "MusicBrainz · recording genres",
+                Provider::Itunes => "Apple iTunes (US) · song genre",
+                Provider::Deezer => "Deezer · release genres and label",
+                Provider::ItunesGb => "Apple iTunes (UK) · song genre",
+                Provider::Discogs => "Discogs · release genres, styles and label",
+                Provider::Beatport => "Beatport · dance track genre, subgenre and release label",
+                Provider::Jamendo => "Jamendo · independent releases and track genres",
+                Provider::Spotify => "Spotify (US) · credited recording and release identity",
+            };
+            let reason = services.unavailable(provider);
+            if reason.is_some() && selected {
+                providers.retain(|p| *p != provider);
+                selected = false;
+            }
+            if ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut selected, label))
+                .on_disabled_hover_text(reason.unwrap_or_default()).changed()
+            {
+                if selected {
+                    providers.push(provider);
+                } else {
+                    providers.retain(|p| *p != provider);
+                }
+            }
+        }
+        if providers.is_empty() {
+            ui.label("Choose at least one service to look up tags.");
+        } else {
+            ui.label("Saved results are reused. A paused service can be retried in another lookup.");
+        }
+        if providers.contains(&Provider::Itunes) && providers.contains(&Provider::ItunesGb) {
+            ui.weak("Apple US and UK share a request limit. Select one storefront for a quicker pass.");
+        }
+        ui.checkbox(analyze_audio, "Also analyze tracks that are not yet analyzed")
+            .on_hover_text("Queues local analysis using your current settings alongside catalog lookup.");
+        if *analyze_audio {
+            ui.checkbox(reanalyze_audio, "Include tracks that already have analysis")
+                .on_hover_text("Re-analyzes tracks using your current settings and respects Analysis Lock.");
+        }
+    });
+}
+
+fn lookup_option_columns(ui: &mut Ui, catalog: impl FnOnce(&mut Ui), file: impl FnOnce(&mut Ui)) {
+    if ui.available_width() >= 700.0 {
+        ui.columns(2, |columns| {
+            catalog(&mut columns[0]);
+            file(&mut columns[1]);
+        });
+    } else {
+        catalog(ui);
+        ui.separator();
+        file(ui);
+    }
+}
+
 fn match_lookup_window(app: &mut App, ctx: &Context) {
     let Some(mut dialog) = app.dialogs.match_lookup.take() else { return };
     app.dialogs.lookup_services.poll();
@@ -340,104 +470,18 @@ fn match_lookup_window(app: &mut App, ctx: &Context) {
                     let count = ids.len();
                     let noun = if count == 1 { "track" } else { "tracks" };
                     ui.label(format!("{count} selected {noun}"));
-                    ui.label("Catalog services receive the approved artist and full mix title. Matching evidence is saved in this library.");
-                    ui.add_enabled_ui(!running, |ui| {
-                        if let LookupServices::Ready(services) = &app.dialogs.lookup_services {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.small_button("Select all configured services").clicked() {
-                                    for provider in Provider::ALL {
-                                        if services.providers.contains(&(provider, true)) && !providers.contains(&provider) {
-                                            providers.push(provider);
-                                        }
-                                    }
-                                }
-                                if ui.small_button("Clear services").clicked() { providers.clear(); }
-                            });
-                        }
-                        for provider in Provider::ALL {
-                            let mut selected = providers.contains(&provider);
-                            let label = match provider {
-                                Provider::MusicBrainz => "MusicBrainz · recording genres",
-                                Provider::Itunes => "Apple iTunes (US) · song genre",
-                                Provider::Deezer => "Deezer · release genres and label",
-                                Provider::ItunesGb => "Apple iTunes (UK) · song genre",
-                                Provider::Discogs => "Discogs · release genres, styles and label",
-                                Provider::Beatport => "Beatport · dance track genre, subgenre and release label",
-                                Provider::Jamendo => "Jamendo · independent releases and track genres",
-                                Provider::Spotify => "Spotify (US) · credited recording and release identity",
-                            };
-                            let reason = app.dialogs.lookup_services.unavailable(provider);
-                            if reason.is_some() && selected { providers.retain(|p| *p != provider); selected = false; }
-                            if ui.add_enabled(reason.is_none(), egui::Checkbox::new(&mut selected, label))
-                                .on_disabled_hover_text(reason.unwrap_or_default()).changed() {
-                                if selected {
-                                    providers.push(provider);
-                                } else {
-                                    providers.retain(|p| *p != provider);
-                                }
-                            }
-                        }
-                        if providers.is_empty() {
-                            ui.label("Choose at least one service to look up tags.");
-                        } else {
-                            ui.label("Each selected service can add evidence. Saved results are reused. An unavailable service pauses while the others continue.")
-                                .on_hover_text("Each service has its own request interval. A later lookup can retry an unavailable service or a track that had no match.");
-                        }
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.add_enabled(!review.files.running(), egui::Button::new("Choose OneTagger CLI…")).clicked() {
-                                let picker = rfd::FileDialog::new().set_title("Choose the OneTagger CLI executable");
-                                #[cfg(windows)]
-                                let picker = picker.add_filter("Executable", &["exe"]);
-                                if let Some(path) = picker.pick_file() {
-                                    if path.is_absolute() && path.is_file() {
-                                        if app.dialogs.onetagger_cli.as_ref() != Some(&path) {
-                                            review.files = Default::default();
-                                            review.approved.retain(|_, choice| !matches!(choice.query.origin, LookupOrigin::Embedded | LookupOrigin::Recognition));
-                                        }
-                                        app.dialogs.lookup_services = LookupServices::check(path.clone(), ctx);
-                                        app.dialogs.onetagger_cli = Some(path);
-                                    } else {
-                                        app.toast("Select the installed OneTagger CLI executable.");
-                                    }
-                                }
-                            }
-                            if let Some(path) = &app.dialogs.onetagger_cli {
-                                ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref()).on_hover_text(path.display().to_string());
-                            }
-                        });
-                        match &app.dialogs.lookup_services {
-                            LookupServices::Checking(_) => { ui.label("Checking installed lookup providers…"); }
-                            LookupServices::Ready(rows) => {
-                                let n = rows.providers.iter().filter(|(_, configured)| *configured).count();
-                                ui.label(format!("{n} catalog choices configured in the selected CLI. Services confirm access during lookup."));
-                                let setup: Vec<_> = rows.providers.iter().filter_map(|(provider, ready)| {
-                                    if *ready { None } else { provider.setup_hint().map(|hint| (provider, hint)) }
-                                }).collect();
-                                if !setup.is_empty() {
-                                    ui.collapsing("Set up additional catalog services", |ui| {
-                                        for (provider, hint) in setup { ui.label(format!("{} · {hint}", provider.name())); }
-                                    });
-                                }
-                            }
-                            LookupServices::Failed(msg) => { ui.label(format!("Could not check available providers. {msg}")); }
-                            LookupServices::Unselected => { ui.label("Choose a OneTagger CLI to check its available providers."); }
-                        }
-                        ui.hyperlink_to("Get OneTagger CLI", "https://github.com/fantuz/onetagger/releases");
-                        if providers.contains(&Provider::Itunes) && providers.contains(&Provider::ItunesGb) {
-                            ui.weak("Apple US and UK share a request limit. Select one storefront for a quicker pass.");
-                        }
-                        ui.checkbox(analyze_audio, "Also analyze tracks that are not yet analyzed")
-                            .on_hover_text("Queues local analysis using your current settings alongside catalog lookup.");
-                        if *analyze_audio {
-                            ui.checkbox(&mut review.reanalyze_audio, "Include tracks that already have analysis")
-                                .on_hover_text("Re-analyzes tracks using your current settings and respects Analysis Lock.");
-                        }
-                    });
+                    lookup_cli_setup(app, ui, review, running);
+                    ui.separator();
+                    let QueryReview { files, reanalyze_audio, .. } = review.as_mut();
+                    let catalog = |ui: &mut Ui| {
+                        lookup_catalog_options(ui, &app.dialogs.lookup_services, providers, analyze_audio, reanalyze_audio, running);
+                    };
                     let supported = matches!(&app.dialogs.lookup_services, LookupServices::Ready(services) if services.file_inspection);
                     // Catalog workers own a snapshot of their approved queries. File inspection
                     // can run alongside them and offer new evidence for the next lookup.
-                    review.files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
+                    lookup_option_columns(ui, catalog, |ui| {
+                        files.controls(app, ui, ids, app.dialogs.onetagger_cli.as_deref(), supported);
+                    });
                     if running && review.files.running() {
                         ui.weak("The active lookup uses its approved queries. Inspection results can be used in a later lookup.");
                     }
@@ -511,6 +555,8 @@ mod match_lookup_dialog_tests {
             let mut output = Default::default();
             let mut edition = egui::Rect::NOTHING;
             let mut scroll_clip = egui::Rect::NOTHING;
+            let mut catalog_heading = egui::Rect::NOTHING;
+            let mut inspection_heading = egui::Rect::NOTHING;
             for _ in 0..4 {
                 let mut input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, desktop)),
@@ -520,6 +566,10 @@ mod match_lookup_dialog_tests {
                 output = ctx.run(input, |ctx| {
                     show_lookup_window(ctx, &mut true, true, true, |ui| {
                         scroll_clip = ui.clip_rect();
+                        lookup_option_columns(ui,
+                            |ui| catalog_heading = ui.strong("Catalog lookup").rect,
+                            |ui| inspection_heading = ui.strong("File inspection").rect,
+                        );
                         ui.group(|ui| {
                             edition = ui.label("Lookup artist and full title · Meridian Kiln · Circuit Proof (Extended Copper Dub with Alternate Vocal and Instrumental Outro)").rect;
                         });
@@ -530,8 +580,15 @@ mod match_lookup_dialog_tests {
             }
             let window = ctx.memory(|m| m.area_rect(egui::Id::new("onetagger_track_review"))).unwrap();
             assert!(bounds.expand(1.0).contains_rect(window), "{bounds:?} {window:?}");
-            if size == desktop { assert!(window.width() > 850.0 && window.height() > 570.0); }
-            else { assert!(edition.height() > 20.0 && scroll_clip.expand(1.0).contains_rect(edition), "{edition:?} {scroll_clip:?}"); }
+            if size == desktop {
+                assert!(window.width() > 850.0 && window.height() > 570.0);
+                assert!((catalog_heading.top() - inspection_heading.top()).abs() < 1.0
+                    && inspection_heading.left() > catalog_heading.left() + 200.0);
+            } else {
+                assert!(edition.height() > 20.0 && scroll_clip.expand(1.0).contains_rect(edition), "{edition:?} {scroll_clip:?}");
+                assert!((catalog_heading.left() - inspection_heading.left()).abs() < 1.0
+                    && inspection_heading.top() > catalog_heading.bottom());
+            }
             for name in ["Look up and analyze", "Cancel lookup", "Close"] {
                 let (button, clip) = output.shapes.iter().find_map(|shape| match &shape.shape {
                     egui::Shape::Text(t) if t.galley.text() == name => Some((t.visual_bounding_rect(), shape.clip_rect)),
