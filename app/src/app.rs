@@ -5829,7 +5829,6 @@ impl App {
         let names: HashMap<i64, (String, i64)> = self.mytags.iter().map(|t| (t.id, (t.name.clone(), t.parent))).collect();
         let mut tracks = HashMap::new();
         let mut skipped: Vec<String> = vec![];
-        let rb_anlz: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let settings = self.analysis_settings();
         let mut ids: Vec<i64> = track_ids.into_iter().collect();
         ids.sort();
@@ -5848,7 +5847,7 @@ impl App {
                 .unwrap_or_default();
             // rekordbox's own analysis of this file, when the library was synced from it.
             let grid = self.db.grid(*id);
-            let rb_anlz = rb_anlz.get(&t.path).map(std::path::PathBuf::from).filter(|b| b.with_extension("DAT").is_file());
+            let rb_anlz = self.db.rb_analysis_base(&t.path).filter(|b| b.with_extension("DAT").is_file());
             // Whether the grid still matches rekordbox's is worked out on the export thread.
             tracks.insert(*id, crate::export::usb::ExportTrack { cues: self.db.cues(*id).unwrap_or_default(), grid, wave: self.db.wave(*id), track: t, tags, rb_anlz, grid_same: false, vocal: self.db.vocal(*id), phrases: self.stored_phrases(*id) });
         }

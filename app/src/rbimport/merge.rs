@@ -126,15 +126,9 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
     let mut updated = 0;
     let mut idmap: HashMap<String, i64> = HashMap::new();
     // Where rekordbox's own analysis of each audio file lives (used by the USB export).
-    let mut rb_anlz: HashMap<String, String> = setting_json(db, "rb_anlz")?;
     for rt in &lib.tracks {
-        if let Some(b) = &rt.anlz_base {
-            rb_anlz.insert(rt.xt.track.path.clone(), b.to_string_lossy().to_string());
-        } else {
-            rb_anlz.remove(&rt.xt.track.path);
-        }
+        db.set_rb_analysis_base(&rt.xt.track.path, rt.anlz_base.as_deref())?;
     }
-    db.set_setting_checked("rb_anlz", &serde_json::to_string(&rb_anlz)?)?;
     let mut unique = HashSet::new();
     let duplicated: HashSet<_> = lib
         .tracks
@@ -599,6 +593,23 @@ mod tests {
     }
 
     #[test]
+    fn sync_updates_only_analysis_paths_in_its_snapshot() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let mut snapshot = library("v1", "Set");
+        let track = snapshot.tracks[0].xt.track.path.clone();
+        db.set_rb_analysis_base("unrelated.mp3", Some(Path::new("elsewhere/ANLZ0000")))?;
+        snapshot.tracks[0].anlz_base = Some("first/ANLZ0000".into());
+        apply(&db, &snapshot)?;
+        assert_eq!(db.rb_analysis_base(&track).as_deref(), Some(Path::new("first/ANLZ0000")));
+
+        snapshot.tracks[0].anlz_base = None;
+        apply(&db, &snapshot)?;
+        assert!(db.rb_analysis_base(&track).is_none());
+        assert_eq!(db.rb_analysis_base("unrelated.mp3").as_deref(), Some(Path::new("elsewhere/ANLZ0000")));
+        Ok(())
+    }
+
+    #[test]
     fn zero_eligible_tracks_preserve_the_previous_sync_and_local_edits() -> Result<()> {
         let db = Db::open(Path::new(":memory:"))?;
         let initial = library("v1", "Original playlist");
@@ -611,13 +622,12 @@ mod tests {
             .into_iter()
             .find(|p| p.name == "Original playlist")
             .unwrap();
-        db.set_setting_checked("rb_anlz", r#"{"existing":"analysis"}"#)?;
+        db.set_rb_analysis_base("existing", Some(Path::new("analysis")))?;
         let markers = || {
             [
                 "rb_folder_id",
                 "rb_sync_fingerprints",
                 "rb_import_history",
-                "rb_anlz",
                 "rb_removed_paths",
             ]
             .map(|k| db.setting(k))
@@ -646,6 +656,7 @@ mod tests {
                 .expect("zero eligible tracks must stop before merging");
             assert!(error.to_string().contains(diagnostic), "{error}");
             assert_eq!(markers(), before);
+            assert_eq!(db.rb_analysis_base("existing").as_deref(), Some(Path::new("analysis")));
             assert!(db
                 .playlists()?
                 .iter()
