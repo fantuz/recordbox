@@ -4356,6 +4356,19 @@ impl App {
             self.toast_err(format!("The file for \"{}\" cannot be found.", t.display_title()));
             return;
         }
+        let mut gain = if t.gain_db.is_finite() && crate::prefs_bridge::auto_gain_on(self) {
+            10f32.powf(t.gain_db / 20.0).min(4.0)
+        } else {
+            1.0
+        };
+        // Look up the optional peak cap before acquiring the audio callback's deck lock.
+        if self.prefs.auto_gain_peak_cap {
+            if let Some(peak) = self.db.peak(t.id).filter(|p| *p > 0.0) {
+                if gain * peak >= 1.0 {
+                    gain = 0.999_999_88 / peak;
+                }
+            }
+        }
         let (old_pos, old_gain) = {
             let mut s = self.player.state.lock();
             let keep = (s.pos, s.gain);
@@ -4368,17 +4381,7 @@ impl App {
             s.loop_range = None;
             s.metronome = None;
             s.search = 0.0;
-            let mut g = if t.gain_db.is_finite() && crate::prefs_bridge::auto_gain_on(self) { 10f32.powf(t.gain_db / 20.0).min(4.0) } else { 1.0 };
-            // rekordbox's optional peak cap (traced): when gain × peak reaches 1, the gain becomes
-            // 0.9999998807907104 / peak.
-            if self.prefs.auto_gain_peak_cap {
-                if let Some(pk) = self.db.peak(t.id).filter(|p| *p > 0.0) {
-                    if g * pk >= 1.0 {
-                        g = 0.999_999_88 / pk;
-                    }
-                }
-            }
-            s.gain = g;
+            s.gain = gain;
             keep
         };
         self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
