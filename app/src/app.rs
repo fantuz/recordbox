@@ -4273,7 +4273,7 @@ impl App {
         }
     }
 
-    pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) {
+    pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> bool {
         let running = self.player.transport_running();
         #[cfg(target_os = "linux")]
         {
@@ -4295,7 +4295,7 @@ impl App {
                         s.search = 0.0;
                     }
                     ctx.request_repaint();
-                    return;
+                    return false;
                 }
                 Ok(None) => {}
             }
@@ -4310,6 +4310,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
+        running
     }
 
     pub fn playing(&self) -> bool {
