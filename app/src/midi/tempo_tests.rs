@@ -1,6 +1,82 @@
 use super::*;
 
 #[test]
+fn each_deck_publishes_pending_mixer_settings_and_jog_together() {
+    const CHILD: &str = "RECORDBOX_MIDI_DECK_PUSH_FIXTURE";
+    const TEST: &str = "midi::tempo_tests::each_deck_publishes_pending_mixer_settings_and_jog_together";
+    if std::env::var_os(CHILD).is_none() {
+        let profile = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1").env("PREPDECK_DATA", profile.path()).output().unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+    app.prefs.app_mode = 1;
+    app.prefs.deck.headroom = 2;
+    app.px.mix[0].assign = 1;
+    app.px.mix[0].eq = [0.5; 3];
+    app.px.mix[0].stem_iso = [0.5; 3];
+    app.px.mix[1].assign = 2;
+    let (hub, _events) = Hub::new(app.player.decks.clone(), PathBuf::new(), true);
+    app.midi.hub = Some(hub.clone());
+    *hub.snap.lock() = snapshot(&app);
+    app.push_deck_controls();
+    let write_pending = |n, param, value| {
+        let _route = hub.routing.lock();
+        let seq = hub.seq.fetch_add(1, Relaxed);
+        assert!(hub.set_pending_param(n, param, value, seq));
+    };
+    write_pending(0, Param::ChFader, 0.21);
+    write_pending(0, Param::Trim, 0.68);
+    let trim = crate::mixer::trim_gain(0.68) * crate::deck::headroom_gain(2);
+    assert_eq!(hub.decks[0].lock().trim, trim);
+    write_pending(0, Param::Eq(2), 0.79);
+    write_pending(0, Param::CrossFader, 0.33);
+    write_pending(0, Param::Tempo, 0.08);
+    hub.jog_out(0, JogOut::Bend(0.03), JogInput::Idle);
+
+    app.deck_of_mut(0).x.bend = 1;
+    app.deck_of_mut(0).x.dk.jog_bend = 0.004;
+    let ui_bend = crate::player_ext::BEND_AMOUNT + 0.004;
+    let curve = app.prefs.ch_fader_curve;
+    let (left, right) = crate::audio::performance_crossfader_gains(0.33, app.px.hardware_crossfader);
+    let mut observed = Vec::new();
+    app.push_deck_controls_observing(|app, n| {
+        observed.push(n);
+        let state = app.player.decks[usize::from(n)].try_lock().expect("audio can now take this deck");
+        if n == 0 {
+            assert_eq!(state.ch_fader, crate::mixer::channel_fader_gain(0.21, curve));
+            assert_eq!(state.trim, trim);
+            assert_eq!(state.eq_pos, [0.5, 0.5, 0.79]);
+            assert_eq!(state.fader, left);
+            assert_eq!(state.tempo, 1.0 + f64::from(0.08_f32));
+            assert_eq!(state.bend, ui_bend + 0.03);
+            drop(state);
+            // A worker can land a newer edit while the UI is still pushing the other deck.
+            std::thread::scope(|scope| {
+                scope.spawn(|| write_pending(1, Param::ChFader, 0.15)).join().unwrap();
+            });
+        } else if n == 1 {
+            assert_eq!(state.fader, right);
+            assert_eq!(state.ch_fader, crate::mixer::channel_fader_gain(0.15, curve));
+        }
+    });
+    assert_eq!(&observed[..2], [0, 1]);
+
+    // Expiry keeps the new UI bend even before the worker receives a UI snapshot.
+    hub.jog_out(0, JogOut::Bend(0.0), JogInput::Idle);
+    assert_eq!(hub.decks[0].lock().bend, ui_bend);
+    app.px.mix[0].stem_iso_on = true;
+    app.push_deck_controls();
+    let state = hub.decks[0].lock();
+    assert_eq!(state.eq_pos, [0.5; 3]);
+    assert_eq!(state.stem_iso, [1.0; 4], "the queued EQ move must stay on its original mixer lane");
+}
+
+#[test]
 fn pitch_faders_follow_deck_reset_master_and_range_across_queued_events() {
     // Isolate the library and controller settings from other tests and user profiles.
     const CHILD: &str = "RECORDBOX_TEMPO_FIXTURE";

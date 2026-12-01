@@ -1141,13 +1141,13 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
             let UiEvent::Control { seq, deck, val, fast_done: true, .. } = event else {
                 panic!("expected a fast fader");
             };
-            (deck - 1, Param::ChFader, val.unit().unwrap(), seq)
+            super::PendingParam { deck: deck - 1, param: Param::ChFader, value: val.unit().unwrap(), seq, stem_iso: false }
         }).collect();
         assert_eq!(sent.len(), 128);
-        assert!(sent.windows(2).all(|pair| pair[0].3 < pair[1].3));
+        assert!(sent.windows(2).all(|pair| pair[0].seq < pair[1].seq));
         assert!(hub.overlay.lock().iter().eq(&sent));
         for (ack_index, remaining) in [(63, 64), (17, 64), (63, 64), (100, 101), (127, 128)] {
-            hub.acknowledge_overlay(sent[ack_index].3);
+            hub.acknowledge_overlay(sent[ack_index].seq);
             assert!(hub.overlay.lock().iter().eq(&sent[remaining..]));
         }
     }

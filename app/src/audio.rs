@@ -506,8 +506,11 @@ pub struct PlayState {
     pub muted: bool,
     /// Playing speed: 1.0 = the track's own tempo (TEMPO − / +, typed BPM, BEAT SYNC).
     pub tempo: f64,
-    /// Pitch bend: added to `tempo` while a bend button is held.
+    /// Combined pitch bend added to `tempo`.
     pub bend: f64,
+    /// The current button and pointer-platter bend, composed with MIDI under this deck lock.
+    pub(crate) ui_bend: f64,
+    pub(crate) midi_jog_bend: f64,
     /// Master Tempo (key lock): speed changes leave the pitch alone.
     pub master_tempo: bool,
     /// Key shift in semitones (KEY SYNC, key shift ‹ ›), independent of the tempo.
@@ -524,6 +527,7 @@ pub struct PlayState {
     pub eq_pos: [f32; 3],
     /// TRIM and channel fader gains (1.0 = unity).
     pub trim: f32,
+    pub(crate) trim_headroom: f32,
     pub ch_fader: f32,
     /// Highest level since the meter last read it, after the EQ and before the fader (L, R).
     pub peak: [f32; 2],
@@ -592,6 +596,8 @@ impl Default for PlayState {
             muted: false,
             tempo: 1.0,
             bend: 0.0,
+            ui_bend: 0.0,
+            midi_jog_bend: 0.0,
             master_tempo: false,
             key_shift: 0.0,
             fader: 1.0,
@@ -600,6 +606,7 @@ impl Default for PlayState {
             strip: 0,
             eq_pos: [0.5; 3],
             trim: 1.0,
+            trim_headroom: 1.0,
             ch_fader: 1.0,
             peak: [0.0; 2],
             smooth: false,

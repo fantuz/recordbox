@@ -4404,16 +4404,23 @@ impl App {
             None => 0.0,
         }
     }
+    fn playback_frame_cap(&self) -> u8 {
+        let fps = if self.prefs.playback_fps == 0 { crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8 } else { self.prefs.playback_fps };
+        match self.live_display.fps(fps) {
+            fps @ (15 | 30 | 40) => fps,
+            _ => 0,
+        }
+    }
+
     /// egui subtracts predicted_dt from nonzero repaint delays. Account for it
     /// so a 30 Hz preference does not request another frame after just 16 ms.
     pub fn repaint_playback(&self, ctx: &egui::Context) {
-        let fps = if self.prefs.playback_fps == 0 { crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8 } else { self.prefs.playback_fps };
-        match self.live_display.fps(fps) {
-            fps @ (15 | 30 | 40) => {
+        match self.playback_frame_cap() {
+            0 => ctx.request_repaint(),
+            fps => {
                 let delay = 1.0 / f32::from(fps) + ctx.input(|i| i.predicted_dt);
                 ctx.request_repaint_after_secs(delay);
             }
-            _ => ctx.request_repaint(),
         }
     }
 
@@ -4449,6 +4456,9 @@ impl App {
         let perf = self.performance() && running && decks_visible;
         let overruns = if perf { self.player.buffer_load_history().1 } else { 0 };
         self.live_display.observe(perf, overruns, Instant::now());
+        if let Some(hub) = &self.midi.hub {
+            hub.set_playback_fps(if running && decks_visible { self.playback_frame_cap() } else { 0 });
+        }
         if running {
             if decks_visible {
                 self.repaint_playback(ctx);
