@@ -1477,15 +1477,7 @@ impl ExplorerRoots {
         let worker = std::thread::Builder::new()
             .name("rb-explorer-roots".into())
             .spawn(move || {
-                let mut paths: Vec<_> = std::fs::read_dir("/Volumes")
-                    .map(|entries| entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect())
-                    .unwrap_or_default();
-                paths.sort();
-                let mounts = paths.into_iter().map(|path| {
-                    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                    (name, path)
-                }).collect();
-                let _ = send.send(mounts);
+                let _ = send.send(explorer_mounts());
                 ctx.request_repaint();
             });
         if worker.is_ok() {
@@ -1494,6 +1486,32 @@ impl ExplorerRoots {
             self.refreshed_at = Some(now);
         }
     }
+}
+
+#[cfg(windows)]
+fn explorer_mounts() -> Arc<[ExplorerRoot]> {
+    // Read the drive-letter mask without opening any of the volumes or network shares.
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26u8)
+        .filter(|offset| mask & (1u32 << *offset) != 0)
+        .map(|offset| {
+            let name = format!("{}:", char::from(b'A' + offset));
+            let path = PathBuf::from(format!("{name}\\"));
+            (name, path)
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn explorer_mounts() -> Arc<[ExplorerRoot]> {
+    let mut paths: Vec<_> = std::fs::read_dir("/Volumes")
+        .map(|entries| entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect())
+        .unwrap_or_default();
+    paths.sort();
+    paths.into_iter().map(|path| {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        (name, path)
+    }).collect()
 }
 
 /// Explorer: folders on this computer (Music, home, mounted drives), opened one level at a time.
