@@ -313,13 +313,18 @@ Repeat the same actions with and without background analysis. Stop the capture a
 
 - `interval_ms` is the time between recorded updates. Idle time and skipped rows can lengthen it. `update_ms` measures the main UI update, and `prev_cpu_ms` is eframe's previous-frame CPU estimate.
 - `slowest_step` identifies the longest timed UI step for that update. Work outside those steps also contributes to `update_ms`.
+- `analysis_save_count` counts analysis results whose SQLite save was attempted in the update. `analysis_save_total_ms` and `analysis_save_max_ms` show the combined and longest save times. Save timing includes the transaction and any rollback, with file metadata checks and deck refresh measured only in the overall update. `analysis_commit_max_ms` shows the longest explicit SQLite commit attempt and is empty on updates without one.
 - The lock columns count audio callback contention and timeouts since the previous recorded row. The deck, sampler and rack columns distinguish where a lock was missed. A rack timeout can bypass FX for a buffer, and a missed deck lock can involve an idle deck.
 - `audio_load_pct` estimates how much of the buffer period the latest callback spent processing. `audio_over_budget` counts callbacks that exceeded their budget. That counter starts over when the output stream changes. Callbacks that arrive late can still finish within budget.
 - `audio_requested_frames` records the fixed buffer size sent to the backend for the active stream. It is empty when the stream uses the device default, including if the selected size fell outside the device's supported range. `audio_callback_frames` records the most recent block delivered to recordbox, in frames per channel. Divide it by `audio_sample_rate_hz` to get the duration in seconds. Callback measurements are empty before the stream delivers its first block, and all three fields are empty when there is no stream.
 
+To investigate pauses during batch analysis, run the same batch in fresh test libraries on internal storage and on the storage where you noticed the pauses. Save both timing CSVs and compare the updates with high `analysis_save_max_ms` and `analysis_commit_max_ms`. SQLite can checkpoint during a commit, so a long commit identifies where time was spent and calls for a separate checkpoint measurement.
+
 Compare the timestamps of audible gaps, long updates and audio counter changes. Activity in the same interval helps narrow the search. It takes a lock trace or playback test to identify the holder of a contested lock or confirm an underrun.
 
 ## Measure Windows output buffers and redraw pacing
+
+In **Preferences → Audio → Buffer size** on Windows, check the active stream's request and latest callback size, sample rate, and block duration. After reopening a stream, the readout waits for its first observed callback. The values update when the panel redraws.
 
 The Windows package uses shared-mode WASAPI. CPAL 0.15.3 converts the fixed frame request to a buffer duration at stream initialization. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.15.3/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.15.3/source/src/host/wasapi/stream.rs)
 

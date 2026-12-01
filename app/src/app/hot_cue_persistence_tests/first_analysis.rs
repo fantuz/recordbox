@@ -144,7 +144,7 @@ fn bulk_missing_analysis_queues_only_unique_incomplete_tracks() -> Result<()> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.analysis_total != 0 {
             assert!(std::time::Instant::now() < deadline, "analysis did not finish");
-            app.poll_analysis();
+            app.poll_analysis(None);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         for (i, id) in ids[..6].iter().enumerate() {
