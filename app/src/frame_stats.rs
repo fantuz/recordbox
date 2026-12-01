@@ -1,0 +1,395 @@
+//! Opt-in telemetry for main-window updates and audio callback counters.
+
+use eframe::egui;
+use std::fs::OpenOptions;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicU64, Ordering::Relaxed},
+    mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError},
+    Arc,
+};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const QUEUE_LIMIT: usize = 1024;
+const SUMMARY_LIMIT: usize = 100_000;
+const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows";
+
+#[derive(Default)]
+pub struct FrameStats {
+    checked_environment: bool,
+    capture: Option<Capture>,
+    notice: Option<Receiver<String>>,
+}
+
+pub struct Frame {
+    pub update_ms: f32,
+    pub prev_cpu_s: Option<f32>,
+    pub slowest: Option<(&'static str, f32)>,
+    pub transport_running: bool,
+    pub performance: bool,
+    /// Audio lock contentions, total timeouts, and timeouts by site.
+    pub locks: [u64; 5],
+    pub over_budget: u64,
+    pub audio_load_pct: Option<f32>,
+}
+
+struct Capture {
+    start: Instant,
+    last_row: Option<(Instant, [u64; 5], u64)>,
+    skipped: u64,
+    dropped: Arc<AtomicU64>,
+    rows: SyncSender<Row>,
+}
+
+struct Row {
+    elapsed_s: f64,
+    interval_ms: Option<f32>,
+    lock_deltas: [u64; 5],
+    over_budget_delta: u64,
+    skipped: u64,
+    frame: Frame,
+}
+
+impl FrameStats {
+    pub fn is_recording(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    pub fn begin(&mut self, ctx: &egui::Context) -> Option<String> {
+        let mut notice = self.poll();
+        if !self.checked_environment {
+            self.checked_environment = true;
+            if let Some(path) = std::env::var_os("RECORDBOX_FRAME_STATS") {
+                if !path.is_empty() && path != "0" {
+                    notice = Some(self.start(ctx, (path != "1").then(|| PathBuf::from(path))));
+                }
+            }
+        }
+        let keys = egui::Modifiers::COMMAND | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+        if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+            let toggle = ctx.input_mut(|i| {
+                let mut toggle = false;
+                i.events.retain(|event| match event {
+                    egui::Event::Key {
+                        key: egui::Key::F12,
+                        pressed: true,
+                        repeat,
+                        modifiers,
+                        ..
+                    } if modifiers.matches_exact(keys) => {
+                        toggle |= !*repeat;
+                        false
+                    }
+                    _ => true,
+                });
+                toggle
+            });
+            if toggle {
+                if self.is_recording() {
+                    self.stop();
+                    return Some("Saving frame stats…".into());
+                }
+                return Some(self.start(ctx, None));
+            }
+        }
+        notice
+    }
+
+    fn poll(&mut self) -> Option<String> {
+        let notice = match self.notice.as_ref()?.try_recv() {
+            Ok(message) => message,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                "The frame stats writer stopped unexpectedly.".into()
+            }
+        };
+        self.stop();
+        self.notice = None;
+        Some(notice)
+    }
+
+    fn start(&mut self, ctx: &egui::Context, path: Option<PathBuf>) -> String {
+        if self.notice.is_some() {
+            return "The previous frame stats capture is still saving.".into();
+        }
+        let path = path.unwrap_or_else(|| {
+            let millis = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            std::env::temp_dir().join(format!(
+                "recordbox-frame-stats-{}-{millis}.csv",
+                std::process::id()
+            ))
+        });
+        let message = format!("Recording frame stats to {}", path.display());
+        let (rows, frames) = mpsc::sync_channel(QUEUE_LIMIT);
+        let (notify, notice) = mpsc::channel();
+        let dropped = Arc::new(AtomicU64::new(0));
+        let dropped_by_writer = Arc::clone(&dropped);
+        let ctx = ctx.clone();
+        let thread = std::thread::Builder::new()
+            .name("rb-frame-stats".into())
+            .spawn(move || {
+                let message = match write_capture(&path, frames) {
+                    Ok(summary) => format!(
+                        "Frame stats saved ({summary}, {} skipped rows): {}",
+                        dropped_by_writer.load(Relaxed),
+                        path.display()
+                    ),
+                    Err(error) => format!("Frame stats failed for {}: {error}", path.display()),
+                };
+                eprintln!("{message}");
+                let _ = notify.send(message);
+                ctx.request_repaint();
+            });
+        if let Err(error) = thread {
+            return format!("Could not start frame stats: {error}");
+        }
+        self.capture = Some(Capture {
+            start: Instant::now(),
+            last_row: None,
+            skipped: 0,
+            dropped,
+            rows,
+        });
+        self.notice = Some(notice);
+        eprintln!("{message}");
+        message
+    }
+
+    pub fn record(&mut self, at: Instant, frame: Frame) {
+        let Some(capture) = &mut self.capture else {
+            return;
+        };
+        let next = (at, frame.locks, frame.over_budget);
+        let (interval_ms, lock_deltas, over_budget_delta) = match capture.last_row {
+            Some((last, locks, over)) => (
+                Some(at.saturating_duration_since(last).as_secs_f32() * 1000.0),
+                std::array::from_fn(|i| frame.locks[i].saturating_sub(locks[i])),
+                frame.over_budget.saturating_sub(over),
+            ),
+            None => (None, [0; 5], 0),
+        };
+        let row = Row {
+            elapsed_s: at.saturating_duration_since(capture.start).as_secs_f64(),
+            interval_ms,
+            lock_deltas,
+            over_budget_delta,
+            skipped: capture.skipped,
+            frame,
+        };
+        match capture.rows.try_send(row) {
+            Ok(()) => {
+                capture.last_row = Some(next);
+                capture.skipped = 0;
+            }
+            Err(TrySendError::Full(_)) => {
+                capture.skipped += 1;
+                capture.dropped.fetch_add(1, Relaxed);
+            }
+            Err(TrySendError::Disconnected(_)) => self.stop(),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.capture = None;
+    }
+
+    pub fn finish_at_exit(&mut self) {
+        self.stop();
+        let Some(notice) = self.notice.take() else {
+            return;
+        };
+        // The writer already starts draining when normal shutdown begins. Give it a bounded
+        // opportunity to flush at exit in case the chosen destination is slow.
+        if matches!(
+            notice.recv_timeout(Duration::from_millis(250)),
+            Err(RecvTimeoutError::Timeout)
+        ) {
+            eprintln!("Frame stats were still saving at exit. The CSV may be incomplete.");
+        }
+    }
+}
+
+fn write_capture(path: &Path, rows: Receiver<Row>) -> io::Result<String> {
+    let mut out = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(path)?);
+    writeln!(out, "{HEADER}")?;
+    let mut intervals = Vec::new();
+    let mut updates = Vec::new();
+    let mut flush_at = Instant::now() + FLUSH_INTERVAL;
+    loop {
+        match rows.recv_timeout(flush_at.saturating_duration_since(Instant::now())) {
+            Ok(row) => {
+                row.write(&mut out)?;
+                if let Some(interval) = row.interval_ms {
+                    if row.skipped == 0 && intervals.len() < SUMMARY_LIMIT {
+                        intervals.push(interval);
+                        updates.push(row.frame.update_ms);
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if Instant::now() >= flush_at {
+            out.flush()?;
+            flush_at = Instant::now() + FLUSH_INTERVAL;
+        }
+    }
+    out.flush()?;
+    Ok(summary(&mut intervals, &mut updates))
+}
+
+impl Row {
+    fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        let (step, step_ms) = self.frame.slowest.unwrap_or(("", 0.0));
+        let step = step.replace('"', "\"\"");
+        let [contended, timeouts, deck, sampler, rack] = self.lock_deltas;
+        let ms = |value: Option<f32>| value.map(|v| format!("{v:.3}")).unwrap_or_default();
+        writeln!(
+            out,
+            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{}",
+            self.elapsed_s,
+            ms(self.interval_ms),
+            self.frame.update_ms,
+            ms(self.frame.prev_cpu_s.map(|s| s * 1000.0)),
+            step,
+            step_ms,
+            u8::from(self.frame.transport_running),
+            u8::from(self.frame.performance),
+            contended,
+            timeouts,
+            deck,
+            sampler,
+            rack,
+            self.over_budget_delta,
+            self.frame
+                .audio_load_pct
+                .map(|p| format!("{p:.1}"))
+                .unwrap_or_default(),
+            self.skipped,
+        )
+    }
+}
+
+fn summary(intervals: &mut [f32], updates: &mut [f32]) -> String {
+    if intervals.is_empty() {
+        return "no frame intervals sampled".into();
+    }
+    intervals.sort_unstable_by(f32::total_cmp);
+    updates.sort_unstable_by(f32::total_cmp);
+    let pct = |values: &[f32], percent| values[(values.len() - 1) * percent / 100];
+    format!(
+        "{} sampled intervals, p50 {:.1} / p95 {:.1} / p99 {:.1} ms, update p95 {:.2} / max {:.2} ms",
+        intervals.len(),
+        pct(intervals, 50),
+        pct(intervals, 95),
+        pct(intervals, 99),
+        pct(updates, 95),
+        pct(updates, 100),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Frame {
+        Frame {
+            update_ms: 2.0,
+            prev_cpu_s: Some(0.003),
+            slowest: Some(("step(a, \"b\")", 1.0)),
+            transport_running: true,
+            performance: false,
+            locks: [10, 5, 3, 1, 1],
+            over_budget: 7,
+            audio_load_pct: Some(45.2),
+        }
+    }
+
+    #[test]
+    fn full_queue_preserves_counters_until_the_next_recorded_row() {
+        let start = Instant::now();
+        let (rows, queue) = mpsc::sync_channel(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut stats = FrameStats {
+            capture: Some(Capture {
+                start,
+                last_row: None,
+                skipped: 0,
+                dropped: Arc::clone(&dropped),
+                rows,
+            }),
+            ..Default::default()
+        };
+        stats.record(start, sample());
+        stats.record(start + Duration::from_millis(12), sample());
+        assert_eq!(dropped.load(Relaxed), 1);
+        assert_eq!(queue.try_recv().unwrap().lock_deltas, [0; 5]);
+        let mut frame = sample();
+        frame.locks = [14, 7, 4, 2, 1];
+        frame.over_budget = 1;
+        stats.record(start + Duration::from_millis(24), frame);
+        let row = queue.try_recv().unwrap();
+        assert_eq!(row.interval_ms, Some(24.0));
+        assert_eq!(row.lock_deltas, [4, 2, 1, 1, 0]);
+        assert_eq!(row.over_budget_delta, 0);
+        assert_eq!(row.skipped, 1);
+        let mut output = Vec::new();
+        row.write(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(r#""step(a, ""b"")""#));
+        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1\n"));
+    }
+
+    #[test]
+    fn writer_preserves_existing_files_and_computes_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frames.csv");
+        std::fs::write(&path, "keep").unwrap();
+        let (rows, queue) = mpsc::sync_channel(1);
+        drop(rows);
+        let error = write_capture(&path, queue).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
+
+        let mut intervals: Vec<_> = (1..=100).rev().map(|v| v as f32).collect();
+        let mut updates = intervals.clone();
+        let report = summary(&mut intervals, &mut updates);
+        assert!(report.contains("p50 50.0 / p95 95.0 / p99 99.0"));
+        assert!(report.ends_with("max 100.00 ms"));
+    }
+
+    #[test]
+    fn stopping_capture_flushes_the_csv() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frames.csv");
+        let mut stats = FrameStats::default();
+        let ctx = egui::Context::default();
+        assert!(stats
+            .start(&ctx, Some(path.clone()))
+            .starts_with("Recording"));
+        let at = Instant::now();
+        stats.record(at, sample());
+        stats.record(at + Duration::from_millis(16), sample());
+        stats.stop();
+
+        let result = stats
+            .notice
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert!(
+            result.contains("Frame stats saved (1 sampled intervals"),
+            "{result}"
+        );
+        let csv = std::fs::read_to_string(path).unwrap();
+        let mut lines = csv.lines();
+        assert_eq!(lines.next(), Some(HEADER));
+        assert_eq!(lines.count(), 2);
+    }
+}

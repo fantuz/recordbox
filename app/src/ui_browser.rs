@@ -6,6 +6,9 @@ use crate::model::*;
 use crate::theme::*;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Track list row pitch, as measured in the original (15 pt).
 pub const ROW_H: f32 = 15.0;
@@ -1429,31 +1432,104 @@ fn is_audio(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).map(|e| AUDIO_EXT.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(false)
 }
 
+type ExplorerRoot = (String, PathBuf);
+
+#[derive(Clone)]
+struct ExplorerRoots {
+    home: Arc<[ExplorerRoot]>,
+    mounts: Arc<[ExplorerRoot]>,
+    refreshed_at: Option<Instant>,
+    pending: Option<crossbeam_channel::Receiver<Arc<[ExplorerRoot]>>>,
+}
+
+impl Default for ExplorerRoots {
+    fn default() -> Self {
+        let mut home = Vec::new();
+        if let Some(music) = dirs::audio_dir() {
+            home.push(("Music".into(), music));
+        }
+        if let Some(path) = dirs::home_dir() {
+            let name = path.file_name().map_or_else(|| "Home".into(), |name| name.to_string_lossy().into_owned());
+            home.push((name, path));
+        }
+        Self { home: home.into(), mounts: Arc::default(), refreshed_at: None, pending: None }
+    }
+}
+
+impl ExplorerRoots {
+    fn refresh(&mut self, ctx: &egui::Context, now: Instant) {
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(mounts) => self.mounts = mounts,
+                Err(crossbeam_channel::TryRecvError::Empty) => return,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {}
+            }
+            self.pending = None;
+            self.refreshed_at = Some(now);
+        }
+        if self.refreshed_at.is_some_and(|last| now.duration_since(last) < Duration::from_secs(5)) {
+            return;
+        }
+
+        // A mount can be asleep or on the network. Retain the last roots while probing.
+        let (send, receive) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let worker = std::thread::Builder::new()
+            .name("rb-explorer-roots".into())
+            .spawn(move || {
+                let _ = send.send(explorer_mounts());
+                ctx.request_repaint();
+            });
+        if worker.is_ok() {
+            self.pending = Some(receive);
+        } else {
+            self.refreshed_at = Some(now);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn explorer_mounts() -> Arc<[ExplorerRoot]> {
+    // Read the drive-letter mask without opening any of the volumes or network shares.
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26u8)
+        .filter(|offset| mask & (1u32 << *offset) != 0)
+        .map(|offset| {
+            let name = format!("{}:", char::from(b'A' + offset));
+            let path = PathBuf::from(format!("{name}\\"));
+            (name, path)
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn explorer_mounts() -> Arc<[ExplorerRoot]> {
+    let mut paths: Vec<_> = std::fs::read_dir("/Volumes")
+        .map(|entries| entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect())
+        .unwrap_or_default();
+    paths.sort();
+    paths.into_iter().map(|path| {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        (name, path)
+    }).collect()
+}
+
 /// Explorer: folders on this computer (Music, home, mounted drives), opened one level at a time.
 fn explorer_tree(app: &mut App, ui: &mut Ui) {
     tree_row(ui, 0, "Explorer", None, false, TreeIcon::Open, 15.0);
-    let mut roots: Vec<(String, std::path::PathBuf)> = vec![];
-    if let Some(m) = dirs::audio_dir() {
-        roots.push(("Music".into(), m));
-    }
-    if let Some(h) = dirs::home_dir() {
-        roots.push((h.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Home".into()), h));
-    }
-    if let Ok(rd) = std::fs::read_dir("/Volumes") {
-        let mut v: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-        v.sort();
-        for p in v {
-            roots.push((p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), p));
-        }
-    }
+    let (home, mounts) = ui.ctx().data_mut(|data| {
+        let roots = data.get_temp_mut_or_default::<ExplorerRoots>(egui::Id::new("explorer_roots"));
+        roots.refresh(ui.ctx(), Instant::now());
+        (Arc::clone(&roots.home), Arc::clone(&roots.mounts))
+    });
     egui::ScrollArea::vertical().id_salt("explorer_tree").auto_shrink([false, false]).show(ui, |ui| {
-        for (name, path) in roots {
-            explorer_node(app, ui, &name, &path, 1);
+        for (name, path) in home.iter().chain(mounts.iter()) {
+            explorer_node(app, ui, name, path, 1);
         }
     });
 }
 
-fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &std::path::Path, depth: usize) {
+fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &Path, depth: usize) {
     let key = egui::Id::new(("exp_open", path.to_string_lossy().to_string()));
     let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     let ps = path.to_string_lossy().to_string();
@@ -1467,15 +1543,16 @@ fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &std::path::Path,
         // Subfolder listings are cached for five seconds instead of read every frame.
         let ck = egui::Id::new(("exp_dirs", path.to_string_lossy().to_string()));
         let now = ui.input(|i| i.time);
-        let cached: Option<(f64, Vec<std::path::PathBuf>)> = ui.ctx().data(|d| d.get_temp(ck));
+        let cached: Option<(f64, Arc<[PathBuf]>)> = ui.ctx().data(|d| d.get_temp(ck));
         let dirs_ = match cached {
             Some((t, v)) if now - t < 5.0 => v,
             _ => {
-                let mut v: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+                let mut v: Vec<PathBuf> = std::fs::read_dir(path)
                     .map(|rd| rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).filter(|p| !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true)).collect())
                     .unwrap_or_default();
                 v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-                ui.ctx().data_mut(|d| d.insert_temp(ck, (now, v.clone())));
+                let v: Arc<[_]> = v.into();
+                ui.ctx().data_mut(|d| d.insert_temp(ck, (now, Arc::clone(&v))));
                 v
             }
         };
@@ -1488,35 +1565,89 @@ fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &std::path::Path,
     }
 }
 
+fn explorer_collection_paths(ctx: &egui::Context, revision: u64, tracks: &[Track]) -> Arc<HashMap<String, i64>> {
+    let key = egui::Id::new("explorer_collection_paths");
+    let cached: Option<(u64, Arc<HashMap<String, i64>>)> = ctx.data(|data| data.get_temp(key));
+    if let Some((cached_revision, paths)) = cached {
+        if cached_revision == revision {
+            return paths;
+        }
+    }
+    let paths = Arc::new(tracks.iter().map(|track| (track.path.clone(), track.id)).collect());
+    ctx.data_mut(|data| data.insert_temp(key, (revision, Arc::clone(&paths))));
+    paths
+}
+
+#[cfg(test)]
+mod explorer_cache_tests {
+    use super::*;
+
+    #[test]
+    fn collection_index_is_reused_until_the_revision_changes() {
+        let ctx = egui::Context::default();
+        let mut tracks = [
+            Track { id: 1, path: "music.mp3".into(), ..Default::default() },
+            Track { id: 2, path: "music.mp3".into(), ..Default::default() },
+        ];
+        let first = explorer_collection_paths(&ctx, 1, &tracks);
+        assert_eq!(first.get("music.mp3"), Some(&2));
+        assert!(Arc::ptr_eq(&first, &explorer_collection_paths(&ctx, 1, &tracks)));
+
+        tracks[1].path = "relocated.mp3".into();
+        let updated = explorer_collection_paths(&ctx, 2, &tracks);
+        assert_eq!(updated.get("music.mp3"), Some(&1));
+        assert_eq!(updated.get("relocated.mp3"), Some(&2));
+    }
+
+    #[test]
+    fn mount_refresh_keeps_visible_roots_while_a_scan_is_pending() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let (send, receive) = crossbeam_channel::bounded(1);
+        let mut roots = ExplorerRoots {
+            home: Arc::default(),
+            mounts: vec![("Old".into(), "/Volumes/Old".into())].into(),
+            refreshed_at: None,
+            pending: Some(receive),
+        };
+        roots.refresh(&ctx, now);
+        assert_eq!(roots.mounts[0].0, "Old");
+
+        send.send(vec![("New".into(), "/Volumes/New".into())].into()).unwrap();
+        roots.refresh(&ctx, now);
+        assert_eq!(roots.mounts[0].0, "New");
+        assert!(roots.pending.is_none());
+        assert_eq!(roots.refreshed_at, Some(now));
+    }
+}
+
 /// Files in an Explorer folder. Double-click loads a file (importing it first when it is not
 /// in the collection yet); "Import" adds the selection or the whole folder.
 fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
     let r = ui.max_rect();
     // The folder listing is cached for two seconds rather than read on every frame.
     let cache_key = egui::Id::new(("explorer_files", dir.to_string()));
-    let cached: Option<(f64, Vec<(std::path::PathBuf, u64)>)> = ui.ctx().data(|d| d.get_temp(cache_key));
+    let cached: Option<(f64, Arc<[(PathBuf, u64)]>)> = ui.ctx().data(|d| d.get_temp(cache_key));
     let now = ui.input(|i| i.time);
-    let files_sz: Vec<(std::path::PathBuf, u64)> = match cached {
+    let files = match cached {
         Some((t, v)) if now - t < 2.0 => v,
         _ => {
-            let mut v: Vec<(std::path::PathBuf, u64)> = std::fs::read_dir(dir)
+            let mut v: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
                 .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_audio(p)).map(|p| { let n = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0); (p, n) }).collect())
                 .unwrap_or_default();
             v.sort_by_key(|p| p.0.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-            ui.ctx().data_mut(|d| d.insert_temp(cache_key, (now, v.clone())));
+            let v: Arc<[_]> = v.into();
+            ui.ctx().data_mut(|d| d.insert_temp(cache_key, (now, Arc::clone(&v))));
             v
         }
     };
-    let files: Vec<std::path::PathBuf> = files_sz.iter().map(|x| x.0.clone()).collect();
-    let in_collection: HashMap<&str, i64> = app.tracks.iter().map(|t| (t.path.as_str(), t.id)).collect();
-    let in_collection: HashMap<String, i64> = files.iter().filter_map(|f| { let s = f.to_string_lossy().to_string(); in_collection.get(s.as_str()).map(|id| (s, *id)) }).collect();
     let bar = Rect::from_min_size(r.min, vec2(r.width(), 24.0));
     ui.painter().rect_filled(bar, 0.0, BG2);
     ui.painter().text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, format!("{} ({} files)", dir, files.len()), rb(12.0), WHITE.c());
     let ib = Rect::from_min_max(pos2(bar.max.x - 150.0, bar.min.y + 2.0), pos2(bar.max.x - 8.0, bar.max.y - 2.0));
     if !files.is_empty() && ui.put(ib, egui::Button::new(RichText::new("Import this folder").size(11.5))).clicked() {
         let pl = app.is_manual_playlist();
-        app.import_paths(files.clone(), pl);
+        app.import_paths(files.iter().map(|(path, _)| path.clone()).collect(), pl);
     }
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.min.x, r.min.y + 26.0), r.max)));
     let cols = [("Name", 420.0), ("Type", 60.0), ("Size", 80.0), ("In Collection", 100.0)];
@@ -1532,11 +1663,12 @@ fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
         body.label(RichText::new("No audio files in this folder.").color(DIM));
         return;
     }
+    let in_collection = explorer_collection_paths(ui.ctx(), app.track_metadata_revision, &app.tracks);
     let sel_key = egui::Id::new("explorer_sel");
     let mut sel: Option<String> = body.ctx().data(|d| d.get_temp(sel_key));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(&mut body, ROW_H, files.len(), |ui, range| {
         for i in range {
-            let f = &files[i];
+            let (f, size) = &files[i];
             let fs = f.to_string_lossy().to_string();
             let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
             let in_col = in_collection.get(&fs).copied();
@@ -1547,11 +1679,10 @@ fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
             } else if i % 2 == 1 {
                 ui.painter().rect_filled(rr, 0.0, gy(0x0E0E0E));
             }
-            let size = files_sz[i].1;
             let vals = [
                 f.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                 f.extension().map(|s| s.to_string_lossy().to_uppercase()).unwrap_or_default(),
-                format!("{:.1} MB", size as f64 / 1e6),
+                format!("{:.1} MB", *size as f64 / 1e6),
                 if in_col.is_some() { "✓".into() } else { String::new() },
             ];
             let mut x = rr.min.x + 8.0;
@@ -1744,7 +1875,7 @@ pub fn col_width(app: &App, c: Col) -> f32 {
         // Fixed: three 30 pt cells (reference 10).
         return 90.0;
     }
-    app.prefs.widths.get(&c.key()).copied().unwrap_or(c.width())
+    app.prefs.widths.get(c.key_str()).copied().unwrap_or(c.width())
 }
 
 pub fn view_title(app: &App) -> String {
@@ -2117,7 +2248,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
         let vout = sa.show_rows(ui, rh, n, |ui, range| {
             for i in range {
                 let id = app.list[i];
-                let Some(t) = app.track(id).cloned() else { continue };
+                let Some(t) = app.row_track(id) else { continue };
                 let (rr, resp) = ui.allocate_exact_size(vec2(w, rh), Sense::click_and_drag());
                 let sel = app.selected.contains(&id);
                 // (A selected row keeps rekordbox's fixed blue and white text in Light: `ListViewer::findTextColour`.)
@@ -2476,10 +2607,70 @@ pub fn list_font(app: &App) -> FontId {
     }
 }
 
+/// Preview-cell bars, already placed where the cell was last drawn.
+struct PreviewMesh {
+    /// Hash of the preview data the bars were built from.
+    stamp: u64,
+    mesh: Arc<egui::Mesh>,
+    /// The offset `mesh` is translated by (the bars are built at the origin).
+    at: egui::Vec2,
+}
+
 thread_local! {
-    /// Preview-cell bars by (track, columns, height, colour mode), each with a hash of the
-    /// preview data it was built from.
-    static PREVIEW_MESHES: std::cell::RefCell<HashMap<(i64, usize, u32, u8), (u64, egui::Mesh)>> = std::cell::RefCell::new(HashMap::new());
+    /// Preview-cell bars by (track, columns, height, colour mode).
+    static PREVIEW_MESHES: std::cell::RefCell<HashMap<(i64, usize, u32, u8), PreviewMesh>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The cached bars for `key` at `at`, if they were built from preview data `stamp`. A row that
+/// has not moved shares the cached mesh with the painter. Translate a moved mesh in place
+/// when the cache is its sole owner. Copy on write when a paint command still uses it.
+fn cached_preview_mesh(cache: &mut HashMap<(i64, usize, u32, u8), PreviewMesh>, key: (i64, usize, u32, u8), stamp: u64, at: egui::Vec2) -> Option<Arc<egui::Mesh>> {
+    let e = cache.get_mut(&key).filter(|e| e.stamp == stamp)?;
+    if e.at != at {
+        Arc::make_mut(&mut e.mesh).translate(at - e.at);
+        e.at = at;
+    }
+    Some(Arc::clone(&e.mesh))
+}
+
+#[cfg(test)]
+mod preview_mesh_cache_tests {
+    use super::*;
+
+    fn cache_with_one(at: egui::Vec2) -> HashMap<(i64, usize, u32, u8), PreviewMesh> {
+        let mut bars = crate::ui_kit::Bars::new();
+        bars.column(0.5, -4.0, 0.0, Color32::WHITE);
+        let mut mesh = bars.into_mesh();
+        mesh.translate(at);
+        HashMap::from([((7, 10, 0, 0), PreviewMesh { stamp: 1, mesh: Arc::new(mesh), at })])
+    }
+
+    #[test]
+    fn a_still_row_shares_the_mesh_and_a_moved_row_lands_where_a_fresh_build_would() {
+        let key = (7, 10, 0, 0);
+        let mut cache = cache_with_one(vec2(30.0, 100.0));
+        let first = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 100.0)).unwrap();
+        let again = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 100.0)).unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "an unmoved row must not copy its mesh");
+
+        // An earlier draw still holds the mesh, so moving preserves its old position.
+        let moved = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 115.5)).unwrap();
+        assert!(!Arc::ptr_eq(&first, &moved));
+        assert_eq!(first.vertices[0].pos, cache_with_one(vec2(30.0, 100.0))[&key].mesh.vertices[0].pos);
+        let fresh = cache_with_one(vec2(30.0, 115.5));
+        let expected: Vec<_> = fresh[&key].mesh.vertices.iter().map(|v| v.pos).collect();
+        assert_eq!(moved.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), expected);
+
+        // With no other reference left, a move happens in place.
+        drop((first, again));
+        let ptr = Arc::as_ptr(&moved);
+        drop(moved);
+        let back = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 100.0)).unwrap();
+        assert_eq!(Arc::as_ptr(&back), ptr);
+
+        // Different preview data is a miss, so the caller rebuilds.
+        assert!(cached_preview_mesh(&mut cache, key, 2, vec2(30.0, 100.0)).is_none());
+    }
 }
 
 pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, row: usize) {
@@ -2511,19 +2702,16 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
             if let Some(pv) = app.previews.get(&t.id) {
                 let n = (x1 - x0).max(1.0) as usize;
                 // The bars of one cell depend only on the stored preview, the cell's size and the
-                // colour mode, so they are built once (as a mesh at the origin) and moved into
-                // place each frame: rebuilding them for every visible row was most of the cost
-                // of drawing the track list.
+                // colour mode. Cache the mesh at the cell's last drawn position.
                 let hh = (r.height() - 6.0).max(4.0);
                 let wave_color = app.prefs.wave_color;
                 let stamp = pv.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
                 let key = (t.id, n, hh.to_bits(), wave_color);
-                let mut mesh = PREVIEW_MESHES.with(|c| {
+                let at = vec2(x0, r.max.y - 2.5);
+                let mesh = PREVIEW_MESHES.with(|c| {
                     let mut c = c.borrow_mut();
-                    if let Some((st, m)) = c.get(&key) {
-                        if *st == stamp {
-                            return m.clone();
-                        }
+                    if let Some(m) = cached_preview_mesh(&mut c, key, stamp, at) {
+                        return m;
                     }
                     // Stored preview: 400 display-level columns of 4 bytes; resample to the cell width.
                     let src: Vec<[u8; 4]> = pv.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
@@ -2569,15 +2757,16 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
                             }
                         }
                     }
-                    let m = bars.into_mesh();
+                    let mut m = bars.into_mesh();
+                    m.translate(at);
+                    let m = Arc::new(m);
                     if c.len() > 4096 {
                         c.clear();
                     }
-                    c.insert(key, (stamp, m.clone()));
+                    c.insert(key, PreviewMesh { stamp, mesh: Arc::clone(&m), at });
                     m
                 });
                 if !mesh.is_empty() {
-                    mesh.translate(vec2(x0, r.max.y - 2.5));
                     p.add(egui::Shape::mesh(mesh));
                 }
                 // Hot cue letters at their positions (as the original's preview shows them).

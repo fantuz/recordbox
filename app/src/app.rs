@@ -178,8 +178,53 @@ impl Col {
             Col::DateCreated => "Date Created",
         }
     }
+    /// The column's name in saved settings (column widths): the variant name. Borrowed, so
+    /// the track list can look up a width for every cell without allocating.
+    pub fn key_str(self) -> &'static str {
+        match self {
+            Col::Num => "Num",
+            Col::Status => "Status",
+            Col::Preview => "Preview",
+            Col::Artwork => "Artwork",
+            Col::Title => "Title",
+            Col::Artist => "Artist",
+            Col::Album => "Album",
+            Col::Genre => "Genre",
+            Col::Bpm => "Bpm",
+            Col::Rating => "Rating",
+            Col::Time => "Time",
+            Col::Key => "Key",
+            Col::DateAdded => "DateAdded",
+            Col::Color => "Color",
+            Col::Comments => "Comments",
+            Col::Label => "Label",
+            Col::Remixer => "Remixer",
+            Col::OriginalArtist => "OriginalArtist",
+            Col::Composer => "Composer",
+            Col::Year => "Year",
+            Col::Bitrate => "Bitrate",
+            Col::SampleRate => "SampleRate",
+            Col::FileType => "FileType",
+            Col::Size => "Size",
+            Col::Location => "Location",
+            Col::FileName => "FileName",
+            Col::PlayCount => "PlayCount",
+            Col::MixName => "MixName",
+            Col::TrackNumber => "TrackNumber",
+            Col::MyTag => "MyTag",
+            Col::ReleaseDate => "ReleaseDate",
+            Col::AlbumArtist => "AlbumArtist",
+            Col::DiscNumber => "DiscNumber",
+            Col::Bitdepth => "Bitdepth",
+            Col::Grouping => "Grouping",
+            Col::Lyricist => "Lyricist",
+            Col::Message => "Message",
+            Col::HotCue => "HotCue",
+            Col::DateCreated => "DateCreated",
+        }
+    }
     pub fn key(self) -> String {
-        format!("{:?}", self)
+        self.key_str().to_owned()
     }
     pub fn width(self) -> f32 {
         match self {
@@ -1486,7 +1531,7 @@ pub struct Deck {
     pub(crate) stem_cache_key: Option<StemCacheKey>,
     pub track: Option<i64>,
     pub audio: Option<Arc<Decoded>>,
-    pub loading: Option<Receiver<(i64, Result<Arc<Decoded>, String>)>>,
+    pub loading: Option<Receiver<(i64, Result<LoadedTrack, String>)>>,
     pub wave: Option<Waveform>,
     pub grid: BeatGrid,
     pub beats: Vec<Beat>,
@@ -1719,7 +1764,8 @@ pub struct App {
     pub deck_options: crate::DeckOptions,
     pub db: Db,
     pub prefs: Prefs,
-    pub tracks: Vec<Track>,
+    /// Edit through `track_mut` or call `invalidate_track_metadata` after a bulk change to keep row snapshots current.
+    pub(crate) tracks: Vec<Track>,
     pub(crate) collection_categories: CollectionCategories,
     pub index: HashMap<i64, usize>,
     pub previews: HashMap<i64, Vec<u8>>,
@@ -1737,6 +1783,7 @@ pub struct App {
     pub list: Vec<i64>,
     pub(crate) list_totals: Option<(u64, String)>,
     pub(crate) track_metadata_revision: u64,
+    row_snapshots: HashMap<i64, Arc<Track>>,
     pub list_dirty: bool,
     pub selected: HashSet<i64>,
     pub anchor: Option<usize>,
@@ -1986,6 +2033,7 @@ impl App {
             list: vec![],
             list_totals: None,
             track_metadata_revision: 0,
+            row_snapshots: HashMap::new(),
             list_dirty: true,
             selected: HashSet::new(),
             anchor: None,
@@ -2610,14 +2658,34 @@ impl App {
     pub fn track(&self, id: i64) -> Option<&Track> {
         self.index.get(&id).map(|i| &self.tracks[*i])
     }
+
+    /// Share visible row data across frames. Each edit evicts only its own row.
+    pub(crate) fn row_track(&mut self, id: i64) -> Option<Arc<Track>> {
+        if let Some(track) = self.row_snapshots.get(&id) {
+            return Some(Arc::clone(track));
+        }
+        let track = Arc::new(self.track(id)?.clone());
+        if self.row_snapshots.len() >= 4096 {
+            self.row_snapshots.clear();
+        }
+        self.row_snapshots.insert(id, Arc::clone(&track));
+        Some(track)
+    }
+
     pub fn track_mut(&mut self, id: i64) -> Option<&mut Track> {
         let i = *self.index.get(&id)?;
         // Metadata dialogs, inline edits, tag reloads and Undo/Redo can update a track
         // without reloading the library. Invalidate before handing out mutable access.
-        self.invalidate_track_metadata();
+        self.bump_track_metadata_revision();
+        self.row_snapshots.remove(&id);
         Some(&mut self.tracks[i])
     }
     pub(crate) fn invalidate_track_metadata(&mut self) {
+        self.bump_track_metadata_revision();
+        self.row_snapshots.clear();
+    }
+
+    fn bump_track_metadata_revision(&mut self) {
         self.collection_categories.clear();
         self.track_metadata_revision = self.track_metadata_revision.wrapping_add(1);
     }
@@ -2978,7 +3046,7 @@ impl App {
 
     /// Phrases for the loaded track, worked out on a background thread: rekordbox's own while
     /// its grid is unchanged, else analysed from the decoded audio on the current grid.
-    fn start_deck_phrases(&mut self, a: Arc<Decoded>) {
+    fn start_deck_phrases(&mut self, a: Arc<Decoded>, analysis_base: impl FnOnce(&Db, &str) -> Option<std::path::PathBuf>) {
         self.deck.phrase_job = None;
         let Some(id) = self.deck.track else { return };
         // Phrases edited with PHRASE EDIT take the place of analysed ones.
@@ -2991,9 +3059,9 @@ impl App {
         if !self.prefs.phrase_analysis {
             return;
         }
-        let Some((path, phrase_key)) = self.track(id).map(|t| (t.path.clone(), crate::phrase::key_input(t))) else { return };
-        let map: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let base = map.get(&path).map(std::path::PathBuf::from);
+        let Some(track) = self.track(id) else { return };
+        let phrase_key = crate::phrase::key_input(track);
+        let base = analysis_base(&self.db, &track.path);
         let grid = self.deck.grid.clone();
         let beats = self.deck.beats.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -3208,29 +3276,8 @@ impl App {
         }
     }
 
-    /// rekordbox's PWV7 (detail) and PWV6 (overview) 3-band waveforms for an audio file.
-    fn rb_waveforms(&self, path: &str) -> Option<std::sync::Arc<(Vec<[u8; 3]>, Vec<[u8; 3]>)>> {
-        let map: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok())?;
-        let base = std::path::PathBuf::from(map.get(path)?);
-        let sec = crate::export::anlz::read_sections(&base.with_extension("2EX"));
-        let triples = |s: &Vec<u8>| -> Option<Vec<[u8; 3]>> {
-            let hlen = u32::from_be_bytes(s.get(4..8)?.try_into().ok()?) as usize;
-            let n = u32::from_be_bytes(s.get(16..20)?.try_into().ok()?) as usize;
-            let body = s.get(hlen..hlen + n * 3)?;
-            Some(body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
-        };
-        let detail = triples(sec.get("PWV7")?)?;
-        let overview = triples(sec.get("PWV6")?)?;
-        Some(std::sync::Arc::new((detail, overview)))
-    }
-
-/// rekordbox's vocal detection for this audio file (PVDI in the .2EX file: a u16 hop in
-    /// samples and u16 sample rate, then one level 0–4 per hop).
-    fn rb_vocals(&self, path: &str) -> Option<std::sync::Arc<(f64, Vec<u8>)>> {
-        let map: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok())?;
-        let base = std::path::PathBuf::from(map.get(path)?);
-        let sec = crate::export::anlz::read_sections(&base.with_extension("2EX"));
-        parse_pvdi(sec.get("PVDI")?)
+    fn stored_deck_vocal(&self, track: i64) -> Option<Arc<(f64, Vec<u8>)>> {
+        self.db.vocal(track).map(|levels| Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels)))
     }
 
     /// Point the selection anchor at row `i` of the current list.
@@ -4273,7 +4320,7 @@ impl App {
         }
     }
 
-    pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) {
+    pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> bool {
         let running = self.player.transport_running();
         #[cfg(target_os = "linux")]
         {
@@ -4295,7 +4342,7 @@ impl App {
                         s.search = 0.0;
                     }
                     ctx.request_repaint();
-                    return;
+                    return false;
                 }
                 Ok(None) => {}
             }
@@ -4310,6 +4357,7 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
+        running
     }
 
     pub fn playing(&self) -> bool {
@@ -4355,6 +4403,19 @@ impl App {
             self.toast_err(format!("The file for \"{}\" cannot be found.", t.display_title()));
             return;
         }
+        let mut gain = if t.gain_db.is_finite() && crate::prefs_bridge::auto_gain_on(self) {
+            10f32.powf(t.gain_db / 20.0).min(4.0)
+        } else {
+            1.0
+        };
+        // Look up the optional peak cap before acquiring the audio callback's deck lock.
+        if self.prefs.auto_gain_peak_cap {
+            if let Some(peak) = self.db.peak(t.id).filter(|p| *p > 0.0) {
+                if gain * peak >= 1.0 {
+                    gain = 0.999_999_88 / peak;
+                }
+            }
+        }
         let (old_pos, old_gain) = {
             let mut s = self.player.state.lock();
             let keep = (s.pos, s.gain);
@@ -4367,17 +4428,7 @@ impl App {
             s.loop_range = None;
             s.metronome = None;
             s.search = 0.0;
-            let mut g = if t.gain_db.is_finite() && crate::prefs_bridge::auto_gain_on(self) { 10f32.powf(t.gain_db / 20.0).min(4.0) } else { 1.0 };
-            // rekordbox's optional peak cap (traced): when gain × peak reaches 1, the gain becomes
-            // 0.9999998807907104 / peak.
-            if self.prefs.auto_gain_peak_cap {
-                if let Some(pk) = self.db.peak(t.id).filter(|p| *p > 0.0) {
-                    if g * pk >= 1.0 {
-                        g = 0.999_999_88 / pk;
-                    }
-                }
-            }
-            s.gain = g;
+            s.gain = gain;
             keep
         };
         self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4393,8 +4444,10 @@ impl App {
         self.deck.track = Some(id);
         self.deck.duration = t.duration;
         self.deck.wave = self.db.wave(id);
-        self.deck.rb_wave = self.rb_waveforms(&t.path);
-        self.deck.vocal = self.rb_vocals(&t.path).or_else(|| self.db.vocal(id).map(|v| std::sync::Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, v))));
+        let native_base = self.db.rb_analysis_base(&t.path);
+        if native_base.is_none() {
+            self.deck.vocal = self.stored_deck_vocal(id);
+        }
         self.deck.cues = self.db.cues(id).unwrap_or_default();
         let g = self.db.grid(id).unwrap_or_default();
         self.set_deck_grid(g, false);
@@ -4402,7 +4455,7 @@ impl App {
         let first_mem = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).map(|c| c.start).fold(f64::NAN, f64::min);
         self.deck.cue_point = if first_mem.is_nan() { self.deck.beats.first().map(|b| b.time).unwrap_or(0.0) } else { first_mem };
         crate::prefs_bridge::on_load(self);
-        self.deck.loading = Some(spawn_load(id, t.path.clone(), self.ctx.clone(), self.deck.cancel_work.clone()));
+        self.deck.loading = Some(spawn_load(id, t.path, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
         {
             let mut st = self.player.state.lock();
             st.stems = None;
@@ -4426,8 +4479,12 @@ impl App {
                 return;
             }
             match r {
-                Ok(a) => {
+                Ok(LoadedTrack { audio: a, native_base, native_wave, native_vocal }) => {
                     self.deck_backup = None;
+                    self.deck.rb_wave = native_wave;
+                    if native_base.is_some() && (native_vocal.is_some() || self.deck.vocal.is_none()) {
+                        self.deck.vocal = native_vocal.or_else(|| self.stored_deck_vocal(id));
+                    }
                     if a.damaged > 0 {
                         self.toast_err(format!("This file is damaged: {} part(s) could not be decoded and are silent or skipped.", a.damaged));
                     } else if a.truncated {
@@ -4445,7 +4502,7 @@ impl App {
                     self.set_deck_grid(g, false);
                     self.deck.phrases = None;
                     self.stems_for_loaded(id);
-                    self.start_deck_phrases(a.clone());
+                    self.start_deck_phrases(a.clone(), |_, _| native_base);
                     self.start_deck_vocal(a.clone());
                     self.instant_double();
                 }
@@ -4463,7 +4520,7 @@ impl App {
                         self.deck.cancel_work = Default::default();
                         if let (Some(id), Some(audio)) = (self.deck.track, self.deck.audio.clone()) {
                             self.stems_for_loaded(id);
-                            if self.deck.phrases.is_none() { self.start_deck_phrases(audio.clone()); }
+                            if self.deck.phrases.is_none() { self.start_deck_phrases(audio.clone(), Db::rb_analysis_base); }
                             if self.deck.vocal.is_none() { self.start_deck_vocal(audio); }
                         }
                     }
@@ -4670,7 +4727,7 @@ impl App {
         self.deck.phrase_job = None;
         self.deck.phrases = None;
         if let Some(a) = self.deck.audio.clone() {
-            self.start_deck_phrases(a);
+            self.start_deck_phrases(a, Db::rb_analysis_base);
         }
     }
 
@@ -6023,5 +6080,56 @@ pub fn fmt_time(secs: f64, tenths: bool) -> String {
         format!("{:02}:{:04.1}", m, (r * 10.0).floor() / 10.0)
     } else {
         format!("{:02}:{:02}", m, r.floor() as u64)
+    }
+}
+
+#[cfg(test)]
+mod track_list_cache_tests {
+    use super::{hot_cue_persistence_tests::isolated, App, Track, ALL_COLS};
+    use std::sync::Arc;
+
+    #[test]
+    fn borrowed_keys_match_the_names_saved_widths_use() {
+        // Saved column widths are keyed by the Debug name; the borrowed key must not change them.
+        for c in ALL_COLS {
+            assert_eq!(c.key_str(), format!("{c:?}"));
+            assert_eq!(c.key(), format!("{c:?}"));
+        }
+    }
+
+    #[test]
+    fn row_snapshots_follow_only_the_edited_track_until_reload() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::row_snapshots_follow_only_the_edited_track_until_reload"), |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: false },
+            );
+            let insert = |name: &str| {
+                app.db.insert_track(&Track {
+                    path: dir.join(format!("{name}.wav")).to_string_lossy().into_owned(),
+                    title: name.to_owned(),
+                    ..Default::default()
+                })
+            };
+            let first = insert("First")?;
+            let second = insert("Second")?;
+            assert!(app.reload_tracks());
+
+            let original = app.row_track(first).unwrap();
+            let untouched = app.row_track(second).unwrap();
+            assert!(Arc::ptr_eq(&original, &app.row_track(first).unwrap()));
+
+            app.track_mut(first).unwrap().title = "Edited".into();
+            let edited = app.row_track(first).unwrap();
+            assert_eq!(edited.title, "Edited");
+            assert_eq!(original.title, "First");
+            assert!(Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+
+            assert!(app.reload_tracks());
+            assert_eq!(app.row_track(first).unwrap().title, "First");
+            assert!(!Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+            Ok(())
+        })
     }
 }

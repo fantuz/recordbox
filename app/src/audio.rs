@@ -829,6 +829,54 @@ fn route_stereo_output(out: &mut [f32], channels: usize, first: usize, phones: O
     }
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+struct MmcssRegistration {
+    attempted: bool,
+    // An opaque Win32 token. The callback must be Send before registration,
+    // but a live registration belongs to the worker thread that created it.
+    registration: Option<(usize, std::thread::ThreadId)>,
+}
+
+#[cfg(windows)]
+impl MmcssRegistration {
+    fn register(&mut self) {
+        if self.attempted {
+            return;
+        }
+        self.attempted = true;
+        let mut task_index = 0;
+        // "Pro Audio" is a built-in ASCII MMCSS task name. A disabled service
+        // or unavailable task leaves the callback on its existing schedule.
+        let handle = unsafe {
+            windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsA(
+                c"Pro Audio".as_ptr().cast(),
+                &mut task_index,
+            )
+        };
+        if !handle.is_null() {
+            self.registration = Some((handle.expose_provenance(), std::thread::current().id()));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for MmcssRegistration {
+    fn drop(&mut self) {
+        // CPAL's WASAPI worker owns and drops its callback after the stream
+        // ends. AvRevert must run on the same thread that registered the task.
+        if let Some((handle, owner)) = self.registration {
+            if std::thread::current().id() == owner {
+                unsafe {
+                    windows_sys::Win32::System::Threading::AvRevertMmThreadCharacteristics(
+                        std::ptr::with_exposed_provenance_mut(handle),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Build a stream from a floating-point mix using the selected device's actual sample format.
 pub(crate) fn build_output_stream(
     dev: &cpal::Device, config: &cpal::StreamConfig, format: cpal::SampleFormat,
@@ -837,8 +885,12 @@ pub(crate) fn build_output_stream(
     on_error: impl FnMut(cpal::StreamError) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
+    #[cfg(windows)]
+    let mut mmcss = MmcssRegistration::default();
     Ok(match format {
         cpal::SampleFormat::F32 => dev.build_output_stream(config, move |data: &mut [f32], _| {
+            #[cfg(windows)]
+            mmcss.register();
             let start = std::time::Instant::now();
             fill(data);
             record_time(start, data.len());
@@ -863,7 +915,11 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
     let mut scratch = Vec::with_capacity(8192);
+    #[cfg(windows)]
+    let mut mmcss = MmcssRegistration::default();
     Ok(device.build_output_stream(config, move |data: &mut [T], _| {
+        #[cfg(windows)]
+        mmcss.register();
         let start = std::time::Instant::now();
         scratch.resize(data.len(), 0.0);
         fill(&mut scratch);

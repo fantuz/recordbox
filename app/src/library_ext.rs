@@ -1710,6 +1710,8 @@ pub fn shot_view(app: &mut App, name: &str) {
                 for t in app.tracks.iter_mut().take(4) {
                     t.missing = true;
                 }
+                // The fixture changes tracks without going through track_mut.
+                app.invalidate_track_metadata();
             }
             app.open_missing_file_manager();
             app.ext.missing_sel = app.tracks.iter().filter(|t| t.missing).take(1).map(|t| t.id).collect();

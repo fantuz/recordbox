@@ -305,6 +305,19 @@ counters to the terminal. A rack timeout can bypass effects for that callback.
 Several lock attempts can time out in the same callback. For audible dropouts,
 compare the counters with the audio driver's underrun report.
 
+## Capture frame timing during playback
+
+Press **Ctrl+Alt+Shift+F12** in the main window to start or stop a frame timing capture. On macOS, use **Cmd+Option+Shift+F12**. The status message shows the CSV path in your system temporary directory. You can also start a capture at launch by setting `RECORDBOX_FRAME_STATS=1` or using a new CSV path as the value. The capture opens a new file and reports an error if that path already exists.
+
+Repeat the same actions with and without background analysis. Stop the capture and wait for **Frame stats saved** before collecting the CSV. File writing runs on a worker with a bounded queue. If the destination falls behind, `skipped_rows` shows the number of missing samples before the next row. The stop message includes the total and a summary of up to 100,000 uninterrupted intervals.
+
+- `interval_ms` is the time between recorded updates. Idle time and skipped rows can lengthen it. `update_ms` measures the main UI update, and `prev_cpu_ms` is eframe's previous-frame CPU estimate.
+- `slowest_step` identifies the longest timed UI step for that update. Work outside those steps also contributes to `update_ms`.
+- The lock columns count audio callback contention and timeouts since the previous recorded row. The deck, sampler and rack columns distinguish where a lock was missed. A rack timeout can bypass FX for a buffer, and a missed deck lock can involve an idle deck.
+- `audio_load_pct` estimates how much of the buffer period the latest callback spent processing. `audio_over_budget` counts callbacks that exceeded their budget. That counter starts over when the output stream changes. Callbacks that arrive late can still finish within budget.
+
+Compare the timestamps of audible gaps, long updates and audio counter changes. Activity in the same interval helps narrow the search. It takes a lock trace or playback test to identify the holder of a contested lock or confirm an underrun.
+
 ## Check sustained Linux process CPU
 
 In the usual Linux `top` display, 100% means one logical CPU. On a four-core

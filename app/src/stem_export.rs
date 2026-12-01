@@ -1020,11 +1020,7 @@ fn add_track(
 }
 
 fn rb_phrases(app: &App, src: &Track) -> Option<crate::phrase::Structure> {
-    // Ask SQLite for this source only. A full library's map can contain hundreds of thousands of paths.
-    let path: String = app.db.conn.query_row(
-        "SELECT j.value FROM settings,json_each(settings.value) AS j WHERE settings.key='rb_anlz' AND j.key=?1 LIMIT 1",
-        [&src.path], |r| r.get(0)).ok()?;
-    let path = PathBuf::from(path).with_extension("EXT");
+    let path = app.db.rb_analysis_base(&src.path)?.with_extension("EXT");
     if std::fs::metadata(&path).ok()?.len() > 32 * 1024 * 1024 {
         return None;
     }

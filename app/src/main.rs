@@ -42,6 +42,7 @@ mod fx_rev;
 mod fx_echo;
 mod fx_echo_plus;
 mod feel_selftest;
+mod frame_stats;
 #[cfg(test)]
 mod fx7b_tests;
 #[cfg(test)]
@@ -163,6 +164,7 @@ struct Gui {
     app: App,
     pending_docked_size: Option<egui::Vec2>,
     shutdown: shutdown::Shutdown,
+    frame_stats: frame_stats::FrameStats,
 }
 
 const MAIN_MIN_SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
@@ -367,8 +369,12 @@ impl eframe::App for Gui {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let bench_t0 = std::time::Instant::now();
         self.shutdown.begin(&mut self.app, ctx);
+        if self.shutdown.owns_window() {
+            self.frame_stats.stop();
+        }
         if self.shutdown.service(&mut self.app, ctx) {
             if let Some(window) = &self.app.library_window {
                 let reattach = ctx.show_viewport_immediate(
@@ -390,19 +396,30 @@ impl eframe::App for Gui {
             }
             return;
         }
-        let bench_t0 = std::time::Instant::now();
         let app = &mut self.app;
+        if let Some(msg) = self.frame_stats.begin(ctx) {
+            app.toast(msg);
+        }
+        let capture = self.frame_stats.is_recording();
+        let benchmark = bench_on();
+        let mut slowest_step: Option<(&'static str, f32)> = None;
         ui_feel::begin_frame(app, ctx);
         if self.pending_docked_size.is_some() && windowed(ctx) {
             restore_docked_size(ctx, self.pending_docked_size.take());
         }
-        // PREPDECK_BENCH: name any step that holds a frame up for more than 4 ms.
+        // The benchmark reports slow steps. Frame capture records the longest instrumented step.
         macro_rules! step {
             ($e:expr) => {{
-                let t = std::time::Instant::now();
+                let start = (capture || benchmark).then(std::time::Instant::now);
                 $e;
-                if bench_on() && t.elapsed().as_millis() >= 4 {
-                    eprintln!("bench: slow step {} {:.1} ms", stringify!($e), t.elapsed().as_secs_f32() * 1000.0);
+                if let Some(start) = start {
+                    let elapsed = start.elapsed().as_secs_f32() * 1000.0;
+                    if capture && slowest_step.is_none_or(|(_, previous)| elapsed > previous) {
+                        slowest_step = Some((stringify!($e), elapsed));
+                    }
+                    if benchmark && elapsed >= 4.0 {
+                        eprintln!("bench: slow step {} {:.1} ms", stringify!($e), elapsed);
+                    }
                 }
             }};
         }
@@ -474,7 +491,7 @@ impl eframe::App for Gui {
             // Player is one 58 pt row.
             let h = app.player_height();
             let perf = app.performance();
-            let draw_players = |app: &mut App| {
+            let mut draw_players = |app: &mut App| {
                 egui::TopBottomPanel::top(egui::Id::new(("player", if perf { 9 } else { app.prefs.player_layout.min(3) }))).exact_height(h).show_separator_line(false).frame(egui::Frame::default().fill(theme::BG.c())).show(ctx, |ui| match app.prefs.player_layout {
                     _ if perf => step!(ui_perf::performance(app, ui)),
                     1 | 3 => step!(ui_player2::two_players(app, ui)),
@@ -539,7 +556,7 @@ impl eframe::App for Gui {
         // the detached library (or another application) is in front.
         let decks_drawable =
             decks_drawable_for_transport(decks_visible, ctx.input(|i| i.viewport().minimized));
-        app.update_transport(ctx, decks_drawable);
+        let transport_running = app.update_transport(ctx, decks_drawable);
         // Preferences rows of other files' features take effect (prefs_bridge.rs).
         if app.dialogs.prefs_open || app.ctx.cumulative_pass_nr() < 3 {
             app.prefs_bridge();
@@ -554,6 +571,25 @@ impl eframe::App for Gui {
             self.shutdown.begin(app, ctx);
         }
         ui_feel::end_frame(app, ctx);
+        if capture {
+            use std::sync::atomic::Ordering::Relaxed;
+            self.frame_stats.record(bench_t0, frame_stats::Frame {
+                update_ms: bench_t0.elapsed().as_secs_f32() * 1000.0,
+                prev_cpu_s: frame.info().cpu_usage,
+                slowest: slowest_step,
+                transport_running,
+                performance: app.performance(),
+                locks: [
+                    audio::AUDIO_CONTENDED.load(Relaxed),
+                    audio::AUDIO_DROPPED.load(Relaxed),
+                    audio::DECK_LOCK_TIMEOUTS.load(Relaxed),
+                    audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed),
+                    audio::RACK_LOCK_TIMEOUTS.load(Relaxed),
+                ],
+                over_budget: app.player.buffer_load_history().1,
+                audio_load_pct: app.player.buffer_load_percent(),
+            });
+        }
 
         if app.analysis_total > 0 || app.importing.is_some() || app.export_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -616,6 +652,7 @@ impl eframe::App for Gui {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 let _ = buf.save(&path);
+                self.frame_stats.finish_at_exit();
                 std::process::exit(0);
             }
             // Taken once the launch-time rekordbox sync has finished, so the picture shows the
@@ -636,6 +673,7 @@ impl eframe::App for Gui {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.frame_stats.finish_at_exit();
         if self.shutdown.needs_exit_fallback() {
             midi::trace::finish();
             prefs_bridge::on_exit(&mut self.app);
@@ -1155,6 +1193,11 @@ fn main() -> eframe::Result<()> {
         if bench_on() {
             eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
         }
-        Ok(Box::new(Gui { app, pending_docked_size: None, shutdown: Default::default() }))
+        Ok(Box::new(Gui {
+            app,
+            pending_docked_size: None,
+            shutdown: Default::default(),
+            frame_stats: Default::default(),
+        }))
     }))
 }
