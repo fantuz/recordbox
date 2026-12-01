@@ -491,7 +491,7 @@ impl eframe::App for Gui {
             // Player is one 58 pt row.
             let h = app.player_height();
             let perf = app.performance();
-            let draw_players = |app: &mut App| {
+            let mut draw_players = |app: &mut App| {
                 egui::TopBottomPanel::top(egui::Id::new(("player", if perf { 9 } else { app.prefs.player_layout.min(3) }))).exact_height(h).show_separator_line(false).frame(egui::Frame::default().fill(theme::BG.c())).show(ctx, |ui| match app.prefs.player_layout {
                     _ if perf => step!(ui_perf::performance(app, ui)),
                     1 | 3 => step!(ui_player2::two_players(app, ui)),
