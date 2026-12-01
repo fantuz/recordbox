@@ -6,6 +6,9 @@ use crate::model::*;
 use crate::theme::*;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Ui};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Track list row pitch, as measured in the original (15 pt).
 pub const ROW_H: f32 = 15.0;
@@ -1429,31 +1432,86 @@ fn is_audio(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).map(|e| AUDIO_EXT.contains(&e.to_ascii_lowercase().as_str())).unwrap_or(false)
 }
 
+type ExplorerRoot = (String, PathBuf);
+
+#[derive(Clone)]
+struct ExplorerRoots {
+    home: Arc<[ExplorerRoot]>,
+    mounts: Arc<[ExplorerRoot]>,
+    refreshed_at: Option<Instant>,
+    pending: Option<crossbeam_channel::Receiver<Arc<[ExplorerRoot]>>>,
+}
+
+impl Default for ExplorerRoots {
+    fn default() -> Self {
+        let mut home = Vec::new();
+        if let Some(music) = dirs::audio_dir() {
+            home.push(("Music".into(), music));
+        }
+        if let Some(path) = dirs::home_dir() {
+            let name = path.file_name().map_or_else(|| "Home".into(), |name| name.to_string_lossy().into_owned());
+            home.push((name, path));
+        }
+        Self { home: home.into(), mounts: Arc::default(), refreshed_at: None, pending: None }
+    }
+}
+
+impl ExplorerRoots {
+    fn refresh(&mut self, ctx: &egui::Context, now: Instant) {
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(mounts) => self.mounts = mounts,
+                Err(crossbeam_channel::TryRecvError::Empty) => return,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {}
+            }
+            self.pending = None;
+            self.refreshed_at = Some(now);
+        }
+        if self.refreshed_at.is_some_and(|last| now.duration_since(last) < Duration::from_secs(5)) {
+            return;
+        }
+
+        // A mount can be asleep or on the network. Retain the last roots while probing.
+        let (send, receive) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let worker = std::thread::Builder::new()
+            .name("rb-explorer-roots".into())
+            .spawn(move || {
+                let mut paths: Vec<_> = std::fs::read_dir("/Volumes")
+                    .map(|entries| entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect())
+                    .unwrap_or_default();
+                paths.sort();
+                let mounts = paths.into_iter().map(|path| {
+                    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    (name, path)
+                }).collect();
+                let _ = send.send(mounts);
+                ctx.request_repaint();
+            });
+        if worker.is_ok() {
+            self.pending = Some(receive);
+        } else {
+            self.refreshed_at = Some(now);
+        }
+    }
+}
+
 /// Explorer: folders on this computer (Music, home, mounted drives), opened one level at a time.
 fn explorer_tree(app: &mut App, ui: &mut Ui) {
     tree_row(ui, 0, "Explorer", None, false, TreeIcon::Open, 15.0);
-    let mut roots: Vec<(String, std::path::PathBuf)> = vec![];
-    if let Some(m) = dirs::audio_dir() {
-        roots.push(("Music".into(), m));
-    }
-    if let Some(h) = dirs::home_dir() {
-        roots.push((h.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Home".into()), h));
-    }
-    if let Ok(rd) = std::fs::read_dir("/Volumes") {
-        let mut v: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-        v.sort();
-        for p in v {
-            roots.push((p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), p));
-        }
-    }
+    let (home, mounts) = ui.ctx().data_mut(|data| {
+        let roots = data.get_temp_mut_or_default::<ExplorerRoots>(egui::Id::new("explorer_roots"));
+        roots.refresh(ui.ctx(), Instant::now());
+        (Arc::clone(&roots.home), Arc::clone(&roots.mounts))
+    });
     egui::ScrollArea::vertical().id_salt("explorer_tree").auto_shrink([false, false]).show(ui, |ui| {
-        for (name, path) in roots {
-            explorer_node(app, ui, &name, &path, 1);
+        for (name, path) in home.iter().chain(mounts.iter()) {
+            explorer_node(app, ui, name, path, 1);
         }
     });
 }
 
-fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &std::path::Path, depth: usize) {
+fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &Path, depth: usize) {
     let key = egui::Id::new(("exp_open", path.to_string_lossy().to_string()));
     let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
     let ps = path.to_string_lossy().to_string();
@@ -1467,15 +1525,16 @@ fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &std::path::Path,
         // Subfolder listings are cached for five seconds instead of read every frame.
         let ck = egui::Id::new(("exp_dirs", path.to_string_lossy().to_string()));
         let now = ui.input(|i| i.time);
-        let cached: Option<(f64, Vec<std::path::PathBuf>)> = ui.ctx().data(|d| d.get_temp(ck));
+        let cached: Option<(f64, Arc<[PathBuf]>)> = ui.ctx().data(|d| d.get_temp(ck));
         let dirs_ = match cached {
             Some((t, v)) if now - t < 5.0 => v,
             _ => {
-                let mut v: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+                let mut v: Vec<PathBuf> = std::fs::read_dir(path)
                     .map(|rd| rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).filter(|p| !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true)).collect())
                     .unwrap_or_default();
                 v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-                ui.ctx().data_mut(|d| d.insert_temp(ck, (now, v.clone())));
+                let v: Arc<[_]> = v.into();
+                ui.ctx().data_mut(|d| d.insert_temp(ck, (now, Arc::clone(&v))));
                 v
             }
         };
@@ -1488,35 +1547,89 @@ fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &std::path::Path,
     }
 }
 
+fn explorer_collection_paths(ctx: &egui::Context, revision: u64, tracks: &[Track]) -> Arc<HashMap<String, i64>> {
+    let key = egui::Id::new("explorer_collection_paths");
+    let cached: Option<(u64, Arc<HashMap<String, i64>>)> = ctx.data(|data| data.get_temp(key));
+    if let Some((cached_revision, paths)) = cached {
+        if cached_revision == revision {
+            return paths;
+        }
+    }
+    let paths = Arc::new(tracks.iter().map(|track| (track.path.clone(), track.id)).collect());
+    ctx.data_mut(|data| data.insert_temp(key, (revision, Arc::clone(&paths))));
+    paths
+}
+
+#[cfg(test)]
+mod explorer_cache_tests {
+    use super::*;
+
+    #[test]
+    fn collection_index_is_reused_until_the_revision_changes() {
+        let ctx = egui::Context::default();
+        let mut tracks = [
+            Track { id: 1, path: "music.mp3".into(), ..Default::default() },
+            Track { id: 2, path: "music.mp3".into(), ..Default::default() },
+        ];
+        let first = explorer_collection_paths(&ctx, 1, &tracks);
+        assert_eq!(first.get("music.mp3"), Some(&2));
+        assert!(Arc::ptr_eq(&first, &explorer_collection_paths(&ctx, 1, &tracks)));
+
+        tracks[1].path = "relocated.mp3".into();
+        let updated = explorer_collection_paths(&ctx, 2, &tracks);
+        assert_eq!(updated.get("music.mp3"), Some(&1));
+        assert_eq!(updated.get("relocated.mp3"), Some(&2));
+    }
+
+    #[test]
+    fn mount_refresh_keeps_visible_roots_while_a_scan_is_pending() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let (send, receive) = crossbeam_channel::bounded(1);
+        let mut roots = ExplorerRoots {
+            home: Arc::default(),
+            mounts: vec![("Old".into(), "/Volumes/Old".into())].into(),
+            refreshed_at: None,
+            pending: Some(receive),
+        };
+        roots.refresh(&ctx, now);
+        assert_eq!(roots.mounts[0].0, "Old");
+
+        send.send(vec![("New".into(), "/Volumes/New".into())].into()).unwrap();
+        roots.refresh(&ctx, now);
+        assert_eq!(roots.mounts[0].0, "New");
+        assert!(roots.pending.is_none());
+        assert_eq!(roots.refreshed_at, Some(now));
+    }
+}
+
 /// Files in an Explorer folder. Double-click loads a file (importing it first when it is not
 /// in the collection yet); "Import" adds the selection or the whole folder.
 fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
     let r = ui.max_rect();
     // The folder listing is cached for two seconds rather than read on every frame.
     let cache_key = egui::Id::new(("explorer_files", dir.to_string()));
-    let cached: Option<(f64, Vec<(std::path::PathBuf, u64)>)> = ui.ctx().data(|d| d.get_temp(cache_key));
+    let cached: Option<(f64, Arc<[(PathBuf, u64)]>)> = ui.ctx().data(|d| d.get_temp(cache_key));
     let now = ui.input(|i| i.time);
-    let files_sz: Vec<(std::path::PathBuf, u64)> = match cached {
+    let files = match cached {
         Some((t, v)) if now - t < 2.0 => v,
         _ => {
-            let mut v: Vec<(std::path::PathBuf, u64)> = std::fs::read_dir(dir)
+            let mut v: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
                 .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_audio(p)).map(|p| { let n = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0); (p, n) }).collect())
                 .unwrap_or_default();
             v.sort_by_key(|p| p.0.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-            ui.ctx().data_mut(|d| d.insert_temp(cache_key, (now, v.clone())));
+            let v: Arc<[_]> = v.into();
+            ui.ctx().data_mut(|d| d.insert_temp(cache_key, (now, Arc::clone(&v))));
             v
         }
     };
-    let files: Vec<std::path::PathBuf> = files_sz.iter().map(|x| x.0.clone()).collect();
-    let in_collection: HashMap<&str, i64> = app.tracks.iter().map(|t| (t.path.as_str(), t.id)).collect();
-    let in_collection: HashMap<String, i64> = files.iter().filter_map(|f| { let s = f.to_string_lossy().to_string(); in_collection.get(s.as_str()).map(|id| (s, *id)) }).collect();
     let bar = Rect::from_min_size(r.min, vec2(r.width(), 24.0));
     ui.painter().rect_filled(bar, 0.0, BG2);
     ui.painter().text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, format!("{} ({} files)", dir, files.len()), rb(12.0), WHITE.c());
     let ib = Rect::from_min_max(pos2(bar.max.x - 150.0, bar.min.y + 2.0), pos2(bar.max.x - 8.0, bar.max.y - 2.0));
     if !files.is_empty() && ui.put(ib, egui::Button::new(RichText::new("Import this folder").size(11.5))).clicked() {
         let pl = app.is_manual_playlist();
-        app.import_paths(files.clone(), pl);
+        app.import_paths(files.iter().map(|(path, _)| path.clone()).collect(), pl);
     }
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.min.x, r.min.y + 26.0), r.max)));
     let cols = [("Name", 420.0), ("Type", 60.0), ("Size", 80.0), ("In Collection", 100.0)];
@@ -1532,11 +1645,12 @@ fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
         body.label(RichText::new("No audio files in this folder.").color(DIM));
         return;
     }
+    let in_collection = explorer_collection_paths(ui.ctx(), app.track_metadata_revision, &app.tracks);
     let sel_key = egui::Id::new("explorer_sel");
     let mut sel: Option<String> = body.ctx().data(|d| d.get_temp(sel_key));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(&mut body, ROW_H, files.len(), |ui, range| {
         for i in range {
-            let f = &files[i];
+            let (f, size) = &files[i];
             let fs = f.to_string_lossy().to_string();
             let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
             let in_col = in_collection.get(&fs).copied();
@@ -1547,11 +1661,10 @@ fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
             } else if i % 2 == 1 {
                 ui.painter().rect_filled(rr, 0.0, gy(0x0E0E0E));
             }
-            let size = files_sz[i].1;
             let vals = [
                 f.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                 f.extension().map(|s| s.to_string_lossy().to_uppercase()).unwrap_or_default(),
-                format!("{:.1} MB", size as f64 / 1e6),
+                format!("{:.1} MB", *size as f64 / 1e6),
                 if in_col.is_some() { "✓".into() } else { String::new() },
             ];
             let mut x = rr.min.x + 8.0;
