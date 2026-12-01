@@ -1574,7 +1574,7 @@ fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &Path, depth: usi
     }
 }
 
-fn explorer_collection_paths(ctx: &egui::Context, revision: u64, tracks: &[Track]) -> Arc<HashMap<String, i64>> {
+pub(crate) fn explorer_collection_paths(ctx: &egui::Context, revision: u64, tracks: &[Track]) -> Arc<HashMap<String, i64>> {
     let key = egui::Id::new("explorer_collection_paths");
     let cached: Option<(u64, Arc<HashMap<String, i64>>)> = ctx.data(|data| data.get_temp(key));
     if let Some((cached_revision, paths)) = cached {

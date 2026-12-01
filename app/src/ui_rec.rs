@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod rec_io;
+
 // rekordbox's words.
 const MSG_COMPLETE: &str = "Recording completed. The recorded file has been saved. The file can be found at Recordings in Tree View.";
 const MSG_NO_FOLDER: &str = "Invalid operation. To retrieve, set location to save the recorded file in [Preferences].";
@@ -177,7 +179,7 @@ pub struct RecUi {
     hold: [(usize, f64); 2],
     meter_at: f64,
     free: Option<u64>,
-    free_at: f64,
+    io: rec_io::State,
     posts: VecDeque<Post>,
     /// The files of the recording that finished last, its frames, and the highest level that
     /// went into the one being made or made last (checks).
@@ -206,8 +208,6 @@ pub struct RecUi {
     /// A recording dragged from the Recordings list that is not in the collection yet: it is
     /// imported, and the drag carries it once it is there.
     drag_file: Option<String>,
-    /// Tracks made from the files of the Recordings list (their tags), by path and size.
-    rows: std::collections::HashMap<(String, u64), crate::model::Track>,
 }
 
 impl RecUi {
@@ -467,12 +467,10 @@ impl App {
                 self.rec.blink_at = now;
             }
         }
-        // Free space, once a second.
-        if now - self.rec.free_at >= 1.0 || self.rec.free_at == 0.0 {
-            self.rec.free_at = now.max(0.001);
-            let dir = rec_dir(&self.prefs.rec);
-            self.rec.free = if dir.is_dir() { crate::export::usb::free_space(&dir) } else { Some(0) };
-        }
+        // Query the volume holding this session, even if the next recording's folder changes.
+        let dir = self.rec.session.as_ref().and_then(|session| session.wav.parent())
+            .map(Path::to_path_buf).unwrap_or_else(|| rec_dir(&self.prefs.rec));
+        self.rec.free = self.rec.io.free_space(&self.ctx, &dir);
         if self.rec.session.is_some() {
             let elapsed = e.elapsed() as u64;
             // The on-air log looks at the mixer every 500 ms.
@@ -1178,37 +1176,23 @@ pub fn tree(app: &mut App, ui: &mut Ui) {
     use crate::ui_browser::{tree_row, TreeIcon};
     let root = rec_dir(&app.prefs.rec);
     let rs = root.to_string_lossy().to_string();
-    let now = ui.input(|i| i.time);
-    // Folder listings are read twice a second at most.
-    let listing = |ui: &Ui, dir: &Path| -> Vec<PathBuf> {
-        let key = egui::Id::new(("rec_dirs", dir.to_string_lossy().to_string()));
-        let cached: Option<(f64, Vec<PathBuf>)> = ui.ctx().data(|d| d.get_temp(key));
-        match cached {
-            Some((t, v)) if now - t < 0.5 => v,
-            _ => {
-                let v = sub_dirs(dir);
-                ui.ctx().data_mut(|d| d.insert_temp(key, (now, v.clone())));
-                v
-            }
-        }
-    };
     let open_key = egui::Id::new("rec_tree_open");
     let open = ui.ctx().data(|d| d.get_temp::<bool>(open_key)).unwrap_or(true);
     let sel = app.view == View::Explorer(rs.clone());
     let r = tree_row(ui, 0, "Recordings", None, sel, if open { TreeIcon::Open } else { TreeIcon::Closed }, 15.0);
     if r.clicked() {
         ui.ctx().data_mut(|d| d.insert_temp(open_key, !open || !sel));
-        app.set_view(View::Explorer(rs));
+        app.set_view(View::Explorer(rs.clone()));
     }
     if !open {
         return;
     }
     egui::ScrollArea::vertical().id_salt("rec_tree").auto_shrink([false, false]).show(ui, |ui| {
-        for artist in listing(ui, &root) {
+        let artists = app.rec.io.summary(ui.ctx(), &root, app.view == View::Explorer(rs));
+        for artist in artists.iter().flat_map(|s| s.folders.iter()) {
             let aps = artist.to_string_lossy().to_string();
             let key = egui::Id::new(("rec_open", aps.clone()));
-            let albums = listing(ui, &artist);
-            let inside = matches!(&app.view, View::Explorer(d) if Path::new(d).starts_with(&artist));
+            let inside = matches!(&app.view, View::Explorer(d) if Path::new(d).starts_with(artist));
             let open = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(inside);
             let sel = app.view == View::Explorer(aps.clone());
             let name = artist.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -1218,11 +1202,17 @@ pub fn tree(app: &mut App, ui: &mut Ui) {
                 app.set_view(View::Explorer(aps));
             }
             if open {
-                for album in albums {
+                let albums = app.rec.io.summary(ui.ctx(), artist, sel);
+                for album in albums.iter().flat_map(|s| s.folders.iter()) {
                     let bps = album.to_string_lossy().to_string();
                     let sel = app.view == View::Explorer(bps.clone());
                     let name = album.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    if tree_row(ui, 2, &name, Some(wav_files(&album).len()), sel, TreeIcon::Playlist, 15.0).clicked() {
+                    const ROW_HEIGHT: f32 = 15.0;
+                    let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ROW_HEIGHT));
+                    let count = if ui.is_rect_visible(row) {
+                        app.rec.io.summary(ui.ctx(), album, sel).map(|s| s.count)
+                    } else { None };
+                    if tree_row(ui, 2, &name, count, sel, TreeIcon::Playlist, ROW_HEIGHT).clicked() {
                         app.set_view(View::Explorer(bps));
                     }
                 }
@@ -1231,9 +1221,15 @@ pub fn tree(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// A recording as a row of the track list: its tags, length, size and file details.
-fn row_track(f: &Path, size: u64, secs: f64) -> crate::model::Track {
-    let tag = rec::read_tags(f);
+/// Read a recording's tags and WAV header on the Recordings worker.
+fn row_track(f: &Path, size: u64, modified: Option<std::time::SystemTime>) -> crate::model::Track {
+    let (tag, secs) = match rec::wav_info(f) {
+        Ok((rate, channels, bits, data, bytes)) => {
+            let bytes_per_second = f64::from(rate.max(1)) * f64::from(channels.max(1)) * f64::from(bits.max(8) / 8);
+            (rec::read_wav_tags(f, data + bytes + (bytes & 1)), bytes as f64 / bytes_per_second)
+        }
+        Err(_) => (TagInfo::default(), 0.0),
+    };
     let mut t = crate::model::Track { path: f.to_string_lossy().to_string(), key: -1, ..Default::default() };
     t.title = if tag.title.is_empty() { f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default() } else { tag.title };
     t.artist = tag.artist;
@@ -1244,7 +1240,7 @@ fn row_track(f: &Path, size: u64, secs: f64) -> crate::model::Track {
     t.sample_rate = rec::REC_RATE as u32;
     t.bitrate = 1411;
     t.track_no = tag.track_no as i32;
-    if let Ok(m) = std::fs::metadata(f).and_then(|m| m.modified()) {
+    if let Some(m) = modified {
         let d: chrono::DateTime<chrono::Local> = m.into();
         t.date_created = d.format("%Y-%m-%d").to_string();
     }
@@ -1261,44 +1257,14 @@ pub fn rec_columns(app: &App) -> Vec<(Col, f32)> {
 /// it first when it is not in the collection yet).
 pub fn list(app: &mut App, ui: &mut Ui, dir: &str) {
     let r = ui.max_rect();
-    let now = ui.input(|i| i.time);
-    let key = egui::Id::new(("rec_files", dir.to_string()));
-    let cached: Option<(f64, Vec<(PathBuf, u64, f64)>)> = ui.ctx().data(|d| d.get_temp(key));
-    let files = match cached {
-        Some((t, v)) if now - t < 1.0 => v,
-        _ => {
-            let v: Vec<(PathBuf, u64, f64)> = wav_files(Path::new(dir))
-                .into_iter()
-                .map(|p| {
-                    let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                    let secs = rec::wav_info(&p).map(|(rate, ch, bits, _, bytes)| bytes as f64 / (rate.max(1) as f64 * ch.max(1) as f64 * (bits.max(8) / 8) as f64)).unwrap_or(0.0);
-                    (p, size, secs)
-                })
-                .collect();
-            ui.ctx().data_mut(|d| d.insert_temp(key, (now, v.clone())));
-            v
-        }
-    };
-    let in_collection: std::collections::HashMap<&str, i64> = app.tracks.iter().map(|t| (t.path.as_str(), t.id)).collect();
-    let ids: Vec<Option<i64>> = files.iter().map(|f| in_collection.get(f.0.to_string_lossy().as_ref()).copied()).collect();
-    // A row as the collection shows it: the collection's own track, else one made from the
-    // file's tags (read once per file and size).
-    let rows: Vec<crate::model::Track> = files
-        .iter()
-        .zip(&ids)
-        .map(|((f, size, secs), id)| {
-            if let Some(t) = id.and_then(|id| app.track(id)) {
-                return t.clone();
-            }
-            let key = (f.to_string_lossy().to_string(), *size);
-            app.rec.rows.entry(key).or_insert_with(|| row_track(f, *size, *secs)).clone()
-        })
-        .collect();
+    let snapshot = app.rec.io.files(ui.ctx(), Path::new(dir));
+    let files = snapshot.as_deref().unwrap_or_default();
+    let in_collection = crate::ui_browser::explorer_collection_paths(ui.ctx(), app.track_metadata_revision, &app.tracks);
     // A dragged recording that had to be imported first: the drag carries it once it is in.
     if let Some(df) = app.rec.drag_file.clone() {
         if !ui.input(|i| i.pointer.any_down()) {
             app.rec.drag_file = None;
-        } else if let Some(id) = app.tracks.iter().find(|t| t.path == df).map(|t| t.id) {
+        } else if let Some(id) = in_collection.get(&df).copied() {
             app.drag = Some(vec![id]);
             app.rec.drag_file = None;
         }
@@ -1327,8 +1293,10 @@ pub fn list(app: &mut App, ui: &mut Ui, dir: &str) {
     let mut sel = app.rec.list_sel.clone();
     egui::ScrollArea::vertical().id_salt("rec_list").auto_shrink([false, false]).show_rows(&mut body, crate::ui_browser::ROW_H, files.len(), |ui, range| {
         for i in range {
-            let (f, _, _) = &files[i];
-            let fs = f.to_string_lossy().to_string();
+            let recording = &files[i];
+            let f = &recording.path;
+            let fs = &recording.track.path;
+            let id = in_collection.get(fs).copied();
             let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::ui_browser::ROW_H), Sense::click_and_drag());
             // (A selected row keeps rekordbox's fixed blue and white text in Light: `ListViewer::findTextColour`.)
             let _sel_dark = crate::theme::dark_scope(sel.as_deref() == Some(fs.as_str()));
@@ -1337,7 +1305,7 @@ pub fn list(app: &mut App, ui: &mut Ui, dir: &str) {
             } else if i % 2 == 1 {
                 ui.painter().rect_filled(rr, 0.0, gy(0x0E0E0E));
             }
-            let t = &rows[i];
+            let t = id.and_then(|id| app.track(id)).unwrap_or(&recording.track);
             let mut x = rr.min.x;
             for (c, w) in &cols {
                 let v = if *c == Col::Num { (i + 1).to_string() } else { crate::ui_library_ext::col_text(app, t, *c).unwrap_or_default() };
@@ -1350,7 +1318,7 @@ pub fn list(app: &mut App, ui: &mut Ui, dir: &str) {
             // Dragged onto a deck, a sampler slot or a playlist, as a collection row is; a
             // recording the collection does not have yet is imported first.
             if resp.drag_started() {
-                match ids[i] {
+                match id {
                     Some(id) => app.drag = Some(vec![id]),
                     None => {
                         app.rec.drag_file = Some(fs.clone());
@@ -1359,7 +1327,7 @@ pub fn list(app: &mut App, ui: &mut Ui, dir: &str) {
                 }
             }
             if resp.double_clicked() {
-                match ids[i] {
+                match id {
                     Some(id) => app.load_track(id),
                     None => {
                         app.load_after_import = Some(fs.clone());
@@ -1368,7 +1336,7 @@ pub fn list(app: &mut App, ui: &mut Ui, dir: &str) {
                 }
             }
             resp.context_menu(|ui| {
-                if ids[i].is_none() && ui.button("Import To Collection").clicked() {
+                if id.is_none() && ui.button("Import To Collection").clicked() {
                     app.import_paths(vec![f.clone()], None);
                     ui.close_menu();
                 }

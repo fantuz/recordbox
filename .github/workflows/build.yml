@@ -381,7 +381,7 @@ jobs:
         run: >-
           python packaging/native_checks.py test
           frame_stats::tests:: app::track_list_cache_tests:: ui_browser::preview_mesh_cache_tests::
-          ui_browser::explorer_cache_tests:: ui_browser::explorer_io::tests:: wave_drag::tests::
+          ui_browser::explorer_cache_tests:: ui_browser::explorer_io::tests:: ui_rec::rec_io::tests:: wave_drag::tests::
           grouped_detail_layers_match_each_original_pixel_at_every_zoom_and_source
           cached_overview_mesh_matches_original_at_live_positions
           app::phrase_grid_tests::deck_load_prefers_native_waveforms_and_vocals_with_local_fallback

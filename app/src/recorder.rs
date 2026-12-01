@@ -1179,31 +1179,66 @@ pub fn write_tags(file: &Path, info: &TagInfo) -> std::io::Result<()> {
 
 /// The tags of a file `write_tags` wrote (title, artist, album, track number).
 pub fn read_tags(file: &Path) -> TagInfo {
+    let Ok((_, _, _, data, bytes)) = wav_info(file) else { return TagInfo::default() };
+    read_wav_tags(file, data + bytes + (bytes & 1))
+}
+
+/// Read trailing RIFF `LIST`/`INFO` tags without reading the audio or unrelated chunk bodies.
+pub(crate) fn read_wav_tags(path: &Path, mut position: u64) -> TagInfo {
     let mut info = TagInfo::default();
-    let Ok((_, _, _, data, bytes)) = wav_info(file) else { return info };
-    let Ok(all) = std::fs::read(file).map(|v| v[((data + bytes + (bytes & 1)) as usize).min(v.len())..].to_vec()) else { return info };
-    let mut pos = 0;
-    while pos + 8 <= all.len() {
-        let size = u32::from_le_bytes([all[pos + 4], all[pos + 5], all[pos + 6], all[pos + 7]]) as usize;
-        let body = &all[pos + 8..(pos + 8 + size).min(all.len())];
-        if &all[pos..pos + 4] == b"LIST" && body.len() >= 4 && &body[..4] == b"INFO" {
-            let mut p = 4;
-            while p + 8 <= body.len() {
-                let n = u32::from_le_bytes([body[p + 4], body[p + 5], body[p + 6], body[p + 7]]) as usize;
-                let text = String::from_utf8_lossy(&body[p + 8..(p + 8 + n).min(body.len())]).trim_end_matches('\0').to_string();
-                match &body[p..p + 4] {
-                    b"INAM" => info.title = text,
-                    b"IART" => info.artist = text,
-                    b"IPRD" => info.album = text,
-                    b"IPRT" => info.track_no = text.parse().unwrap_or(0),
-                    _ => {}
-                }
-                p += 8 + n + (n & 1);
+    let Ok(mut file) = std::fs::File::open(path) else { return info };
+    let Ok(meta) = file.metadata() else { return info };
+    let end = meta.len();
+    while end.saturating_sub(position) >= 8 {
+        let mut header = [0; 8];
+        if file.seek(SeekFrom::Start(position)).and_then(|_| file.read_exact(&mut header)).is_err() {
+            break;
+        }
+        let size = u64::from(u32::from_le_bytes(header[4..].try_into().unwrap()));
+        let body = position + 8;
+        let body_end = body.saturating_add(size).min(end);
+        if &header[..4] == b"LIST" && body_end - body >= 4 {
+            let mut kind = [0; 4];
+            if file.read_exact(&mut kind).is_ok() && &kind == b"INFO" {
+                read_info_fields(&mut file, body + 4, body_end, &mut info);
             }
         }
-        pos += 8 + size + (size & 1);
+        position = body.saturating_add(size + (size & 1));
     }
     info
+}
+
+fn read_info_fields(file: &mut std::fs::File, mut position: u64, end: u64, info: &mut TagInfo) {
+    // A corrupt length must not turn a tag into a multi-gigabyte allocation.
+    const MAX_FIELD_BYTES: u64 = 64 * 1024;
+    while end.saturating_sub(position) >= 8 {
+        let mut header = [0; 8];
+        if file.seek(SeekFrom::Start(position)).and_then(|_| file.read_exact(&mut header)).is_err() {
+            break;
+        }
+        let size = u64::from(u32::from_le_bytes(header[4..].try_into().unwrap()));
+        let body = position + 8;
+        let target = match &header[..4] {
+            b"INAM" => Some(&mut info.title),
+            b"IART" => Some(&mut info.artist),
+            b"IPRD" => Some(&mut info.album),
+            _ => None,
+        };
+        if target.is_some() || &header[..4] == b"IPRT" {
+            let mut text = vec![0; size.min(end - body).min(MAX_FIELD_BYTES) as usize];
+            if file.read_exact(&mut text).is_err() {
+                break;
+            }
+            let text = String::from_utf8_lossy(&text);
+            let text = text.trim_end_matches('\0');
+            if let Some(target) = target {
+                *target = text.to_string();
+            } else {
+                info.track_no = text.parse().unwrap_or(0);
+            }
+        }
+        position = body.saturating_add(size + (size & 1));
+    }
 }
 
 // ----------------------------------------------------------------------------- cue sheet
