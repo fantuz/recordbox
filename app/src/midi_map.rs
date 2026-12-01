@@ -268,7 +268,7 @@ pub struct Input {
     pub peer: Option<u16>,
     pub tag: u32,
     /// Latest coarse byte of a 14-bit control, already shifted into position.
-    coarse: u16,
+    coarse: Option<u16>,
     /// RotaryAsKnob: the accumulated position.
     acc: i32,
     /// JogRotateAbsPos: the last position.
@@ -327,6 +327,7 @@ pub struct MidiMap {
     ddj_rx: bool,
     pub(super) rx3: bool,
     hercules: Option<crate::midi::hercules::Model>,
+    mixtrack_pro_fx: bool,
     host: [u8; 2],
     dual_on: [bool; 2],
     mirrored_presses: HashMap<usize, Event>,
@@ -344,9 +345,10 @@ impl MidiMap {
         let profile = crate::midi_csv::trial_profile(device);
         let rx3 = profile == Some(crate::midi_csv::TrialProfile::Rx3);
         let hercules = crate::midi::hercules::Model::from_profile(profile);
+        let mixtrack_pro_fx = profile == Some(crate::midi_csv::TrialProfile::MixtrackProFx);
         let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
         MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
-                  ddj_rx, rx3, hercules, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
+                  ddj_rx, rx3, hercules, mixtrack_pro_fx, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
     }
 
     /// The factory file, when the installed rekordbox has one for the device, then the user's
@@ -418,7 +420,7 @@ impl MidiMap {
             (Kind::RotaryAsKnob, v) if v >= 1 => (v.min(0x3FFF) as f64 * 0.5).round() as i32,
             _ => 64,
         };
-        self.inputs.push(Some(Input { e, peer, tag: 0, coarse: 0, acc, last_pos: None }));
+        self.inputs.push(Some(Input { e, peer, tag: 0, coarse: None, acc, last_pos: None }));
         true
     }
 
@@ -508,8 +510,19 @@ impl MidiMap {
         let inp = self.inputs[i].as_mut()?;
         let (kind, o, deck) = (inp.e.kind, inp.e.opts, inp.e.deck);
         let b = m[2];
-        if self.hercules.is_some() && b >= 128 { return None; }
-        let signed_steps = || self.hercules.and_then(|model| model.relative(inp.e.code, b));
+        if (self.hercules.is_some() || self.mixtrack_pro_fx) && b >= 128 { return None; }
+        let signed_steps = || {
+            if self.mixtrack_pro_fx {
+                let last_positive = match inp.e.code {
+                    0xb006 | 0xb106 => 63, // Jog wheel
+                    0xbf00 => 64, // Browse encoder
+                    _ => return None,
+                };
+                let steps = i32::from(b);
+                return Some(if b <= last_positive { steps } else { steps - 128 });
+            }
+            self.hercules.and_then(|model| model.relative(inp.e.code, b))
+        };
         let val = match kind {
             Kind::Button => {
                 if b >= 0x80 {
@@ -540,11 +553,16 @@ impl MidiMap {
             Kind::KnobSliderHiRes | Kind::Slider | Kind::Knob => {
                 if !lsb {
                     // The MSB alone is kept and not passed on.
-                    inp.coarse = (b as u16) << 7;
+                    inp.coarse = Some((b as u16) << 7);
                     return None;
                 }
                 // A fine adjustment can arrive without repeating the coarse byte.
-                Val::Abs { v: i32::from(inp.coarse | u16::from(b)), lo: 0, mid: 8192, hi: 16383 }
+                let inverted_tempo = self.mixtrack_pro_fx && matches!(inp.e.code, 0xb009 | 0xb109);
+                // The Mixtrack can reconnect before sending a complete fader position.
+                let coarse = if inverted_tempo { inp.coarse? } else { inp.coarse.unwrap_or_default() };
+                let raw = i32::from(coarse | u16::from(b));
+                let v = if inverted_tempo { 16383 - raw } else { raw };
+                Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }
             }
             Kind::Difference | Kind::JogRotate => Val::Jog { delta: signed_steps().unwrap_or(i32::from(b) - 64), t_ms },
             Kind::Rotary => Val::Rel(rotary_accel(signed_steps().unwrap_or_else(|| rotary_steps(b)), o.value)),
@@ -1089,7 +1107,12 @@ impl Pickup {
 pub fn jog_counts(device: &str) -> f64 {
     // Original Inpulse 200, calibrated by Hercules Technical Support's Mixxx
     // mapping. Instinct P8 publishes velocity bytes but no counts per revolution.
-    if crate::midi_csv::trial_profile(device) == Some(crate::midi_csv::TrialProfile::Inpulse200) { return 248.0; }
+    match crate::midi_csv::trial_profile(device) {
+        Some(crate::midi_csv::TrialProfile::Inpulse200) => return 248.0,
+        // Start with Mixxx's scratch calibration until the physical platter is measured.
+        Some(crate::midi_csv::TrialProfile::MixtrackProFx) => return 1024.0,
+        _ => {}
+    }
     let d = device.to_ascii_uppercase();
     let has = |names: &[&str]| names.iter().any(|n| d.contains(n));
     if has(&["DDJ-200", "DDJ-FLX2", "DDJ-WEGO3", "DDJ-WEGO4"]) {
@@ -1477,6 +1500,57 @@ mod tests {
             assert_eq!(m.outputs.len(), 144);
             assert!(m.handle(&[0xBB, 0x04, 72], 5.0).is_none());
             assert!(m.handle(&[0x95, 0x00, 127], 6.0).is_none(), "RX3 pad packets must not route");
+        }
+    }
+
+    #[test]
+    fn mixtrack_pro_fx_replays_two_decks_and_preserves_wire_direction() {
+        use crate::midi::{mapped_input_acts, mapped_output_acts};
+        use crate::midi_csv::TrialProfile::MixtrackProFx;
+
+        let profile = MixtrackProFx.csv();
+        for port in ["MIDIIN (Numark Mixtrack Pro FX)", "MixTrack Pro FX:MixTrack Pro FX MIDI 1 24:0"] {
+            let mut map = MidiMap::load(port, None, Some(profile)).unwrap();
+            assert_eq!(map.rejected, 0);
+            assert_eq!(map.live_inputs().count(), 56);
+            assert_eq!(map.outputs.len(), 12);
+            assert_eq!(jog_counts(port), 1024.0);
+            for row in CsvFile::parse(profile).unwrap().rows() {
+                assert!(mapped_input_acts(port, row), "input {}", row.name);
+                assert!(mapped_output_acts(port, row), "output {}", row.name);
+            }
+            let names: Vec<_> = map.live_inputs().map(|input| input.e.name.clone()).collect();
+            map.tag_inputs(|name| names.iter().position(|n| n == name).unwrap() as u32 + 1);
+            let check = |map: &mut MidiMap, msg: [u8; 3], name: &str, deck: u8, expected: Val| {
+                let event = map.handle(&msg, 1.0).unwrap();
+                assert_eq!((&*names[event.tag as usize - 1], event.deck, event.val), (name, deck, expected));
+            };
+            for n in 0..2 {
+                let status = 0x90 + n;
+                let cc = 0xb0 + n;
+                let deck = n + 1;
+                check(&mut map, [status, 0, 127], "PlayPause", deck, Val::On(true, 127));
+                check(&mut map, [status - 0x10, 1, 80], "Cue", deck, Val::On(false, 0));
+                check(&mut map, [status, 6, 127], "JogTouch", deck, Val::On(true, 127));
+                check(&mut map, [cc, 6, 1], "JogScratch", deck, Val::Jog { delta: 1, t_ms: 1.0 });
+                check(&mut map, [cc, 6, 127], "JogScratch", deck, Val::Jog { delta: -1, t_ms: 1.0 });
+                check(&mut map, [0x9f, 2 + n, 127], "Load", deck, Val::On(true, 127));
+                check(&mut map, [0x94 + n, 0x37, 127], "LoopOut", deck, Val::On(true, 127));
+                assert!(map.handle(&[cc, 0x29, 64], 1.0).is_none());
+                assert!(map.handle(&[cc, 0x09, 63], 1.0).is_none());
+                check(&mut map, [cc, 0x29, 127], "TempoSlider", deck, Val::Abs { v: 8192, lo: 0, mid: 8192, hi: 16383 });
+                assert!(map.handle(&[cc, 0x09, 127], 1.0).is_none());
+                check(&mut map, [cc, 0x29, 127], "TempoSlider", deck, Val::Abs { v: 0, lo: 0, mid: 8192, hi: 16383 });
+                let lamp = map.outputs_at(u16::from_be_bytes([status, 0]));
+                assert_eq!(lamp.len(), 1);
+                assert_eq!(map.led_message(&lamp[0], 0), [status, 0, 1]);
+                assert_eq!(map.led_message(&lamp[0], 127), [status, 0, 127]);
+            }
+            check(&mut map, [0xbf, 0, 1], "Browse", 0, Val::Rel(1));
+            check(&mut map, [0xbf, 0, 127], "Browse", 0, Val::Rel(-1));
+            // Shared pad addresses and the effect paddles need their own mode routing.
+            assert!(map.handle(&[0x94, 0x14, 127], 1.0).is_none());
+            assert!(map.handle(&[0xb8, 3, 2], 1.0).is_none());
         }
     }
 

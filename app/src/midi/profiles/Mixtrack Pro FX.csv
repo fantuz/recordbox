@@ -1,0 +1,43 @@
+@file,1,Mixtrack Pro FX
+# Wire addresses checked against the Mixxx Mixtrack Pro FX mapping.
+# Both decks use the same controls on separate MIDI channels.
+
+# Transport and browsing
+PlayPause,Play / pause,Button,,9000,9100,,,,9000,9100,,,Fast;Min=1;,
+Cue,Cue,Button,,9001,9101,,,,9001,9101,,,Fast;Min=1;,
+Sync,Sync,Button,,9002,9102,,,,9002,9102,,,Min=1;,
+Load,Load selected track,Button,,9F02,9F03,,,,,,,,,
+Browse,Browse encoder,Rotary,BF00,,,,,,,,,,Value=0;,
+Forward,Browse press,Button,9F07,,,,,,,,,,,
+
+# Platters and tempo
+Vinyl,Scratch mode,Button,,9007,9107,,,,9007,9107,,,Min=1;,
+JogTouch,Platter top,JogTouch,,9006,9106,,,,,,,,RO;,
+JogScratch,Platter turn,JogRotate,,B006,B106,,,,,,,,RO;,
+TempoSlider,Pitch fader,KnobSliderHiRes,,B009,B109,,,,,,,,Fast;,
+PitchBendUp,Pitch bend up,Button,,900B,910B,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,900C,910C,,,,,,,,,
+MasterTempo,Shift + pitch bend up,Button,,902B,912B,,,,,,,,,
+TempoRange,Shift + pitch bend down,Button,,902C,912C,,,,,,,,,
+
+# Loop controls
+AutoLoop,Automatic loop,Button,,9440,9540,,,,9440,9540,,,Min=1;,
+ReloopExit,Shift + automatic loop,Button,,9441,9541,,,,,,,,,
+LoopHalf,Halve loop,Button,,9434,9534,,,,,,,,,
+LoopDouble,Double loop,Button,,9435,9535,,,,,,,,,
+LoopIn,Shift + halve loop,Button,,9436,9536,,,,,,,,,
+LoopOut,Shift + double loop,Button,,9437,9537,,,,,,,,,
+
+# Mixer and headphones
+Gain,Trim,KnobSlider,,B016,B116,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B017,B117,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B018,B118,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B019,B119,,,,,,,,Fast;,
+CFXParameterCH1,Left filter,KnobSlider,B01A,,,,,,,,,,,
+CFXParameterCH2,Right filter,KnobSlider,B11A,,,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B01C,B11C,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,BF08,,,,,,,,,,Fast;,
+HeadphoneCue,Headphone cue,Button,,901B,911B,,,,901B,911B,,,Min=1;,
+HeadphonesMix,Cue mix,KnobSlider,BE27,,,,,,,,,,,
+HeadphonesVolume,Cue level,KnobSlider,BE2F,,,,,,,,,,,
+MasterLevel,Main level,KnobSlider,BE23,,,,,,,,,,Fast;,

@@ -547,10 +547,11 @@ pub enum TrialProfile {
     Grv6,
     InstinctP8,
     Inpulse200,
+    MixtrackProFx,
 }
 
 impl TrialProfile {
-    pub(crate) const ALL: [Self; 9] = [Self::Ddj200, Self::Ddj400, Self::Ddj800, Self::Ddj1000, Self::Rx3, Self::OpusQuad, Self::Grv6, Self::InstinctP8, Self::Inpulse200];
+    pub(crate) const ALL: [Self; 10] = [Self::Ddj200, Self::Ddj400, Self::Ddj800, Self::Ddj1000, Self::Rx3, Self::OpusQuad, Self::Grv6, Self::InstinctP8, Self::Inpulse200, Self::MixtrackProFx];
 
     pub fn model(self) -> &'static str {
         match self {
@@ -563,6 +564,7 @@ impl TrialProfile {
             Self::Grv6 => "DDJ-GRV6",
             Self::InstinctP8 => "DJControl Instinct P8",
             Self::Inpulse200 => "DJControl Inpulse 200",
+            Self::MixtrackProFx => "Mixtrack Pro FX",
         }
     }
 
@@ -577,6 +579,7 @@ impl TrialProfile {
             Self::Grv6 => include_bytes!("midi/profiles/DDJ-GRV6.csv"),
             Self::InstinctP8 => include_bytes!("midi/profiles/DJControl Instinct P8.csv"),
             Self::Inpulse200 => include_bytes!("midi/profiles/DJControl Inpulse 200.csv"),
+            Self::MixtrackProFx => include_bytes!("midi/profiles/Mixtrack Pro FX.csv"),
         }
     }
 
@@ -590,22 +593,25 @@ impl TrialProfile {
             Self::Grv6 => "Connect the device USB port. In a four-deck PERFORMANCE layout the DECK buttons switch between decks 1/3 and 2/4.",
             Self::InstinctP8 => "Connect the Instinct P8 by USB on MIDI channel 1. Select CUE or SAMPLE on the controller to use the corresponding pads.",
             Self::Inpulse200 => "Connect the original Inpulse 200 by USB. Use HOTCUE for cues or hold the second pad mode button for SAMPLER.",
+            Self::MixtrackProFx => "Connect the Mixtrack Pro FX by USB and select a two-deck PERFORMANCE layout. Choose the audio output in Preferences.",
         }
     }
 
-    fn hercules_label(self) -> Option<&'static str> {
+    fn branded_label(self) -> Option<&'static str> {
         match self {
             Self::InstinctP8 => Some("Hercules DJControl Instinct P8"),
             Self::Inpulse200 => Some("Hercules DJControl Inpulse 200"),
+            Self::MixtrackProFx => Some("Numark Mixtrack Pro FX"),
             _ => None,
         }
     }
 
     fn primary_label(self, name: &str) -> bool {
         name.eq_ignore_ascii_case(self.model())
-            || self.hercules_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
+            || self.branded_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
             || self == Self::OpusQuad && name.eq_ignore_ascii_case("OPUS-QUAD MIDI")
             || self == Self::Grv6 && ["DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
+            || self == Self::MixtrackProFx && ["Mixtrack Pro FX MIDI 1", "Numark Mixtrack Pro FX MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
     }
 }
 
@@ -619,7 +625,7 @@ fn win_primary_label(name: &str) -> Option<&str> {
 fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
     for profile in [TrialProfile::InstinctP8, TrialProfile::Inpulse200] {
         let canonical = profile.model();
-        let brand = profile.hercules_label().unwrap();
+        let brand = profile.branded_label().unwrap();
         let alsa = format!("{canonical}:{canonical} MIDI 1 51:0");
         let kernel_label = format!("{brand} MIDI 1");
         let truncated = format!("{brand}:{} 52:0", &kernel_label[..31]);
@@ -647,6 +653,47 @@ fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
     }
     for sibling in ["DJ Control Instinct", "DJControl Instinct", "DJControl Inpulse 300", "DJControl Inpulse 200 MK2"] {
         assert!(trial_profile(sibling).is_none(), "{sibling}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mixtrack_pro_fx_matches_only_its_primary_input() {
+    let profile = TrialProfile::MixtrackProFx;
+    let model = profile.model();
+    let brand = profile.branded_label().unwrap();
+    for name in [
+        brand,
+        "MIDIIN (Numark Mixtrack Pro FX)",
+        "MixTrack Pro FX MIDI 1",
+        "Numark Mixtrack Pro FX:Mixtrack Pro FX MIDI 1 24:0",
+        "Mixtrack Pro FX:Numark Mixtrack Pro FX MIDI 1 24:0",
+    ] {
+        assert_eq!(trial_profile(name), Some(profile), "{name}");
+        assert!(device_matches(name, model), "{name}");
+        assert!(device_matches(name, brand), "{name}");
+    }
+    for name in [
+        "MixTrack",
+        "Numark MixTrack",
+        "Mixtrack Pro",
+        "Mixtrack Pro II",
+        "Mixtrack Pro 3",
+        "Mixtrack Platinum FX",
+        "Numark Mixtrack Platinum FX",
+        "MIDIIN2 (Numark Mixtrack Pro FX)",
+        "MIDIOUT (Numark Mixtrack Pro FX)",
+        "Mixtrack Pro FX 2",
+        "Numark Mixtrack Pro FX 2",
+        "Numark Mixtrack Pro FX:Numark Mixtrack Pro FX MIDI 1 24:1",
+        "Numark Mixtrack Pro FX:MIDI 2 24:0",
+        "MixTrack:Mixtrack Pro FX MIDI 1 24:0",
+        "Mixtrack:Mixtrack Pro FX 24:0",
+        "Numark:Numark Mixtrack Pro FX 24:0",
+    ] {
+        assert_eq!(trial_profile(name), None, "{name}");
+        assert!(!factory_matches(name, model), "{name}");
+        assert!(!factory_matches(name, brand), "{name}");
     }
 }
 
@@ -803,7 +850,7 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
         let advertised = win_primary_label(port).or_else(|| alsa_endpoint(port).map(|(client, _, _, _)| client));
         // Drivers may expose a short or branded name. Prefer the connected
         // device's own spelling when both corresponding mapping files exist.
-        for name in advertised.into_iter().chain([profile.model()]).chain(profile.hercules_label()) {
+        for name in advertised.into_iter().chain([profile.model()]).chain(profile.branded_label()) {
             if !names.iter().any(|s| s.eq_ignore_ascii_case(name)) { names.push(name); }
         }
     }
@@ -811,7 +858,8 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
         if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||
             endpoint == "MIDI 1" {
             if !names.contains(&client) { names.push(client); }
-        } else if endpoint.starts_with(client) {
+        } else if endpoint.starts_with(client) && !TrialProfile::MixtrackProFx.primary_label(endpoint) {
+            // A generic MixTrack client also names other Numark controllers.
             names.push(endpoint);
         }
     }
@@ -825,7 +873,7 @@ pub fn device_matches(port: &str, header: &str) -> bool {
 
 fn duplicate_base(name: &str) -> Option<&str> {
     let (base, number) = name.rsplit_once(' ')?;
-    if [TrialProfile::InstinctP8, TrialProfile::Inpulse200].iter().any(|p| p.primary_label(base)) { return None; }
+    if TrialProfile::ALL.iter().any(|p| p.branded_label().is_some() && p.primary_label(base)) { return None; }
     if base.to_ascii_uppercase().ends_with(" MIDI") && import_family(base).is_some() { return None; }
     number.parse::<u8>().is_ok_and(|n| (2..=16).contains(&n)).then_some(base)
 }
