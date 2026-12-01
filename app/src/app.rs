@@ -1764,7 +1764,8 @@ pub struct App {
     pub deck_options: crate::DeckOptions,
     pub db: Db,
     pub prefs: Prefs,
-    pub tracks: Vec<Track>,
+    /// Edit through `track_mut` or call `invalidate_track_metadata` after a bulk change to keep row snapshots current.
+    pub(crate) tracks: Vec<Track>,
     pub(crate) collection_categories: CollectionCategories,
     pub index: HashMap<i64, usize>,
     pub previews: HashMap<i64, Vec<u8>>,
