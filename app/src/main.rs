@@ -461,7 +461,7 @@ impl eframe::App for Gui {
         let recording_strip = !app.performance() && app.prefs.rec.panel_export;
         let deck_height = if ui_edit::is_edit(app) { 293.0 } else { app.player_height() };
         let deck_height = deck_height + if recording_strip { ui_rec::EXPORT_H } else { 0.0 };
-        let toggle_library = egui::TopBottomPanel::top("header").exact_height(28.0).show_separator_line(false).frame(egui::Frame::default().fill(theme::HEADER.c())).show(ctx, |ui| {
+        let (toggle_library, meter_redraw) = egui::TopBottomPanel::top("header").exact_height(28.0).show_separator_line(false).frame(egui::Frame::default().fill(theme::HEADER.c())).show(ctx, |ui| {
             ui_browser::header_bar(app, ui)
         }).inner;
         let menu_toggle = std::mem::take(&mut app.toggle_library_window);
@@ -561,6 +561,10 @@ impl eframe::App for Gui {
         let decks_drawable =
             decks_drawable_for_transport(decks_visible, ctx.input(|i| i.viewport().minimized));
         let (transport_running, playback_redraw_fps) = app.update_transport(ctx, decks_drawable);
+        // Playback already schedules its own frames. Reuse its transport check for meter decay.
+        if let Some(delay) = meter_redraw.filter(|_| !transport_running) {
+            ctx.request_repaint_after_secs(delay);
+        }
         // Preferences rows of other files' features take effect (prefs_bridge.rs).
         if app.dialogs.prefs_open || app.ctx.cumulative_pass_nr() < 3 {
             app.prefs_bridge();
