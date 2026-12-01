@@ -895,8 +895,35 @@ impl Db {
         Ok(())
     }
     pub fn move_node(&self, id: i64, parent: i64, seq: i64) -> Result<()> {
+        let transaction = self.conn.is_autocommit().then(|| self.conn.unchecked_transaction()).transpose()?;
         self.conn.execute("UPDATE playlists SET seq=seq+1 WHERE parent=?1 AND seq>=?2", params![parent, seq])?;
-        self.conn.execute("UPDATE playlists SET parent=?2, seq=?3 WHERE id=?1", params![id, parent, seq])?;
+        let updated = self.conn.execute("UPDATE playlists SET parent=?2, seq=?3 WHERE id=?1", params![id, parent, seq])?;
+        anyhow::ensure!(updated == 1, "The playlist or folder is no longer in the library");
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
+        Ok(())
+    }
+    /// Keep the destination order consistent if a tree move or its renumbering fails.
+    pub(crate) fn move_node_in_order(&self, id: i64, parent: i64, seq: i64) -> Result<()> {
+        let transaction = self.conn.unchecked_transaction()?;
+        self.move_node(id, parent, seq)?;
+        {
+            let mut select = self.conn.prepare(
+                "SELECT id, seq FROM playlists WHERE parent=?1 ORDER BY seq, id != ?2, id",
+            )?;
+            let mut update = self.conn.prepare("UPDATE playlists SET seq=?2 WHERE id=?1")?;
+            let children = select.query_map(params![parent, id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for (position, (child, previous)) in children.into_iter().enumerate() {
+                if position as i64 != previous {
+                    let updated = update.execute(params![child, position as i64])?;
+                    anyhow::ensure!(updated == 1, "Could not preserve the playlist folder order");
+                }
+            }
+        }
+        transaction.commit()?;
         Ok(())
     }
     pub fn set_smart(&self, id: i64, s: &SmartRule) -> Result<()> {

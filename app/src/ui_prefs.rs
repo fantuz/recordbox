@@ -737,6 +737,26 @@ fn apply_audio(app: &mut App) {
     }
 }
 
+#[cfg(any(windows, test))]
+fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
+    let Some(timing) = timing else {
+        return "No active audio output.".to_string();
+    };
+    let rate = timing.sample_rate_hz;
+    let requested = timing.requested_frames.map_or_else(
+        || "device default".to_string(),
+        |frames| format!("{frames} frames"),
+    );
+    let delivered = match timing.callback_frames {
+        Some(frames) => {
+            let ms = 1000.0 * f64::from(frames) / f64::from(rate);
+            format!("Latest callback {frames} frames at {rate} Hz ({ms:.2} ms)")
+        }
+        None => format!("Waiting for first callback at {rate} Hz"),
+    };
+    format!("Requested {requested} · {delivered}")
+}
+
 /// Audio devices and what the one in use offers. Both questions can block, so they are asked
 /// in the background (once per run, or again after Refresh).
 struct AudioInfo {
@@ -923,6 +943,15 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         }
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, pending));
         resp.on_hover_text("64 to 2048 samples. A larger buffer avoids drop-outs; a smaller one reacts sooner. \"Reset to defaults\" goes back to the device's own setting.");
+        #[cfg(windows)]
+        {
+            let timing = if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
+                None
+            } else {
+                app.player.output_timing()
+            };
+            note(ui, &output_buffer_readout(timing));
+        }
     });
     kit::card_x(ui, "Metronome", vec2(-8.0, -5.0), None, |ui| {
         for (i, n) in ["Click Sound 01", "Click Sound 02", "Click Sound 03"].iter().enumerate() {
@@ -1801,6 +1830,27 @@ fn backup_windows(app: &mut App, ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_buffer_readout_distinguishes_request_from_callback() {
+        use crate::audio::OutputTiming;
+
+        assert_eq!(output_buffer_readout(None), "No active audio output.");
+        let readout = output_buffer_readout(Some(OutputTiming {
+            sample_rate_hz: 48_000,
+            requested_frames: Some(256),
+            callback_frames: Some(480),
+            load_pct: None,
+        }));
+        assert_eq!(readout, "Requested 256 frames · Latest callback 480 frames at 48000 Hz (10.00 ms)");
+        let restarting = output_buffer_readout(Some(OutputTiming {
+            sample_rate_hz: 44_100,
+            requested_frames: None,
+            callback_frames: None,
+            load_pct: None,
+        }));
+        assert_eq!(restarting, "Requested device default · Waiting for first callback at 44100 Hz");
+    }
 
     #[test]
     fn search_finds_settings_and_shortcuts() {

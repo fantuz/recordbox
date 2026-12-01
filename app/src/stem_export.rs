@@ -1370,7 +1370,7 @@ mod tests {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while busy(&app) || app.analysis_total != 0 {
             poll(&mut app);
-            app.poll_analysis();
+            app.poll_analysis(None);
             anyhow::ensure!(
                 std::time::Instant::now() < until,
                 "stem export or waveform worker did not finish"

@@ -401,6 +401,7 @@ impl eframe::App for Gui {
             app.toast(msg);
         }
         let capture = self.frame_stats.is_recording();
+        let mut analysis_saves = capture.then(frame_stats::AnalysisSaves::default);
         let benchmark = bench_on();
         let mut slowest_step: Option<(&'static str, f32)> = None;
         ui_feel::begin_frame(app, ctx);
@@ -409,22 +410,23 @@ impl eframe::App for Gui {
         }
         // The benchmark reports slow steps. Frame capture records the longest instrumented step.
         macro_rules! step {
-            ($e:expr) => {{
+            ($e:expr) => { step!(stringify!($e), $e) };
+            ($label:expr, $e:expr) => {{
                 let start = (capture || benchmark).then(std::time::Instant::now);
                 $e;
                 if let Some(start) = start {
                     let elapsed = start.elapsed().as_secs_f32() * 1000.0;
                     if capture && slowest_step.is_none_or(|(_, previous)| elapsed > previous) {
-                        slowest_step = Some((stringify!($e), elapsed));
+                        slowest_step = Some(($label, elapsed));
                     }
                     if benchmark && elapsed >= 4.0 {
-                        eprintln!("bench: slow step {} {:.1} ms", stringify!($e), elapsed);
+                        eprintln!("bench: slow step {} {:.1} ms", $label, elapsed);
                     }
                 }
             }};
         }
         step!(app.poll_import());
-        step!(app.poll_analysis());
+        step!("app.poll_analysis()", app.poll_analysis(analysis_saves.as_mut()));
         step!(app.poll_match_enrichment());
         step!(app.poll_load());
         step!(midi::poll(app));
@@ -571,7 +573,7 @@ impl eframe::App for Gui {
             self.shutdown.begin(app, ctx);
         }
         ui_feel::end_frame(app, ctx);
-        if capture {
+        if let Some(analysis_saves) = analysis_saves {
             use std::sync::atomic::Ordering::Relaxed;
             let output = app.player.output_timing();
             self.frame_stats.record(bench_t0, frame_stats::Frame {
@@ -592,6 +594,7 @@ impl eframe::App for Gui {
                 audio_requested_frames: output.as_ref().and_then(|o| o.requested_frames),
                 audio_callback_frames: output.as_ref().and_then(|o| o.callback_frames),
                 audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
+                analysis_saves,
             });
         }
 

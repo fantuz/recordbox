@@ -2631,14 +2631,9 @@ impl App {
             }
             p = self.node(p).map(|n| n.parent).unwrap_or(0);
         }
-        let _ = self.db.move_node(id, parent, seq);
-        // Renumber the destination's children so their order stays contiguous.
-        if let Ok(all) = self.db.playlists() {
-            let mut kids: Vec<_> = all.into_iter().filter(|n| n.parent == parent).collect();
-            kids.sort_by_key(|n| (n.seq, n.id != id));
-            for (i, n) in kids.iter().enumerate() {
-                let _ = self.db.conn.execute("UPDATE playlists SET seq=?2 WHERE id=?1", rusqlite::params![n.id, i as i64]);
-            }
+        if let Err(error) = self.db.move_node_in_order(id, parent, seq) {
+            self.toast_err(format!("Could not move the playlist or folder: {error:#}"));
+            return;
         }
         if zone == 0 && t.kind == NodeKind::Folder {
             self.expanded.insert(t.id);
@@ -4115,7 +4110,7 @@ impl App {
         submitted
     }
 
-    pub fn poll_analysis(&mut self) {
+    pub(crate) fn poll_analysis(&mut self, mut timing: Option<&mut crate::frame_stats::AnalysisSaves>) {
         self.pool.apply_thread_change();
         if self.analysis_total == 0 { return; }
         // Leave time for input and rendering when a large batch finishes or is stopped.
@@ -4123,7 +4118,8 @@ impl App {
         while let Ok((id, result)) = self.pool.try_recv() {
             self.analysis_done += 1;
             let worker_error = result.as_ref().err().filter(|error| error.as_str() != "stopped").cloned();
-            let save_error = self.apply_analysis_checked(id, result).err().map(|error| format!("Could not save analysis: {error}"));
+            let save_error = self.apply_analysis_checked(id, result, timing.as_deref_mut()).err()
+                .map(|error| format!("Could not save analysis: {error}"));
             if let Some(error) = save_error.or(worker_error) {
                 if let Some((_, count)) = &mut self.analysis_failures {
                     *count += 1;
@@ -4186,13 +4182,18 @@ impl App {
     }
 
     pub fn apply_analysis(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) {
-        if let Err(error) = self.apply_analysis_checked(id, result) {
+        if let Err(error) = self.apply_analysis_checked(id, result, None) {
             let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
             self.toast_err(format!("Could not save analysis for {title}: {error}"));
         }
     }
 
-    fn apply_analysis_checked(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) -> anyhow::Result<()> {
+    fn apply_analysis_checked(
+        &mut self,
+        id: i64,
+        result: Result<crate::analysis::AnalysisResult, String>,
+        timing: Option<&mut crate::frame_stats::AnalysisSaves>,
+    ) -> anyhow::Result<()> {
         struct DisplayAnalysis {
             wave: Waveform,
             vocal: Option<Vec<u8>>,
@@ -4207,6 +4208,9 @@ impl App {
         let requested_grid = self.grid_requested.remove(&id);
         let Some(mut t) = self.track(id).cloned() else { return Ok(()) };
         let was_queued = t.analyzed == 3;
+        let measure_save = timing.is_some();
+        let mut save_started = None;
+        let mut commit_started = None;
         let saved = (|| -> anyhow::Result<Option<DisplayAnalysis>> {
             let res = match result {
                 Ok(res) => res,
@@ -4217,6 +4221,7 @@ impl App {
                         _ => 2,
                     };
                     if previous != Some(t.analyzed) {
+                        save_started = measure_save.then(Instant::now);
                         self.db.set_analysis_status(id, t.analyzed)?;
                     }
                     return Ok(None);
@@ -4230,6 +4235,7 @@ impl App {
             } else {
                 std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata))
             };
+            save_started = measure_save.then(Instant::now);
             let tx = self.db.conn.unchecked_transaction()?;
             t.analyzed = 1;
             if keep_locked_analysis {
@@ -4238,6 +4244,7 @@ impl App {
                     self.db.set_peak(id, res.peak)?;
                 }
                 self.db.set_analysis_status(id, t.analyzed)?;
+                commit_started = measure_save.then(Instant::now);
                 tx.commit()?;
                 return Ok(None);
             }
@@ -4299,11 +4306,16 @@ impl App {
                 None => None,
             };
             self.db.save_analysis_metadata(&t)?;
+            commit_started = measure_save.then(Instant::now);
             tx.commit()?;
             Ok(Some(DisplayAnalysis {
                 wave: res.wave, vocal: res.vocal, grid: new_grid.or(saved_grid), preview, cues,
             }))
         })();
+        if let (Some(timing), Some(start)) = (timing, save_started) {
+            let finished = Instant::now();
+            timing.record(finished - start, commit_started.map(|start| finished - start));
+        }
 
         let display = match saved {
             Ok(display) => display,
@@ -4392,16 +4404,23 @@ impl App {
             None => 0.0,
         }
     }
+    fn playback_frame_cap(&self) -> u8 {
+        let fps = if self.prefs.playback_fps == 0 { crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8 } else { self.prefs.playback_fps };
+        match self.live_display.fps(fps) {
+            fps @ (15 | 30 | 40) => fps,
+            _ => 0,
+        }
+    }
+
     /// egui subtracts predicted_dt from nonzero repaint delays. Account for it
     /// so a 30 Hz preference does not request another frame after just 16 ms.
     pub fn repaint_playback(&self, ctx: &egui::Context) {
-        let fps = if self.prefs.playback_fps == 0 { crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8 } else { self.prefs.playback_fps };
-        match self.live_display.fps(fps) {
-            fps @ (15 | 30 | 40) => {
+        match self.playback_frame_cap() {
+            0 => ctx.request_repaint(),
+            fps => {
                 let delay = 1.0 / f32::from(fps) + ctx.input(|i| i.predicted_dt);
                 ctx.request_repaint_after_secs(delay);
             }
-            _ => ctx.request_repaint(),
         }
     }
 
@@ -4437,6 +4456,9 @@ impl App {
         let perf = self.performance() && running && decks_visible;
         let overruns = if perf { self.player.buffer_load_history().1 } else { 0 };
         self.live_display.observe(perf, overruns, Instant::now());
+        if let Some(hub) = &self.midi.hub {
+            hub.set_playback_fps(if running && decks_visible { self.playback_frame_cap() } else { 0 });
+        }
         if running {
             if decks_visible {
                 self.repaint_playback(ctx);

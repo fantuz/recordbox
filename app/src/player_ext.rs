@@ -759,6 +759,10 @@ impl App {
     /// BEAT SYNC state and beat grid to the audio thread. Outside the two-deck layouts the
     /// deck plays plainly (those controls are not on screen there).
     pub(crate) fn push_deck_controls(&mut self) {
+        self.push_deck_controls_observing(|_, _| {});
+    }
+
+    pub(crate) fn push_deck_controls_observing(&mut self, mut after_deck: impl FnMut(&Self, u8)) {
         crate::midi::before_push(self);
         let two = self.two_players();
         let dual = self.dual_player();
@@ -768,14 +772,18 @@ impl App {
         let (hp_mix, hp_level) = (self.px.hp_mix, crate::mixer::headphones_level(self.px.hp_level));
         let hp_master = if perf && hp_on && self.px.hp_master_cue { crate::mixer::cue_master_balance(hp_mix) * hp_level } else { 0.0 };
         crate::audio::HP_MASTER_GAIN.store(hp_master.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        let (isolator, curve, three) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve, self.prefs.stem_parts == 3);
+        let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
         crate::audio::LIMITER_ON.store(perf, std::sync::atomic::Ordering::Relaxed);
         let count = self.deck_count();
         let master = self.px.master.min(count.saturating_sub(1));
         // The sampler deck as the sync master: every deck is a follower of its tempo.
         let smp_master = self.sampler_is_master();
         crate::audio::MASTER_DECK.store(if smp_master { 255 } else { master }, std::sync::atomic::Ordering::Relaxed);
-        let faders = crate::audio::performance_crossfader_gains(self.px.crossfader, self.px.hardware_crossfader);
+        let crossfader = self.px.crossfader;
+        let hardware_crossfader = self.px.hardware_crossfader;
+        let cross_curve = crate::automix::curve_override(self).unwrap_or(self.prefs.deck.crossfader_curve);
+        let faders = crate::audio::performance_crossfader_gains(crossfader, hardware_crossfader);
+        let routed_faders = crate::audio::routed_crossfader_gains(crossfader, hardware_crossfader, cross_curve);
         // Each deck's position, own BPM there and key.
         let mut infos = [(0.0f64, 0.0f64, -1i32); 4];
         for n in 0..count {
@@ -795,7 +803,10 @@ impl App {
         };
         let master_bpm = if smp_master { self.prefs.sampler.bpm.clamp(40.0, 499.0) as f64 } else { i_m.1 * (1.0 + m_adj) };
         let master_key = shift_key(i_m.2, m_shift);
+        let engines = self.prepare_deck_engine(infos.map(|i| i.1), master_bpm);
         for n in 0..count {
+            let index = usize::from(n);
+            let engine = engines[index];
             let (own_bpm, own_key) = (infos[n as usize].1, infos[n as usize].2);
             let d = self.deck_of_mut(n);
             let follower = two && (n != master || smp_master);
@@ -811,57 +822,86 @@ impl App {
                 1.0 + d.x.tempo_adj
             };
             let x = d.x.carried_all();
-            let st = self.player.decks[n as usize].clone();
-
-            let mut s = st.lock();
-            s.tempo = tempo;
-            s.bend = if two { x.bend as f64 * BEND_AMOUNT } else { 0.0 };
-            s.master_tempo = two && x.master_tempo;
-            s.key_shift = if keys { x.key_shift as f32 } else { 0.0 };
-            s.smooth = true;
-            let (ck, cc, cp) = crate::ui_fx::routed_color(self, n as usize);
-            s.cfx_kind = ck;
-            s.cfx_color = cc;
-            s.cfx_param = cp;
+            let ui_bend = if two { x.bend as f64 * BEND_AMOUNT } else { 0.0 } + engine.jog_bend;
+            let (ck, cc, cp) = crate::ui_fx::routed_color(self, index);
+            let m = self.px.mix[index];
             // Headphones CUE: the deck's share, by the MIX and LEVEL knobs (rekordbox's law).
-            s.cue_gain = if perf && hp_on && self.px.mix[n as usize].cue { crate::mixer::cue_master_balance(1.0 - hp_mix) * hp_level } else { 0.0 };
-            s.deck_no = n;
-            s.slip = perf && x.slip;
-            let m = self.px.mix[n as usize];
-            s.fader = if perf {
-                // Crossfader side as assigned (THRU: not through the crossfader at all).
-                match m.assign {
-                    1 => faders.0,
-                    2 => faders.1,
-                    _ => 1.0,
-                }
-            } else if two {
-                if n % 2 == 0 { faders.0 } else { faders.1 }
-            } else {
-                1.0
-            };
-            // The Performance channel strip. In STEM ISO mode the knobs set the parts' levels
-            // (INST also sets BASS) and the EQ is out of the way.
-            s.strip = if !perf { 0 } else if isolator { 2 } else { 1 };
-            s.trim = if perf { crate::mixer::trim_gain(m.trim) } else { 1.0 };
-            s.ch_fader = if perf { crate::mixer::channel_fader_gain(m.fader, curve) } else { 1.0 };
-            s.eq_pos = if perf && !m.stem_iso_on { m.eq } else { [0.5; 3] };
-            let _ = three;
-            s.stem_iso = if perf && m.stem_iso_on {
-                let g = |v: f32| crate::audio::stem_iso_gain(v);
-                [g(m.stem_iso[0]), g(m.stem_iso[1]), g(m.stem_iso[1]), g(m.stem_iso[2])]
-            } else {
-                [1.0; 4]
-            };
-            s.eq_on = dual;
-            s.eq_gain = if dual { [!x.eq_kill[0] as u8 as f32, !x.eq_kill[1] as u8 as f32, !x.eq_kill[2] as u8 as f32] } else { [1.0; 3] };
-            s.sync_follow = synced;
+            let cue_gain = if perf && hp_on && m.cue { crate::mixer::cue_master_balance(1.0 - hp_mix) * hp_level } else { 0.0 };
+            let eq_gain = if dual { x.eq_kill.map(|kill| f32::from(u8::from(!kill))) } else { [1.0; 3] };
+            let (tempo, synced) = engine.sync.map_or((tempo, synced), |(speed, follow, _)| (speed, follow));
+            self.midi.with_pending_deck_controls(n, perf, m.stem_iso_on, |pending| {
+                let (faders, routed_faders) = if let Some(position) = pending.crossfader {
+                    (
+                        crate::audio::performance_crossfader_gains(position, hardware_crossfader),
+                        crate::audio::routed_crossfader_gains(position, hardware_crossfader, cross_curve),
+                    )
+                } else {
+                    (faders, routed_faders)
+                };
+                let fader = if perf {
+                    // Crossfader side as assigned (THRU: not through the crossfader at all).
+                    match m.assign {
+                        1 => faders.0,
+                        2 => faders.1,
+                        _ => 1.0,
+                    }
+                } else if two {
+                    if n % 2 == 0 { faders.0 } else { faders.1 }
+                } else {
+                    1.0
+                };
+                let strip = if !perf { 0 } else if isolator { 2 } else if engine.eq_nxs { 3 } else { 1 };
+                let trim = if perf {
+                    crate::mixer::trim_gain(pending.trim.unwrap_or(m.trim)) * engine.headroom
+                } else {
+                    1.0
+                };
+                let ch_fader = if perf { crate::mixer::channel_fader_gain(pending.channel_fader.unwrap_or(m.fader), curve) } else { 1.0 };
+                // In STEM ISO mode the knobs set the parts' levels (INST also sets BASS).
+                let (eq_pos, stem_iso) = if perf && m.stem_iso_on {
+                    let [vocal, inst, drums] = std::array::from_fn(|i| crate::audio::stem_iso_gain(pending.eq[i].unwrap_or(m.stem_iso[i])));
+                    ([0.5; 3], [vocal, inst, inst, drums])
+                } else if perf {
+                    (std::array::from_fn(|i| pending.eq[i].unwrap_or(m.eq[i])), [1.0; 4])
+                } else {
+                    ([0.5; 3], [1.0; 4])
+                };
 
+                let mut s = self.player.decks[index].lock();
+                s.tempo = pending.tempo.map_or(tempo, |value| 1.0 + f64::from(value));
+                s.ui_bend = ui_bend;
+                s.bend = ui_bend + s.midi_jog_bend;
+                s.master_tempo = two && x.master_tempo;
+                s.key_shift = if keys { x.key_shift as f32 } else { 0.0 };
+                s.smooth = true;
+                s.cfx_kind = ck;
+                s.cfx_color = cc;
+                s.cfx_param = cp;
+                s.cue_gain = cue_gain;
+                s.deck_no = n;
+                s.slip = perf && x.slip;
+                s.fader = fader;
+                s.strip = strip;
+                s.trim = trim;
+                s.trim_headroom = engine.headroom;
+                s.ch_fader = ch_fader;
+                s.eq_pos = eq_pos;
+                s.stem_iso = stem_iso;
+                s.eq_on = dual;
+                s.eq_gain = eq_gain;
+                s.sync_follow = synced;
+                s.dk.start_ms = engine.start_ms;
+                s.dk.stop_ms = engine.stop_ms;
+                s.dk.route = engine.route;
+                if perf {
+                    s.dk.xf = [routed_faders.0, routed_faders.1];
+                }
+                if let Some((_, _, rate)) = engine.sync {
+                    s.dk.sync_rate = rate;
+                }
+            });
+            after_deck(self, n);
         }
-        // The deck engine's own rules on top: sync rate and range, vinyl ramps, crossfader
-        // curve and assign, Headroom, EQ type.
-        self.push_deck_engine(infos.map(|i| i.1), master_bpm);
-        crate::midi::after_push(self);
     }
 
     // ------------------------------------------------------------------ tempo, sync and key

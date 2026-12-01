@@ -51,6 +51,7 @@ mod rx3_tests;
 #[cfg(test)]
 mod opus_tests;
 mod routing;
+mod wake;
 #[cfg(test)]
 mod grv6_groove_tests;
 #[cfg(test)]
@@ -919,8 +920,6 @@ pub struct DeckSnap {
     /// The tempo range as a fraction (0.10 = +-10 %).
     pub range: f64,
     pub follower: bool,
-    /// Bend of a held pitch bend button, as the engine has it.
-    pub button_bend: f64,
     pub stem_iso_on: bool,
     /// Crossfader side: 0 THRU, 1 A, 2 B.
     pub assign: u8,
@@ -931,7 +930,7 @@ pub struct DeckSnap {
 
 impl Default for DeckSnap {
     fn default() -> DeckSnap {
-        DeckSnap { loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], range: 0.10, follower: false, button_bend: 0.0, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3] }
+        DeckSnap { loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], range: 0.10, follower: false, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3] }
     }
 }
 
@@ -969,6 +968,15 @@ pub enum Param {
     Eq(u8),
     CrossFader,
     Tempo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PendingParam {
+    deck: u8,
+    param: Param,
+    value: f32,
+    seq: u64,
+    stem_iso: bool,
 }
 
 /// What reaches the interface thread.
@@ -1536,11 +1544,12 @@ pub struct Hub {
     pub devices: Mutex<Vec<Arc<Device>>>,
     pub decks: [Arc<Mutex<PlayState>>; 4],
     pub snap: Mutex<Snapshot>,
-    // deliver holds the routing lock from sequence assignment through the fast write and UI send.
-    overlay: Mutex<VecDeque<(u8, Param, f32, u64)>>,
+    // A worker holds this from its engine write through recording the pending value.
+    // The UI holds it through publishing one deck. Both take the deck lock second.
+    overlay: Mutex<VecDeque<PendingParam>>,
     seq: AtomicU64,
     tx: crossbeam_channel::Sender<UiEvent>,
-    pub ctx: Mutex<Option<eframe::egui::Context>>,
+    ui_wake: wake::UiWake,
     /// Where the user's mappings are kept: `<data folder>/MidiMappings`.
     pub user_dir: PathBuf,
     factory_dirs: Vec<PathBuf>,
@@ -1551,7 +1560,6 @@ pub struct Hub {
     hot_preview: [Mutex<Option<Preview>>; 4],
     /// Pads held, per deck (for the on-screen pads, which end a hold when no pointer is down).
     pub pads_down: [AtomicU8; 4],
-    jog_bend: [AtomicU64; 4],
     takeover: Mutex<[TempoTakeover; 4]>,
     pickup: Mutex<[[Pickup; 3]; 4]>,
     /// Jog vinyl mode per deck (on by default, as in rekordbox).
@@ -1583,6 +1591,10 @@ impl Preview {
 
 impl Hub {
     pub fn new(decks: [Arc<Mutex<PlayState>>; 4], user_dir: PathBuf, playback_enabled: bool) -> (Arc<Hub>, crossbeam_channel::Receiver<UiEvent>) {
+        Self::with_ui_wake(decks, user_dir, playback_enabled, wake::UiWake::default())
+    }
+
+    fn with_ui_wake(decks: [Arc<Mutex<PlayState>>; 4], user_dir: PathBuf, playback_enabled: bool, ui_wake: wake::UiWake) -> (Arc<Hub>, crossbeam_channel::Receiver<UiEvent>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let hub = Hub {
             playback_enabled,
@@ -1596,7 +1608,7 @@ impl Hub {
             overlay: Mutex::new(VecDeque::new()),
             seq: AtomicU64::new(1),
             tx,
-            ctx: Mutex::new(None),
+            ui_wake,
             user_dir,
             factory_dirs: crate::midi_csv::factory_dirs(),
             setup: Default::default(),
@@ -1604,7 +1616,6 @@ impl Hub {
             cue_preview: Default::default(),
             hot_preview: Default::default(),
             pads_down: std::array::from_fn(|_| AtomicU8::new(0)),
-            jog_bend: std::array::from_fn(|_| AtomicU64::new(0f64.to_bits())),
             takeover: Mutex::new([TempoTakeover::default(); 4]),
             pickup: Mutex::new([[Pickup::default(); 3]; 4]),
             vinyl: std::array::from_fn(|_| AtomicBool::new(true)),
@@ -1617,10 +1628,14 @@ impl Hub {
         (Arc::new(hub), rx)
     }
 
-    fn wake(&self) {
-        if let Some(c) = self.ctx.lock().as_ref() {
-            c.request_repaint();
+    fn deliver_ui(&self, event: UiEvent, priority: wake::Priority) {
+        if self.tx.send(event).is_ok() {
+            self.ui_wake.request(priority);
         }
+    }
+
+    pub(crate) fn set_playback_fps(&self, fps: u8) {
+        self.ui_wake.set_playback_fps(fps);
     }
 
     pub fn device(&self, name: &str) -> Option<Arc<Device>> {
@@ -1767,8 +1782,7 @@ impl Hub {
             }
         }
         if changed {
-            let _ = self.tx.send(UiEvent::Ports { removed, paused: visible.paused });
-            self.wake();
+            self.deliver_ui(UiEvent::Ports { removed, paused: visible.paused }, wake::Priority::Urgent);
         }
         let devices = self.devices.lock().clone();
         if !devices.is_empty() && std::env::var("PREPDECK_MIDI_NO_OUT").as_deref() != Ok("1") {
@@ -1851,8 +1865,7 @@ impl Hub {
         dev.received.fetch_add(1, Relaxed);
         if dev.learning.load(Relaxed) {
             trace::record(|| format!("LEARN [{}] {:02X} {:02X} {:02X}", dev.name, msg[0], msg[1], msg[2]));
-            let _ = self.tx.send(UiEvent::Learn { device: Arc::downgrade(dev), input_epoch: device_epoch, msg });
-            self.wake();
+            self.deliver_ui(UiEvent::Learn { device: Arc::downgrade(dev), input_epoch: device_epoch, msg }, wake::Priority::Urgent);
             return;
         }
         let (event, peer, rx3_transition) = {
@@ -1943,13 +1956,13 @@ impl Hub {
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
         });
         let rx3 = registry().get(ev.tag).filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
-        let _ = self.tx.send(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3 });
-        self.wake();
+        let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
+        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3 }, priority);
     }
 
     fn acknowledge_overlay(&self, seq: u64) {
         let mut pending = self.overlay.lock();
-        while pending.front().is_some_and(|entry| entry.3 <= seq) {
+        while pending.front().is_some_and(|entry| entry.seq <= seq) {
             pending.pop_front();
         }
     }
@@ -2068,14 +2081,17 @@ impl Hub {
 
     /// Put a mixer or tempo value into the engine. Returns false when it was not applied (a
     /// pick-up is waiting, or the control does not exist in the layout showing).
-    pub fn set_param(&self, n: usize, p: Param, pos: f32) -> bool {
-        let snap = *self.snap.lock();
+    fn set_param(&self, n: usize, p: Param, pos: f32, snap: &Snapshot) -> bool {
         if !snap.perf {
             return false;
         }
         match p {
             Param::ChFader => self.decks[n].lock().ch_fader = crate::mixer::channel_fader_gain(pos, snap.curve),
-            Param::Trim => self.decks[n].lock().trim = crate::mixer::trim_gain(pos),
+            Param::Trim => {
+                let gain = crate::mixer::trim_gain(pos);
+                let mut s = self.decks[n].lock();
+                s.trim = gain * s.trim_headroom;
+            }
             Param::Eq(b) => {
                 let b = (b as usize).min(2);
                 let d = &snap.decks[n];
@@ -2117,6 +2133,21 @@ impl Hub {
         true
     }
 
+    fn set_pending_param(&self, n: usize, param: Param, pos: f32, seq: u64) -> bool {
+        let mut overlay = self.overlay.lock();
+        let snap = *self.snap.lock();
+        // The interface still mirrors an accepted custom tempo fader outside Performance.
+        let applied = self.set_param(n, param, pos, &snap);
+        if !applied && param != Param::Tempo {
+            return false;
+        }
+        overlay.push_back(PendingParam {
+            deck: n as u8, param, value: pos, seq,
+            stem_iso: matches!(param, Param::Eq(_)) && snap.decks[n].stem_iso_on,
+        });
+        applied
+    }
+
     /// The tempo slider at `raw` (0..16383): through the soft takeover. The tempo change to
     /// set (a fraction), when the slider has the deck.
     pub fn tempo_slider(&self, n: usize, raw: i32) -> Option<f64> {
@@ -2141,11 +2172,11 @@ impl Hub {
             d.loaded = target.loaded;
             d.follower = target.follower;
         }
-        self.overlay.lock().retain(|&(deck, param, _, _)| usize::from(deck) != n || param != Param::Tempo);
+        self.overlay.lock().retain(|entry| usize::from(entry.deck) != n || entry.param != Param::Tempo);
         if !target.follower {
             // Establish the new pickup target under the same lock used to dispatch
-            // a fader packet. A packet arriving during the UI's remaining deck
-            // updates will be replayed by after_push if it actually catches up.
+            // a fader packet. A later packet that picks up keeps priority until
+            // the UI receives its event.
             self.decks[n].lock().tempo = 1.0 + target.tempo;
         }
         self.takeover.lock()[n].rearm(target.tempo * 100.0, target.loaded, target.follower, target.range * 100.0);
@@ -2164,9 +2195,9 @@ impl Hub {
         match out {
             JogOut::Nothing => {}
             JogOut::Bend(b) => {
-                self.jog_bend[n].store(b.to_bits(), Relaxed);
-                let base = self.snap.lock().decks[n].button_bend;
-                self.decks[n].lock().bend = base + b;
+                let mut deck = self.decks[n].lock();
+                deck.midi_jog_bend = b;
+                deck.bend = deck.ui_bend + b;
             }
             other => jog_scratch(self, n, other, input),
         }
@@ -2183,7 +2214,6 @@ impl Hub {
         };
         let press = matches!(val, Val::On(true, _));
         let release = matches!(val, Val::On(false, _));
-        let over = |p: Param, v: f32| self.overlay.lock().push_back((n as u8, p, v, seq));
         match f.act {
             Act::DrumBeat(beat) if self.playback_enabled && (press || release) => {
                 crate::groove::midi_hold(n, crate::groove::DrumHold::Beat(beat), press, (self.born, seq))
@@ -2248,8 +2278,7 @@ impl Hub {
                     Act::Eq(b) => Param::Eq(b),
                     _ => Param::CrossFader,
                 };
-                if self.set_param(n, p, pos) {
-                    over(p, pos);
+                if self.set_pending_param(n, p, pos, seq) {
                     true
                 } else {
                     // A pick-up is waiting: the interface has nothing to do either.
@@ -2260,8 +2289,7 @@ impl Hub {
                 let Some(raw) = val.position14() else { return false };
                 match self.tempo_slider(n, raw) {
                     Some(adj) => {
-                        self.set_param(n, Param::Tempo, adj as f32);
-                        over(Param::Tempo, adj as f32);
+                        self.set_pending_param(n, Param::Tempo, adj as f32, seq);
                         true
                     }
                     // Not picked up yet (the direction LEDs show which way to go).
@@ -2402,7 +2430,8 @@ fn jog_scratch(hub: &Hub, n: usize, out: JogOut, input: JogInput) {
     if s.dk.jog != Jog::None && s.dk.jog_left.is_none() {
         return;
     }
-    hub.jog_bend[n].store(0f64.to_bits(), Relaxed);
+    s.midi_jog_bend = 0.0;
+    s.bend = s.ui_bend;
     match out {
         JogOut::Scratch(speed) => {
             let left = match input {
@@ -2509,11 +2538,11 @@ fn start(app: &mut App) {
     if std::env::var("PREPDECK_MIDI").map(|v| v == "off").unwrap_or(false) {
         return;
     }
-    let (hub, rx) = Hub::new(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), !app.deck_options.disable_play);
+    let ui_wake = wake::UiWake::start(app.ctx.clone());
+    let (hub, rx) = Hub::with_ui_wake(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), !app.deck_options.disable_play, ui_wake);
     hub.set_auto_setup(&app.prefs.midi);
     hub.routing.lock().performance = app.performance();
     *hub.snap.lock() = snapshot(app);
-    *hub.ctx.lock() = Some(app.ctx.clone());
     // The hardware probe (`probe`) has the port to itself: the hub opens nothing.
     if std::env::var("PREPDECK_MIDI_PROBE").is_ok() {
         *hub.only.lock() = Some(vec![]);
@@ -2589,7 +2618,7 @@ fn snapshot(app: &App) -> Snapshot {
         }
         let m = app.px.mix[n as usize];
         let target = TempoTarget::read(app, n);
-        decks[n as usize] = DeckSnap { loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, range: target.range, follower: target.follower, button_bend: d.x.bend as f64 * crate::player_ext::BEND_AMOUNT, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso };
+        decks[n as usize] = DeckSnap { loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, range: target.range, follower: target.follower, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso };
     }
     let bank = app.prefs.sampler.bank.min(3);
     let pads = app.sampler_pads().min(16);
@@ -2696,6 +2725,7 @@ pub fn poll(app: &mut App) {
 }
 
 fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
+    hub.ui_wake.begin_drain();
     let events: Vec<UiEvent> = app.midi.rx.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
     for ev in events {
         match ev {
@@ -2736,19 +2766,41 @@ pub(crate) fn before_push(app: &mut App) {
     }
 }
 
-/// Called at the end of `push_deck_controls`: the values a worker set since the interface
-/// last looked are put back over what the interface just wrote, and the jog's bend is added.
-pub fn after_push(app: &mut App) {
-    let Some(hub) = app.midi.hub.as_ref() else { return };
-    let pending = hub.overlay.lock().clone();
-    for (n, p, v, _) in pending {
-        hub.set_param(n as usize, p, v);
-    }
-    for n in 0..4 {
-        let b = f64::from_bits(hub.jog_bend[n].load(Relaxed));
-        if b != 0.0 {
-            hub.decks[n].lock().bend += b;
+/// Latest accepted hardware positions the UI has yet to mirror.
+#[derive(Default)]
+pub(crate) struct PendingDeckControls {
+    pub(crate) channel_fader: Option<f32>,
+    pub(crate) trim: Option<f32>,
+    pub(crate) eq: [Option<f32>; 3],
+    pub(crate) crossfader: Option<f32>,
+    pub(crate) tempo: Option<f32>,
+}
+
+impl MidiState {
+    pub(crate) fn with_pending_deck_controls(&self, n: u8, performance: bool, stem_iso_on: bool, publish: impl FnOnce(PendingDeckControls)) {
+        let mut controls = PendingDeckControls::default();
+        let Some(hub) = self.hub.as_ref() else {
+            publish(controls);
+            return;
+        };
+        // Keep the worker from overtaking the snapshot while the UI waits for the deck.
+        let pending = hub.overlay.lock();
+        if performance {
+            for entry in pending.iter().rev() {
+                let target = match entry.param {
+                    Param::CrossFader => &mut controls.crossfader,
+                    _ if entry.deck != n => continue,
+                    Param::ChFader => &mut controls.channel_fader,
+                    Param::Trim => &mut controls.trim,
+                    Param::Eq(band) if entry.stem_iso == stem_iso_on => &mut controls.eq[usize::from(band).min(2)],
+                    Param::Eq(_) => continue,
+                    Param::Tempo => &mut controls.tempo,
+                };
+                target.get_or_insert(entry.value);
+            }
         }
+        publish(controls);
+        drop(pending);
     }
 }
 
@@ -3076,8 +3128,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             let adj = if fast_done {
                 // The engine can already have received the next controller event. Mirror
                 // exactly this event, unless a newer software edit invalidated its value.
-                hub.overlay.lock().iter().find(|&&(deck, param, _, event)|
-                    deck == n && param == Param::Tempo && event == seq).map(|entry| f64::from(entry.2))
+                hub.overlay.lock().iter().find(|entry|
+                    entry.deck == n && entry.param == Param::Tempo && entry.seq == seq).map(|entry| f64::from(entry.value))
             } else {
                 hub.tempo_slider(ni, raw)
             };
@@ -3538,11 +3590,18 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         Act::Eq(b) => {
             if let Some(p) = unit {
                 let b = (b as usize).min(2);
-                // (A waiting pick-up leaves the on-screen knob where it is.)
-                let applied = if fast_done { !hub.pickup.lock()[ni][b].waiting } else { hub.set_param(ni, Param::Eq(b as u8), p) };
-                if applied {
+                let param = Param::Eq(b as u8);
+                let stem_iso = if fast_done {
+                    // An accepted event keeps the knob meaning it had when the worker applied it.
+                    hub.overlay.lock().iter().find(|entry| entry.deck == n && entry.param == param && entry.seq == seq)
+                        .map(|entry| entry.stem_iso)
+                } else {
+                    let snap = *hub.snap.lock();
+                    hub.set_param(ni, param, p, &snap).then_some(snap.decks[ni].stem_iso_on)
+                };
+                if let Some(stem_iso) = stem_iso {
                     let m = &mut app.px.mix[ni];
-                    if m.stem_iso_on { m.stem_iso[b] = p } else { m.eq[b] = p }
+                    if stem_iso { m.stem_iso[b] = p } else { m.eq[b] = p }
                 }
             }
             hub.acknowledge_overlay(seq);

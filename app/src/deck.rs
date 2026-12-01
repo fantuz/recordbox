@@ -1378,12 +1378,10 @@ impl App {
     }
 
     // ------------------------------------------------------------------ to the audio thread
-    /// Hand the deck engine's settings of every deck to the audio thread (from
-    /// `push_deck_controls`, which has set the plain tempo and faders).
-    pub(crate) fn push_deck_engine(&mut self, own_bpm: [f64; 4], master_bpm: f64) {
+    /// Prepare the engine rules before publishing the controls under the deck lock.
+    pub(crate) fn prepare_deck_engine(&mut self, own_bpm: [f64; 4], master_bpm: f64) -> [DeckEngineControls; 4] {
         let perf = self.performance();
         let count = self.deck_count();
-        let gains = crate::audio::routed_crossfader_gains(self.px.crossfader, self.px.hardware_crossfader, crate::automix::curve_override(self).unwrap_or(self.prefs.deck.crossfader_curve));
         let head = headroom_gain(self.prefs.deck.headroom);
         let smp_master = self.sampler_is_master();
         let master = self.px.master.min(count.saturating_sub(1));
@@ -1394,6 +1392,7 @@ impl App {
             // (Read here, on the interface thread, before the audio thread needs it.)
             let _ = nxs_table();
         }
+        let mut controls = [DeckEngineControls::default(); 4];
         for n in 0..count {
             let own = own_bpm[n as usize];
             let (brake, start) = (self.prefs.deck.vinyl_brake[(n % 2) as usize], self.prefs.deck.vinyl_start[(n % 2) as usize]);
@@ -1419,28 +1418,32 @@ impl App {
                 // (`PlayCuePanel::updatePlayerComponent` picks the message by the limit.)
                 self.toast_err(if limited { "Out of range.BPM Sync is not available because Tempo Range exceeds +/-50%." } else { "Out of range. BPM Sync is not available because Tempo Range exceeds 100%." });
             }
-            let mut s = self.player.decks[n as usize].lock();
-            s.dk.start_ms = vinyl_ms(start);
-            s.dk.stop_ms = vinyl_ms(brake);
-            if perf {
-                s.bend += jog_bend;
-                if follower {
+            controls[n as usize] = DeckEngineControls {
+                start_ms: vinyl_ms(start),
+                stop_ms: vinyl_ms(brake),
+                jog_bend: if perf { jog_bend } else { 0.0 },
+                route: if perf { assign.min(2) } else { 255 },
+                headroom: if perf { head } else { 1.0 },
+                eq_nxs,
+                sync: follower.then(|| {
                     // The master's tempo at the rate; out of range, the deck's own tempo.
-                    s.tempo = speed.unwrap_or(1.0 + tempo_adj);
-                    s.sync_follow = speed.is_some() && beat && !lost && !smp_master && !bpm_only[n as usize];
-                    s.dk.sync_rate = rate_now;
-                }
-                s.dk.route = assign.min(2);
-                s.dk.xf = [gains.0, gains.1];
-                s.trim *= head;
-                if s.strip == 1 && eq_nxs {
-                    s.strip = 3;
-                }
-            } else {
-                s.dk.route = 255;
-            }
+                    (speed.unwrap_or(1.0 + tempo_adj), speed.is_some() && beat && !lost && !smp_master && !bpm_only[n as usize], rate_now)
+                }),
+            };
         }
+        controls
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DeckEngineControls {
+    pub(crate) start_ms: f32,
+    pub(crate) stop_ms: f32,
+    pub(crate) jog_bend: f64,
+    pub(crate) route: u8,
+    pub(crate) headroom: f32,
+    pub(crate) eq_nxs: bool,
+    pub(crate) sync: Option<(f64, bool, f64)>,
 }
 
 // ---------------------------------------------------------------------- interface hooks

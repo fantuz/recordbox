@@ -506,8 +506,11 @@ pub struct PlayState {
     pub muted: bool,
     /// Playing speed: 1.0 = the track's own tempo (TEMPO − / +, typed BPM, BEAT SYNC).
     pub tempo: f64,
-    /// Pitch bend: added to `tempo` while a bend button is held.
+    /// Combined pitch bend added to `tempo`.
     pub bend: f64,
+    /// The current button and pointer-platter bend, composed with MIDI under this deck lock.
+    pub(crate) ui_bend: f64,
+    pub(crate) midi_jog_bend: f64,
     /// Master Tempo (key lock): speed changes leave the pitch alone.
     pub master_tempo: bool,
     /// Key shift in semitones (KEY SYNC, key shift ‹ ›), independent of the tempo.
@@ -524,6 +527,7 @@ pub struct PlayState {
     pub eq_pos: [f32; 3],
     /// TRIM and channel fader gains (1.0 = unity).
     pub trim: f32,
+    pub(crate) trim_headroom: f32,
     pub ch_fader: f32,
     /// Highest level since the meter last read it, after the EQ and before the fader (L, R).
     pub peak: [f32; 2],
@@ -592,6 +596,8 @@ impl Default for PlayState {
             muted: false,
             tempo: 1.0,
             bend: 0.0,
+            ui_bend: 0.0,
+            midi_jog_bend: 0.0,
             master_tempo: false,
             key_shift: 0.0,
             fader: 1.0,
@@ -600,6 +606,7 @@ impl Default for PlayState {
             strip: 0,
             eq_pos: [0.5; 3],
             trim: 1.0,
+            trim_headroom: 1.0,
             ch_fader: 1.0,
             peak: [0.0; 2],
             smooth: false,
@@ -814,13 +821,10 @@ impl Player {
             .filter(|h| h + 1 < channels && h.abs_diff(first_ch) >= 2);
         let mut pair = Vec::with_capacity(8192);
         let mut cue = Vec::with_capacity(8192);
+        let mut deck_recovery = [DeckRecovery::default(); 4];
         let fill = move |out: &mut [f32]| {
             route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
-                if headphones.is_empty() {
-                    render(&state, master, 2, rate);
-                } else {
-                    render_cue(&state, master, headphones, 2, rate);
-                }
+                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery);
             });
         };
         let on_error = move |e| {
@@ -1540,9 +1544,74 @@ fn lock_for_audio<'a, T>(m: &'a Mutex<T>, site_timeouts: &AtomicU64, remaining: 
     None
 }
 
-/// The audio callback: both decks mixed into `out`.
+/// Per-output-stream recovery from a skipped deck. Independent of the deck's transport fades.
+#[derive(Clone, Copy, Default)]
+struct DeckRecovery {
+    remaining: usize,
+}
+
+impl DeckRecovery {
+    fn lock<'a>(
+        &mut self, deck: &'a Mutex<PlayState>, wait: &mut std::time::Duration, has_frames: bool,
+    ) -> Option<parking_lot::MutexGuard<'a, PlayState>> {
+        let guard = lock_for_audio(deck, &DECK_LOCK_TIMEOUTS, wait);
+        if guard.is_none() && has_frames {
+            self.miss();
+        }
+        guard
+    }
+
+    fn miss(&mut self) {
+        self.remaining = crate::deck::FADE_N;
+    }
+
+    fn render(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
+        if self.remaining != 0 {
+            if channels == 2 && deck.audio.is_some() && !deck_at_rest(deck) {
+                self.render_recovery(deck, out, cue, rate);
+                return;
+            }
+            self.remaining = 0;
+        }
+        render_deck_cue(deck, out, cue, channels, rate);
+    }
+
+    #[cold]
+    fn render_recovery(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], rate: u32) {
+        use crate::deck::{fade_curve, FADE_N};
+
+        // Keep the prefix already mixed by other decks. Render this deck once with its full
+        // block size, then smooth only its contribution before the mixer applies Beat FX.
+        let frames = self.remaining.min(out.len() / 2);
+        let samples = frames * 2;
+        let has_cue = cue.len() >= out.len();
+        let mut previous = [0.0; FADE_N * 2];
+        let mut previous_cue = [0.0; FADE_N * 2];
+        previous[..samples].copy_from_slice(&out[..samples]);
+        if has_cue {
+            previous_cue[..samples].copy_from_slice(&cue[..samples]);
+        }
+        render_deck_cue(deck, out, cue, 2, rate);
+
+        let start = FADE_N - self.remaining;
+        for frame in 0..frames {
+            let gain = fade_curve(start + frame);
+            if gain == 1.0 { continue; }
+            for i in frame * 2..frame * 2 + 2 {
+                out[i] = previous[i] + (out[i] - previous[i]) * gain;
+                if has_cue {
+                    cue[i] = previous_cue[i] + (cue[i] - previous_cue[i]) * gain;
+                }
+            }
+        }
+        self.remaining -= frames;
+    }
+}
+
+/// The audio callback mix without headphones, used by the offline playback tests.
+#[cfg(test)]
 fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, rate: u32) {
-    render_cue(states, out, &mut [], channels, rate)
+    render_cue(states, out, &mut [], channels, rate, &mut [DeckRecovery::default(); 4])
 }
 
 /// The deck BEAT SYNC followers hold their phase to (0 = deck 1).
@@ -1587,9 +1656,9 @@ fn sync_hold(f: &mut PlayState, master: &[f64], t_m: f64, rate: u32) {
     f.pos = (f.pos + jump + lead).clamp(0.0, af.frames().saturating_sub(2) as f64);
 }
 
-/// `render`, also filling the headphones output `cue` (stereo; empty = none): the cued decks
-/// before their faders plus the master mix, as the MIX knob balances them.
-fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
+/// Fill the master and optional stereo headphone buses. The headphone bus combines cued
+/// decks before their faders with the master mix, as the MIX knob balances them.
+fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4]) {
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -1600,8 +1669,8 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     // read here where all positions belong to the same instant.
     let mut guards: [Option<parking_lot::MutexGuard<'_, PlayState>>; 4] = [None, None, None, None];
     let mut wait = audio_wait_budget(out.len() / channels.max(1), rate);
-    for (g, st) in guards.iter_mut().zip(states.iter()) {
-        *g = lock_for_audio(st, &DECK_LOCK_TIMEOUTS, &mut wait);
+    for ((g, st), recovery) in guards.iter_mut().zip(states.iter()).zip(recovery.iter_mut()) {
+        *g = recovery.lock(st, &mut wait, !out.is_empty());
     }
     // Lift the common master control before Mix Point Link applies its per-deck
     // SILENT region. The muted part of a linked deck must also be silent on REC.
@@ -1676,7 +1745,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
                     rack.beat[crate::fx::MASTER] = rack.beat[i];
                 }
             }
-            render_deck_cue(&mut s, &mut buf[..out.len()], cue, channels, rate);
+            recovery[index].render(&mut s, &mut buf[..out.len()], cue, channels, rate);
             rec_lift.restore_deck(index, &mut s);
             drop(s);
             rack.process(i, &mut buf[..out.len()], rate);
@@ -1685,7 +1754,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
             }
             rack.scratch[i] = buf;
         } else {
-            render_deck_cue(&mut s, out, cue, channels, rate);
+            recovery[index].render(&mut s, out, cue, channels, rate);
             rec_lift.restore_deck(index, &mut s);
         }
     }
@@ -1772,6 +1841,13 @@ pub fn render_deck(s: &mut PlayState, out: &mut [f32], channels: usize, rate: u3
     render_deck_cue(s, out, &mut [], channels, rate)
 }
 
+#[inline]
+fn deck_at_rest(s: &PlayState) -> bool {
+    !s.playing && s.search == 0.0 && !s.dk.scratch_active()
+        && (!s.smooth || (s.dsp.att == 0 && s.dsp.ramp == 0) || s.dk.jog_left == Some(0.0))
+        && !crate::groove::wants_render(s)
+}
+
 /// `render_deck`, also adding the deck's headphones CUE feed to `cue` (stereo, as long as
 /// `out` in frames; empty when there is no headphones output).
 pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
@@ -1781,7 +1857,7 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
     let jog = s.dk.jog;
     let top = (FADE_N - 1) as u8;
     // Nothing sounds and nothing moves: the deck rests where it is.
-    if !s.playing && !searching && !s.dk.scratch_active() && (!smooth || (s.dsp.att == 0 && s.dsp.ramp == 0) || s.dk.jog_left == Some(0.0)) && !crate::groove::wants_render(s) {
+    if deck_at_rest(s) {
         s.search_count = 0;
         s.dsp.st.active = false;
         s.dsp.expect = s.pos;
@@ -2480,6 +2556,75 @@ mod deck_mix_tests {
         render_deck(&mut a, &mut out, 2, 44100);
         assert!(out.iter().all(|v| *v == 0.0));
         assert_eq!(a.pos, 768.0);
+    }
+
+    #[test]
+    fn missed_deck_lock_fades_only_that_deck_across_short_blocks() {
+        use crate::deck::{fade_curve, FADE_N};
+
+        const FRAMES: usize = 16;
+        let first = Mutex::new(playing(0.25));
+        let second = Mutex::new(playing(0.5));
+        let mut recovery = [DeckRecovery::default(); 2];
+        let mut wait = std::time::Duration::ZERO;
+
+        let held = second.lock();
+        let mut out = [0.0; FRAMES * 2];
+        let mut deck = recovery[0].lock(&first, &mut wait, true).unwrap();
+        recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100);
+        assert!(recovery[1].lock(&second, &mut wait, true).is_none());
+        assert_eq!(out, [0.25; FRAMES * 2]);
+        assert_eq!(held.pos, 0.0);
+        assert_eq!(recovery[0].remaining, 0);
+        assert_eq!(recovery[1].remaining, FADE_N);
+        drop(held);
+
+        const RECOVERY_BLOCKS: usize = FADE_N.div_ceil(FRAMES);
+        for block in 0..=RECOVERY_BLOCKS {
+            out.fill(0.0);
+            recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100);
+            let mut recovered = recovery[1].lock(&second, &mut wait, true).unwrap();
+            recovery[1].render(&mut recovered, &mut out, &mut [], 2, 44100);
+            for (frame, pair) in out.chunks_exact(2).enumerate() {
+                let gain = fade_curve(block * FRAMES + frame);
+                let expected = 0.25 + 0.5 * gain;
+                assert_eq!(pair, [expected; 2]);
+            }
+            assert_eq!(recovery[1].remaining, FADE_N.saturating_sub((block + 1) * FRAMES));
+        }
+        assert_eq!(deck.pos, ((RECOVERY_BLOCKS + 2) * FRAMES) as f64);
+        assert_eq!(second.lock().pos, ((RECOVERY_BLOCKS + 1) * FRAMES) as f64);
+    }
+
+    #[test]
+    fn recovering_deck_fades_its_own_headphone_signal_and_clears_at_rest() {
+        use crate::deck::{fade_curve, FADE_N};
+
+        const SAMPLES: usize = (FADE_N + 4) * 2;
+        let cued = || PlayState { strip: 1, cue_gain: 0.5, ..playing(0.5) };
+        let mut deck = cued();
+        let mut plain = [0.25; SAMPLES];
+        let mut plain_cue = [0.125; SAMPLES];
+        render_deck_cue(&mut cued(), &mut plain, &mut plain_cue, 2, 44100);
+        assert!(plain_cue[0] > 0.125);
+
+        let mut recovery = DeckRecovery::default();
+        let mut out = [0.25; SAMPLES];
+        let mut cue = [0.125; SAMPLES];
+        recovery.miss();
+        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100);
+        for i in 0..SAMPLES {
+            let gain = fade_curve(i / 2);
+            assert_eq!(out[i], 0.25 + (plain[i] - 0.25) * gain);
+            assert_eq!(cue[i], 0.125 + (plain_cue[i] - 0.125) * gain);
+        }
+        assert_eq!(deck.pos, (FADE_N + 4) as f64);
+        assert_eq!(recovery.remaining, 0);
+
+        recovery.miss();
+        deck.playing = false;
+        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100);
+        assert_eq!(recovery.remaining, 0);
     }
 
     #[test]
