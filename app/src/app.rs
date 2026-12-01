@@ -3526,9 +3526,11 @@ impl App {
             if self.stem.errors.get(&Some(key.track)).is_some_and(|error| error.retry_model.is_none()) {
                 self.stem.errors.remove(&Some(key.track));
             }
-            let mut player = self.player.state.lock();
-            player.stems = None;
-            player.stem_preview = None;
+            let previous = {
+                let mut player = self.player.state.lock();
+                (player.stems.take(), player.stem_preview.take())
+            };
+            drop(previous);
             self.deck.x.clear_stem_wave();
         }
         if self.player.state.lock().stems.is_some() { return true; }
@@ -3837,7 +3839,10 @@ impl App {
             Ok(st) => {
                 self.stem.errors.remove(&Some(id));
                 for n in 0..4 {
-                    if self.deck_of(n).stem_cache_key.as_ref() == Some(key) { self.player.decks[n as usize].lock().stems = Some(st.clone()); }
+                    if self.deck_of(n).stem_cache_key.as_ref() == Some(key) {
+                        let previous = self.player.decks[n as usize].lock().stems.replace(st.clone());
+                        drop(previous);
+                    }
                 }
             }
             Err(e) => { self.stem.errors.insert(Some(id), StemError::separation(Some(key.model), e)); }
@@ -4422,21 +4427,20 @@ impl App {
                 }
             }
         }
-        let (old_pos, old_gain) = {
+        let (old_pos, old_gain, previous_audio, previous_metronome) = {
             let mut s = self.player.state.lock();
-            let keep = (s.pos, s.gain);
+            let (old_pos, old_gain) = (s.pos, s.gain);
             s.playing = false;
             s.clear_held_slip_loop();
-            s.audio = None;
             s.dk.jog = crate::deck::Jog::None;
             s.dk.jog_left = None;
             s.pos = 0.0;
             s.loop_range = None;
-            s.metronome = None;
             s.search = 0.0;
             s.gain = gain;
-            keep
+            (old_pos, old_gain, s.audio.take(), s.metronome.take())
         };
+        drop((previous_audio, previous_metronome));
         self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
         let ctrl = self.deck.ctrl_tab;
         let panel = self.deck.panel_tab;
@@ -4462,15 +4466,15 @@ impl App {
         self.deck.cue_point = if first_mem.is_nan() { self.deck.beats.first().map(|b| b.time).unwrap_or(0.0) } else { first_mem };
         crate::prefs_bridge::on_load(self);
         self.deck.loading = Some(spawn_load(id, t.path, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
-        {
+        let previous_stems = {
             let mut st = self.player.state.lock();
-            st.stems = None;
-            st.stem_preview = None;
             // Preferences > STEMS: "Reset the MUTE/SOLO state while loading".
             if self.prefs.stem_reset_on_load {
                 st.stem_on = [true; 4];
             }
-        }
+            (st.stems.take(), st.stem_preview.take())
+        };
+        drop(previous_stems);
         self.cancel_orphaned_stems();
         if t.analyzed == 0 {
             self.analyze(&[id], false);
@@ -4571,10 +4575,18 @@ impl App {
 
     pub fn update_metronome(&mut self) {
         let grid = self.deck.x.timing_grid.as_ref();
-        let mut s = self.player.state.lock();
-        s.grid = grid.filter(|times| times.len() >= 2).cloned();
-        s.metronome = if self.deck.metronome { grid.cloned() } else { None };
-        s.metronome_vol = crate::audio::metronome_level(self.prefs.metronome_vol);
+        let next_grid = grid.filter(|times| times.len() >= 2).cloned();
+        let next_metronome = if self.deck.metronome { grid.cloned() } else { None };
+        let volume = crate::audio::metronome_level(self.prefs.metronome_vol);
+        let previous = {
+            let mut s = self.player.state.lock();
+            s.metronome_vol = volume;
+            (
+                std::mem::replace(&mut s.grid, next_grid),
+                std::mem::replace(&mut s.metronome, next_metronome),
+            )
+        };
+        drop(previous);
     }
 
     pub fn quantized(&self, t: f64) -> f64 {
