@@ -315,8 +315,15 @@ Repeat the same actions with and without background analysis. Stop the capture a
 - `slowest_step` identifies the longest timed UI step for that update. Work outside those steps also contributes to `update_ms`.
 - The lock columns count audio callback contention and timeouts since the previous recorded row. The deck, sampler and rack columns distinguish where a lock was missed. A rack timeout can bypass FX for a buffer, and a missed deck lock can involve an idle deck.
 - `audio_load_pct` estimates how much of the buffer period the latest callback spent processing. `audio_over_budget` counts callbacks that exceeded their budget. That counter starts over when the output stream changes. Callbacks that arrive late can still finish within budget.
+- `audio_requested_frames` records the fixed buffer size sent to the backend for the active stream. It is empty when the stream uses the device default, including if the selected size fell outside the device's supported range. `audio_callback_frames` records the most recent block delivered to recordbox, in frames per channel. Divide it by `audio_sample_rate_hz` to get the duration in seconds. Callback measurements are empty before the stream delivers its first block, and all three fields are empty when there is no stream.
 
 Compare the timestamps of audible gaps, long updates and audio counter changes. Activity in the same interval helps narrow the search. It takes a lock trace or playback test to identify the holder of a contested lock or confirm an underrun.
+
+## Measure Windows output buffers and redraw pacing
+
+The Windows package uses shared-mode WASAPI. CPAL 0.15.3 converts the fixed frame request to a buffer duration at stream initialization. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.15.3/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.15.3/source/src/host/wasapi/stream.rs)
+
+For frame pacing, capture steady playback at each redraw cap and at display rate. Keep the display refresh rate and workload fixed. Compare `interval_ms` to the nominal periods of 66.7, 33.3, and 25 ms for 15, 30, and 40 fps. Check `audio_over_budget` for periods when recordbox may have lowered the cap. A cluster near 15.6 ms can also reflect redraw events, display synchronization, or scheduling under load. The pinned winit already attempts a high-resolution waitable timer for deadline waits on supported Windows versions, with a fallback when unavailable. [winit Windows event loop](https://docs.rs/crate/winit/0.30.13/source/src/platform_impl/windows/event_loop.rs)
 
 ## Check sustained Linux process CPU
 
