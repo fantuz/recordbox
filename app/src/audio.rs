@@ -1,12 +1,13 @@
 //! Audio decoding (symphonia) and the preview player (cpal).
 
 pub(crate) mod aiff;
+mod flac_tail;
 
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
@@ -290,63 +291,19 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
             }
             Err(e) => return Err(e.into()),
         };
-        let spec = *decoded.spec();
-        sr = spec.rate;
-        let ch = spec.channels.count();
-        if !matches!(limit, DecodeLimit::Whole) {
-            anyhow::ensure!(ch != 0 && decoded.capacity().saturating_mul(ch) <= 8 * 1024 * 1024, "audio packet exceeds the decode limit");
-        }
-        let frames = limit.packet(&mut out, sr, trim, decoded.frames().min(audio_remaining))?;
-        if sbuf.as_ref().map(|b| b.capacity() < decoded.capacity() * ch).unwrap_or(true) {
-            sbuf = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
-        }
-        let b = sbuf.as_mut().unwrap();
-        b.copy_interleaved_ref(decoded);
-        let s = &b.samples()[..frames * ch];
-        if ch == 1 {
-            for v in s {
-                out.push(*v);
-                out.push(*v);
-            }
-        } else if ch == 2 {
-            for f in s.chunks_exact(2) {
-                out.push(f[0]);
-                out.push(f[1]);
-            }
-        } else {
-            // More than two channels: a standard stereo downmix by channel position (centre and
-            // surrounds at -3 dB, LFE left out) instead of keeping only the first two.
-            use symphonia::core::audio::Channels;
-            let g = std::f32::consts::FRAC_1_SQRT_2;
-            let w: Vec<(f32, f32)> = spec
-                .channels
-                .iter()
-                .map(|c| {
-                    if c == Channels::FRONT_LEFT {
-                        (1.0, 0.0)
-                    } else if c == Channels::FRONT_RIGHT {
-                        (0.0, 1.0)
-                    } else if c == Channels::FRONT_CENTRE {
-                        (g, g)
-                    } else if c == Channels::LFE1 || c == Channels::LFE2 {
-                        (0.0, 0.0)
-                    } else if c == Channels::REAR_LEFT || c == Channels::SIDE_LEFT || c == Channels::FRONT_LEFT_CENTRE || c == Channels::REAR_LEFT_CENTRE {
-                        (g, 0.0)
-                    } else if c == Channels::REAR_RIGHT || c == Channels::SIDE_RIGHT || c == Channels::FRONT_RIGHT_CENTRE || c == Channels::REAR_RIGHT_CENTRE {
-                        (0.0, g)
-                    } else {
-                        (0.5 * g, 0.5 * g)
-                    }
-                })
-                .collect();
-            for f in s.chunks_exact(ch) {
-                let (mut l, mut r) = (0f32, 0f32);
-                for (v, (wl, wr)) in f.iter().zip(&w) {
-                    l += v * wl;
-                    r += v * wr;
-                }
-                out.push(l);
-                out.push(r);
+        sr = decoded.spec().rate;
+        append_decoded(&mut out, &mut sbuf, decoded, audio_remaining, limit, trim)?;
+    }
+    // Symphonia can miss a short FLAC frame when trailing metadata follows it.
+    if track.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_FLAC && !matches!(limit, DecodeLimit::Prefix(_)) {
+        if let Some(total) = decoder.codec_params().n_frames {
+            let have = (out.len() / 2 - lead) as u64;
+            let checkpoint = out.len();
+            let recovered = flac_tail::decode_tail(format.into_inner(), decoder.as_mut(), track_id, have, total, &cancelled, |decoded| {
+                append_decoded(&mut out, &mut sbuf, decoded, usize::MAX, limit, trim)
+            })?;
+            if !recovered {
+                out.truncate(checkpoint);
             }
         }
     }
@@ -378,6 +335,75 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
         return Err(anyhow!("no audio decoded"));
     }
     Ok(Decoded { sr, samples: out, raw_frames, damaged, truncated })
+}
+
+fn append_decoded(
+    out: &mut Vec<f32>,
+    sbuf: &mut Option<SampleBuffer<f32>>,
+    decoded: AudioBufferRef<'_>,
+    audio_remaining: usize,
+    limit: DecodeLimit,
+    trim: usize,
+) -> Result<()> {
+    let spec = *decoded.spec();
+    let ch = spec.channels.count();
+    if !matches!(limit, DecodeLimit::Whole) {
+        anyhow::ensure!(ch != 0 && decoded.capacity().saturating_mul(ch) <= 8 * 1024 * 1024, "audio packet exceeds the decode limit");
+    }
+    let frames = limit.packet(out, spec.rate, trim, decoded.frames().min(audio_remaining))?;
+    if sbuf.as_ref().map(|b| b.capacity() < decoded.capacity() * ch).unwrap_or(true) {
+        *sbuf = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+    }
+    let b = sbuf.as_mut().unwrap();
+    b.copy_interleaved_ref(decoded);
+    let s = &b.samples()[..frames * ch];
+    if ch == 1 {
+        for v in s {
+            out.push(*v);
+            out.push(*v);
+        }
+    } else if ch == 2 {
+        for f in s.chunks_exact(2) {
+            out.push(f[0]);
+            out.push(f[1]);
+        }
+    } else {
+        // More than two channels: a standard stereo downmix by channel position (centre and
+        // surrounds at -3 dB, LFE left out) instead of keeping only the first two.
+        use symphonia::core::audio::Channels;
+        let g = std::f32::consts::FRAC_1_SQRT_2;
+        let w: Vec<(f32, f32)> = spec
+            .channels
+            .iter()
+            .map(|c| {
+                if c == Channels::FRONT_LEFT {
+                    (1.0, 0.0)
+                } else if c == Channels::FRONT_RIGHT {
+                    (0.0, 1.0)
+                } else if c == Channels::FRONT_CENTRE {
+                    (g, g)
+                } else if c == Channels::LFE1 || c == Channels::LFE2 {
+                    (0.0, 0.0)
+                } else if c == Channels::REAR_LEFT || c == Channels::SIDE_LEFT || c == Channels::FRONT_LEFT_CENTRE || c == Channels::REAR_LEFT_CENTRE {
+                    (g, 0.0)
+                } else if c == Channels::REAR_RIGHT || c == Channels::SIDE_RIGHT || c == Channels::FRONT_RIGHT_CENTRE || c == Channels::REAR_RIGHT_CENTRE {
+                    (0.0, g)
+                } else {
+                    (0.5 * g, 0.5 * g)
+                }
+            })
+            .collect();
+        for f in s.chunks_exact(ch) {
+            let (mut l, mut r) = (0f32, 0f32);
+            for (v, (wl, wr)) in f.iter().zip(&w) {
+                l += v * wl;
+                r += v * wr;
+            }
+            out.push(l);
+            out.push(r);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
