@@ -1486,7 +1486,7 @@ pub struct Deck {
     pub(crate) stem_cache_key: Option<StemCacheKey>,
     pub track: Option<i64>,
     pub audio: Option<Arc<Decoded>>,
-    pub loading: Option<Receiver<(i64, Result<Arc<Decoded>, String>)>>,
+    pub loading: Option<Receiver<(i64, Result<LoadedTrack, String>)>>,
     pub wave: Option<Waveform>,
     pub grid: BeatGrid,
     pub beats: Vec<Beat>,
@@ -2978,7 +2978,7 @@ impl App {
 
     /// Phrases for the loaded track, worked out on a background thread: rekordbox's own while
     /// its grid is unchanged, else analysed from the decoded audio on the current grid.
-    fn start_deck_phrases(&mut self, a: Arc<Decoded>) {
+    fn start_deck_phrases(&mut self, a: Arc<Decoded>, analysis_base: impl FnOnce(&Db, &str) -> Option<std::path::PathBuf>) {
         self.deck.phrase_job = None;
         let Some(id) = self.deck.track else { return };
         // Phrases edited with PHRASE EDIT take the place of analysed ones.
@@ -2991,9 +2991,9 @@ impl App {
         if !self.prefs.phrase_analysis {
             return;
         }
-        let Some((path, phrase_key)) = self.track(id).map(|t| (t.path.clone(), crate::phrase::key_input(t))) else { return };
-        let map: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let base = map.get(&path).map(std::path::PathBuf::from);
+        let Some(track) = self.track(id) else { return };
+        let phrase_key = crate::phrase::key_input(track);
+        let base = analysis_base(&self.db, &track.path);
         let grid = self.deck.grid.clone();
         let beats = self.deck.beats.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -3208,29 +3208,8 @@ impl App {
         }
     }
 
-    /// rekordbox's PWV7 (detail) and PWV6 (overview) 3-band waveforms for an audio file.
-    fn rb_waveforms(&self, path: &str) -> Option<std::sync::Arc<(Vec<[u8; 3]>, Vec<[u8; 3]>)>> {
-        let map: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok())?;
-        let base = std::path::PathBuf::from(map.get(path)?);
-        let sec = crate::export::anlz::read_sections(&base.with_extension("2EX"));
-        let triples = |s: &Vec<u8>| -> Option<Vec<[u8; 3]>> {
-            let hlen = u32::from_be_bytes(s.get(4..8)?.try_into().ok()?) as usize;
-            let n = u32::from_be_bytes(s.get(16..20)?.try_into().ok()?) as usize;
-            let body = s.get(hlen..hlen + n * 3)?;
-            Some(body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
-        };
-        let detail = triples(sec.get("PWV7")?)?;
-        let overview = triples(sec.get("PWV6")?)?;
-        Some(std::sync::Arc::new((detail, overview)))
-    }
-
-/// rekordbox's vocal detection for this audio file (PVDI in the .2EX file: a u16 hop in
-    /// samples and u16 sample rate, then one level 0–4 per hop).
-    fn rb_vocals(&self, path: &str) -> Option<std::sync::Arc<(f64, Vec<u8>)>> {
-        let map: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok())?;
-        let base = std::path::PathBuf::from(map.get(path)?);
-        let sec = crate::export::anlz::read_sections(&base.with_extension("2EX"));
-        parse_pvdi(sec.get("PVDI")?)
+    fn stored_deck_vocal(&self, track: i64) -> Option<Arc<(f64, Vec<u8>)>> {
+        self.db.vocal(track).map(|levels| Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels)))
     }
 
     /// Point the selection anchor at row `i` of the current list.
@@ -4397,8 +4376,10 @@ impl App {
         self.deck.track = Some(id);
         self.deck.duration = t.duration;
         self.deck.wave = self.db.wave(id);
-        self.deck.rb_wave = self.rb_waveforms(&t.path);
-        self.deck.vocal = self.rb_vocals(&t.path).or_else(|| self.db.vocal(id).map(|v| std::sync::Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, v))));
+        let native_base = self.db.rb_analysis_base(&t.path);
+        if native_base.is_none() {
+            self.deck.vocal = self.stored_deck_vocal(id);
+        }
         self.deck.cues = self.db.cues(id).unwrap_or_default();
         let g = self.db.grid(id).unwrap_or_default();
         self.set_deck_grid(g, false);
@@ -4406,7 +4387,7 @@ impl App {
         let first_mem = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).map(|c| c.start).fold(f64::NAN, f64::min);
         self.deck.cue_point = if first_mem.is_nan() { self.deck.beats.first().map(|b| b.time).unwrap_or(0.0) } else { first_mem };
         crate::prefs_bridge::on_load(self);
-        self.deck.loading = Some(spawn_load(id, t.path.clone(), self.ctx.clone(), self.deck.cancel_work.clone()));
+        self.deck.loading = Some(spawn_load(id, t.path, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
         {
             let mut st = self.player.state.lock();
             st.stems = None;
@@ -4430,8 +4411,12 @@ impl App {
                 return;
             }
             match r {
-                Ok(a) => {
+                Ok(LoadedTrack { audio: a, native_base, native_wave, native_vocal }) => {
                     self.deck_backup = None;
+                    self.deck.rb_wave = native_wave;
+                    if native_base.is_some() && (native_vocal.is_some() || self.deck.vocal.is_none()) {
+                        self.deck.vocal = native_vocal.or_else(|| self.stored_deck_vocal(id));
+                    }
                     if a.damaged > 0 {
                         self.toast_err(format!("This file is damaged: {} part(s) could not be decoded and are silent or skipped.", a.damaged));
                     } else if a.truncated {
@@ -4449,7 +4434,7 @@ impl App {
                     self.set_deck_grid(g, false);
                     self.deck.phrases = None;
                     self.stems_for_loaded(id);
-                    self.start_deck_phrases(a.clone());
+                    self.start_deck_phrases(a.clone(), |_, _| native_base);
                     self.start_deck_vocal(a.clone());
                     self.instant_double();
                 }
@@ -4467,7 +4452,7 @@ impl App {
                         self.deck.cancel_work = Default::default();
                         if let (Some(id), Some(audio)) = (self.deck.track, self.deck.audio.clone()) {
                             self.stems_for_loaded(id);
-                            if self.deck.phrases.is_none() { self.start_deck_phrases(audio.clone()); }
+                            if self.deck.phrases.is_none() { self.start_deck_phrases(audio.clone(), Db::rb_analysis_base); }
                             if self.deck.vocal.is_none() { self.start_deck_vocal(audio); }
                         }
                     }
@@ -4674,7 +4659,7 @@ impl App {
         self.deck.phrase_job = None;
         self.deck.phrases = None;
         if let Some(a) = self.deck.audio.clone() {
-            self.start_deck_phrases(a);
+            self.start_deck_phrases(a, Db::rb_analysis_base);
         }
     }
 

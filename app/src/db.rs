@@ -307,6 +307,13 @@ impl Db {
     pub fn setting_checked(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional()
     }
+    /// Resolve one imported track without materializing the entire analysis-path map in Rust.
+    pub(crate) fn rb_analysis_base(&self, path: &str) -> Option<PathBuf> {
+        self.conn.query_row(
+            "SELECT j.value FROM settings,json_each(settings.value) AS j WHERE settings.key='rb_anlz' AND j.key=?1 LIMIT 1",
+            [path], |r| r.get::<_, String>(0),
+        ).ok().map(PathBuf::from)
+    }
     pub fn set_setting(&self, key: &str, value: &str) {
         let _ = self.set_setting_checked(key, value);
     }

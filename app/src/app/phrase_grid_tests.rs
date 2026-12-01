@@ -13,6 +13,46 @@ fn wait_for_phrases(app: &mut App) {
 }
 
 #[test]
+fn deck_load_prefers_native_waveforms_and_vocals_with_local_fallback() -> anyhow::Result<()> {
+    super::hot_cue_persistence_tests::isolated(concat!(module_path!(), "::deck_load_prefers_native_waveforms_and_vocals_with_local_fallback"), |dir| {
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: false });
+        app.prefs.stems_auto_separate = false;
+        app.prefs.vocal_analysis = false;
+        app.prefs.phrase_analysis = false;
+        let path = dir.join("native-tone.wav");
+        let samples = 44_100;
+        crate::demo::write_wav(&path, 44_100, &vec![0.1; samples * 2])?;
+        let path = path.to_str().unwrap();
+        let id = app.db.insert_track(&Track { path: path.into(), duration: 1.0, analyzed: 1, ..Default::default() })?;
+        app.db.save_vocal(id, &[3, 4])?;
+        let base = dir.join("ANLZ0000");
+        app.db.set_setting_checked("rb_anlz", &serde_json::to_string(&HashMap::from([(path, &base)]))?)?;
+        let overrides = crate::export::anlz::Overrides { sections: Default::default(), grid_same: false,
+            pssi: None, device: Default::default(), pvdi: Some(crate::export::anlz::pvdi(&[0, 1, 2])) };
+        let native = crate::export::anlz::build_with("/Contents/native-tone.wav", &[], &Waveform::default(), &[], samples as u64, 44_100, Some(&overrides));
+        let sidecar = base.with_extension("2EX");
+        std::fs::write(&sidecar, native.ex2)?;
+        assert!(app.reload_tracks());
+
+        app.load_track_here(id);
+        app.shot_wait_load();
+        assert!(app.deck.audio.is_some());
+        let (detail, overview) = app.deck.rb_wave.as_deref().expect("native detail and overview");
+        assert!(!detail.is_empty());
+        assert_eq!(overview.len(), 1200);
+        assert_eq!(app.deck.vocal.as_ref().unwrap().1, [0, 1, 2]);
+
+        std::fs::write(&sidecar, b"invalid ANLZ")?;
+        app.load_track_here(id);
+        app.shot_wait_load();
+        assert!(app.deck.audio.is_some());
+        assert!(app.deck.rb_wave.is_none());
+        assert_eq!(app.deck.vocal.as_ref().unwrap().1, [3, 4]);
+        Ok(())
+    })
+}
+
+#[test]
 fn changed_grid_replaces_native_and_pending_phrases_but_preserves_a_dj_edit() -> anyhow::Result<()> {
     super::hot_cue_persistence_tests::isolated(concat!(module_path!(), "::changed_grid_replaces_native_and_pending_phrases_but_preserves_a_dj_edit"), |dir| {
         let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
@@ -38,7 +78,7 @@ fn changed_grid_replaces_native_and_pending_phrases_but_preserves_a_dj_edit() ->
         std::fs::write(base.with_extension("DAT"), native.dat)?;
         std::fs::write(base.with_extension("EXT"), native.ext)?;
         app.db.set_setting_checked("rb_anlz", &serde_json::to_string(&HashMap::from([(path, base)]))?)?;
-        app.start_deck_phrases(audio);
+        app.start_deck_phrases(audio, Db::rb_analysis_base);
         wait_for_phrases(&mut app);
         assert_eq!(app.deck.phrases.as_ref(), Some(&source));
 

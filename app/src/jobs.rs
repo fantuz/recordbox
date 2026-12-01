@@ -5,6 +5,7 @@ use crate::analysis::{analyze_file_bounded, AnalysisResult, AnalysisSettings};
 use crate::audio::{decode_until, Decoded};
 use crate::model::Track;
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::VecDeque;
 use parking_lot::Mutex;
@@ -274,10 +275,37 @@ pub fn spawn_import(paths: Vec<std::path::PathBuf>, ctx: egui::Context) -> Recei
     rx
 }
 
-pub fn spawn_load(track_id: i64, path: String, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<Arc<Decoded>, String>)> {
-    let (tx, rx) = unbounded();
+pub struct LoadedTrack {
+    pub audio: Arc<Decoded>,
+    pub native_base: Option<PathBuf>,
+    pub native_wave: Option<Arc<(Vec<[u8; 3]>, Vec<[u8; 3]>)>>,
+    pub native_vocal: Option<Arc<(f64, Vec<u8>)>>,
+}
+
+fn rb_waveform_columns(section: &[u8]) -> Option<Vec<[u8; 3]>> {
+    let header = u32::from_be_bytes(section.get(4..8)?.try_into().ok()?) as usize;
+    let count = u32::from_be_bytes(section.get(16..20)?.try_into().ok()?) as usize;
+    let end = header.checked_add(count.checked_mul(3)?)?;
+    let body = section.get(header..end)?;
+    Some(body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+}
+
+pub fn spawn_load(track_id: i64, path: String, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
+    let (tx, rx) = bounded(1);
     std::thread::spawn(move || {
-        let r = decode_until(&path, || cancel.load(Ordering::Relaxed)).map(Arc::new).map_err(|e| e.to_string());
+        let r = decode_until(&path, || cancel.load(Ordering::Relaxed)).map(|audio| {
+            // The same .2EX contains both waveforms and vocals. Keep its read and parsing off the UI thread.
+            let sections = native_base.as_ref().filter(|_| !cancel.load(Ordering::Relaxed))
+                .map(|base| crate::export::anlz::read_sections(&base.with_extension("2EX")))
+                .unwrap_or_default();
+            let columns = |tag| sections.get(tag).and_then(|s| rb_waveform_columns(s));
+            LoadedTrack {
+                audio: Arc::new(audio),
+                native_base,
+                native_wave: columns("PWV7").zip(columns("PWV6")).map(Arc::new),
+                native_vocal: sections.get("PVDI").and_then(|s| crate::export::anlz::parse_pvdi(s)),
+            }
+        }).map_err(|e| e.to_string());
         let _ = tx.send((track_id, r));
         // The root frame drains deck results even when the library is detached or closing.
         ctx.request_repaint_of(egui::ViewportId::ROOT);
