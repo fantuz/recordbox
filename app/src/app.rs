@@ -3071,6 +3071,7 @@ impl App {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.deck.phrase_job = Some(crate::phrase::AnalysisJob::Running { result: rx, cancel: cancel.clone() });
         std::thread::spawn(move || {
+            lower_background_priority();
             let stopped = || cancel.load(std::sync::atomic::Ordering::Relaxed) || deck_cancel.load(std::sync::atomic::Ordering::Relaxed);
             if stopped() { return; }
             let from_rb = base.and_then(|b| {
@@ -3110,6 +3111,7 @@ impl App {
         let ctx = self.ctx.clone();
         let cancel = self.deck.cancel_work.clone();
         let worker = std::thread::Builder::new().name("rb-vocal-detection".into()).spawn(move || {
+            lower_background_priority();
             let r = guard_stem_work("Vocal detection", || {
                 let levels = if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     None
@@ -3149,6 +3151,7 @@ impl App {
         let ctx = self.ctx.clone();
         let n = jobs.len();
         let worker = std::thread::Builder::new().name("rb-stem-key-analysis".into()).spawn(move || {
+            lower_background_priority();
             let _ = guard_stem_work("Key analysis", || {
                 for (id, path) in jobs {
                     let key = (|| {
@@ -3627,6 +3630,7 @@ impl App {
         let cache_limit = self.stem.cache_limit.clone();
         let needs_vocal = self.db.vocal(id).is_none();
         let worker = std::thread::Builder::new().name("rb-stems".into()).spawn(move || {
+            lower_background_priority();
             let run = || -> anyhow::Result<std::sync::Arc<crate::stems::Stems>> {
                 let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
                 let dec = match audio {
@@ -4341,12 +4345,14 @@ impl App {
                         s.playing = false;
                         s.search = 0.0;
                     }
+                    self.pool.set_playback_active(false);
                     ctx.request_repaint();
                     return false;
                 }
                 Ok(None) => {}
             }
         }
+        self.pool.set_playback_active(running);
         let perf = self.performance() && running && decks_visible;
         let overruns = if perf { self.player.buffer_load_history().1 } else { 0 };
         self.live_display.observe(perf, overruns, Instant::now());

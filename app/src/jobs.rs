@@ -11,6 +11,9 @@ use std::collections::VecDeque;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+mod background_priority;
+pub(crate) use background_priority::lower_background_priority;
+
 pub struct AnalysisJob {
     pub track_id: i64,
     pub path: String,
@@ -31,12 +34,14 @@ impl AnalysisJob {
     }
 }
 
+#[derive(Default)]
 struct AnalysisQueue {
     jobs: VecDeque<AnalysisJob>,
     active: usize,
     reserved: u64,
     budget: u64,
     cancel: Arc<AtomicBool>,
+    playback_active: bool,
 }
 
 type AnalysisOutcome = (i64, Result<AnalysisResult, String>);
@@ -54,7 +59,11 @@ impl Batch {
         // Only start work that fits. Never block a Rayon thread waiting for a
         // reservation: that thread may be needed for a running track's DSP.
         let mut q = self.queue.lock();
-        while q.active < self.workers.current_num_threads() {
+        let workers = self.workers.current_num_threads();
+        let limit = if q.playback_active { workers.min(2) } else { workers };
+        // During playback, each new job stays on one worker instead of enlisting the pool for DSP passes.
+        let parallel = !q.playback_active;
+        while q.active < limit {
             let Some(job) = q.jobs.front() else { break };
             let bytes = job.reservation(q.budget);
             if bytes > q.budget - q.reserved { break; }
@@ -63,14 +72,14 @@ impl Batch {
             q.reserved += bytes;
             let cancel = Arc::clone(&q.cancel);
             let batch = Arc::clone(self);
-            self.workers.spawn_fifo(move || batch.run(job, bytes, cancel));
+            self.workers.spawn_fifo(move || batch.run(job, bytes, cancel, parallel));
         }
     }
 
-    fn run(self: &Arc<Self>, mut job: AnalysisJob, bytes: u64, cancel: Arc<AtomicBool>) {
+    fn run(self: &Arc<Self>, mut job: AnalysisJob, bytes: u64, cancel: Arc<AtomicBool>, parallel: bool) {
         let stopped = || cancel.load(Ordering::Relaxed);
         let result = std::panic::catch_unwind(||
-            analyze_file_bounded(&job.path, &job.settings, bytes, true, stopped)
+            analyze_file_bounded(&job.path, &job.settings, bytes, parallel, stopped)
         ).unwrap_or_else(|_| Err(anyhow::anyhow!("track analysis panicked")));
 
         if result.as_ref().is_err_and(|e| e.is::<crate::analysis::AnalysisMemoryLimit>()) {
@@ -112,6 +121,7 @@ pub struct AnalysisPool {
     pub available_cpus: usize,
     pub(crate) automatic_limit: usize,
     desired_workers: usize,
+    playback_active: bool,
 }
 
 fn analysis_threads(requested: usize, available: usize) -> usize {
@@ -129,6 +139,7 @@ pub(crate) fn automatic_workers(cpus: usize, analysis_bytes: u64) -> usize {
 
 fn build_workers(count: usize) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new().num_threads(count).thread_name(|i| format!("rb-analysis-{i}"))
+        .start_handler(|_| lower_background_priority())
         .build().expect("start analysis workers")
 }
 
@@ -184,11 +195,11 @@ impl AnalysisPool {
         let pending = Arc::<AtomicUsize>::default();
         let batch = Arc::new(Batch {
             workers: build_workers(count),
-            queue: Mutex::new(AnalysisQueue { jobs: VecDeque::new(), active: 0, reserved: 0,
-                budget: 0, cancel: Arc::default() }),
+            queue: Mutex::default(),
             results: tx, pending: pending.clone(), ctx,
         });
-        AnalysisPool { batch, results, stopped: Default::default(), pending, available_cpus: available, automatic_limit, desired_workers: count }
+        AnalysisPool { batch, results, stopped: Default::default(), pending, available_cpus: available,
+            automatic_limit, desired_workers: count, playback_active: false }
     }
 
     pub fn thread_count(&self) -> usize {
@@ -205,6 +216,15 @@ impl AnalysisPool {
         self.set_threads(requested);
     }
 
+    pub(crate) fn set_playback_active(&mut self, active: bool) {
+        if self.playback_active == active { return; }
+        self.playback_active = active;
+        self.batch.queue.lock().playback_active = active;
+        if !active {
+            self.batch.schedule();
+        }
+    }
+
     pub(crate) fn apply_thread_change(&mut self) {
         let count = self.desired_workers;
         if count != self.thread_count() && self.pending.load(Ordering::Acquire) == 0 {
@@ -213,8 +233,7 @@ impl AnalysisPool {
             self.batch = Arc::new(Batch {
                 workers: build_workers(count), results: self.batch.results.clone(),
                 pending: self.pending.clone(), ctx: self.batch.ctx.clone(),
-                queue: Mutex::new(AnalysisQueue { jobs: VecDeque::new(), active: 0, reserved: 0,
-                    budget: 0, cancel: Arc::default() }),
+                queue: Mutex::new(AnalysisQueue { playback_active: self.playback_active, ..Default::default() }),
             });
         }
     }
@@ -375,6 +394,52 @@ mod analysis_pool_tests {
             assert_eq!(analysis_threads(1, cpus), 1);
             assert_eq!(analysis_threads(99, cpus), cpus.min(12));
         }
+    }
+
+    #[test]
+    fn playback_limits_new_dispatches_and_idle_resumes_waiting_work() {
+        let mut pool = AnalysisPool::new(egui::Context::default(), 1);
+        pool.available_cpus = 4;
+        pool.set_threads(4);
+        // Hold the workers so counts reflect dispatch decisions, independent of decode speed.
+        let (entered, wait_entered) = bounded(4);
+        let (release, wait_release) = bounded::<()>(4);
+        for _ in 0..4 {
+            let entered = entered.clone();
+            let wait = wait_release.clone();
+            pool.batch.workers.spawn(move || {
+                let _ = entered.send(());
+                let _ = wait.recv();
+            });
+        }
+        for _ in 0..4 { wait_entered.recv_timeout(Duration::from_secs(10)).unwrap(); }
+
+        pool.set_playback_active(true);
+        for id in 1..=5 {
+            pool.submit_with_budget(AnalysisJob { track_id: id, path: "/missing/fixture.wav".into(),
+                settings: Default::default(), duration: 1.0, sample_rate: 44100 }, || u64::MAX);
+        }
+        let counts = |pool: &AnalysisPool| {
+            let q = pool.batch.queue.lock();
+            (q.active, q.jobs.len())
+        };
+        assert_eq!(counts(&pool), (2, 3));
+        pool.set_playback_active(false);
+        assert_eq!(counts(&pool), (4, 1));
+        // A transition to playback lets dispatched jobs finish on the same pool.
+        pool.set_playback_active(true);
+        assert_eq!(counts(&pool), (4, 1));
+        assert_eq!(pool.thread_count(), 4);
+
+        for _ in 0..4 { release.send(()).unwrap(); }
+        let mut completed = Vec::new();
+        for _ in 0..5 {
+            let (id, outcome) = pool.results.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(!outcome.is_err_and(|error| error == "stopped"));
+            completed.push(id);
+        }
+        completed.sort_unstable();
+        assert_eq!(completed, [1, 2, 3, 4, 5]);
     }
 
     #[test]
