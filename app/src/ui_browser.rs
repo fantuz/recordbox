@@ -1875,7 +1875,7 @@ pub fn col_width(app: &App, c: Col) -> f32 {
         // Fixed: three 30 pt cells (reference 10).
         return 90.0;
     }
-    app.prefs.widths.get(&c.key()).copied().unwrap_or(c.width())
+    app.prefs.widths.get(c.key_str()).copied().unwrap_or(c.width())
 }
 
 pub fn view_title(app: &App) -> String {
@@ -2248,7 +2248,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
         let vout = sa.show_rows(ui, rh, n, |ui, range| {
             for i in range {
                 let id = app.list[i];
-                let Some(t) = app.track(id).cloned() else { continue };
+                let Some(t) = app.row_track(id) else { continue };
                 let (rr, resp) = ui.allocate_exact_size(vec2(w, rh), Sense::click_and_drag());
                 let sel = app.selected.contains(&id);
                 // (A selected row keeps rekordbox's fixed blue and white text in Light: `ListViewer::findTextColour`.)
@@ -2607,10 +2607,70 @@ pub fn list_font(app: &App) -> FontId {
     }
 }
 
+/// Preview-cell bars, already placed where the cell was last drawn.
+struct PreviewMesh {
+    /// Hash of the preview data the bars were built from.
+    stamp: u64,
+    mesh: Arc<egui::Mesh>,
+    /// The offset `mesh` is translated by (the bars are built at the origin).
+    at: egui::Vec2,
+}
+
 thread_local! {
-    /// Preview-cell bars by (track, columns, height, colour mode), each with a hash of the
-    /// preview data it was built from.
-    static PREVIEW_MESHES: std::cell::RefCell<HashMap<(i64, usize, u32, u8), (u64, egui::Mesh)>> = std::cell::RefCell::new(HashMap::new());
+    /// Preview-cell bars by (track, columns, height, colour mode).
+    static PREVIEW_MESHES: std::cell::RefCell<HashMap<(i64, usize, u32, u8), PreviewMesh>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The cached bars for `key` at `at`, if they were built from preview data `stamp`. A row that
+/// has not moved shares the cached mesh with the painter. Translate a moved mesh in place
+/// when the cache is its sole owner. Copy on write when a paint command still uses it.
+fn cached_preview_mesh(cache: &mut HashMap<(i64, usize, u32, u8), PreviewMesh>, key: (i64, usize, u32, u8), stamp: u64, at: egui::Vec2) -> Option<Arc<egui::Mesh>> {
+    let e = cache.get_mut(&key).filter(|e| e.stamp == stamp)?;
+    if e.at != at {
+        Arc::make_mut(&mut e.mesh).translate(at - e.at);
+        e.at = at;
+    }
+    Some(Arc::clone(&e.mesh))
+}
+
+#[cfg(test)]
+mod preview_mesh_cache_tests {
+    use super::*;
+
+    fn cache_with_one(at: egui::Vec2) -> HashMap<(i64, usize, u32, u8), PreviewMesh> {
+        let mut bars = crate::ui_kit::Bars::new();
+        bars.column(0.5, -4.0, 0.0, Color32::WHITE);
+        let mut mesh = bars.into_mesh();
+        mesh.translate(at);
+        HashMap::from([((7, 10, 0, 0), PreviewMesh { stamp: 1, mesh: Arc::new(mesh), at })])
+    }
+
+    #[test]
+    fn a_still_row_shares_the_mesh_and_a_moved_row_lands_where_a_fresh_build_would() {
+        let key = (7, 10, 0, 0);
+        let mut cache = cache_with_one(vec2(30.0, 100.0));
+        let first = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 100.0)).unwrap();
+        let again = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 100.0)).unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "an unmoved row must not copy its mesh");
+
+        // An earlier draw still holds the mesh, so moving preserves its old position.
+        let moved = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 115.5)).unwrap();
+        assert!(!Arc::ptr_eq(&first, &moved));
+        assert_eq!(first.vertices[0].pos, cache_with_one(vec2(30.0, 100.0))[&key].mesh.vertices[0].pos);
+        let fresh = cache_with_one(vec2(30.0, 115.5));
+        let expected: Vec<_> = fresh[&key].mesh.vertices.iter().map(|v| v.pos).collect();
+        assert_eq!(moved.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), expected);
+
+        // With no other reference left, a move happens in place.
+        drop((first, again));
+        let ptr = Arc::as_ptr(&moved);
+        drop(moved);
+        let back = cached_preview_mesh(&mut cache, key, 1, vec2(30.0, 100.0)).unwrap();
+        assert_eq!(Arc::as_ptr(&back), ptr);
+
+        // Different preview data is a miss, so the caller rebuilds.
+        assert!(cached_preview_mesh(&mut cache, key, 2, vec2(30.0, 100.0)).is_none());
+    }
 }
 
 pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, row: usize) {
@@ -2642,19 +2702,16 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
             if let Some(pv) = app.previews.get(&t.id) {
                 let n = (x1 - x0).max(1.0) as usize;
                 // The bars of one cell depend only on the stored preview, the cell's size and the
-                // colour mode, so they are built once (as a mesh at the origin) and moved into
-                // place each frame: rebuilding them for every visible row was most of the cost
-                // of drawing the track list.
+                // colour mode. Cache the mesh at the cell's last drawn position.
                 let hh = (r.height() - 6.0).max(4.0);
                 let wave_color = app.prefs.wave_color;
                 let stamp = pv.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
                 let key = (t.id, n, hh.to_bits(), wave_color);
-                let mut mesh = PREVIEW_MESHES.with(|c| {
+                let at = vec2(x0, r.max.y - 2.5);
+                let mesh = PREVIEW_MESHES.with(|c| {
                     let mut c = c.borrow_mut();
-                    if let Some((st, m)) = c.get(&key) {
-                        if *st == stamp {
-                            return m.clone();
-                        }
+                    if let Some(m) = cached_preview_mesh(&mut c, key, stamp, at) {
+                        return m;
                     }
                     // Stored preview: 400 display-level columns of 4 bytes; resample to the cell width.
                     let src: Vec<[u8; 4]> = pv.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
@@ -2700,15 +2757,16 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
                             }
                         }
                     }
-                    let m = bars.into_mesh();
+                    let mut m = bars.into_mesh();
+                    m.translate(at);
+                    let m = Arc::new(m);
                     if c.len() > 4096 {
                         c.clear();
                     }
-                    c.insert(key, (stamp, m.clone()));
+                    c.insert(key, PreviewMesh { stamp, mesh: Arc::clone(&m), at });
                     m
                 });
                 if !mesh.is_empty() {
-                    mesh.translate(vec2(x0, r.max.y - 2.5));
                     p.add(egui::Shape::mesh(mesh));
                 }
                 // Hot cue letters at their positions (as the original's preview shows them).

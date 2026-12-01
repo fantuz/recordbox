@@ -178,8 +178,53 @@ impl Col {
             Col::DateCreated => "Date Created",
         }
     }
+    /// The column's name in saved settings (column widths): the variant name. Borrowed, so
+    /// the track list can look up a width for every cell without allocating.
+    pub fn key_str(self) -> &'static str {
+        match self {
+            Col::Num => "Num",
+            Col::Status => "Status",
+            Col::Preview => "Preview",
+            Col::Artwork => "Artwork",
+            Col::Title => "Title",
+            Col::Artist => "Artist",
+            Col::Album => "Album",
+            Col::Genre => "Genre",
+            Col::Bpm => "Bpm",
+            Col::Rating => "Rating",
+            Col::Time => "Time",
+            Col::Key => "Key",
+            Col::DateAdded => "DateAdded",
+            Col::Color => "Color",
+            Col::Comments => "Comments",
+            Col::Label => "Label",
+            Col::Remixer => "Remixer",
+            Col::OriginalArtist => "OriginalArtist",
+            Col::Composer => "Composer",
+            Col::Year => "Year",
+            Col::Bitrate => "Bitrate",
+            Col::SampleRate => "SampleRate",
+            Col::FileType => "FileType",
+            Col::Size => "Size",
+            Col::Location => "Location",
+            Col::FileName => "FileName",
+            Col::PlayCount => "PlayCount",
+            Col::MixName => "MixName",
+            Col::TrackNumber => "TrackNumber",
+            Col::MyTag => "MyTag",
+            Col::ReleaseDate => "ReleaseDate",
+            Col::AlbumArtist => "AlbumArtist",
+            Col::DiscNumber => "DiscNumber",
+            Col::Bitdepth => "Bitdepth",
+            Col::Grouping => "Grouping",
+            Col::Lyricist => "Lyricist",
+            Col::Message => "Message",
+            Col::HotCue => "HotCue",
+            Col::DateCreated => "DateCreated",
+        }
+    }
     pub fn key(self) -> String {
-        format!("{:?}", self)
+        self.key_str().to_owned()
     }
     pub fn width(self) -> f32 {
         match self {
@@ -1737,6 +1782,7 @@ pub struct App {
     pub list: Vec<i64>,
     pub(crate) list_totals: Option<(u64, String)>,
     pub(crate) track_metadata_revision: u64,
+    row_snapshots: HashMap<i64, Arc<Track>>,
     pub list_dirty: bool,
     pub selected: HashSet<i64>,
     pub anchor: Option<usize>,
@@ -1986,6 +2032,7 @@ impl App {
             list: vec![],
             list_totals: None,
             track_metadata_revision: 0,
+            row_snapshots: HashMap::new(),
             list_dirty: true,
             selected: HashSet::new(),
             anchor: None,
@@ -2610,14 +2657,34 @@ impl App {
     pub fn track(&self, id: i64) -> Option<&Track> {
         self.index.get(&id).map(|i| &self.tracks[*i])
     }
+
+    /// Share visible row data across frames. Each edit evicts only its own row.
+    pub(crate) fn row_track(&mut self, id: i64) -> Option<Arc<Track>> {
+        if let Some(track) = self.row_snapshots.get(&id) {
+            return Some(Arc::clone(track));
+        }
+        let track = Arc::new(self.track(id)?.clone());
+        if self.row_snapshots.len() >= 4096 {
+            self.row_snapshots.clear();
+        }
+        self.row_snapshots.insert(id, Arc::clone(&track));
+        Some(track)
+    }
+
     pub fn track_mut(&mut self, id: i64) -> Option<&mut Track> {
         let i = *self.index.get(&id)?;
         // Metadata dialogs, inline edits, tag reloads and Undo/Redo can update a track
         // without reloading the library. Invalidate before handing out mutable access.
-        self.invalidate_track_metadata();
+        self.bump_track_metadata_revision();
+        self.row_snapshots.remove(&id);
         Some(&mut self.tracks[i])
     }
     pub(crate) fn invalidate_track_metadata(&mut self) {
+        self.bump_track_metadata_revision();
+        self.row_snapshots.clear();
+    }
+
+    fn bump_track_metadata_revision(&mut self) {
         self.collection_categories.clear();
         self.track_metadata_revision = self.track_metadata_revision.wrapping_add(1);
     }
@@ -6012,5 +6079,56 @@ pub fn fmt_time(secs: f64, tenths: bool) -> String {
         format!("{:02}:{:04.1}", m, (r * 10.0).floor() / 10.0)
     } else {
         format!("{:02}:{:02}", m, r.floor() as u64)
+    }
+}
+
+#[cfg(test)]
+mod track_list_cache_tests {
+    use super::{hot_cue_persistence_tests::isolated, App, Track, ALL_COLS};
+    use std::sync::Arc;
+
+    #[test]
+    fn borrowed_keys_match_the_names_saved_widths_use() {
+        // Saved column widths are keyed by the Debug name; the borrowed key must not change them.
+        for c in ALL_COLS {
+            assert_eq!(c.key_str(), format!("{c:?}"));
+            assert_eq!(c.key(), format!("{c:?}"));
+        }
+    }
+
+    #[test]
+    fn row_snapshots_follow_only_the_edited_track_until_reload() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::row_snapshots_follow_only_the_edited_track_until_reload"), |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: false },
+            );
+            let insert = |name: &str| {
+                app.db.insert_track(&Track {
+                    path: dir.join(format!("{name}.wav")).to_string_lossy().into_owned(),
+                    title: name.to_owned(),
+                    ..Default::default()
+                })
+            };
+            let first = insert("First")?;
+            let second = insert("Second")?;
+            assert!(app.reload_tracks());
+
+            let original = app.row_track(first).unwrap();
+            let untouched = app.row_track(second).unwrap();
+            assert!(Arc::ptr_eq(&original, &app.row_track(first).unwrap()));
+
+            app.track_mut(first).unwrap().title = "Edited".into();
+            let edited = app.row_track(first).unwrap();
+            assert_eq!(edited.title, "Edited");
+            assert_eq!(original.title, "First");
+            assert!(Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+
+            assert!(app.reload_tracks());
+            assert_eq!(app.row_track(first).unwrap().title, "First");
+            assert!(!Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+            Ok(())
+        })
     }
 }
