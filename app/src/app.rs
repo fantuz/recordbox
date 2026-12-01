@@ -4414,17 +4414,20 @@ impl App {
 
     /// egui subtracts predicted_dt from nonzero repaint delays. Account for it
     /// so a 30 Hz preference does not request another frame after just 16 ms.
-    pub fn repaint_playback(&self, ctx: &egui::Context) {
-        match self.playback_frame_cap() {
+    pub fn repaint_playback(&self, ctx: &egui::Context) -> u8 {
+        let fps = self.playback_frame_cap();
+        match fps {
             0 => ctx.request_repaint(),
             fps => {
                 let delay = 1.0 / f32::from(fps) + ctx.input(|i| i.predicted_dt);
                 ctx.request_repaint_after_secs(delay);
             }
         }
+        fps
     }
 
-    pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> bool {
+    /// Return transport activity and the scheduled redraw rate for visible decks.
+    pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> (bool, Option<u8>) {
         let running = self.player.transport_running();
         #[cfg(target_os = "linux")]
         {
@@ -4447,7 +4450,7 @@ impl App {
                     }
                     self.pool.set_playback_active(false);
                     ctx.request_repaint();
-                    return false;
+                    return (false, None);
                 }
                 Ok(None) => {}
             }
@@ -4456,17 +4459,18 @@ impl App {
         let perf = self.performance() && running && decks_visible;
         let overruns = if perf { self.player.buffer_load_history().1 } else { 0 };
         self.live_display.observe(perf, overruns, Instant::now());
-        if let Some(hub) = &self.midi.hub {
-            hub.set_playback_fps(if running && decks_visible { self.playback_frame_cap() } else { 0 });
-        }
-        if running {
-            if decks_visible {
-                self.repaint_playback(ctx);
-            } else {
+        let redraw_fps = match (running, decks_visible) {
+            (true, true) => Some(self.repaint_playback(ctx)),
+            (true, false) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                None
             }
+            (false, _) => None,
+        };
+        if let Some(hub) = &self.midi.hub {
+            hub.set_playback_fps(redraw_fps.unwrap_or_default());
         }
-        running
+        (running, redraw_fps)
     }
 
     pub fn playing(&self) -> bool {

@@ -1539,7 +1539,7 @@ pub struct Hub {
     playback_enabled: bool,
     routing: Mutex<Routing>,
     paused_input_names: Mutex<Vec<String>>,
-    output_claims: Mutex<ports::OutputClaims>,
+    scan_ports: Mutex<ports::ScanState>,
     mode_epoch: Arc<AtomicU64>,
     pub devices: Mutex<Vec<Arc<Device>>>,
     pub decks: [Arc<Mutex<PlayState>>; 4],
@@ -1600,7 +1600,7 @@ impl Hub {
             playback_enabled,
             routing: Mutex::new(Routing::default()),
             paused_input_names: Default::default(),
-            output_claims: Default::default(),
+            scan_ports: Default::default(),
             mode_epoch: Arc::default(),
             devices: Mutex::new(vec![]),
             decks,
@@ -1738,7 +1738,7 @@ impl Hub {
     /// Look at the MIDI ports: connect controllers that appeared, drop those that left.
     pub fn scan(self: &Arc<Self>) {
         // One inventory at a time, including ownership of destinations on retiring devices.
-        let Some(mut claims) = self.output_claims.try_lock() else { return };
+        let Some(mut scan) = self.scan_ports.try_lock() else { return };
         let Ok(mut input) = midir::MidiInput::new("recordbox") else { return };
         input.ignore(midir::Ignore::None);
         let ignore = self.ignore.lock().clone();
@@ -1750,6 +1750,7 @@ impl Hub {
         }).collect();
         let visible = ports::Inputs::inspect(ports.iter().filter(|(name, _, _)| ports::allowed_input(name, &ignore, only.as_deref()))
             .map(|(name, id, _)| (name.as_str(), id.as_str())));
+        scan.retries.update_visible(&visible);
         // Exclude MIDI Learn only while publishing the input identity change.
         // Opening or closing a driver and reading the CSVs can take much longer.
         let (mut changed, gone) = {
@@ -1774,11 +1775,25 @@ impl Hub {
         }
         let mut opened = Vec::new();
         for (name, id, port) in &ports {
-            if visible.contains(name, id) && self.device(name).is_none() {
-                if let Some(device) = self.connect(name, id.clone(), port) {
+            if !visible.contains(name, id) || self.device(name).is_some() {
+                continue;
+            }
+            let endpoint = ports::Endpoint { name: name.clone(), id: id.clone() };
+            if !scan.retries.ready(&endpoint, Instant::now()) {
+                continue;
+            }
+            match self.connect(name, id.clone(), port) {
+                Ok(device) => {
+                    scan.retries.clear(&endpoint);
                     opened.push(device);
                     changed = true;
                 }
+                Err(ports::OpenInputError::Busy) => {
+                    if scan.retries.busy(endpoint, Instant::now()) {
+                        trace::record(|| format!("PORT [{name}] input busy (id {id}); retrying"));
+                    }
+                }
+                Err(ports::OpenInputError::Unavailable) => scan.retries.clear(&endpoint),
             }
         }
         if changed {
@@ -1795,11 +1810,11 @@ impl Hub {
                 for device in devices {
                     let target = inputs.iter().position(|n| n == &device.name).and_then(|i| pairs[i])
                         .map(|i| (&outputs[i].0, &outputs[i].1));
-                    device.follow_output(target, &mut claims);
+                    device.follow_output(target, &mut scan.outputs);
                 }
             }
         } else {
-            for device in devices { device.follow_output(None, &mut claims); }
+            for device in devices { device.follow_output(None, &mut scan.outputs); }
         }
         for dev in opened {
             let summary = dev.mapping_summary();
@@ -1809,26 +1824,32 @@ impl Hub {
         }
     }
 
-    fn connect(self: &Arc<Self>, name: &str, input_id: String, port: &midir::MidiInputPort) -> Option<Arc<Device>> {
-        let (map, source) = self.load_map_source(name);
-        let dev = Device::mapped(name, input_id, map, source.factory.is_some(), Some(source));
-        // The callback only queues; the worker does the rest.
+    fn connect(self: &Arc<Self>, name: &str, input_id: String, port: &midir::MidiInputPort) -> Result<Arc<Device>, ports::OpenInputError> {
+        // Open before reading mapping files. A busy port may remain visible indefinitely.
         let (tx, rx) = crossbeam_channel::unbounded();
-        let device_epoch = dev.input_epoch.clone();
+        let accepting = Arc::new(std::sync::OnceLock::<Arc<AtomicU64>>::new());
+        let callback_epoch = accepting.clone();
         let mode_epoch = self.mode_epoch.clone();
-        let mut input = midir::MidiInput::new("recordbox").ok()?;
+        let mut input = midir::MidiInput::new("recordbox").map_err(|_| ports::OpenInputError::Unavailable)?;
         input.ignore(midir::Ignore::None);
         let conn = input.connect(port, "recordbox-in", move |t, msg, _| {
+            // The driver can call back during mapping I/O. Start delivery when the
+            // worker and its mapping are ready, using the same epoch as MIDI Learn.
+            let Some(device_epoch) = callback_epoch.get() else { return };
             // Only channel messages with two data bytes can address a mapping or be learned.
             if let &[status @ 0x80..=0xef, data1, data2] = msg {
                 let _ = tx.send((t, [status, data1, data2], mode_epoch.load(Relaxed), device_epoch.load(Relaxed)));
             }
-        }, ()).ok()?;
+        }, ()).map_err(|error| ports::OpenInputError::from_driver(error.kind()))?;
+        let (map, source) = self.load_map_source(name);
+        let dev = Device::mapped(name, input_id, map, source.factory.is_some(), Some(source));
         *dev.in_conn.lock() = Some(conn);
         let (h, d) = (self.clone(), dev.clone());
-        std::thread::Builder::new().name(format!("midi-in {name}")).spawn(move || h.run_input(d, rx)).ok()?;
+        std::thread::Builder::new().name(format!("midi-in {name}")).spawn(move || h.run_input(d, rx))
+            .map_err(|_| ports::OpenInputError::Unavailable)?;
         self.devices.lock().push(dev.clone());
-        Some(dev)
+        let _ = accepting.set(dev.input_epoch.clone());
+        Ok(dev)
     }
 
     /// The worker of a port (rekordbox's `DeviceMidi::run`).
@@ -1876,7 +1897,7 @@ impl Hub {
                 let row = event.and_then(|ev| map.inputs.get(ev.entry)?.as_ref().map(|i| &i.e));
                 let name = row.map(|r| r.name.as_str()).unwrap_or("no decoded event");
                 let deck = row.map(|r| r.deck).unwrap_or_default();
-                format!("IN [{}] {status:02X} {key:02X} {value:02X} -> {name} deck {deck}", dev.name)
+                format!("IN [{}] {status:02X} {key:02X} {value:02X} -> {name} deck {deck} backend_ms={t_ms:.3}", dev.name)
             });
             let rx3 = rx3_controls::Transition::from_wire(&map, msg, event);
             let peer = event.and_then(|event| map.dual_event(&event));

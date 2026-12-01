@@ -560,7 +560,7 @@ impl eframe::App for Gui {
         // the detached library (or another application) is in front.
         let decks_drawable =
             decks_drawable_for_transport(decks_visible, ctx.input(|i| i.viewport().minimized));
-        let transport_running = app.update_transport(ctx, decks_drawable);
+        let (transport_running, playback_redraw_fps) = app.update_transport(ctx, decks_drawable);
         // Preferences rows of other files' features take effect (prefs_bridge.rs).
         if app.dialogs.prefs_open || app.ctx.cumulative_pass_nr() < 3 {
             app.prefs_bridge();
@@ -597,6 +597,7 @@ impl eframe::App for Gui {
                 audio_callback_frames: output.as_ref().and_then(|o| o.callback_frames),
                 audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
                 analysis_saves,
+                playback_redraw_fps,
             });
         }
 
