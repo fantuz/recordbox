@@ -157,6 +157,7 @@ mod vocal_rb;
 #[cfg(all(test, target_os = "macos"))]
 mod vocal_rb_mp3;
 mod vocal_rb_net;
+mod wave_drag;
 
 use app::App;
 
@@ -507,6 +508,7 @@ impl eframe::App for Gui {
                 draw_players(app);
             }
         }
+        wave_drag::release_hidden_decks(app);
         let library_id = DetachedLibrary::id();
         if let Some(window) = &mut app.library_window {
             window.fit_decks(ctx, deck_height);

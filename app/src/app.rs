@@ -1550,7 +1550,7 @@ pub struct Deck {
     pub taps: Vec<Instant>,
     pub ctrl_tab: u8,
     pub panel_tab: u8,
-    pub drag_origin: Option<(f32, f64)>,
+    pub(crate) wave_drag: Option<crate::wave_drag::Drag>,
     /// A cue marker being dragged on the zoomed waveform: its id, the cues before the drag
     /// (for Undo and Esc) and where on the marker it was grabbed (seconds after its start).
     pub cue_drag: Option<(i64, Vec<Cue>, f64)>,
@@ -1593,7 +1593,7 @@ impl Default for Deck {
             taps: vec![],
             ctrl_tab: 0,
             panel_tab: 0,
-            drag_origin: None,
+            wave_drag: None,
             cue_drag: None,
             detail_map: None,
             editing_comment: None,
@@ -4539,6 +4539,11 @@ impl App {
             (old_pos, old_gain, s.audio.take(), s.metronome.take())
         };
         drop((previous_audio, previous_metronome));
+        // A replaced track can be restored after a load failure. Clear its waveform drag
+        // before storing the deck backup.
+        if self.deck.wave_drag.take().is_some() {
+            self.deck.x.dk.jog = crate::deck::Jog::None;
+        }
         self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
         let ctrl = self.deck.ctrl_tab;
         let panel = self.deck.panel_tab;

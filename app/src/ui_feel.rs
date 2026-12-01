@@ -705,6 +705,10 @@ thread_local! {
 /// once; a paused deck is drawn at exactly its position.
 pub fn shown_pos(app: &App) -> f64 {
     let key = std::sync::Arc::as_ptr(&app.player.state) as usize;
+    if let Some(drag) = &app.deck.wave_drag {
+        POS.with(|p| p.borrow_mut().retain(|(k, _)| *k != key));
+        return drag.position;
+    }
     let (real, playing) = {
         let player = app.player.state.lock();
         let real = player.audio.as_ref().map_or(0.0, |audio| player.pos / f64::from(audio.sr));

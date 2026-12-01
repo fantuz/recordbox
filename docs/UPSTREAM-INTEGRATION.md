@@ -37,6 +37,10 @@ On a Linux machine with an ALSA sequencer, developers can run the native round-t
 
 Symphonia 0.5.5 can miss a short final FLAC frame when trailing bytes follow it. A full decode that falls short of the STREAMINFO sample count checks the last 4 MiB for the missing frames, validates them, and passes them through the original decoder and its sample budget. [Upstream reader](https://github.com/adamsardo/recordbox/blob/fcffc8d3733f7eba0f1545344d36b99572e2800d/app/src/analysis/rb_reader.rs) · [#70](https://github.com/fantuz/recordbox/issues/70)
 
+## Waveform scratching from fcffc8d
+
+Dragging an enlarged waveform in PERFORMANCE holds the playing deck with the platter engine. The displayed position follows the pointer in both orientations. A paused deck seeks under the pointer, and release applies the existing cue quantization. The deck releases its drag on focus loss, a hidden waveform or track replacement. Waveform scale follows the current zoom settings. [Upstream waveform drag](https://github.com/adamsardo/recordbox/blob/fcffc8d3733f7eba0f1545344d36b99572e2800d/app/src/wave_drag.rs) · [#69](https://github.com/fantuz/recordbox/issues/69)
+
 ## Optional beat model from 4b4756e
 
 This follow-up to 0.9.1 updates the **Use installed beat grid model** option. It adds another pass over irregular beat intervals, including half-beat errors and sections that could otherwise be interpreted at half, double, two-thirds or one-and-a-half times the reference tempo. It also follows the reference CPU network’s rounding more closely. The chosen ordinary estimator still supplies a grid when the optional model is missing or cannot produce a supported result. [Upstream revision](https://github.com/adamsardo/recordbox/commit/4b4756e6a015da6c155063667279f995d3435482) · [Beat analysis settings](PLAYBACK-PERFORMANCE.md#high-precision-beat-grids)

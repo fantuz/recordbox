@@ -1529,7 +1529,7 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
             }
         }
     }
-    if resp.drag_started() {
+    if resp.drag_started_by(egui::PointerButton::Primary) {
         let pp = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
         let adj = app.deck.x.loop_adjust;
         if adj != 0 && app.loop_active().is_some() {
@@ -1539,7 +1539,7 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
             let start = app.deck.cues.iter().find(|c| c.id == id).map(|c| c.start).unwrap_or(0.0);
             app.deck.cue_drag = Some((id, app.deck.cues.clone(), t_of(pp.y) - start));
         } else {
-            app.deck.drag_origin = Some((pp.map(|p| p.y).unwrap_or(cy), app.pos()));
+            crate::wave_drag::start(app, resp.id, pp.map_or(cy, |p| p.y));
         }
     }
     if let Some((id, _, grab)) = app.deck.cue_drag.clone() {
@@ -1564,20 +1564,8 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
         if resp.drag_stopped() || !resp.dragged() {
             app.deck.x.adjust_drag = None;
         }
-    } else if resp.dragged() {
-        if let (Some((y0, p0)), Some(pp)) = (app.deck.drag_origin, resp.interact_pointer_pos()) {
-            let t = p0 - (pp.y - y0) as f64 / transport_pps;
-            app.deck.x.scrub += t.clamp(0.0, dur.max(0.0)) - app.pos();
-            app.seek(t);
-        }
-    }
-    if resp.drag_stopped() && app.deck.drag_origin.is_some() {
-        app.deck.drag_origin = None;
-        if !app.playing() {
-            let q = app.quantized(app.pos());
-            app.deck.cue_point = q;
-            app.seek(q);
-        }
+    } else {
+        crate::wave_drag::update(app, &resp, |p| p.y, transport_pps);
     }
     if resp.hovered() {
         let (scroll, zoom_mod) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.command || i.modifiers.ctrl));
