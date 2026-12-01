@@ -873,8 +873,8 @@ impl App {
 
     /// Would adding `ids` to `pl` add tracks it already has? Then the question is put to the
     /// user and true is returned (nothing added yet).
-    pub fn dup_pending(&mut self, pl: i64, ids: &[i64]) -> bool {
-        let cur: HashSet<i64> = self.db.playlist_tracks(pl).unwrap_or_default().into_iter().collect();
+    pub fn dup_pending(&mut self, pl: i64, ids: &[i64], current: &[i64]) -> bool {
+        let cur: HashSet<i64> = current.iter().copied().collect();
         if ids.iter().any(|i| cur.contains(i)) {
             self.ext.dup_confirm = Some((pl, ids.to_vec()));
             true
@@ -888,7 +888,8 @@ impl App {
         let ids: Vec<i64> = if add_duplicates {
             ids
         } else {
-            let cur: HashSet<i64> = self.db.playlist_tracks(pl).unwrap_or_default().into_iter().collect();
+            let Some(current) = self.playlist_tracks_for_edit(pl) else { return };
+            let cur: HashSet<i64> = current.into_iter().collect();
             ids.into_iter().filter(|i| !cur.contains(i)).collect()
         };
         if ids.is_empty() {

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const QUEUE_LIMIT: usize = 1024;
 const SUMMARY_LIMIT: usize = 100_000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows";
+const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz";
 
 #[derive(Default)]
 pub struct FrameStats {
@@ -33,6 +33,9 @@ pub struct Frame {
     pub locks: [u64; 5],
     pub over_budget: u64,
     pub audio_load_pct: Option<f32>,
+    pub audio_requested_frames: Option<u32>,
+    pub audio_callback_frames: Option<u32>,
+    pub audio_sample_rate_hz: Option<u32>,
 }
 
 struct Capture {
@@ -249,9 +252,10 @@ impl Row {
         let step = step.replace('"', "\"\"");
         let [contended, timeouts, deck, sampler, rack] = self.lock_deltas;
         let ms = |value: Option<f32>| value.map(|v| format!("{v:.3}")).unwrap_or_default();
+        let count = |value: Option<u32>| value.map(|v| v.to_string()).unwrap_or_default();
         writeln!(
             out,
-            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{}",
+            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             self.elapsed_s,
             ms(self.interval_ms),
             self.frame.update_ms,
@@ -271,6 +275,9 @@ impl Row {
                 .map(|p| format!("{p:.1}"))
                 .unwrap_or_default(),
             self.skipped,
+            count(self.frame.audio_requested_frames),
+            count(self.frame.audio_callback_frames),
+            count(self.frame.audio_sample_rate_hz),
         )
     }
 }
@@ -307,6 +314,9 @@ mod tests {
             locks: [10, 5, 3, 1, 1],
             over_budget: 7,
             audio_load_pct: Some(45.2),
+            audio_requested_frames: Some(256),
+            audio_callback_frames: Some(480),
+            audio_sample_rate_hz: Some(48_000),
         }
     }
 
@@ -342,7 +352,7 @@ mod tests {
         row.write(&mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(r#""step(a, ""b"")""#));
-        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1\n"));
+        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000\n"));
     }
 
     #[test]

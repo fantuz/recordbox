@@ -26,7 +26,7 @@ fn deck_load_prefers_native_waveforms_and_vocals_with_local_fallback() -> anyhow
         let id = app.db.insert_track(&Track { path: path.into(), duration: 1.0, analyzed: 1, ..Default::default() })?;
         app.db.save_vocal(id, &[3, 4])?;
         let base = dir.join("ANLZ0000");
-        app.db.set_setting_checked("rb_anlz", &serde_json::to_string(&HashMap::from([(path, &base)]))?)?;
+        app.db.set_rb_analysis_base(path, Some(&base))?;
         let overrides = crate::export::anlz::Overrides { sections: Default::default(), grid_same: false,
             pssi: None, device: Default::default(), pvdi: Some(crate::export::anlz::pvdi(&[0, 1, 2])) };
         let native = crate::export::anlz::build_with("/Contents/native-tone.wav", &[], &Waveform::default(), &[], samples as u64, 44_100, Some(&overrides));
@@ -77,7 +77,7 @@ fn changed_grid_replaces_native_and_pending_phrases_but_preserves_a_dj_edit() ->
         let base = dir.join("ANLZ0000");
         std::fs::write(base.with_extension("DAT"), native.dat)?;
         std::fs::write(base.with_extension("EXT"), native.ext)?;
-        app.db.set_setting_checked("rb_anlz", &serde_json::to_string(&HashMap::from([(path, base)]))?)?;
+        app.db.set_rb_analysis_base(path, Some(&base))?;
         app.start_deck_phrases(audio, Db::rb_analysis_base);
         wait_for_phrases(&mut app);
         assert_eq!(app.deck.phrases.as_ref(), Some(&source));

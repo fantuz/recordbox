@@ -138,6 +138,13 @@ pub struct MasterLift {
     pub gain: f32,
 }
 
+impl MasterLift {
+    /// Restore one deck's controls immediately before the callback releases its lock.
+    pub(crate) fn restore_deck(&self, index: usize, state: &mut crate::audio::PlayState) {
+        (state.volume, state.muted) = self.saved[index];
+    }
+}
+
 pub fn lift_master(decks: &mut [Option<parking_lot::MutexGuard<'_, crate::audio::PlayState>>; 4]) -> MasterLift {
     let mut lift = MasterLift { saved: [(1.0, false); 4], gain: f32::NAN };
     for (i, g) in decks.iter_mut().enumerate() {
@@ -154,14 +161,6 @@ pub fn lift_master(decks: &mut [Option<parking_lot::MutexGuard<'_, crate::audio:
         lift.gain = 1.0;
     }
     lift
-}
-
-pub fn restore_master(decks: &mut [Option<parking_lot::MutexGuard<'_, crate::audio::PlayState>>; 4], lift: MasterLift) {
-    for (i, g) in decks.iter_mut().enumerate() {
-        if let Some(s) = g.as_deref_mut() {
-            (s.volume, s.muted) = lift.saved[i];
-        }
-    }
 }
 
 /// The audio callback's REC tap, then the master volume.
@@ -1701,7 +1700,10 @@ mod tests {
         let lift = lift_master(&mut guards);
         assert_eq!(lift.gain, 0.25);
         assert!(guards.iter().flatten().all(|g| g.volume == 1.0 && !g.muted), "the decks render at full level");
-        restore_master(&mut guards, lift);
+        lift.restore_deck(0, guards[0].as_deref_mut().unwrap());
+        assert!(!guards[1].as_ref().unwrap().muted, "the next deck is still lifted");
+        lift.restore_deck(1, guards[1].as_deref_mut().unwrap());
+        lift.restore_deck(3, guards[3].as_deref_mut().unwrap());
         assert_eq!((guards[0].as_ref().unwrap().volume, guards[1].as_ref().unwrap().muted), (0.25, true));
         let mut out = [1.0f32, -1.0];
         tap(&mut out, 2, 44100, lift);

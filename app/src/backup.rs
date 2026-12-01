@@ -572,6 +572,34 @@ mod tests {
     }
 
     #[test]
+    fn restore_migrates_legacy_analysis_paths_on_the_staged_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let artwork = root.join("artwork");
+        std::fs::create_dir(&artwork)?;
+        let source = root.join("old-library.db");
+        let legacy = r#"{"song.mp3":"ANLZ0000"}"#;
+        {
+            let db = crate::db::Db::open(&source)?;
+            db.set_setting_checked("rb_anlz", legacy)?;
+            db.conn.execute_batch("DROP TABLE rb_anlz; PRAGMA user_version=4;")?;
+        }
+
+        let archive = root.join("old-library.zip");
+        let never_cancel = AtomicBool::new(false);
+        write_backup(&source, &artwork, &archive, false, &|_, _, _| {}, &never_cancel)?;
+        let staged = stage_restore(&archive, &root.join("work"), &artwork, false, &|_, _, _| {}, &never_cancel)?;
+        let mut active = crate::db::Db::open(&root.join("active.db"))?;
+        assert!(active.rb_analysis_base("song.mp3").is_none());
+        apply_restore(&mut active.conn, &staged, &root.join("safety"))?;
+
+        assert_eq!(active.rb_analysis_base("song.mp3").as_deref(), Some(Path::new("ANLZ0000")));
+        assert_eq!(active.setting("rb_anlz"), None);
+        assert_eq!(read_manifest(&archive)?.schema, 4);
+        Ok(())
+    }
+
+    #[test]
     fn mismatched_zip_headers_are_refused_before_restore_writes() {
         let d = dir("mismatched_headers");
         let art = d.join("artwork");

@@ -91,12 +91,7 @@ pub(super) fn protections(db: &Db) -> Result<Protections> {
     }
     // A user can re-import the audio after removing a native track. The ANLZ map
     // and the sync exclusion list may still hold its path across the row-ID change.
-    let mut native_paths = HashSet::new();
-    if let Some(json) = db.setting_checked("rb_anlz")? {
-        let anlz: std::collections::HashMap<String, String> =
-            serde_json::from_str(&json).context("Cannot verify the saved native analysis paths")?;
-        native_paths.extend(anlz.keys().map(|p| slot_path(p)));
-    }
+    let mut native_paths: HashSet<_> = db.rb_analysis_paths()?.iter().map(|p| slot_path(p)).collect();
     if let Some(json) = db.setting_checked("rb_removed_paths")? {
         let removed: Vec<String> =
             serde_json::from_str(&json).context("Cannot verify the native sync exclusions")?;
@@ -321,7 +316,7 @@ mod tests {
             .unwrap();
         let raw = db.insert_local_file(&track("fresh.mp3")).unwrap();
         let linked = db.insert_local_file(&track("prior-db-id.mp3")).unwrap();
-        db.set_setting_checked("rb_anlz", r#"{"PRIOR-DB-ID.MP3":"ANLZ0000"}"#)
+        db.set_rb_analysis_base("PRIOR-DB-ID.MP3", Some(Path::new("ANLZ0000")))
             .unwrap();
         let edit = db.insert_local_file(&track("renamed.mp3")).unwrap();
         let matched = db.insert_local_file(&track("native.mp3")).unwrap();

@@ -289,18 +289,62 @@ fn undoing_the_first_hot_cue_during_analysis_preserves_the_empty_slot() -> Resul
 }
 
 #[test]
-fn rejected_automatic_cues_do_not_appear_on_decks_or_in_the_browser() -> Result<()> {
-    isolated(concat!(module_path!(), "::rejected_automatic_cues_do_not_appear_on_decks_or_in_the_browser"), |profile| {
+fn failed_analysis_save_rolls_back_database_and_keeps_decks_unchanged() -> Result<()> {
+    isolated(concat!(module_path!(), "::failed_analysis_save_rolls_back_database_and_keeps_decks_unchanged"), |profile| {
         let mut app = open_app();
         app.prefs.auto_first_downbeat_cue = true;
         app.prefs.memory_cue_first_beat = true;
         let id = add_track(&mut app, &profile.join("rejected.wav"))?;
         load_both_decks(&mut app, id);
-        app.db.conn.execute_batch(
-            "CREATE TEMP TRIGGER reject_automatic_cue BEFORE INSERT ON cues BEGIN SELECT RAISE(ABORT, 'test rejection'); END;",
-        )?;
+        let old_grid = app.deck_of(0).grid.clone();
+        app.db.set_analysis_status(id, 0)?;
+        app.analysis_previous_status.insert(id, 0);
         app.track_mut(id).unwrap().analyzed = 3;
-        assert!(complete_first_analysis(&mut app, id)?.is_empty());
+        // Fail the last write, after both automatic cues and the measured data have been written.
+        app.db.conn.execute_batch(
+            "CREATE TEMP TRIGGER reject_analysis_metadata BEFORE UPDATE OF analyzed ON tracks
+             WHEN NEW.analyzed=1 BEGIN SELECT RAISE(ABORT, 'test rejection'); END;",
+        )?;
+        let make_result = || AnalysisResult {
+            duration: 7.0,
+            raw_samples: 308_700,
+            sample_rate: 44_100,
+            bpm: 120.0,
+            grid: Some(BeatGrid::constant(0.25, 120.0, 1)),
+            key: 5,
+            wave: Waveform { frames: vec![[7; 8]; 1_200] },
+            gain_db: -1.0,
+            peak: 0.5,
+            vocal: Some(vec![1, 4, 2]),
+        };
+        app.apply_analysis(id, Ok(make_result()));
+        assert!(app.db.conn.is_autocommit());
+        assert_eq!(app.db.track(id).unwrap().analyzed, 0);
+        assert_eq!(app.track(id).unwrap().analyzed, 0);
+        assert_eq!(app.db.track(id).unwrap().duration, 8.0);
+        assert_eq!(app.track(id).unwrap().duration, 8.0);
+        assert!(!app.db.has_wave(id)?);
+        assert!(app.db.grid(id).is_none());
+        assert!(app.db.peak(id).is_none());
+        assert!(app.db.vocal(id).is_none());
+        assert!(!app.db.media_stamps().contains_key(&id));
+        assert!(!app.previews.contains_key(&id));
+        assert_track_cues(&app, id, &[])?;
+        for n in [0, 1] {
+            assert!(app.deck_of(n).wave.is_none());
+            assert_eq!(app.deck_of(n).grid, old_grid);
+        }
+        assert!(app.toasts.iter().any(|toast| toast.error && toast.text.contains("test rejection")));
+
+        app.db.conn.execute_batch("DROP TRIGGER reject_analysis_metadata")?;
+        app.apply_analysis(id, Ok(make_result()));
+        assert_eq!(app.db.track(id).unwrap().analyzed, 1);
+        assert_eq!(app.track(id).unwrap().duration, 7.0);
+        assert!(app.db.has_wave(id)?);
+        assert!(app.previews.contains_key(&id));
+        let cues = app.db.cues(id)?;
+        assert_eq!(cues.len(), 2);
+        assert_track_cues(&app, id, &cues)?;
         Ok(())
     })
 }

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod explorer_io;
+
 /// Track list row pitch, as measured in the original (15 pt).
 pub const ROW_H: f32 = 15.0;
 /// Text size of the track list's title bar and column headers.
@@ -1535,29 +1537,36 @@ fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &Path, depth: usi
     let ps = path.to_string_lossy().to_string();
     let sel = app.view == View::Explorer(ps.clone());
     let r = tree_row(ui, depth, name, None, sel, if open { TreeIcon::FolderOpen } else { TreeIcon::FolderClosed }, 15.0);
-    if r.clicked() {
-        ui.ctx().data_mut(|d| d.insert_temp(key, !open || !sel));
+    let open = if r.clicked() {
+        let expanded = !open || !sel;
+        ui.ctx().data_mut(|d| d.insert_temp(key, expanded));
         app.set_view(View::Explorer(ps));
-    }
+        expanded
+    } else {
+        open
+    };
+    let selected = sel || r.clicked();
+    r.context_menu(|ui| {
+        if ui.button("Refresh folder").clicked() {
+            explorer_io::refresh(ui.ctx(), path, selected);
+            ui.close_menu();
+        }
+    });
     if open && depth < 14 {
-        // Subfolder listings are cached for five seconds instead of read every frame.
-        let ck = egui::Id::new(("exp_dirs", path.to_string_lossy().to_string()));
-        let now = ui.input(|i| i.time);
-        let cached: Option<(f64, Arc<[PathBuf]>)> = ui.ctx().data(|d| d.get_temp(ck));
-        let dirs_ = match cached {
-            Some((t, v)) if now - t < 5.0 => v,
-            _ => {
-                let mut v: Vec<PathBuf> = std::fs::read_dir(path)
-                    .map(|rd| rd.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path()).filter(|p| !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true)).collect())
-                    .unwrap_or_default();
-                v.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-                let v: Arc<[_]> = v.into();
-                ui.ctx().data_mut(|d| d.insert_temp(ck, (now, Arc::clone(&v))));
-                v
-            }
-        };
-        {
-            for d in dirs_.iter().take(500) {
+        let listing = explorer_io::folders(ui.ctx(), path, selected);
+        if let Some(error) = &listing.error {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0 * (depth + 1) as f32);
+                ui.label(RichText::new("Could not read folder").color(DIM)).on_hover_text(error.as_ref());
+            });
+        } else if listing.entries.is_none() {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0 * (depth + 1) as f32);
+                ui.label(RichText::new("Reading folder…").color(DIM));
+            });
+        }
+        if let Some(dirs) = listing.entries {
+            for d in dirs.iter().take(500) {
                 let n = d.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 explorer_node(app, ui, &n, d, depth + 1);
             }
@@ -1625,25 +1634,13 @@ mod explorer_cache_tests {
 /// in the collection yet); "Import" adds the selection or the whole folder.
 fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
     let r = ui.max_rect();
-    // The folder listing is cached for two seconds rather than read on every frame.
-    let cache_key = egui::Id::new(("explorer_files", dir.to_string()));
-    let cached: Option<(f64, Arc<[(PathBuf, u64)]>)> = ui.ctx().data(|d| d.get_temp(cache_key));
-    let now = ui.input(|i| i.time);
-    let files = match cached {
-        Some((t, v)) if now - t < 2.0 => v,
-        _ => {
-            let mut v: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
-                .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && is_audio(p)).map(|p| { let n = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0); (p, n) }).collect())
-                .unwrap_or_default();
-            v.sort_by_key(|p| p.0.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-            let v: Arc<[_]> = v.into();
-            ui.ctx().data_mut(|d| d.insert_temp(cache_key, (now, Arc::clone(&v))));
-            v
-        }
-    };
+    let path = Path::new(dir);
+    let listing = explorer_io::files(ui.ctx(), path);
+    let files = listing.entries.as_deref().unwrap_or_default();
     let bar = Rect::from_min_size(r.min, vec2(r.width(), 24.0));
+    let title = listing.entries.as_ref().map_or_else(|| dir.to_owned(), |files| format!("{dir} ({} files)", files.len()));
     ui.painter().rect_filled(bar, 0.0, BG2);
-    ui.painter().text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, format!("{} ({} files)", dir, files.len()), rb(12.0), WHITE.c());
+    ui.painter().text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, title, rb(12.0), WHITE.c());
     let ib = Rect::from_min_max(pos2(bar.max.x - 150.0, bar.min.y + 2.0), pos2(bar.max.x - 8.0, bar.max.y - 2.0));
     if !files.is_empty() && ui.put(ib, egui::Button::new(RichText::new("Import this folder").size(11.5))).clicked() {
         let pl = app.is_manual_playlist();
@@ -1658,9 +1655,19 @@ fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
         body.painter().text(pos2(x, hdr.center().y), Align2::LEFT_CENTER, c, rb(11.0), WHITE.c());
         x += w;
     }
-    if files.is_empty() {
+    if let Some(error) = &listing.error {
+        body.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Could not read folder: {error}")).color(DIM));
+            if ui.button("Retry").clicked() {
+                explorer_io::refresh(ui.ctx(), path, true);
+            }
+        });
+    } else if files.is_empty() {
         body.add_space(20.0);
-        body.label(RichText::new("No audio files in this folder.").color(DIM));
+        let status = if listing.entries.is_none() { "Reading folder…" } else { "No audio files in this folder." };
+        body.label(RichText::new(status).color(DIM));
+    }
+    if files.is_empty() {
         return;
     }
     let in_collection = explorer_collection_paths(ui.ctx(), app.track_metadata_revision, &app.tracks);

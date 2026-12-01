@@ -8,7 +8,7 @@
 //! - `wave_half`: the enlarged and overview waveforms in ui_player.rs.
 //! - `color_names`: every colour menu, through `Prefs::color_name`; the device colour table.
 //! - `use_recordbox_estimator`, `refine_beatgrid_transients`, `use_installed_beatgrid_model`, `analysis_mode`: the beat grid analysis settings.
-//! - `memory_cue_first_beat`: `App::apply_analysis` calls `memory_cue_at_first_beat`.
+//! - `memory_cue_first_beat`: applied when saving first-time analysis in app.rs.
 //! - `audio_buffer`, `audio_rate`, `audio_channel`: the output stream (audio.rs).
 //! - `device_bg_color`, `delete_history_after_import`: the USB code.
 //! - `hot_cue_auto_load_on_import`: `App::poll_import`.
@@ -492,20 +492,6 @@ pub fn sync_mytag_comments(app: &mut App, ids: &[i64]) {
             app.save_track_quiet(*id);
         }
     }
-}
-
-// ------------------------------------------------------------------ CUE Analysis
-
-/// "Set Memory Cue at the first beat of track when analyzing": for a track that has no
-/// memory cue yet.
-pub fn memory_cue_at_first_beat(app: &App, id: i64, grid: &BeatGrid) -> bool {
-    let dur = app.track(id).map(|t| t.duration).unwrap_or(0.0).max(1.0);
-    let Some(first) = grid.beats(dur).first().map(|b| b.time) else { return false };
-    if !app.db.cues(id).is_ok_and(|cues| cues.iter().all(|c| c.kind != CueKind::Memory)) {
-        return false;
-    }
-    let c = Cue { id: 0, track_id: id, kind: CueKind::Memory, slot: -1, start: first.max(0.0), end: None, color: 0, comment: String::new(), active_loop: false };
-    app.db.save_cue(&c).is_ok()
 }
 
 // ------------------------------------------------------------------ audio output

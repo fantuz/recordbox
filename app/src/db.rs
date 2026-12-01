@@ -6,7 +6,7 @@ use crate::audio::{mp3_timeline, Mp3Timeline};
 use crate::smart::SmartRule;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 mod track_ids;
 pub(crate) use track_ids::visit_derived_links;
 
@@ -130,8 +130,41 @@ pub struct Db {
 const TRACK_COLS: &str = "id,path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text";
 
 /// Library schema version (SQLite user_version). Version 0 is a library from before
-/// versioning. Version 4 records the origin of new direct file imports for cleanup review.
-pub const SCHEMA_VERSION: i64 = 4;
+/// versioning. Version 5 indexes imported analysis paths by audio path.
+pub const SCHEMA_VERSION: i64 = 5;
+
+enum LegacyAnalysisMap {
+    Missing,
+    Paths(std::collections::BTreeMap<String, String>),
+    Malformed,
+}
+
+const UNVERIFIED_ANALYSIS_PATHS: &str = "Cannot verify saved native analysis paths because the legacy analysis map is unreadable";
+
+fn legacy_analysis_map(conn: &Connection) -> rusqlite::Result<LegacyAnalysisMap> {
+    use rusqlite::types::ValueRef;
+    let row = conn.query_row("SELECT value FROM settings WHERE key='rb_anlz'", [], |r| {
+        Ok(match r.get_ref(0)? {
+            ValueRef::Text(json) => serde_json::from_slice(json).map_or(LegacyAnalysisMap::Malformed, LegacyAnalysisMap::Paths),
+            _ => LegacyAnalysisMap::Malformed,
+        })
+    }).optional()?;
+    Ok(row.unwrap_or(LegacyAnalysisMap::Missing))
+}
+
+fn migrate_rb_analysis_paths(conn: &Connection) -> Result<()> {
+    let LegacyAnalysisMap::Paths(paths) = legacy_analysis_map(conn)? else {
+        // Let the library open and keep the unreadable source intact. Cleanup still requires
+        // proof that no native analysis path is attached to a candidate track.
+        return Ok(());
+    };
+    let mut insert = conn.prepare("INSERT INTO rb_anlz(path,base) VALUES(?1,?2) ON CONFLICT(path) DO NOTHING")?;
+    for (path, base) in paths {
+        insert.execute(params![path, base])?;
+    }
+    conn.execute("DELETE FROM settings WHERE key='rb_anlz'", [])?;
+    Ok(())
+}
 
 impl Db {
     /// The main database attached to this connection (including a custom library directory).
@@ -245,7 +278,9 @@ impl Db {
                 "CREATE TABLE IF NOT EXISTS direct_file_imports(
                     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE);
                  CREATE TRIGGER IF NOT EXISTS protect_changed_import AFTER UPDATE ON tracks
-                 BEGIN DELETE FROM direct_file_imports WHERE track_id=OLD.id; END;"
+                 BEGIN DELETE FROM direct_file_imports WHERE track_id=OLD.id; END;
+                 CREATE TABLE IF NOT EXISTS rb_anlz(
+                    path TEXT PRIMARY KEY, base TEXT NOT NULL) WITHOUT ROWID;"
             )?;
             if conn.prepare("SELECT raw_samples FROM tracks LIMIT 0").is_err() {
                 conn.execute_batch("ALTER TABLE tracks ADD COLUMN raw_samples INTEGER DEFAULT 0;")?;
@@ -260,6 +295,10 @@ impl Db {
             }
             if timeline == Mp3Timeline::Rekordbox {
                 conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES('mp3_timeline', ?1)", [timeline.name()])?;
+            }
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version < 5 {
+                migrate_rb_analysis_paths(&conn)?;
             }
             track_ids::initialize(&conn)?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -307,12 +346,41 @@ impl Db {
     pub fn setting_checked(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional()
     }
-    /// Resolve one imported track without materializing the entire analysis-path map in Rust.
+    /// Resolve one imported track through the analysis path index.
     pub(crate) fn rb_analysis_base(&self, path: &str) -> Option<PathBuf> {
-        self.conn.query_row(
-            "SELECT j.value FROM settings,json_each(settings.value) AS j WHERE settings.key='rb_anlz' AND j.key=?1 LIMIT 1",
-            [path], |r| r.get::<_, String>(0),
-        ).ok().map(PathBuf::from)
+        self.conn.prepare_cached("SELECT base FROM rb_anlz WHERE path=?1").ok()?
+            .query_row([path], |r| r.get::<_, String>(0)).ok().map(PathBuf::from)
+    }
+
+    pub(crate) fn set_rb_analysis_base(&self, path: &str, base: Option<&Path>) -> rusqlite::Result<()> {
+        if let Some(base) = base {
+            self.conn.prepare_cached(
+                "INSERT INTO rb_anlz(path,base) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET base=excluded.base",
+            )?.execute(params![path, base.to_string_lossy().as_ref()])?;
+        } else {
+            self.conn.prepare_cached("DELETE FROM rb_anlz WHERE path=?1")?.execute([path])?;
+        }
+        Ok(())
+    }
+
+    /// Paths held by native analysis, including audio that has been removed and may be re-imported.
+    pub(crate) fn rb_analysis_paths(&self) -> Result<Vec<String>> {
+        let version: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 5 {
+            // The cleanup CLI can review an older library through a read-only connection.
+            return match legacy_analysis_map(&self.conn)? {
+                LegacyAnalysisMap::Missing => Ok(Vec::new()),
+                LegacyAnalysisMap::Paths(paths) => Ok(paths.into_keys().collect()),
+                LegacyAnalysisMap::Malformed => anyhow::bail!(UNVERIFIED_ANALYSIS_PATHS),
+            };
+        }
+        let unmigrated: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='rb_anlz')", [], |r| r.get(0),
+        )?;
+        anyhow::ensure!(!unmigrated, UNVERIFIED_ANALYSIS_PATHS);
+        let mut paths = self.conn.prepare("SELECT path FROM rb_anlz")?;
+        let rows = paths.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
     pub fn set_setting(&self, key: &str, value: &str) {
         let _ = self.set_setting_checked(key, value);
@@ -447,6 +515,23 @@ impl Db {
                 t.autoload_hotcue as i64, t.gain_db, t.artwork, t.path, t.raw_samples as i64, t.key_manual as i64, t.key_text
             ],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn set_analysis_status(&self, id: i64, analyzed: u8) -> Result<()> {
+        let updated = self.conn.execute("UPDATE tracks SET analyzed=?2 WHERE id=?1", params![id, analyzed])?;
+        anyhow::ensure!(updated == 1, "Could not update analysis status for track {id}");
+        Ok(())
+    }
+
+    /// Update the columns owned by analysis without rewriting unrelated catalog metadata.
+    pub(crate) fn save_analysis_metadata(&self, track: &Track) -> Result<()> {
+        let updated = self.conn.execute(
+            "UPDATE tracks SET duration=?2,sample_rate=?3,raw_samples=?4,gain_db=?5,bpm=?6,key=?7,key_manual=?8,key_text=?9,analyzed=?10 WHERE id=?1",
+            params![track.id, track.duration, track.sample_rate, track.raw_samples as i64, track.gain_db, track.bpm, track.key,
+                track.key_manual as i64, track.key_text, track.analyzed],
+        )?;
+        anyhow::ensure!(updated == 1, "Could not update analysis metadata for track {}", track.id);
         Ok(())
     }
 
@@ -838,22 +923,18 @@ impl Db {
     pub fn set_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
         // Inside a caller's transaction (e.g. the rekordbox sync) write directly; otherwise
         // make the replacement atomic on its own.
-        let own = self.conn.is_autocommit();
-        if own {
-            self.conn.execute_batch("BEGIN")?;
-        }
-        let r = (|| -> Result<()> {
-            self.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [id])?;
-            let mut st = self.conn.prepare("INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)")?;
-            for (i, t) in tracks.iter().enumerate() {
-                st.execute(params![id, t, i as i64])?;
+        let transaction = self.conn.is_autocommit().then(|| self.conn.unchecked_transaction()).transpose()?;
+        self.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [id])?;
+        {
+            let mut insert = self.conn.prepare("INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)")?;
+            for (i, track) in tracks.iter().enumerate() {
+                insert.execute(params![id, track, i as i64])?;
             }
-            Ok(())
-        })();
-        if own {
-            self.conn.execute_batch(if r.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
         }
-        r
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
+        Ok(())
     }
     pub fn playlist_counts(&self) -> Result<std::collections::HashMap<i64, usize>> {
         let mut st = self.conn.prepare("SELECT playlist_id, COUNT(*) FROM playlist_tracks GROUP BY playlist_id")?;
@@ -907,6 +988,15 @@ impl Db {
         }
         Ok(())
     }
+
+    pub(crate) fn set_track_tag_batch(&self, tracks: &[i64], tag: i64, on: bool) -> Result<()> {
+        let transaction = self.conn.unchecked_transaction()?;
+        for &track in tracks {
+            self.set_track_tag(track, tag, on)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
 }
 
 /// What a trashed track had in the library.
@@ -934,6 +1024,21 @@ mod sqlcipher_tests;
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn failed_playlist_commit_leaves_no_open_transaction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let track = db.insert_track(&Track { path: "track.mp3".into(), ..Default::default() })?;
+        let playlist = db.create_node(0, "Set", NodeKind::Playlist, None)?;
+        db.set_playlist_tracks(playlist, &[track])?;
+
+        db.conn.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+        assert!(db.set_playlist_tracks(playlist, &[i64::MAX]).is_err());
+        assert!(db.conn.is_autocommit());
+        assert_eq!(db.playlist_tracks(playlist)?, [track]);
+        Ok(())
+    }
 
     #[test]
     fn trash_and_restore_keep_everything() {
@@ -1037,5 +1142,87 @@ mod schema_tests {
         Connection::open(&p).unwrap().execute_batch("PRAGMA user_version = 99;").unwrap();
         assert!(Db::open(&p).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn legacy_analysis_library(path: &Path, json: &str) -> Result<Db> {
+        let db = Db::open(path)?;
+        db.conn.execute_batch("DROP TABLE rb_anlz; PRAGMA user_version = 4;")?;
+        db.set_setting_checked("rb_anlz", json)?;
+        Ok(db)
+    }
+
+    #[test]
+    fn migrates_indexed_analysis_paths_and_keeps_the_legacy_backup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let library = dir.path().join("library.db");
+        let path = r#"C:\Music\DJ's "Cut".mp3"#;
+        let base = r#"C:\Library\ANLZ0000"#;
+        let unmapped = "removed.mp3";
+        let json = serde_json::to_string(&std::collections::BTreeMap::from([
+            (path, base), (unmapped, "other-analysis"),
+        ]))?;
+        // Keep the old connection open so the backup must include the committed WAL.
+        let legacy = legacy_analysis_library(&library, &json)?;
+        let read_only = Db { conn: Connection::open_with_flags(&library, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)? };
+        assert_eq!(read_only.rb_analysis_paths()?, vec![path.to_owned(), unmapped.to_owned()]);
+        let version: i64 = read_only.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(version, 4);
+        drop(read_only);
+        let db = Db::open(&library)?;
+        assert_eq!(db.setting_checked("rb_anlz")?, None);
+        assert_eq!(db.rb_analysis_base(path), Some(PathBuf::from(base)));
+        assert_eq!(db.rb_analysis_base(unmapped), Some(PathBuf::from("other-analysis")));
+        let plan: String = db.conn.query_row(
+            "EXPLAIN QUERY PLAN SELECT base FROM rb_anlz WHERE path=?1", [path], |r| r.get(3),
+        )?;
+        assert!(plan.contains("SEARCH rb_anlz USING PRIMARY KEY"), "{plan}");
+
+        let backup = std::fs::read_dir(dir.path())?.filter_map(|entry| entry.ok()).find(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("library.v4-") && name.ends_with(".bak.db")
+        }).expect("pre-upgrade database backup");
+        let old = Connection::open_with_flags(backup.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: i64 = old.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(version, 4);
+        let saved: String = old.query_row("SELECT value FROM settings WHERE key='rb_anlz'", [], |r| r.get(0))?;
+        assert_eq!(saved, json);
+
+        db.set_rb_analysis_base(path, Some(Path::new("replacement")))?;
+        assert_eq!(db.rb_analysis_base(path), Some(PathBuf::from("replacement")));
+        db.set_rb_analysis_base(path, None)?;
+        drop(db);
+        drop(legacy);
+        let reopened = Db::open(&library)?;
+        assert_eq!(reopened.rb_analysis_base(path), None);
+        assert_eq!(reopened.rb_analysis_paths()?, vec![unmapped.to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_an_unreadable_analysis_map_and_refuses_cleanup() -> Result<()> {
+        let raw = |db: &Db| -> rusqlite::Result<(String, String)> {
+            db.conn.query_row("SELECT typeof(value),hex(value) FROM settings WHERE key='rb_anlz'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+        };
+        for malformed in [r#"'{"existing.mp3": []}'"#, "X'7B7D'", "CAST(X'FF' AS TEXT)"] {
+            let dir = tempfile::tempdir()?;
+            let library = dir.path().join("library.db");
+            let legacy = legacy_analysis_library(&library, "{}")?;
+            legacy.conn.execute_batch(&format!("UPDATE settings SET value={malformed} WHERE key='rb_anlz'"))?;
+            let saved = raw(&legacy)?;
+            let track = legacy.insert_track(&Track { path: "existing.mp3".into(), ..Default::default() })?;
+            assert!(legacy.rb_analysis_paths().is_err());
+            drop(legacy);
+
+            let db = Db::open(&library)?;
+            assert!(db.track(track).is_some());
+            assert_eq!(raw(&db)?, saved);
+            assert_eq!(db.rb_analysis_paths().unwrap_err().to_string(), UNVERIFIED_ANALYSIS_PATHS);
+            db.set_rb_analysis_base("new.mp3", Some(Path::new("new-analysis")))?;
+            assert_eq!(db.rb_analysis_base("new.mp3"), Some(PathBuf::from("new-analysis")));
+        }
+        Ok(())
     }
 }

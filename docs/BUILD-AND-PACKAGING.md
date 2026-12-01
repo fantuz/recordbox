@@ -199,10 +199,15 @@ their normal compiler lint policy. After the baseline is
 cleaned up, make rustfmt and `cargo clippy --all-targets -- -D warnings` strict.
 Native GUI smoke is a rendering/startup check, not a substitute for exercising
 real library imports, audio playback, USB devices or signed installers.
-The full serial application suite and Clippy run on Linux; every native package
-job runs backup, SQLCipher/WAL, audio-import and PDB-boundary regressions plus
-GUI smoke. The optional USB real-export
-oracle group is explicitly ignored and requires `RECORDBOX_TEST_ORACLES` fixtures. See
+The full serial application suite and Clippy run on Linux. Every native package
+job runs backup, SQLCipher/WAL, audio-import, analysis-path migration, browser
+cache, playback and PDB-boundary regressions plus GUI smoke. To run the full
+serial suite on Windows, start **Build and package** with `windows_full_tests`
+enabled. That run reuses the standard Windows package job's test executable
+and saves the result in the `checks-windows-full-*` artifact.
+
+The optional USB real-export oracle group is explicitly ignored and requires
+`RECORDBOX_TEST_ORACLES` fixtures. See
 [Contributing](../CONTRIBUTING.md#optional-format-oracles) for the targeted command
 and explicit fixture requirements.
 

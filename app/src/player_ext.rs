@@ -1308,22 +1308,20 @@ impl App {
     /// Empty the active deck (click on the artwork).
     pub fn unload_track(&mut self) {
         self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
-        {
+        let previous = {
             let mut s = self.player.state.lock();
             s.playing = false;
             s.clear_held_slip_loop();
-            s.audio = None;
             s.dk.jog = crate::deck::Jog::None;
             s.dk.jog_left = None;
             s.pos = 0.0;
             s.loop_range = None;
-            s.metronome = None;
-            s.grid = None;
-            s.stems = None;
-            s.stem_preview = None;
             s.stem_on = [true; 4];
             s.search = 0.0;
-        }
+            (s.audio.take(), s.metronome.take(), s.grid.take(), s.stems.take(), s.stem_preview.take())
+        };
+        // Releasing the last reference to decoded audio or separated parts can free a large buffer.
+        drop(previous);
         let (ctrl_tab, panel_tab, metronome) = (self.deck.ctrl_tab, self.deck.panel_tab, self.deck.metronome);
         let x = self.deck.x.carried();
         self.deck = Deck { ctrl_tab, panel_tab, metronome, x, ..Deck::default() };

@@ -636,6 +636,7 @@ pub struct Player {
     stream: Option<cpal::Stream>,
     output_enabled: bool,
     buffer_load: Arc<CallbackTiming>,
+    requested_buffer_frames: Option<u32>,
     idle_since: Option<std::time::Instant>,
     parked: bool,
     pub device_rate: u32,
@@ -644,7 +645,8 @@ pub struct Player {
 
 #[derive(Default)]
 struct CallbackTiming {
-    latest: std::sync::atomic::AtomicU32,
+    // Publish the delivered frame count and its load as one coherent, lock-free sample.
+    latest: AtomicU64,
     peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
 }
@@ -652,14 +654,28 @@ struct CallbackTiming {
 impl CallbackTiming {
     fn record(&self, elapsed: std::time::Duration, frames: usize, rate: u32) {
         use std::sync::atomic::Ordering::Relaxed;
+        let Ok(frames) = u32::try_from(frames) else { return };
         if frames == 0 { return; }
-        let load = elapsed.as_secs_f64() * f64::from(rate) / frames as f64;
+        let load = elapsed.as_secs_f64() * f64::from(rate) / f64::from(frames);
         // Nonnegative float bits sort in the same order as their numeric values.
         let percent = ((100.0 * load) as f32).to_bits();
-        self.latest.store(percent, Relaxed);
+        self.latest.store((u64::from(frames) << 32) | u64::from(percent), Relaxed);
         if percent > self.peak.load(Relaxed) { self.peak.fetch_max(percent, Relaxed); }
         if load > 1.0 { self.over_budget.fetch_add(1, Relaxed); }
     }
+
+    fn latest(&self) -> Option<(u32, f32)> {
+        let sample = self.latest.load(std::sync::atomic::Ordering::Relaxed);
+        let frames = (sample >> 32) as u32;
+        (frames != 0).then_some((frames, f32::from_bits(sample as u32)))
+    }
+}
+
+pub(crate) struct OutputTiming {
+    pub(crate) sample_rate_hz: u32,
+    pub(crate) requested_frames: Option<u32>,
+    pub(crate) callback_frames: Option<u32>,
+    pub(crate) load_pct: Option<f32>,
 }
 
 impl Player {
@@ -673,7 +689,7 @@ impl Player {
         let decks: [Arc<Mutex<PlayState>>; 4] = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
         let state = decks[0].clone();
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut player = Player { state, decks, lost, stream: None, output_enabled, buffer_load: Default::default(), idle_since: None, parked: false, device_rate: 44100, error: None };
+        let mut player = Player { state, decks, lost, stream: None, output_enabled, buffer_load: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
         if let Err(e) = player.switch_device(device) {
             player.error = Some(e.to_string());
         }
@@ -709,8 +725,9 @@ impl Player {
     pub fn switch_device(&mut self, device: Option<&str>) -> Result<()> {
         if !self.output_enabled { return Ok(()); }
         let buffer_load = Arc::default();
-        let (s, rate) = Self::open_stream(self.decks.clone(), device, self.lost.clone(), Arc::clone(&buffer_load))?;
+        let (s, rate, requested_buffer_frames) = Self::open_stream(self.decks.clone(), device, self.lost.clone(), Arc::clone(&buffer_load))?;
         self.buffer_load = buffer_load;
+        self.requested_buffer_frames = requested_buffer_frames;
         self.lost.store(false, std::sync::atomic::Ordering::Relaxed);
         self.stream = Some(s);
         self.parked = false;
@@ -754,7 +771,7 @@ impl Player {
     /// Elapsed time in the most recent output callback as a percentage of its buffer period.
     pub fn buffer_load_percent(&self) -> Option<f32> {
         self.stream.as_ref()?;
-        Some(f32::from_bits(self.buffer_load.latest.load(std::sync::atomic::Ordering::Relaxed)))
+        Some(self.buffer_load.latest().map_or(0.0, |(_, load_pct)| load_pct))
     }
 
     pub fn buffer_load_history(&self) -> (f32, u64) {
@@ -762,7 +779,18 @@ impl Player {
         (f32::from_bits(self.buffer_load.peak.load(Relaxed)), self.buffer_load.over_budget.load(Relaxed))
     }
 
-    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], device: Option<&str>, lost: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32)> {
+    pub(crate) fn output_timing(&self) -> Option<OutputTiming> {
+        self.stream.as_ref()?;
+        let sample = self.buffer_load.latest();
+        Some(OutputTiming {
+            sample_rate_hz: self.device_rate,
+            requested_frames: self.requested_buffer_frames,
+            callback_frames: sample.map(|(frames, _)| frames),
+            load_pct: sample.map(|(_, load_pct)| load_pct),
+        })
+    }
+
+    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], device: Option<&str>, lost: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>)> {
         use cpal::traits::{HostTrait, StreamTrait};
         let host = cpal::default_host();
         let named = device.and_then(|want| Self::find_device(want, std::time::Duration::from_secs(3)));
@@ -773,6 +801,10 @@ impl Player {
         };
         // Sample rate, buffer size and output channel pair from Preferences > Audio.
         let (cfg, config, first_ch) = crate::prefs_ext::stream_config(&dev)?;
+        let requested_buffer_frames = match config.buffer_size {
+            cpal::BufferSize::Fixed(frames) => Some(frames),
+            cpal::BufferSize::Default => None,
+        };
         let rate = cfg.sample_rate().0;
         let channels = cfg.channels() as usize;
         let record_time = move |start: std::time::Instant, samples: usize| {
@@ -800,7 +832,7 @@ impl Player {
         let stream = build_output_stream(&dev, &config, cfg.sample_format(), fill, record_time, on_error)?;
         stream.play()?;
         HP_ACTIVE.store(phones.is_some(), std::sync::atomic::Ordering::Relaxed);
-        Ok((stream, rate))
+        Ok((stream, rate, requested_buffer_frames))
     }
 }
 
@@ -1623,44 +1655,46 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     // take the mix. Otherwise the decks go straight into the output.
     // (Waited for like the decks' state: the interface holds it only to copy the settings.)
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
-    match rack.as_deref_mut().and_then(|r| r.as_deref_mut()).filter(|r| r.active() && channels == 2) {
-        Some(rack) => {
-            rack.beat = [None; crate::fx::CHANNELS];
-            for s in guards.iter_mut().filter_map(|g| g.as_deref_mut()) {
-                let i = (s.deck_no as usize).min(3);
-                let mut buf = std::mem::take(&mut rack.scratch[i]);
-                if buf.len() < out.len() {
-                    buf.resize(out.len(), 0.0);
-                }
-                buf[..out.len()].iter_mut().for_each(|v| *v = 0.0);
-                // Beat FX quantize: where the deck is on its grid as this buffer starts.
-                // (More than one state can carry a deck number; only a playing one sets it.)
-                if let (true, Some(g), Some(a)) = (s.playing && s.search == 0.0, &s.grid, &s.audio) {
-                    rack.beat[i] = beat_pos(g, s.pos / a.sr as f64);
-                    if i == MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize {
-                        rack.beat[crate::fx::MASTER] = rack.beat[i];
-                    }
-                }
-                render_deck_cue(s, &mut buf[..out.len()], cue, channels, rate);
-                rack.process(i, &mut buf[..out.len()], rate);
-                for (o, v) in out.iter_mut().zip(&buf) {
-                    *o += *v;
-                }
-                rack.scratch[i] = buf;
+    let mut active_rack = rack.as_deref_mut().and_then(|r| r.as_deref_mut()).filter(|r| r.active() && channels == 2);
+    if let Some(rack) = active_rack.as_deref_mut() {
+        rack.beat = [None; crate::fx::CHANNELS];
+    }
+    for (index, guard) in guards.into_iter().enumerate() {
+        let Some(mut s) = guard else { continue };
+        if let Some(rack) = active_rack.as_deref_mut() {
+            let i = (s.deck_no as usize).min(3);
+            let mut buf = std::mem::take(&mut rack.scratch[i]);
+            if buf.len() < out.len() {
+                buf.resize(out.len(), 0.0);
             }
-            mix_sampler(out, cue, channels, rate, Some(&mut *rack), &mut wait);
-            rack.process(crate::fx::MASTER, out, rate);
-        }
-        None => {
-            for s in guards.iter_mut().filter_map(|g| g.as_deref_mut()) {
-                render_deck_cue(s, out, cue, channels, rate);
+            buf[..out.len()].iter_mut().for_each(|v| *v = 0.0);
+            // Beat FX quantize: where the deck is on its grid as this buffer starts.
+            // (More than one state can carry a deck number; only a playing one sets it.)
+            if let (true, Some(g), Some(a)) = (s.playing && s.search == 0.0, &s.grid, &s.audio) {
+                rack.beat[i] = beat_pos(g, s.pos / a.sr as f64);
+                if i == MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize {
+                    rack.beat[crate::fx::MASTER] = rack.beat[i];
+                }
             }
-            mix_sampler(out, cue, channels, rate, None, &mut wait);
+            render_deck_cue(&mut s, &mut buf[..out.len()], cue, channels, rate);
+            rec_lift.restore_deck(index, &mut s);
+            drop(s);
+            rack.process(i, &mut buf[..out.len()], rate);
+            for (o, v) in out.iter_mut().zip(&buf) {
+                *o += *v;
+            }
+            rack.scratch[i] = buf;
+        } else {
+            render_deck_cue(&mut s, out, cue, channels, rate);
+            rec_lift.restore_deck(index, &mut s);
         }
     }
+    // Decks are unlocked before the sampler and master FX, which use only the mixed signals.
+    mix_sampler(out, cue, channels, rate, active_rack.as_deref_mut(), &mut wait);
+    if let Some(rack) = active_rack {
+        rack.process(crate::fx::MASTER, out, rate);
+    }
     drop(rack);
-    crate::recorder::restore_master(&mut guards, rec_lift);
-    drop(guards);
     crate::edit_audio::mix(out, channels, rate);
     // The master section (Performance mixer): measure the pre-limiter level so overload is visible.
     use std::sync::atomic::Ordering::Relaxed;
@@ -2340,9 +2374,12 @@ mod deck_mix_tests {
         use std::sync::atomic::Ordering::Relaxed;
         use std::time::Duration;
         let t = CallbackTiming::default();
-        for ms in [4, 10, 12, 3] { t.record(Duration::from_millis(ms), 480, 48_000); }
+        assert_eq!(t.latest(), None);
+        for ms in [4, 10, 12] { t.record(Duration::from_millis(ms), 480, 48_000); }
+        assert_eq!(t.latest(), Some((480, 120.0)));
+        t.record(Duration::from_micros(1_250), 240, 48_000);
         t.record(Duration::from_secs(2), 0, 48_000);
-        assert_eq!(f32::from_bits(t.latest.load(Relaxed)), 30.0);
+        assert_eq!(t.latest(), Some((240, 25.0)));
         assert_eq!(f32::from_bits(t.peak.load(Relaxed)), 120.0);
         assert_eq!(t.over_budget.load(Relaxed), 1);
     }
@@ -2418,6 +2455,7 @@ mod deck_mix_tests {
         assert!(player.service_output(true, true, None).unwrap().is_none());
         assert!(player.stream.is_none());
         assert!(player.buffer_load_percent().is_none());
+        assert!(player.output_timing().is_none());
     }
 
     #[test]

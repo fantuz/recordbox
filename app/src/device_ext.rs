@@ -4,14 +4,20 @@
 //! the journaled writer in export/usb.rs.
 
 use crate::app::*;
+use crate::db::Db;
 use crate::export::device_import::{self, DeviceProps, ImportedTrack, SyncConfig};
 use crate::export::usb::{self, ExportNode};
 use crate::model::*;
 use crate::theme::*;
+use crossbeam_channel::TryRecvError;
 use eframe::egui;
 use egui::{Context, RichText, Ui};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const IMPORT_MESSAGES_PER_FRAME: usize = 16;
+const IMPORT_FRAME_BUDGET: Duration = Duration::from_millis(4);
 
 /// A playlist (or folder) to create in the collection once a device import has finished.
 #[derive(Clone)]
@@ -40,6 +46,83 @@ pub struct DeviceImport {
     pub map: HashMap<u32, i64>,
     pub lists: Vec<ImportList>,
     pub skipped: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ImportProgress {
+    Pending,
+    Done,
+    Interrupted,
+}
+
+impl DeviceImport {
+    fn drain(&mut self, db: &Db) -> ImportProgress {
+        let start = Instant::now();
+        for _ in 0..IMPORT_MESSAGES_PER_FRAME {
+            match self.rx.try_recv() {
+                Ok(ImportMsg::Track(track)) => {
+                    self.done += 1;
+                    let dev_id = track.dev_id;
+                    let title = track.track.title.clone();
+                    match add_imported(db, *track) {
+                        Ok((id, fresh)) => {
+                            self.map.insert(dev_id, id);
+                            if fresh {
+                                self.added.push(id);
+                            }
+                        }
+                        Err(error) => self.skipped.push(format!("{title} ({error})")),
+                    }
+                }
+                Ok(ImportMsg::Skipped(message)) => {
+                    self.done += 1;
+                    self.skipped.push(message);
+                }
+                Ok(ImportMsg::Done) => return ImportProgress::Done,
+                Err(TryRecvError::Empty) => return ImportProgress::Pending,
+                Err(TryRecvError::Disconnected) => return ImportProgress::Interrupted,
+            }
+            if start.elapsed() >= IMPORT_FRAME_BUDGET {
+                break;
+            }
+        }
+        ImportProgress::Pending
+    }
+}
+
+/// Add one imported device track and its analysis mapping in the same transaction.
+fn add_imported(db: &Db, it: ImportedTrack) -> anyhow::Result<(i64, bool)> {
+    if let Some(id) = db.track_by_path(&it.track.path) {
+        db.protect_imported_track(id)?;
+        return Ok((id, false));
+    }
+    let tx = db.conn.unchecked_transaction()?;
+    let id = db.insert_track(&it.track)?;
+    if let Some(grid) = &it.grid {
+        db.save_grid(id, grid)?;
+    }
+    if !it.cues.is_empty() {
+        db.replace_cues(id, &it.cues)?;
+    }
+    // My Tags categories and tags are created when the collection doesn't have them.
+    for (category, tag) in &it.tags {
+        let existing = db.mytags()?;
+        let category = if category.is_empty() { "Device" } else { category };
+        let category_id = match existing.iter().find(|t| t.parent == 0 && t.name == category) {
+            Some(t) => t.id,
+            None => db.add_mytag(0, category)?,
+        };
+        let tag_id = match existing.iter().find(|t| t.parent == category_id && &t.name == tag) {
+            Some(t) => t.id,
+            None => db.add_mytag(category_id, tag)?,
+        };
+        db.set_track_tag(id, tag_id, true)?;
+    }
+    if let Some(base) = it.anlz_base.as_deref() {
+        db.set_rb_analysis_base(&it.track.path, Some(base))?;
+    }
+    tx.commit()?;
+    Ok((id, true))
 }
 
 /// The device Property window.
@@ -241,7 +324,7 @@ impl App {
                 None => todo.push(*id),
             }
         }
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (tx, rx) = crossbeam_channel::bounded(2 * IMPORT_MESSAGES_PER_FRAME);
         let (music, data, art) = (self.device_import_dir(), crate::db::data_dir(), crate::db::artwork_dir());
         let (rootp, ctx, total) = (PathBuf::from(root), self.ctx.clone(), todo.len());
         std::thread::spawn(move || {
@@ -254,83 +337,31 @@ impl App {
                 if tx.send(msg).is_err() {
                     return;
                 }
-                ctx.request_repaint();
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
             let _ = tx.send(ImportMsg::Done);
-            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
         self.device_ui.import = Some(DeviceImport { rx, device, total, done: 0, added: vec![], map, lists, skipped: vec![] });
-    }
-
-    /// Add one imported device track to the collection (or find it there already).
-    fn add_imported(&mut self, it: ImportedTrack) -> Option<(i64, bool)> {
-        if let Some(id) = self.db.track_by_path(&it.track.path) {
-            self.db.protect_imported_track(id).ok()?;
-            return Some((id, false));
-        }
-        let id = self.db.insert_track(&it.track).ok()?;
-        if let Some(g) = &it.grid {
-            let _ = self.db.save_grid(id, g);
-        }
-        let cues: Vec<Cue> = it.cues.iter().cloned().map(|mut c| { c.track_id = id; c.id = 0; c }).collect();
-        if !cues.is_empty() {
-            let _ = self.db.replace_cues(id, &cues);
-        }
-        // My Tags: categories and tags are created when the collection doesn't have them.
-        for (cat, tag) in &it.tags {
-            let existing = self.db.mytags().unwrap_or_default();
-            let cat_name = if cat.is_empty() { "Device" } else { cat.as_str() };
-            let cid = match existing.iter().find(|t| t.parent == 0 && t.name == cat_name) {
-                Some(t) => t.id,
-                None => self.db.add_mytag(0, cat_name).unwrap_or(0),
-            };
-            let tid = match existing.iter().find(|t| t.parent == cid && &t.name == tag) {
-                Some(t) => t.id,
-                None => self.db.add_mytag(cid, tag).unwrap_or(0),
-            };
-            if tid != 0 {
-                let _ = self.db.set_track_tag(id, tid, true);
-            }
-        }
-        if let Some(b) = &it.anlz_base {
-            let mut m: HashMap<String, String> = self.db.setting("rb_anlz").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-            m.insert(it.track.path.clone(), b.to_string_lossy().to_string());
-            self.db.set_setting("rb_anlz", &serde_json::to_string(&m).unwrap_or_default());
-        }
-        Some((id, true))
     }
 
     /// Progress of device jobs; called every frame.
     pub fn poll_device_jobs(&mut self) {
         let Some(mut job) = self.device_ui.import.take() else { return };
-        let mut finished = false;
-        while let Ok(m) = job.rx.try_recv() {
-            match m {
-                ImportMsg::Track(t) => {
-                    job.done += 1;
-                    let dev_id = t.dev_id;
-                    let title = t.track.title.clone();
-                    match self.add_imported(*t) {
-                        Some((id, fresh)) => {
-                            job.map.insert(dev_id, id);
-                            if fresh {
-                                job.added.push(id);
-                            }
-                        }
-                        None => job.skipped.push(format!("{title} (could not be added to the collection)")),
-                    }
+        let interrupted = match job.drain(&self.db) {
+            ImportProgress::Pending => {
+                if !job.rx.is_empty() {
+                    self.ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
-                ImportMsg::Skipped(s) => {
-                    job.done += 1;
-                    job.skipped.push(s);
-                }
-                ImportMsg::Done => finished = true,
+                self.device_ui.import = Some(job);
+                return;
             }
-        }
-        if !finished {
-            self.device_ui.import = Some(job);
-            return;
-        }
+            ImportProgress::Done => false,
+            ImportProgress::Interrupted => {
+                job.lists.clear();
+                true
+            }
+        };
         self.reload_tracks();
         self.reload_tags();
         // Playlists, in plan order (parents before children).
@@ -369,7 +400,10 @@ impl App {
         if !job.skipped.is_empty() {
             msg.push_str(&format!(". {} could not be imported: {}", job.skipped.len(), job.skipped.iter().take(4).cloned().collect::<Vec<_>>().join("; ")));
         }
-        if job.skipped.is_empty() {
+        if interrupted {
+            msg.push_str(". The device import stopped unexpectedly");
+        }
+        if job.skipped.is_empty() && !interrupted {
             self.toast(msg);
         } else {
             self.toast_err(msg);
@@ -822,7 +856,9 @@ fn import_progress(app: &mut App, ctx: &Context) {
         ui.label(format!("Copying tracks from {device}"));
         ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(format!("{done} / {total}  ({} remaining)", total - done)));
     });
-    ctx.request_repaint();
+    // The worker wakes the root for each result. An occasional poll also catches a worker
+    // that exits before sending its final message.
+    ctx.request_repaint_after_for(Duration::from_millis(250), egui::ViewportId::ROOT);
 }
 
 fn confirm_windows(app: &mut App, ctx: &Context) {
@@ -1088,6 +1124,77 @@ fn sync_window(app: &mut App, ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_import_burst_yields_before_its_final_message() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let total = 2 * IMPORT_MESSAGES_PER_FRAME + 3;
+        for i in 0..total {
+            tx.send(ImportMsg::Skipped(format!("Track {i}")))?;
+        }
+        tx.send(ImportMsg::Done)?;
+        drop(tx);
+        let mut job = DeviceImport {
+            rx,
+            device: "Test device".into(),
+            total,
+            done: 0,
+            added: vec![],
+            map: HashMap::new(),
+            lists: vec![],
+            skipped: vec![],
+        };
+
+        assert_eq!(job.drain(&db), ImportProgress::Pending);
+        assert!((1..=IMPORT_MESSAGES_PER_FRAME).contains(&job.done));
+        for _ in 0..=total {
+            match job.drain(&db) {
+                ImportProgress::Pending => continue,
+                ImportProgress::Done => {
+                    assert_eq!(job.done, total);
+                    assert_eq!(job.skipped.len(), total);
+                    return Ok(());
+                }
+                ImportProgress::Interrupted => panic!("the final message was lost"),
+            }
+        }
+        panic!("the queued import did not finish");
+    }
+
+    #[test]
+    fn a_track_and_its_analysis_link_commit_together() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let path = dir.path().join("song.wav").to_string_lossy().into_owned();
+        let base = dir.path().join("ANLZ0000");
+        let imported = || ImportedTrack {
+            dev_id: 7,
+            track: Track { path: path.clone(), ..Default::default() },
+            cues: vec![],
+            grid: None,
+            anlz_base: Some(base.clone()),
+            tags: vec![("Import Test".into(), "Test Tag".into())],
+            reused_file: true,
+        };
+        db.conn.execute_batch(
+            "CREATE TRIGGER reject_anlz BEFORE INSERT ON rb_anlz
+             BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+        )?;
+        assert!(add_imported(&db, imported()).is_err());
+        assert_eq!(db.track_by_path(&path), None);
+        assert_eq!(db.rb_analysis_base(&path), None);
+        assert!(!db.mytags()?.iter().any(|tag| tag.name == "Import Test"));
+
+        db.conn.execute_batch("DROP TRIGGER reject_anlz")?;
+        let (id, fresh) = add_imported(&db, imported())?;
+        assert!(fresh);
+        assert_eq!(db.track_by_path(&path), Some(id));
+        assert_eq!(db.rb_analysis_base(&path), Some(base.clone()));
+        assert_eq!(add_imported(&db, imported())?, (id, false));
+        Ok(())
+    }
 
     #[test]
     fn sync_removes_only_lists_recordbox_put_on_the_device() {
