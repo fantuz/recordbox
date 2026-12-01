@@ -52,19 +52,28 @@ def accepts_suite(log, returncode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--executable", type=Path, help="Reuse a compiled recordbox test harness")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
-        ["cargo", "test", "--manifest-path", str(root / "app/Cargo.toml"),
-         "--locked", "--bin", "recordbox", "--", "--test-threads=1"],
-        cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        encoding="utf-8", errors="replace", env={**os.environ, "CARGO_TERM_COLOR": "never"},
-    )
-    log = result.stdout
+    if args.executable:
+        command = [str(args.executable.resolve()), "--test-threads=1"]
+        cwd = root / "app"
+    else:
+        command = ["cargo", "test", "--manifest-path", str(root / "app/Cargo.toml"),
+                   "--locked", "--bin", "recordbox", "--", "--test-threads=1"]
+        cwd = root
+    try:
+        result = subprocess.run(
+            command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace", env={**os.environ, "CARGO_TERM_COLOR": "never"},
+        )
+        log, returncode = result.stdout, result.returncode
+    except OSError as error:
+        log, returncode = f"Could not start the application suite. {error}\n", 1
     print(log, end="")
     (args.output / "cargo-test.txt").write_text(log, encoding="utf-8")
-    accepted = accepts_suite(log, result.returncode)
+    accepted = accepts_suite(log, returncode)
     message = ("Full serial suite passed with no failed or filtered tests. "
                "Explicitly ignored manual/fixture tests remain visible in cargo-test.txt.\n"
                if accepted else "The complete application suite did not pass. "

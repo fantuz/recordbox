@@ -518,6 +518,23 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) fn set_analysis_status(&self, id: i64, analyzed: u8) -> Result<()> {
+        let updated = self.conn.execute("UPDATE tracks SET analyzed=?2 WHERE id=?1", params![id, analyzed])?;
+        anyhow::ensure!(updated == 1, "Could not update analysis status for track {id}");
+        Ok(())
+    }
+
+    /// Update the columns owned by analysis without rewriting unrelated catalog metadata.
+    pub(crate) fn save_analysis_metadata(&self, track: &Track) -> Result<()> {
+        let updated = self.conn.execute(
+            "UPDATE tracks SET duration=?2,sample_rate=?3,raw_samples=?4,gain_db=?5,bpm=?6,key=?7,key_manual=?8,key_text=?9,analyzed=?10 WHERE id=?1",
+            params![track.id, track.duration, track.sample_rate, track.raw_samples as i64, track.gain_db, track.bpm, track.key,
+                track.key_manual as i64, track.key_text, track.analyzed],
+        )?;
+        anyhow::ensure!(updated == 1, "Could not update analysis metadata for track {}", track.id);
+        Ok(())
+    }
+
 /// Move a track to the trash: its row, cues, grid, waveform, tags and playlist positions are
     /// kept so it can be restored with [`Db::restore_trash`].
     pub fn trash_track(&self, id: i64) -> Result<()> {
@@ -906,22 +923,18 @@ impl Db {
     pub fn set_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
         // Inside a caller's transaction (e.g. the rekordbox sync) write directly; otherwise
         // make the replacement atomic on its own.
-        let own = self.conn.is_autocommit();
-        if own {
-            self.conn.execute_batch("BEGIN")?;
-        }
-        let r = (|| -> Result<()> {
-            self.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [id])?;
-            let mut st = self.conn.prepare("INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)")?;
-            for (i, t) in tracks.iter().enumerate() {
-                st.execute(params![id, t, i as i64])?;
+        let transaction = self.conn.is_autocommit().then(|| self.conn.unchecked_transaction()).transpose()?;
+        self.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [id])?;
+        {
+            let mut insert = self.conn.prepare("INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)")?;
+            for (i, track) in tracks.iter().enumerate() {
+                insert.execute(params![id, track, i as i64])?;
             }
-            Ok(())
-        })();
-        if own {
-            self.conn.execute_batch(if r.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
         }
-        r
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
+        Ok(())
     }
     pub fn playlist_counts(&self) -> Result<std::collections::HashMap<i64, usize>> {
         let mut st = self.conn.prepare("SELECT playlist_id, COUNT(*) FROM playlist_tracks GROUP BY playlist_id")?;
@@ -975,6 +988,15 @@ impl Db {
         }
         Ok(())
     }
+
+    pub(crate) fn set_track_tag_batch(&self, tracks: &[i64], tag: i64, on: bool) -> Result<()> {
+        let transaction = self.conn.unchecked_transaction()?;
+        for &track in tracks {
+            self.set_track_tag(track, tag, on)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
 }
 
 /// What a trashed track had in the library.
@@ -1002,6 +1024,21 @@ mod sqlcipher_tests;
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn failed_playlist_commit_leaves_no_open_transaction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let track = db.insert_track(&Track { path: "track.mp3".into(), ..Default::default() })?;
+        let playlist = db.create_node(0, "Set", NodeKind::Playlist, None)?;
+        db.set_playlist_tracks(playlist, &[track])?;
+
+        db.conn.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+        assert!(db.set_playlist_tracks(playlist, &[i64::MAX]).is_err());
+        assert!(db.conn.is_autocommit());
+        assert_eq!(db.playlist_tracks(playlist)?, [track]);
+        Ok(())
+    }
 
     #[test]
     fn trash_and_restore_keep_everything() {

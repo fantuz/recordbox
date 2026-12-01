@@ -1,6 +1,13 @@
 """Application CI requires a complete passing suite, with no failure allowance."""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+import run_tests
 from run_tests import accepts_suite
 
 
@@ -25,6 +32,20 @@ NATIVE_LOG = LOG.replace("test backup::tests::backup_restore_round_trip ... ok",
 
 
 class ApplicationSuiteTests(unittest.TestCase):
+    def test_compiled_harness_runs_unfiltered_without_invoking_cargo(self):
+        with TemporaryDirectory() as temp:
+            executable = Path(temp) / "recordbox-test"
+            argv = ["run_tests.py", "--output", temp, "--executable", str(executable)]
+            with (patch("sys.argv", argv),
+                  patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}),
+                  patch("run_tests.subprocess.run", return_value=CompletedProcess([], 0, LOG)) as run,
+                  redirect_stdout(StringIO())):
+                self.assertEqual(run_tests.main(), 0)
+
+            self.assertEqual(run.call_args.args[0], [str(executable.resolve()), "--test-threads=1"])
+            self.assertEqual(run.call_args.kwargs["cwd"], Path(run_tests.__file__).resolve().parents[1] / "app")
+            self.assertEqual((Path(temp) / "cargo-test.txt").read_text(encoding="utf-8"), LOG)
+
     def test_complete_passing_suite_and_explicit_ignored_tests_are_accepted(self):
         self.assertTrue(accepts_suite(LOG, 0))
         self.assertTrue(accepts_suite(LOG.replace(", requires a manually supplied device", ""), 0))

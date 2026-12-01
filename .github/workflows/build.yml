@@ -6,6 +6,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      windows_full_tests:
+        description: Run the full serial application suite on Windows as well
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -371,6 +376,24 @@ jobs:
           edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: ui_fx::tests::
           dry_history_matches_stereo_frame_writes idle_slot_changes_preserve
           resetting_jet_and_mobius pitch_reset_clears forward_and_reverse_line_cursors_wrap
+      - name: Check browser caches, analysis links and playback responsiveness on the native package target
+        shell: bash
+        run: >-
+          python packaging/native_checks.py test
+          frame_stats::tests:: app::track_list_cache_tests:: ui_browser::preview_mesh_cache_tests::
+          ui_browser::explorer_cache_tests:: ui_browser::explorer_io::tests::
+          grouped_detail_layers_match_each_original_pixel_at_every_zoom_and_source
+          cached_overview_mesh_matches_original_at_live_positions
+          app::phrase_grid_tests::deck_load_prefers_native_waveforms_and_vocals_with_local_fallback
+          app::library_write_tests::rejected_playlist_and_tag_edits_keep_the_previous_state
+          app::hot_cue_persistence_tests::first_analysis::failed_analysis_save_rolls_back_database_and_keeps_decks_unchanged
+          db::schema_tests::failed_playlist_commit_leaves_no_open_transaction
+          db::schema_tests::migrates_indexed_analysis_paths_and_keeps_the_legacy_backup
+          db::schema_tests::keeps_an_unreadable_analysis_map_and_refuses_cleanup
+          device_ext::tests::a_device_import_burst_yields_before_its_final_message
+          device_ext::tests::a_track_and_its_analysis_link_commit_together
+          jobs::analysis_pool_tests::playback_limits_new_dispatches_and_idle_resumes_waiting_work
+          recorder::tests::the_master_volume_comes_after_the_tap
       - name: Check bulk collection analysis on Windows
         if: runner.os == 'Windows'
         shell: bash
@@ -380,6 +403,20 @@ jobs:
           jobs::analysis_pool_tests::batch_budget_bounds_active_tracks_independently_of_dsp_threads
           jobs::analysis_pool_tests::underestimated_duration_retries_once_and_oversize_tracks_report_an_error
           audio::mp3_timeline_tests::batch_decode_uses_actual_frames_and_never_truncates
+      - name: Run the full serial application suite on Windows
+        id: windows_full_tests
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.windows_full_tests
+        shell: bash
+        run: python packaging/run_tests.py --output reports/windows-full-tests --executable "$RECORDBOX_STANDARD_TEST"
+      - name: Preserve the full Windows application test report
+        if: ${{ !cancelled() && (steps.windows_full_tests.outcome == 'success' || steps.windows_full_tests.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checks-windows-full-${{ github.sha }}
+          path: reports/windows-full-tests/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Check macOS CoreMIDI loopback and supported Metal tensor operations
         if: runner.os == 'macOS'
         shell: bash

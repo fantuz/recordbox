@@ -24,6 +24,8 @@ mod stem_cache_tests;
 mod hot_cue_persistence_tests;
 #[cfg(test)]
 mod phrase_grid_tests;
+#[cfg(test)]
+mod library_write_tests;
 
 #[cfg(test)]
 #[test]
@@ -633,9 +635,9 @@ impl Default for RelatedRules {
 
 /// An explicit reanalysis can replace the grid it saw when queued. Edits made
 /// while its audio was being analyzed take precedence over the worker's result.
-fn keep_saved_grid(locked: bool, saved: &Option<BeatGrid>, queued: Option<&Option<BeatGrid>>, measured: bool) -> bool {
+fn keep_saved_grid(locked: bool, saved: Option<&BeatGrid>, queued: Option<&Option<BeatGrid>>, measured: bool) -> bool {
     locked || match queued {
-        Some(before) => before != saved || !measured,
+        Some(before) => before.as_ref() != saved || !measured,
         None => saved.is_some(),
     }
 }
@@ -648,14 +650,14 @@ mod reanalysis_tests {
     fn replacing_a_saved_grid_requires_a_successful_explicit_analysis_and_no_intervening_edit() {
         let imported = Some(BeatGrid::constant(0.125, 122.0, 2));
         let edited = Some(BeatGrid::constant(0.181, 122.0, 1));
-        assert!(keep_saved_grid(false, &imported, None, true));
-        assert!(keep_saved_grid(false, &imported, Some(&imported), false));
-        assert!(keep_saved_grid(true, &imported, Some(&imported), true));
-        assert!(keep_saved_grid(false, &edited, Some(&imported), true));
-        assert!(keep_saved_grid(false, &edited, Some(&None), true));
-        assert!(keep_saved_grid(false, &None, Some(&imported), true));
-        assert!(!keep_saved_grid(false, &imported, Some(&imported), true));
-        assert!(!keep_saved_grid(false, &None, None, true));
+        assert!(keep_saved_grid(false, imported.as_ref(), None, true));
+        assert!(keep_saved_grid(false, imported.as_ref(), Some(&imported), false));
+        assert!(keep_saved_grid(true, imported.as_ref(), Some(&imported), true));
+        assert!(keep_saved_grid(false, edited.as_ref(), Some(&imported), true));
+        assert!(keep_saved_grid(false, edited.as_ref(), Some(&None), true));
+        assert!(keep_saved_grid(false, None, Some(&imported), true));
+        assert!(!keep_saved_grid(false, imported.as_ref(), Some(&imported), true));
+        assert!(!keep_saved_grid(false, None, None, true));
     }
 }
 
@@ -4120,17 +4122,16 @@ impl App {
         let start = Instant::now();
         while let Ok((id, result)) = self.pool.try_recv() {
             self.analysis_done += 1;
-            if let Err(error) = &result {
-                if error != "stopped" {
-                    if let Some((_, count)) = &mut self.analysis_failures {
-                        *count += 1;
-                    } else {
-                        let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
-                        self.analysis_failures = Some((format!("{title} — {error}"), 1));
-                    }
+            let worker_error = result.as_ref().err().filter(|error| error.as_str() != "stopped").cloned();
+            let save_error = self.apply_analysis_checked(id, result).err().map(|error| format!("Could not save analysis: {error}"));
+            if let Some(error) = save_error.or(worker_error) {
+                if let Some((_, count)) = &mut self.analysis_failures {
+                    *count += 1;
+                } else {
+                    let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
+                    self.analysis_failures = Some((format!("{title} — {error}"), 1));
                 }
             }
-            self.apply_analysis(id, result);
             if start.elapsed() >= std::time::Duration::from_millis(6) {
                 self.ctx.request_repaint();
                 break;
@@ -4154,9 +4155,8 @@ impl App {
     /// Install newly measured display data on every resident deck carrying this track. A track
     /// can be loaded on several Performance decks at once; updating only the active one leaves
     /// parked copies (and their prepared overview columns) on the analysis they loaded with.
-    fn refresh_analyzed_decks(&mut self, id: i64, wave: Waveform, duration: f64, vocal: Option<Vec<u8>>) {
+    fn refresh_analyzed_decks(&mut self, id: i64, wave: Waveform, duration: f64, vocal: Option<Vec<u8>>, grid: Option<BeatGrid>) {
         let decks: Vec<u8> = (0..4).filter(|n| self.deck_of(*n).track == Some(id)).collect();
-        let grid = self.db.grid(id);
         let vocal = vocal.map(|levels| std::sync::Arc::new((crate::vocal_rb::hop_seconds(), levels)));
         let count = decks.len();
         let mut wave = Some(wave);
@@ -4185,115 +4185,191 @@ impl App {
         }
     }
 
-    pub fn apply_analysis(&mut self, id: i64, r: Result<crate::analysis::AnalysisResult, String>) {
+    pub fn apply_analysis(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) {
+        if let Err(error) = self.apply_analysis_checked(id, result) {
+            let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
+            self.toast_err(format!("Could not save analysis for {title}: {error}"));
+        }
+    }
+
+    fn apply_analysis_checked(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) -> anyhow::Result<()> {
+        struct DisplayAnalysis {
+            wave: Waveform,
+            vocal: Option<Vec<u8>>,
+            grid: Option<BeatGrid>,
+            preview: Vec<u8>,
+            cues: Option<Vec<Cue>>,
+        }
+
         let cleared_hot_slots = self.cleared_analysis_hot_slots.remove(&id).unwrap_or_default();
         let previous = self.analysis_previous_status.remove(&id);
-        let existing_grid = if r.is_ok() { self.db.grid(id).filter(|g| !g.is_empty()) } else { None };
-        // Earlier analysis means a stored waveform (a grid alone can come from an import).
-        let had_analysis = r.is_ok() && self.db.has_wave(id).unwrap_or(false);
-        let keep_tag_key = self.prefs.keep_tag_key;
         let key_requested = self.key_requested.remove(&id);
         let requested_grid = self.grid_requested.remove(&id);
-        let mut locked_peak: Option<f32> = None;
-        let Some(t) = self.track_mut(id) else { return };
-        match r {
-            Err(e) => {
-                t.analyzed = match (e.as_str(), previous) {
-                    ("stopped", status) => status.unwrap_or(0),
-                    (_, Some(1)) => 1, // A failed repair leaves the saved analysis usable.
-                    _ => 2,
-                };
-                if previous == Some(t.analyzed) {
+        let Some(mut t) = self.track(id).cloned() else { return Ok(()) };
+        let was_queued = t.analyzed == 3;
+        let saved = (|| -> anyhow::Result<Option<DisplayAnalysis>> {
+            let res = match result {
+                Ok(res) => res,
+                Err(error) => {
+                    t.analyzed = match (error.as_str(), previous) {
+                        ("stopped", status) => status.unwrap_or(0),
+                        (_, Some(1)) => 1, // A failed repair leaves the saved analysis usable.
+                        _ => 2,
+                    };
+                    if previous != Some(t.analyzed) {
+                        self.db.set_analysis_status(id, t.analyzed)?;
+                    }
+                    return Ok(None);
+                }
+            };
+            // A stored waveform indicates previous analysis. An import may supply only a grid.
+            let first_analysis = !self.db.has_wave(id)?;
+            let keep_locked_analysis = t.grid_locked && !first_analysis;
+            let stamp = if keep_locked_analysis {
+                None
+            } else {
+                std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata))
+            };
+            let tx = self.db.conn.unchecked_transaction()?;
+            t.analyzed = 1;
+            if keep_locked_analysis {
+                // Analysis Lock applies at completion, including a lock set while the job ran.
+                if res.peak > 0.0 {
+                    self.db.set_peak(id, res.peak)?;
+                }
+                self.db.set_analysis_status(id, t.analyzed)?;
+                tx.commit()?;
+                return Ok(None);
+            }
+
+            let saved_grid = match self.db.grid_checked(id) {
+                // Analysis can repair an unreadable serialized grid.
+                Err(error) if error.is::<serde_json::Error>() => None,
+                Err(error) if matches!(error.downcast_ref::<rusqlite::Error>(), Some(rusqlite::Error::InvalidColumnType(..))) => None,
+                grid => grid?,
+            };
+            let existing_grid = saved_grid.as_ref().filter(|g| !g.is_empty());
+            let keep_grid = keep_saved_grid(t.grid_locked, existing_grid, requested_grid.as_ref(), res.grid.is_some());
+            t.duration = res.duration;
+            t.sample_rate = res.sample_rate;
+            t.raw_samples = res.raw_samples;
+            t.gain_db = res.gain_db;
+            // A key set by the user or imported from a library normally survives analysis.
+            if res.key >= 0 && (key_requested || (!t.key_manual && (t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)))) {
+                t.set_key(res.key);
+                if key_requested {
+                    t.key_manual = false;
+                }
+            }
+            let new_grid = if keep_grid {
+                // A manually edited or imported collection BPM may differ from the first beat.
+                if !(t.bpm.is_finite() && t.bpm > 0.0) {
+                    if let Some(bpm) = existing_grid.map(BeatGrid::first_bpm).filter(|b| b.is_finite() && *b > 0.0) {
+                        t.bpm = bpm;
+                    }
+                }
+                None
+            } else {
+                if let Some(g) = &res.grid {
+                    t.bpm = if res.bpm.is_finite() && res.bpm > 0.0 { res.bpm } else { g.first_bpm() };
+                }
+                res.grid
+            };
+
+            if let Some(stamp) = stamp {
+                self.db.set_media_stamp(id, stamp)?;
+            }
+            if res.peak > 0.0 {
+                self.db.set_peak(id, res.peak)?;
+            }
+            let preview: Vec<u8> = res.wave.columns(400).iter().flat_map(|column| column.iter().copied()).collect();
+            self.db.save_wave(id, &res.wave, &preview)?;
+            if let Some(vocal) = &res.vocal {
+                self.db.save_vocal(id, vocal)?;
+            }
+            if let Some(grid) = &new_grid {
+                anyhow::ensure!(
+                    grid.anchors.iter().all(|anchor| anchor.time.is_finite() && anchor.bpm.is_finite()),
+                    "Analysis produced a beat grid with invalid timing",
+                );
+                self.db.save_grid(id, grid)?;
+            }
+            let cues = match new_grid.as_ref().filter(|_| first_analysis) {
+                Some(grid) => self.save_first_analysis_cues(&t, grid, &cleared_hot_slots)?,
+                None => None,
+            };
+            self.db.save_analysis_metadata(&t)?;
+            tx.commit()?;
+            Ok(Some(DisplayAnalysis {
+                wave: res.wave, vocal: res.vocal, grid: new_grid.or(saved_grid), preview, cues,
+            }))
+        })();
+
+        let display = match saved {
+            Ok(display) => display,
+            Err(error) => {
+                // Queued status exists only in memory. Restore it so a failed save can be retried.
+                if was_queued {
+                    self.track_mut(id).unwrap().analyzed = previous.unwrap_or(0);
                     self.list_dirty = true;
-                    return;
+                }
+                return Err(error);
+            }
+        };
+        let duration = t.duration;
+        // Analysis results stay off the undo stack. Publish only what the database saved.
+        *self.track_mut(id).unwrap() = t;
+        self.list_dirty = true;
+        if let Some(display) = display {
+            self.previews.insert(id, display.preview);
+            self.match_audio.get_mut().remove(&id);
+            if let Some(cues) = display.cues {
+                self.set_track_cues(id, cues);
+            }
+            self.refresh_analyzed_decks(id, display.wave, duration, display.vocal, display.grid);
+        }
+        Ok(())
+    }
+
+    /// Called inside the analysis transaction. Return the saved cue IDs for resident decks.
+    fn save_first_analysis_cues(&self, track: &Track, grid: &BeatGrid, cleared_hot_slots: &HashSet<i32>) -> anyhow::Result<Option<Vec<Cue>>> {
+        let tendency = &self.prefs.bx.cue_tendency;
+        let auto_hot = self.prefs.auto_first_downbeat_cue && !cleared_hot_slots.contains(&0);
+        let auto_memory = self.prefs.memory_cue_first_beat;
+        if tendency.is_empty() && !auto_hot && !auto_memory {
+            return Ok(None);
+        }
+        let existing = self.db.cues(track.id)?;
+        let mut new = if existing.is_empty() && !tendency.is_empty() {
+            crate::browser_ext::tendency_cues(tendency, track.id, grid, track.duration)
+        } else {
+            Vec::new()
+        };
+        new.retain(|cue| cue.kind != CueKind::Hot || !cleared_hot_slots.contains(&cue.slot));
+        let needs_hot = auto_hot && existing.is_empty() && new.is_empty();
+        let needs_memory = auto_memory && existing.iter().chain(&new).all(|cue| cue.kind != CueKind::Memory);
+        if needs_hot || needs_memory {
+            let beats = grid.beats(track.duration.max(1.0));
+            if needs_hot {
+                if let Some(beat) = beats.iter().find(|beat| beat.beat == 1) {
+                    new.push(Cue { id: 0, track_id: track.id, kind: CueKind::Hot, slot: 0, start: beat.time, end: None, color: 0, comment: "1.1Bars".into(), active_loop: false });
                 }
             }
-            Ok(res) if t.grid_locked && had_analysis => {
-                // Analysis Lock: a locked track keeps its grid, key, waveform and gain, whatever
-                // the job's queued state (the lock is checked here, when results arrive). Its
-                // measured peak is still recorded (for the optional peak cap).
-                locked_peak = Some(res.peak);
-                t.analyzed = 1;
-            }
-            Ok(res) => {
-                // The job's queued state can't tell this (analyze() marks every job queued).
-                let first_analysis = !had_analysis;
-                t.analyzed = 1;
-                t.duration = res.duration;
-                t.sample_rate = res.sample_rate;
-                t.raw_samples = res.raw_samples;
-                t.gain_db = res.gain_db;
-                let measured_peak = res.peak;
-                let keep_grid = keep_saved_grid(t.grid_locked, &existing_grid, requested_grid.as_ref(), res.grid.is_some());
-                // A key the user set (or one from an imported library) is only replaced when the
-                // track had no key, or on its first analysis when the key came from tags.
-                if res.key >= 0 && (key_requested || (!t.key_manual && (t.key < 0 || (first_analysis && !keep_grid && !keep_tag_key)))) {
-                    // Analyze Key asked for it explicitly: replaces even a chosen key.
-                    t.set_key(res.key);
-                    if key_requested {
-                        t.key_manual = false;
-                    }
+            if needs_memory {
+                if let Some(beat) = beats.first() {
+                    new.push(Cue { id: 0, track_id: track.id, kind: CueKind::Memory, slot: -1, start: beat.time.max(0.0), end: None, color: 0, comment: String::new(), active_loop: false });
                 }
-                let save_grid = if keep_grid {
-                    // Imported and manually edited tracks may have a collection BPM
-                    // distinct from the first beat. Preserve it on a waveform-only pass.
-                    if !(t.bpm.is_finite() && t.bpm > 0.0) {
-                        if let Some(bpm) = existing_grid.as_ref().map(BeatGrid::first_bpm).filter(|b| b.is_finite() && *b > 0.0) {
-                            t.bpm = bpm;
-                        }
-                    }
-                    None
-                } else {
-                    if let Some(g) = &res.grid {
-                        t.bpm = if res.bpm.is_finite() && res.bpm > 0.0 { res.bpm } else { g.first_bpm() };
-                    }
-                    res.grid
-                };
-                if let Ok(m) = std::fs::metadata(&t.path) {
-                    let _ = self.db.set_media_stamp(id, media_stamp(&m));
-                }
-                if measured_peak > 0.0 {
-                    let _ = self.db.set_peak(id, measured_peak);
-                }
-                let preview: Vec<u8> = res.wave.columns(400).iter().flat_map(|c| c.iter().copied()).collect();
-                let _ = self.db.save_wave(id, &res.wave, &preview);
-                self.previews.insert(id, preview);
-                self.match_audio.get_mut().remove(&id);
-                if let Some(v) = &res.vocal {
-                    let _ = self.db.save_vocal(id, v);
-                }
-                if let Some(g) = &save_grid {
-                    let _ = self.db.save_grid(id, g);
-                }
-                if let Some(g) = save_grid.as_ref().filter(|_| first_analysis) {
-                    let mut added_cues = self.apply_cue_tendency(id, g, &cleared_hot_slots);
-                    // Rekordbox's default Hot Cue A ("1.1Bars") applies to a track without cues.
-                    if self.prefs.auto_first_downbeat_cue && !cleared_hot_slots.contains(&0)
-                        && !added_cues && self.db.cues(id).is_ok_and(|cues| cues.is_empty())
-                    {
-                        let dur = self.track(id).map(|t| t.duration).unwrap_or(0.0).max(1.0);
-                        if let Some(b) = g.beats(dur).into_iter().find(|b| b.beat == 1) {
-                            let c = Cue { id: 0, track_id: id, kind: CueKind::Hot, slot: 0, start: b.time, end: None, color: 0, comment: "1.1Bars".into(), active_loop: false };
-                            added_cues = self.db.save_cue(&c).is_ok();
-                        }
-                    }
-                    if self.prefs.memory_cue_first_beat {
-                        added_cues |= crate::prefs_ext::memory_cue_at_first_beat(self, id, g);
-                    }
-                    if added_cues {
-                        if let Ok(cues) = self.db.cues(id) {
-                            self.set_track_cues(id, cues);
-                        }
-                    }
-                }
-                self.refresh_analyzed_decks(id, res.wave, res.duration, res.vocal);
             }
         }
-        if let Some(pk) = locked_peak.filter(|p| *p > 0.0) {
-            let _ = self.db.set_peak(id, pk);
+        if new.is_empty() {
+            return Ok(None);
         }
-        // Analysis results are not user edits: keep them off the undo stack.
-        self.save_track_quiet(id);
+        for cue in &new {
+            self.db.save_cue(cue)?;
+        }
+        let cues = self.db.cues(track.id)?;
+        anyhow::ensure!(cues.len() == existing.len() + new.len(), "Could not save every automatic cue");
+        Ok(Some(cues))
     }
 
     /// Explicitly request a new grid when the user selects BPM / Grid and Analyze Track.
@@ -5225,6 +5301,25 @@ impl App {
     }
 
     // ------------------------------------------------------------------ playlists
+    pub(crate) fn playlist_tracks_for_edit(&mut self, playlist: i64) -> Option<Vec<i64>> {
+        match self.db.playlist_tracks(playlist) {
+            Ok(tracks) => Some(tracks),
+            Err(error) => {
+                self.toast_err(format!("Could not read the playlist: {error:#}"));
+                None
+            }
+        }
+    }
+
+    fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
+        if let Err(error) = self.db.set_playlist_tracks(playlist, tracks) {
+            self.toast_err(format!("Could not save the playlist changes: {error:#}"));
+            return false;
+        }
+        self.reload_playlists();
+        true
+    }
+
     pub fn add_to_playlist(&mut self, pl: i64, ids: &[i64]) {
         // (Advanced > Browse > Library Protection.)
         if crate::prefs_bridge::library_protected(self) {
@@ -5233,13 +5328,13 @@ impl App {
         if self.node(pl).map(|n| n.kind != NodeKind::Playlist).unwrap_or(true) {
             return;
         }
-        let mut cur = self.db.playlist_tracks(pl).unwrap_or_default();
+        let Some(cur) = self.playlist_tracks_for_edit(pl) else { return };
         if cur.len() + ids.len() > 10000 {
             self.toast_err("Up to 10000 tracks can be added in one playlist");
             return;
         }
         // "There are duplicates being added to the playlist.": asked first.
-        if self.dup_pending(pl, ids) {
+        if self.dup_pending(pl, ids, &cur) {
             return;
         }
         self.add_to_playlist_force(pl, ids);
@@ -5250,10 +5345,15 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let mut cur = self.db.playlist_tracks(pl).unwrap_or_default();
+        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else { return };
+        if cur.len() + ids.len() > 10000 {
+            self.toast_err("Up to 10000 tracks can be added in one playlist");
+            return;
+        }
         cur.extend_from_slice(ids);
-        let _ = self.db.set_playlist_tracks(pl, &cur);
-        self.reload_playlists();
+        if !self.save_playlist_edit(pl, &cur) {
+            return;
+        }
         let name = self.node(pl).map(|n| n.name.clone()).unwrap_or_default();
         self.toast(format!("Added {} track(s) to \"{name}\"", ids.len()));
     }
@@ -5262,16 +5362,16 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let cur: Vec<i64> = self.db.playlist_tracks(pl).unwrap_or_default().into_iter().filter(|t| !ids.contains(t)).collect();
-        let _ = self.db.set_playlist_tracks(pl, &cur);
-        self.reload_playlists();
+        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else { return };
+        cur.retain(|id| !ids.contains(id));
+        self.save_playlist_edit(pl, &cur);
     }
     pub fn move_in_playlist(&mut self, pl: i64, ids: &[i64], to: usize) {
         // (Advanced > Browse > Library Protection.)
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let cur = self.db.playlist_tracks(pl).unwrap_or_default();
+        let Some(cur) = self.playlist_tracks_for_edit(pl) else { return };
         let set: HashSet<i64> = ids.iter().copied().collect();
         let before = cur.iter().take(to).filter(|t| set.contains(t)).count();
         let mut rest: Vec<i64> = cur.into_iter().filter(|t| !set.contains(t)).collect();
@@ -5280,8 +5380,7 @@ impl App {
         for (k, t) in moving.into_iter().enumerate() {
             rest.insert(at + k, t);
         }
-        let _ = self.db.set_playlist_tracks(pl, &rest);
-        self.reload_playlists();
+        self.save_playlist_edit(pl, &rest);
     }
     pub fn create_node(&mut self, parent: i64, kind: NodeKind) -> i64 {
         if crate::prefs_bridge::library_protected(self) {
@@ -5383,8 +5482,11 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
+        if let Err(error) = self.db.set_track_tag_batch(ids, tag, on) {
+            self.toast_err(format!("Could not save the My Tag changes: {error:#}"));
+            return;
+        }
         for id in ids {
-            let _ = self.db.set_track_tag(*id, tag, on);
             let e = self.track_tags.entry(*id).or_default();
             if on {
                 e.insert(tag);

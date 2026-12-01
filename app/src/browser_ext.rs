@@ -328,26 +328,17 @@ impl App {
             return;
         };
         let ids: Vec<i64> = self.db.playlist_tracks(pl).unwrap_or_default().into_iter().filter(|t| self.index.contains_key(t)).collect();
-        if ids.iter().any(|id| self.track(*id).map(|t| t.analyzed == 3 || (t.analyzed == 0 && !t.missing)).unwrap_or(false)) {
+        if ids.iter().any(|id| self.track(*id).is_some_and(|t| t.analyzed == 3)) {
             return;
         }
         self.ext.cue_wait = false;
+        // A canceled job or rejected save restores its previous status. Leave the learned
+        // tendency in place and let the next Start retry tracks still waiting for analysis.
+        if ids.iter().any(|id| self.track(*id).is_some_and(|t| t.analyzed == 0 && !t.missing)) {
+            self.toast("Some tracks still need analysis. Start CUE Analysis again to retry.");
+            return;
+        }
         self.cue_analysis_finish(&ids);
-    }
-
-    /// A freshly analysed track without cues gets the cues of the personal tendency.
-    pub fn apply_cue_tendency(&self, id: i64, grid: &BeatGrid, cleared_hot_slots: &HashSet<i32>) -> bool {
-        if self.prefs.bx.cue_tendency.is_empty() || self.db.cues(id).map(|c| !c.is_empty()).unwrap_or(true) {
-            return false;
-        }
-        let dur = self.track(id).map(|t| t.duration).unwrap_or(0.0);
-        let mut added = false;
-        for cue in tendency_cues(&self.prefs.bx.cue_tendency, id, grid, dur) {
-            if cue.kind != CueKind::Hot || !cleared_hot_slots.contains(&cue.slot) {
-                added |= self.db.save_cue(&cue).is_ok();
-            }
-        }
-        added
     }
 }
 
