@@ -1539,7 +1539,7 @@ pub struct Hub {
     playback_enabled: bool,
     routing: Mutex<Routing>,
     paused_input_names: Mutex<Vec<String>>,
-    output_claims: Mutex<ports::OutputClaims>,
+    scan_ports: Mutex<ports::ScanState>,
     mode_epoch: Arc<AtomicU64>,
     pub devices: Mutex<Vec<Arc<Device>>>,
     pub decks: [Arc<Mutex<PlayState>>; 4],
@@ -1583,6 +1583,11 @@ struct Preview {
     return_frame: Option<f64>,
 }
 
+struct EngineFeedback {
+    deck: feedback::Deck,
+    transport: (Led, Led),
+}
+
 impl Preview {
     fn belongs_to(&self, state: &PlayState) -> bool {
         state.audio.as_ref().is_some_and(|a| self.audio.ptr_eq(&Arc::downgrade(a)))
@@ -1600,7 +1605,7 @@ impl Hub {
             playback_enabled,
             routing: Mutex::new(Routing::default()),
             paused_input_names: Default::default(),
-            output_claims: Default::default(),
+            scan_ports: Default::default(),
             mode_epoch: Arc::default(),
             devices: Mutex::new(vec![]),
             decks,
@@ -1738,7 +1743,7 @@ impl Hub {
     /// Look at the MIDI ports: connect controllers that appeared, drop those that left.
     pub fn scan(self: &Arc<Self>) {
         // One inventory at a time, including ownership of destinations on retiring devices.
-        let Some(mut claims) = self.output_claims.try_lock() else { return };
+        let Some(mut scan) = self.scan_ports.try_lock() else { return };
         let Ok(mut input) = midir::MidiInput::new("recordbox") else { return };
         input.ignore(midir::Ignore::None);
         let ignore = self.ignore.lock().clone();
@@ -1750,6 +1755,7 @@ impl Hub {
         }).collect();
         let visible = ports::Inputs::inspect(ports.iter().filter(|(name, _, _)| ports::allowed_input(name, &ignore, only.as_deref()))
             .map(|(name, id, _)| (name.as_str(), id.as_str())));
+        scan.retries.update_visible(&visible);
         // Exclude MIDI Learn only while publishing the input identity change.
         // Opening or closing a driver and reading the CSVs can take much longer.
         let (mut changed, gone) = {
@@ -1774,11 +1780,25 @@ impl Hub {
         }
         let mut opened = Vec::new();
         for (name, id, port) in &ports {
-            if visible.contains(name, id) && self.device(name).is_none() {
-                if let Some(device) = self.connect(name, id.clone(), port) {
+            if !visible.contains(name, id) || self.device(name).is_some() {
+                continue;
+            }
+            let endpoint = ports::Endpoint { name: name.clone(), id: id.clone() };
+            if !scan.retries.ready(&endpoint, Instant::now()) {
+                continue;
+            }
+            match self.connect(name, id.clone(), port) {
+                Ok(device) => {
+                    scan.retries.clear(&endpoint);
                     opened.push(device);
                     changed = true;
                 }
+                Err(ports::OpenInputError::Busy) => {
+                    if scan.retries.busy(endpoint, Instant::now()) {
+                        trace::record(|| format!("PORT [{name}] input busy (id {id}); retrying"));
+                    }
+                }
+                Err(ports::OpenInputError::Unavailable) => scan.retries.clear(&endpoint),
             }
         }
         if changed {
@@ -1795,11 +1815,11 @@ impl Hub {
                 for device in devices {
                     let target = inputs.iter().position(|n| n == &device.name).and_then(|i| pairs[i])
                         .map(|i| (&outputs[i].0, &outputs[i].1));
-                    device.follow_output(target, &mut claims);
+                    device.follow_output(target, &mut scan.outputs);
                 }
             }
         } else {
-            for device in devices { device.follow_output(None, &mut claims); }
+            for device in devices { device.follow_output(None, &mut scan.outputs); }
         }
         for dev in opened {
             let summary = dev.mapping_summary();
@@ -1809,26 +1829,32 @@ impl Hub {
         }
     }
 
-    fn connect(self: &Arc<Self>, name: &str, input_id: String, port: &midir::MidiInputPort) -> Option<Arc<Device>> {
-        let (map, source) = self.load_map_source(name);
-        let dev = Device::mapped(name, input_id, map, source.factory.is_some(), Some(source));
-        // The callback only queues; the worker does the rest.
+    fn connect(self: &Arc<Self>, name: &str, input_id: String, port: &midir::MidiInputPort) -> Result<Arc<Device>, ports::OpenInputError> {
+        // Open before reading mapping files. A busy port may remain visible indefinitely.
         let (tx, rx) = crossbeam_channel::unbounded();
-        let device_epoch = dev.input_epoch.clone();
+        let accepting = Arc::new(std::sync::OnceLock::<Arc<AtomicU64>>::new());
+        let callback_epoch = accepting.clone();
         let mode_epoch = self.mode_epoch.clone();
-        let mut input = midir::MidiInput::new("recordbox").ok()?;
+        let mut input = midir::MidiInput::new("recordbox").map_err(|_| ports::OpenInputError::Unavailable)?;
         input.ignore(midir::Ignore::None);
         let conn = input.connect(port, "recordbox-in", move |t, msg, _| {
+            // The driver can call back during mapping I/O. Start delivery when the
+            // worker and its mapping are ready, using the same epoch as MIDI Learn.
+            let Some(device_epoch) = callback_epoch.get() else { return };
             // Only channel messages with two data bytes can address a mapping or be learned.
             if let &[status @ 0x80..=0xef, data1, data2] = msg {
                 let _ = tx.send((t, [status, data1, data2], mode_epoch.load(Relaxed), device_epoch.load(Relaxed)));
             }
-        }, ()).ok()?;
+        }, ()).map_err(|error| ports::OpenInputError::from_driver(error.kind()))?;
+        let (map, source) = self.load_map_source(name);
+        let dev = Device::mapped(name, input_id, map, source.factory.is_some(), Some(source));
         *dev.in_conn.lock() = Some(conn);
         let (h, d) = (self.clone(), dev.clone());
-        std::thread::Builder::new().name(format!("midi-in {name}")).spawn(move || h.run_input(d, rx)).ok()?;
+        std::thread::Builder::new().name(format!("midi-in {name}")).spawn(move || h.run_input(d, rx))
+            .map_err(|_| ports::OpenInputError::Unavailable)?;
         self.devices.lock().push(dev.clone());
-        Some(dev)
+        let _ = accepting.set(dev.input_epoch.clone());
+        Ok(dev)
     }
 
     /// The worker of a port (rekordbox's `DeviceMidi::run`).
@@ -1876,7 +1902,7 @@ impl Hub {
                 let row = event.and_then(|ev| map.inputs.get(ev.entry)?.as_ref().map(|i| &i.e));
                 let name = row.map(|r| r.name.as_str()).unwrap_or("no decoded event");
                 let deck = row.map(|r| r.deck).unwrap_or_default();
-                format!("IN [{}] {status:02X} {key:02X} {value:02X} -> {name} deck {deck}", dev.name)
+                format!("IN [{}] {status:02X} {key:02X} {value:02X} -> {name} deck {deck} backend_ms={t_ms:.3}", dev.name)
             });
             let rx3 = rx3_controls::Transition::from_wire(&map, msg, event);
             let peer = event.and_then(|event| map.dual_event(&event));
@@ -2341,27 +2367,41 @@ impl Hub {
         }
     }
 
-    /// The outputs that follow the engine alone, sent from the interface every frame and,
-    /// while it draws no frames, from the hub's own thread: PLAY / CUE, the jog ring
-    /// and current-cue marker from the deck position, the channel meter from its pre-fader
-    /// peak, and the transport indicators from the engine. The device codec supplies the
-    /// physical values where the manufacturer publishes a specific display format.
+    /// Refresh engine feedback when the interface is hidden. Feedback never waits for a busy
+    /// deck. Its last values stay on the controller until another refresh succeeds.
     pub fn engine_outputs(&self) {
         let devs: Vec<Arc<Device>> = self.devices.lock().iter().filter(|d| d.has_output()).cloned().collect();
         if devs.is_empty() {
             return;
         }
         let snap = *self.snap.lock();
+        Self::send_engine_outputs(&devs, &snap, |n| {
+            let state = self.decks[n].try_lock()?;
+            Some(self.read_engine_feedback(n, &state, &snap))
+        });
+    }
+
+    fn read_engine_feedback(&self, n: usize, state: &PlayState, snap: &Snapshot) -> EngineFeedback {
+        let ui = snap.decks[n];
+        EngineFeedback {
+            deck: feedback::Deck::read(state, ui, snap.rpm45),
+            transport: self.read_transport_leds(n, state, ui),
+        }
+    }
+
+    /// Send transport, jog, meter and status feedback after releasing the deck locks.
+    fn send_engine_outputs(devs: &[Arc<Device>], snap: &Snapshot, mut read: impl FnMut(usize) -> Option<EngineFeedback>) {
         let now = Instant::now();
         for n in 0..4 {
             let visible = n < usize::from(snap.count);
             let state = if visible {
-                self.transport_leds(n);
-                feedback::Deck::read(&self.decks[n].lock(), snap.decks[n], snap.rpm45)
+                let Some(sample) = read(n) else { continue };
+                Self::send_transport_leds(devs, n, usize::from(snap.active), sample.transport);
+                sample.deck
             } else {
                 feedback::Deck::default()
             };
-            for d in &devs {
+            for d in devs {
                 if !visible && !d.feedback.native() { continue; }
                 if d.feedback.native() { d.load_illumination(n as u8 + 1, visible, &state, now); }
                 for deck in [n as u8 + 1, if n as u8 == snap.active { 0 } else { 255 }] {
@@ -2384,29 +2424,27 @@ impl Hub {
 
     /// PLAY and CUE feedback from the live transport, including momentary previews.
     pub fn transport_leds(&self, n: usize) {
+        let snap = *self.snap.lock();
+        let leds = self.read_transport_leds(n, &self.decks[n].lock(), snap.decks[n]);
+        Self::send_transport_leds(&self.devices.lock(), n, usize::from(snap.active), leds);
+    }
+
+    fn read_transport_leds(&self, n: usize, state: &PlayState, deck: DeckSnap) -> (Led, Led) {
+        let Some(audio) = state.audio.as_ref() else { return (Led::Off, Led::Off) };
+        let held = |p: &Preview| p.return_frame.is_some() && p.belongs_to(state);
+        let preview = deck.ui_preview || self.cue_preview[n].lock().as_ref().is_some_and(held)
+            || self.hot_preview[n].lock().as_ref().is_some_and(held);
+        let at_cue = (state.pos / audio.sr.max(1) as f64 - deck.cue_point).abs() < 0.01;
+        let at_end = state.pos >= audio.frames().saturating_sub(1) as f64;
+        let play = if state.playing && !preview { Led::On } else { Led::BlinkMs(1000) };
+        let cue = if at_end { Led::Off } else if state.playing || at_cue || preview { Led::On } else { Led::BlinkMs(500) };
+        (play, cue)
+    }
+
+    fn send_transport_leds(devs: &[Arc<Device>], n: usize, active: usize, (pl, cl): (Led, Led)) {
         let reg = registry();
         let (play, cue) = (reg.tag("PlayPause"), reg.tag("Cue"));
-        let (deck, active) = {
-            let snap = self.snap.lock();
-            (snap.decks[n], snap.active as usize)
-        };
-        let (pl, cl) = {
-            let s = self.decks[n].lock();
-            match s.audio.as_ref() {
-                Some(audio) => {
-                    let held = |p: &Preview| p.return_frame.is_some() && p.belongs_to(&s);
-                    let preview = deck.ui_preview || self.cue_preview[n].lock().as_ref().is_some_and(held)
-                        || self.hot_preview[n].lock().as_ref().is_some_and(held);
-                    let at_cue = (s.pos / audio.sr.max(1) as f64 - deck.cue_point).abs() < 0.01;
-                    let at_end = s.pos >= audio.frames().saturating_sub(1) as f64;
-                    let play = if s.playing && !preview { Led::On } else { Led::BlinkMs(1000) };
-                    let cue = if at_end { Led::Off } else if s.playing || at_cue || preview { Led::On } else { Led::BlinkMs(500) };
-                    (play, cue)
-                }
-                None => (Led::Off, Led::Off),
-            }
-        };
-        for d in self.devices.lock().iter() {
+        for d in devs {
             d.set_led(play, n as u8 + 1, pl);
             d.set_led(cue, n as u8 + 1, cl);
             if n == active {
@@ -2720,7 +2758,6 @@ pub fn poll(app: &mut App) {
     if have {
         *hub.snap.lock() = snapshot(app);
         leds(app, &hub);
-        hub.engine_outputs();
     }
 }
 
@@ -4156,25 +4193,33 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
         return;
     }
     let reg = registry();
-    let count = app.deck_count();
-    // Each deck once.
+    let mut snap = *hub.snap.lock();
+    snap.count = app.deck_count();
+    snap.active = app.px.active;
+    // Capture all feedback together and keep the previous LEDs if the deck is busy.
     struct D {
         loaded: bool,
         looping: bool,
         slip: bool,
         searching: i32,
         reverse: bool,
+        stem_on: [bool; 4],
         rx3: rx3_controls::PadLights,
     }
-    let ds: Vec<D> = (0..4u8)
-        .map(|n| {
-            if n >= count {
-                return D { loaded: false, looping: false, slip: false, searching: 0, reverse: false, rx3: Default::default() };
-            }
-            let s = app.player.decks[n as usize].lock();
-            D { loaded: s.audio.is_some(), looping: s.loop_range.is_some(), slip: s.slip, searching: if s.search > 0.0 { 1 } else if s.search < 0.0 { -1 } else { 0 }, reverse: s.dk.reverse, rx3: rx3_controls::PadLights::read(app, n, &s) }
-        })
-        .collect();
+    let mut ds: [Option<D>; 4] = std::array::from_fn(|_| None);
+    Hub::send_engine_outputs(&devs, &snap, |n| {
+        let state = hub.decks[n].try_lock()?;
+        ds[n] = Some(D {
+            loaded: state.audio.is_some(),
+            looping: state.loop_range.is_some(),
+            slip: state.slip,
+            searching: if state.search > 0.0 { 1 } else if state.search < 0.0 { -1 } else { 0 },
+            reverse: state.dk.reverse,
+            stem_on: state.stem_on,
+            rx3: rx3_controls::PadLights::read(app, n as u8, &state),
+        });
+        Some(hub.read_engine_feedback(n, &state, &snap))
+    });
     let on = |b: bool| if b { Led::On } else { Led::Off };
     let groove_enabled = app.groove_visible() && !app.deck_options.disable_play;
     // Read each mapped Groove deck once, without waiting on its audio callback.
@@ -4182,7 +4227,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
     let drum_beats: [_; crate::groove::DECKS] = std::array::from_fn(|_| std::cell::OnceCell::new());
     let (seq_playing, seq_rec, seq_cur) = crate::sampler::SAMPLER.try_lock().and_then(|g| g.as_ref().map(|e| (e.seq.playing, e.seq.rec, e.seq.current()))).unwrap_or((false, false, 0));
     let hercules_samples = std::cell::OnceCell::new();
-    for dev in devs {
+    for dev in &devs {
         let pitch_straight = dev.pitch_straight.unwrap_or_else(|| app.key_scale1());
         let hercules = hercules::Model::from_profile(crate::midi_csv::trial_profile(&dev.name));
         dev.set_named("FX1BeatMultiplier", 0, |_| feedback::grv6_fx_beat(&app.px.fx[0].params));
@@ -4193,7 +4238,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 continue;
             };
             let ni = n as usize;
-            let d = &ds[ni];
+            let Some(d) = &ds[ni] else { continue };
             let dk = app.deck_of(n);
             let m = app.px.mix[ni];
             let pad_mode = app.px.pad_mode[ni];
@@ -4251,7 +4296,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                     lights[usize::from(row)]
                 }
                 Act::DrumSwap(_) | Act::DrumCapture | Act::DrumBeat(_) => Led::Off,
-                Act::StemPart(src) => on(app.player.decks[ni].try_lock().map(|s| s.stem_on[(src as usize).min(3)]).unwrap_or(true)),
+                Act::StemPart(src) => on(d.stem_on[usize::from(src).min(3)]),
                 Act::StemFx(row) => on(app.px.stem_fx[(row as usize).min(3)]),
                 Act::StemSolo => on(app.prefs.stem_solo),
                 Act::FxOn(u, s) => {

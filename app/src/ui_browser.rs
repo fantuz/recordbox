@@ -155,8 +155,8 @@ fn master_volume_control(ui: &mut Ui, center: egui::Pos2, volume: f32, tooltips:
     changed
 }
 
-fn header_output(app: &mut App, ui: &mut Ui, r: Rect) {
-    crate::ui_perf::read_meters(app, ui);
+fn header_output(app: &mut App, ui: &mut Ui, r: Rect) -> Option<f32> {
+    let meter_redraw = crate::ui_perf::read_meters(app, ui);
     let p = ui.painter().clone();
     let rx = r.max.x;
     let ty = r.min.y;
@@ -201,10 +201,11 @@ fn header_output(app: &mut App, ui: &mut Ui, r: Rect) {
             }
         });
     }
+    meter_redraw
 }
 
-/// right-hand items measured from the right edge of a 1512 pt window).
-pub fn header_bar(app: &mut App, ui: &mut Ui) -> bool {
+/// Return the library detach action and the requested meter redraw delay.
+pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     let library_detached = app.library_window.is_some();
     let r = ui.max_rect();
     let p = ui.painter().clone();
@@ -247,14 +248,14 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> bool {
         p.rect(pane, 1.0, bg, outline, egui::StrokeKind::Inside);
     }
     let toggle_library = tipf(response, label).clicked();
-    header_output(app, ui, r);
+    let meter_redraw = header_output(app, ui, r);
     if crate::ui_edit::is_edit(app) {
         crate::ui_edit_view::header(app, ui, r);
-        return toggle_library;
+        return (toggle_library, meter_redraw);
     }
     if perf {
         performance_header(app, ui, r);
-        return toggle_library;
+        return (toggle_library, meter_redraw);
     }
     // Layout selector: an 18 × 9 frame at x 136–154, y 9.5–18.5.
     let lay_r = Rect::from_min_max(pos2(r.min.x + 130.0, r.min.y + 3.0), pos2(r.min.x + 180.0, r.max.y - 3.0));
@@ -292,7 +293,7 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> bool {
     if tipf(rec, "Show/Hide Rec panel").clicked() {
         app.rec_toggle_panel();
     }
-    toggle_library
+    (toggle_library, meter_redraw)
 }
 
 fn menus(app: &mut App, ui: &mut Ui) {
@@ -1574,7 +1575,7 @@ fn explorer_node(app: &mut App, ui: &mut Ui, name: &str, path: &Path, depth: usi
     }
 }
 
-fn explorer_collection_paths(ctx: &egui::Context, revision: u64, tracks: &[Track]) -> Arc<HashMap<String, i64>> {
+pub(crate) fn explorer_collection_paths(ctx: &egui::Context, revision: u64, tracks: &[Track]) -> Arc<HashMap<String, i64>> {
     let key = egui::Id::new("explorer_collection_paths");
     let cached: Option<(u64, Arc<HashMap<String, i64>>)> = ctx.data(|data| data.get_temp(key));
     if let Some((cached_revision, paths)) = cached {

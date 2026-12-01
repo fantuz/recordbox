@@ -157,6 +157,7 @@ mod vocal_rb;
 #[cfg(all(test, target_os = "macos"))]
 mod vocal_rb_mp3;
 mod vocal_rb_net;
+mod wave_drag;
 
 use app::App;
 
@@ -460,7 +461,7 @@ impl eframe::App for Gui {
         let recording_strip = !app.performance() && app.prefs.rec.panel_export;
         let deck_height = if ui_edit::is_edit(app) { 293.0 } else { app.player_height() };
         let deck_height = deck_height + if recording_strip { ui_rec::EXPORT_H } else { 0.0 };
-        let toggle_library = egui::TopBottomPanel::top("header").exact_height(28.0).show_separator_line(false).frame(egui::Frame::default().fill(theme::HEADER.c())).show(ctx, |ui| {
+        let (toggle_library, meter_redraw) = egui::TopBottomPanel::top("header").exact_height(28.0).show_separator_line(false).frame(egui::Frame::default().fill(theme::HEADER.c())).show(ctx, |ui| {
             ui_browser::header_bar(app, ui)
         }).inner;
         let menu_toggle = std::mem::take(&mut app.toggle_library_window);
@@ -507,6 +508,7 @@ impl eframe::App for Gui {
                 draw_players(app);
             }
         }
+        wave_drag::release_hidden_decks(app);
         let library_id = DetachedLibrary::id();
         if let Some(window) = &mut app.library_window {
             window.fit_decks(ctx, deck_height);
@@ -558,7 +560,11 @@ impl eframe::App for Gui {
         // the detached library (or another application) is in front.
         let decks_drawable =
             decks_drawable_for_transport(decks_visible, ctx.input(|i| i.viewport().minimized));
-        let transport_running = app.update_transport(ctx, decks_drawable);
+        let (transport_running, playback_redraw_fps) = app.update_transport(ctx, decks_drawable);
+        // Playback already schedules its own frames. Reuse its transport check for meter decay.
+        if let Some(delay) = meter_redraw.filter(|_| !transport_running) {
+            ctx.request_repaint_after_secs(delay);
+        }
         // Preferences rows of other files' features take effect (prefs_bridge.rs).
         if app.dialogs.prefs_open || app.ctx.cumulative_pass_nr() < 3 {
             app.prefs_bridge();
@@ -595,6 +601,7 @@ impl eframe::App for Gui {
                 audio_callback_frames: output.as_ref().and_then(|o| o.callback_frames),
                 audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
                 analysis_saves,
+                playback_redraw_fps,
             });
         }
 

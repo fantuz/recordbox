@@ -931,7 +931,7 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
     }
 
     #[test]
-    fn counted_scratch_stops_at_the_wire_distance_even_if_idle_beats_the_audio() {
+    fn counted_scratch_keeps_tied_timestamp_moves_even_if_idle_beats_the_audio() {
         let (hub, _) = hub();
         hub.routing.lock().performance = true;
         let dev = platter_and_needle();
@@ -945,9 +945,9 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
             s.pos = 5000.0;
         }
         send([0x90, 0x36, 127], 0.0);
-        // Four clockwise counts followed by one counterclockwise before a callback.
+        // WinMM can timestamp distinct packets within the same millisecond.
         send([0xb0, 0x22, 68], 10.0);
-        send([0xb0, 0x22, 63], 20.0);
+        send([0xb0, 0x22, 63], 10.0);
         let end = dev.jog.lock()[0].deadline().unwrap();
         hub.idle_jogs(&dev, end);
         let mut s = deck.lock();

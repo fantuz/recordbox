@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const QUEUE_LIMIT: usize = 1024;
 const SUMMARY_LIMIT: usize = 100_000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms";
+const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps";
 
 #[derive(Default)]
 pub struct FrameStats {
@@ -37,6 +37,8 @@ pub struct Frame {
     pub audio_callback_frames: Option<u32>,
     pub audio_sample_rate_hz: Option<u32>,
     pub analysis_saves: AnalysisSaves,
+    /// The rate scheduled for visible playing decks by this frame. Zero is display rate.
+    pub playback_redraw_fps: Option<u8>,
 }
 
 /// SQLite persistence time from the analysis jobs delivered during this update.
@@ -278,7 +280,7 @@ impl Row {
         let count = |value: Option<u32>| value.map(|v| v.to_string()).unwrap_or_default();
         writeln!(
             out,
-            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{}",
+            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{}",
             self.elapsed_s,
             ms(self.interval_ms),
             self.frame.update_ms,
@@ -305,6 +307,7 @@ impl Row {
             self.frame.analysis_saves.total_ms,
             self.frame.analysis_saves.max_ms,
             ms(self.frame.analysis_saves.max_commit_ms),
+            count(self.frame.playback_redraw_fps.map(u32::from)),
         )
     }
 }
@@ -345,6 +348,7 @@ mod tests {
             audio_callback_frames: Some(480),
             audio_sample_rate_hz: Some(48_000),
             analysis_saves: Default::default(),
+            playback_redraw_fps: Some(30),
         }
     }
 
@@ -383,7 +387,7 @@ mod tests {
         row.write(&mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(r#""step(a, ""b"")""#));
-        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000\n"));
+        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30\n"));
     }
 
     #[test]
@@ -414,8 +418,13 @@ mod tests {
             .start(&ctx, Some(path.clone()))
             .starts_with("Recording"));
         let at = Instant::now();
-        stats.record(at, sample());
-        stats.record(at + Duration::from_millis(16), sample());
+        let mut display_rate = sample();
+        display_rate.playback_redraw_fps = Some(0);
+        stats.record(at, display_rate);
+        let mut idle = sample();
+        idle.transport_running = false;
+        idle.playback_redraw_fps = None;
+        stats.record(at + Duration::from_millis(16), idle);
         stats.stop();
 
         let result = stats
@@ -431,10 +440,10 @@ mod tests {
         let csv = std::fs::read_to_string(path).unwrap();
         let mut lines = csv.lines();
         assert_eq!(lines.next(), Some(HEADER));
-        for row in 0..2 {
+        for suffix in [",0,0.000,0.000,,0", ",0,0.000,0.000,,"] {
             assert!(
-                lines.next().unwrap().ends_with(",0,0.000,0.000,"),
-                "frame {row} should report no analysis saves or commits"
+                lines.next().unwrap().ends_with(suffix),
+                "the CSV distinguishes display rate from an inactive deck schedule"
             );
         }
         assert_eq!(lines.next(), None);

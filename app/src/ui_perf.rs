@@ -1145,7 +1145,7 @@ fn meter_bar(p: &Painter, r: Rect, db: f32, vertical: bool) {
 
 /// Read the level meters from the audio thread about every 36 ms: a higher peak shows at
 /// once, otherwise the level falls 2 dB per reading.
-pub(crate) fn read_meters(app: &mut App, ui: &Ui) {
+pub(crate) fn read_meters(app: &mut App, ui: &Ui) -> Option<f32> {
     let now = ui.input(|i| i.time);
     let key = egui::Id::new("master_meter_time");
     let last = ui.ctx().data(|d| d.get_temp::<f64>(key)).unwrap_or(now - 0.036);
@@ -1155,7 +1155,10 @@ pub(crate) fn read_meters(app: &mut App, ui: &Ui) {
         ui.ctx().data_mut(|d| d.insert_temp(key, now));
         if app.performance() {
             for (n, deck) in app.player.decks.iter().enumerate() {
-                let peaks = std::mem::take(&mut deck.lock().peak);
+                let peaks = match deck.try_lock() {
+                    Some(mut state) => std::mem::take(&mut state.peak),
+                    None => continue,
+                };
                 for (db, peak) in app.px.mix[n].shown_db.iter_mut().zip(peaks) {
                     *db = crate::mixer::meter_fall(*db, peak, elapsed);
                 }
@@ -1167,13 +1170,9 @@ pub(crate) fn read_meters(app: &mut App, ui: &Ui) {
     } else {
         next -= elapsed;
     }
-    // Playback schedules its own frames. Only wake a paused window while a
-    // visible meter is falling or the sampler is still producing sound.
     let visible = app.px.master_db.iter().any(|db| *db > -40.0)
         || (app.performance() && app.px.mix.iter().any(|strip| strip.shown_db.iter().any(|db| *db > -100.0)));
-    if visible && !app.player.transport_running() {
-        ui.ctx().request_repaint_after_secs(next + ui.input(|i| i.predicted_dt));
-    }
+    visible.then(|| next + ui.input(|i| i.predicted_dt))
 }
 
 /// The mixer's bottom row: headphones MIX and LEVEL, the crossfader with its assign buttons.

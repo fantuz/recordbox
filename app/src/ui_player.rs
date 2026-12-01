@@ -1178,7 +1178,7 @@ pub(crate) fn draw_detail_at(app: &mut App, ui: &mut Ui, r: Rect, pos: f64, cx_o
                 }
             }
         }
-        if resp.drag_started() {
+        if resp.drag_started_by(egui::PointerButton::Primary) {
             // Where the button went down: a drag is only recognised after the pointer has
             // moved a few pixels, and the marker under the press is the one being dragged.
             let pp = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
@@ -1193,7 +1193,7 @@ pub(crate) fn draw_detail_at(app: &mut App, ui: &mut Ui, r: Rect, pos: f64, cx_o
                     let start = app.deck.cues.iter().find(|c| c.id == id).map(|c| c.start).unwrap_or(0.0);
                     app.deck.cue_drag = Some((id, app.deck.cues.clone(), t_of(pp.x) - start));
                 }
-                None => app.deck.drag_origin = Some((pp.map(|p| p.x).unwrap_or(cx), app.pos())),
+                None => crate::wave_drag::start(app, resp.id, pp.map_or(cx, |p| p.x)),
             }
         }
         if let Some((id, _, grab)) = app.deck.cue_drag.clone() {
@@ -1219,20 +1219,8 @@ pub(crate) fn draw_detail_at(app: &mut App, ui: &mut Ui, r: Rect, pos: f64, cx_o
             if resp.drag_stopped() || !resp.dragged() {
                 app.deck.x.adjust_drag = None;
             }
-        } else if resp.dragged() {
-            if let (Some((x0, p0)), Some(pp)) = (app.deck.drag_origin, resp.interact_pointer_pos()) {
-                let t = p0 - (pp.x - x0) as f64 / transport_px_per_s;
-                app.deck.x.scrub += t.clamp(0.0, dur.max(0.0)) - app.pos();
-                app.seek(t);
-            }
-        }
-        if resp.drag_stopped() && app.deck.drag_origin.is_some() {
-            app.deck.drag_origin = None;
-            if !app.playing() {
-                let q = app.quantized(app.pos());
-                app.deck.cue_point = q;
-                app.seek(q);
-            }
+        } else {
+            crate::wave_drag::update(app, &resp, |p| p.x, transport_px_per_s);
         }
         if resp.hovered() {
             let (scroll, zoom_mod) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.command || i.modifiers.ctrl));

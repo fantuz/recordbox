@@ -2,6 +2,7 @@
 //! recordbox and AlphaTheta for mapping files. Never guess between competing inputs.
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Inputs {
@@ -92,10 +93,62 @@ pub(super) fn paired_outputs(inputs: &[String], outputs: &[String]) -> Vec<Optio
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Endpoint {
     pub(super) name: String,
     pub(super) id: String,
+}
+
+#[derive(Default)]
+pub(super) struct ScanState {
+    pub(super) outputs: OutputClaims,
+    pub(super) retries: InputRetries,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OpenInputError {
+    Busy,
+    Unavailable,
+}
+
+impl OpenInputError {
+    pub(super) fn from_driver(kind: midir::ConnectErrorKind) -> Self {
+        // midir 0.10.4 includes the WinMM error code in this otherwise untyped error.
+        match kind {
+            midir::ConnectErrorKind::Other(message) if message.ends_with("(MMSYSERR_ALLOCATED)") => Self::Busy,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+struct BusyInput {
+    wait: Duration,
+    retry_at: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct InputRetries(HashMap<Endpoint, BusyInput>);
+
+impl InputRetries {
+    pub(super) fn update_visible(&mut self, inputs: &Inputs) {
+        self.0.retain(|port, _| inputs.contains(&port.name, &port.id));
+    }
+
+    pub(super) fn ready(&self, port: &Endpoint, now: Instant) -> bool {
+        self.0.get(port).is_none_or(|retry| now >= retry.retry_at)
+    }
+
+    /// Defer a busy endpoint, doubling the interval up to eight seconds. True on the first failure.
+    pub(super) fn busy(&mut self, port: Endpoint, now: Instant) -> bool {
+        let wait = self.0.get(&port).map_or(Duration::from_secs(1), |entry| {
+            (entry.wait * 2).min(Duration::from_secs(8))
+        });
+        self.0.insert(port, BusyInput { wait, retry_at: now + wait }).is_none()
+    }
+
+    pub(super) fn clear(&mut self, port: &Endpoint) {
+        self.0.remove(port);
+    }
 }
 
 /// The worker keeps its claim until its OS connection has closed. A replacement input
@@ -146,6 +199,45 @@ impl FeedbackLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_input_backs_off_until_the_driver_releases_it() {
+        let port = Endpoint { name: "MIDIIN (DDJ)".into(), id: "interface".into() };
+        let other = Endpoint { name: "MIDIIN2 (DDJ)".into(), id: port.id.clone() };
+        let mut retries = InputRetries::default();
+        let mut now = Instant::now();
+        assert!(retries.ready(&port, now));
+        for (attempt, seconds) in [1, 2, 4, 8, 8].into_iter().enumerate() {
+            assert_eq!(retries.busy(port.clone(), now), attempt == 0);
+            assert!(retries.ready(&other, now));
+            now += Duration::from_secs(seconds);
+            assert!(!retries.ready(&port, now - Duration::from_millis(1)));
+            assert!(retries.ready(&port, now));
+        }
+        retries.clear(&port);
+        assert!(retries.busy(port, now));
+    }
+
+    #[test]
+    fn a_replugged_input_does_not_inherit_a_retry_delay() {
+        let port = Endpoint { name: "MIDIIN (DDJ)".into(), id: "interface".into() };
+        let mut retries = InputRetries::default();
+        let now = Instant::now();
+        retries.busy(port.clone(), now);
+        retries.update_visible(&Inputs::inspect([(port.name.as_str(), port.id.as_str())].into_iter()));
+        assert!(!retries.ready(&port, now));
+        retries.update_visible(&Inputs::default());
+        assert!(retries.ready(&port, now));
+    }
+
+    #[test]
+    fn only_the_winmm_allocated_error_triggers_input_backoff() {
+        use midir::ConnectErrorKind::{InvalidPort, Other};
+        let allocated = "could not create Windows MM MIDI input port (MMSYSERR_ALLOCATED)";
+        assert_eq!(OpenInputError::from_driver(Other(allocated)), OpenInputError::Busy);
+        assert_eq!(OpenInputError::from_driver(Other("could not create Windows MM MIDI input port")), OpenInputError::Unavailable);
+        assert_eq!(OpenInputError::from_driver(InvalidPort), OpenInputError::Unavailable);
+    }
 
     #[test]
     fn a_new_os_endpoint_replaces_a_same_named_connection() {

@@ -258,6 +258,36 @@ fn az_imports_keep_their_declared_jog_resolution_and_an_uses_its_own_map() {
 }
 
 #[test]
+fn a_busy_deck_does_not_delay_the_other_decks_feedback() {
+    let dev = controller("Test", b"@file,1,Test\nChannelLevel,ChannelLevel,Indicator,,,,,,B003,0,1,,,RO;,\n");
+    let (hub, _) = Hub::new(std::array::from_fn(|_| Arc::default()), Default::default(), false);
+    hub.devices.lock().push(dev.clone());
+    for (deck, level) in hub.decks.iter().zip([0.5, 0.75]) {
+        let mut state = deck.lock();
+        state.audio = Some(audio());
+        state.peak = [level; 2];
+    }
+
+    let busy = hub.decks[0].lock();
+    let sent_while_busy = std::thread::scope(|scope| {
+        let (done, finished) = crossbeam_channel::bounded(1);
+        let hub = &hub;
+        scope.spawn(move || {
+            hub.engine_outputs();
+            let _ = done.send(());
+        });
+        let result = finished.recv_timeout(Duration::from_secs(5));
+        drop(busy);
+        result
+    });
+    assert!(sent_while_busy.is_ok(), "feedback waited on the busy deck");
+    assert_eq!(drain(&dev), [[0xb1, 0x03, 75]]);
+
+    hub.engine_outputs();
+    assert_eq!(drain(&dev), [[0xb0, 0x03, 50]]);
+}
+
+#[test]
 fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     const CHILD: &str = "RECORDBOX_FEEDBACK_TEST";
     if std::env::var_os(CHILD).is_none() {
@@ -301,7 +331,6 @@ fn native_profiles_follow_ui_cue_edits_fx_and_audio_then_clear_on_detach() {
     let tick = |app: &mut crate::app::App| {
         *hub.snap.lock() = snapshot(app);
         leds(app, &hub);
-        hub.engine_outputs();
         [drain(&rx), drain(&op), drain(&grv)]
     };
     let [rx_empty, _, _] = tick(&mut app);
