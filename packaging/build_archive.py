@@ -186,6 +186,18 @@ def version_tuple(value: str) -> tuple[int, ...]:
     return tuple(int(part) for part in value.split("."))
 
 
+def same_version(a: str | None, b: str) -> bool:
+    """Compare dotted versions, ignoring trailing zero parts (11.0 == 11 == 11.0.0)."""
+    if a is None:
+        return False
+    def trim(value: str) -> list[int]:
+        parts = list(version_tuple(value))
+        while len(parts) > 1 and parts[-1] == 0:
+            parts.pop()
+        return parts
+    return trim(a) == trim(b)
+
+
 def parse_linux(headers: str, libraries: str, versions: str) -> BinaryInfo:
     machine = re.search(r"^\s*Machine:\s+(.+)$", headers, re.M)
     architecture = {"Advanced Micro Devices X86-64": "x86_64", "AArch64": "arm64"}.get(machine[1].strip() if machine else "")
@@ -361,11 +373,13 @@ exec "$bundle_dir/bin/recordbox" "$@"
 def build_archive(binary: Path, source_root: Path, output: Path, platform: str, architecture: str, source_commit: str,
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
                   runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
-                  *, macos_ad_hoc_sign=False) -> dict:
+                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
     if macos_ad_hoc_sign and platform != "macos":
         raise PackageError("Ad-hoc bundle signing is only supported on macOS")
+    if macos_minimum is not None and (platform != "macos" or not re.fullmatch(r"\d+(?:\.\d+){0,2}", macos_minimum)):
+        raise PackageError("A required macOS minimum needs a macOS package and a version such as 11.0")
     if not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", source_commit):
         raise PackageError("Provide the full Git source commit")
     if not binary.is_file() or binary.is_symlink():
@@ -388,6 +402,10 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         dynamic = {name: directml / name for name in directml_runtime.LIBRARIES}
         candidates.update(dynamic)
     info, bundled, system, abi = runtime_closure(binary, platform, architecture, candidates, cuda12, dynamic)
+    if macos_minimum is not None and not same_version(info.minimum_macos, macos_minimum):
+        # The deployment target the build pinned. A higher one would make the app refuse to
+        # open on macOS versions the release still claims to support.
+        raise PackageError(f"The binary requires macOS {info.minimum_macos}; the build pinned {macos_minimum}")
     if cuda12:
         check_cuda_binary(binary, info.dependencies, platform)
     label = f"Recordbox-{version}-{platform}-{architecture}"
@@ -485,6 +503,7 @@ def main() -> None:
     parser.add_argument("--cuda12", action="store_true", help="Package the NVIDIA CUDA 12 STEMS variant")
     parser.add_argument("--vulkan", action="store_true", help="Package the experimental Linux Vulkan STEMS build")
     parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Seal the macOS app bundle with an ad-hoc signature")
+    parser.add_argument("--macos-minimum", help="Require the macOS binary's deployment target (e.g. the pinned MACOSX_DEPLOYMENT_TARGET)")
     parser.add_argument("--check-version", action="store_true", help="Validate VERSION and Cargo versions without packaging")
     parser.add_argument("--tag", help="With --check-version, require the exact v<VERSION> release tag")
     parser.add_argument("--runtime-library", action="append", default=[], type=Path); parser.add_argument("--runtime-dir", action="append", default=[], type=Path)
@@ -492,7 +511,7 @@ def main() -> None:
     args = parser.parse_args()
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.vulkan or args.macos_ad_hoc_sign):
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum):
         parser.error("--check-version cannot be combined with packaging arguments")
     if not args.check_version and any(value is None for value in packaging):
         parser.error("packaging requires --binary, --output, --platform, --arch and --source-commit")
@@ -503,7 +522,7 @@ def main() -> None:
                 raise PackageError(f"Release tag must be v{version}, received {args.tag!r}")
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign)
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))
