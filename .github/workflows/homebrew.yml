@@ -23,14 +23,16 @@ concurrency:
 
 jobs:
   install:
-    name: Install and test the formula (${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }})
+    name: Install and test the formula (${{ github.run_attempt == '2' && !inputs.revision && matrix.retry_runner || matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - {runner: macos-26, retry_runner: macos-15}
           - {runner: macos-15-intel}
-    runs-on: ${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }}
+    # A rerun of a pull request check may fall back to macOS 15 when the macOS 26 queue is
+    # busy. A tap promotion (called with a revision) always installs on macOS 26 itself.
+    runs-on: ${{ github.run_attempt == '2' && !inputs.revision && matrix.retry_runner || matrix.runner }}
     timeout-minutes: 60
     env:
       TAP_REVISION: ${{ inputs.revision || github.sha }}
@@ -41,6 +43,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.revision || github.sha }}
+      - name: Show the macOS version this install is tested on
+        run: sw_vers
       - name: Install the build interpreter alongside the runner's Python
         if: runner.arch == 'X64'
         # The Intel image provides Python.org symlinks. The formula uses Homebrew's private opt path.
