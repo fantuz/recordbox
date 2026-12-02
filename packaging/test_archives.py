@@ -66,6 +66,17 @@ class Archives(unittest.TestCase):
             self.assertFalse(any(private in name for name in archive.namelist() for private in ("master.db", ".mp3", ".th", "token", "target")))
         self.assertEqual(package.sha256(Path(result["archive"])), result["sha256"])
 
+    def test_macos_minimum_must_match_the_pinned_deployment_target(self):
+        with self.assertRaisesRegex(package.PackageError, "requires macOS 11.0; the build pinned 10.12"):
+            self.build(macos_minimum="10.12")
+        with self.assertRaisesRegex(package.PackageError, "needs a macOS package"):
+            self.build(platform="linux", architecture="x86_64", macos_minimum="11.0")
+        self.assertTrue(package.same_version("11.0", "11") and package.same_version("10.12", "10.12.0"))
+        self.assertFalse(package.same_version("11.0", "11.1") or package.same_version(None, "11.0"))
+        result = self.build(macos_minimum="11")
+        plist = plistlib.loads((Path(result["bundle"]) / "Contents/Info.plist").read_bytes())
+        self.assertEqual(plist["LSMinimumSystemVersion"], "11.0")
+
     def test_macos_plist_encoding_uses_the_native_converter(self):
         values = {"CFBundleName": "Recordbox", "CFBundleVersion": "0.1.0", "NSHighResolutionCapable": True}
         converted = plistlib.dumps(values)
