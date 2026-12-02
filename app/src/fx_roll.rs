@@ -310,8 +310,8 @@ pub struct RollFx {
     rate: f32,
     /// The roll buffer's frames (4 s, rekordbox's r range 10 .. 4000 ms with no head range).
     len: i32,
-    /// The r parameter: the roll's length (ms).
-    r_ms: f32,
+    /// The effective roll length in frames, within the buffer's capacity.
+    beat_frames: i32,
     w: Writer,
     rd: Reader,
     play: bool,
@@ -341,8 +341,9 @@ impl RollFx {
 
     /// A core whose buffer holds at most `max_frames` (the slot's delay line).
     pub fn with_capacity(kind: RollKind, rate: f32, max_frames: usize) -> RollFx {
-        let len = RollFx::buffer_frames(rate).min(max_frames).min(i32::MAX as usize) as i32;
-        RollFx { kind, rate, len, r_ms: 10.0, w: Writer::default(), rd: Reader::new(rate), play: false, play_off: 0, slip_left: 0, valid: false, start_pending: None, swing_ms: 0.0, swing_ok: true, h_end: 0, h_block: 0 }
+        let len = RollFx::buffer_frames(rate).min(max_frames) as i32;
+        let beat_frames = frames_of(10.0, rate).clamp(1, len.max(1));
+        RollFx { kind, rate, len, beat_frames, w: Writer::default(), rd: Reader::new(rate), play: false, play_off: 0, slip_left: 0, valid: false, start_pending: None, swing_ms: 0.0, swing_ok: true, h_end: 0, h_block: 0 }
     }
 
     /// The rate the core counts its frames at.
@@ -362,13 +363,12 @@ impl RollFx {
 
     /// Where the reader is in the roll's turn (0 .. 1), and how far a frame moves it.
     pub fn phase(&self) -> f32 {
-        let rf = frames_of(self.r_ms, self.rate).max(1);
         let d = if self.rd.fwd { self.rd.pos - self.rd.start } else { self.rd.start - self.rd.pos };
-        (d.rem_euclid(self.len.max(1)) as f32 / rf as f32).fract()
+        (d.rem_euclid(self.len.max(1)) as f32 / self.beat_frames as f32).fract()
     }
 
     pub fn phase_step(&self) -> f32 {
-        1.0 / frames_of(self.r_ms, self.rate).max(1) as f32
+        1.0 / self.beat_frames as f32
     }
 
     /// Where the channel history stands for the next stretch (see `Hist`).
@@ -398,7 +398,7 @@ impl RollFx {
                     f = Info { on: true, src: src + 1, dst: w(dst + 1) };
                 }
                 self.w.start(Info { on: true, src, dst: w(dst) }, f, off.max(0));
-                self.rd.reset(w(n - 1 + v21), frames_of(self.r_ms, self.rate), false);
+                self.rd.reset(w(n - 1 + v21), self.beat_frames, false);
             }
             _ => {
                 let mut src = self.h_end - self.h_block + off as i64;
@@ -410,7 +410,7 @@ impl RollFx {
                     b = Info { on: true, src: src - 1, dst: w(dst - 1) };
                 }
                 self.w.start(b, Info { on: true, src, dst: w(dst) }, off.max(0));
-                self.rd.reset(w(v21), frames_of(self.r_ms, self.rate), true);
+                self.rd.reset(w(v21), self.beat_frames, true);
             }
         }
         self.swing_ok = self.swing_ms < 0.0 || self.swing_ms.abs() < 1.1920929e-7;
@@ -429,7 +429,6 @@ impl RollFx {
             RollKind::Roll | RollKind::Rev => {
                 if self.play {
                     let fwd = self.kind == RollKind::Roll;
-                    let rf = frames_of(self.r_ms, self.rate);
                     // (`processEffectInternal`: the turn starts at the SWING place once it is
                     // written, else where the reader started.)
                     let v21 = frames_of(self.swing_ms, self.rate);
@@ -440,7 +439,7 @@ impl RollFx {
                     } else {
                         v7 = self.rd.start;
                     }
-                    self.rd.play_head(v7, rf, self.play_off, fwd);
+                    self.rd.play_head(v7, self.beat_frames, self.play_off, fwd);
                     self.play = false;
                 }
                 self.w.write(n, h, rb, len);
@@ -472,7 +471,7 @@ impl RollFx {
                 }
                 let mut v26 = 0;
                 let v27 = self.play_off;
-                let rf = frames_of(self.r_ms, self.rate);
+                let rf = self.beat_frames;
                 if self.w.is_written(v26) {
                     self.valid = true;
                 } else {
@@ -526,8 +525,8 @@ impl BeatSync for RollFx {
     /// `MultiBeatFxRollBase::setEffectBeatTimeWithPlayHead` 0x102a2df84: r = the beat value,
     /// then a restart `offset` ms late.
     fn set_beat_time(&mut self, ms: f32, offset: f32) {
-        // (No longer than the buffer holds: 4 s at 48 kHz, less above it.)
-        self.r_ms = ms.clamp(10.0, 4000.0).min(((self.len - 1) as f32 / self.rate * 1000.0).max(10.0));
+        // Bound the converted frame count, keeping the complete four-second loop at 48 kHz.
+        self.beat_frames = frames_of(ms.clamp(10.0, 4000.0), self.rate).clamp(1, self.len.max(1));
         self.play = true;
         let f = ((offset as f64 * 0.001) as f32 * self.rate) as i32;
         self.play_off = f;
@@ -550,6 +549,15 @@ mod tests {
 
     fn hist(n: usize) -> Vec<f32> {
         (0..n).flat_map(|i| [i as f32, -(i as f32)]).collect()
+    }
+
+    #[test]
+    fn roll_length_uses_the_full_capacity_at_the_four_second_limit() {
+        for (rate, capacity, frames) in [(48_000.0, 192_000, 192_000), (96_000.0, 192_000, 192_000), (192_000.0, 256, 256)] {
+            let mut roll = RollFx::with_capacity(RollKind::Roll, rate, capacity);
+            roll.set_beat_time(4000.0, 0.0);
+            assert_eq!(roll.beat_frames, frames);
+        }
     }
 
     #[test]
@@ -598,7 +606,7 @@ mod tests {
         for (sw, first) in [(-100.0f32, 48000 * 5 - 4800), (100.0, 48000 * 5 + 4800)] {
             let mut fx = RollFx::new(RollKind::Roll, rate);
             fx.swing_ms = sw;
-            fx.r_ms = 500.0;
+            fx.set_beat_time(500.0, 0.0);
             fx.turn_on(0.0);
             let mut l = vec![0.0f32; 512];
             let mut r = vec![0.0f32; 512];

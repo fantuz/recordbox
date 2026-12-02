@@ -1439,7 +1439,12 @@ impl Slot {
         self.spiral.reset();
         self.lfo = 0.0;
         self.lfo2 = 0.0;
-        self.roll = crate::fx_roll::RollFx::new(match self.kind { Kind::RevRoll => crate::fx_roll::RollKind::Rev, Kind::SlipRoll => crate::fx_roll::RollKind::Slip, _ => crate::fx_roll::RollKind::Roll }, self.ps_rate as f32);
+        let roll_kind = match self.kind {
+            Kind::RevRoll => crate::fx_roll::RollKind::Rev,
+            Kind::SlipRoll => crate::fx_roll::RollKind::Slip,
+            _ => crate::fx_roll::RollKind::Roll,
+        };
+        self.roll = crate::fx_roll::RollFx::with_capacity(roll_kind, self.ps_rate as f32, self.delay.len() / 2);
         self.odd = false;
         self.fresh = false;
         self.filled = false;
@@ -1809,12 +1814,7 @@ impl Slot {
     #[allow(clippy::too_many_arguments)]
     fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
         let frames = gl.len();
-        let nrb = crate::fx_roll::RollFx::buffer_frames(rate as f32).min(DELAY_LEN).min(self.delay.len() / 2);
-        // (The core is made at the slot's last known rate; one made for another rate would
-        // index past this slice. Remake it for the device's rate and the slice it gets.)
-        if self.roll.rate() != rate as f32 || self.roll.capacity() != nrb {
-            self.roll = crate::fx_roll::RollFx::with_capacity(self.roll.kind, rate as f32, nrb);
-        }
+        let nrb = self.roll.capacity();
         let (q, fx, rb) = (&mut self.tq, &mut self.roll, &mut self.delay[..nrb * 2]);
         let start = end - frames as i64;
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
@@ -1845,6 +1845,21 @@ impl Slot {
         use Kind::*;
         let kind = self.kind;
         let r = rate as f32;
+        if matches!(kind, Roll | RevRoll | SlipRoll) {
+            let capacity = crate::fx_roll::RollFx::buffer_frames(r).min(self.delay.len() / 2);
+            if capacity == 0 {
+                return;
+            }
+            if self.roll.rate() != r || self.roll.capacity() != capacity {
+                // A refit only resets the core's scalar state. Keep the allocated delay line
+                // and let the quantizer capture a new roll at the current device rate.
+                self.roll = crate::fx_roll::RollFx::with_capacity(self.roll.kind, r, capacity);
+                self.tq = crate::fx_lfo::Quant::new();
+                self.tq.slip = kind == SlipRoll;
+                self.gate = 0.0;
+                self.was_on = false;
+            }
+        }
         if rate != self.ps_rate && !self.ps.is_empty() {
             self.ps_rate = rate;
             self.ps.prepare(r);
@@ -3569,7 +3584,7 @@ impl PadChan {
                 // A rapid second press can arrive before the audio callback sees OFF.
                 let slot = &mut self.ch.slots[0];
                 slot.tq = crate::fx_lfo::Quant::new();
-                slot.roll = crate::fx_roll::RollFx::new(crate::fx_roll::RollKind::Roll, rate as f32);
+                slot.roll = crate::fx_roll::RollFx::with_capacity(crate::fx_roll::RollKind::Roll, rate as f32, slot.delay.len() / 2);
                 slot.was_on = false;
                 slot.gate = 0.0;
             }
@@ -5376,7 +5391,7 @@ mod tests {
     fn roll_family_survives_every_rate_and_repeated_presses() {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for rate in [44_100u32, 48_000, 96_000, 192_000] {
+            for rate in [44_100u32, 48_000, 88_200, 96_000, 176_400, 192_000] {
                 for kind in [Kind::Roll, Kind::RevRoll, Kind::SlipRoll] {
                     let mut rack = Rack::new();
                     rack.enabled = true;
@@ -5398,5 +5413,34 @@ mod tests {
             done_tx.send(()).unwrap();
         });
         done_rx.recv_timeout(std::time::Duration::from_secs(60)).expect("a ROLL effect did not return from the audio callback");
+    }
+
+    #[test]
+    fn roll_family_recaptures_after_a_rate_change_and_preserves_swing() {
+        let mut slot = Slot::new();
+        let delay_line = slot.delay.as_ptr();
+        let mut ring = Ring::new();
+        let mut out = [0.25; 256];
+        let p = SlotParams { on: true, level: 1.0, value: 1.0, knob: [0.5, 0.0], ..SlotParams::new(Kind::Roll) };
+
+        ring.write(&out);
+        slot.process(&p, 120.0, &mut out, 44_100, &ring, Some(0.0), false);
+        assert!(slot.roll.valid && slot.tq.running());
+        assert_eq!(slot.roll.swing_ms, -2000.0);
+        assert_eq!(slot.roll.capacity(), 176_400);
+
+        // Outside a quantized start, leave the new device's audio dry until the next beat.
+        out.fill(0.5);
+        ring.write(&out);
+        slot.process(&p, 120.0, &mut out, 192_000, &ring, Some(1.3), false);
+        assert!(!slot.tq.running());
+        assert_eq!(out, [0.5; 256]);
+        assert_eq!(slot.roll.capacity(), DELAY_LEN);
+
+        ring.write(&out);
+        slot.process(&p, 120.0, &mut out, 192_000, &ring, Some(2.0), false);
+        assert!(slot.roll.valid && slot.tq.running());
+        assert_eq!(slot.roll.swing_ms, -2000.0);
+        assert_eq!(slot.delay.as_ptr(), delay_line);
     }
 }
