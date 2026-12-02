@@ -1854,8 +1854,7 @@ impl Slot {
                 // A refit only resets the core's scalar state. Keep the allocated delay line
                 // and let the quantizer capture a new roll at the current device rate.
                 self.roll = crate::fx_roll::RollFx::with_capacity(self.roll.kind, r, capacity);
-                self.tq = crate::fx_lfo::Quant::new();
-                self.tq.slip = kind == SlipRoll;
+                self.tq.rearm();
                 self.gate = 0.0;
                 self.was_on = false;
             }
@@ -5424,21 +5423,22 @@ mod tests {
         let p = SlotParams { on: true, level: 1.0, value: 1.0, knob: [0.5, 0.0], ..SlotParams::new(Kind::Roll) };
 
         ring.write(&out);
-        slot.process(&p, 120.0, &mut out, 44_100, &ring, Some(0.0), false);
+        slot.process(&p, 120.0, &mut out, 44_100, &ring, Some(18_000.0), false);
         assert!(slot.roll.valid && slot.tq.running());
         assert_eq!(slot.roll.swing_ms, -2000.0);
         assert_eq!(slot.roll.capacity(), 176_400);
 
-        // Outside a quantized start, leave the new device's audio dry until the next beat.
+        // The core stays uncaptured until the next beat. Replaying older restarts from beat
+        // one would mark it valid here, even though the quantized effect is still off.
         out.fill(0.5);
         ring.write(&out);
-        slot.process(&p, 120.0, &mut out, 192_000, &ring, Some(1.3), false);
-        assert!(!slot.tq.running());
+        slot.process(&p, 120.0, &mut out, 192_000, &ring, Some(18_000.3), false);
+        assert!(!slot.tq.running() && !slot.roll.valid);
         assert_eq!(out, [0.5; 256]);
         assert_eq!(slot.roll.capacity(), DELAY_LEN);
 
         ring.write(&out);
-        slot.process(&p, 120.0, &mut out, 192_000, &ring, Some(2.0), false);
+        slot.process(&p, 120.0, &mut out, 192_000, &ring, Some(18_001.0), false);
         assert!(slot.roll.valid && slot.tq.running());
         assert_eq!(slot.roll.swing_ms, -2000.0);
         assert_eq!(slot.delay.as_ptr(), delay_line);
