@@ -336,8 +336,23 @@ fn frames_of(ms: f32, rate: f32) -> i32 {
 
 impl RollFx {
     pub fn new(kind: RollKind, rate: f32) -> RollFx {
-        let len = (((rate as f64 * 0.001) as f32) * 4000.0) as i32;
+        RollFx::with_capacity(kind, rate, usize::MAX)
+    }
+
+    /// A core whose buffer holds at most `max_frames` (the slot's delay line).
+    pub fn with_capacity(kind: RollKind, rate: f32, max_frames: usize) -> RollFx {
+        let len = RollFx::buffer_frames(rate).min(max_frames).min(i32::MAX as usize) as i32;
         RollFx { kind, rate, len, r_ms: 10.0, w: Writer::default(), rd: Reader::new(rate), play: false, play_off: 0, slip_left: 0, valid: false, start_pending: None, swing_ms: 0.0, swing_ok: true, h_end: 0, h_block: 0 }
+    }
+
+    /// The rate the core counts its frames at.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+
+    /// The frames of roll buffer the core uses.
+    pub fn capacity(&self) -> usize {
+        self.len as usize
     }
 
     /// Frames the roll buffer needs at `rate` (interleaved stereo: twice this).
@@ -441,8 +456,11 @@ impl RollFx {
         let mut o = 0usize;
         let mut n = l.len() as i32;
         while self.play {
-            if self.rd.state() == Gs::Closing {
-                let fl = self.rd.gate.left;
+            // (A reader whose gate is already shut cannot close again: restart it now, as
+            // at the end of a fade. Otherwise `close` changes nothing and this loop spins.)
+            let st = self.rd.state();
+            if st == Gs::Closing || st == Gs::Closed {
+                let fl = if st == Gs::Closing { self.rd.gate.left } else { 0 };
                 if n < fl {
                     break;
                 }
@@ -508,7 +526,8 @@ impl BeatSync for RollFx {
     /// `MultiBeatFxRollBase::setEffectBeatTimeWithPlayHead` 0x102a2df84: r = the beat value,
     /// then a restart `offset` ms late.
     fn set_beat_time(&mut self, ms: f32, offset: f32) {
-        self.r_ms = ms.clamp(10.0, 4000.0);
+        // (No longer than the buffer holds: 4 s at 48 kHz, less above it.)
+        self.r_ms = ms.clamp(10.0, 4000.0).min(((self.len - 1) as f32 / self.rate * 1000.0).max(10.0));
         self.play = true;
         let f = ((offset as f64 * 0.001) as f32 * self.rate) as i32;
         self.play_off = f;
