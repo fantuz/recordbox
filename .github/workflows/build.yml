@@ -231,6 +231,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
+      - name: Pin the macOS deployment target to the toolchain's default
+        if: runner.os == 'macOS'
+        # rustc links for this target; exporting it makes C dependencies built by `cc` use the
+        # same one instead of the runner SDK's. The packager then requires it in the binary.
+        run: rustc --print deployment-target | tee -a "$GITHUB_ENV"
       - name: Linux build and graphical test dependencies
         if: runner.os == 'Linux'
         run: >-
@@ -435,7 +440,7 @@ jobs:
         run: >-
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP"
           --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }}
-          --macos-ad-hoc-sign --output dist
+          --macos-ad-hoc-sign --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
