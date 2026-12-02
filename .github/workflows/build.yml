@@ -399,6 +399,7 @@ jobs:
           db::schema_tests::failed_playlist_commit_leaves_no_open_transaction
           db::schema_tests::migrates_indexed_analysis_paths_and_keeps_the_legacy_backup
           db::schema_tests::keeps_an_unreadable_analysis_map_and_refuses_cleanup
+          shutdown::tests::
           device_ext::tests::a_device_import_burst_yields_before_its_final_message
           device_ext::tests::a_track_and_its_analysis_link_commit_together
           jobs::analysis_pool_tests::playback_limits_new_dispatches_and_idle_resumes_waiting_work
