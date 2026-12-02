@@ -648,6 +648,8 @@ impl eframe::App for Gui {
                     eprintln!("bench: audio callback lock contentions {}, lock timeouts {} (sampler {}, decks {}, effects rack {})",
                         audio::AUDIO_CONTENDED.load(Relaxed), audio::AUDIO_DROPPED.load(Relaxed),
                         audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed), audio::DECK_LOCK_TIMEOUTS.load(Relaxed), audio::RACK_LOCK_TIMEOUTS.load(Relaxed));
+                    eprintln!("bench: audio callback panics {}, effects bypassed {}",
+                        audio::AUDIO_PANICS.load(Relaxed), audio::FX_BYPASSED.load(Relaxed));
                 }
             }
         }
