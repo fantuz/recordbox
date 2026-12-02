@@ -1809,7 +1809,12 @@ impl Slot {
     #[allow(clippy::too_many_arguments)]
     fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
         let frames = gl.len();
-        let nrb = crate::fx_roll::RollFx::buffer_frames(rate as f32).min(DELAY_LEN);
+        let nrb = crate::fx_roll::RollFx::buffer_frames(rate as f32).min(DELAY_LEN).min(self.delay.len() / 2);
+        // (The core is made at the slot's last known rate; one made for another rate would
+        // index past this slice. Remake it for the device's rate and the slice it gets.)
+        if self.roll.rate() != rate as f32 || self.roll.capacity() != nrb {
+            self.roll = crate::fx_roll::RollFx::with_capacity(self.roll.kind, rate as f32, nrb);
+        }
         let (q, fx, rb) = (&mut self.tq, &mut self.roll, &mut self.delay[..nrb * 2]);
         let start = end - frames as i64;
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
@@ -5362,5 +5367,36 @@ mod tests {
         let quiet = (5480 + 2000..11000).map(|t| y[t * 2].abs()).fold(0.0f32, f32::max);
         let loud = (11000..11480).map(|t| y[t * 2].abs()).fold(0.0f32, f32::max);
         assert!(loud > 0.05 && quiet < loud * 0.05, "repeat {loud} vs between {quiet}");
+    }
+
+    /// The ROLL family at device rates other than 48 kHz, pressed and released on the grid:
+    /// the cores index only the slot's delay line and SLIP ROLL's restart always finishes
+    /// (it used to spin forever in the audio callback with the rack locked).
+    #[test]
+    fn roll_family_survives_every_rate_and_repeated_presses() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for rate in [44_100u32, 48_000, 96_000, 192_000] {
+                for kind in [Kind::Roll, Kind::RevRoll, Kind::SlipRoll] {
+                    let mut rack = Rack::new();
+                    rack.enabled = true;
+                    rack.units[0].params = unit(kind, 1.0, 1.0);
+                    let a = rack.units[0].params.assign;
+                    rack.units[0].prepare(&a);
+                    for call in 0..400usize {
+                        if call % 37 == 0 {
+                            let on = &mut rack.units[0].params.slots[0].on;
+                            *on = !*on;
+                        }
+                        rack.beat[0] = Some(call as f64 * 512.0 * 2.0 / f64::from(rate));
+                        let mut x: Vec<f32> = (0..1024).map(|i| ((call * 1024 + i) as f32 * 0.01).sin()).collect();
+                        rack.process(0, &mut x, rate);
+                        assert!(x.iter().all(|v| v.is_finite()), "{kind:?} at {rate} Hz");
+                    }
+                }
+            }
+            done_tx.send(()).unwrap();
+        });
+        done_rx.recv_timeout(std::time::Duration::from_secs(60)).expect("a ROLL effect did not return from the audio callback");
     }
 }
