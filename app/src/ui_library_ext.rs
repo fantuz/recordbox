@@ -976,16 +976,14 @@ pub fn node_menu(app: &mut App, ui: &mut Ui, n: &PlaylistNode) {
         }
     }
     if n.parent != 0 && ui.button("Move to top level").clicked() {
-        let _ = app.db.move_node(n.id, 0, 0);
-        app.reload_playlists();
+        app.move_playlist_node(n.id, 0, 0);
         ui.close_menu();
     }
     ui.menu_button("Move into folder", |ui| {
         let folders: Vec<PlaylistNode> = app.nodes.iter().filter(|f| f.kind == NodeKind::Folder && f.id != n.id).cloned().collect();
         for f in folders {
             if ui.button(&f.name).clicked() {
-                let _ = app.db.move_node(n.id, f.id, 0);
-                app.reload_playlists();
+                app.move_playlist_node(n.id, f.id, 0);
                 ui.close_menu();
             }
         }

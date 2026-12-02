@@ -1455,13 +1455,7 @@ impl App {
             self.toast_err("This track already has 10 memory cues and loops, the most it can hold. Delete one to add another.");
             return;
         }
-        let mut c = Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start: a, end: Some(b), color: 0, comment: String::new(), active_loop: false };
-        self.snapshot_cues();
-        if let Ok(id) = self.db.save_cue(&c) {
-            c.id = id;
-            self.deck.cues.push(c);
-            self.refresh_cue_counts(tid);
-        }
+        self.add_memory_cue(Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start: a, end: Some(b), color: 0, comment: String::new(), active_loop: false });
     }
 
     /// "Export Loop As Wav": the loop's audio as a 16-bit WAV file the user chooses.

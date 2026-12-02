@@ -2654,10 +2654,6 @@ impl App {
     /// Move a playlist/folder before or after `target`, or into `target` when it is a folder.
     /// Refuses to put a folder inside itself or one of its own subfolders.
     pub fn drop_node(&mut self, id: i64, target: i64, zone: i8) {
-        // (Advanced > Browse > Library Protection.)
-        if crate::prefs_bridge::library_protected(self) {
-            return;
-        }
         if id == target {
             return;
         }
@@ -2669,22 +2665,39 @@ impl App {
         } else {
             (t.parent, t.seq + 1)
         };
-        let mut p = parent;
-        while p != 0 {
-            if p == id {
+        if self.move_playlist_node(id, parent, seq) && zone == 0 && t.kind == NodeKind::Folder {
+            self.expanded.insert(t.id);
+        }
+    }
+
+    pub(crate) fn move_playlist_node(&mut self, id: i64, parent: i64, seq: i64) -> bool {
+        // (Advanced > Browse > Library Protection.)
+        if crate::prefs_bridge::library_protected(self) {
+            return false;
+        }
+        let mut ancestor = parent;
+        let mut visited = HashSet::new();
+        while ancestor != 0 {
+            if ancestor == id {
                 self.toast_err("A folder cannot be moved into itself.");
-                return;
+                return false;
             }
-            p = self.node(p).map(|n| n.parent).unwrap_or(0);
+            if !visited.insert(ancestor) {
+                self.toast_err("The destination folder already has a circular parent chain.");
+                return false;
+            }
+            let Some(folder) = self.node(ancestor) else {
+                self.toast_err("The destination folder is no longer in the library.");
+                return false;
+            };
+            ancestor = folder.parent;
         }
         if let Err(error) = self.db.move_node_in_order(id, parent, seq) {
             self.toast_err(format!("Could not move the playlist or folder: {error:#}"));
-            return;
-        }
-        if zone == 0 && t.kind == NodeKind::Folder {
-            self.expanded.insert(t.id);
+            return false;
         }
         self.reload_playlists();
+        true
     }
 
     pub fn reload_playlists(&mut self) {
@@ -5016,11 +5029,17 @@ impl App {
         if let Some(t) = self.deck.track { self.refresh_cue_counts(t); }
     }
     pub fn update_cue(&mut self, c: Cue) {
-        self.snapshot_cues();
-        let _ = self.db.save_cue(&c);
-        if let Some(x) = self.deck.cues.iter_mut().find(|x| x.id == c.id) {
-            *x = c;
+        if self.deck.track != Some(c.track_id) {
+            return;
         }
+        let Some(index) = self.deck.cues.iter().position(|cue| cue.id == c.id) else { return };
+        if let Err(error) = self.db.save_cue(&c) {
+            return self.toast_err(format!("Could not edit cue: {error}"));
+        }
+        self.snapshot_cues();
+        let track = c.track_id;
+        self.deck.cues[index] = c;
+        self.refresh_cue_counts(track);
     }
     /// Finish dragging a cue marker: one Undo step for the whole drag, saved once.
     pub fn commit_cue_drag(&mut self, cancel: bool) {
@@ -5030,8 +5049,11 @@ impl App {
         let orig = before.iter().find(|c| c.id == id).cloned();
         match (moved, orig) {
             (Some(m), Some(o)) if !cancel && (m.start - o.start).abs() > 1e-6 => {
+                if let Err(error) = self.db.save_cue(&m) {
+                    self.set_track_cues(tid, before);
+                    return self.toast_err(format!("Could not move cue: {error}"));
+                }
                 self.record(Edit::Cues { track: tid, before });
-                let _ = self.db.save_cue(&m);
                 self.refresh_cue_counts(tid);
             }
             _ => self.deck.cues = before,
@@ -5071,6 +5093,22 @@ impl App {
         }
     }
 
+    /// Commit a new memory cue or loop before updating the shared deck cues and Undo.
+    pub(crate) fn add_memory_cue(&mut self, mut cue: Cue) -> bool {
+        cue.id = match self.db.save_cue(&cue) {
+            Ok(id) => id,
+            Err(error) => {
+                self.toast_err(format!("Could not add memory cue or loop: {error}"));
+                return false;
+            }
+        };
+        self.snapshot_cues();
+        let track = cue.track_id;
+        self.deck.cues.push(cue);
+        self.refresh_cue_counts(track);
+        true
+    }
+
     pub fn memory_set(&mut self) {
         let Some(tid) = self.deck.track else { return };
         let lr = self.player.state.lock().loop_range;
@@ -5087,13 +5125,7 @@ impl App {
             self.toast_err("This track already has 10 memory cues and loops, the most it can hold. Delete one to add another.");
             return;
         }
-        let mut c = Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start, end, color: 0, comment: String::new(), active_loop: false };
-        self.snapshot_cues();
-        if let Ok(id) = self.db.save_cue(&c) {
-            c.id = id;
-            self.deck.cues.push(c);
-            self.refresh_cue_counts(tid);
-        }
+        self.add_memory_cue(Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start, end, color: 0, comment: String::new(), active_loop: false });
     }
     pub fn memory_cues(&self) -> Vec<Cue> {
         let mut v: Vec<Cue> = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).cloned().collect();

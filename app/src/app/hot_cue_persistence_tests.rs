@@ -243,6 +243,63 @@ fn a_failed_hot_cue_write_preserves_the_saved_slot_both_decks_and_undo() -> Resu
 }
 
 #[test]
+fn rejected_cue_edits_keep_saved_cues_and_history() -> Result<()> {
+    isolated(
+        concat!(module_path!(), "::rejected_cue_edits_keep_saved_cues_and_history"),
+        |dir| {
+            let mut app = open_app();
+            let track = add_track(&mut app, &dir.join("cue_edits.wav"))?;
+            load(&mut app, 0, track);
+            load(&mut app, 1, track);
+            app.seek(1.0);
+            app.hot_cue_down(0);
+            app.deck.cue_point = 4.0;
+            app.memory_set();
+            let original = app.db.cues(track)?;
+            let hot = original.iter().find(|c| c.kind == CueKind::Hot).unwrap();
+            let memory = original.iter().find(|c| c.kind == CueKind::Memory).unwrap();
+            let history = (app.undo.len(), app.redo.len());
+            assert_track_cues(&app, track, &original)?;
+
+            // An ignored write reports SQLite success with no affected rows.
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_cue_update BEFORE UPDATE ON cues
+                 BEGIN SELECT RAISE(IGNORE); END;
+                 CREATE TEMP TRIGGER reject_cue_insert BEFORE INSERT ON cues
+                 BEGIN SELECT RAISE(IGNORE); END;
+                 CREATE TEMP TRIGGER reject_cue_delete BEFORE DELETE ON cues
+                 BEGIN SELECT RAISE(IGNORE); END;",
+            )?;
+            app.toasts.clear();
+            let edited = Cue { comment: "new comment".into(), ..hot.clone() };
+            app.update_cue(edited.clone());
+            assert_track_cues(&app, track, &original)?;
+
+            app.deck.cue_drag = Some((hot.id, app.deck.cues.clone(), 0.0));
+            app.deck.cues.iter_mut().find(|c| c.id == hot.id).unwrap().start = 2.0;
+            app.commit_cue_drag(false);
+            assert!(app.deck.cue_drag.is_none());
+            assert_track_cues(&app, track, &original)?;
+
+            app.deck.cue_point = 6.0;
+            app.memory_set();
+            app.delete_cue(memory.id);
+            assert_track_cues(&app, track, &original)?;
+            assert_eq!((app.undo.len(), app.redo.len()), history);
+            for prefix in ["Could not edit cue", "Could not move cue", "Could not add memory cue", "Could not remove cue"] {
+                assert!(app.toasts.iter().any(|t| t.error && t.text.starts_with(prefix)), "missing error for {prefix}");
+            }
+
+            app.db.conn.execute_batch("DROP TRIGGER reject_cue_update;")?;
+            app.update_cue(edited.clone());
+            assert_track_cues(&app, track, &[memory.clone(), edited])?;
+            assert_eq!(app.undo.len(), history.0 + 1);
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn cue_undo_and_redo_can_retry_after_a_partial_restore_fails() -> Result<()> {
     isolated(
         concat!(module_path!(), "::cue_undo_and_redo_can_retry_after_a_partial_restore_fails"),
