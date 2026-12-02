@@ -9,7 +9,9 @@ recordbox --midi-coverage "DDJ-GRV6.midi.csv"
 recordbox --midi-coverage-summary "XDJ-RX3.midi.csv" "OPUS-QUAD MIDI.midi.csv"
 ```
 
-The first command explains individual rows. The second produces a JSON array of file names, model headers and input, output and parameter counts. Both commands read the named files without opening MIDI ports. One logical row can contain addresses for several decks. Input coverage counts a mapped action that accepts the declared type. Output coverage additionally checks model- and address-specific encodings where the hardware requires them. An indication that recordbox can read from a controller and an instruction that writes a device preference are separate capabilities.
+The first command explains individual rows. The second produces a JSON array with file names, model headers, input, output and parameter counts, and an `unsupported_rows` list. Each entry in that list includes the source line number, function name, direction and reason. Both commands read the named files without opening MIDI ports. One logical row can contain addresses for several decks. Input coverage counts a mapped action that accepts the declared type. Output coverage additionally checks model- and address-specific encodings where the hardware requires them. An indication that recordbox can read from a controller and an instruction that writes a device preference are separate capabilities.
+
+In imported mappings, Active Loop Select cycles through saved loops in track order within the chosen cue type. Active Loop Off clears that cue type’s active flags. A Beat FX beat-target button limits unit-level beat changes to its selected slot in multi-effect mode. Deselect All restores the unit-wide controls. [Upstream MIDI actions](https://github.com/adamsardo/recordbox/blob/fcffc8d/app/src/midi_acts.rs)
 
 ## Factory maps and optional profiles
 

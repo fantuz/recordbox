@@ -790,6 +790,7 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "CrossfaderAssignB", "CrossfaderAssign.B", b, true, A::XfAssign(2));
     add(t, "", "CrossfaderAssignThru", "CrossfaderAssign.Thru", b, true, A::XfAssign(0));
     add(t, "", "MasterLevel", "MasterLevel", k7, false, A::MasterLevel);
+    add(t, "", "Mixer Panel", "MixerPanel", b, false, A::Panel(2));
     add(t, "STEMS", "StemISO Mode", "PartIsolator", b, true, A::StemIso);
     add(t, "STEMS", "StemISO Inst/Bass", "PartIsolatorInst", k7, true, A::StemIsoKnob(1));
     add(t, "STEMS", "StemISO Vocal", "PartIsolatorVocal", k7, true, A::StemIsoKnob(2));
@@ -2551,12 +2552,14 @@ pub struct MidiState {
     pub(crate) drum_release: [bool; crate::groove::DECKS],
     /// FX1 / FX2 TapBeatWithLongPress held since (a second makes it AUTO).
     tap_held: [Option<Instant>; 2],
+    sampler_tap: crate::fx::Tap,
+    fx_beat_targets: [Option<usize>; 2],
     rx3: rx3_controls::State,
 }
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], rx3: Default::default() }
+        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
     }
 }
 
@@ -3030,7 +3033,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
     match f.act {
         Act::Flx(action) => action.apply(app, hub, device, n, val),
         Act::Controller(action) => action.apply(app, device, n, val),
-        Act::Performance(action) => action.apply(app, n, val, device),
+        Act::Performance(action) => action.apply(app, hub, n, val, device),
         Act::Keyboard(action) => action.apply(app, n, val, device),
         Act::Opus(action) => action.apply(app, n, val),
         Act::Rx3(action) => action.apply(app, hub, rx3, n, val, fast_done),
@@ -3466,18 +3469,20 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::FxUnitBeat(u, dir) => {
             if press {
-                fx_beat(&mut app.px.fx[u as usize % 2], None, dir);
+                let unit = usize::from(u) % 2;
+                let fx = &mut app.px.fx[unit];
+                let target = app.midi.fx_beat_targets[unit].filter(|_| !fx.params.single);
+                fx_beat(fx, target, dir);
             }
         }
         Act::FxUnitBeatRot(u) => {
+            let fx_unit = usize::from(u) % 2;
+            let fx = &mut app.px.fx[fx_unit];
+            let target = app.midi.fx_beat_targets[fx_unit].filter(|_| !fx.params.single);
             if rel != 0 {
-                fx_beat(&mut app.px.fx[u as usize % 2], None, rel.signum());
+                fx_beat(fx, target, rel.signum());
             } else if let Some(p) = unit {
-                // A knob (`RbxFxDeviceComponent::eventAbsoluteValueChanged` 0x1005fe09c): its
-                // position across the beat values (`setEffectBeatArea(v x 0.000061039)`), the
-                // unit's effect in single mode, all three slots in multi mode.
-                let fx = &mut app.px.fx[u as usize % 2];
-                let slots = if fx.params.single { 3..4 } else { 0..3 };
+                let slots = if fx.params.single { 3..4 } else { target.map_or(0..3, |slot| slot..slot + 1) };
                 for sl in slots {
                     let kind = if sl < 3 { fx.params.slots[sl].kind } else { fx.params.one.kind };
                     let len = crate::fx::beat_table(kind).0.len();
@@ -3754,10 +3759,13 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::Panel(p) => {
             if press {
-                if p == 0 {
-                    app.prefs.perf_fx = !app.prefs.perf_fx;
-                } else {
-                    app.prefs.perf_sampler = !app.prefs.perf_sampler;
+                match p {
+                    0 => app.prefs.perf_fx = !app.prefs.perf_fx,
+                    1 => app.prefs.perf_sampler = !app.prefs.perf_sampler,
+                    _ => {
+                        crate::ui_perf_layouts::toggle_mixer(app);
+                        return;
+                    }
                 }
                 app.save_prefs();
             }
@@ -4247,7 +4255,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::Stub(Stub::PadFxMode(bank)) => on(pad_mode == crate::pads::PadMode::PadFx.code() && app.prefs.fx.padfx.bank[ni].min(1) + 1 == bank),
                 Act::Controller(action) if action.shows_state() => on(action.led(app, n)),
                 Act::Performance(performance::Action::KeyPad(slot)) => on(keyboard::key_shift_lit(app, n, slot, pitch_straight, d.loaded)),
-                Act::Performance(action) => match action.led(app, d.loaded) { Some(lit) => on(lit), None => continue },
+                Act::Performance(action) => match action.led(app, hub, n, d.loaded) { Some(lit) => on(lit), None => continue },
                 Act::Keyboard(action) => action.led(app, n, d.loaded, pitch_straight),
                 Act::Opus(opus_controls::Action::DeckSelect) => on(dev.opus_layers[ni % 2].load(Relaxed) == n + 1),
                 Act::Opus(opus_controls::Action::LoopToggle) => on(d.looping),
@@ -4331,7 +4339,11 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::HeadCue => on(m.cue),
                 Act::XfAssign(side) => on(m.assign == side),
                 Act::StemIso => on(m.stem_iso_on),
-                Act::Panel(p) => on(if p == 0 { app.prefs.perf_fx } else { app.prefs.perf_sampler }),
+                Act::Panel(p) => on(match p {
+                    0 => app.prefs.perf_fx,
+                    1 => app.prefs.perf_sampler,
+                    _ => crate::ui_perf_layouts::mixer_shown(app),
+                }),
                 Act::Related => on(app.view == View::Related),
                 Act::Stub(Stub::Vinyl) => on(hub.vinyl[ni].load(Relaxed)),
                 // (Blinking while the deck plays backwards: `deviceUpdateLed` 0x10202a7f4.)
