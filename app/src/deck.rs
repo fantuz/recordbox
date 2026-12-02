@@ -1251,26 +1251,6 @@ impl App {
         (master, own)
     }
 
-    /// MASTER moves on by itself when the master deck stops playing and another deck plays
-    /// with a grid (rekordbox's master priorities: a deck that plays normally outranks a
-    /// master that does not). Called once per frame.
-    pub fn master_handover(&mut self) {
-        if !self.performance() || self.sampler_is_master() {
-            return;
-        }
-        let count = self.deck_count();
-        let plays = |a: &App, n: u8| {
-            let s = a.player.decks[n as usize].lock();
-            s.playing && s.search == 0.0 && s.dk.jog == Jog::None && !s.dk.reverse && a.deck_of(n).beats.len() >= 2
-        };
-        if plays(self, self.px.master.min(count - 1)) {
-            return;
-        }
-        if let Some(n) = (0..count).find(|n| plays(self, *n)) {
-            self.px.master = n;
-        }
-    }
-
     /// The limited sync rate is in force: a motorised-platter controller is connected
     /// (rekordbox's only switch for it), or recordbox's own setting is on.
     pub fn limited_sync_rate(&self) -> bool {

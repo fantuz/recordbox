@@ -51,6 +51,52 @@ fn desktop_library_reload_preserves_the_last_readable_track_list() -> anyhow::Re
     })
 }
 
+#[cfg(test)]
+#[test]
+fn automatic_master_handover_respects_live_deck_transport() -> anyhow::Result<()> {
+    hot_cue_persistence_tests::isolated(concat!(module_path!(), "::automatic_master_handover_respects_live_deck_transport"), |_| {
+        use crate::deck::Jog;
+
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        app.prefs.app_mode = 1;
+        app.prefs.perf_four = true;
+        for n in 1..4 {
+            app.deck_of_mut(n).beats = (0..2).map(|index| Beat {
+                time: index as f64 * 0.5,
+                bpm: 120.0,
+                beat: index as u8 + 1,
+                index,
+            }).collect();
+        }
+        for deck in &app.player.decks {
+            deck.lock().playing = true;
+        }
+        app.player.decks[1].lock().search = 1.0;
+        app.player.decks[2].lock().dk.reverse = true;
+
+        app.push_deck_controls();
+        assert_eq!(app.px.master, 0, "an explicit control update keeps the master selection");
+        app.poll_decks();
+        assert_eq!(app.px.master, 3, "skip a deck without a grid, a searching deck and a reversing deck");
+
+        app.player.decks[1].lock().search = 0.0;
+        app.poll_decks();
+        assert_eq!(app.px.master, 3, "a playing master keeps priority");
+
+        app.player.decks[3].lock().dk.jog = Jog::Touch;
+        app.poll_decks();
+        assert_eq!(app.px.master, 1, "a scratch hands the master to the first eligible deck");
+
+        app.px.sampler.master = true;
+        app.player.decks[1].lock().playing = false;
+        app.player.decks[2].lock().dk.reverse = false;
+        app.poll_decks();
+        assert_eq!(app.px.master, 1, "sampler master mode suspends deck handover");
+        assert_eq!(crate::audio::MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed), u8::MAX);
+        Ok(())
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Col {
     Num,
