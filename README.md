@@ -55,11 +55,11 @@ On Linux, `./recordbox --disable-load` disables deck loading for the session. Us
 
 ### Homebrew on macOS
 
-If you already use Homebrew and have the Xcode Command Line Tools, the formula builds the tagged release on your Mac and manages upgrades. The first install downloads the Rust toolchain and compiles the app. For a prebuilt app, use the ZIP above.
+If you already use Homebrew and have the Xcode Command Line Tools, the formula builds the tagged release on your Mac and manages upgrades. A source install downloads the Rust toolchain and compiles the app, so allow several minutes. The verbose flag shows Cargo's progress. For a prebuilt app, use the ZIP above.
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox
-brew install --build-from-source fantuz/recordbox/recordbox
+brew install --verbose --build-from-source fantuz/recordbox/recordbox
 recordbox
 ```
 

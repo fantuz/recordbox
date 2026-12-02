@@ -23,12 +23,14 @@ concurrency:
 
 jobs:
   install:
-    name: Install and test the formula (${{ matrix.runner }})
+    name: Install and test the formula (${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - {runner: macos-26, retry_runner: macos-15}
+          - {runner: macos-15-intel}
+    runs-on: ${{ github.run_attempt == '2' && matrix.retry_runner || matrix.runner }}
     timeout-minutes: 60
     env:
       TAP_REVISION: ${{ inputs.revision || github.sha }}
@@ -50,7 +52,7 @@ jobs:
           brew tap fantuz/recordbox "file://$GITHUB_WORKSPACE"
           tap_dir="$(brew --repository fantuz/recordbox)"
           test "$(git -C "$tap_dir" rev-parse HEAD)" = "$TAP_REVISION"
-          brew install --build-from-source fantuz/recordbox/recordbox
+          brew install --verbose --build-from-source fantuz/recordbox/recordbox
       - name: Test the installed app on this architecture
         run: |
           set -euo pipefail

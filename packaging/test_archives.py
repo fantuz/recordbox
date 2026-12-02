@@ -45,7 +45,8 @@ class Archives(unittest.TestCase):
 
     def build(self, platform="macos", architecture="arm64", inspector=None, **kwargs):
         info = package.BinaryInfo(architecture, {"/usr/lib/libSystem.B.dylib": "/usr/lib/libSystem.B.dylib"}, "11.0") if platform == "macos" else package.BinaryInfo(architecture)
-        with patch.object(package, "inspect_binary", side_effect=inspector or (lambda *_: info)):
+        with patch.object(package, "inspect_binary", side_effect=inspector or (lambda *_: info)), \
+             patch.object(package, "encode_macos_plist", side_effect=plistlib.dumps):
             return package.build_archive(self.binary, self.source, self.output, platform, architecture, self.commit, **kwargs)
 
     def test_macos_bundle_zip_manifest_permissions_and_exclusions(self):
@@ -64,6 +65,94 @@ class Archives(unittest.TestCase):
             self.assertTrue(all(name.startswith("Recordbox.app/") for name in archive.namelist()))
             self.assertFalse(any(private in name for name in archive.namelist() for private in ("master.db", ".mp3", ".th", "token", "target")))
         self.assertEqual(package.sha256(Path(result["archive"])), result["sha256"])
+
+    def test_macos_plist_encoding_uses_the_native_converter(self):
+        values = {"CFBundleName": "Recordbox", "CFBundleVersion": "0.1.0", "NSHighResolutionCapable": True}
+        converted = plistlib.dumps(values)
+        with patch.object(package, "run_tool", return_value=converted.decode()) as run:
+            self.assertEqual(package.encode_macos_plist(values), converted)
+        self.assertEqual(run.call_args.args, ("/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-"))
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), values)
+
+    def test_packager_starts_and_encodes_plist_without_python_expat(self):
+        script = """
+import sys
+
+class MissingExpat:
+    def find_spec(self, name, *args):
+        if name == "pyexpat":
+            raise ImportError("system libexpat has no required symbol")
+
+sys.meta_path.insert(0, MissingExpat())
+sys.path.insert(0, sys.argv[1])
+import build_archive
+
+build_archive.run_tool = lambda *args, **kwargs: "<plist/>"
+assert build_archive.encode_macos_plist({"CFBundleName": "Recordbox"}) == b"<plist/>"
+sys.argv = ["build_archive.py", "--source-root", sys.argv[2], "--check-version"]
+build_archive.main()
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(Path(package.__file__).parent), str(self.source)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["version"], "0.1.0")
+
+    def test_macos_bundle_signature_seals_manifest_and_is_verified_after_extraction(self):
+        verified = []
+        def native_tool(tool, command, *args):
+            self.assertEqual(tool, "/usr/bin/codesign")
+            bundle = Path(args[-1])
+            seal = bundle / package.MACOS_SEAL
+            manifest = bundle / "Contents/Resources/runtime-manifest.json"
+            if command == "--force":
+                self.assertEqual(args[:-1], ("--sign", "-", "--timestamp=none"))
+                seal.parent.mkdir()
+                seal.write_text(package.sha256(manifest))
+                with (bundle / package.MACOS_ENTRYPOINT).open("ab") as binary:
+                    binary.write(b"ad-hoc fixture")
+            elif command == "--verify":
+                self.assertIn("--strict", args)
+                self.assertEqual(seal.read_text(), package.sha256(manifest))
+                verified.append(bundle)
+            else:
+                self.assertEqual(command, "--display")
+                return "Signature=adhoc\n"
+            return ""
+
+        def run(command, **kwargs):
+            profile = Path(kwargs["env"]["PREPDECK_DATA"])
+            profile.mkdir()
+            (profile / "library.db").touch()
+            Path(command[2]).write_bytes(png())
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(package, "run_tool", side_effect=native_tool):
+            result = self.build(macos_ad_hoc_sign=True)
+            with patch.object(smoke_app.sys, "platform", "darwin"), patch.object(smoke_app.subprocess, "run", side_effect=run):
+                report = smoke_app.smoke(Path(result["archive"]), self.root / "signed-smoke", 20)
+
+        bundle = Path(result["bundle"])
+        manifest = result["manifest"]
+        self.assertEqual(manifest["distribution"], package.MACOS_AD_HOC_DISTRIBUTION)
+        self.assertTrue(package.MACOS_SIGNATURE_FILES.isdisjoint(row["path"] for row in manifest["files"]))
+        self.assertEqual((bundle / package.MACOS_ENTRYPOINT).read_bytes(), self.binary.read_bytes() + b"ad-hoc fixture")
+        self.assertEqual(report["macos_bundle_signature"], "ad-hoc")
+        self.assertEqual(len(verified), 2)
+        self.assertNotEqual(verified[0], verified[1])
+        self.assertEqual(verified[1].parent.name, "unpacked application")
+
+    def test_macos_signature_verification_requires_a_resource_seal_and_ad_hoc_identity(self):
+        bundle = self.root / "Recordbox.app"
+        with patch.object(package, "run_tool") as run:
+            with self.assertRaisesRegex(package.PackageError, "no resource seal"):
+                package.verify_macos_ad_hoc_signature(bundle)
+            run.assert_not_called()
+        seal = bundle / package.MACOS_SEAL
+        seal.parent.mkdir(parents=True)
+        seal.touch()
+        with patch.object(package, "run_tool", side_effect=["", "Authority=Example"]):
+            with self.assertRaisesRegex(package.PackageError, "Expected an ad-hoc"):
+                package.verify_macos_ad_hoc_signature(bundle)
 
     def test_locked_mp3_codec_sources_licenses_and_rebuild_instructions_ship_offline(self):
         sources = self.source / "packaging/lame"

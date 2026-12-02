@@ -53,12 +53,16 @@ The fork’s tap builds the tagged Rust source on the Mac where you install it. 
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox
-brew install --build-from-source fantuz/recordbox/recordbox
+brew install --verbose --build-from-source fantuz/recordbox/recordbox
 brew test fantuz/recordbox/recordbox
 open "$(brew --prefix fantuz/recordbox/recordbox)/libexec/Recordbox.app"
 ```
 
-You can also start `recordbox` from the terminal. The build downloads its compiler and locked dependencies. The installed app uses macOS system libraries and carries a local ad-hoc signature. Developer ID signing and Apple notarization are separate distribution processes.
+You can also start `recordbox` from the terminal. A source install downloads the pinned compiler and locked dependencies, then compiles an optimized binary. Homebrew normally shows each command and logs its output. Use `--verbose` to see the compiler's progress. To time a direct source build, run `cargo build --locked --release --manifest-path app/Cargo.toml --timings` from the repository root. Repeating the command from the same checkout lets Cargo reuse its build output.
+
+On some macOS Tahoe versions, Homebrew Python can fail to import `pyexpat` because the system Expat library is missing a symbol. Older recordbox recipes encountered this through `plistlib` after Cargo finished. The current recipe checks the packager and `plutil` up front. It uses the native tool to write the app's property list. [Homebrew Python issue](https://github.com/Homebrew/homebrew-core/issues/277330)
+
+The installed app uses macOS system libraries and carries a local ad-hoc signature. Developer ID signing and Apple notarization are separate distribution processes.
 
 The recordbox formula pins both the release tag and the full merge commit. Projects that pin only a version, such as OneTagger, can prepare their formula at the version bump. For recordbox, the release identifies the final commit after merge. Once published, the Homebrew workflow checks the tag, release notes and source `VERSION`, then tests the formula update on Apple Silicon and Intel. It advances the tap by that exact tested commit if the default branch still has the same parent. Users can then run `brew update` and `brew upgrade fantuz/recordbox/recordbox`. [Homebrew formula](../Formula/recordbox.rb) · [Native install checks](../.github/workflows/homebrew.yml)
 
@@ -82,13 +86,12 @@ and test a fresh browser download on a Mac with Gatekeeper enabled. This
 route distributes directly from GitHub. A Homebrew **cask** could then
 install the same prebuilt app. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
 
-This release process currently produces archives without Developer ID
-signing or notarization. Enabling the signed path requires Apple Developer
+The release process seals the finished macOS bundle with an ad-hoc signature
+and verifies it after extraction. Gatekeeper can still block browser downloads.
+Enabling Developer ID signing and notarization requires Apple Developer
 Program access, a Developer ID signing identity with its private key, and
-notary-service credentials. The current release validator requires unsigned
-artifacts. For a signed release, update it to check the expected Developer ID
-and notarization, and store hashes of the final signed executable outside
-the sealed app bundle. This avoids changing a sealed resource after signing.
+notary-service credentials. For that distribution path, update the validator
+to check the expected Developer ID and notarization ticket.
 [Developer ID](https://developer.apple.com/developer-id/) · [Customizing the notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ## Fork release process
@@ -235,7 +238,7 @@ For a native ARM64 macOS build, from the repository root:
 ```sh
 python packaging/build_archive.py \
   --binary app/target/release/recordbox \
-  --platform macos --arch arm64 \
+  --platform macos --arch arm64 --macos-ad-hoc-sign \
   --source-commit "$(git rev-parse HEAD)" --output dist/macos-arm64
 ```
 
@@ -243,7 +246,8 @@ Use `--arch x86_64` on a native Intel build. `lipo` checks the actual architectu
 `otool` supplies the minimum macOS version and linked dylibs. External/Homebrew or
 unresolved `@rpath` dylibs cause packaging to fail. The normal native SQLCipher
 build uses Apple CommonCrypto/Security/CoreFoundation; leave OpenSSL overrides
-unset for this build. The packager does not rewrite dylibs or sign/notarize an app.
+unset for this build. In release builds `--macos-ad-hoc-sign` seals the app bundle
+before archiving. Homebrew seals its locally configured bundle after installation.
 
 The output contains `Recordbox.app`, a ZIP, and its SHA-256 sidecar. `Info.plist`
 uses the Cargo version, bundle identifier `io.github.adamsardo.recordbox`, and the
@@ -305,7 +309,9 @@ stack. Native file dialogs also need a working XDG Desktop Portal and backend.
 All archives contain the explicit executable/runtime files, MIT license, Inter
 notice and full OFL, optional supplied runtime notices, and `runtime-manifest.json`. The
 manifest records the caller-supplied source revision, Cargo manifest/lock hashes,
-version, target, runtime requirements, file hashes and permission modes. This
+version, target, runtime requirements, file hashes and permission modes. The
+ad-hoc signature covers the sealed macOS executable and resources. The release's
+ZIP checksum covers the completed bundle. This
 metadata identifies the build; it does not recover source provenance from a
 binary. The packager never scans a home directory or copies music, databases,
 models, credentials, screenshots, or caches. It refuses to overwrite prior output.
@@ -319,7 +325,7 @@ python packaging/smoke_app.py \
 ```
 
 Use the corresponding ZIP/TAR.GZ on Windows/Linux. This extracts the archive,
-checks its manifest hashes, and runs the extracted entrypoint. `--help` lists
+checks its manifest hashes, verifies the ad-hoc macOS bundle seal, and runs the extracted entrypoint. `--help` lists
 supported launch options and exits. To exercise the graphical app, the
 helper uses `--screenshot` mode, removes inherited
 `PREPDECK_*` research flags, and assigns a fresh temporary `PREPDECK_DATA` directory.

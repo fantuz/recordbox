@@ -205,7 +205,8 @@ class ReleaseTests(unittest.TestCase):
         for platform, architecture in release.TARGETS:
             binary = self.root / "binary"; binary.write_bytes(executable(platform, architecture)); binary.chmod(0o755)
             info = package.BinaryInfo(architecture, {"/usr/lib/libSystem.B.dylib": "/usr/lib/libSystem.B.dylib"}, "11.0") if platform == "macos" else package.BinaryInfo(architecture)
-            with patch.object(package, "inspect_binary", return_value=info):
+            with patch.object(package, "inspect_binary", return_value=info), \
+                 patch.object(package, "encode_macos_plist", side_effect=plistlib.dumps):
                 result = package.build_archive(binary, self.source, self.root / f"built-{platform}-{architecture}",
                                                platform, architecture, self.commit)
             archive = Path(result["archive"]); self.names[platform, architecture] = archive.name
@@ -220,9 +221,9 @@ class ReleaseTests(unittest.TestCase):
             (directory / "application.log").write_text("synthetic native CI fixture\n")
         self.log = f"commit {self.commit}\nAuthor: Example <example@example.com>\nDate: 2026-11-19\n\nRelease fixtures\n"
 
-    def stage(self, tag="v0.5.0"):
+    def stage(self, tag="v0.5.0", **kwargs):
         with patch.object(release, "get_commit_log", return_value=self.log):
-            return release.prepare_release(self.input, self.output, self.source, self.commit, tag, "fixture-owner/recordbox")
+            return release.prepare_release(self.input, self.output, self.source, self.commit, tag, "fixture-owner/recordbox", **kwargs)
 
     def report_path(self, platform="macos", architecture="arm64"):
         return self.smoke / f"smoke-{platform}-{architecture}-{self.commit}" / "smoke.json"
@@ -285,6 +286,38 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("https://github.com/fixture-owner/recordbox/blob/v0.5.0/docs/MACOS-FIRST-LAUNCH.md", body)
         self.assertNotIn("Archives are unsigned", body)
         self.assertIn(f"<!-- recordbox-release-source: {self.commit} -->", body)
+
+    def test_signed_mac_release_requires_native_signature_evidence_for_each_zip(self):
+        with self.assertRaisesRegex(package.PackageError, "required ad-hoc macOS bundle signature"):
+            self.stage(require_macos_ad_hoc_signature=True)
+
+        def signed_manifest(manifest):
+            manifest["distribution"] = package.MACOS_AD_HOC_DISTRIBUTION
+            manifest["files"] = [row for row in manifest["files"] if row["path"] not in package.MACOS_SIGNATURE_FILES]
+
+        def signature_entry(entries):
+            member = zipfile.ZipInfo("Recordbox.app/" + package.MACOS_SEAL)
+            member.create_system = 3
+            member.external_attr = (stat.S_IFREG | 0o644) << 16
+            entries.append((member, b"signature fixture"))
+
+        (self.source / "docs/MACOS-FIRST-LAUNCH.md").write_text("# Open recordbox on macOS\n")
+        for architecture in ("arm64", "x86_64"):
+            self.change_manifest(signed_manifest, "macos", architecture)
+            self.change_zip(signature_entry, "macos", architecture)
+
+        with self.assertRaisesRegex(package.PackageError, "Native smoke did not verify the macOS bundle signature"):
+            self.stage(require_macos_ad_hoc_signature=True)
+
+        for architecture in ("arm64", "x86_64"):
+            path = self.report_path("macos", architecture)
+            report = json.loads(path.read_text())
+            report["macos_bundle_signature"] = "ad-hoc"
+            path.write_text(json.dumps(report))
+
+        self.stage(require_macos_ad_hoc_signature=True)
+        body = (self.output / "body.md").read_text()
+        self.assertIn("The Mac apps carry an ad-hoc bundle signature.", body)
 
     def test_verify_linux_vulkan_archive_against_tagged_shader_and_guide(self):
         shader = self.source / "app/src/stems/vulkan/linear.wgsl"

@@ -1,6 +1,6 @@
 # Open recordbox on macOS
 
-The GitHub ZIP contains a standalone `Recordbox.app`. It runs without Homebrew, Xcode or Rust. The published app has **no Apple Developer ID signature or notarization ticket**. macOS may ask you to decide whether to trust this particular download. [Official recordbox releases](https://github.com/fantuz/recordbox/releases)
+The GitHub ZIP contains a standalone `Recordbox.app`. It runs without Homebrew, Xcode or Rust. From 0.9.16, ZIPs carry an **ad-hoc bundle signature** so macOS can verify the bundle seal. They ship without an Apple Developer ID signature or notarization ticket. macOS may still block the first launch of a browser download. [Official recordbox releases](https://github.com/fantuz/recordbox/releases)
 
 ## Verify your download
 
@@ -15,7 +15,15 @@ The matching digest confirms you received the archive published with that releas
 
 If the message says the developer cannot be verified or Apple cannot check the app for malicious software, dismiss the message. If you trust this copy and choose to run it, open **System Settings → Privacy & Security**, scroll to **Security**, find the entry for **Recordbox**, and click **Open Anyway**. Confirm and authenticate if prompted. Apple makes this option available for about an hour after the blocked launch. This approval applies to the selected app. [Apple’s illustrated instructions](https://support.apple.com/en-us/102445#openanyway) · [Mac User Guide](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)
 
-If the alert says the app **will damage your computer**, stop. If it says the app **is damaged**, discard that copy and verify a fresh download from the release page. On an organization-managed Mac, your administrator may control which apps you can approve. [Apple’s explanation of the alerts](https://support.apple.com/en-us/102445) · [Apple deployment guidance](https://support.apple.com/guide/deployment/app-security-on-a-mac-dep323ab8aa3/web)
+## If macOS says the app is damaged
+
+Compare the ZIP with `SHA256SUMS` before retrying. From 0.9.16, you can also check the extracted bundle after moving it to Applications.
+
+```sh
+codesign --verify --deep --strict --verbose=2 /Applications/Recordbox.app
+```
+
+A valid bundle seal confirms the files match the signature. Gatekeeper can still deny launch based on its policy. If the seal check fails, or a fresh verified copy still shows **is damaged** with only **Cancel** and **Move to Bin**, share the recordbox version, your macOS version and the verification output in a bug report. If macOS says the app **will damage your computer**, stop. On an organization-managed Mac, your administrator may control which apps you can approve. [Apple’s explanation of the alerts](https://support.apple.com/en-us/102445) · [Apple deployment guidance](https://support.apple.com/guide/deployment/app-security-on-a-mac-dep323ab8aa3/web)
 
 ## Homebrew installation
 

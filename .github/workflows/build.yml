@@ -430,9 +430,12 @@ jobs:
         run: |
           python packaging/native_checks.py test --exact midi::tests::a_virtual_controller_plays_a_deck_moves_the_mixer_and_gets_its_leds
           python packaging/native_checks.py test --nocapture tensor_gemm_matches_reference_on_apple10
-      - name: Create macOS app bundle
+      - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
-        run: python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }} --output dist
+        run: >-
+          python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP"
+          --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }}
+          --macos-ad-hoc-sign --output dist
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
@@ -469,6 +472,10 @@ jobs:
           archives=(dist/*.zip)
           test "${#archives[@]}" -eq 1
           python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+          unpacked="$(mktemp -d)"
+          trap 'rm -rf -- "$unpacked"' EXIT
+          /usr/bin/ditto -x -k "${archives[0]}" "$unpacked"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$unpacked/Recordbox.app"
       - name: Smoke-test the extracted Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -713,7 +720,7 @@ jobs:
         shell: bash
         run: |
           release_tag="v$(cat VERSION)"
-          python packaging/prepare_release.py --input release-input --output release --source-commit "$GITHUB_SHA" --tag "$release_tag" --repository "$GITHUB_REPOSITORY"
+          python packaging/prepare_release.py --input release-input --output release --source-commit "$GITHUB_SHA" --tag "$release_tag" --repository "$GITHUB_REPOSITORY" --require-macos-ad-hoc-signature
       - name: Preserve the verified release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

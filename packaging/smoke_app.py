@@ -16,7 +16,8 @@ import time
 import zipfile
 import zlib
 
-from build_archive import PackageError, library_candidates, runtime_closure, sha256
+from build_archive import (PackageError, distribution_signature_files, library_candidates, runtime_closure, sha256,
+                           verify_macos_ad_hoc_signature)
 
 
 def relative_path(name: str) -> PurePosixPath:
@@ -126,13 +127,20 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                 raise PackageError("Run the smoke test on the archive's native operating system")
             if windows_opengl_dir is not None and expected_platform != "windows":
                 raise PackageError("--windows-opengl-dir is only supported for native Windows smoke tests")
-            expected_files = {entry["path"] for entry in manifest["files"]} | {manifests[0].relative_to(bundle).as_posix()}
+            signature_files = distribution_signature_files(manifest["distribution"], expected_platform)
+            listed = {entry["path"] for entry in manifest["files"]}
+            if listed & signature_files:
+                raise PackageError("The runtime manifest cannot hash its own macOS signature files")
+            expected_files = listed | signature_files | {manifests[0].relative_to(bundle).as_posix()}
             if {path.relative_to(bundle).as_posix() for path in bundle.rglob("*") if path.is_file()} != expected_files:
                 raise PackageError("Archive contains files outside its runtime manifest")
             for entry in manifest["files"]:
                 path = bundle.joinpath(*relative_path(entry["path"]).parts)
                 if path.stat().st_size != entry["size"] or sha256(path) != entry["sha256"]:
                     raise PackageError(f"Packaged file does not match its manifest: {entry['path']}")
+            if signature_files:
+                verify_macos_ad_hoc_signature(bundle)
+                report["macos_bundle_signature"] = "ad-hoc"
             executable = bundle.joinpath(*relative_path(manifest["entrypoint"]).parts)
             screenshot = root / "synthetic-window.png"
             # In screenshot mode the existing app skips library sync and model
