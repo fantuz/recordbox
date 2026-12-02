@@ -602,6 +602,7 @@ impl eframe::App for Gui {
                 audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
                 analysis_saves,
                 playback_redraw_fps,
+                audio_callback_frame_bounds: output.as_ref().and_then(|o| o.callback_frame_bounds),
             });
         }
 

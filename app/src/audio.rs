@@ -680,27 +680,40 @@ pub struct Player {
 struct CallbackTiming {
     // Publish the delivered frame count and its load as one coherent, lock-free sample.
     latest: AtomicU64,
+    // Only the stream's output callback writes these bounds.
+    frame_bounds: AtomicU64,
     peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
 }
 
 impl CallbackTiming {
     fn record(&self, elapsed: std::time::Duration, frames: usize, rate: u32) {
-        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::atomic::Ordering::{Relaxed, Release};
         let Ok(frames) = u32::try_from(frames) else { return };
         if frames == 0 { return; }
         let load = elapsed.as_secs_f64() * f64::from(rate) / f64::from(frames);
         // Nonnegative float bits sort in the same order as their numeric values.
         let percent = ((100.0 * load) as f32).to_bits();
-        self.latest.store((u64::from(frames) << 32) | u64::from(percent), Relaxed);
+        let bounds = self.frame_bounds.load(Relaxed);
+        let (min, max) = ((bounds >> 32) as u32, bounds as u32);
+        if min == 0 || frames < min || frames > max {
+            let min = if min == 0 { frames } else { min.min(frames) };
+            self.frame_bounds.store((u64::from(min) << 32) | u64::from(max.max(frames)), Relaxed);
+        }
+        self.latest.store((u64::from(frames) << 32) | u64::from(percent), Release);
         if percent > self.peak.load(Relaxed) { self.peak.fetch_max(percent, Relaxed); }
         if load > 1.0 { self.over_budget.fetch_add(1, Relaxed); }
     }
 
     fn latest(&self) -> Option<(u32, f32)> {
-        let sample = self.latest.load(std::sync::atomic::Ordering::Relaxed);
+        let sample = self.latest.load(std::sync::atomic::Ordering::Acquire);
         let frames = (sample >> 32) as u32;
         (frames != 0).then_some((frames, f32::from_bits(sample as u32)))
+    }
+
+    fn frame_bounds(&self) -> Option<(u32, u32)> {
+        let bounds = self.frame_bounds.load(std::sync::atomic::Ordering::Relaxed);
+        (bounds != 0).then_some(((bounds >> 32) as u32, bounds as u32))
     }
 }
 
@@ -708,6 +721,7 @@ pub(crate) struct OutputTiming {
     pub(crate) sample_rate_hz: u32,
     pub(crate) requested_frames: Option<u32>,
     pub(crate) callback_frames: Option<u32>,
+    pub(crate) callback_frame_bounds: Option<(u32, u32)>,
     pub(crate) load_pct: Option<f32>,
 }
 
@@ -819,6 +833,7 @@ impl Player {
             sample_rate_hz: self.device_rate,
             requested_frames: self.requested_buffer_frames,
             callback_frames: sample.map(|(frames, _)| frames),
+            callback_frame_bounds: sample.and_then(|_| self.buffer_load.frame_bounds()),
             load_pct: sample.map(|(_, load_pct)| load_pct),
         })
     }
@@ -2477,13 +2492,18 @@ mod deck_mix_tests {
         use std::time::Duration;
         let t = CallbackTiming::default();
         assert_eq!(t.latest(), None);
+        assert_eq!(t.frame_bounds(), None);
         for ms in [4, 10, 12] { t.record(Duration::from_millis(ms), 480, 48_000); }
         assert_eq!(t.latest(), Some((480, 120.0)));
+        assert_eq!(t.frame_bounds(), Some((480, 480)));
         t.record(Duration::from_micros(1_250), 240, 48_000);
         t.record(Duration::from_secs(2), 0, 48_000);
         assert_eq!(t.latest(), Some((240, 25.0)));
+        assert_eq!(t.frame_bounds(), Some((240, 480)));
         assert_eq!(f32::from_bits(t.peak.load(Relaxed)), 120.0);
         assert_eq!(t.over_budget.load(Relaxed), 1);
+        t.record(Duration::from_millis(1), 960, 48_000);
+        assert_eq!(t.frame_bounds(), Some((240, 960)));
     }
 
     #[test]
