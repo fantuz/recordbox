@@ -64,8 +64,14 @@ class Recordbox < Formula
     %w[CFBundleName CFBundleDisplayName].each do |key|
       system "/usr/bin/plutil", "-replace", key, "-string", "recordbox", app/"Contents/Info.plist"
     end
-    system "/usr/bin/codesign", "--force", "--sign", "-", app
     bin.install_symlink app/"Contents/MacOS/recordbox"
+  end
+
+  def post_install
+    # Homebrew cleans the keg and fixes linked library paths after install.
+    app = libexec.realpath/"Recordbox.app"
+    system "/usr/bin/codesign", "--force", "--sign", "-", app
+    system "/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app
   end
 
   def caveats
@@ -78,7 +84,7 @@ class Recordbox < Formula
 
   test do
     system "/usr/bin/plutil", "-lint", libexec/"Recordbox.app/Contents/Info.plist"
-    system "/usr/bin/codesign", "--verify", "--strict", libexec/"Recordbox.app"
+    system "/usr/bin/codesign", "--verify", "--deep", "--strict", libexec/"Recordbox.app"
     assert_match "#{version} · Apple Metal build", shell_output("#{bin}/recordbox --stems-status")
   end
 end

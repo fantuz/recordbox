@@ -140,7 +140,6 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                     raise PackageError(f"Packaged file does not match its manifest: {entry['path']}")
             if signature_files:
                 verify_macos_ad_hoc_signature(bundle)
-                report["macos_bundle_signature"] = "ad-hoc"
             executable = bundle.joinpath(*relative_path(manifest["entrypoint"]).parts)
             screenshot = root / "synthetic-window.png"
             # In screenshot mode the existing app skips library sync and model
@@ -169,6 +168,10 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
             profile = Path(environment["PREPDECK_DATA"])
             report.update(process_returncode=result.returncode, profile_created=profile.is_dir(), database_created=(profile / "library.db").is_file())
             if result.returncode: raise PackageError(f"Native screenshot smoke exited {result.returncode}; inspect application.log")
+            if signature_files:
+                # Launch must leave the sealed app unchanged.
+                verify_macos_ad_hoc_signature(bundle)
+                report["macos_bundle_signature"] = "ad-hoc"
             width, height = png_dimensions(screenshot)
             shutil.copyfile(screenshot, output / "synthetic-window.png")
             report.update(status="passed", source_commit=manifest["source"]["commit"], target=manifest["target"], screenshot={"width": width, "height": height})

@@ -108,7 +108,7 @@ build_archive.main()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["version"], "0.1.0")
 
-    def test_macos_bundle_signature_seals_manifest_and_is_verified_after_extraction(self):
+    def test_macos_bundle_signature_seals_manifest_and_survives_launch(self):
         verified = []
         def native_tool(tool, command, *args):
             self.assertEqual(tool, "/usr/bin/codesign")
@@ -123,7 +123,8 @@ build_archive.main()
                     binary.write(b"ad-hoc fixture")
             elif command == "--verify":
                 self.assertIn("--strict", args)
-                self.assertEqual(seal.read_text(), package.sha256(manifest))
+                if seal.read_text() != package.sha256(manifest):
+                    raise package.PackageError("A sealed resource changed")
                 verified.append(bundle)
             else:
                 self.assertEqual(command, "--display")
@@ -137,10 +138,32 @@ build_archive.main()
             Path(command[2]).write_bytes(png())
             return subprocess.CompletedProcess(command, 0)
 
+        def change_manifest_after_launch(command, **kwargs):
+            result = run(command, **kwargs)
+            bundle = Path(command[0]).parents[2]
+            (bundle / "Contents/Resources/runtime-manifest.json").write_text("launch changed sealed data")
+            return result
+
         with patch.object(package, "run_tool", side_effect=native_tool):
             result = self.build(macos_ad_hoc_sign=True)
-            with patch.object(smoke_app.sys, "platform", "darwin"), patch.object(smoke_app.subprocess, "run", side_effect=run):
-                report = smoke_app.smoke(Path(result["archive"]), self.root / "signed-smoke", 20)
+            archive = Path(result["archive"])
+            with patch.object(smoke_app.sys, "platform", "darwin"):
+                with patch.object(smoke_app.subprocess, "run", side_effect=run):
+                    report = smoke_app.smoke(archive, self.root / "signed-smoke", 20)
+                self.assertEqual(len(verified), 3)
+                self.assertNotEqual(verified[0], verified[1])
+                self.assertEqual(verified[1], verified[2])
+                self.assertEqual(verified[1].parent.name, "unpacked application")
+
+                failed = self.root / "modified-smoke"
+                with patch.object(smoke_app.subprocess, "run", side_effect=change_manifest_after_launch):
+                    with self.assertRaisesRegex(package.PackageError, "A sealed resource changed"):
+                        smoke_app.smoke(archive, failed, 20)
+
+        failed_report = json.loads((failed / "smoke.json").read_text())
+        self.assertEqual(failed_report["process_returncode"], 0)
+        self.assertEqual(failed_report["status"], "failed")
+        self.assertNotIn("macos_bundle_signature", failed_report)
 
         bundle = Path(result["bundle"])
         manifest = result["manifest"]
@@ -148,9 +171,6 @@ build_archive.main()
         self.assertTrue(package.MACOS_SIGNATURE_FILES.isdisjoint(row["path"] for row in manifest["files"]))
         self.assertEqual((bundle / package.MACOS_ENTRYPOINT).read_bytes(), self.binary.read_bytes() + b"ad-hoc fixture")
         self.assertEqual(report["macos_bundle_signature"], "ad-hoc")
-        self.assertEqual(len(verified), 2)
-        self.assertNotEqual(verified[0], verified[1])
-        self.assertEqual(verified[1].parent.name, "unpacked application")
 
     def test_macos_signature_verification_requires_a_resource_seal_and_ad_hoc_identity(self):
         bundle = self.root / "Recordbox.app"

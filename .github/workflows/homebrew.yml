@@ -63,3 +63,36 @@ jobs:
           brew test fantuz/recordbox/recordbox
           app="$(brew --prefix fantuz/recordbox/recordbox)/libexec/Recordbox.app"
           lipo "$app/Contents/MacOS/recordbox" -verify_arch "$(uname -m)"
+      - name: Launch the installed app and recheck its seal
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          prefix="$(brew --prefix fantuz/recordbox/recordbox)"
+          opt_app="$prefix/libexec/Recordbox.app"
+          cellar_app="$(cd "$opt_app" && pwd -P)"
+          ls -ld "$prefix"
+          verify_bundles() {
+            local phase="$1" app failed=0
+            for app in "$cellar_app" "$opt_app"; do
+              printf 'Verify %s launch · %s\n' "$phase" "$app"
+              /usr/bin/codesign --verify --deep --strict --verbose=4 "$app" || failed=1
+            done
+            return "$failed"
+          }
+          verify_bundles before
+
+          launch_dir="$(mktemp -d "$RUNNER_TEMP/recordbox-homebrew.XXXXXX")"
+          touch "$launch_dir/stdout.log" "$launch_dir/stderr.log"
+          launch_status=0
+          /usr/bin/open -n -W -g --env "PREPDECK_DATA=$launch_dir/profile" \
+            --stdout "$launch_dir/stdout.log" --stderr "$launch_dir/stderr.log" \
+            "$opt_app" --args --screenshot "$launch_dir/window.png" || launch_status=$?
+
+          seal_status=0
+          verify_bundles after || seal_status=$?
+          if (( launch_status != 0 || seal_status != 0 )) ||
+             [[ ! -s "$launch_dir/window.png" || ! -s "$launch_dir/profile/library.db" ]]; then
+            printf 'Launch check failed (open=%s, seal=%s). Expected screenshot and isolated library.\n' "$launch_status" "$seal_status" >&2
+            cat "$launch_dir/stdout.log" "$launch_dir/stderr.log" >&2
+            exit 1
+          fi

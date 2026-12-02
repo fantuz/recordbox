@@ -62,7 +62,7 @@ You can also start `recordbox` from the terminal. A source install downloads the
 
 On some macOS Tahoe versions, Homebrew Python can fail to import `pyexpat` because the system Expat library is missing a symbol. Older recordbox recipes encountered this through `plistlib` after Cargo finished. The current recipe checks the packager and `plutil` up front. It uses the native tool to write the app's property list. [Homebrew Python issue](https://github.com/Homebrew/homebrew-core/issues/277330)
 
-The installed app uses macOS system libraries and carries a local ad-hoc signature. Developer ID signing and Apple notarization are separate distribution processes.
+The installed app uses macOS system libraries. The formula signs it ad hoc after Homebrew finishes cleaning the installation and adjusting linkage. CI opens the bundle through Homebrew's `opt` path with a temporary library and verifies both that path and the physical Cellar bundle before and after launch. Developer ID signing and Apple notarization are separate distribution processes.
 
 The recordbox formula pins both the release tag and the full merge commit. Projects that pin only a version, such as OneTagger, can prepare their formula at the version bump. For recordbox, the release identifies the final commit after merge. Once published, the Homebrew workflow checks the tag, release notes and source `VERSION`, then tests the formula update on Apple Silicon and Intel. It advances the tap by that exact tested commit if the default branch still has the same parent. Users can then run `brew update` and `brew upgrade fantuz/recordbox/recordbox`. [Homebrew formula](../Formula/recordbox.rb) · [Native install checks](../.github/workflows/homebrew.yml)
 
