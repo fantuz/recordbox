@@ -1404,16 +1404,11 @@ fn control_strip(app: &mut App, ui: &mut Ui, s: Rect, main: Rect) {
                 let hot: Vec<Cue> = app.deck.cues.iter().filter(|c| c.kind == CueKind::Hot).cloned().collect();
                 for h in hot {
                     if !app.deck.cues.iter().any(|c| c.kind == CueKind::Memory && (c.start - h.start).abs() < 0.001) {
-                        let mut c = Cue { id: 0, kind: CueKind::Memory, slot: -1, color: 0, ..h };
-                        app.snapshot_cues();
-                        if let Ok(id) = app.db.save_cue(&c) {
-                            c.id = id;
-                            app.deck.cues.push(c);
+                        let cue = Cue { id: 0, kind: CueKind::Memory, slot: -1, color: 0, ..h };
+                        if !app.add_memory_cue(cue) {
+                            break;
                         }
                     }
-                }
-                if let Some(t) = app.deck.track {
-                    app.refresh_cue_counts(t);
                 }
             }
             crate::ui_player2::strip_menu_extra(app, ui);

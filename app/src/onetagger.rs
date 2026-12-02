@@ -940,6 +940,23 @@ mod tests {
     }
 
     #[cfg(unix)]
+    pub(super) const STALLED_CLI: &str = r#"cat > /dev/null || exit 1
+: > "$0.ready" || exit 1
+exec sleep 30"#;
+
+    #[cfg(unix)]
+    pub(super) fn cancel_when_cli_is_ready(cli: &Path, cancel: &AtomicBool) {
+        let ready = cli.with_extension("ready");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = ready.is_file();
+        cancel.store(true, Ordering::Release);
+        assert!(started, "Fake OneTagger CLI did not receive the request: {cli:?}");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn discovery_reads_local_capabilities_or_the_older_lookup_help() {
         let temp = tempfile::tempdir().unwrap();
@@ -1096,11 +1113,9 @@ echo '{}'"#,
         .unwrap_err()
         .to_string()
         .contains("timed out"));
+        let cli = helper(temp.path(), STALLED_CLI);
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(100));
-                cancel.store(true, Ordering::Relaxed);
-            });
+            scope.spawn(|| cancel_when_cli_is_ready(&cli, &cancel));
             assert!(
                 lookup_provider(&cli, ARTIST, TITLE, Provider::MusicBrainz, &cancel)
                     .unwrap_err()

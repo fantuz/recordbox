@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const QUEUE_LIMIT: usize = 1024;
 const SUMMARY_LIMIT: usize = 100_000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps";
+const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps,audio_callback_min_frames,audio_callback_max_frames";
 
 #[derive(Default)]
 pub struct FrameStats {
@@ -39,6 +39,7 @@ pub struct Frame {
     pub analysis_saves: AnalysisSaves,
     /// The rate scheduled for visible playing decks by this frame. Zero is display rate.
     pub playback_redraw_fps: Option<u8>,
+    pub audio_callback_frame_bounds: Option<(u32, u32)>,
 }
 
 /// SQLite persistence time from the analysis jobs delivered during this update.
@@ -278,9 +279,10 @@ impl Row {
         let [contended, timeouts, deck, sampler, rack] = self.lock_deltas;
         let ms = |value: Option<f32>| value.map(|v| format!("{v:.3}")).unwrap_or_default();
         let count = |value: Option<u32>| value.map(|v| v.to_string()).unwrap_or_default();
+        let (min_callback, max_callback) = self.frame.audio_callback_frame_bounds.unzip();
         writeln!(
             out,
-            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{}",
+            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{}",
             self.elapsed_s,
             ms(self.interval_ms),
             self.frame.update_ms,
@@ -308,6 +310,8 @@ impl Row {
             self.frame.analysis_saves.max_ms,
             ms(self.frame.analysis_saves.max_commit_ms),
             count(self.frame.playback_redraw_fps.map(u32::from)),
+            count(min_callback),
+            count(max_callback),
         )
     }
 }
@@ -349,6 +353,7 @@ mod tests {
             audio_sample_rate_hz: Some(48_000),
             analysis_saves: Default::default(),
             playback_redraw_fps: Some(30),
+            audio_callback_frame_bounds: Some((240, 512)),
         }
     }
 
@@ -387,7 +392,7 @@ mod tests {
         row.write(&mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(r#""step(a, ""b"")""#));
-        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30\n"));
+        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30,240,512\n"));
     }
 
     #[test]
@@ -424,6 +429,7 @@ mod tests {
         let mut idle = sample();
         idle.transport_running = false;
         idle.playback_redraw_fps = None;
+        idle.audio_callback_frame_bounds = None;
         stats.record(at + Duration::from_millis(16), idle);
         stats.stop();
 
@@ -440,7 +446,7 @@ mod tests {
         let csv = std::fs::read_to_string(path).unwrap();
         let mut lines = csv.lines();
         assert_eq!(lines.next(), Some(HEADER));
-        for suffix in [",0,0.000,0.000,,0", ",0,0.000,0.000,,"] {
+        for suffix in [",0,0.000,0.000,,0,240,512", ",0,0.000,0.000,,,,"] {
             assert!(
                 lines.next().unwrap().ends_with(suffix),
                 "the CSV distinguishes display rate from an inactive deck schedule"

@@ -754,7 +754,10 @@ fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
         }
         None => format!("Waiting for first callback at {rate} Hz"),
     };
-    format!("Requested {requested} · {delivered}")
+    let observed = timing.callback_frame_bounds.and_then(|(min, max)| {
+        (min != max).then(|| format!(" · Observed {min}–{max} frames since opening"))
+    }).unwrap_or_default();
+    format!("Requested {requested} · {delivered}{observed}")
 }
 
 /// Audio devices and what the one in use offers. Both questions can block, so they are asked
@@ -1840,13 +1843,15 @@ mod tests {
             sample_rate_hz: 48_000,
             requested_frames: Some(256),
             callback_frames: Some(480),
+            callback_frame_bounds: Some((240, 512)),
             load_pct: None,
         }));
-        assert_eq!(readout, "Requested 256 frames · Latest callback 480 frames at 48000 Hz (10.00 ms)");
+        assert_eq!(readout, "Requested 256 frames · Latest callback 480 frames at 48000 Hz (10.00 ms) · Observed 240–512 frames since opening");
         let restarting = output_buffer_readout(Some(OutputTiming {
             sample_rate_hz: 44_100,
             requested_frames: None,
             callback_frames: None,
+            callback_frame_bounds: None,
             load_pct: None,
         }));
         assert_eq!(restarting, "Requested device default · Waiting for first callback at 44100 Hz");

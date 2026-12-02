@@ -1,8 +1,10 @@
 //! Performance controls shared by the factory CSV importer and MIDI Learn. Actions
 //! use the same deck, pad and effect state as the on-screen controls.
-use super::{Act, App, InClass, Stub, Tab, Val, T_BUTTON, T_KNOB7, T_PAD, T_ROTARY};
+use super::{Act, App, Hub, InClass, Stub, Tab, Val, T_BUTTON, T_INDICATOR, T_KNOB7, T_PAD, T_ROTARY};
+use crate::model::{Cue, CueKind};
 use crate::pads::PadMode;
 use crate::sampler_ext::SmpAct;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Action {
@@ -13,6 +15,14 @@ pub enum Action {
     CensorBeat(bool),
     JumpBank(bool),
     Jump(i8),
+    ActiveLoop(CueKind, bool),
+    LoopBox(bool),
+    VinylState,
+    EqCurve,
+    SamplerTap,
+    FxBeatTarget(Option<(usize, usize)>),
+    ReleaseFxLed(usize),
+    Record,
     PadFxPage(u8),
     Bank(u8),
     CfxOn,
@@ -116,6 +126,36 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
     for slot in 0..4 {
         add(Tab::None, "", "", &format!("PAD{}_Bank", slot + 1), T_BUTTON, true, P(Bank(slot)));
     }
+    for (kind, suffix, label) in [(CueKind::Hot, "HotCue", "Hot Cue"), (CueKind::Memory, "MemCue", "Memory Cue")] {
+        for (select, verb) in [(true, "Select"), (false, "Off")] {
+            add(Tab::Deck, "Loop", &format!("Active Loop {verb} ({label})"),
+                &format!("ActiveLoop{verb}{suffix}"), T_BUTTON, true, P(ActiveLoop(kind, select)));
+        }
+    }
+    add(Tab::None, "", "", "AutoLoopMode", T_BUTTON, true, P(LoopBox(false)));
+    add(Tab::None, "", "", "ManualLoopMode", T_BUTTON, true, P(LoopBox(true)));
+    add(Tab::None, "", "", "VinylState", T_BUTTON, true, P(VinylState));
+    add(Tab::None, "", "", "EqCurve", T_BUTTON, false, P(EqCurve));
+    add(Tab::Sampler, "", "Sampler Tap BPM", "SamplerTapBpm", T_BUTTON, false, P(SamplerTap));
+    add(Tab::Other, "", "Record", "Rec", T_BUTTON, false, P(Record));
+    for unit in 0..2 {
+        for slot in 0..3 {
+            add(Tab::None, "", "", &format!("Fx{}-{}_BeatTarget", unit + 1, slot + 1),
+                T_BUTTON, false, P(FxBeatTarget(Some((unit, slot)))));
+        }
+    }
+    add(Tab::None, "", "", "DeselectAllFxBeatTarget", T_BUTTON, false, P(FxBeatTarget(None)));
+    for (unit, side) in ["Left", "Right"].into_iter().enumerate() {
+        add(Tab::None, "", "", &format!("ReleaseFxIlluminationPad{side}"), T_INDICATOR, false, P(ReleaseFxLed(unit)));
+    }
+    for (name, per_deck, action) in [
+        ("ForwardDdjRz", false, Act::Forward),
+        ("LoadDdjRz", true, Act::Load),
+        ("AddToTagListDdjRz", false, Act::TagList),
+        ("RelatedTracksDdjRz", false, Act::Related),
+    ] {
+        add(Tab::None, "", "", name, T_BUTTON, per_deck, action);
+    }
     for (part, source, fx) in [("Vocal", 3, 0), ("Inst", 2, 1), ("Drums", 0, 3)] {
         add(
             Tab::None,
@@ -189,11 +229,43 @@ fn selected_cfx(app: &App) -> usize {
     usize::from(kind) % app.px.fxx.cfx_params.len()
 }
 
+/// Cycle the enabled loop of one cue kind in timeline order, or clear that kind.
+/// Read and update the flags in the same transaction before publishing the cues.
+fn active_loop(db: &crate::db::Db, track: i64, kind: CueKind, select: bool) -> anyhow::Result<Option<Vec<Cue>>> {
+    let tx = db.conn.unchecked_transaction()?;
+    let mut cues = db.cues(track)?;
+    let mut loops: Vec<_> = cues.iter().enumerate()
+        .filter_map(|(index, cue)| (cue.kind == kind && cue.is_loop()).then_some(index))
+        .collect();
+    loops.sort_by(|&a, &b| cues[a].start.total_cmp(&cues[b].start).then(cues[a].id.cmp(&cues[b].id)));
+    let target = if select && !loops.is_empty() {
+        let current = loops.iter().position(|&index| cues[index].active_loop);
+        loops.get(current.map_or(0, |i| (i + 1) % loops.len())).copied()
+    } else {
+        None
+    };
+    let mut changed = false;
+    for index in loops {
+        let enabled = Some(index) == target;
+        let cue = &mut cues[index];
+        if cue.active_loop != enabled {
+            let rows = tx.execute("UPDATE cues SET active_loop=?1 WHERE id=?2 AND track_id=?3",
+                rusqlite::params![i64::from(enabled), cue.id, track])?;
+            anyhow::ensure!(rows == 1, "The active loop could not be saved");
+            cue.active_loop = enabled;
+            changed = true;
+        }
+    }
+    tx.commit()?;
+    Ok(changed.then_some(cues))
+}
+
 impl Action {
     pub(super) fn accepts(self, class: InClass) -> bool {
         match self {
             Self::MfxKnob(_) | Self::MfxVolume => matches!(class, InClass::Abs | InClass::Rel),
             Self::CfxSub => class == InClass::Abs,
+            Self::ReleaseFxLed(_) => false,
             _ => class == InClass::Press,
         }
     }
@@ -202,21 +274,28 @@ impl Action {
         matches!(
             self,
             Self::Censor(_) | Self::KeyPad(_) | Self::Bank(_) | Self::CfxOn | Self::MfxOn(_) | Self::MfxAssign(..)
+                | Self::LoopBox(_) | Self::VinylState | Self::EqCurve | Self::FxBeatTarget(Some(_)) | Self::ReleaseFxLed(_) | Self::Record
         )
     }
 
-    pub(super) fn led(self, app: &App, loaded: bool) -> Option<bool> {
+    pub(super) fn led(self, app: &App, hub: &Hub, n: u8, loaded: bool) -> Option<bool> {
         Some(match self {
             Self::Censor(_) => loaded,
             Self::Bank(bank) => app.prefs.sampler.bank == bank,
             Self::CfxOn => app.px.cfx_user,
             Self::MfxOn(u) => app.performance() && app.prefs.fx.mfx.enabled && !app.deck_options.disable_play && app.px.fxx.mfx.units[u as usize].on,
             Self::MfxAssign(u, upper) => app.prefs.fx.mfx.upper[u as usize] == upper,
+            Self::LoopBox(manual) => app.px.loop_manual[usize::from(n)] == manual,
+            Self::VinylState => hub.vinyl[usize::from(n)].load(Relaxed),
+            Self::EqCurve => app.prefs.eq_isolator,
+            Self::FxBeatTarget(Some((unit, slot))) => !app.px.fx[unit].params.single && app.midi.fx_beat_targets[unit] == Some(slot),
+            Self::ReleaseFxLed(unit) => app.px.fx[unit].params.release.is_some(),
+            Self::Record => app.rec.recording(),
             _ => return None,
         })
     }
 
-    pub(super) fn apply(self, app: &mut App, n: u8, val: Val, port: &str) {
+    pub(super) fn apply(self, app: &mut App, hub: &Hub, n: u8, val: Val, port: &str) {
         use Action::*;
         let ni = usize::from(n);
         match self {
@@ -247,7 +326,50 @@ impl Action {
                     app.px.fxx.cfx_params[kind] = value;
                 }
             }
+            VinylState => {
+                if let Val::On(enabled, _) = val {
+                    hub.vinyl[ni].store(enabled, Relaxed);
+                }
+            }
+            EqCurve => {
+                if let Val::On(isolator, _) = val {
+                    if app.prefs.eq_isolator != isolator {
+                        app.prefs.eq_isolator = isolator;
+                        app.save_prefs();
+                    }
+                }
+            }
+            ReleaseFxLed(_) => {}
             _ if !matches!(val, Val::On(true, _)) => {}
+            ActiveLoop(kind, select) => app.with_deck(n, |a| {
+                let Some(track) = a.deck.track else { return };
+                match active_loop(&a.db, track, kind, select) {
+                    Ok(Some(cues)) => {
+                        a.snapshot_cues();
+                        a.deck.cues = cues;
+                        a.refresh_cue_counts(track);
+                    }
+                    Ok(None) => {}
+                    Err(error) => a.toast_err(format!("Could not change active loop: {error}")),
+                }
+            }),
+            LoopBox(manual) => app.px.loop_manual[ni] = manual,
+            SamplerTap => {
+                let now = app.ctx.input(|i| i.time);
+                if let Some(bpm) = app.midi.sampler_tap.tap(now) {
+                    app.sampler_action(SmpAct::Bpm(bpm - app.prefs.sampler.bpm));
+                }
+            }
+            FxBeatTarget(None) => app.midi.fx_beat_targets = [None; 2],
+            FxBeatTarget(Some((unit, slot))) => {
+                let target = &mut app.midi.fx_beat_targets[unit];
+                *target = (*target != Some(slot)).then_some(slot);
+            }
+            Record => {
+                if !app.deck_options.disable_play {
+                    app.rec_button();
+                }
+            }
             KeyPad(slot) => {
                 let straight = super::keyboard::port_scale(port).unwrap_or_else(|| app.key_scale1());
                 let pos = crate::pads::key_pad_pos(app.key_shift_page_for(n, straight), usize::from(slot));
@@ -318,6 +440,34 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn active_loop_selection_is_ordered_by_time_and_rolls_back_as_one_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("library.db")).unwrap();
+        let track = db.insert_track(&crate::model::Track { path: "/loop.wav".into(), ..Default::default() }).unwrap();
+        let save = |kind, slot, start, end, active_loop| {
+            db.save_cue(&Cue {
+                id: 0, track_id: track, kind, slot, start, end, active_loop,
+                color: 0, comment: String::new(),
+            }).unwrap()
+        };
+        let later = save(CueKind::Hot, 0, 3.0, Some(4.0), false);
+        let earlier = save(CueKind::Hot, 1, 1.0, Some(2.0), false);
+        let memory = save(CueKind::Memory, -1, 2.0, Some(3.0), true);
+        save(CueKind::Hot, 2, 0.0, None, false);
+        let enabled = |cues: Vec<Cue>| cues.into_iter().filter(|c| c.active_loop).map(|c| c.id).collect::<Vec<_>>();
+
+        assert_eq!(enabled(active_loop(&db, track, CueKind::Hot, true).unwrap().unwrap()), [memory, earlier]);
+        db.conn.execute_batch("CREATE TRIGGER reject_loop BEFORE UPDATE OF active_loop ON cues
+            WHEN NEW.active_loop = 1 BEGIN SELECT RAISE(ABORT, 'blocked'); END;").unwrap();
+        assert!(active_loop(&db, track, CueKind::Hot, true).is_err());
+        assert_eq!(enabled(db.cues(track).unwrap()), [memory, earlier]);
+        db.conn.execute_batch("DROP TRIGGER reject_loop").unwrap();
+        assert_eq!(enabled(active_loop(&db, track, CueKind::Hot, true).unwrap().unwrap()), [memory, later]);
+        assert_eq!(enabled(active_loop(&db, track, CueKind::Hot, false).unwrap().unwrap()), [memory]);
+        assert!(active_loop(&db, track, CueKind::Hot, false).unwrap().is_none());
+    }
+
+    #[test]
     fn factory_shift_layers_share_the_original_pad_action_and_feedback() {
         let registry = registry();
         for (family, count) in [
@@ -342,6 +492,14 @@ mod tests {
         assert!(!input_acts("MFX1", Kind::Button) && !input_acts("CFXSubParameter", Kind::Rotary));
         assert_eq!(registry.by_name("ActivePartButtonInst").unwrap().act, Act::StemPart(2));
         assert_eq!(registry.by_name("FXPartSelectDrums").unwrap().act, Act::StemFx(3));
+        for (alias, original) in [("ForwardDdjRz", "Forward"), ("LoadDdjRz", "Load"), ("AddToTagListDdjRz", "AddToTagList"), ("RelatedTracksDdjRz", "RelatedTracks")] {
+            assert_eq!(registry.by_name(alias).unwrap().act, registry.by_name(original).unwrap().act);
+        }
+        for side in ["Left", "Right"] {
+            let name = format!("ReleaseFxIlluminationPad{side}");
+            assert!(!input_acts(&name, Kind::Button));
+            assert!(crate::midi::output_acts(&name, Kind::Indicator));
+        }
     }
 
     #[test]
@@ -416,6 +574,39 @@ mod tests {
         assert!(click(&mut app).contains(&[0x90, 0x18, 0]));
         let fire = |app: &mut App, name: &str, deck, value| apply(app, &hub, DEVICE, registry().by_name(name).unwrap(), deck, value, false, 0);
         let press = Val::On(true, 127);
+        let release = Val::On(false, 0);
+        fire(&mut app, "ManualLoopMode", 2, press);
+        fire(&mut app, "AutoLoopMode", 2, release);
+        assert_eq!(app.px.loop_manual, [false, true, false, false]);
+        fire(&mut app, "AutoLoopMode", 2, press);
+        assert_eq!(app.px.loop_manual, [false; 4]);
+        fire(&mut app, "VinylState", 2, press);
+        assert!(hub.vinyl[1].load(Relaxed));
+        fire(&mut app, "VinylState", 2, release);
+        assert!(!hub.vinyl[1].load(Relaxed));
+        fire(&mut app, "EqCurve", 0, press);
+        assert!(app.prefs.eq_isolator);
+        fire(&mut app, "EqCurve", 0, release);
+        assert!(!app.prefs.eq_isolator);
+
+        app.px.fx[0].params.single = false;
+        for slot in 0..3 {
+            app.px.fx[0].set_kind(slot, crate::fx::Kind::Echo);
+            app.px.fx[0].set_index(slot, 0);
+        }
+        fire(&mut app, "Fx1-2_BeatTarget", 0, press);
+        fire(&mut app, "FX1BeatUp", 0, press);
+        assert_eq!(app.px.fx[0].idx, [0, 1, 0]);
+        fire(&mut app, "FX1BeatUpDown", 0, Val::Rel(2));
+        assert_eq!(app.px.fx[0].idx, [0, 2, 0]);
+        fire(&mut app, "DeselectAllFxBeatTarget", 0, press);
+        fire(&mut app, "FX1BeatUp", 0, press);
+        assert_eq!(app.px.fx[0].idx, [1, 3, 1]);
+        let release_led = Action::ReleaseFxLed(0);
+        assert_eq!(release_led.led(&app, &hub, 0, false), Some(false));
+        app.px.fx[0].params.release = Some((0, 1.0));
+        assert_eq!(release_led.led(&app, &hub, 0, false), Some(true));
+
         fire(&mut app, "Parameter1Right_BeatJump", 2, press);
         assert_eq!(app.prefs.pads.beat_jump_page, [5, 6, 5, 5]);
         fire(&mut app, "PageLeft_BeatJump", 2, press);
@@ -445,8 +636,8 @@ mod tests {
         fire(&mut app, "MFX2Abort", 0, press);
         assert_eq!(app.px.fxx.mfx.units[1].knob, 0.0);
         fire(&mut app, "MFX2Assign4", 0, press);
-        assert_eq!(Action::MfxAssign(1, true).led(&app, false), Some(true));
-        assert_eq!(Action::MfxAssign(1, false).led(&app, false), Some(false));
+        assert_eq!(Action::MfxAssign(1, true).led(&app, &hub, 0, false), Some(true));
+        assert_eq!(Action::MfxAssign(1, false).led(&app, &hub, 0, false), Some(false));
         app.px.cfx_kind = 1;
         app.px.cfx_user = false;
         app.px.fxx.cfx_params[1] = 0.75;

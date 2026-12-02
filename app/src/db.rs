@@ -718,21 +718,24 @@ impl Db {
     pub fn save_cue(&self, c: &Cue) -> Result<i64> {
         let kind = if c.kind == CueKind::Hot { 1 } else { 0 };
         if c.id > 0 {
-            self.conn.execute(
-                "UPDATE cues SET kind=?2,slot=?3,start=?4,end_=?5,color=?6,comment=?7,active_loop=?8 WHERE id=?1",
-                params![c.id, kind, c.slot, c.start, c.end, c.color, c.comment, c.active_loop as i64],
+            let updated = self.conn.execute(
+                "UPDATE cues SET kind=?2,slot=?3,start=?4,end_=?5,color=?6,comment=?7,active_loop=?8 WHERE id=?1 AND track_id=?9",
+                params![c.id, kind, c.slot, c.start, c.end, c.color, c.comment, c.active_loop as i64, c.track_id],
             )?;
+            anyhow::ensure!(updated == 1, "The cue edit was not saved");
             Ok(c.id)
         } else {
-            self.conn.execute(
+            let inserted = self.conn.execute(
                 "INSERT INTO cues(track_id,kind,slot,start,end_,color,comment,active_loop) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![c.track_id, kind, c.slot, c.start, c.end, c.color, c.comment, c.active_loop as i64],
             )?;
+            anyhow::ensure!(inserted == 1, "The cue was not added");
             Ok(self.conn.last_insert_rowid())
         }
     }
     pub fn delete_cue(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM cues WHERE id=?1", [id])?;
+        let deleted = self.conn.execute("DELETE FROM cues WHERE id=?1", [id])?;
+        anyhow::ensure!(deleted == 1, "The cue was not removed");
         Ok(())
     }
     /// A hot-cue slot is one pad even when an older library contains duplicate rows.

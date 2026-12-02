@@ -602,6 +602,7 @@ impl eframe::App for Gui {
                 audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
                 analysis_saves,
                 playback_redraw_fps,
+                audio_callback_frame_bounds: output.as_ref().and_then(|o| o.callback_frame_bounds),
             });
         }
 
@@ -647,6 +648,8 @@ impl eframe::App for Gui {
                     eprintln!("bench: audio callback lock contentions {}, lock timeouts {} (sampler {}, decks {}, effects rack {})",
                         audio::AUDIO_CONTENDED.load(Relaxed), audio::AUDIO_DROPPED.load(Relaxed),
                         audio::SAMPLER_LOCK_TIMEOUTS.load(Relaxed), audio::DECK_LOCK_TIMEOUTS.load(Relaxed), audio::RACK_LOCK_TIMEOUTS.load(Relaxed));
+                    eprintln!("bench: audio callback panics {}, effects bypassed {}",
+                        audio::AUDIO_PANICS.load(Relaxed), audio::FX_BYPASSED.load(Relaxed));
                 }
             }
         }

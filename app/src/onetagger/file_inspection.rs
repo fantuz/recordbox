@@ -389,17 +389,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cancels_running_processes_and_bounds_time_and_output() {
+        use super::super::tests::{cancel_when_cli_is_ready, STALLED_CLI};
+
         let dir = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
         let run = |body, timeout| {
             let cli = fake_cli(dir.path(), body);
             inspect_with_timeout(&cli, Path::new("audio.flac"), InspectionOptions::default(), &cancel, timeout).unwrap_err().to_string()
         };
-        assert!(run("yes x | head -c 70000", Duration::from_secs(3)).contains("64 KiB"));
+        assert!(run("yes x | head -c 70000", Duration::from_secs(10)).contains("64 KiB"));
         assert!(run("exec sleep 30", Duration::from_millis(100)).contains("timed out"));
+        let cli = fake_cli(dir.path(), STALLED_CLI);
         std::thread::scope(|scope| {
-            scope.spawn(|| { std::thread::sleep(Duration::from_millis(100)); cancel.store(true, Ordering::Release); });
-            assert!(run("exec sleep 30", Duration::from_secs(3)).contains("cancelled"));
+            scope.spawn(|| cancel_when_cli_is_ready(&cli, &cancel));
+            let error = inspect_with_timeout(
+                &cli, Path::new("audio.flac"), InspectionOptions::default(), &cancel, Duration::from_secs(20),
+            ).unwrap_err();
+            assert!(error.to_string().contains("cancelled"), "{error}");
         });
     }
 }

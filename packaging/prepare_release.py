@@ -108,7 +108,8 @@ def source_hashes(path, platform):
     return hashes
 
 
-def verify_package(archive, destination, source, version, commit, platform, architecture, variant=""):
+def verify_package(archive, destination, source, version, commit, platform, architecture, variant="", *,
+                   require_macos_ad_hoc_signature=False):
     root = "Recordbox.app" if platform == "macos" else f"Recordbox-{version}-{platform}-{architecture}"
     if variant:
         root += "-" + variant
@@ -120,7 +121,9 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     manifest = load_json(manifest_path)
     require(isinstance(manifest, dict) and type(manifest.get("schema")) is int and manifest["schema"] == 1
             and manifest.get("product") == "Recordbox" and manifest.get("version") == version, "Wrong product/version manifest")
-    require(manifest.get("distribution") == {"signing_performed": False, "notarization_performed": False}, "Unexpected signing/notarization provenance")
+    signature_files = build_archive.distribution_signature_files(manifest.get("distribution"), platform)
+    if platform == "macos" and require_macos_ad_hoc_signature:
+        require(signature_files, "Missing the required ad-hoc macOS bundle signature")
     provenance, target = manifest.get("source"), manifest.get("target")
     require(isinstance(provenance, dict) and provenance.get("commit") == commit and isinstance(target, dict)
             and target.get("platform") == platform and target.get("architecture") == architecture, "Mixed source or target provenance")
@@ -128,18 +131,20 @@ def verify_package(archive, destination, source, version, commit, platform, arch
         require(provenance.get(key) in source_hashes(source / file, platform), "Source Cargo digest mismatch")
     rows = manifest.get("files"); require(isinstance(rows, list) and rows, "Missing manifest file list")
     listed = set()
+    signature_paths = {name.casefold() for name in signature_files}
     for row in rows:
         require(isinstance(row, dict), "Invalid manifest file row")
         name = str(safe_path(row.get("path")))
         require(name.casefold() not in listed and name != manifest_path.relative_to(bundle).as_posix(), "Duplicate/self-listed manifest file")
+        require(name.casefold() not in signature_paths, "The runtime manifest cannot hash its own macOS signature files")
         listed.add(name.casefold()); path = bundle / name
         require(row.get("mode") in {"0644", "0755"} and type(row.get("size")) is int and path.is_file()
                 and path.stat().st_size == row["size"] and sha256(path) == row.get("sha256")
                 and stat.S_IMODE(path.stat().st_mode) == int(row["mode"], 8), f"Manifest file mismatch: {name}")
         require(path.name.lower() not in {"opengl32.dll", "libgallium_wgl.dll"}, "CI Mesa driver must not enter a product archive")
     actual = {p.relative_to(bundle).as_posix().casefold() for p in bundle.rglob("*") if p.is_file()}
-    require(actual == listed | {manifest_path.relative_to(bundle).as_posix().casefold()}, "Unmanifested archive files")
-    executable = {"macos": "Contents/MacOS/recordbox", "windows": "recordbox.exe", "linux": "bin/recordbox"}[platform]
+    require(actual == listed | signature_paths | {manifest_path.relative_to(bundle).as_posix().casefold()}, "Unmanifested archive files or missing signature files")
+    executable = {"macos": build_archive.MACOS_ENTRYPOINT, "windows": "recordbox.exe", "linux": "bin/recordbox"}[platform]
     require(manifest.get("entrypoint") == ("recordbox" if platform == "linux" else executable), "Wrong product entrypoint")
     require(stat.S_IMODE((bundle / executable).stat().st_mode) == 0o755, "Executable permission is missing")
     verify_machine(bundle / executable, platform, architecture)
@@ -177,6 +182,8 @@ def verify_smoke(directory, archive, manifest, commit, platform):
             "Native smoke did not establish a successful isolated application launch")
     require(report.get("archive") == archive.name and report.get("archive_sha256") == sha256(archive)
             and report.get("source_commit") == commit and report.get("target") == manifest["target"], "Smoke/archive provenance mismatch")
+    if build_archive.distribution_signature_files(manifest["distribution"], platform):
+        require(report.get("macos_bundle_signature") == "ad-hoc", "Native smoke did not verify the macOS bundle signature")
     dimensions = png_dimensions(directory / "synthetic-window.png")
     screenshot = report.get("screenshot")
     require(isinstance(screenshot, dict) and all(type(screenshot.get(k)) is int for k in ("width", "height"))
@@ -194,7 +201,7 @@ def get_commit_log(source, commit):
                           check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
 
-def render_release_downloads(notes, repository, tag, *, has_macos_guide=False):
+def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, macos_ad_hoc_signed=False):
     """Refresh the complete Downloads section for this repository and version."""
     require(isinstance(repository, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository),
             "Require a GitHub repository in owner/repo form")
@@ -215,11 +222,13 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False):
         return f"[`{name}`]({download}/{quote(name, safe='')})"
     rows = [start, "## Downloads", ""]
     if has_macos_guide:
+        signature_note = "The Mac apps carry an ad-hoc bundle signature. " if macos_ad_hoc_signed else ""
         rows.extend([
-            "**First launch on macOS.** The Mac ZIPs ship without Developer ID signing or Apple notarization. "
+            "**First launch on macOS.** " + signature_note + "The Mac ZIPs ship without Developer ID signing or Apple notarization. "
             "Verify your ZIP against `SHA256SUMS`, extract it and open `Recordbox.app`. "
             "If macOS cannot verify the developer and you trust this copy, choose "
-            "**System Settings → Privacy & Security → Open Anyway** for recordbox and confirm.",
+            "**System Settings → Privacy & Security → Open Anyway** for recordbox and confirm. "
+            "If macOS reports a damaged app, use the first-launch guide's verification steps.",
             f"[recordbox first-launch guide]({base}/blob/{quote(tag, safe='')}/{MACOS_FIRST_LAUNCH}) · "
             "[Apple’s instructions](https://support.apple.com/en-us/102445)",
             "",
@@ -255,7 +264,7 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False):
     return notes + separator + block + "\n"
 
 
-def prepare_release(input_root, output, source, commit, tag, repository):
+def prepare_release(input_root, output, source, commit, tag, repository, *, require_macos_ad_hoc_signature=False):
     require(re.fullmatch(r"[0-9a-f]{40}", commit) is not None, "Require a full lowercase source commit SHA")
     version = build_archive.read_release_version(source)
     require(tag == "v" + version, "Tag, VERSION and Cargo versions must agree")
@@ -267,21 +276,29 @@ def prepare_release(input_root, output, source, commit, tag, repository):
     require(packages.is_dir() and not packages.is_symlink() and {p.name for p in packages.iterdir()} == expected
             and all(p.is_file() and not p.is_symlink() for p in packages.iterdir()), "Missing, duplicate or unexpected package files")
     require(smoke.is_dir() and not smoke.is_symlink() and {p.name for p in smoke.iterdir()} == {f"smoke-{p}-{a}-{commit}" for p, a in TARGETS}, "Missing/mixed native smoke artifacts")
-    verified = {}
+    verified = {}; macos_signatures = set()
     with tempfile.TemporaryDirectory(prefix="recordbox-release-verify-") as temporary:
         for platform, arch, variant, name in archives:
             archive = packages / name; checksum = sha256(archive)
             require((packages / (name + ".sha256")).read_text(encoding="utf-8") == f"{checksum}  {name}\n", "Native archive checksum sidecar mismatch")
-            manifest = verify_package(archive, Path(temporary) / name, source, version, commit, platform, arch, variant)
+            manifest = verify_package(archive, Path(temporary) / name, source, version, commit, platform, arch, variant,
+                                      require_macos_ad_hoc_signature=require_macos_ad_hoc_signature)
             if not variant:
                 verify_smoke(smoke / f"smoke-{platform}-{arch}-{commit}", archive, manifest, commit, platform)
+            if platform == "macos":
+                macos_signatures.add(manifest["distribution"]["signing_performed"])
             verified[name] = checksum
+    require(len(macos_signatures) == 1, "macOS archives have different bundle signature policies")
+    macos_ad_hoc_signed = macos_signatures == {True}
     notes = (source / f"docs/releases/{version}.md").read_text(encoding="utf-8").strip()
     require(bool(notes), "Release notes are empty")
     # Keep older tags reproducible and link only to a guide shipped by this release.
     has_macos_guide = (source / MACOS_FIRST_LAUNCH).is_file()
-    notes = render_release_downloads(notes, repository, tag, has_macos_guide=has_macos_guide)
-    signing_note = "" if has_macos_guide else "Archives are unsigned and macOS builds are not notarized. "
+    notes = render_release_downloads(notes, repository, tag, has_macos_guide=has_macos_guide, macos_ad_hoc_signed=macos_ad_hoc_signed)
+    signing_note = ""
+    if not has_macos_guide:
+        signing_note = ("The macOS apps carry ad-hoc signatures and ship without Apple notarization. " if macos_ad_hoc_signed
+                        else "Archives are unsigned and macOS builds are not notarized. ")
     log = get_commit_log(source, commit); require(bool(log.strip()), "Commit log is empty")
     fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", log)), default=0))
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
@@ -312,9 +329,12 @@ def main():
     parser.add_argument("--source-commit", required=True); parser.add_argument("--tag", required=True)
     parser.add_argument("--repository", required=True, help="GitHub owner/repo used for release download links")
     parser.add_argument("--source-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--require-macos-ad-hoc-signature", action="store_true",
+                        help="Require each macOS archive to carry a native-verified ad-hoc bundle signature")
     args = parser.parse_args()
     try:
-        prepare_release(args.input, args.output, args.source_root, args.source_commit, args.tag, args.repository)
+        prepare_release(args.input, args.output, args.source_root, args.source_commit, args.tag, args.repository,
+                        require_macos_ad_hoc_signature=args.require_macos_ad_hoc_signature)
     except (OSError, ValueError, KeyError, TypeError, struct.error, zipfile.BadZipFile, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release verification failed: {error}\n")
 

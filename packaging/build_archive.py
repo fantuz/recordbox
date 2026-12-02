@@ -7,7 +7,6 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import stat
@@ -22,6 +21,23 @@ import directml_runtime
 
 class PackageError(ValueError):
     pass
+
+
+MACOS_ENTRYPOINT = "Contents/MacOS/recordbox"
+MACOS_SEAL = "Contents/_CodeSignature/CodeResources"
+MACOS_SIGNATURE_FILES = frozenset({MACOS_ENTRYPOINT, MACOS_SEAL})
+UNSIGNED_DISTRIBUTION = {"signing_performed": False, "notarization_performed": False}
+MACOS_AD_HOC_DISTRIBUTION = {
+    "signing_performed": True, "notarization_performed": False, "signature": "ad-hoc",
+}
+
+
+def distribution_signature_files(distribution: dict, platform: str) -> frozenset[str]:
+    if distribution == UNSIGNED_DISTRIBUTION:
+        return frozenset()
+    if platform == "macos" and distribution == MACOS_AD_HOC_DISTRIBUTION:
+        return MACOS_SIGNATURE_FILES
+    raise PackageError("Unexpected signing/notarization provenance")
 
 
 def cuda_platforms(version):
@@ -114,14 +130,27 @@ class BinaryInfo:
     abi_versions: dict[str, str] = field(default_factory=dict)
 
 
-def run_tool(*args: str) -> str:
+def run_tool(*args: str, input: str | None = None) -> str:
     try:
-        result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        result = subprocess.run(args, input=input, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     except FileNotFoundError as error:
         raise PackageError(f"Required native inspection tool is missing: {args[0]}") from error
     if result.returncode:
         raise PackageError(f"{' '.join(args)} failed:\n{result.stdout}")
     return result.stdout
+
+
+def encode_macos_plist(values: dict) -> bytes:
+    return run_tool("/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-", input=json.dumps(values)).encode("utf-8")
+
+
+def verify_macos_ad_hoc_signature(bundle: Path) -> None:
+    if not (bundle / MACOS_SEAL).is_file():
+        raise PackageError("macOS bundle has no resource seal")
+    run_tool("/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(bundle))
+    signature = run_tool("/usr/bin/codesign", "--display", "--verbose=4", str(bundle))
+    if "Signature=adhoc" not in signature.splitlines():
+        raise PackageError("Expected an ad-hoc macOS bundle signature")
 
 
 def parse_macos(architectures: str, libraries: str, commands: str) -> BinaryInfo:
@@ -155,6 +184,18 @@ def parse_windows(headers: str, dependents: str) -> BinaryInfo:
 
 def version_tuple(value: str) -> tuple[int, ...]:
     return tuple(int(part) for part in value.split("."))
+
+
+def same_version(a: str | None, b: str) -> bool:
+    """Compare dotted versions, ignoring trailing zero parts (11.0 == 11 == 11.0.0)."""
+    if a is None:
+        return False
+    def trim(value: str) -> list[int]:
+        parts = list(version_tuple(value))
+        while len(parts) > 1 and parts[-1] == 0:
+            parts.pop()
+        return parts
+    return trim(a) == trim(b)
 
 
 def parse_linux(headers: str, libraries: str, versions: str) -> BinaryInfo:
@@ -331,9 +372,14 @@ exec "$bundle_dir/bin/recordbox" "$@"
 
 def build_archive(binary: Path, source_root: Path, output: Path, platform: str, architecture: str, source_commit: str,
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
-                  runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False) -> dict:
+                  runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
+                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
+    if macos_ad_hoc_sign and platform != "macos":
+        raise PackageError("Ad-hoc bundle signing is only supported on macOS")
+    if macos_minimum is not None and (platform != "macos" or not re.fullmatch(r"\d+(?:\.\d+){0,2}", macos_minimum)):
+        raise PackageError("A required macOS minimum needs a macOS package and a version such as 11.0")
     if not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", source_commit):
         raise PackageError("Provide the full Git source commit")
     if not binary.is_file() or binary.is_symlink():
@@ -356,6 +402,10 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         dynamic = {name: directml / name for name in directml_runtime.LIBRARIES}
         candidates.update(dynamic)
     info, bundled, system, abi = runtime_closure(binary, platform, architecture, candidates, cuda12, dynamic)
+    if macos_minimum is not None and not same_version(info.minimum_macos, macos_minimum):
+        # The deployment target the build pinned. A higher one would make the app refuse to
+        # open on macOS versions the release still claims to support.
+        raise PackageError(f"The binary requires macOS {info.minimum_macos}; the build pinned {macos_minimum}")
     if cuda12:
         check_cuda_binary(binary, info.dependencies, platform)
     label = f"Recordbox-{version}-{platform}-{architecture}"
@@ -374,7 +424,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
     with tempfile.TemporaryDirectory(prefix=".recordbox-package-", dir=output) as temporary:
         staging = Path(temporary); bundle = staging / bundle_name; bundle.mkdir()
         resources = bundle / "Contents/Resources" if platform == "macos" else bundle
-        executable = "Contents/MacOS/recordbox" if platform == "macos" else "recordbox.exe" if platform == "windows" else "bin/recordbox"
+        executable = MACOS_ENTRYPOINT if platform == "macos" else "recordbox.exe" if platform == "windows" else "bin/recordbox"
         write_file(bundle / executable, binary.read_bytes(), 0o755)
         if platform == "macos":
             numeric_version = version.split("-", 1)[0].split("+", 1)[0]
@@ -382,7 +432,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                      "CFBundleExecutable": "recordbox", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": numeric_version,
                      "CFBundleVersion": numeric_version, "LSMinimumSystemVersion": info.minimum_macos,
                      "LSApplicationCategoryType": "public.app-category.music", "NSHighResolutionCapable": True}
-            write_file(bundle / "Contents/Info.plist", plistlib.dumps(plist))
+            write_file(bundle / "Contents/Info.plist", encode_macos_plist(plist))
             write_file(bundle / "Contents/PkgInfo", b"APPL????")
         if platform == "linux":
             write_file(bundle / "recordbox", LINUX_LAUNCHER, 0o755)
@@ -406,18 +456,27 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             if not notice.is_file() or not re.fullmatch(r"[A-Za-z0-9_.+-]+", notice.name):
                 raise PackageError(f"Invalid runtime notice: {notice}")
             write_file(resources / "runtime-notices" / f"{index}-{notice.name}", notice.read_bytes())
-        write_file(resources / "DISTRIBUTION.txt", b"Built from the source revision in runtime-manifest.json. No signing or notarization step was performed by this packager.\nNo user library, audio, model checkpoints or cached data are included.\n")
+        distribution = MACOS_AD_HOC_DISTRIBUTION if macos_ad_hoc_sign else UNSIGNED_DISTRIBUTION
+        signature_files = distribution_signature_files(distribution, platform)
+        signing_note = ("The macOS bundle is ad-hoc signed. It has no Apple Developer ID signature or notarization ticket.\n"
+                        if macos_ad_hoc_sign else "No signing or notarization step was performed by this packager.\n")
+        write_file(resources / "DISTRIBUTION.txt", (
+            "Built from the source revision in runtime-manifest.json. " + signing_note +
+            "No user library, audio, model checkpoints or cached data are included.\n").encode())
+        # The completed manifest is sealed by codesign, which updates the executable
+        # and creates CodeResources. Hash those files in the final archive checksum.
         files = []
         for path in sorted(bundle.rglob("*")):
             if path.is_dir(): path.chmod(0o755)
-            else: files.append({"path": path.relative_to(bundle).as_posix(), "sha256": sha256(path), "size": path.stat().st_size, "mode": f"{distribution_mode(path, platform):04o}"})
+            elif (name := path.relative_to(bundle).as_posix()) not in signature_files:
+                files.append({"path": name, "sha256": sha256(path), "size": path.stat().st_size, "mode": f"{distribution_mode(path, platform):04o}"})
         bundle.chmod(0o755)
         metadata = {"schema": 1, "product": "Recordbox", "version": version,
                     "source": {"commit": source_commit.lower(), "cargo_manifest_sha256": sha256(manifest_path), "cargo_lock_sha256": sha256(source_root / "app/Cargo.lock")},
                     "target": {"platform": platform, "architecture": architecture, "minimum_macos": info.minimum_macos, "abi_versions": abi},
                     "entrypoint": executable if platform != "linux" else "recordbox",
                     "runtime": {"system_dependencies": system, "bundled_libraries": sorted(bundled)},
-                    "distribution": {"signing_performed": False, "notarization_performed": False}, "files": files}
+                    "distribution": dict(distribution), "files": files}
         if directml:
             metadata["target"]["stems"] = "directml-radeon"
         if cuda12:
@@ -425,6 +484,9 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         if vulkan:
             metadata["target"]["stems"] = "vulkan"
         write_file(resources / "runtime-manifest.json", (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode())
+        if macos_ad_hoc_sign:
+            run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(bundle))
+            verify_macos_ad_hoc_signature(bundle)
         archive = staging / archive_name; archive_bundle(bundle, archive, platform)
         checksum = sha256(archive)
         shutil.move(str(bundle), output / bundle_name); archive.replace(output / archive_name)
@@ -440,6 +502,8 @@ def main() -> None:
     parser.add_argument("--directml-runtime", type=Path, help="Package Windows Radeon STEMS with the pinned runtime directory")
     parser.add_argument("--cuda12", action="store_true", help="Package the NVIDIA CUDA 12 STEMS variant")
     parser.add_argument("--vulkan", action="store_true", help="Package the experimental Linux Vulkan STEMS build")
+    parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Seal the macOS app bundle with an ad-hoc signature")
+    parser.add_argument("--macos-minimum", help="Require the macOS binary's deployment target (e.g. the pinned MACOSX_DEPLOYMENT_TARGET)")
     parser.add_argument("--check-version", action="store_true", help="Validate VERSION and Cargo versions without packaging")
     parser.add_argument("--tag", help="With --check-version, require the exact v<VERSION> release tag")
     parser.add_argument("--runtime-library", action="append", default=[], type=Path); parser.add_argument("--runtime-dir", action="append", default=[], type=Path)
@@ -447,7 +511,7 @@ def main() -> None:
     args = parser.parse_args()
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.vulkan):
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum):
         parser.error("--check-version cannot be combined with packaging arguments")
     if not args.check_version and any(value is None for value in packaging):
         parser.error("packaging requires --binary, --output, --platform, --arch and --source-commit")
@@ -458,7 +522,7 @@ def main() -> None:
                 raise PackageError(f"Release tag must be v{version}, received {args.tag!r}")
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan)
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))

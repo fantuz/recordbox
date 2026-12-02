@@ -1,7 +1,7 @@
 //! Read-only coverage of the inputs and outputs declared in one controller CSV.
 
-use crate::midi::{input_acts, mapped_input_acts, mapped_output_acts};
-use crate::midi_csv::{self, Kind};
+use crate::midi::{input_acts, mapped_input_acts, mapped_output_acts, registry};
+use crate::midi_csv::{self, Kind, Row};
 use crate::midi_map::NO_FUNCTION;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -100,6 +100,51 @@ fn display_field(text: &str) -> String {
 }
 
 #[derive(serde::Serialize)]
+struct UnsupportedRow {
+    line: usize,
+    name: String,
+    direction: &'static str,
+    reason: &'static str,
+}
+
+fn unsupported_reason(device: &str, row: &Row, direction: &str) -> &'static str {
+    match (direction, row.name.as_str()) {
+        ("setting", "JogRatency") => "reserved by the device mapping",
+        ("setting", _) => "device parameter is not used",
+        ("input", "GridAdjust" | "GridSlide") => "needs a held jog mode and an edit on release",
+        ("input", "DirectionFwdRev" | "DirectionSlipRev") => "needs a tracked lever release and quantized reverse handling",
+        ("input", "ShiftWeGO4") => "needs the WeGO4 shifted control layer",
+        ("input", "BrowseLineNumber" | "SortType" | "ScrollBarControl") => "needs a browser control with verified value meanings",
+        ("input", "TransitionFX" | "PhraseSync") if midi_csv::imported_model(device) == Some("DDJ-200")
+            && matches!(row.input[0], Some(0x9659 | 0x965a)) => "the DDJ-200 operating instructions list this control as unused with rekordbox dj",
+        ("output", "CaptureValidCondition" | "BrowseLineNumber") => {
+            "needs verified feedback state and value encoding"
+        }
+        ("output", _) => "no feedback implementation for this function and row type on this device",
+        _ if registry().by_name(&row.name).is_some() => "function does not accept this input row type",
+        _ => "no registered action for this function on this device",
+    }
+}
+
+fn write_coverage(
+    out: &mut impl Write,
+    gaps: &mut Vec<UnsupportedRow>,
+    direction: &'static str,
+    state: &str,
+    device: &str,
+    line: usize,
+    row: &Row,
+) -> io::Result<()> {
+    write!(out, "  {direction} {state}")?;
+    if state == "unsupported" {
+        let reason = unsupported_reason(device, row, direction);
+        gaps.push(UnsupportedRow { line, name: row.name.clone(), direction, reason });
+        write!(out, " ({reason})")?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
 struct Summary {
     file: std::path::PathBuf,
     device: String,
@@ -109,14 +154,19 @@ struct Summary {
     inputs: Counts,
     outputs: Counts,
     settings: Counts,
+    unsupported_rows: Vec<UnsupportedRow>,
 }
 
 pub fn report(file: &Path, out: impl Write) -> io::Result<()> {
     inspect(file, out).map(|_| ())
 }
 
-fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
+fn inspect(file: &Path, out: impl Write) -> io::Result<Summary> {
     let csv = midi_csv::parse_mapping(&midi_csv::read_file(file)?)?;
+    inspect_csv(file, csv, out)
+}
+
+fn inspect_csv(file: &Path, csv: midi_csv::CsvFile, mut out: impl Write) -> io::Result<Summary> {
     writeln!(out, "MIDI mapping: {}", display_field(&csv.device))?;
     writeln!(
         out,
@@ -127,6 +177,7 @@ fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
         (Counts::default(), Counts::default(), Counts::default());
     let mut rows = 0;
     let mut unassigned = 0;
+    let mut unsupported_rows = Vec::new();
     for (i, line) in csv.lines.iter().enumerate() {
         let Some(row) = &line.row else { continue };
         rows += 1;
@@ -146,8 +197,7 @@ fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
         )?;
         if row.kind == Kind::Parameter {
             let state = settings.classify(&row.name, input_acts(&row.name, row.kind));
-            write!(out, "  setting {state}")?;
-            if row.name == "JogRatency" { write!(out, " (reserved, marked unused in the device mapping)")?; }
+            write_coverage(&mut out, &mut unsupported_rows, "setting", state, &csv.device, i + 1, row)?;
             writeln!(out)?;
             continue;
         }
@@ -155,11 +205,11 @@ fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
         let has_output = row.output.iter().any(Option::is_some);
         if has_input {
             let state = inputs.classify(&row.name, mapped_input_acts(&csv.device, row));
-            write!(out, "  input {state}")?;
+            write_coverage(&mut out, &mut unsupported_rows, "input", state, &csv.device, i + 1, row)?;
         }
         if has_output {
             let state = outputs.classify(&row.name, mapped_output_acts(&csv.device, row));
-            write!(out, "  output {state}")?;
+            write_coverage(&mut out, &mut unsupported_rows, "output", state, &csv.device, i + 1, row)?;
             if row.name == "DeckState" && midi_csv::imported_model(&csv.device) == Some("XDJ-AZ")
                 && row.output.iter().any(|code| *code == Some(0x9015)) {
                 write!(out, "  (XDJ-AZ controls its own deck-select lamp, per the E1 MIDI list)")?;
@@ -175,10 +225,6 @@ fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
                 _ => {}
             }
         }
-        if midi_csv::imported_model(&csv.device) == Some("DDJ-200")
-            && matches!((row.name.as_str(), row.input[0]), ("TransitionFX", Some(0x9659)) | ("PhraseSync", Some(0x965a))) {
-            write!(out, "  (DDJ-200 operating instructions list the TRANSITION FX button as unused with rekordbox dj)")?;
-        }
         if !has_input && !has_output {
             unassigned += 1;
             write!(out, "  no assigned codes")?;
@@ -192,13 +238,13 @@ fn inspect(file: &Path, mut out: impl Write) -> io::Result<Summary> {
     let reserved_indicators = csv.lines.iter().filter(|l| l.row.is_none() && midi_csv::reserved_indicator(&l.raw)).count();
     if reserved_indicators > 0 { writeln!(out, "Reserved output slots without a function: {reserved_indicators}")?; }
     out.flush()?;
-    Ok(Summary { file: file.into(), device: csv.device, rows, unassigned, reserved_indicators, inputs, outputs, settings })
+    Ok(Summary { file: file.into(), device: csv.device, rows, unassigned, reserved_indicators, inputs, outputs, settings, unsupported_rows })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::midi_csv::{Opts, Row};
+    use crate::midi_csv::{Opts, TrialProfile};
 
     #[test]
     fn flx6_anonymous_indicator_slots_round_trip_without_feedback() {
@@ -265,6 +311,8 @@ mod tests {
         for expected in [
             "Line 2  PlayPause [Button]  input supported  output supported",
             "Line 3  PlayPause [KnobSlider]  input unsupported",
+            "function does not accept this input row type",
+            "no registered action for this function on this device",
             "Line 6  ChannelLevel [Indicator]  output supported",
             "Mapping rows: 9, unassigned: 1",
             "Input rows: 2 supported, 2 unsupported, 1 disabled",
@@ -274,6 +322,22 @@ mod tests {
             assert!(result.contains(expected), "missing {expected} in {result}");
         }
         assert_eq!(std::fs::read_to_string(path).unwrap(), csv);
+    }
+
+    #[test]
+    fn every_bundled_profile_lists_unsupported_rows_by_direction() {
+        for profile in TrialProfile::ALL {
+            let csv = midi_csv::parse_mapping(profile.csv()).unwrap();
+            let summary = inspect_csv(Path::new(profile.model()), csv, io::sink()).unwrap();
+            for (direction, counts) in [("input", summary.inputs), ("output", summary.outputs), ("setting", summary.settings)] {
+                assert_eq!(
+                    counts.unsupported,
+                    summary.unsupported_rows.iter().filter(|row| row.direction == direction).count(),
+                    "{} {direction}", profile.model(),
+                );
+            }
+            assert!(summary.unsupported_rows.iter().all(|row| row.line > 1 && !row.name.is_empty() && !row.reason.is_empty()));
+        }
     }
 
     #[test]

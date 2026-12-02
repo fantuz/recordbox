@@ -1035,6 +1035,11 @@ impl Quant {
         self.on
     }
 
+    /// Let a replacement effect core start again on the existing beat clock.
+    pub fn rearm(&mut self) {
+        self.on = false;
+    }
+
     /// `updateParameter` + `processQuantizeEffect` 0x102a8ce50 for one block of `frames`:
     /// `run(fx, start, len)` processes each stretch between restarts. `beat` is the deck's
     /// place on its beat grid at the block's start (None: no grid, a beat clock of its own).

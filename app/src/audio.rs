@@ -680,27 +680,40 @@ pub struct Player {
 struct CallbackTiming {
     // Publish the delivered frame count and its load as one coherent, lock-free sample.
     latest: AtomicU64,
+    // Only the stream's output callback writes these bounds.
+    frame_bounds: AtomicU64,
     peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
 }
 
 impl CallbackTiming {
     fn record(&self, elapsed: std::time::Duration, frames: usize, rate: u32) {
-        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::atomic::Ordering::{Relaxed, Release};
         let Ok(frames) = u32::try_from(frames) else { return };
         if frames == 0 { return; }
         let load = elapsed.as_secs_f64() * f64::from(rate) / f64::from(frames);
         // Nonnegative float bits sort in the same order as their numeric values.
         let percent = ((100.0 * load) as f32).to_bits();
-        self.latest.store((u64::from(frames) << 32) | u64::from(percent), Relaxed);
+        let bounds = self.frame_bounds.load(Relaxed);
+        let (min, max) = ((bounds >> 32) as u32, bounds as u32);
+        if min == 0 || frames < min || frames > max {
+            let min = if min == 0 { frames } else { min.min(frames) };
+            self.frame_bounds.store((u64::from(min) << 32) | u64::from(max.max(frames)), Relaxed);
+        }
+        self.latest.store((u64::from(frames) << 32) | u64::from(percent), Release);
         if percent > self.peak.load(Relaxed) { self.peak.fetch_max(percent, Relaxed); }
         if load > 1.0 { self.over_budget.fetch_add(1, Relaxed); }
     }
 
     fn latest(&self) -> Option<(u32, f32)> {
-        let sample = self.latest.load(std::sync::atomic::Ordering::Relaxed);
+        let sample = self.latest.load(std::sync::atomic::Ordering::Acquire);
         let frames = (sample >> 32) as u32;
         (frames != 0).then_some((frames, f32::from_bits(sample as u32)))
+    }
+
+    fn frame_bounds(&self) -> Option<(u32, u32)> {
+        let bounds = self.frame_bounds.load(std::sync::atomic::Ordering::Relaxed);
+        (bounds != 0).then_some(((bounds >> 32) as u32, bounds as u32))
     }
 }
 
@@ -708,6 +721,7 @@ pub(crate) struct OutputTiming {
     pub(crate) sample_rate_hz: u32,
     pub(crate) requested_frames: Option<u32>,
     pub(crate) callback_frames: Option<u32>,
+    pub(crate) callback_frame_bounds: Option<(u32, u32)>,
     pub(crate) load_pct: Option<f32>,
 }
 
@@ -819,6 +833,7 @@ impl Player {
             sample_rate_hz: self.device_rate,
             requested_frames: self.requested_buffer_frames,
             callback_frames: sample.map(|(frames, _)| frames),
+            callback_frame_bounds: sample.and_then(|_| self.buffer_load.frame_bounds()),
             load_pct: sample.map(|(_, load_pct)| load_pct),
         })
     }
@@ -954,7 +969,7 @@ pub(crate) fn build_output_stream(
             #[cfg(windows)]
             mmcss.register();
             let start = std::time::Instant::now();
-            fill(data);
+            fill_guarded(&mut fill, data, &AUDIO_PANICS, &FX_BYPASSED);
             record_time(start, data.len());
         }, on_error, None)?,
         cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, fill, record_time, on_error)?,
@@ -984,10 +999,21 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         mmcss.register();
         let start = std::time::Instant::now();
         scratch.resize(data.len(), 0.0);
-        fill(&mut scratch);
+        fill_guarded(&mut fill, &mut scratch, &AUDIO_PANICS, &FX_BYPASSED);
         convert_output(data, &scratch);
         record_time(start, data.len());
     }, on_error, None)?)
+}
+
+/// Run one output callback's `fill` and keep a panic inside it: the buffer is silenced, the
+/// panic counted and `bypass` set (the effects rack is skipped from the next buffer). The
+/// panic hook has already printed the message and its location.
+fn fill_guarded(fill: &mut impl FnMut(&mut [f32]), data: &mut [f32], panics: &AtomicU64, bypass: &std::sync::atomic::AtomicBool) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(data))).is_err() {
+        data.fill(0.0);
+        panics.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        bypass.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn convert_output<T: cpal::SizedSample + cpal::FromSample<f32>>(out: &mut [T], input: &[f32]) {
@@ -1544,6 +1570,12 @@ pub static AUDIO_DROPPED: AtomicU64 = AtomicU64::new(0);
 pub static SAMPLER_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub static DECK_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub static RACK_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+/// Output callbacks that panicked. Each such buffer was silenced instead of unwinding into
+/// the driver's callback, which aborts the app on macOS and ends the WASAPI thread on Windows.
+pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
+/// Set once an output callback has panicked: the effects rack is bypassed from then on, so a
+/// faulty effect cannot fail every following buffer.
+pub static FX_BYPASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // Retain short retries on brief UI holds. Multiple contended deck/rack/sampler locks
 // share at most half of this output period; each successful immediate lock is free.
@@ -1750,7 +1782,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     // take the mix. Otherwise the decks go straight into the output.
     // (Waited for like the decks' state: the interface holds it only to copy the settings.)
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
-    let mut active_rack = rack.as_deref_mut().and_then(|r| r.as_deref_mut()).filter(|r| r.active() && channels == 2);
+    let mut active_rack = rack.as_deref_mut().and_then(|r| r.as_deref_mut()).filter(|r| r.active() && channels == 2 && !FX_BYPASSED.load(std::sync::atomic::Ordering::Relaxed));
     if let Some(rack) = active_rack.as_deref_mut() {
         rack.beat = [None; crate::fx::CHANNELS];
     }
@@ -2477,13 +2509,18 @@ mod deck_mix_tests {
         use std::time::Duration;
         let t = CallbackTiming::default();
         assert_eq!(t.latest(), None);
+        assert_eq!(t.frame_bounds(), None);
         for ms in [4, 10, 12] { t.record(Duration::from_millis(ms), 480, 48_000); }
         assert_eq!(t.latest(), Some((480, 120.0)));
+        assert_eq!(t.frame_bounds(), Some((480, 480)));
         t.record(Duration::from_micros(1_250), 240, 48_000);
         t.record(Duration::from_secs(2), 0, 48_000);
         assert_eq!(t.latest(), Some((240, 25.0)));
+        assert_eq!(t.frame_bounds(), Some((240, 480)));
         assert_eq!(f32::from_bits(t.peak.load(Relaxed)), 120.0);
         assert_eq!(t.over_budget.load(Relaxed), 1);
+        t.record(Duration::from_millis(1), 960, 48_000);
+        assert_eq!(t.frame_bounds(), Some((240, 960)));
     }
 
     #[test]
@@ -3588,4 +3625,26 @@ mod beat_pos_tests {
         assert!((860..=905).contains(&crossings), "zero crossings in a second: {crossings}");
     }
 
+}
+
+#[cfg(test)]
+mod callback_guard_tests {
+    use super::fill_guarded;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+    #[test]
+    fn a_panicking_callback_is_silenced_counted_and_bypasses_effects() {
+        let (panics, bypass) = (AtomicU64::new(0), AtomicBool::new(false));
+        let mut ok = |out: &mut [f32]| out.fill(0.5);
+        let mut data = [0.0f32; 8];
+        fill_guarded(&mut ok, &mut data, &panics, &bypass);
+        assert_eq!((data, panics.load(Relaxed), bypass.load(Relaxed)), ([0.5; 8], 0, false));
+
+        let mut failing = |out: &mut [f32]| {
+            out.fill(0.9);
+            panic!("effect failure inside the output callback");
+        };
+        fill_guarded(&mut failing, &mut data, &panics, &bypass);
+        assert_eq!((data, panics.load(Relaxed), bypass.load(Relaxed)), ([0.0; 8], 1, true));
+    }
 }

@@ -231,6 +231,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
+      - name: Pin the macOS deployment target to the toolchain's default
+        if: runner.os == 'macOS'
+        # rustc links for this target; exporting it makes C dependencies built by `cc` use the
+        # same one instead of the runner SDK's. The packager then requires it in the binary.
+        run: rustc --print deployment-target | tee -a "$GITHUB_ENV"
       - name: Linux build and graphical test dependencies
         if: runner.os == 'Linux'
         run: >-
@@ -335,7 +340,7 @@ jobs:
           midi::universal_tests:: midi::browser_transport_tests:: midi::tempo_tests:: midi::ports::
           midi_map::tests:: midi_csv:: midi_cover::tests:: ui_midi::tests:: midi::trace::tests:: midi::diagnostics::tests:: midi::wake::tests::
           midi::setup::tests:: midi::setup_ui_tests:: midi::ddj_mixer::tests:: midi::flx_controls::tests:: midi::xdj_rr_rx2_tests:: midi::hercules::tests:: midi::controller_controls::tests:: midi::rx3_tests:: midi::opus_tests:: midi::feedback::tests:: midi::keyboard::tests::
-          groove::drum_beat_tests:: preview::tests::
+          midi::performance::tests:: groove::drum_beat_tests:: preview::tests::
       - name: Check native Linux MIDI loopback when the runner has an ALSA sequencer
         if: runner.os == 'Linux'
         shell: bash
@@ -361,7 +366,7 @@ jobs:
         shell: bash
         run: >-
           python packaging/native_checks.py test
-          opus_quad midi::grv6_groove_tests:: midi::performance::tests::
+          opus_quad midi::grv6_groove_tests::
           midi::tests::hires_feedback midi::tests::channel_meter_segments analysis::rb_hp::tempo::tests::
           artwork_thumbs::tests:: motion::tests:: ui_feel::tests:: ui_player::detail::tests::
           app::live_display_tests:: app::phrase_grid_tests::
@@ -374,6 +379,7 @@ jobs:
           analysis::rb_hp::net::tests:: analysis::rb_hp::focus2::tests:: analysis::rb_hp::class::tests::
           analysis::rb_hp::model_grid_tests:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
           edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: ui_fx::tests::
+          fx::tests::roll_family_ fx_roll::tests::
           dry_history_matches_stereo_frame_writes idle_slot_changes_preserve
           resetting_jet_and_mobius pitch_reset_clears forward_and_reverse_line_cursors_wrap
       - name: Check browser caches, analysis links and playback responsiveness on the native package target
@@ -387,10 +393,13 @@ jobs:
           app::phrase_grid_tests::deck_load_prefers_native_waveforms_and_vocals_with_local_fallback
           app::library_write_tests::rejected_playlist_and_tag_edits_keep_the_previous_state
           app::library_write_tests::rejected_playlist_tree_order_keeps_the_folder_and_children_unchanged
+          app::automatic_master_handover_respects_live_deck_transport
           app::hot_cue_persistence_tests::first_analysis::failed_analysis_save_rolls_back_database_and_keeps_decks_unchanged
+          app::hot_cue_persistence_tests::rejected_cue_edits_keep_saved_cues_and_history
           db::schema_tests::failed_playlist_commit_leaves_no_open_transaction
           db::schema_tests::migrates_indexed_analysis_paths_and_keeps_the_legacy_backup
           db::schema_tests::keeps_an_unreadable_analysis_map_and_refuses_cleanup
+          shutdown::tests::
           device_ext::tests::a_device_import_burst_yields_before_its_final_message
           device_ext::tests::a_track_and_its_analysis_link_commit_together
           jobs::analysis_pool_tests::playback_limits_new_dispatches_and_idle_resumes_waiting_work
@@ -427,9 +436,12 @@ jobs:
         run: |
           python packaging/native_checks.py test --exact midi::tests::a_virtual_controller_plays_a_deck_moves_the_mixer_and_gets_its_leds
           python packaging/native_checks.py test --nocapture tensor_gemm_matches_reference_on_apple10
-      - name: Create macOS app bundle
+      - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
-        run: python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }} --output dist
+        run: >-
+          python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP"
+          --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }}
+          --macos-ad-hoc-sign --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
@@ -466,6 +478,10 @@ jobs:
           archives=(dist/*.zip)
           test "${#archives[@]}" -eq 1
           python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+          unpacked="$(mktemp -d)"
+          trap 'rm -rf -- "$unpacked"' EXIT
+          /usr/bin/ditto -x -k "${archives[0]}" "$unpacked"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$unpacked/Recordbox.app"
       - name: Smoke-test the extracted Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -710,7 +726,7 @@ jobs:
         shell: bash
         run: |
           release_tag="v$(cat VERSION)"
-          python packaging/prepare_release.py --input release-input --output release --source-commit "$GITHUB_SHA" --tag "$release_tag" --repository "$GITHUB_REPOSITORY"
+          python packaging/prepare_release.py --input release-input --output release --source-commit "$GITHUB_SHA" --tag "$release_tag" --repository "$GITHUB_REPOSITORY" --require-macos-ad-hoc-signature
       - name: Preserve the verified release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

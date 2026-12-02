@@ -108,6 +108,12 @@ fn rejected_playlist_tree_order_keeps_the_folder_and_children_unchanged() -> any
             assert_eq!(order(&app.nodes), before);
             assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("test order rejection")));
 
+            // The context menu uses the same checked move and cannot partially reorder siblings.
+            assert!(!app.move_playlist_node(moving, folder, 0));
+            assert!(app.db.conn.is_autocommit());
+            assert_eq!(order(&app.db.playlists()?), before);
+            assert_eq!(order(&app.nodes), before);
+
             app.db.conn.execute_batch("DROP TRIGGER reject_order")?;
             app.drop_node(moving, first, -1);
             assert_eq!(order(&app.db.playlists()?), order(&app.nodes));
@@ -117,6 +123,14 @@ fn rejected_playlist_tree_order_keeps_the_folder_and_children_unchanged() -> any
             );
             assert_eq!(app.node(first).map(|node| node.seq), Some(1));
             assert_eq!(app.node(second).map(|node| node.seq), Some(2));
+
+            let nested = app.db.create_node(folder, "Nested", NodeKind::Folder, None)?;
+            app.reload_playlists();
+            let before = order(&app.nodes);
+            assert!(!app.move_playlist_node(folder, nested, 0));
+            assert_eq!(order(&app.db.playlists()?), before);
+            assert_eq!(order(&app.nodes), before);
+            assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("itself")));
             Ok(())
         },
     )

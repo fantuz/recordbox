@@ -750,8 +750,7 @@ impl App {
             o.volume = v;
             o.muted = self.px.muted;
         }
-        self.master_handover();
-        self.push_deck_controls();
+        self.publish_deck_controls(true, |_, _| {});
         crate::ui_fx::sync(self);
     }
 
@@ -759,14 +758,46 @@ impl App {
     /// BEAT SYNC state and beat grid to the audio thread. Outside the two-deck layouts the
     /// deck plays plainly (those controls are not on screen there).
     pub(crate) fn push_deck_controls(&mut self) {
-        self.push_deck_controls_observing(|_, _| {});
+        self.publish_deck_controls(false, |_, _| {});
     }
 
-    pub(crate) fn push_deck_controls_observing(&mut self, mut after_deck: impl FnMut(&Self, u8)) {
+    #[cfg(test)]
+    pub(crate) fn push_deck_controls_observing(&mut self, after_deck: impl FnMut(&Self, u8)) {
+        self.publish_deck_controls(false, after_deck);
+    }
+
+    fn publish_deck_controls(&mut self, automatic_master: bool, mut after_deck: impl FnMut(&Self, u8)) {
+        let count = self.deck_count();
+        let perf = self.performance();
+        let smp_master = self.sampler_is_master();
+        let may_handover = automatic_master && perf && !smp_master;
+        let mut master = self.px.master.min(count.saturating_sub(1));
+        let mut eligible = [false; 4];
+        let mut bpms = [0.0; 4];
+        let mut keys_at_deck = [-1; 4];
+        for n in 0..count {
+            let index = usize::from(n);
+            let deck = self.deck_of(n);
+            let position = {
+                let state = self.player.decks[index].lock();
+                eligible[index] = may_handover && state.playing && state.search == 0.0
+                    && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse && deck.beats.len() >= 2;
+                state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr))
+            };
+            let track = deck.track.and_then(|id| self.track(id));
+            bpms[index] = if deck.beats.is_empty() { track.map_or(0.0, |track| track.bpm) } else { bpm_at(&deck.beats, position) };
+            keys_at_deck[index] = track.map_or(-1, |track| track.key);
+        }
+        // Reuse the position reads for handover instead of taking another deck lock.
+        if may_handover && !eligible[usize::from(master)] {
+            if let Some(index) = eligible.into_iter().position(|eligible| eligible) {
+                master = index as u8;
+                self.px.master = master;
+            }
+        }
         crate::midi::before_push(self);
         let two = self.two_players();
         let dual = self.dual_player();
-        let perf = self.performance();
         let keys = self.key_controls();
         let hp_on = crate::audio::HP_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
         let (hp_mix, hp_level) = (self.px.hp_mix, crate::mixer::headphones_level(self.px.hp_level));
@@ -774,40 +805,24 @@ impl App {
         crate::audio::HP_MASTER_GAIN.store(hp_master.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
         crate::audio::LIMITER_ON.store(perf, std::sync::atomic::Ordering::Relaxed);
-        let count = self.deck_count();
-        let master = self.px.master.min(count.saturating_sub(1));
         // The sampler deck as the sync master: every deck is a follower of its tempo.
-        let smp_master = self.sampler_is_master();
         crate::audio::MASTER_DECK.store(if smp_master { 255 } else { master }, std::sync::atomic::Ordering::Relaxed);
         let crossfader = self.px.crossfader;
         let hardware_crossfader = self.px.hardware_crossfader;
         let cross_curve = crate::automix::curve_override(self).unwrap_or(self.prefs.deck.crossfader_curve);
         let faders = crate::audio::performance_crossfader_gains(crossfader, hardware_crossfader);
         let routed_faders = crate::audio::routed_crossfader_gains(crossfader, hardware_crossfader, cross_curve);
-        // Each deck's position, own BPM there and key.
-        let mut infos = [(0.0f64, 0.0f64, -1i32); 4];
-        for n in 0..count {
-            let d = self.deck_of(n);
-            let pos = {
-                let s = self.player.decks[n as usize].lock();
-                s.audio.as_ref().map(|a| s.pos / a.sr as f64).unwrap_or(0.0)
-            };
-            let t = d.track.and_then(|id| self.track(id));
-            let bpm = if d.beats.is_empty() { t.map(|t| t.bpm).unwrap_or(0.0) } else { bpm_at(&d.beats, pos) };
-            infos[n as usize] = (pos, bpm, t.map(|t| t.key).unwrap_or(-1));
-        }
-        let i_m = infos[master as usize];
         let (m_adj, m_shift) = {
             let mx = &self.deck_of(master).x;
             (mx.tempo_adj, mx.key_shift)
         };
-        let master_bpm = if smp_master { self.prefs.sampler.bpm.clamp(40.0, 499.0) as f64 } else { i_m.1 * (1.0 + m_adj) };
-        let master_key = shift_key(i_m.2, m_shift);
-        let engines = self.prepare_deck_engine(infos.map(|i| i.1), master_bpm);
+        let master_bpm = if smp_master { self.prefs.sampler.bpm.clamp(40.0, 499.0) as f64 } else { bpms[usize::from(master)] * (1.0 + m_adj) };
+        let master_key = shift_key(keys_at_deck[usize::from(master)], m_shift);
+        let engines = self.prepare_deck_engine(bpms, master_bpm);
         for n in 0..count {
             let index = usize::from(n);
             let engine = engines[index];
-            let (own_bpm, own_key) = (infos[n as usize].1, infos[n as usize].2);
+            let (own_bpm, own_key) = (bpms[index], keys_at_deck[index]);
             let d = self.deck_of_mut(n);
             let follower = two && (n != master || smp_master);
             if follower && !smp_master && d.x.key_sync && d.track.is_some() {
@@ -1440,13 +1455,7 @@ impl App {
             self.toast_err("This track already has 10 memory cues and loops, the most it can hold. Delete one to add another.");
             return;
         }
-        let mut c = Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start: a, end: Some(b), color: 0, comment: String::new(), active_loop: false };
-        self.snapshot_cues();
-        if let Ok(id) = self.db.save_cue(&c) {
-            c.id = id;
-            self.deck.cues.push(c);
-            self.refresh_cue_counts(tid);
-        }
+        self.add_memory_cue(Cue { id: 0, track_id: tid, kind: CueKind::Memory, slot: -1, start: a, end: Some(b), color: 0, comment: String::new(), active_loop: false });
     }
 
     /// "Export Loop As Wav": the loop's audio as a 16-bit WAV file the user chooses.

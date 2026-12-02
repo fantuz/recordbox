@@ -23,12 +23,16 @@ concurrency:
 
 jobs:
   install:
-    name: Install and test the formula (${{ matrix.runner }})
+    name: Install and test the formula (${{ github.run_attempt == '2' && !inputs.revision && matrix.retry_runner || matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - {runner: macos-26, retry_runner: macos-15}
+          - {runner: macos-15-intel}
+    # A rerun of a pull request check may fall back to macOS 15 when the macOS 26 queue is
+    # busy. A tap promotion (called with a revision) always installs on macOS 26 itself.
+    runs-on: ${{ github.run_attempt == '2' && !inputs.revision && matrix.retry_runner || matrix.runner }}
     timeout-minutes: 60
     env:
       TAP_REVISION: ${{ inputs.revision || github.sha }}
@@ -39,6 +43,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.revision || github.sha }}
+      - name: Show the macOS version this install is tested on
+        run: sw_vers
       - name: Install the build interpreter alongside the runner's Python
         if: runner.arch == 'X64'
         # The Intel image provides Python.org symlinks. The formula uses Homebrew's private opt path.
@@ -50,10 +56,43 @@ jobs:
           brew tap fantuz/recordbox "file://$GITHUB_WORKSPACE"
           tap_dir="$(brew --repository fantuz/recordbox)"
           test "$(git -C "$tap_dir" rev-parse HEAD)" = "$TAP_REVISION"
-          brew install --build-from-source fantuz/recordbox/recordbox
+          brew install --verbose --build-from-source fantuz/recordbox/recordbox
       - name: Test the installed app on this architecture
         run: |
           set -euo pipefail
           brew test fantuz/recordbox/recordbox
           app="$(brew --prefix fantuz/recordbox/recordbox)/libexec/Recordbox.app"
           lipo "$app/Contents/MacOS/recordbox" -verify_arch "$(uname -m)"
+      - name: Launch the installed app and recheck its seal
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          prefix="$(brew --prefix fantuz/recordbox/recordbox)"
+          opt_app="$prefix/libexec/Recordbox.app"
+          cellar_app="$(cd "$opt_app" && pwd -P)"
+          ls -ld "$prefix"
+          verify_bundles() {
+            local phase="$1" app failed=0
+            for app in "$cellar_app" "$opt_app"; do
+              printf 'Verify %s launch · %s\n' "$phase" "$app"
+              /usr/bin/codesign --verify --deep --strict --verbose=4 "$app" || failed=1
+            done
+            return "$failed"
+          }
+          verify_bundles before
+
+          launch_dir="$(mktemp -d "$RUNNER_TEMP/recordbox-homebrew.XXXXXX")"
+          touch "$launch_dir/stdout.log" "$launch_dir/stderr.log"
+          launch_status=0
+          /usr/bin/open -n -W -g --env "PREPDECK_DATA=$launch_dir/profile" \
+            --stdout "$launch_dir/stdout.log" --stderr "$launch_dir/stderr.log" \
+            "$opt_app" --args --screenshot "$launch_dir/window.png" || launch_status=$?
+
+          seal_status=0
+          verify_bundles after || seal_status=$?
+          if (( launch_status != 0 || seal_status != 0 )) ||
+             [[ ! -s "$launch_dir/window.png" || ! -s "$launch_dir/profile/library.db" ]]; then
+            printf 'Launch check failed (open=%s, seal=%s). Expected screenshot and isolated library.\n' "$launch_status" "$seal_status" >&2
+            cat "$launch_dir/stdout.log" "$launch_dir/stderr.log" >&2
+            exit 1
+          fi
