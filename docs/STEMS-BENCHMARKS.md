@@ -1,6 +1,10 @@
 # Benchmarking STEMS acceleration
 
-The Vulkan (Linux) and Windows ML (Windows) STEMS backends produce the same stems as the CPU within 0.002% on the software test drivers. What's still unknown is **whether they're faster on real hardware**, and by how much. Results from these steps decide the defaults:
+What's measured so far:
+- **Vulkan:** produces the same stems as the CPU, within 0.002% RMS on the public HTDemucs checkpoint, on Mesa's software driver, with GPU convolutions on.
+- **Windows ML:** CI only checks its DirectML fallback, on Microsoft's software adapter, within the 3% tolerance. The vendor providers (MIGraphX, OpenVINO, TensorRT for RTX) have never run.
+
+So **accuracy on real Windows ML providers is part of what to report**, along with speed. Results from these steps decide the defaults:
 - whether Vulkan convolutions should also run on integrated GPUs;
 - which Windows ML providers to prefer;
 - when the Radeon DirectML ZIP can retire.
@@ -58,20 +62,24 @@ Use the `winml-preview-windows-x86_64-<commit>` artifact from a recent CI run.
 .\recordbox.exe --compare-stems "C:\Music\track.wav"
 ```
 
-`--stems-device` lists every execution provider Windows ML offers, and says which one needs a download. **Nothing is downloaded from the command line.** To approve a provider download:
-1. start `recordbox.exe` normally;
-2. answer **Download from Microsoft** when asked, or use **Preferences → Extensions → STEMS → Download now**;
-3. restart recordbox;
-4. run the three commands again.
+`--stems-device` lists every execution provider Windows ML offers, on `Windows ML provider:` lines, and says which one needs a download. **Nothing is downloaded from the command line.**
+
+recordbox only checks the GPU when a separation first needs it, so the download question appears after one GPU separation, not at startup. To approve a provider download:
+1. Start `recordbox.exe` normally.
+2. In **Preferences → Extensions → STEMS**, select **Prioritize speed**, and download the model if it isn't there yet.
+3. Load a local track and choose **STEMS → Separate** (not **Separate on CPU**). This first GPU job checks the device and lists any provider that needs a download.
+4. Answer **Download from Microsoft** when asked, or use **Download now** in the same Preferences page.
+5. Restart recordbox, then run the three commands again.
 
 For a Radeon, also run the [Radeon DirectML ZIP](DIRECTML.md) with the same `--compare-stems` command, so the two paths can be compared on the same machine.
 
 ### The Quality model
 
-`--compare-stems` times the **Prioritize speed** model (one checkpoint). For **Prioritize sound quality** (four checkpoints):
-1. Select it in **Preferences → Extensions → STEMS**.
-2. Load the same track.
-3. Time **STEMS → Separate** from the click to "Separated parts are ready". Do this once with the accelerated backend, and once after starting with `--stems-cpu`.
+`--compare-stems` times the **Prioritize speed** model (one checkpoint). For **Prioritize sound quality** (four checkpoints), time a deck separation. Saved parts load instantly, so clear them before each timed run, or the second run measures nothing:
+1. In **Preferences → Extensions → STEMS**, select **Prioritize sound quality**, download it if needed, and turn off **Separate tracks when they are loaded**.
+2. In the **Saved stems** card, click **Clear separated stems**, then **Clear saved parts**.
+3. Load the track on deck 1. Keep **Preferences → Extensions → STEMS** open, then click **Separate · Deck 1** and time until it says **Separated parts are ready on the active deck.**
+4. Quit, start recordbox with `--stems-cpu`, clear the saved parts again as in step 2, and repeat step 3. The button reads **Separate on CPU · Deck 1**.
 
 ### Playback while separating
 

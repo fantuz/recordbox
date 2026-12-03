@@ -635,6 +635,12 @@ jobs:
           Copy-Item (Join-Path $runtime '*.txt') -Destination $notices
           Copy-Item LICENSE -Destination (Join-Path $notices 'recordbox-LICENSE.txt')
           Copy-Item (Join-Path $env:RECORDBOX_VCPKG 'installed/x64-windows/share/openssl/copyright') -Destination (Join-Path $notices 'openssl-copyright.txt')
+          # The same notices every recordbox archive carries (packaging/build_archive.py): the
+          # statically linked LAME encoder's LGPL sources and relinking notes, and the Inter font.
+          python -c "import sys; sys.path.insert(0, 'packaging'); from pathlib import Path; import build_archive as b; b.bundle_mp3_sources(Path('.'), Path(sys.argv[1]), sys.argv[2])" (Join-Path $notices 'LAME') ($env:GITHUB_SHA.ToLowerInvariant())
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item app/assets/fonts/README.txt -Destination (Join-Path $dir 'Inter-NOTICE.txt')
+          Copy-Item packaging/Inter-OFL.txt -Destination (Join-Path $dir 'Inter-OFL.txt')
           @(
             "recordbox $version Windows ML STEMS preview ($env:GITHUB_SHA)"
             ''
@@ -652,12 +658,21 @@ jobs:
           Compress-Archive -Path $dir -DestinationPath $zip -Force
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name.zip" | Set-Content -Encoding ascii -NoNewline "$zip.sha256"
-          # The ZIP must run on its own: extract it and start it with the default PATH.
+          # The ZIP must run on its own. The job's PATH already reaches vcpkg's OpenSSL, so check
+          # the bundled DLLs are there and start it with only Windows' own folders on PATH.
           $check = Join-Path $env:RUNNER_TEMP 'recordbox-winml-preview-check'
           Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
-          $status = & (Join-Path $check "$name/recordbox.exe") --stems-status
+          $bundle = Join-Path $check $name
+          foreach ($required in 'libssl-3-x64.dll', 'libcrypto-3-x64.dll', 'vcruntime140.dll', 'onnxruntime.dll', 'Microsoft.Windows.AI.MachineLearning.dll', 'DirectML.dll', 'runtime-notices/LAME/LGPL-3.0.txt', 'Inter-OFL.txt') {
+            if (-not (Test-Path (Join-Path $bundle $required))) { throw "The Windows ML preview ZIP is missing $required" }
+          }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $status = & (Join-Path $bundle 'recordbox.exe') --stems-status
           Write-Host ($status -join "`n")
           if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML runtime files: present') { throw "The Windows ML preview ZIP does not start on its own: $status" }
+          $device = & (Join-Path $bundle 'recordbox.exe') --stems-device
+          Write-Host ($device -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "The Windows ML preview ZIP's device check did not complete: $device" }
       - name: Upload the Windows ML preview
         if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

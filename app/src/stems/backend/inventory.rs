@@ -100,7 +100,13 @@ fn inspect() -> Inventory {
         Ok(names) if names.is_empty() => Inventory::message(GpuState::Unavailable, "CPU · no physical Vulkan compute adapter detected"),
         Ok(mut names) => {
             names.sort();
-            Inventory::detected(names.join(", "), "experimental Vulkan + CPU · transformer layers, and convolutions on dedicated GPUs, checked on first use")
+            // Before the first job the adapter type is unknown; an explicit setting is not (#87).
+            let convolutions = match std::env::var("RECORDBOX_VULKAN_CONV").ok().as_deref().map(str::trim) {
+                Some("0") => "convolutions on the CPU (RECORDBOX_VULKAN_CONV=0)",
+                Some("1") => "convolutions on the GPU (RECORDBOX_VULKAN_CONV=1)",
+                _ => "convolutions on dedicated GPUs",
+            };
+            Inventory::detected(names.join(", "), &format!("experimental Vulkan + CPU · transformer layers, {convolutions}, checked on first use"))
         }
         Err(error) => Inventory::message(GpuState::Unavailable, format!("CPU · Vulkan adapter detection failed: {error:#}")),
     }

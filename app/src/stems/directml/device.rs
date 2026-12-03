@@ -383,7 +383,9 @@ pub(in crate::stems) fn available() -> Result<String> {
         .context("no hardware AMD Radeon adapter")
 }
 
-/// Probe the classic Radeon DirectML path on the eligible adapters, in DXGI order.
+/// Probe the classic Radeon DirectML path on the eligible adapters, in DXGI order (the Radeon
+/// build; the Windows ML build probes them as steps of `winml::plan`).
+#[cfg(not(feature = "winml"))]
 fn try_radeons(eligible: Vec<Radeon>, failures: &mut Vec<String>) -> Option<(Binding, String)> {
     for Radeon { index, name, adapter, .. } in eligible {
         match Binding::new(adapter, name.clone()).and_then(|binding| {
@@ -443,20 +445,21 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
         };
         // Radeons on the classic path: the Vega guard only skips a held one here, so it cannot
         // pause a healthy Intel or NVIDIA GPU later in the order (#87).
-        let (radeons, held_reason) = match eligible_radeons() {
+        let (radeons, held_reason, mut radeon_note) = match eligible_radeons() {
             Ok((eligible, held)) => {
-                if let Some(reason) = &held {
-                    failures.push(reason.clone());
-                }
-                (eligible, held)
+                let note = held.clone();
+                (eligible, held, note)
             }
-            Err(error) => {
-                failures.push(format!("{error:#}"));
-                (Vec::new(), None)
-            }
+            Err(error) => (Vec::new(), None, Some(format!("{error:#}"))),
         };
         let steps = super::winml::plan(&targets, radeons.len());
-        let found = super::winml::first_passing(&steps, held_reason, |step| match step {
+        let found = super::winml::first_passing(&steps, held_reason, |step| {
+            // Report the Radeon guard where the classic step sits in the order: after the
+            // vendor GPU providers' results, as before the order became a plan.
+            if !matches!(step, super::winml::Step::WinMl(i) if targets[i].tier == super::winml::Tier::VendorGpu) {
+                failures.extend(radeon_note.take());
+            }
+            match step {
             super::winml::Step::WinMl(i) => {
                 let target = &targets[i];
                 let binding = Binding::from_winml(target.clone());
@@ -481,10 +484,12 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
                     }
                 }
             }
+            }
         });
         match found {
             Ok(found) => return Ok(found),
             Err(held) => {
+                failures.extend(radeon_note);
                 failures.extend(notes);
                 // Nothing usable: report the held driver as the Radeon build does, pausing GPU work.
                 if let Some(reason) = held {
