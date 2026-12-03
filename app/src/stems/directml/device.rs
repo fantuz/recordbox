@@ -422,7 +422,6 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
     }
     #[cfg(feature = "winml")]
     {
-        use super::winml::Tier;
         // The Vega driver guard runs before anything touches a GPU: a Radeon on a held driver
         // keeps every AMD device out of Windows ML (#87).
         let held = match adapters() {
@@ -442,50 +441,57 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
                 (Vec::new(), Vec::new())
             }
         };
-        let try_tier = |tier: Tier, failures: &mut Vec<String>| -> Option<(Binding, String)> {
-            for target in targets.iter().filter(|t| t.tier == tier) {
-                let binding = Binding::from_winml(target.clone());
-                match super::probe(Some(&binding)) {
-                    Ok(()) => {
-                        let label = format!("Windows ML · {} {} · {}", target.vendor, target.kind, target.ep);
-                        return Some((binding, label));
-                    }
-                    Err(error) => failures.push(format!("{}: {error:#}", binding.name)),
-                }
-            }
-            None
-        };
-        // 1. A vendor's own provider on a GPU (dedicated GPUs first).
-        if let Some(found) = try_tier(Tier::VendorGpu, &mut failures) {
-            return Ok(found);
-        }
-        // 2. Radeons through the classic path, before Windows ML's DirectML on another GPU
-        //    (an integrated Intel GPU must not win over a Radeon card). A held Vega is only
-        //    skipped here: it must not pause a healthy Intel or NVIDIA GPU tried next (#87).
-        let mut held_reason = None;
-        match eligible_radeons() {
+        // Radeons on the classic path: the Vega guard only skips a held one here, so it cannot
+        // pause a healthy Intel or NVIDIA GPU later in the order (#87).
+        let (radeons, held_reason) = match eligible_radeons() {
             Ok((eligible, held)) => {
                 if let Some(reason) = &held {
                     failures.push(reason.clone());
                 }
-                held_reason = held;
-                if let Some(found) = try_radeons(eligible, &mut failures) {
-                    return Ok(found);
+                (eligible, held)
+            }
+            Err(error) => {
+                failures.push(format!("{error:#}"));
+                (Vec::new(), None)
+            }
+        };
+        let steps = super::winml::plan(&targets, radeons.len());
+        let found = super::winml::first_passing(&steps, held_reason, |step| match step {
+            super::winml::Step::WinMl(i) => {
+                let target = &targets[i];
+                let binding = Binding::from_winml(target.clone());
+                match super::probe(Some(&binding)) {
+                    Ok(()) => Some((binding, format!("Windows ML · {} {} · {}", target.vendor, target.kind, target.ep))),
+                    Err(error) => {
+                        failures.push(format!("{}: {error:#}", binding.name));
+                        None
+                    }
                 }
             }
-            Err(error) => failures.push(format!("{error:#}")),
-        }
-        // 3. Windows ML's DirectML on Intel or NVIDIA, then 4. NPUs when allowed.
-        for tier in [Tier::DirectMl, Tier::Npu] {
-            if let Some(found) = try_tier(tier, &mut failures) {
-                return Ok(found);
+            super::winml::Step::Radeon(i) => {
+                let Radeon { index, name, adapter, .. } = &radeons[i];
+                match Binding::new(adapter.clone(), name.clone()).and_then(|binding| {
+                    super::probe(Some(&binding))?;
+                    Ok(binding)
+                }) {
+                    Ok(binding) => Some((binding.into_standby(), format!("DirectML · {name} · DXGI adapter {index}"))),
+                    Err(error) => {
+                        failures.push(format!("{name}: {error:#}"));
+                        None
+                    }
+                }
             }
-        }
-        failures.extend(notes);
-        // Nothing usable: report the held driver as the Radeon build does, pausing GPU work.
-        if let Some(reason) = held_reason {
-            crate::stems::backend::hold_radeon(reason.clone());
-            anyhow::bail!("{reason}; {}", failures.join(", "));
+        });
+        match found {
+            Ok(found) => return Ok(found),
+            Err(held) => {
+                failures.extend(notes);
+                // Nothing usable: report the held driver as the Radeon build does, pausing GPU work.
+                if let Some(reason) = held {
+                    crate::stems::backend::hold_radeon(reason.clone());
+                    anyhow::bail!("{reason}; {}", failures.join(", "));
+                }
+            }
         }
     }
     ensure!(

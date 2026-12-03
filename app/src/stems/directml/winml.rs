@@ -429,6 +429,38 @@ pub(super) fn rank(devices: &[Listed], hardware: &Hardware) -> Vec<Target> {
     ranked
 }
 
+/// One device the check probes: a Windows ML target, or an eligible Radeon on the classic
+/// DirectML path (by position in its list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    WinMl(usize),
+    Radeon(usize),
+}
+
+/// The order the device check probes devices in (#87): vendor GPU providers, then Radeons on
+/// the classic DirectML path, then Windows ML's DirectML on Intel or NVIDIA, then NPUs.
+/// Within a tier `targets` is already ranked (dedicated GPUs first).
+pub(super) fn plan(targets: &[Target], radeons: usize) -> Vec<Step> {
+    let tier = |t: Tier| targets.iter().enumerate().filter(move |(_, x)| x.tier == t).map(|(i, _)| Step::WinMl(i));
+    tier(Tier::VendorGpu)
+        .chain((0..radeons).map(Step::Radeon))
+        .chain(tier(Tier::DirectMl))
+        .chain(tier(Tier::Npu))
+        .collect()
+}
+
+/// Probe the steps in order and return the first device that passes. When none passes and the
+/// Vega guard held a Radeon, the hold reason comes back so GPU work is paused, as in the Radeon
+/// build; a held Radeon never pauses a device that passed later in the order (#87).
+pub(super) fn first_passing<T>(steps: &[Step], held: Option<String>, mut attempt: impl FnMut(Step) -> Option<T>) -> Result<T, Option<String>> {
+    for step in steps {
+        if let Some(found) = attempt(*step) {
+            return Ok(found);
+        }
+    }
+    Err(held)
+}
+
 static CATALOG: OnceLock<std::sync::Mutex<Catalog>> = OnceLock::new();
 
 fn catalog() -> Result<std::sync::MutexGuard<'static, Catalog>> {
@@ -603,6 +635,48 @@ mod tests {
         let hw = Hardware { adapters: vec![adapter(0, NVIDIA, 8192), adapter(1, NVIDIA, 8192)], ..Default::default() };
         let devices = vec![listed(3, "NvTensorRTRTXExecutionProvider", NVIDIA, Some(0), DeviceType::GPU), listed(4, "NvTensorRTRTXExecutionProvider", NVIDIA, Some(1), DeviceType::GPU)];
         assert_eq!(rank(&devices, &hw).iter().map(|t| t.index).collect::<Vec<_>>(), [3, 4]);
+    }
+
+    fn target(index: usize, tier: Tier) -> Target {
+        Target { index, ep: String::new(), vendor_id: 0, vendor: String::new(), kind: "GPU", tier, discrete: false }
+    }
+
+    #[test]
+    fn plan_tries_vendor_gpus_then_radeons_then_directml_then_npus() {
+        // `targets` as rank() returns them; the Radeons come from the classic path.
+        let targets = [target(7, Tier::VendorGpu), target(2, Tier::DirectMl), target(9, Tier::Npu), target(3, Tier::DirectMl)];
+        assert_eq!(
+            plan(&targets, 2),
+            [Step::WinMl(0), Step::Radeon(0), Step::Radeon(1), Step::WinMl(1), Step::WinMl(3), Step::WinMl(2)]
+        );
+        assert_eq!(plan(&[], 1), [Step::Radeon(0)]);
+        assert!(plan(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn a_held_vega_pauses_gpu_work_only_when_nothing_else_passes() {
+        let held = Some("DirectML paused · Vega 8".to_owned());
+        // Held Vega (no eligible Radeon), Intel DirectML passes: it is used, no pause.
+        let steps = plan(&[target(0, Tier::DirectMl)], 0);
+        assert_eq!(first_passing(&steps, held.clone(), |s| (s == Step::WinMl(0)).then_some(s)), Ok(Step::WinMl(0)));
+        // Nothing passes: the hold reason comes back, as in the Radeon build.
+        assert_eq!(first_passing(&steps, held.clone(), |_| None::<Step>), Err(held.clone()));
+        // No held driver and nothing passes: no pause, the CPU is used.
+        assert_eq!(first_passing(&steps, None, |_| None::<Step>), Err(None));
+    }
+
+    #[test]
+    fn a_radeon_card_wins_over_directml_and_failed_vendor_probes_fall_through() {
+        let targets = [target(0, Tier::VendorGpu), target(1, Tier::DirectMl)];
+        let steps = plan(&targets, 1);
+        let mut tried = Vec::new();
+        // MIGraphX fails its probe; the Radeon passes; DirectML on the iGPU is never tried.
+        let found = first_passing(&steps, None, |s| {
+            tried.push(s);
+            (s == Step::Radeon(0)).then_some(s)
+        });
+        assert_eq!(found, Ok(Step::Radeon(0)));
+        assert_eq!(tried, [Step::WinMl(0), Step::Radeon(0)]);
     }
 
     #[test]
