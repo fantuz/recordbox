@@ -1,6 +1,10 @@
 //! ONNX Runtime DirectML execution, restricted to physical Radeon adapters.
 #[cfg(windows)]
 mod device;
+#[cfg(all(windows, feature = "winml"))]
+mod winml;
+#[cfg(all(windows, feature = "winml"))]
+pub(super) use winml::RUNTIME_FILES as WINML_RUNTIME_FILES;
 #[cfg(test)]
 mod diagnostics;
 mod network;
@@ -49,21 +53,25 @@ fn runtime_error(adapter: Option<&Binding>, stage: &str, error: ort::Error) -> a
 
 struct Provider<'a> {
     binding: &'a Binding,
+    /// The explicit D3D12 queue of the classic DirectML path; None for a Windows ML device.
     #[cfg(windows)]
-    commands: device::Commands,
+    commands: Option<device::Commands>,
 }
 
 impl<'a> Provider<'a> {
     fn new(binding: &'a Binding) -> Result<Self> {
         #[cfg(windows)]
         {
+            if binding.winml_target().is_some() {
+                return Ok(Self { binding, commands: None });
+            }
             let commands = binding.commands().map_err(|e| {
                 super::DirectMlFailure(format!(
                     "Opening the DirectML execution queue\n{}\n{e:#}",
                     binding.failure_detail()
                 ))
             })?;
-            Ok(Self { binding, commands })
+            Ok(Self { binding, commands: Some(commands) })
         }
         #[cfg(not(windows))]
         match *binding {}
@@ -79,16 +87,22 @@ fn session(model: &[u8], provider: Option<&Provider<'_>>) -> ort::Result<Session
     if let Some(provider) = provider {
         #[cfg(windows)]
         {
-            if provider.binding.shared_memory {
-                // The arena can retain allocations between dispatches. The Vega APU and host share RAM.
-                builder = builder.with_config_entry("ep.dml.disable_memory_arena", "1")?;
+            if let Some(target) = provider.binding.winml_target() {
+                // Windows ML (#86): the vendor provider partitions the graph itself; operators it
+                // lacks run on the CPU in the same session, so CPU fallback stays enabled.
+                builder = target.attach(builder)?;
+            } else if let Some(commands) = &provider.commands {
+                if provider.binding.shared_memory {
+                    // The arena can retain allocations between dispatches. The Vega APU and host share RAM.
+                    builder = builder.with_config_entry("ep.dml.disable_memory_arena", "1")?;
+                }
+                commands.attach(&mut builder)?;
+                // Keep the FP32 operators and their intermediate results explicit.
+                // DirectML's whole-graph fusion can alter HTDemucs separation results.
+                builder = builder
+                    .with_config_entry("ep.dml.disable_graph_fusion", "1")?
+                    .with_disable_cpu_fallback()?;
             }
-            provider.commands.attach(&mut builder)?;
-            // Keep the FP32 operators and their intermediate results explicit.
-            // DirectML's whole-graph fusion can alter HTDemucs separation results.
-            builder = builder
-                .with_config_entry("ep.dml.disable_graph_fusion", "1")?
-                .with_disable_cpu_fallback()?;
         }
         #[cfg(not(windows))]
         match *provider.binding {}

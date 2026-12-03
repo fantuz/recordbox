@@ -54,9 +54,13 @@ pub fn status_report() -> String {
             lines.push(directml::adapter_status().unwrap_or_else(|e| format!("DXGI adapter status: {e:#}")));
         }
         if let Ok(executable) = std::env::current_exe() {
-            let missing: Vec<_> = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"]
-                .into_iter().filter(|dll| !executable.with_file_name(dll).is_file()).collect();
-            lines.push(if missing.is_empty() { "DirectML runtime files: present".into() }
+            #[cfg(feature = "winml")]
+            let (runtime, files) = ("Windows ML", directml::WINML_RUNTIME_FILES.as_slice());
+            #[cfg(not(feature = "winml"))]
+            let (runtime, files) = ("DirectML", ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"].as_slice());
+            let missing: Vec<_> = files
+                .iter().copied().filter(|dll| !executable.with_file_name(dll).is_file()).collect();
+            lines.push(if missing.is_empty() { format!("{runtime} runtime files: present") }
                 else { format!("Missing packaged runtime files: {}", missing.join(", ")) });
         }
     }

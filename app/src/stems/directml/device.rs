@@ -25,10 +25,14 @@ use windows::{
 /// Keep the D3D12 device used for inference so a driver failure can report its own removal reason.
 #[derive(Clone)]
 pub(in crate::stems) struct Binding {
-    adapter: IDXGIAdapter1,
+    /// The Radeon DXGI adapter for the classic DirectML path; None for a Windows ML device.
+    adapter: Option<IDXGIAdapter1>,
     d3d: Option<ID3D12Device>,
     pub(super) name: String,
     pub(in crate::stems) shared_memory: bool,
+    /// A Windows ML execution-provider device (#86); sessions attach it instead of a D3D12 queue.
+    #[cfg(feature = "winml")]
+    pub(super) winml: Option<super::winml::Target>,
 }
 
 fn use_shared_memory_profile(uma: Option<bool>) -> bool {
@@ -58,11 +62,39 @@ impl Binding {
         .ok()
         .map(|()| arch.UMA.as_bool());
         Ok(Self {
-            adapter,
+            adapter: Some(adapter),
             d3d: Some(d3d),
             name,
             shared_memory: use_shared_memory_profile(uma),
+            #[cfg(feature = "winml")]
+            winml: None,
         })
+    }
+
+    /// A Windows ML device. Only NVIDIA's discrete providers get the single-pass profile; any
+    /// other GPU may share system memory, so it uses the bounded, staged profile.
+    #[cfg(feature = "winml")]
+    pub(super) fn from_winml(target: super::winml::Target) -> Self {
+        let shared_memory = !target.vendor.to_ascii_lowercase().contains("nvidia");
+        Self {
+            adapter: None,
+            d3d: None,
+            name: format!("{} {} · {}", target.vendor, target.kind, target.ep),
+            shared_memory,
+            winml: Some(target),
+        }
+    }
+
+    /// The Windows ML device these sessions run on, if any.
+    pub(super) fn winml_target(&self) -> Option<&super::winml::Target> {
+        #[cfg(feature = "winml")]
+        {
+            self.winml.as_ref()
+        }
+        #[cfg(not(feature = "winml"))]
+        {
+            None
+        }
     }
 
     /// Assessment retains the adapter identity. Only a live session owns a compute device.
@@ -73,8 +105,8 @@ impl Binding {
 
     pub(super) fn for_model(&self) -> Result<Self> {
         let mut active = self.clone();
-        if active.d3d.is_none() {
-            active.d3d = Some(Self::open_device(&self.adapter)?);
+        if let (None, Some(adapter)) = (&active.d3d, &self.adapter) {
+            active.d3d = Some(Self::open_device(adapter)?);
         }
         Ok(active)
     }
@@ -105,7 +137,10 @@ impl Binding {
                 reason.code().0 as u32
             ));
         }
-        if let Ok(adapter) = self.adapter.cast::<IDXGIAdapter3>() {
+        if let Some(target) = self.winml_target() {
+            lines.push(format!("Windows ML execution provider {} · device {}", target.ep, target.device));
+        }
+        if let Some(Ok(adapter)) = self.adapter.as_ref().map(|a| a.cast::<IDXGIAdapter3>()) {
             for (label, group) in [
                 ("Local", DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
                 ("Non-local", DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL),
@@ -286,6 +321,10 @@ fn candidates() -> Result<Vec<Radeon>> {
 }
 
 pub(in crate::stems) fn available() -> Result<String> {
+    #[cfg(feature = "winml")]
+    if let Ok(status) = super::winml::packaged() {
+        return Ok(status);
+    }
     candidates()?
         .into_iter()
         .next()
@@ -294,7 +333,6 @@ pub(in crate::stems) fn available() -> Result<String> {
 }
 
 pub(in crate::stems) fn select() -> Result<(Binding, String)> {
-    let eligible = candidates()?;
     let dll = std::env::current_exe()?.with_file_name("onnxruntime.dll");
     ensure!(
         dll.is_file(),
@@ -304,6 +342,30 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
         .context("Loading the packaged ONNX Runtime")?
         .commit();
     let mut failures = Vec::new();
+    // Windows ML first (#86): any vendor's GPU through its own execution provider. The same
+    // ONNX Runtime also carries the DirectML provider used below for Radeon adapters.
+    #[cfg(feature = "winml")]
+    match super::winml::targets() {
+        Ok((targets, notes)) => {
+            for target in targets {
+                let binding = Binding::from_winml(target.clone());
+                match super::probe(Some(&binding)) {
+                    Ok(()) => {
+                        let label = format!("Windows ML · {} {} · {}", target.vendor, target.kind, target.ep);
+                        return Ok((binding, label));
+                    }
+                    Err(error) => failures.push(format!("{}: {error:#}", binding.name)),
+                }
+            }
+            failures.extend(notes);
+        }
+        Err(error) => failures.push(format!("Windows ML: {error:#}")),
+    }
+    let eligible = match candidates() {
+        Ok(eligible) => eligible,
+        Err(error) if !failures.is_empty() => anyhow::bail!("{}; {error:#}", failures.join(", ")),
+        Err(error) => return Err(error),
+    };
     for Radeon { index, name, adapter, .. } in eligible {
         match Binding::new(adapter, name.clone()).and_then(|binding| {
             super::probe(Some(&binding))?;

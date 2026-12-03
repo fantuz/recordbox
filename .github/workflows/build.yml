@@ -567,6 +567,31 @@ jobs:
           $device = & $exe --stems-device
           Write-Host "$device"
           if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'DirectML .*DXGI adapter|no hardware AMD Radeon adapter') { throw "Radeon archive failed its device check: $device" }
+      - name: Compile the Windows ML preview and report its provider catalog
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Windows ML (#86): the DirectML code with the Windows App SDK ONNX Runtime and vendor
+          # execution providers. This job compiles it, runs its unit tests and records what the
+          # hosted runner's Windows ML offers; it does not publish a package yet.
+          python packaging/native_checks.py build --variant winml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/native_checks.py test --variant winml stems::directml::winml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
+          python packaging/winml_runtime.py "$runtime"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'recordbox-winml-app')
+          Copy-Item $env:RECORDBOX_WINML_APP -Destination (Join-Path $app 'recordbox.exe')
+          Copy-Item (Join-Path $runtime '*.dll') -Destination $app
+          $env:PATH = "$env:RECORDBOX_VCPKG\installed\x64-windows\bin;$env:RECORDBOX_VC_CRT;$env:PATH"
+          $exe = Join-Path $app 'recordbox.exe'
+          $status = & $exe --stems-status
+          Write-Host ($status -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML build' -or "$status" -notmatch 'Windows ML runtime files: present') { throw "Windows ML diagnostics failed" }
+          $device = & $exe --stems-device
+          Write-Host ($device -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'Windows ML|CPU') { throw "Windows ML device check failed: $device" }
       - name: Install CUDA 12.9 build components
         if: runner.os != 'macOS'
         uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36

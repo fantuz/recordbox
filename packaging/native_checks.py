@@ -8,11 +8,13 @@ import shutil
 import subprocess
 
 APP = Path(__file__).resolve().parents[1] / "app"
-VARIANTS = ("standard", "directml")
+VARIANTS = ("standard", "directml", "winml")
+# Cargo features each variant's executables report; winml builds on the DirectML code (#86).
+FEATURES = {"standard": set(), "directml": {"directml"}, "winml": {"directml", "winml"}}
 
 
 def targets(messages, manifest, variant):
-    expected = set() if variant == "standard" else {variant}
+    expected = FEATURES[variant]
     selected = {}
     for line in messages:
         item = json.loads(line)

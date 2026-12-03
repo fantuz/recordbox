@@ -38,7 +38,7 @@ class NativeChecksTests(unittest.TestCase):
             app = Path(root).resolve()
             (app / "src").mkdir()
             (app / "Cargo.toml").write_text('[package]\nname="recordbox"\nversion="0.1.0"\n'
-                                            'edition="2021"\n[features]\ndirectml=[]\n')
+                                            'edition="2021"\n[features]\ndirectml=[]\nwinml=["directml"]\n')
             (app / "src/main.rs").write_text('fn main() { println!("{}", cfg!(feature="directml")); }\n'
                 '#[test] fn release_build() { assert!(!cfg!(debug_assertions)); }\n'
                 '#[test] #[ignore] fn manual_check() { assert!(cfg!(feature="directml")); }\n')
@@ -56,12 +56,12 @@ class NativeChecksTests(unittest.TestCase):
                     shipping = Path(paths[f"{prefix}_APP"])
                     harness = Path(paths[f"{prefix}_TEST"])
                     self.assertEqual(subprocess.check_output([shipping], text=True).strip(),
-                                     str(variant == "directml").lower())
+                                     str(variant != "standard").lower())
                     with contextlib.redirect_stdout(io.StringIO()):
                         native_checks.run_filters(harness, app, ["release_build"], ["--exact"])
                         with self.assertRaises(SystemExit):
                             native_checks.run_filters(harness, app, ["missing"], ["--exact"])
-                        if variant == "directml":
+                        if variant != "standard":
                             native_checks.run_filters(harness, app, ["manual_check"], ["--exact", "--ignored"])
                         else:
                             with self.assertRaises(SystemExit):
