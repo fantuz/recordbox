@@ -456,6 +456,8 @@ impl Graph {
         let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 0, ck)? } else { self.conv1(&y, &format!("{name}.rewrite"), 0, 1, 1, ck)? };
         Ok(self.glu(&y)?)
     }
+    // The layer's own arguments plus the Stop checkpoint every model step threads through.
+    #[allow(clippy::too_many_arguments)]
     fn decode(&self, x: &Tensor, skip: &Tensor, name: &str, freq: bool, length: usize, last: bool, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         let y = (x + skip)?;
         let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 1, ck)? } else { self.conv1(&y, &format!("{name}.rewrite"), 1, 1, 1, ck)? };
