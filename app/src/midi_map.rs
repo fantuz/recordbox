@@ -1176,6 +1176,11 @@ pub struct Jog {
     /// The message time up to which the last scratch speed stands for the platter's movement
     /// (its time plus its interval): after it, with nothing new, the record stands.
     until: f64,
+    /// The interval of the last message, which a message with the same timestamp shares.
+    last_dt: f64,
+    /// Counts and carried movement of the messages sharing the last timestamp (#61).
+    tie_counts: i32,
+    tie_carry: f64,
 }
 
 /// JogSearch (`DjController::ScanProcessor::processValueSearch` 0x101b5d174): every 200 ms at
@@ -1222,7 +1227,7 @@ impl Scan {
 
 impl Jog {
     pub fn new(cpr: f64) -> Jog {
-        Jog { cpr, bend_ratio: 1.5, rpm: 100.0 / 3.0, vinyl: true, spin_over: 3, state: 0, touched: false, last_t: None, last_speed: 0.0, slow_releases: 0, window: VecDeque::new(), carry: 0.0, until: 0.0 }
+        Jog { cpr, bend_ratio: 1.5, rpm: 100.0 / 3.0, vinyl: true, spin_over: 3, state: 0, touched: false, last_t: None, last_speed: 0.0, slow_releases: 0, window: VecDeque::new(), carry: 0.0, until: 0.0, last_dt: 56.0, tie_counts: 0, tie_carry: 0.0 }
     }
 
     /// Counts per millisecond to speed: 1.0 when the platter turns at its nominal rpm.
@@ -1247,6 +1252,8 @@ impl Jog {
             self.last_t = None;
             self.window.clear();
             self.carry = 0.0;
+            self.tie_counts = 0;
+            self.tie_carry = 0.0;
             self.last_speed = 0.0;
             // Vinyl on: the hand has the record. Vinyl off: a bend while the deck plays.
             self.state = if self.vinyl || !playing { 1 } else { 4 };
@@ -1281,19 +1288,31 @@ impl Jog {
     /// record follows the counts; otherwise they bend. (`_row`: which row, kept for the log.)
     pub fn rotate(&mut self, delta: i32, t_ms: f64, _row: bool) -> JogOut {
         // The time since the last message, 56 ms for the first one and at most
-        // (`AudioCallbackTimeStampProcessor2`). Messages sent at the same moment count as
-        // one millisecond apart.
+        // (`AudioCallbackTimeStampProcessor2`). A message stamped no later than the last one
+        // joins its interval: Windows (WinMM) stamps whole milliseconds, so two counts of a
+        // fast scratch can share one. Their counts are added and that interval's speed is
+        // worked out again, instead of the second one replacing the first's movement (#61).
+        let tie = matches!(self.last_t, Some(l) if t_ms <= l);
         let dt = match self.last_t {
             Some(l) if t_ms > l => (t_ms - l).min(56.0),
-            Some(_) => 1.0,
+            Some(_) => self.last_dt,
             None => 56.0,
         };
+        let t_ms = if tie { self.last_t.unwrap_or(t_ms) } else { t_ms };
         self.last_t = Some(t_ms);
+        self.last_dt = dt;
         if self.state == 1 {
             // `ScratchProcessor::processValue` 0x101b501cc: speed = k x counts / ms; above
             // 25 it is "illegal" and dropped; the speed sent is held to +-8 and the rest
             // carried to the next message.
-            let raw = self.k() * delta as f64 / dt;
+            if tie {
+                self.tie_counts += delta;
+                self.carry = self.tie_carry;
+            } else {
+                self.tie_counts = delta;
+                self.tie_carry = self.carry;
+            }
+            let raw = self.k() * self.tie_counts as f64 / dt;
             if raw.abs() > 25.0 {
                 return JogOut::Nothing;
             }
@@ -1635,6 +1654,25 @@ mod tests {
         out.kind = Kind::Indicator;
         out.code = 0xe001;
         assert_eq!(named_messages(&out, 42), Some(([0xe0, 1, 42], None)));
+    }
+
+    #[test]
+    fn counts_sharing_a_millisecond_move_the_record_as_one_message() {
+        // 2.5 ms of music per count. One message of 6 counts 10 ms after the last ...
+        let mut single = Jog::new(720.0);
+        single.touch(true, true);
+        single.rotate(2, 0.0, true);
+        let one = single.rotate(6, 10.0, true);
+        // ... is the same movement as 2 + 4 counts that WinMM stamps with the same millisecond.
+        let mut tied = Jog::new(720.0);
+        tied.touch(true, true);
+        tied.rotate(2, 0.0, true);
+        tied.rotate(2, 10.0, true);
+        assert_eq!(tied.rotate(4, 10.0, true), one);
+        assert_eq!(one, JogOut::Scratch(1.5));
+        assert_eq!(tied.idle_deadline_ms(), single.idle_deadline_ms());
+        // The next interval starts from the shared timestamp.
+        assert_eq!(tied.rotate(4, 20.0, true), single.rotate(4, 20.0, true));
     }
 
     #[test]
