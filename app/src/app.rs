@@ -2708,6 +2708,25 @@ impl App {
         }
         true
     }
+    /// Add tracks just inserted into the library to the in-memory collection without
+    /// reloading (and re-checking) every other track.
+    pub(crate) fn append_tracks(&mut self, ids: &[i64]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.invalidate_track_metadata();
+        for id in ids {
+            if self.index.contains_key(id) {
+                continue;
+            }
+            let Some(mut t) = self.db.track(*id) else { continue };
+            t.missing = std::fs::metadata(&t.path).ok().filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m)).is_none();
+            self.index.insert(t.id, self.tracks.len());
+            self.tracks.push(t);
+        }
+        self.list_dirty = true;
+    }
+
     /// Move a playlist/folder before or after `target`, or into `target` when it is a folder.
     /// Refuses to put a folder inside itself or one of its own subfolders.
     pub fn drop_node(&mut self, id: i64, target: i64, zone: i8) {
@@ -3443,8 +3462,12 @@ impl App {
     pub fn poll_import(&mut self) {
         let Some(rx) = self.importing.clone() else { return };
         let mut added = vec![];
+        let mut inserted = vec![];
         let mut finished = false;
-        while let Ok(m) = rx.try_recv() {
+        // Bound the UI-thread work per frame (#65); the rest waits in the channel.
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_millis(8) {
+            let Ok(m) = rx.try_recv() else { break };
             match m {
                 Some(mut t) => {
                     if let Some(id) = self.db.track_by_path(&t.path) {
@@ -3453,16 +3476,22 @@ impl App {
                     }
                     // Preferences > DJ System > Others: Hot Cue Auto Load for imported tracks.
                     t.autoload_hotcue = self.prefs.hot_cue_auto_load_on_import;
-                    if let Ok(id) = self.db.insert_local_file(&t) {
+                    if let Some(id) = crate::db::logged(self.db.insert_local_file(&t), "insert_local_file") {
                         added.push(id);
+                        inserted.push(id);
                         self.import_count += 1;
                     }
                 }
                 None => finished = true,
             }
         }
+        if !rx.is_empty() {
+            self.ctx.request_repaint();
+        }
         if !added.is_empty() {
-            self.reload_tracks();
+            // Only the new rows are read back: a full reload stats every file in the
+            // library, once per frame of a long import (#65).
+            self.append_tracks(&inserted);
             if let Some(pl) = self.import_to_playlist {
                 let mut cur = self.db.playlist_tracks(pl).unwrap_or_default();
                 for a in &added {
@@ -6416,6 +6445,27 @@ mod track_list_cache_tests {
             assert!(app.reload_tracks());
             assert_eq!(app.row_track(first).unwrap().title, "First");
             assert!(!Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn appended_tracks_match_a_full_reload() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::appended_tracks_match_a_full_reload"), |dir| {
+            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: false });
+            let present = dir.join("present.wav");
+            std::fs::write(&present, b"x")?;
+            let first = app.db.insert_track(&Track { path: dir.join("old.wav").to_string_lossy().into_owned(), title: "Old".into(), ..Default::default() })?;
+            assert!(app.reload_tracks());
+            let a = app.db.insert_track(&Track { path: present.to_string_lossy().into_owned(), title: "Present".into(), ..Default::default() })?;
+            let b = app.db.insert_track(&Track { path: dir.join("gone.wav").to_string_lossy().into_owned(), title: "Gone".into(), ..Default::default() })?;
+            app.append_tracks(&[a, b, first]);
+            let appended: Vec<(i64, String, bool)> = app.tracks.iter().map(|t| (t.id, t.title.clone(), t.missing)).collect();
+            assert_eq!(app.track(a).map(|t| t.missing), Some(false));
+            assert_eq!(app.track(b).map(|t| t.missing), Some(true));
+            assert!(app.reload_tracks());
+            let reloaded: Vec<(i64, String, bool)> = app.tracks.iter().map(|t| (t.id, t.title.clone(), t.missing)).collect();
+            assert_eq!(appended, reloaded);
             Ok(())
         })
     }
