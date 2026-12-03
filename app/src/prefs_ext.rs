@@ -754,7 +754,7 @@ pub fn sort_items(app: &mut App, parent: i64) {
     let mut kids: Vec<PlaylistNode> = app.nodes.iter().filter(|n| n.parent == parent).cloned().collect();
     kids.sort_by_key(|n| n.name.to_lowercase());
     for (i, k) in kids.iter().enumerate() {
-        let _ = app.db.move_node(k.id, parent, i as i64);
+        crate::db::logged(app.db.move_node(k.id, parent, i as i64), "move_node");
     }
     app.reload_playlists();
 }
