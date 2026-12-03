@@ -945,7 +945,7 @@ pub fn node_menu(app: &mut App, ui: &mut Ui, n: &PlaylistNode) {
     if n.kind == NodeKind::Smart && ui.button("Convert to a normal playlist").clicked() {
         let tracks = n.smart.as_ref().map(|r| app.smart_tracks(r)).unwrap_or_default();
         let id = app.db.create_node(n.parent, &format!("{} (copy)", n.name), NodeKind::Playlist, None).unwrap_or(0);
-        let _ = app.db.set_playlist_tracks(id, &tracks);
+        crate::db::logged(app.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
         app.reload_playlists();
         ui.close_menu();
     }
