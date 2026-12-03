@@ -47,7 +47,8 @@ pub fn compare_track(path: &str) -> Result<()> {
     let completed = {
         let completed = engine.completed_matmuls();
         ensure!(completed > before, "No Vulkan multiplication completed during HTDemucs inference");
-        println!("Completed {} Vulkan matrix multiplications in the transformer linear layers. Timing includes CPU work and transfers.", completed - before);
+        // Name the convolution setting: benchmark reports must say which one they measured (#87).
+        println!("Completed {} Vulkan matrix multiplications (transformer linear layers; {}). Timing includes CPU work and transfers.", completed - before, engine.convolutions().1);
         completed
     };
     let (cpu, cpu_time) = run(htdemucs::Graph::load(&checkpoint, &Device::Cpu)?, &Device::Cpu, "CPU")?;

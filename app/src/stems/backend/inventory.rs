@@ -100,7 +100,7 @@ fn inspect() -> Inventory {
         Ok(names) if names.is_empty() => Inventory::message(GpuState::Unavailable, "CPU · no physical Vulkan compute adapter detected"),
         Ok(mut names) => {
             names.sort();
-            Inventory::detected(names.join(", "), "experimental Vulkan + CPU · transformer linear layers checked on first use")
+            Inventory::detected(names.join(", "), "experimental Vulkan + CPU · transformer layers, and convolutions on dedicated GPUs, checked on first use")
         }
         Err(error) => Inventory::message(GpuState::Unavailable, format!("CPU · Vulkan adapter detection failed: {error:#}")),
     }
