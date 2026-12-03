@@ -567,20 +567,43 @@ jobs:
           $device = & $exe --stems-device
           Write-Host "$device"
           if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'DirectML .*DXGI adapter|no hardware AMD Radeon adapter') { throw "Radeon archive failed its device check: $device" }
-      - name: Compile the Windows ML preview and report its provider catalog
+      - name: Compile the Windows ML preview and its native test executable
+        if: runner.os == 'Windows'
+        # Its own step: native_checks writes RECORDBOX_WINML_APP/TEST to GITHUB_ENV, which
+        # only later steps see.
+        run: python packaging/native_checks.py build --variant winml
+      - name: Test the Windows ML preview and its DirectML fallback on WARP
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # Windows ML (#86): the DirectML code with the Windows App SDK ONNX Runtime and vendor
-          # execution providers. This job compiles it, runs its unit tests and records what the
-          # hosted runner's Windows ML offers; it does not publish a package yet.
-          python packaging/native_checks.py build --variant winml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python packaging/native_checks.py test --variant winml stems::directml::winml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Windows ML (#86, #87): the DirectML code with the Windows App SDK ONNX Runtime and
+          # vendor execution providers. No package is published yet.
           $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
           python packaging/winml_runtime.py "$runtime"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The classic DirectML path (Radeons, and the fallback) must work with Windows ML's
+          # runtime too: run the DirectML suites on Microsoft's WARP software adapter with it.
+          $testDir = Split-Path $env:RECORDBOX_WINML_TEST
+          Copy-Item (Join-Path $runtime '*.dll') -Destination $testDir -Force
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'recordbox-warp/build/native/bin/x64/d3d10warp.dll') -Destination $testDir -Force
+          $env:ORT_DYLIB_PATH = Join-Path $runtime 'onnxruntime.dll'
+          $env:PATH = "$runtime;$env:PATH"
+          $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-radeon-test'
+          $env:RECORDBOX_TEST_CHECKPOINT = Join-Path $env:PREPDECK_DATA 'models/955717e8-8726e21a.th'
+          python packaging/native_checks.py test --variant winml stems::directml::winml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/native_checks.py test --variant winml --include-ignored stems::directml::device::tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/native_checks.py test --variant winml --include-ignored --nocapture stems::directml::tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Report what Windows ML offers on the hosted runner (informational)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The hosted runner has no GPU, so this cannot validate GPU execution: it checks that
+          # the packaged runtime files are found and that the device check completes, and logs
+          # the Windows ML providers and the chosen backend for reference.
+          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
           $app = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'recordbox-winml-app')
           Copy-Item $env:RECORDBOX_WINML_APP -Destination (Join-Path $app 'recordbox.exe')
           Copy-Item (Join-Path $runtime '*.dll') -Destination $app
@@ -591,7 +614,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML build' -or "$status" -notmatch 'Windows ML runtime files: present') { throw "Windows ML diagnostics failed" }
           $device = & $exe --stems-device
           Write-Host ($device -join "`n")
-          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'Windows ML|CPU') { throw "Windows ML device check failed: $device" }
+          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "Windows ML device check did not complete: $device" }
       - name: Install CUDA 12.9 build components
         if: runner.os != 'macOS'
         uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
