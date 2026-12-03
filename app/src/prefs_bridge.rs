@@ -274,6 +274,7 @@ pub fn frame(app: &mut App) {
     GATE_CUE.store(app.prefs.rb.gate_cue, Relaxed);
     XML_BEATGRID.store(app.prefs.rb.xml_beatgrid.min(1) as i64, Relaxed);
     SHOW_ORIGINAL_KEY.store(app.prefs.rb.show_original_key, Relaxed);
+    crate::stems::provider_downloads::set_consent(app.prefs.winml_provider_downloads);
     app.ext.credit.need = app.prefs.rb.played_time.clamp(1, 60) as f64;
     let count = app.deck_count().min(4);
     for n in 0..count {

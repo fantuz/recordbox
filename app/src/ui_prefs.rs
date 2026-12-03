@@ -1596,6 +1596,7 @@ pub(crate) fn stem_model_card(app: &mut App, ui: &mut Ui) {
             capability_toggle(ui, &mut app.prefs.stems_auto_cpu, "Allow automatic separation on CPU", cpu_reason);
         }
         note(ui, "Saved parts load automatically. New manual CPU separations can occupy several cores for minutes.");
+        crate::stems::provider_downloads::preferences(app, ui);
         if let Some((id, status)) = app.stem.separating.map(|(id, _)| id).zip(app.stem.separation_status()) {
             let title = app.track(id).map(|t| t.display_title()).unwrap_or_default();
             kit::line(ui, &format!("{status} · {title}"));

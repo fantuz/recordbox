@@ -18,6 +18,7 @@ pub use hardware::Hardware;
 pub use backend::{forced_cpu, gpu_capability, GpuState};
 #[cfg(feature = "directml")]
 mod directml;
+pub mod provider_downloads;
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 mod vulkan;
 mod compare;

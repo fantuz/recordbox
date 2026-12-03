@@ -27,6 +27,7 @@ type Handle = *mut c_void;
 
 // WinMLEpReadyState
 const READY: i32 = 0;
+const NOT_PRESENT: i32 = 2;
 // WinMLEpCertification
 const CERTIFIED: i32 = 1;
 
@@ -129,6 +130,7 @@ impl Catalog {
                 name: text(info.name),
                 version: text(info.version),
                 ready: info.ready_state == READY,
+                present: info.ready_state != NOT_PRESENT,
                 certified: info.certification == CERTIFIED,
             });
             1
@@ -141,11 +143,16 @@ impl Catalog {
         Ok(list)
     }
 
-    /// Install (or attach) the provider's package when needed, then return its library path.
+    /// Install the provider's package, or add an installed one to this process. For a provider
+    /// that is not installed this downloads it from Microsoft: callers ask the user first.
+    fn ensure_ready(&self, provider: &Provider) -> Result<()> {
+        check(unsafe { (self.ensure_ready)(provider.handle) }, "WinMLEpEnsureReady")
+    }
+
+    /// The library path of a provider that is ready (see `ensure_ready`).
     fn prepare(&self, provider: &Provider) -> Result<PathBuf> {
         if !provider.ready {
-            // May download the provider from the Microsoft Store on first use.
-            check(unsafe { (self.ensure_ready)(provider.handle) }, "WinMLEpEnsureReady")?;
+            self.ensure_ready(provider)?;
         }
         let mut size = 0usize;
         check(unsafe { (self.path_size)(provider.handle, &mut size) }, "WinMLEpGetLibraryPathSize")?;
@@ -178,7 +185,15 @@ struct Provider {
     name: String,
     version: String,
     ready: bool,
+    /// Installed on this computer (Ready or NotReady); NotPresent needs a download.
+    present: bool,
     certified: bool,
+}
+
+impl Provider {
+    fn label(&self) -> String {
+        format!("{} {}", self.name, self.version).trim().to_owned()
+    }
 }
 
 // ---------------------------------------------------------------- device choice
@@ -239,6 +254,37 @@ pub(super) fn rank(devices: &[(String, u32, String, DeviceType)], allow_npu: boo
 }
 
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+fn catalog(dir: &Path) -> Result<&'static Catalog> {
+    if let Some(c) = CATALOG.get() {
+        return Ok(c);
+    }
+    let opened = Catalog::open(dir)?;
+    Ok(CATALOG.get_or_init(|| opened))
+}
+
+/// Download the named providers ("name version", as `provider_downloads` lists them) after
+/// the user allowed it. They are registered on the next start, by `targets`.
+pub(super) fn download(names: &[String]) -> Result<Vec<String>> {
+    let exe = std::env::current_exe()?;
+    let catalog = catalog(exe.parent().context("recordbox.exe has no folder")?)?;
+    let mut done = Vec::new();
+    let mut failures = Vec::new();
+    for provider in catalog.providers()? {
+        let label = provider.label();
+        if !names.contains(&label) {
+            continue;
+        }
+        match catalog.ensure_ready(&provider) {
+            Ok(()) => done.push(label),
+            Err(error) => failures.push(format!("{label}: {error:#}")),
+        }
+    }
+    if done.is_empty() && !failures.is_empty() {
+        bail!("{}", failures.join("; "));
+    }
+    Ok(done)
+}
 static REGISTERED: std::sync::Mutex<Vec<ort::ep::ExecutionProviderLibrary>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether this package carries the Windows ML runtime (for --stems-status and the inventory).
@@ -254,18 +300,19 @@ pub(in crate::stems) fn packaged() -> Result<String> {
 pub(super) fn targets() -> Result<(Vec<Target>, Vec<String>)> {
     let exe = std::env::current_exe()?;
     let dir = exe.parent().context("recordbox.exe has no folder")?;
-    let catalog = match CATALOG.get() {
-        Some(c) => c,
-        None => {
-            let opened = Catalog::open(dir)?;
-            CATALOG.get_or_init(|| opened)
-        }
-    };
+    let catalog = catalog(dir)?;
     let env = ort::environment::current()?;
     let mut notes = Vec::new();
     for provider in catalog.providers()? {
         if !provider.certified {
             notes.push(format!("{} {} · not certified, skipped", provider.name, provider.version));
+            continue;
+        }
+        // An installed provider (ready, or only not yet in this process) needs no download.
+        // One that is not present would be downloaded: only with the user's permission.
+        if !provider.ready && !provider.present && crate::stems::provider_downloads::consent() != crate::stems::provider_downloads::ALLOW {
+            crate::stems::provider_downloads::record_pending(provider.label());
+            notes.push(format!("{} · needs a download from Microsoft, not allowed yet", provider.label()));
             continue;
         }
         match catalog.prepare(&provider).and_then(|path| Ok(env.register_ep_library(provider.name.clone(), &path)?)) {

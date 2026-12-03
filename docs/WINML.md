@@ -49,15 +49,26 @@ cargo build --release --locked --manifest-path app/Cargo.toml --features winml
 
 `--stems-status` reports `Windows ML runtime files: present`. `--stems-device` prints the chosen provider and device, for example `Windows ML · AMD GPU · MIGraphXExecutionProvider`, or the reasons it chose the CPU. `--compare-stems FILE` compares the selected device with the CPU, as in [DIRECTML.md](DIRECTML.md).
 
-## Open before a release
+## Downloads ask first
 
-- **Licence.** The Windows ML runtime licence (`WindowsML-LICENSE.txt`) allows redistributing the runtime files with an application. Section 5 also requires distributors to:
+Making a provider ready can download it from Microsoft. recordbox never does that without permission:
+- **With no permission given,** the device check skips providers that aren't installed. It carries on with what is present: Windows ML's DirectML, the Radeon path, then the CPU.
+- **The question.** The app asks once: **Download from Microsoft**, **Not now** or **Don't ask again**.
+- **After a download.** It runs in the background, and the provider is used from the next start.
+- **Changing the choice.** **Preferences → Extensions → STEMS** shows the saved choice and any pending provider. **Download now**, **Ask again next time** and **Never download** change it.
+
+A provider that is installed but not yet attached to recordbox needs no download, so the device check attaches it without asking.
+
+## Decisions
+
+- **Licence.** The maintainers accept the Windows ML runtime licence (`WindowsML-LICENSE.txt`) for redistributing its files with recordbox. Section 5 asks distributors to:
   - add significant functionality;
   - require users to accept terms that protect Microsoft at least as much as that licence;
   - indemnify Microsoft.
 
-  The maintainers need to accept that for a public ZIP, as for the existing DirectML runtime.
-- **Data collection.** The licence states that the runtime may send usage data to Microsoft. The ZIP's notes would need to say so.
-- **Downloads on first use.** Making a provider ready can download it. The device check should say so, or ask, before doing it.
-- **Hardware results.** `--compare-stems` timings and accuracy are needed on Radeon (RDNA 3/3.5), Intel Arc and RTX laptops before choosing defaults or retiring the DirectML ZIP.
-- **Packaging.** `build_archive.py` support for a `-windows-x86_64-winml.zip`.
+  That is the same position as the DirectML runtime already shipped. Release notes for a Windows ML ZIP should name the licence and mention that the runtime may send usage data to Microsoft.
+- **Hardware.** Measurements will follow. The working estimate is that a mid-range modern laptop or desktop GPU benefits. `--compare-stems` timings and accuracy on Radeon (RDNA 3/3.5), Intel Arc and RTX machines will decide defaults, and whether the DirectML ZIP can retire.
+
+## Still to do
+
+- `build_archive.py` support for a `-windows-x86_64-winml.zip`.
