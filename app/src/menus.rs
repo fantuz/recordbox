@@ -60,6 +60,8 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("import_folder", "Import Folder", false),
     ("import_playlist", "Import Playlist", false),
     ("watch_folders", "Watch Folders…", false),
+    ("write_tags", "Write Tags to Files", false),
+    ("write_tags_auto", "Write Tag Edits to Files", true),
     ("backup", "Backup Library", false),
     ("restore", "Restore Library", false),
     ("missing", "Display All Missing Files", false),
@@ -228,6 +230,8 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
         Sep,
         Sub("add_to_playlist"),
         C("reload_tags"),
+        C("write_tags"),
+        C("write_tags_auto"),
         Sub("export_track"),
         Sep,
         C("remove_collection"),
@@ -535,6 +539,8 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "wave_rgb" => (true, app.prefs.wave_color == 1),
             "wave_3band" => (true, app.prefs.wave_color == 2),
             "import_to_collection" => (device_sel, false),
+            "write_tags" => (has_sel && !app.ext.tag_writer.busy(), false),
+            "write_tags_auto" => (true, app.prefs.write_tags_to_files),
             "analyze" | "analyze_missing" | "analyze_key" | "export_tracks" | "reload_tags" | "remove_collection" => (has_sel, false),
             "look_up_match_tags" => (has_sel || !app.match_enrichment_status().is_empty(), false),
             "analysis_lock" => (has_sel, locked),
@@ -946,6 +952,17 @@ pub fn handle(app: &mut App, id: &str) {
             }
         }
         "reload_tags" => app.reload_tags_from_files(&sel),
+        "write_tags" => {
+            if !crate::prefs_bridge::library_protected(app) {
+                crate::tagwrite::queue(app, &sel, &crate::tagwrite::FIELDS);
+                app.toast(format!("Writing tags to {} file(s)…", sel.len()));
+            }
+        }
+        "write_tags_auto" => {
+            app.prefs.write_tags_to_files = !app.prefs.write_tags_to_files;
+            app.save_prefs();
+            app.toast(if app.prefs.write_tags_to_files { "Tag edits are now also written to the audio files." } else { "Tag edits stay in the recordbox library." });
+        }
         "show_finder" => {
             if let Some(t) = sel.first().and_then(|t| app.track(*t)) {
                 if let Err(e) = crate::ui_browser::reveal_path(std::path::Path::new(&t.path)) {

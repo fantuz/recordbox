@@ -740,6 +740,12 @@ impl Db {
         }
         m
     }
+    /// A file recordbox wrote itself (#84): keep an existing stamp current. Tracks without a
+    /// stamp were never checked against one, so none is added.
+    pub fn refresh_media_stamp(&self, track: i64, stamp: (i64, i64)) -> Result<()> {
+        self.conn.execute("UPDATE media_stamps SET size=?2, mtime=?3 WHERE track_id=?1", params![track, stamp.0, stamp.1])?;
+        Ok(())
+    }
     pub fn set_media_stamp(&self, track: i64, stamp: (i64, i64)) -> Result<()> {
         self.conn.execute("INSERT OR REPLACE INTO media_stamps(track_id,size,mtime) VALUES(?1,?2,?3)", params![track, stamp.0, stamp.1])?;
         Ok(())

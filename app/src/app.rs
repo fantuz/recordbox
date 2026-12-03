@@ -486,6 +486,8 @@ pub struct Prefs {
     pub relocate_folders: Vec<String>,
     /// Library > Watch Folders: new audio files under these are imported automatically (#83).
     pub watch_folders: Vec<String>,
+    /// Track > Write Tag Edits to Files: library edits are also written to the files (#84).
+    pub write_tags_to_files: bool,
     /// iTunes Library File chosen by the user (None: the usual places, else the Music app).
     pub itunes_xml: Option<String>,
     /// The rekordbox xml file browsed under "rekordbox xml" in the tree.
@@ -1220,6 +1222,7 @@ impl Default for Prefs {
             classic_phrase_estimator: false,
             relocate_folders: vec![],
             watch_folders: vec![],
+            write_tags_to_files: false,
             itunes_xml: None,
             rekordbox_xml_path: None,
             artwork_full: false,
@@ -4988,6 +4991,11 @@ impl App {
                 crate::db::logged(self.db.update_track(before), "update_track");
                 if let Some(t) = self.track_mut(before.id) {
                     t.clone_from(before);
+                }
+                // Undo/Redo of a tag edit also reaches the file when write-back is on (#84).
+                if let Some(p) = &previous {
+                    let cols = crate::tagwrite::changed(p, before, self.prefs.key_alnum);
+                    crate::tagwrite::after_edit(self, &[before.id], &cols);
                 }
                 self.list_dirty = true;
                 previous.map(|before| Edit::Track { before })

@@ -335,6 +335,8 @@ pub struct LibExt {
     pub missing_open: bool,
     /// Library > Watch Folders (#83).
     pub watch: crate::watch::WatchState,
+    /// Tag write-back worker (#84).
+    pub tag_writer: crate::tagwrite::TagWriter,
     pub missing_sel: HashSet<i64>,
     /// Folder of a file just relocated by hand: offer to look there for the other missing files.
     pub reloc_offer: Option<PathBuf>,
@@ -393,6 +395,7 @@ impl Default for LibExt {
             cleanup: None,
             missing_open: false,
             watch: Default::default(),
+            tag_writer: Default::default(),
             missing_sel: HashSet::new(),
             reloc_offer: None,
             clipboard: vec![],
@@ -596,6 +599,7 @@ impl App {
         }
         let alnum = self.prefs.key_alnum;
         let mut ok = true;
+        let mut written = Vec::new();
         for id in ids {
             let Some(mut t) = self.track(*id).cloned() else { continue };
             if edit_text(&t, col, alnum) == text.trim() {
@@ -617,6 +621,7 @@ impl App {
                         *slot = t;
                     }
                     self.save_track(*id);
+                    written.push(*id);
                     if col == Col::Bpm {
                         // The grid follows the typed tempo from its first beat.
                         if let Some(g) = self.db.grid(*id).filter(|g| !g.is_empty()) {
@@ -632,6 +637,7 @@ impl App {
                 }
             }
         }
+        crate::tagwrite::after_edit(self, &written, &[col]);
         ok
     }
 
