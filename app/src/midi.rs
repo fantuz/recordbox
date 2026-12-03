@@ -359,6 +359,9 @@ pub enum Stub {
     SlicerCapture,
     Reverse,
     SlipReverse,
+    /// The DIRECTION lever (`DirectionFwdRev`, `DirectionSlipRev`): reverse while it is out of
+    /// FWD, as slip reverse when `true`; back to forward when it returns.
+    Direction(bool),
     /// Vinyl mode on / off (the jog's own vinyl switch follows it here already).
     Vinyl,
     VinylBrake(u8),
@@ -577,6 +580,8 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "Quantize", "Quantize", b, true, A::Quantize);
     add(t, "", "Reverse", "Reverse", b, true, A::Stub(Stub::Reverse));
     add(t, "", "SlipReverse", "SlipReverse", b, true, A::Stub(Stub::SlipReverse));
+    add(t, "", "Direction Reverse", "DirectionFwdRev", b, true, A::Stub(Stub::Direction(false)));
+    add(t, "", "Direction Slip Reverse", "DirectionSlipRev", b, true, A::Stub(Stub::Direction(true)));
     add(t, "", "Vinyl", "Vinyl", b, true, A::Stub(Stub::Vinyl));
     add(t, "", "Instinct P8 Scratch", "HerculesScratch", b, false, A::HerculesScratch);
     add(t, "", "VinylBrakeSpeed LeftDeck", "VinylAdjustBrake.Left", k7, false, A::Stub(Stub::VinylBrake(0)));
@@ -4134,6 +4139,26 @@ pub fn stub(app: &mut App, hub: &Arc<Hub>, s: Stub, deck: u8, val: Val) {
             }
             if press || release {
                 note(app, format!("SlipReverse {} deck {}", if press { "on" } else { "off" }, deck + 1));
+            }
+        }
+        // The DIRECTION lever reports where it is, not a toggle: moving it out of FWD turns
+        // reverse on (unless the REVERSE button already did), returning it turns reverse off
+        // and drops a reverse still waiting for its quantized beat (#71).
+        Stub::Direction(slip) => {
+            if press {
+                app.with_deck(deck, |a| {
+                    if !a.reversed() {
+                        a.reverse_toggle(slip);
+                    }
+                });
+            } else if release {
+                app.with_deck(deck, |a| {
+                    a.wiring.reverse_at[(a.px.active as usize).min(3)] = None;
+                    a.reverse_off();
+                });
+            }
+            if press || release {
+                note(app, format!("Direction {} {} deck {}", if slip { "slip reverse" } else { "reverse" }, if press { "on" } else { "off" }, deck + 1));
             }
         }
         // Vinyl mode: the jog's switch follows already; the deck's VINYL button should too.
