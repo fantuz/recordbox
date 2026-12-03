@@ -210,6 +210,10 @@ pub(in crate::stems) struct Target {
 }
 
 impl Target {
+    pub(super) fn describe(&self) -> String {
+        format!("Windows ML execution provider {} · device {}", self.ep, self.device)
+    }
+
     /// Add this device to a session. Unlike the DirectML path, operators a vendor provider
     /// lacks may fall back to the CPU inside the same session.
     pub(super) fn attach(&self, builder: SessionBuilder) -> ort::Result<SessionBuilder> {
@@ -265,7 +269,7 @@ fn catalog(dir: &Path) -> Result<&'static Catalog> {
 
 /// Download the named providers ("name version", as `provider_downloads` lists them) after
 /// the user allowed it. They are registered on the next start, by `targets`.
-pub(super) fn download(names: &[String]) -> Result<Vec<String>> {
+pub(in crate::stems) fn download(names: &[String]) -> Result<Vec<String>> {
     let exe = std::env::current_exe()?;
     let catalog = catalog(exe.parent().context("recordbox.exe has no folder")?)?;
     let mut done = Vec::new();

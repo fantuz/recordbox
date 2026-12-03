@@ -35,6 +35,23 @@ pub(in crate::stems) struct Binding {
     pub(super) winml: Option<super::winml::Target>,
 }
 
+/// The Windows ML device type, or an uninhabited stand-in in the plain DirectML build so the
+/// shared session code needs no conditional types.
+#[cfg(feature = "winml")]
+pub(super) type WinMlTarget = super::winml::Target;
+#[cfg(not(feature = "winml"))]
+#[derive(Clone)]
+pub(super) enum WinMlTarget {}
+#[cfg(not(feature = "winml"))]
+impl WinMlTarget {
+    pub(super) fn attach(&self, _: SessionBuilder) -> ort::Result<SessionBuilder> {
+        match *self {}
+    }
+    pub(super) fn describe(&self) -> String {
+        match *self {}
+    }
+}
+
 fn use_shared_memory_profile(uma: Option<bool>) -> bool {
     // The larger, single-pass model requires a confirmed discrete architecture.
     uma.unwrap_or(true)
@@ -86,7 +103,7 @@ impl Binding {
     }
 
     /// The Windows ML device these sessions run on, if any.
-    pub(super) fn winml_target(&self) -> Option<&super::winml::Target> {
+    pub(super) fn winml_target(&self) -> Option<&WinMlTarget> {
         #[cfg(feature = "winml")]
         {
             self.winml.as_ref()
@@ -138,7 +155,7 @@ impl Binding {
             ));
         }
         if let Some(target) = self.winml_target() {
-            lines.push(format!("Windows ML execution provider {} · device {}", target.ep, target.device));
+            lines.push(target.describe());
         }
         if let Some(Ok(adapter)) = self.adapter.as_ref().map(|a| a.cast::<IDXGIAdapter3>()) {
             for (label, group) in [

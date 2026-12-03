@@ -36,6 +36,10 @@ pub fn assess() -> Hardware {
     hardware::system_hardware()
 }
 
+/// Runtime files the Radeon DirectML ZIP carries beside recordbox.exe.
+#[cfg(all(windows, feature = "directml", not(feature = "winml")))]
+const DIRECTML_RUNTIME_FILES: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"];
+
 /// Passive support report, also available before the first separation job.
 pub fn status_report() -> String {
     let hw = assess();
@@ -56,9 +60,9 @@ pub fn status_report() -> String {
         }
         if let Ok(executable) = std::env::current_exe() {
             #[cfg(feature = "winml")]
-            let (runtime, files) = ("Windows ML", directml::WINML_RUNTIME_FILES.as_slice());
+            let (runtime, files): (&str, &[&str]) = ("Windows ML", &directml::WINML_RUNTIME_FILES);
             #[cfg(not(feature = "winml"))]
-            let (runtime, files) = ("DirectML", ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"].as_slice());
+            let (runtime, files): (&str, &[&str]) = ("DirectML", &DIRECTML_RUNTIME_FILES);
             let missing: Vec<_> = files
                 .iter().copied().filter(|dll| !executable.with_file_name(dll).is_file()).collect();
             lines.push(if missing.is_empty() { format!("{runtime} runtime files: present") }
