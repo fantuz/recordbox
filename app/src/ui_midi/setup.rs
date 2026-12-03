@@ -109,6 +109,9 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
             ui.separator();
             ui.strong("Connected inputs");
             if let Some(hub) = &app.midi.hub {
+                if ui.button("Retry MIDI ports").on_hover_text("Try unavailable inputs and feedback outputs now.").clicked() {
+                    hub.retry_midi_ports();
+                }
                 let devices = hub.devices.lock().clone();
                 if devices.is_empty() { ui.label("No MIDI controllers connected."); }
                 for dev in devices {

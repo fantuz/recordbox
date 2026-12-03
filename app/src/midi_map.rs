@@ -1287,36 +1287,37 @@ impl Jog {
     /// `setMidiInputMap` 0x101ece624) at `t_ms`. While the platter top is held (scratch) the
     /// record follows the counts; otherwise they bend. (`_row`: which row, kept for the log.)
     pub fn rotate(&mut self, delta: i32, t_ms: f64, _row: bool) -> JogOut {
-        // The time since the last message, 56 ms for the first one and at most
-        // (`AudioCallbackTimeStampProcessor2`). A message stamped no later than the last one
-        // joins its interval: Windows (WinMM) stamps whole milliseconds, so two counts of a
-        // fast scratch can share one. Their counts are added and that interval's speed is
-        // worked out again, instead of the second one replacing the first's movement (#61).
-        let tie = matches!(self.last_t, Some(l) if t_ms <= l);
+        // WinMM can give several packets one timestamp. They share the last interval.
+        // If the clock goes backwards, restart with the first-message interval and
+        // discard movement carried from the old clock.
+        let tie = self.last_t == Some(t_ms);
         let dt = match self.last_t {
+            Some(_) if tie => self.last_dt,
             Some(l) if t_ms > l => (t_ms - l).min(56.0),
-            Some(_) => self.last_dt,
+            Some(_) => {
+                self.window.clear();
+                self.carry = 0.0;
+                self.last_speed = 0.0;
+                56.0
+            }
             None => 56.0,
         };
-        let t_ms = if tie { self.last_t.unwrap_or(t_ms) } else { t_ms };
         self.last_t = Some(t_ms);
         self.last_dt = dt;
         if self.state == 1 {
-            // `ScratchProcessor::processValue` 0x101b501cc: speed = k x counts / ms; above
-            // 25 it is "illegal" and dropped; the speed sent is held to +-8 and the rest
-            // carried to the next message.
-            if tie {
-                self.tie_counts += delta;
-                self.carry = self.tie_carry;
-            } else {
-                self.tie_counts = delta;
+            if !tie {
+                self.tie_counts = 0;
                 self.tie_carry = self.carry;
             }
-            let raw = self.k() * self.tie_counts as f64 / dt;
-            if raw.abs() > 25.0 {
+            // Reject individual spikes. Several valid packets sharing a timestamp can
+            // exceed that threshold together, so send their movement through the 8x cap.
+            let k = self.k();
+            if (k * f64::from(delta) / dt).abs() > 25.0 {
                 return JogOut::Nothing;
             }
-            let mut speed = raw + self.carry / dt;
+            self.tie_counts = self.tie_counts.saturating_add(delta);
+            let raw = k * f64::from(self.tie_counts) / dt;
+            let mut speed = raw + self.tie_carry / dt;
             self.carry = 0.0;
             if speed.abs() > 8.0 {
                 // One observed packet interval may spill over at the cap. A
@@ -1673,6 +1674,38 @@ mod tests {
         assert_eq!(tied.idle_deadline_ms(), single.idle_deadline_ms());
         // The next interval starts from the shared timestamp.
         assert_eq!(tied.rotate(4, 20.0, true), single.rotate(4, 20.0, true));
+    }
+
+    #[test]
+    fn valid_fast_packets_share_a_timestamp_without_losing_counts() {
+        let mut jog = Jog::new(720.0); // 2.5 milliseconds of music per count.
+        jog.touch(true, true);
+        jog.rotate(1, 0.0, true);
+        assert_eq!(jog.rotate(6, 1.0, true), JogOut::Scratch(8.0));
+        // A bad packet must neither add movement nor erase movement already accepted.
+        assert_eq!(jog.rotate(11, 1.0, true), JogOut::Nothing);
+        assert_eq!(jog.rotate(6, 1.0, true), JogOut::Scratch(8.0));
+        assert_eq!(jog.idle_deadline_ms(), Some(2.0));
+        assert_eq!(jog.idle(2.0), JogOut::Scratch(8.0));
+        // Both valid packets account for 30 ms of music, 8 in the initial interval.
+        assert_eq!(jog.idle_deadline_ms(), Some(2.0 + 22.0 / 8.0));
+    }
+
+    #[test]
+    fn backwards_jog_timestamp_restarts_the_interval_and_deadline() {
+        let mut jog = Jog::new(720.0);
+        jog.touch(true, true);
+        jog.rotate(1, 100_000.0, true);
+        assert_eq!(jog.rotate(6, 100_001.0, true), JogOut::Scratch(8.0));
+        assert_eq!(jog.rotate(2, 1.0, true), JogOut::Scratch(5.0 / 56.0));
+        assert_eq!(jog.idle_deadline_ms(), Some(57.0));
+        assert_eq!(jog.rotate(1, 2.0, true), JogOut::Scratch(2.5));
+        assert_eq!(jog.idle_deadline_ms(), Some(3.0));
+
+        let mut jog = Jog::new(720.0);
+        assert_ne!(jog.rotate(30, 100_000.0, false), JogOut::Bend(0.0));
+        assert_eq!(jog.rotate(1, 1.0, false), JogOut::Bend(0.0));
+        assert_eq!(jog.idle_deadline_ms(), Some(61.0));
     }
 
     #[test]

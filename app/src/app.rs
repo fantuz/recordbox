@@ -1808,24 +1808,40 @@ mod collection_category_tests {
     }
 }
 
-/// Windows rounds timed waits up to the system timer tick (about 15.6 ms by default), so a
-/// capped playback redraw (15, 30 or 40 fps) lands late and alternates between intervals.
-/// Ask for 1 ms timer resolution only while such a redraw is scheduled; vsync-paced (uncapped)
-/// redraws and a stopped transport return to the default (#61).
+/// A best-effort 1 ms timer request while playback uses capped redraws.
 #[cfg(windows)]
-fn fine_timer_for_capped_redraws(fine: bool) {
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    static FINE: AtomicBool = AtomicBool::new(false);
-    if FINE.swap(fine, Relaxed) == fine {
-        return;
-    }
-    // SAFETY: plain winmm calls without pointers; every begin is paired with one end.
-    unsafe {
-        if fine {
-            windows_sys::Win32::Media::timeBeginPeriod(1);
-        } else {
-            windows_sys::Win32::Media::timeEndPeriod(1);
+#[derive(Default)]
+struct CappedRedrawTimer {
+    // None means there has been no request during this capped playback interval.
+    request_succeeded: Option<bool>,
+}
+
+#[cfg(windows)]
+impl CappedRedrawTimer {
+    fn update(&mut self, capped: bool) {
+        use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod, TIMERR_NOERROR};
+
+        match (capped, self.request_succeeded) {
+            (true, None) => {
+                // SAFETY: The WinMM call takes a period in milliseconds and no pointers.
+                self.request_succeeded = Some(unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR);
+            }
+            (false, previous_request) => {
+                if previous_request == Some(true) {
+                    // SAFETY: This releases the single successful request owned by this guard.
+                    unsafe { timeEndPeriod(1) };
+                }
+                self.request_succeeded = None;
+            }
+            _ => {}
         }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CappedRedrawTimer {
+    fn drop(&mut self) {
+        self.update(false);
     }
 }
 
@@ -1880,6 +1896,8 @@ pub struct App {
     pub filter_tags_all: bool,
     pub player: Player,
     live_display: LiveDisplay,
+    #[cfg(windows)]
+    capped_redraw_timer: CappedRedrawTimer,
     /// The active deck (deck A, or in the 2 Players layout the one last operated). The other
     /// deck is kept in `px` and the two are swapped when the active deck changes.
     pub deck: Deck,
@@ -2132,6 +2150,8 @@ impl App {
             filter_tags: HashSet::new(),
             filter_tags_all: false,
             live_display: LiveDisplay::default(),
+            #[cfg(windows)]
+            capped_redraw_timer: CappedRedrawTimer::default(),
             player: Player::with_device(audio_device.as_deref(), !deck_options.disable_play),
             px: Default::default(),
             dupes: Default::default(),
@@ -4555,7 +4575,7 @@ impl App {
             hub.set_playback_fps(redraw_fps.unwrap_or_default());
         }
         #[cfg(windows)]
-        fine_timer_for_capped_redraws(matches!(redraw_fps, Some(fps) if fps > 0));
+        self.capped_redraw_timer.update(matches!(redraw_fps, Some(fps) if fps > 0));
         (running, redraw_fps)
     }
 

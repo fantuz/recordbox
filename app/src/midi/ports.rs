@@ -102,52 +102,44 @@ pub(super) struct Endpoint {
 #[derive(Default)]
 pub(super) struct ScanState {
     pub(super) outputs: OutputClaims,
-    pub(super) retries: InputRetries,
+    pub(super) input_retries: PortRetries,
+    pub(super) output_retries: PortRetries,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum OpenInputError {
-    Busy,
-    Unavailable,
-}
-
-impl OpenInputError {
-    pub(super) fn from_driver(kind: midir::ConnectErrorKind) -> Self {
-        // midir 0.10.4 includes the WinMM error code in this otherwise untyped error.
-        match kind {
-            midir::ConnectErrorKind::Other(message) if message.ends_with("(MMSYSERR_ALLOCATED)") => Self::Busy,
-            _ => Self::Unavailable,
-        }
-    }
-}
-
-struct BusyInput {
+struct Retry {
     wait: Duration,
     retry_at: Instant,
 }
 
 #[derive(Default)]
-pub(super) struct InputRetries(HashMap<Endpoint, BusyInput>);
+pub(super) struct PortRetries(HashMap<Endpoint, Retry>);
 
-impl InputRetries {
-    pub(super) fn update_visible(&mut self, inputs: &Inputs) {
-        self.0.retain(|port, _| inputs.contains(&port.name, &port.id));
+impl PortRetries {
+    pub(super) fn retain(&mut self, visible: impl Fn(&Endpoint) -> bool) {
+        self.0.retain(|port, _| visible(port));
     }
 
     pub(super) fn ready(&self, port: &Endpoint, now: Instant) -> bool {
         self.0.get(port).is_none_or(|retry| now >= retry.retry_at)
     }
 
-    /// Defer a busy endpoint, doubling the interval up to eight seconds. True on the first failure.
-    pub(super) fn busy(&mut self, port: Endpoint, now: Instant) -> bool {
+    /// Defer a failed open, doubling the interval up to eight seconds. True on the first failure.
+    pub(super) fn failed(&mut self, port: Endpoint, now: Instant) -> bool {
         let wait = self.0.get(&port).map_or(Duration::from_secs(1), |entry| {
             (entry.wait * 2).min(Duration::from_secs(8))
         });
-        self.0.insert(port, BusyInput { wait, retry_at: now + wait }).is_none()
+        self.0.insert(port, Retry { wait, retry_at: now + wait }).is_none()
     }
 
     pub(super) fn clear(&mut self, port: &Endpoint) {
         self.0.remove(port);
+    }
+
+    /// A manual scan can retry immediately while keeping its automatic limit and log history.
+    pub(super) fn allow_now(&mut self, now: Instant) {
+        for retry in self.0.values_mut() {
+            retry.retry_at = now;
+        }
     }
 }
 
@@ -204,39 +196,48 @@ mod tests {
     fn a_busy_input_backs_off_until_the_driver_releases_it() {
         let port = Endpoint { name: "MIDIIN (DDJ)".into(), id: "interface".into() };
         let other = Endpoint { name: "MIDIIN2 (DDJ)".into(), id: port.id.clone() };
-        let mut retries = InputRetries::default();
+        let mut retries = PortRetries::default();
         let mut now = Instant::now();
         assert!(retries.ready(&port, now));
         for (attempt, seconds) in [1, 2, 4, 8, 8].into_iter().enumerate() {
-            assert_eq!(retries.busy(port.clone(), now), attempt == 0);
+            assert_eq!(retries.failed(port.clone(), now), attempt == 0);
             assert!(retries.ready(&other, now));
             now += Duration::from_secs(seconds);
             assert!(!retries.ready(&port, now - Duration::from_millis(1)));
             assert!(retries.ready(&port, now));
         }
         retries.clear(&port);
-        assert!(retries.busy(port, now));
+        assert!(retries.failed(port, now));
     }
 
     #[test]
     fn a_replugged_input_does_not_inherit_a_retry_delay() {
         let port = Endpoint { name: "MIDIIN (DDJ)".into(), id: "interface".into() };
-        let mut retries = InputRetries::default();
+        let mut retries = PortRetries::default();
         let now = Instant::now();
-        retries.busy(port.clone(), now);
-        retries.update_visible(&Inputs::inspect([(port.name.as_str(), port.id.as_str())].into_iter()));
+        retries.failed(port.clone(), now);
+        let visible = Inputs::inspect([(port.name.as_str(), port.id.as_str())].into_iter());
+        retries.retain(|key| visible.contains(&key.name, &key.id));
         assert!(!retries.ready(&port, now));
-        retries.update_visible(&Inputs::default());
+        retries.retain(|_| false);
         assert!(retries.ready(&port, now));
     }
 
     #[test]
-    fn only_the_winmm_allocated_error_triggers_input_backoff() {
-        use midir::ConnectErrorKind::{InvalidPort, Other};
-        let allocated = "could not create Windows MM MIDI input port (MMSYSERR_ALLOCATED)";
-        assert_eq!(OpenInputError::from_driver(Other(allocated)), OpenInputError::Busy);
-        assert_eq!(OpenInputError::from_driver(Other("could not create Windows MM MIDI input port")), OpenInputError::Unavailable);
-        assert_eq!(OpenInputError::from_driver(InvalidPort), OpenInputError::Unavailable);
+    fn feedback_open_failures_and_manual_retries_leave_inputs_independent() {
+        let port = Endpoint { name: "DDJ".into(), id: "interface".into() };
+        let mut scan = ScanState::default();
+        let now = Instant::now();
+        assert!(scan.output_retries.failed(port.clone(), now));
+        assert!(!scan.output_retries.ready(&port, now));
+        assert!(scan.input_retries.ready(&port, now));
+        scan.output_retries.allow_now(now);
+        assert!(scan.output_retries.ready(&port, now));
+        assert!(!scan.output_retries.failed(port.clone(), now));
+        assert!(!scan.output_retries.ready(&port, now + Duration::from_secs(1)));
+        assert!(scan.output_retries.ready(&port, now + Duration::from_secs(2)));
+        scan.output_retries.clear(&port);
+        assert!(scan.output_retries.ready(&port, now));
     }
 
     #[test]
