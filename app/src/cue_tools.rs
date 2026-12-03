@@ -113,7 +113,7 @@ pub struct CueTools {
 impl App {
     /// Store a track's cues and bring every place that shows them up to date.
     fn cue_tools_apply(&mut self, track: i64, cues: &[Cue]) {
-        let _ = self.db.replace_cues(track, cues);
+        crate::db::logged(self.db.replace_cues(track, cues), "replace_cues");
         let now = self.db.cues(track).unwrap_or_default();
         if self.deck.track == Some(track) {
             self.deck.cues = now.clone();
