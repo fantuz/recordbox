@@ -40,6 +40,18 @@ pub fn assess() -> Hardware {
 #[cfg(all(windows, feature = "directml", not(feature = "winml")))]
 const DIRECTML_RUNTIME_FILES: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"];
 
+/// The Windows ML catalog's providers as the last device check saw them (empty elsewhere).
+pub fn provider_notes() -> Vec<String> {
+    #[cfg(all(windows, feature = "winml"))]
+    {
+        directml::provider_notes()
+    }
+    #[cfg(not(all(windows, feature = "winml")))]
+    {
+        Vec::new()
+    }
+}
+
 /// Passive support report, also available before the first separation job.
 pub fn status_report() -> String {
     let hw = assess();

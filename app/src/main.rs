@@ -1183,6 +1183,10 @@ fn main() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "--stems-device") {
         println!("STEMS backend: {}", stems::backend_label());
+        // Windows ML: every catalog provider, including ones that need an approved download.
+        for note in stems::provider_notes() {
+            println!("Windows ML provider: {note}");
+        }
         return Ok(());
     }
     let deck_options = DeckOptions::from_args(&args[1..]);

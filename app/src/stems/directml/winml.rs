@@ -507,6 +507,14 @@ pub(in crate::stems) fn download(approved: &[crate::stems::provider_downloads::P
     Ok(done)
 }
 static REGISTERED: std::sync::Mutex<Vec<ort::ep::ExecutionProviderLibrary>> = std::sync::Mutex::new(Vec::new());
+/// One line per catalog provider from the last device check, for --stems-device.
+static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// What the last device check found in the Windows ML catalog: registered, needing a
+/// download, uncertified or not matching this computer's GPUs.
+pub(in crate::stems) fn provider_notes() -> Vec<String> {
+    NOTES.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
 
 /// Whether this package carries the Windows ML runtime (for --stems-status and the inventory).
 pub(in crate::stems) fn packaged() -> Result<String> {
@@ -550,6 +558,7 @@ pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)>
             }
         }
     }
+    *NOTES.lock().unwrap_or_else(|p| p.into_inner()) = notes.clone();
     let devices: Vec<Listed> = env
         .devices()
         .enumerate()

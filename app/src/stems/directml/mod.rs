@@ -4,7 +4,7 @@ mod device;
 #[cfg(all(windows, feature = "winml"))]
 mod winml;
 #[cfg(all(windows, feature = "winml"))]
-pub(super) use winml::{download as download_providers, RUNTIME_FILES as WINML_RUNTIME_FILES};
+pub(super) use winml::{download as download_providers, provider_notes, RUNTIME_FILES as WINML_RUNTIME_FILES};
 #[cfg(test)]
 mod diagnostics;
 mod network;
