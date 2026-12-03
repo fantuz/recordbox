@@ -644,6 +644,7 @@ jobs:
                            stems::vulkan::tests::software_vulkan_linear_matches_reference \
                            stems::htdemucs::vulkan_transformer_projections_match_cpu \
                            stems::htdemucs::vulkan_convolutions_match_cpu \
+                           stems::htdemucs::vulkan_convolution_strips_and_stop \
                            stems::backend::vulkan_tests::passive_vulkan_detection_and_cpu_override \
                            stems::backend::vulkan_tests::vulkan_loss_stops_gpu_requests_and_keeps_explicit_cpu_available; do
             cargo test "${cargo_args[@]}" "$test_name" -- --exact --include-ignored | tee "$RUNNER_TEMP/vulkan-test.log"

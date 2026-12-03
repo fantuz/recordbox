@@ -263,6 +263,7 @@ impl Engine {
     // Poll without asking the driver to block on an unsignaled fence.
     fn wait<T>(&self, receiver: mpsc::Receiver<T>) -> Result<T> {
         let deadline = Instant::now() + DISPATCH_TIMEOUT;
+        let mut spins = 0u32;
         loop {
             ready()?;
             // A non-blocking poll only fails when the device is lost.
@@ -270,12 +271,24 @@ impl Engine {
                 .poll(wgpu::PollType::Poll)
                 .map_err(|e| terminal(format!("Vulkan poll failed: {e}")))?;
             ready()?;
-            match receiver.recv_timeout(Duration::from_millis(1)) {
+            match receiver.try_recv() {
                 Ok(value) => return Ok(value),
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+                Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {}
+                Err(mpsc::TryRecvError::Empty) => {
+                    return Err(terminal("Vulkan submission did not finish: timed out".into()))
+                }
                 Err(err) => {
                     return Err(terminal(format!("Vulkan submission did not finish: {err}")))
                 }
+            }
+            // A strip of a convolution finishes in well under a millisecond on a GPU, so a
+            // fixed 1 ms sleep per submission dominated (#87). Yield at first, then back off
+            // to short sleeps so a slow job does not keep a core busy.
+            spins += 1;
+            if spins < 64 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(Duration::from_micros(if spins < 256 { 50 } else { 500 }));
             }
         }
     }
