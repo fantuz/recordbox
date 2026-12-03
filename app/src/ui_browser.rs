@@ -1429,6 +1429,9 @@ fn devices_tree(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Shown when hovering the search box (#82).
+const SEARCH_SYNTAX: &str = "Words match anywhere in the chosen scope. Fields: bpm:120-128, bpm:>=124, key:8A, key:~8A (compatible), rating:>=4, year:2019-2021, artist:, title:, album:, genre:, label:, remixer:, comment:, tag:. Prefix - to exclude (-genre:house). Quote a \"phrase\".";
+
 const AUDIO_EXT: [&str; 10] = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "alac", "mp4", "ogg"];
 
 fn is_audio(p: &std::path::Path) -> bool {
@@ -2037,6 +2040,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
     let hint = if app.prefs.search_scope == 0 { "Search within this track list".to_string() } else { format!("Search {}", crate::app::SEARCH_SCOPES[app.prefs.search_scope as usize % 8]) };
     let mut s = app.search.clone();
     let te = ui.put(Rect::from_min_max(pos2(sr.min.x + 36.0, sr.min.y), sr.max), egui::TextEdit::singleline(&mut s).frame(false).margin(egui::Margin::ZERO).hint_text(RichText::new(hint).color(OFF).size(12.0)).vertical_align(egui::Align::Center).font(rb(12.0)));
+    let te = te.on_hover_text(SEARCH_SYNTAX);
     if te.changed() {
         app.search = s;
         app.list_dirty = true;

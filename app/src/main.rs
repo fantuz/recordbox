@@ -120,6 +120,7 @@ mod stems;
 mod stem_export;
 mod ui_stem_export;
 mod smart;
+mod search;
 mod playlist_art;
 mod theme;
 mod traffic;

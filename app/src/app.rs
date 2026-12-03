@@ -1871,6 +1871,10 @@ pub struct App {
     pub(crate) list_totals: Option<(u64, String)>,
     pub(crate) track_metadata_revision: u64,
     row_snapshots: HashMap<i64, Arc<Track>>,
+    /// Folded search text per track for the current search scope and key notation (#82).
+    /// Evicted with the row snapshots; rebuilt lazily by `rebuild_list`.
+    search_hay: HashMap<i64, Box<str>>,
+    search_hay_ctx: (u8, bool, bool),
     pub list_dirty: bool,
     pub selected: HashSet<i64>,
     pub anchor: Option<usize>,
@@ -2125,6 +2129,8 @@ impl App {
             list_totals: None,
             track_metadata_revision: 0,
             row_snapshots: HashMap::new(),
+            search_hay: HashMap::new(),
+            search_hay_ctx: (0, false, false),
             list_dirty: true,
             selected: HashSet::new(),
             anchor: None,
@@ -2753,6 +2759,7 @@ impl App {
     pub fn reload_tags(&mut self) {
         self.mytags = self.db.mytags().unwrap_or_default();
         self.track_tags = self.db.track_tags().unwrap_or_default();
+        self.search_hay.clear();
         self.list_dirty = true;
     }
 
@@ -2779,11 +2786,13 @@ impl App {
         // without reloading the library. Invalidate before handing out mutable access.
         self.bump_track_metadata_revision();
         self.row_snapshots.remove(&id);
+        self.search_hay.remove(&id);
         Some(&mut self.tracks[i])
     }
     pub(crate) fn invalidate_track_metadata(&mut self) {
         self.bump_track_metadata_revision();
         self.row_snapshots.clear();
+        self.search_hay.clear();
     }
 
     fn bump_track_metadata_revision(&mut self) {
@@ -2956,8 +2965,13 @@ impl App {
         self.related_built_for = self.related_source();
         let base = self.view_tracks();
         let order: HashMap<i64, usize> = base.iter().enumerate().map(|(i, t)| (*t, i)).collect();
-        let q = crate::smart::fold(self.search.trim());
-        let words: Vec<&str> = q.split_whitespace().collect();
+        let query = crate::search::parse(&self.search);
+        let alnum = self.prefs.key_alnum;
+        let ctx = (self.prefs.search_scope, alnum, crate::prefs_bridge::SHOW_ORIGINAL_KEY.load(std::sync::atomic::Ordering::Relaxed));
+        if self.search_hay_ctx != ctx {
+            self.search_hay.clear();
+            self.search_hay_ctx = ctx;
+        }
         // My Tag names once for the whole pass (not once per track looked at).
         let tag_names: HashMap<i64, &str> = self.mytags.iter().map(|t| (t.id, t.name.as_str())).collect();
         let tag_text = |id: i64| -> String {
@@ -2965,35 +2979,20 @@ impl App {
             v.sort();
             v.join(", ")
         };
+        // The folded text is built once per track and reused by every later keystroke (#82).
+        let mut hay_cache = std::mem::take(&mut self.search_hay);
+        let uses_words = query.uses_words();
         let mut v: Vec<i64> = base
             .into_iter()
             .filter(|id| {
                 let Some(t) = self.track(*id) else { return false };
-                if !words.is_empty() {
-                    let hay = match self.prefs.search_scope {
-                        1 => crate::smart::fold(&t.display_title()),
-                        2 => crate::smart::fold(&format!("{} {} {}", t.artist, t.remixer, t.original_artist)),
-                        3 => crate::smart::fold(&t.album),
-                        4 => crate::smart::fold(&t.genre),
-                        5 => crate::smart::fold(&t.label),
-                        6 => crate::smart::fold(&t.comment),
-                        7 => crate::smart::fold(&tag_text(t.id)),
-                        _ => crate::smart::fold(&format!(
-                        "{} {} {} {} {} {} {} {} {} {} {}",
-                        t.display_title(),
-                        t.artist,
-                        t.album,
-                        t.genre,
-                        t.label,
-                        t.remixer,
-                        t.comment,
-                        t.composer,
-                        t.mix_name,
-                        format!("{} {}", t.key_label(self.prefs.key_alnum), key_name(t.key, self.prefs.key_alnum)),
-                        tag_text(t.id)
-                    )),
+                if !query.is_empty() {
+                    let hay: &str = if uses_words {
+                        hay_cache.entry(t.id).or_insert_with(|| crate::search::haystack(t, ctx.0, alnum, &tag_text(t.id)).into_boxed_str())
+                    } else {
+                        ""
                     };
-                    if !words.iter().all(|w| hay.contains(w)) {
+                    if !crate::search::matches(&query, t, hay, || tag_text(t.id)) {
                         return false;
                     }
                 }
@@ -3016,6 +3015,7 @@ impl App {
                 true
             })
             .collect();
+        self.search_hay = hay_cache;
         // Column browser: each column lists the values left after the columns to its left.
         if self.prefs.column_browser {
             let field = |t: &Track, i: usize| -> String {
@@ -5643,6 +5643,7 @@ impl App {
             return;
         }
         for id in ids {
+            self.search_hay.remove(id);
             let e = self.track_tags.entry(*id).or_default();
             if on {
                 e.insert(tag);
