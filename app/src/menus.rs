@@ -739,7 +739,7 @@ pub fn handle(app: &mut App, id: &str) {
                 let name = name.split(" (").next().unwrap_or("Playlist").trim().to_string();
                 match app.db.create_node(0, if name.is_empty() { "Playlist" } else { &name }, NodeKind::Playlist, None) {
                     Ok(pl) => {
-                        let _ = app.db.set_playlist_tracks(pl, &ids);
+                        crate::db::logged(app.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
                         app.reload_playlists();
                         app.side = SideMode::Playlists;
                         app.set_view(View::Playlist(pl));
@@ -1013,7 +1013,7 @@ pub fn handle(app: &mut App, id: &str) {
                 let order = app.list.clone();
                 let all = app.db.playlist_tracks(pl).unwrap_or_default();
                 if order.len() == all.len() {
-                    let _ = app.db.set_playlist_tracks(pl, &order);
+                    crate::db::logged(app.db.set_playlist_tracks(pl, &order), "set_playlist_tracks");
                     app.prefs.sort_col = Col::Num;
                     app.prefs.sort_asc = true;
                     app.save_prefs();
