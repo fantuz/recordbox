@@ -63,18 +63,19 @@ fn finish(message: String) {
     RUNNING.store(false, Relaxed);
 }
 
-/// Download the pending providers in the background. Only called from a click on
-/// "Download from Microsoft" or "Download now": that click is the approval, for these
-/// providers only.
-pub fn start_download(ctx: &eframe::egui::Context) {
-    if pending().is_empty() || RUNNING.swap(true, Relaxed) {
+/// Download, in the background, the providers the user saw listed (`shown`) that are still
+/// pending. Only called from a click on "Download from Microsoft" or "Download now": that
+/// click approves exactly those providers. One the device check adds after the list was drawn
+/// is not included (#87).
+pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<String>) {
+    let names = approved(shown, &pending());
+    if names.is_empty() || RUNNING.swap(true, Relaxed) {
         return;
     }
     *lock(&STATUS) = Some("Downloading from Microsoft…".into());
     #[cfg(all(windows, feature = "winml"))]
     {
         let ctx = ctx.clone();
-        let names = pending();
         let spawned = std::thread::Builder::new().name("stems-winml-download".into()).spawn(move || {
             let message = match super::directml::download_providers(&names) {
                 Ok(done) if !done.is_empty() => {
@@ -93,16 +94,21 @@ pub fn start_download(ctx: &eframe::egui::Context) {
     }
     #[cfg(not(all(windows, feature = "winml")))]
     {
-        let _ = ctx;
+        let _ = (ctx, names);
         finish("Windows ML downloads are only available in the Windows ML build.".into());
     }
 }
 
-/// What the prompt and Preferences say about the pending providers.
-pub fn describe() -> String {
+/// The providers a click approves: those the user saw that are still pending.
+fn approved(shown: Vec<String>, pending: &[String]) -> Vec<String> {
+    shown.into_iter().filter(|p| pending.contains(p)).collect()
+}
+
+/// What the prompt and Preferences say about these pending providers.
+pub fn describe(listed: &[String]) -> String {
     format!(
         "Windows ML can download {} from Microsoft to accelerate STEMS on this computer's GPU. Nothing is downloaded without your permission. Until then STEMS uses what is already installed, or the CPU.",
-        pending().join(", ")
+        listed.join(", ")
     )
 }
 
@@ -123,6 +129,10 @@ mod tests {
         record_pending("MIGraphXExecutionProvider 1.2".into());
         record_pending("MIGraphXExecutionProvider 1.2".into());
         assert_eq!(pending(), ["MIGraphXExecutionProvider 1.2"]);
+        // A provider recorded after the prompt was drawn is not approved by that click, and
+        // one that stopped being pending is not downloaded.
+        let now = vec!["MIGraphXExecutionProvider 1.2".to_owned(), "OpenVINOExecutionProvider 2.0".to_owned()];
+        assert_eq!(approved(vec!["MIGraphXExecutionProvider 1.2".into(), "Gone 1".into()], &now), ["MIGraphXExecutionProvider 1.2"]);
         lock(&PENDING).clear();
     }
 }
@@ -135,23 +145,24 @@ fn decide(app: &mut crate::app::App, value: u8) {
     app.save_prefs();
 }
 
-/// A one-off approval for the providers listed now; the saved choice is unchanged.
-fn download_listed(app: &mut crate::app::App) {
+/// A one-off approval for the providers the user saw; the saved choice is unchanged.
+fn download_listed(app: &mut crate::app::App, shown: Vec<String>) {
     DISMISSED.store(true, Relaxed);
     let ctx = app.ctx.clone();
-    start_download(&ctx);
+    start_download(&ctx, shown);
 }
 
 /// The one-time question, shown when a device check skipped a provider that needs a download.
 pub fn window(app: &mut crate::app::App, ctx: &eframe::egui::Context) {
-    if consent() != ASK || pending().is_empty() || DISMISSED.load(Relaxed) || downloading() {
+    let listed = pending();
+    if consent() != ASK || listed.is_empty() || DISMISSED.load(Relaxed) || downloading() {
         return;
     }
     let mut answer = None;
     crate::ui_kit::dialog(ctx, "Download a STEMS accelerator?").resizable(false).collapsible(false).show(ctx, |ui| {
         crate::ui_kit::apply_style(ui);
         ui.set_width(440.0);
-        ui.label(describe());
+        ui.label(describe(&listed));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Download from Microsoft").clicked() {
@@ -166,7 +177,7 @@ pub fn window(app: &mut crate::app::App, ctx: &eframe::egui::Context) {
         });
     });
     match answer {
-        Some(1) => download_listed(app),
+        Some(1) => download_listed(app, listed),
         Some(ASK) => DISMISSED.store(true, Relaxed),
         Some(value) => {
             DISMISSED.store(true, Relaxed);
@@ -189,16 +200,17 @@ pub fn preferences(app: &mut crate::app::App, ui: &mut eframe::egui::Ui) {
         "recordbox asks before each accelerator download from Microsoft."
     };
     ui.label(choice);
-    if !pending().is_empty() {
-        ui.label(describe());
+    let listed = pending();
+    if !listed.is_empty() {
+        ui.label(describe(&listed));
     }
     if let Some(status) = status() {
         ui.label(status);
     }
     ui.horizontal(|ui| {
-        let can = !pending().is_empty() && !downloading();
+        let can = !listed.is_empty() && !downloading();
         if ui.add_enabled(can, eframe::egui::Button::new("Download now")).clicked() {
-            download_listed(app);
+            download_listed(app, listed.clone());
         }
         if app.prefs.winml_provider_downloads == DECLINE {
             if ui.button("Ask again from next start").clicked() {

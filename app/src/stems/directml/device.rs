@@ -276,23 +276,27 @@ struct Radeon {
     shared_bytes: usize,
 }
 
-/// PCI vendor ids of the physical (non-software) adapters, for choosing Windows ML providers.
+/// Every DXGI adapter, for choosing and identifying Windows ML devices.
 #[cfg(feature = "winml")]
-fn hardware_vendors() -> Result<Vec<u32>> {
+fn hardware_adapters() -> Result<Vec<super::winml::Adapter>> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
-    let mut vendors = Vec::new();
-    for index in 0.. {
-        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+    let mut list = Vec::new();
+    for number in 0.. {
+        let adapter = match unsafe { factory.EnumAdapters1(number) } {
             Ok(a) => a,
             Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
             Err(e) => return Err(e.into()),
         };
         let desc = unsafe { adapter.GetDesc1()? };
-        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 && !vendors.contains(&desc.VendorId) {
-            vendors.push(desc.VendorId);
-        }
+        list.push(super::winml::Adapter {
+            number,
+            vendor: desc.VendorId,
+            device: desc.DeviceId,
+            dedicated_bytes: desc.DedicatedVideoMemory as u64,
+            software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+        });
     }
-    Ok(vendors)
+    Ok(list)
 }
 
 // DXGI adapter descriptions are metadata. This path never creates a D3D12 device, queue or ORT session.
@@ -371,6 +375,25 @@ pub(in crate::stems) fn available() -> Result<String> {
         .context("no hardware AMD Radeon adapter")
 }
 
+/// Probe the classic Radeon DirectML path on the eligible adapters, in DXGI order.
+fn try_radeons(eligible: Vec<Radeon>, failures: &mut Vec<String>) -> Option<(Binding, String)> {
+    for Radeon { index, name, adapter, .. } in eligible {
+        match Binding::new(adapter, name.clone()).and_then(|binding| {
+            super::probe(Some(&binding))?;
+            Ok(binding)
+        }) {
+            Ok(binding) => {
+                return Some((
+                    binding.into_standby(),
+                    format!("DirectML · {name} · DXGI adapter {index}"),
+                ));
+            }
+            Err(error) => failures.push(format!("{name}: {error:#}")),
+        }
+    }
+    None
+}
+
 pub(in crate::stems) fn select() -> Result<(Binding, String)> {
     // Radeon DirectML build: check the adapters (and the Vega driver guard) before loading
     // the runtime, exactly as before Windows ML existed.
@@ -385,55 +408,66 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
         .context("Loading the packaged ONNX Runtime")?
         .commit();
     let mut failures = Vec::new();
+    #[cfg(not(feature = "winml"))]
+    if let Some(found) = try_radeons(eligible, &mut failures) {
+        return Ok(found);
+    }
     #[cfg(feature = "winml")]
-    let eligible = {
-        // Windows ML first (#86) for vendor providers and non-AMD DirectML. The Vega driver
-        // guard runs before anything touches a GPU: a Radeon on a held driver keeps every AMD
-        // device out of Windows ML (#87). Radeons always use the classic path below.
+    {
+        use super::winml::Tier;
+        // The Vega driver guard runs before anything touches a GPU: a Radeon on a held driver
+        // keeps every AMD device out of Windows ML (#87).
         let held = match adapters() {
             Ok(radeons) if radeons.iter().any(|r| vega_driver_hold(&r.name, r.driver).is_some()) => vec![super::winml::AMD],
             Ok(_) => Vec::new(),
             Err(_) => vec![super::winml::AMD],
         };
         let hardware = super::winml::Hardware {
-            vendors: hardware_vendors().unwrap_or_default(),
+            adapters: hardware_adapters().unwrap_or_default(),
             held,
             allow_npu: std::env::var_os("RECORDBOX_WINML_NPU").is_some(),
         };
-        match super::winml::targets(&hardware) {
-            Ok((targets, notes)) => {
-                for target in targets {
-                    let binding = Binding::from_winml(target.clone());
-                    match super::probe(Some(&binding)) {
-                        Ok(()) => {
-                            let label = format!("Windows ML · {} {} · {}", target.vendor, target.kind, target.ep);
-                            return Ok((binding, label));
-                        }
-                        Err(error) => failures.push(format!("{}: {error:#}", binding.name)),
+        let (targets, notes) = match super::winml::targets(&hardware) {
+            Ok(found) => found,
+            Err(error) => {
+                failures.push(format!("Windows ML: {error:#}"));
+                (Vec::new(), Vec::new())
+            }
+        };
+        let try_tier = |tier: Tier, failures: &mut Vec<String>| -> Option<(Binding, String)> {
+            for target in targets.iter().filter(|t| t.tier == tier) {
+                let binding = Binding::from_winml(target.clone());
+                match super::probe(Some(&binding)) {
+                    Ok(()) => {
+                        let label = format!("Windows ML · {} {} · {}", target.vendor, target.kind, target.ep);
+                        return Some((binding, label));
                     }
+                    Err(error) => failures.push(format!("{}: {error:#}", binding.name)),
                 }
-                failures.extend(notes);
             }
-            Err(error) => failures.push(format!("Windows ML: {error:#}")),
+            None
+        };
+        // 1. A vendor's own provider on a GPU (dedicated GPUs first).
+        if let Some(found) = try_tier(Tier::VendorGpu, &mut failures) {
+            return Ok(found);
         }
+        // 2. Radeons through the classic path, before Windows ML's DirectML on another GPU
+        //    (an integrated Intel GPU must not win over a Radeon card).
         match candidates() {
-            Ok(eligible) => eligible,
-            Err(error) => anyhow::bail!("{}; {error:#}", failures.join(", ")),
-        }
-    };
-    for Radeon { index, name, adapter, .. } in eligible {
-        match Binding::new(adapter, name.clone()).and_then(|binding| {
-            super::probe(Some(&binding))?;
-            Ok(binding)
-        }) {
-            Ok(binding) => {
-                return Ok((
-                    binding.into_standby(),
-                    format!("DirectML · {name} · DXGI adapter {index}"),
-                ));
+            Ok(eligible) => {
+                if let Some(found) = try_radeons(eligible, &mut failures) {
+                    return Ok(found);
+                }
             }
-            Err(error) => failures.push(format!("{name}: {error:#}")),
+            Err(error) => failures.push(format!("{error:#}")),
         }
+        // 3. Windows ML's DirectML on Intel or NVIDIA, then 4. NPUs when allowed.
+        for tier in [Tier::DirectMl, Tier::Npu] {
+            if let Some(found) = try_tier(tier, &mut failures) {
+                return Ok(found);
+            }
+        }
+        failures.extend(notes);
     }
     ensure!(
         !failures.is_empty(),

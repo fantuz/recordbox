@@ -224,24 +224,60 @@ fn provider_vendor(name: &str) -> Option<(u32, bool)> {
     }
 }
 
+/// One DXGI adapter, as `EnumAdapters1` numbers it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Adapter {
+    pub(super) number: u32,
+    pub(super) vendor: u32,
+    pub(super) device: u32,
+    pub(super) dedicated_bytes: u64,
+    pub(super) software: bool,
+}
+
+impl Adapter {
+    /// Integrated GPUs report little or no dedicated video memory (they borrow system RAM).
+    fn discrete(&self) -> bool {
+        self.dedicated_bytes > 512 << 20
+    }
+}
+
 /// What the device check learned about this computer before asking Windows ML.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Hardware {
-    /// PCI vendor ids of the physical GPUs (DXGI, software adapters excluded).
-    pub(super) vendors: Vec<u32>,
+    /// Every DXGI adapter, software ones included (they are never used).
+    pub(super) adapters: Vec<Adapter>,
     /// Vendors whose GPUs must not be used (an AMD driver the Vega guard holds).
     pub(super) held: Vec<u32>,
     pub(super) allow_npu: bool,
 }
 
 impl Hardware {
+    fn has_vendor(&self, vendor: u32) -> bool {
+        self.adapters.iter().any(|a| !a.software && a.vendor == vendor)
+    }
+
     fn wants(&self, provider: &str) -> bool {
         match provider_vendor(provider) {
             Some((vendor, npu_only)) => {
-                (!npu_only || self.allow_npu) && self.vendors.contains(&vendor) && !self.held.contains(&vendor)
+                (!npu_only || self.allow_npu) && self.has_vendor(vendor) && !self.held.contains(&vendor)
             }
             None => false,
         }
+    }
+
+    /// The physical adapter an ORT device runs on: by the DXGI adapter number ORT reports, else
+    /// by a unique vendor and device id match (vendor providers only; see `rank`).
+    fn adapter_for(&self, d: &Listed, by_id: bool) -> Option<&Adapter> {
+        let found = match d.adapter_number {
+            Some(n) => self.adapters.iter().find(|a| a.number == n),
+            None if by_id => {
+                let mut matches = self.adapters.iter().filter(|a| a.vendor == d.vendor_id && a.device == d.device_id);
+                let first = matches.next();
+                if matches.next().is_some() { None } else { first }
+            }
+            None => None,
+        };
+        found.filter(|a| !a.software)
     }
 }
 
@@ -251,8 +287,22 @@ pub(super) struct Listed {
     pub(super) index: usize,
     pub(super) ep: String,
     pub(super) vendor_id: u32,
+    pub(super) device_id: u32,
+    /// ORT's `DxgiAdapterNumber` device metadata: the adapter DirectML opens.
+    pub(super) adapter_number: Option<u32>,
     pub(super) vendor: String,
     pub(super) ty: DeviceType,
+}
+
+/// Order in which the device check tries devices; the classic Radeon path runs between
+/// `VendorGpu` and `DirectMl` (device.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::stems) enum Tier {
+    /// A vendor's own provider on a GPU (MIGraphX, TensorRT for RTX, OpenVINO).
+    VendorGpu,
+    /// Windows ML's DirectML on an Intel or NVIDIA GPU.
+    DirectMl,
+    Npu,
 }
 
 /// A device that one registered execution provider offers.
@@ -266,6 +316,8 @@ pub(in crate::stems) struct Target {
     pub(super) vendor_id: u32,
     pub(super) vendor: String,
     pub(super) kind: &'static str,
+    pub(super) tier: Tier,
+    pub(super) discrete: bool,
 }
 
 impl Target {
@@ -299,35 +351,64 @@ fn vendor_id(device: &ort::device::Device<'_>) -> u32 {
     }
 }
 
-const DIRECTML_EP: &str = "DmlExecutionProvider";
-
-/// Rank the listed devices. Vendor GPU providers come first, then Windows ML's DirectML for
-/// non-AMD GPUs; NPUs only when allowed (their HTDemucs coverage is unmeasured, #86).
-/// AMD GPUs never go through Windows ML's DirectML: the classic Radeon path keeps its driver
-/// guard, explicit queue and settings for them (#87). Held vendors are left out entirely.
-pub(super) fn rank(devices: &[Listed], hardware: &Hardware) -> Vec<Target> {
-    let score = |d: &Listed| -> Option<u8> {
-        if hardware.held.contains(&d.vendor_id) {
+/// A hardware-device metadata value ORT sets, e.g. `DxgiAdapterNumber`.
+fn metadata(device: &ort::device::Device<'_>, key: &CStr) -> Option<String> {
+    use ort::AsPointer;
+    // SAFETY: plain getters of ORT's C API on a device of the live environment; the returned
+    // strings belong to ORT and are copied before the call returns.
+    unsafe {
+        let hardware = (ort::api().EpDevice_Device)(device.ptr());
+        let pairs = (ort::api().HardwareDevice_Metadata)(hardware);
+        if pairs.is_null() {
             return None;
         }
-        match d.ty {
-            DeviceType::CPU => None,
-            DeviceType::NPU if !hardware.allow_npu => None,
-            DeviceType::NPU => Some(2),
-            DeviceType::GPU if d.ep == DIRECTML_EP && d.vendor_id == AMD => None,
-            DeviceType::GPU if d.ep == DIRECTML_EP => Some(1),
-            DeviceType::GPU => Some(0),
-        }
-    };
-    let mut ranked: Vec<(u8, Target)> = devices
+        let value = (ort::api().GetKeyValue)(pairs, key.as_ptr());
+        (!value.is_null()).then(|| CStr::from_ptr(value).to_string_lossy().into_owned())
+    }
+}
+
+const DIRECTML_EP: &str = "DmlExecutionProvider";
+
+/// Rank the listed devices: by tier, then dedicated GPUs before integrated ones, then ORT's
+/// order. NPUs only when allowed (their HTDemucs coverage is unmeasured, #86).
+/// Windows ML's DirectML is only used on a physical Intel or NVIDIA adapter that ORT names
+/// (DxgiAdapterNumber): never on a Radeon, which keeps the classic path's driver guard,
+/// explicit queue and settings (#87), and never on an adapter it cannot identify.
+/// Held vendors are left out entirely.
+pub(super) fn rank(devices: &[Listed], hardware: &Hardware) -> Vec<Target> {
+    let mut ranked: Vec<Target> = devices
         .iter()
         .filter_map(|d| {
+            if hardware.held.contains(&d.vendor_id) {
+                return None;
+            }
+            let (tier, adapter) = match d.ty {
+                DeviceType::CPU => return None,
+                DeviceType::NPU if !hardware.allow_npu => return None,
+                DeviceType::NPU => (Tier::Npu, None),
+                DeviceType::GPU if d.ep == DIRECTML_EP => {
+                    let adapter = hardware.adapter_for(d, false)?;
+                    if !matches!(adapter.vendor, INTEL | NVIDIA) || adapter.vendor != d.vendor_id || hardware.held.contains(&adapter.vendor) {
+                        return None;
+                    }
+                    (Tier::DirectMl, Some(adapter))
+                }
+                DeviceType::GPU => (Tier::VendorGpu, hardware.adapter_for(d, true)),
+            };
             let kind = if d.ty == DeviceType::NPU { "NPU" } else { "GPU" };
-            Some((score(d)?, Target { index: d.index, ep: d.ep.clone(), vendor_id: d.vendor_id, vendor: d.vendor.clone(), kind }))
+            Some(Target {
+                index: d.index,
+                ep: d.ep.clone(),
+                vendor_id: d.vendor_id,
+                vendor: d.vendor.clone(),
+                kind,
+                tier,
+                discrete: adapter.is_some_and(Adapter::discrete),
+            })
         })
         .collect();
-    ranked.sort_by_key(|(s, t)| (*s, t.index));
-    ranked.into_iter().map(|(_, t)| t).collect()
+    ranked.sort_by_key(|t| (t.tier, !t.discrete, t.index));
+    ranked
 }
 
 static CATALOG: OnceLock<std::sync::Mutex<Catalog>> = OnceLock::new();
@@ -413,7 +494,15 @@ pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)>
         .devices()
         .enumerate()
         .filter_map(|(index, d)| {
-            Some(Listed { index, ep: d.ep().ok()?.to_owned(), vendor_id: vendor_id(&d), vendor: d.vendor().unwrap_or("").to_owned(), ty: d.ty() })
+            Some(Listed {
+                index,
+                ep: d.ep().ok()?.to_owned(),
+                vendor_id: vendor_id(&d),
+                device_id: d.id(),
+                adapter_number: metadata(&d, c"DxgiAdapterNumber").and_then(|v| v.trim().parse().ok()),
+                vendor: d.vendor().unwrap_or("").to_owned(),
+                ty: d.ty(),
+            })
         })
         .collect();
     let ranked = rank(&devices, hardware);
@@ -427,40 +516,70 @@ pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)>
 mod tests {
     use super::*;
 
-    fn listed(index: usize, ep: &str, vendor_id: u32, ty: DeviceType) -> Listed {
-        Listed { index, ep: ep.to_owned(), vendor_id, vendor: String::new(), ty }
+    fn listed(index: usize, ep: &str, vendor_id: u32, adapter: Option<u32>, ty: DeviceType) -> Listed {
+        Listed { index, ep: ep.to_owned(), vendor_id, device_id: 0x100 + vendor_id, adapter_number: adapter, vendor: String::new(), ty }
+    }
+
+    fn adapter(number: u32, vendor: u32, dedicated_mib: u64) -> Adapter {
+        Adapter { number, vendor, device: 0x100 + vendor, dedicated_bytes: dedicated_mib << 20, software: false }
+    }
+
+    fn order(v: Vec<Target>) -> Vec<(String, usize)> {
+        v.into_iter().map(|t| (t.ep, t.index)).collect()
     }
 
     #[test]
     fn radeons_stay_on_the_classic_path_and_npus_are_opt_in() {
         let devices = vec![
-            listed(0, "CPUExecutionProvider", AMD, DeviceType::CPU),
-            listed(1, DIRECTML_EP, AMD, DeviceType::GPU),
-            listed(2, DIRECTML_EP, NVIDIA, DeviceType::GPU),
-            listed(3, "VitisAIExecutionProvider", AMD, DeviceType::NPU),
-            listed(4, "MIGraphXExecutionProvider", AMD, DeviceType::GPU),
+            listed(0, "CPUExecutionProvider", AMD, None, DeviceType::CPU),
+            listed(1, DIRECTML_EP, AMD, Some(0), DeviceType::GPU),
+            listed(2, DIRECTML_EP, NVIDIA, Some(1), DeviceType::GPU),
+            listed(3, "VitisAIExecutionProvider", AMD, None, DeviceType::NPU),
+            listed(4, "MIGraphXExecutionProvider", AMD, Some(0), DeviceType::GPU),
         ];
-        let eps = |v: Vec<Target>| v.into_iter().map(|t| (t.ep, t.index)).collect::<Vec<_>>();
-        let hw = Hardware { vendors: vec![AMD, NVIDIA], held: vec![], allow_npu: false };
-        // Windows ML's DirectML never takes the Radeon; NVIDIA may use it.
-        assert_eq!(eps(rank(&devices, &hw)), [("MIGraphXExecutionProvider".into(), 4), (DIRECTML_EP.into(), 2)]);
+        let hw = Hardware { adapters: vec![adapter(0, AMD, 8192), adapter(1, NVIDIA, 8192)], held: vec![], allow_npu: false };
+        // Windows ML's DirectML never takes the Radeon; NVIDIA may use it, after vendor providers.
+        assert_eq!(order(rank(&devices, &hw)), [("MIGraphXExecutionProvider".into(), 4), (DIRECTML_EP.into(), 2)]);
+        assert_eq!(rank(&devices, &hw).iter().map(|t| t.tier).collect::<Vec<_>>(), [Tier::VendorGpu, Tier::DirectMl]);
         let npu = Hardware { allow_npu: true, ..hw.clone() };
-        assert_eq!(rank(&devices, &npu).len(), 3);
+        assert_eq!(rank(&devices, &npu).last().map(|t| t.tier), Some(Tier::Npu));
         // A held AMD driver keeps every AMD device out, NPU included.
         let held = Hardware { held: vec![AMD], allow_npu: true, ..hw };
-        assert_eq!(eps(rank(&devices, &held)), [(DIRECTML_EP.into(), 2)]);
+        assert_eq!(order(rank(&devices, &held)), [(DIRECTML_EP.into(), 2)]);
+    }
+
+    #[test]
+    fn directml_needs_an_identified_intel_or_nvidia_adapter() {
+        let hw = Hardware { adapters: vec![adapter(0, AMD, 512), adapter(1, INTEL, 128), Adapter { software: true, ..adapter(2, NVIDIA, 0) }], ..Default::default() };
+        // No adapter number: DirectML could open adapter 0, a Radeon. Skip it.
+        assert!(rank(&[listed(5, DIRECTML_EP, INTEL, None, DeviceType::GPU)], &hw).is_empty());
+        // The reported vendor disagrees with the adapter DirectML opens.
+        assert!(rank(&[listed(5, DIRECTML_EP, INTEL, Some(0), DeviceType::GPU)], &hw).is_empty());
+        // A software adapter is never used.
+        assert!(rank(&[listed(5, DIRECTML_EP, NVIDIA, Some(2), DeviceType::GPU)], &hw).is_empty());
+        assert_eq!(rank(&[listed(5, DIRECTML_EP, INTEL, Some(1), DeviceType::GPU)], &hw).len(), 1);
+    }
+
+    #[test]
+    fn dedicated_gpus_come_before_integrated_ones() {
+        // ORT lists the Intel iGPU first on this Optimus-style laptop.
+        let hw = Hardware { adapters: vec![adapter(0, INTEL, 128), adapter(1, NVIDIA, 8192)], ..Default::default() };
+        let dml = [listed(1, DIRECTML_EP, INTEL, Some(0), DeviceType::GPU), listed(2, DIRECTML_EP, NVIDIA, Some(1), DeviceType::GPU)];
+        assert_eq!(order(rank(&dml, &hw)), [(DIRECTML_EP.into(), 2), (DIRECTML_EP.into(), 1)]);
+        let vendor = [listed(3, "OpenVINOExecutionProvider", INTEL, None, DeviceType::GPU), listed(4, "NvTensorRTRTXExecutionProvider", NVIDIA, None, DeviceType::GPU)];
+        assert_eq!(order(rank(&vendor, &hw))[0].0, "NvTensorRTRTXExecutionProvider");
     }
 
     #[test]
     fn identical_gpus_stay_distinct() {
-        let devices = vec![listed(3, "NvTensorRTRTXExecutionProvider", NVIDIA, DeviceType::GPU), listed(4, "NvTensorRTRTXExecutionProvider", NVIDIA, DeviceType::GPU)];
-        let ranked = rank(&devices, &Hardware { vendors: vec![NVIDIA], ..Default::default() });
-        assert_eq!(ranked.iter().map(|t| t.index).collect::<Vec<_>>(), [3, 4]);
+        let hw = Hardware { adapters: vec![adapter(0, NVIDIA, 8192), adapter(1, NVIDIA, 8192)], ..Default::default() };
+        let devices = vec![listed(3, "NvTensorRTRTXExecutionProvider", NVIDIA, Some(0), DeviceType::GPU), listed(4, "NvTensorRTRTXExecutionProvider", NVIDIA, Some(1), DeviceType::GPU)];
+        assert_eq!(rank(&devices, &hw).iter().map(|t| t.index).collect::<Vec<_>>(), [3, 4]);
     }
 
     #[test]
     fn only_providers_for_present_eligible_hardware_are_wanted() {
-        let hw = Hardware { vendors: vec![AMD, INTEL], held: vec![], allow_npu: false };
+        let hw = Hardware { adapters: vec![adapter(0, AMD, 4096), adapter(1, INTEL, 128)], held: vec![], allow_npu: false };
         assert!(hw.wants("MIGraphXExecutionProvider"));
         assert!(hw.wants("OpenVINOExecutionProvider"));
         assert!(!hw.wants("NvTensorRTRTXExecutionProvider"), "no NVIDIA GPU here");

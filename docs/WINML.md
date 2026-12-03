@@ -18,13 +18,18 @@ The `winml` build runs the same HTDemucs ONNX network as the Radeon DirectML bui
 3. **Register only what this computer can use.** Only certified providers for a GPU vendor present in this computer are considered: AMD MIGraphX, NVIDIA TensorRT for RTX, Intel OpenVINO. NPU-only providers (AMD VitisAI, Qualcomm QNN) are considered only when `RECORDBOX_WINML_NPU=1` is set. Installed providers are registered. One that isn't installed is **never downloaded by the device check**; it's listed for you to approve (below).
 4. **Try devices in order.** Each is checked with a small calculation, with CPU fallback disabled, so it has to run the whole check on the device:
    1. vendor GPU providers;
-   2. Windows ML's own DirectML provider, for Intel and NVIDIA GPUs only, with the same DirectML settings as the Radeon path;
-   3. NPUs, if allowed.
-5. **Radeons stay on the classic path.** An AMD GPU is never used through Windows ML's own DirectML. If no Windows ML device passed, the classic DirectML path runs with its guard, explicit D3D12 queue and settings, then the CPU.
+   2. **the classic Radeon DirectML path**, with its guard, explicit D3D12 queue and settings;
+   3. Windows ML's own DirectML provider, only on a physical Intel or NVIDIA adapter that ONNX Runtime identifies by DXGI adapter number, with the same settings as the Radeon path;
+   4. NPUs, if allowed;
+   5. then the CPU.
+
+   Within each step, dedicated GPUs (more than 512 MB of video memory) go before integrated ones. So an integrated Intel GPU never wins over a Radeon card or an NVIDIA dGPU. A Radeon is never used through Windows ML's DirectML.
 
 During separation a vendor provider may run the operators it lacks on the CPU, inside the same session. The device check doesn't allow this.
 
 NVIDIA devices get the single-pass, discrete-GPU profile. Other GPUs use the bounded, staged profile, because they may share system memory. ONNX Runtime's position for a device tells identical GPUs apart.
+
+A click approves only the providers the prompt showed: one the device check adds afterwards is asked about separately.
 
 ## Requirements
 
