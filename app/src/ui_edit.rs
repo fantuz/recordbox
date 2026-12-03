@@ -1105,8 +1105,8 @@ pub fn import_render(app: &mut App, path: &Path, dlg: &RenderDlg, show: bool) ->
     };
     // The timeline's grid: constant, from 0, with the timeline's bar lines.
     let first_beat_no = ((-score.bar_offset).rem_euclid(4) + 1) as u8;
-    let _ = app.db.save_grid(id, &BeatGrid::constant(0.0, score.bpm, first_beat_no));
-    let _ = app.db.replace_cues(id, &cues_for_render(&score, id));
+    crate::db::logged(app.db.save_grid(id, &BeatGrid::constant(0.0, score.bpm, first_beat_no)), "save_grid");
+    crate::db::logged(app.db.replace_cues(id, &cues_for_render(&score, id)), "replace_cues");
     app.db.set_setting(&edited_key(id), &src.id.to_string());
     app.edit.edited.get_or_insert_with(Default::default).insert(id);
     if let Some(mut t) = app.db.track(id) {
@@ -1136,10 +1136,10 @@ pub fn import_render(app: &mut App, path: &Path, dlg: &RenderDlg, show: bool) ->
         t.rating = src.rating;
         t.color = src.color;
         t.artwork = src.artwork.clone();
-        let _ = app.db.update_track(&t);
+        crate::db::logged(app.db.update_track(&t), "update_track");
     }
     for tag in app.track_tags.get(&src.id).cloned().unwrap_or_default() {
-        let _ = app.db.set_track_tag(id, tag, true);
+        crate::db::logged(app.db.set_track_tag(id, tag, true), "set_track_tag");
     }
     app.reload_tracks();
     app.reload_tags();

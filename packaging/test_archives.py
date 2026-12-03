@@ -110,6 +110,7 @@ build_archive.main()
 
     def test_macos_bundle_signature_seals_manifest_and_survives_launch(self):
         verified = []
+        cdhash = "a1" * 20
         def native_tool(tool, command, *args):
             self.assertEqual(tool, "/usr/bin/codesign")
             bundle = Path(args[-1])
@@ -128,7 +129,7 @@ build_archive.main()
                 verified.append(bundle)
             else:
                 self.assertEqual(command, "--display")
-                return "Signature=adhoc\n"
+                return f"CandidateCDHash sha256={cdhash}\nCDHash={cdhash.upper()}\nSignature=adhoc\n"
             return ""
 
         def run(command, **kwargs):
@@ -142,6 +143,12 @@ build_archive.main()
             result = run(command, **kwargs)
             bundle = Path(command[0]).parents[2]
             (bundle / "Contents/Resources/runtime-manifest.json").write_text("launch changed sealed data")
+            return result
+
+        def change_executable_after_launch(command, **kwargs):
+            result = run(command, **kwargs)
+            with Path(command[0]).open("ab") as executable:
+                executable.write(b"changed executable")
             return result
 
         with patch.object(package, "run_tool", side_effect=native_tool):
@@ -159,6 +166,9 @@ build_archive.main()
                 with patch.object(smoke_app.subprocess, "run", side_effect=change_manifest_after_launch):
                     with self.assertRaisesRegex(package.PackageError, "A sealed resource changed"):
                         smoke_app.smoke(archive, failed, 20)
+                with patch.object(smoke_app.subprocess, "run", side_effect=change_executable_after_launch):
+                    with self.assertRaisesRegex(package.PackageError, "executable changed"):
+                        smoke_app.smoke(archive, self.root / "changed-executable", 20)
 
         failed_report = json.loads((failed / "smoke.json").read_text())
         self.assertEqual(failed_report["process_returncode"], 0)
@@ -171,6 +181,8 @@ build_archive.main()
         self.assertTrue(package.MACOS_SIGNATURE_FILES.isdisjoint(row["path"] for row in manifest["files"]))
         self.assertEqual((bundle / package.MACOS_ENTRYPOINT).read_bytes(), self.binary.read_bytes() + b"ad-hoc fixture")
         self.assertEqual(report["macos_bundle_signature"], "ad-hoc")
+        self.assertEqual(report["macos_cdhash"], cdhash)
+        self.assertEqual(report["macos_executable_sha256"], package.sha256(bundle / package.MACOS_ENTRYPOINT))
 
     def test_macos_signature_verification_requires_a_resource_seal_and_ad_hoc_identity(self):
         bundle = self.root / "Recordbox.app"
@@ -184,6 +196,10 @@ build_archive.main()
         with patch.object(package, "run_tool", side_effect=["", "Authority=Example"]):
             with self.assertRaisesRegex(package.PackageError, "Expected an ad-hoc"):
                 package.verify_macos_ad_hoc_signature(bundle)
+        for identity in ("", "CDHash=123", "CDHash=" + "g" * 40, ("CDHash=" + "a" * 40 + "\n") * 2):
+            with self.subTest(identity=identity), patch.object(package, "run_tool", side_effect=["", f"Signature=adhoc\n{identity}"]):
+                with self.assertRaisesRegex(package.PackageError, "one CDHash"):
+                    package.verify_macos_ad_hoc_signature(bundle)
 
     def test_locked_mp3_codec_sources_licenses_and_rebuild_instructions_ship_offline(self):
         sources = self.source / "packaging/lame"

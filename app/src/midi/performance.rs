@@ -589,6 +589,25 @@ mod tests {
         fire(&mut app, "EqCurve", 0, release);
         assert!(!app.prefs.eq_isolator);
 
+        // The DIRECTION lever holds reverse while it is out of FWD (#71).
+        let audio = Arc::new(crate::audio::Decoded { sr: 1000, samples: vec![0.0; 6000], raw_frames: 3000, damaged: 0, truncated: false });
+        app.with_deck(1, |a| {
+            a.deck.audio = Some(audio.clone());
+            a.player.state.lock().audio = Some(audio.clone());
+        });
+        let reversed = |app: &mut App| app.with_deck(1, |a| (a.reversed(), a.player.state.lock().dk.slip_reverse));
+        fire(&mut app, "DirectionFwdRev", 2, press);
+        assert_eq!(reversed(&mut app), (true, false));
+        fire(&mut app, "DirectionFwdRev", 2, release);
+        assert_eq!(reversed(&mut app), (false, false));
+        fire(&mut app, "DirectionSlipRev", 2, press);
+        assert_eq!(reversed(&mut app), (true, true));
+        // Moving the lever while REVERSE is already on keeps it on until the lever returns.
+        fire(&mut app, "DirectionFwdRev", 2, press);
+        assert!(reversed(&mut app).0);
+        fire(&mut app, "DirectionSlipRev", 2, release);
+        assert_eq!(reversed(&mut app), (false, false));
+
         app.px.fx[0].params.single = false;
         for slot in 0..3 {
             app.px.fx[0].set_kind(slot, crate::fx::Kind::Echo);

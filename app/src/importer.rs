@@ -56,7 +56,8 @@ pub fn read_track(path: &Path) -> Track {
                 t.year = rd[..4].parse().unwrap_or(0);
             }
         }
-        let bpm = g(ItemKey::Bpm);
+        // ID3v2's TBPM is IntegerBpm in lofty; MP4 and Vorbis also carry a decimal BPM.
+        let bpm = Some(g(ItemKey::Bpm)).filter(|b| !b.trim().is_empty()).unwrap_or_else(|| g(ItemKey::IntegerBpm));
         if let Ok(b) = bpm.trim().parse::<f64>() {
             if b > 0.0 && b < 1000.0 {
                 t.bpm = b;

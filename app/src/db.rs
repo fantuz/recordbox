@@ -127,6 +127,103 @@ pub struct Db {
     pub conn: Connection,
 }
 
+/// Write failures that call sites used to drop (`let _ = app.db.…`). Each kind is logged every
+/// time and offered to the interface once per session, so a failed save is visible without a
+/// stream of repeated messages (#65).
+#[derive(Default)]
+struct WriteErrors {
+    shown: std::collections::HashSet<&'static str>,
+    pending: std::collections::VecDeque<String>,
+}
+
+impl WriteErrors {
+    fn report(&mut self, what: &'static str, error: &str) {
+        eprintln!("library write failed ({what}): {error}");
+        if self.shown.insert(what) {
+            self.pending.push_back(format!("The library could not save a change ({what}): {error}"));
+        }
+    }
+}
+
+static WRITE_ERRORS: std::sync::Mutex<Option<WriteErrors>> = std::sync::Mutex::new(None);
+
+/// Keep a library write's failure instead of discarding it: log it and queue a one-time
+/// message for the interface. Returns the value on success.
+pub fn logged<T, E: std::fmt::Display>(result: std::result::Result<T, E>, what: &'static str) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            let mut errors = WRITE_ERRORS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            errors.get_or_insert_with(WriteErrors::default).report(what, &error.to_string());
+            None
+        }
+    }
+}
+
+/// The next write failure the interface has not shown yet.
+pub fn take_write_error() -> Option<String> {
+    WRITE_ERRORS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut()?.pending.pop_front()
+}
+
+/// How often the background connection checkpoints the write-ahead log.
+const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs the library's WAL checkpoints on a second connection and thread. SQLite otherwise
+/// checkpoints on the committing connection, which is the UI thread: copying the log back
+/// into the database and syncing it can take tens of milliseconds on a slow or synced disk
+/// (#65). The library connection's automatic checkpoint is turned off only after this
+/// connection is open and its thread runs; dropping this joins the thread after one last
+/// passive checkpoint.
+pub struct WalCheckpointer {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WalCheckpointer {
+    pub fn start(db: &Db) -> Option<WalCheckpointer> {
+        Self::start_every(db, CHECKPOINT_EVERY)
+    }
+
+    fn start_every(db: &Db, every: std::time::Duration) -> Option<WalCheckpointer> {
+        let path = db.conn.path().filter(|path| !path.is_empty())?.to_owned();
+        let mode: String = db.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return None;
+        }
+        let conn = Connection::open(&path).ok()?;
+        conn.busy_timeout(std::time::Duration::from_millis(100)).ok()?;
+        let (stop, wake) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("library-checkpoint".into())
+            .spawn(move || {
+                // A passive checkpoint never waits for the library connection's readers or writer.
+                let checkpoint = |conn: &Connection| {
+                    if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);") {
+                        eprintln!("library checkpoint failed: {error}");
+                    }
+                };
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wake.recv_timeout(every) {
+                    checkpoint(&conn);
+                }
+                checkpoint(&conn);
+            })
+            .ok()?;
+        let checkpointer = WalCheckpointer { stop: Some(stop), thread: Some(thread) };
+        // (If this fails the library keeps checkpointing itself and the thread is redundant.)
+        db.conn.execute_batch("PRAGMA wal_autocheckpoint=0;").ok()?;
+        Some(checkpointer)
+    }
+}
+
+impl Drop for WalCheckpointer {
+    fn drop(&mut self) {
+        self.stop.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 const TRACK_COLS: &str = "id,path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text";
 
 /// Library schema version (SQLite user_version). Version 0 is a library from before
@@ -642,6 +739,12 @@ impl Db {
             }
         }
         m
+    }
+    /// A file recordbox wrote itself (#84): keep an existing stamp current. Tracks without a
+    /// stamp were never checked against one, so none is added.
+    pub fn refresh_media_stamp(&self, track: i64, stamp: (i64, i64)) -> Result<()> {
+        self.conn.execute("UPDATE media_stamps SET size=?2, mtime=?3 WHERE track_id=?1", params![track, stamp.0, stamp.1])?;
+        Ok(())
     }
     pub fn set_media_stamp(&self, track: i64, stamp: (i64, i64)) -> Result<()> {
         self.conn.execute("INSERT OR REPLACE INTO media_stamps(track_id,size,mtime) VALUES(?1,?2,?3)", params![track, stamp.0, stamp.1])?;
@@ -1253,6 +1356,40 @@ mod schema_tests {
             db.set_rb_analysis_base("new.mp3", Some(Path::new("new-analysis")))?;
             assert_eq!(db.rb_analysis_base("new.mp3"), Some(PathBuf::from("new-analysis")));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod write_safety_tests {
+    use super::*;
+
+    #[test]
+    fn write_errors_are_logged_each_time_and_offered_once_per_kind() {
+        let mut errors = WriteErrors::default();
+        errors.report("set_playlist_tracks", "disk full");
+        errors.report("set_playlist_tracks", "disk full");
+        errors.report("save_grid", "database is locked");
+        assert_eq!(errors.pending.len(), 2);
+        assert!(errors.pending[0].contains("set_playlist_tracks") && errors.pending[0].contains("disk full"));
+        assert!(errors.pending[1].contains("save_grid"));
+        assert_eq!(logged::<i64, String>(Ok(7), "insert_track"), Some(7));
+    }
+
+    #[test]
+    fn the_checkpointer_takes_over_wal_checkpoints_and_stops_with_its_owner() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let autocheckpoint = |db: &Db| -> Result<i64> { Ok(db.conn.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))?) };
+        assert!(autocheckpoint(&db)? > 0);
+        let checkpointer = WalCheckpointer::start_every(&db, std::time::Duration::from_millis(10)).expect("a file library runs in WAL mode");
+        assert_eq!(autocheckpoint(&db)?, 0);
+        db.set_setting("checkpoint_probe", "1");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(checkpointer);
+        assert_eq!(db.setting("checkpoint_probe").as_deref(), Some("1"));
+        // An in-memory library has no log to checkpoint.
+        assert!(WalCheckpointer::start(&Db::open(Path::new(":memory:"))?).is_none());
         Ok(())
     }
 }

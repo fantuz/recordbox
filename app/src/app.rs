@@ -484,6 +484,10 @@ pub struct Prefs {
     /// Library (see library_ext.rs). Auto Relocate Search Folders: missing files are looked
     /// for under these.
     pub relocate_folders: Vec<String>,
+    /// Library > Watch Folders: new audio files under these are imported automatically (#83).
+    pub watch_folders: Vec<String>,
+    /// Track > Write Tag Edits to Files: library edits are also written to the files (#84).
+    pub write_tags_to_files: bool,
     /// iTunes Library File chosen by the user (None: the usual places, else the Music app).
     pub itunes_xml: Option<String>,
     /// The rekordbox xml file browsed under "rekordbox xml" in the tree.
@@ -1217,6 +1221,8 @@ impl Default for Prefs {
             phrase_analysis: true,
             classic_phrase_estimator: false,
             relocate_folders: vec![],
+            watch_folders: vec![],
+            write_tags_to_files: false,
             itunes_xml: None,
             rekordbox_xml_path: None,
             artwork_full: false,
@@ -1808,9 +1814,48 @@ mod collection_category_tests {
     }
 }
 
+/// A best-effort 1 ms timer request while playback uses capped redraws.
+#[cfg(windows)]
+#[derive(Default)]
+struct CappedRedrawTimer {
+    // None means there has been no request during this capped playback interval.
+    request_succeeded: Option<bool>,
+}
+
+#[cfg(windows)]
+impl CappedRedrawTimer {
+    fn update(&mut self, capped: bool) {
+        use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod, TIMERR_NOERROR};
+
+        match (capped, self.request_succeeded) {
+            (true, None) => {
+                // SAFETY: The WinMM call takes a period in milliseconds and no pointers.
+                self.request_succeeded = Some(unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR);
+            }
+            (false, previous_request) => {
+                if previous_request == Some(true) {
+                    // SAFETY: This releases the single successful request owned by this guard.
+                    unsafe { timeEndPeriod(1) };
+                }
+                self.request_succeeded = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CappedRedrawTimer {
+    fn drop(&mut self) {
+        self.update(false);
+    }
+}
+
 pub struct App {
     pub deck_options: crate::DeckOptions,
     pub db: Db,
+    /// Checkpoints the library's write-ahead log off the UI thread (#65).
+    pub(crate) db_checkpoint: Option<crate::db::WalCheckpointer>,
     pub prefs: Prefs,
     /// Edit through `track_mut` or call `invalidate_track_metadata` after a bulk change to keep row snapshots current.
     pub(crate) tracks: Vec<Track>,
@@ -1832,6 +1877,10 @@ pub struct App {
     pub(crate) list_totals: Option<(u64, String)>,
     pub(crate) track_metadata_revision: u64,
     row_snapshots: HashMap<i64, Arc<Track>>,
+    /// Folded search text per track for the current search scope and key notation (#82).
+    /// Evicted with the row snapshots; rebuilt lazily by `rebuild_list`.
+    search_hay: HashMap<i64, Box<str>>,
+    search_hay_ctx: (u8, bool, bool),
     pub list_dirty: bool,
     pub selected: HashSet<i64>,
     pub anchor: Option<usize>,
@@ -1857,6 +1906,8 @@ pub struct App {
     pub filter_tags_all: bool,
     pub player: Player,
     live_display: LiveDisplay,
+    #[cfg(windows)]
+    capped_redraw_timer: CappedRedrawTimer,
     /// The active deck (deck A, or in the 2 Players layout the one last operated). The other
     /// deck is kept in `px` and the two are swapped when the active deck changes.
     pub deck: Deck,
@@ -2031,6 +2082,7 @@ impl App {
         egui_extras::install_image_loaders(ctx);
         let db_path = crate::db::data_dir().join("library.db");
         let db = Db::open(&db_path).expect("open library database");
+        let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let _ = db.purge_trash(Some(now - 30 * 86_400));
@@ -2063,6 +2115,7 @@ impl App {
         App {
             deck_options,
             db,
+            db_checkpoint,
             prefs,
             tracks: vec![],
             collection_categories: CollectionCategories::default(),
@@ -2082,6 +2135,8 @@ impl App {
             list_totals: None,
             track_metadata_revision: 0,
             row_snapshots: HashMap::new(),
+            search_hay: HashMap::new(),
+            search_hay_ctx: (0, false, false),
             list_dirty: true,
             selected: HashSet::new(),
             anchor: None,
@@ -2107,6 +2162,8 @@ impl App {
             filter_tags: HashSet::new(),
             filter_tags_all: false,
             live_display: LiveDisplay::default(),
+            #[cfg(windows)]
+            capped_redraw_timer: CappedRedrawTimer::default(),
             player: Player::with_device(audio_device.as_deref(), !deck_options.disable_play),
             px: Default::default(),
             dupes: Default::default(),
@@ -2189,13 +2246,23 @@ impl App {
         let has_desktop_candidate = discovery.as_ref().is_some_and(|d| !d.candidates.is_empty());
         if private_tracks_readable && app.tracks.is_empty() && app.db.setting("demo_added").is_none() && (!has_desktop_candidate || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err())) {
             app.db.set_setting("demo_added", "1");
-            let files = crate::demo::ensure_demo_files();
-            for f in files {
-                let mut t = crate::importer::read_track(&f);
+            let mut files = crate::demo::ensure_demo_files();
+            if app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_EXTRA").is_ok() {
+                files.extend(crate::demo::shot_extra_files());
+            }
+            for (i, f) in files.iter().enumerate() {
+                let mut t = crate::importer::read_track(f);
                 t.artist = "recordbox".into();
                 t.album = "Demo Tracks".into();
                 t.genre = "Demo".into();
-                let _ = app.db.insert_track(&t);
+                if std::env::var("PREPDECK_SHOT_EXTRA").is_ok() && app.screenshot.is_some() {
+                    const GENRES: [&str; 4] = ["Deep House", "Techno", "Tech House", "Breaks"];
+                    t.genre = GENRES[i % 4].into();
+                    t.album = if i < crate::demo::DEMOS.len() { "Demo Tracks".into() } else { "Sketches".into() };
+                    t.rating = [5, 4, 3, 4, 5, 3, 4, 2, 5, 4, 3, 4][i % 12];
+                    t.color = [0, 1, 0, 5, 0, 3, 0, 0, 6, 0, 1, 0][i % 12];
+                }
+                crate::db::logged(app.db.insert_track(&t), "insert_track");
             }
             app.reload_all();
             if app.screenshot.is_some() {
@@ -2237,10 +2304,10 @@ impl App {
                             let f = app.db.create_node(0, "Friday Set", NodeKind::Folder, None).unwrap_or(0);
                             let p = app.db.create_node(f, "Warm Up", NodeKind::Playlist, None).unwrap_or(0);
                             let ids: Vec<i64> = app.tracks.iter().map(|t| t.id).collect();
-                            let _ = app.db.set_playlist_tracks(p, &ids);
+                            crate::db::logged(app.db.set_playlist_tracks(p, &ids), "set_playlist_tracks");
                             let mut rule = SmartRule::default();
                             rule.conditions[0] = crate::smart::Condition { field: crate::smart::Field::Bpm, op: crate::smart::Op::InRange, value: "120".into(), value2: "128".into(), months: false };
-                            let _ = app.db.create_node(0, "120-128 BPM", NodeKind::Smart, Some(&rule));
+                            crate::db::logged(app.db.create_node(0, "120-128 BPM", NodeKind::Smart, Some(&rule)), "create_node");
                             app.reload_playlists();
                             app.expanded.insert(f);
                             app.view = View::Playlist(p);
@@ -2548,9 +2615,12 @@ impl App {
                         app.poll_load();
                     }
                 }
-                if std::env::var("PREPDECK_SHOT_VIEW").map(|v| v == "hotcue" || v == "grid").unwrap_or(false) && app.deck.cues.is_empty() {
+                let auto_a_only = std::env::var("PREPDECK_SHOT_EXTRA").is_ok() && app.deck.cues.len() <= 1;
+                if std::env::var("PREPDECK_SHOT_VIEW").map(|v| v == "hotcue" || v == "grid").unwrap_or(false) && (app.deck.cues.is_empty() || auto_a_only) {
                     let beats = app.deck.beats.clone();
-                    for (slot, bi) in [(0, 16usize), (1, 48), (3, 80)] {
+                    // With Hot Cue Auto Load, A is already set at the first beat.
+                    let slots: [(i32, usize); 3] = if auto_a_only { [(1, 16), (2, 48), (3, 80)] } else { [(0, 16), (1, 48), (3, 80)] };
+                    for (slot, bi) in slots {
                         if let Some(b) = beats.get(bi) {
                             app.seek(b.time);
                             app.hot_cue_down(slot);
@@ -2651,6 +2721,25 @@ impl App {
         }
         true
     }
+    /// Add tracks just inserted into the library to the in-memory collection without
+    /// reloading (and re-checking) every other track.
+    pub(crate) fn append_tracks(&mut self, ids: &[i64]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.invalidate_track_metadata();
+        for id in ids {
+            if self.index.contains_key(id) {
+                continue;
+            }
+            let Some(mut t) = self.db.track(*id) else { continue };
+            t.missing = std::fs::metadata(&t.path).ok().filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m)).is_none();
+            self.index.insert(t.id, self.tracks.len());
+            self.tracks.push(t);
+        }
+        self.list_dirty = true;
+    }
+
     /// Move a playlist/folder before or after `target`, or into `target` when it is a folder.
     /// Refuses to put a folder inside itself or one of its own subfolders.
     pub fn drop_node(&mut self, id: i64, target: i64, zone: i8) {
@@ -2708,6 +2797,7 @@ impl App {
     pub fn reload_tags(&mut self) {
         self.mytags = self.db.mytags().unwrap_or_default();
         self.track_tags = self.db.track_tags().unwrap_or_default();
+        self.search_hay.clear();
         self.list_dirty = true;
     }
 
@@ -2734,11 +2824,13 @@ impl App {
         // without reloading the library. Invalidate before handing out mutable access.
         self.bump_track_metadata_revision();
         self.row_snapshots.remove(&id);
+        self.search_hay.remove(&id);
         Some(&mut self.tracks[i])
     }
     pub(crate) fn invalidate_track_metadata(&mut self) {
         self.bump_track_metadata_revision();
         self.row_snapshots.clear();
+        self.search_hay.clear();
     }
 
     fn bump_track_metadata_revision(&mut self) {
@@ -2774,7 +2866,7 @@ impl App {
             if t.analyzed == 3 {
                 t.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
             }
-            let _ = self.db.update_track(&t);
+            crate::db::logged(self.db.update_track(&t), "update_track");
         }
         self.list_dirty = true;
     }
@@ -2791,7 +2883,7 @@ impl App {
             if t.analyzed == 3 {
                 t.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
             }
-            let _ = self.db.update_track(&t);
+            crate::db::logged(self.db.update_track(&t), "update_track");
         }
         self.list_dirty = true;
     }
@@ -2911,8 +3003,13 @@ impl App {
         self.related_built_for = self.related_source();
         let base = self.view_tracks();
         let order: HashMap<i64, usize> = base.iter().enumerate().map(|(i, t)| (*t, i)).collect();
-        let q = crate::smart::fold(self.search.trim());
-        let words: Vec<&str> = q.split_whitespace().collect();
+        let query = crate::search::parse(&self.search);
+        let alnum = self.prefs.key_alnum;
+        let ctx = (self.prefs.search_scope, alnum, crate::prefs_bridge::SHOW_ORIGINAL_KEY.load(std::sync::atomic::Ordering::Relaxed));
+        if self.search_hay_ctx != ctx {
+            self.search_hay.clear();
+            self.search_hay_ctx = ctx;
+        }
         // My Tag names once for the whole pass (not once per track looked at).
         let tag_names: HashMap<i64, &str> = self.mytags.iter().map(|t| (t.id, t.name.as_str())).collect();
         let tag_text = |id: i64| -> String {
@@ -2920,35 +3017,20 @@ impl App {
             v.sort();
             v.join(", ")
         };
+        // The folded text is built once per track and reused by every later keystroke (#82).
+        let mut hay_cache = std::mem::take(&mut self.search_hay);
+        let uses_words = query.uses_words();
         let mut v: Vec<i64> = base
             .into_iter()
             .filter(|id| {
                 let Some(t) = self.track(*id) else { return false };
-                if !words.is_empty() {
-                    let hay = match self.prefs.search_scope {
-                        1 => crate::smart::fold(&t.display_title()),
-                        2 => crate::smart::fold(&format!("{} {} {}", t.artist, t.remixer, t.original_artist)),
-                        3 => crate::smart::fold(&t.album),
-                        4 => crate::smart::fold(&t.genre),
-                        5 => crate::smart::fold(&t.label),
-                        6 => crate::smart::fold(&t.comment),
-                        7 => crate::smart::fold(&tag_text(t.id)),
-                        _ => crate::smart::fold(&format!(
-                        "{} {} {} {} {} {} {} {} {} {} {}",
-                        t.display_title(),
-                        t.artist,
-                        t.album,
-                        t.genre,
-                        t.label,
-                        t.remixer,
-                        t.comment,
-                        t.composer,
-                        t.mix_name,
-                        format!("{} {}", t.key_label(self.prefs.key_alnum), key_name(t.key, self.prefs.key_alnum)),
-                        tag_text(t.id)
-                    )),
+                if !query.is_empty() {
+                    let hay: &str = if uses_words {
+                        hay_cache.entry(t.id).or_insert_with(|| crate::search::haystack(t, ctx.0, alnum, &tag_text(t.id)).into_boxed_str())
+                    } else {
+                        ""
                     };
-                    if !words.iter().all(|w| hay.contains(w)) {
+                    if !crate::search::matches(&query, t, hay, || tag_text(t.id)) {
                         return false;
                     }
                 }
@@ -2971,6 +3053,7 @@ impl App {
                 true
             })
             .collect();
+        self.search_hay = hay_cache;
         // Column browser: each column lists the values left after the columns to its left.
         if self.prefs.column_browser {
             let field = |t: &Track, i: usize| -> String {
@@ -3310,7 +3393,7 @@ impl App {
             self.vocal_failed.insert(id);
         }
         if let Some(levels) = r {
-            let _ = self.db.save_vocal(id, &levels);
+            crate::db::logged(self.db.save_vocal(id, &levels), "save_vocal");
             if self.deck.track == Some(id) {
                 self.deck.vocal = Some(std::sync::Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels)));
             }
@@ -3392,8 +3475,12 @@ impl App {
     pub fn poll_import(&mut self) {
         let Some(rx) = self.importing.clone() else { return };
         let mut added = vec![];
+        let mut inserted = vec![];
         let mut finished = false;
-        while let Ok(m) = rx.try_recv() {
+        // Bound the UI-thread work per frame (#65); the rest waits in the channel.
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_millis(8) {
+            let Ok(m) = rx.try_recv() else { break };
             match m {
                 Some(mut t) => {
                     if let Some(id) = self.db.track_by_path(&t.path) {
@@ -3402,16 +3489,22 @@ impl App {
                     }
                     // Preferences > DJ System > Others: Hot Cue Auto Load for imported tracks.
                     t.autoload_hotcue = self.prefs.hot_cue_auto_load_on_import;
-                    if let Ok(id) = self.db.insert_local_file(&t) {
+                    if let Some(id) = crate::db::logged(self.db.insert_local_file(&t), "insert_local_file") {
                         added.push(id);
+                        inserted.push(id);
                         self.import_count += 1;
                     }
                 }
                 None => finished = true,
             }
         }
+        if !rx.is_empty() {
+            self.ctx.request_repaint();
+        }
         if !added.is_empty() {
-            self.reload_tracks();
+            // Only the new rows are read back: a full reload stats every file in the
+            // library, once per frame of a long import (#65).
+            self.append_tracks(&inserted);
             if let Some(pl) = self.import_to_playlist {
                 let mut cur = self.db.playlist_tracks(pl).unwrap_or_default();
                 for a in &added {
@@ -3419,7 +3512,7 @@ impl App {
                         cur.push(*a);
                     }
                 }
-                let _ = self.db.set_playlist_tracks(pl, &cur);
+                crate::db::logged(self.db.set_playlist_tracks(pl, &cur), "set_playlist_tracks");
                 self.reload_playlists();
             }
             if self.prefs.auto_analysis {
@@ -3830,7 +3923,7 @@ impl App {
                 StemMsg::VocalLevels(key, levels) => {
                     if (0..4).any(|n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key))
                         && self.db.vocal(key.track).is_none() {
-                        let _ = self.db.save_vocal(key.track, &levels);
+                        crate::db::logged(self.db.save_vocal(key.track, &levels), "save_vocal");
                         let vocal = Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels));
                         for n in 0..4 {
                             let deck = self.deck_of_mut(n);
@@ -4095,7 +4188,7 @@ impl App {
                     // KeyType="1" playlists refer to tracks by file location.
                     let tr: Vec<i64> = n.track_keys.iter().filter_map(|k| if n.by_location { app.db.track_by_path(k) } else { idmap.get(k).copied() }).collect();
                     *missing += n.track_keys.len() - tr.len();
-                    let _ = app.db.set_playlist_tracks(id, &tr);
+                    crate::db::logged(app.db.set_playlist_tracks(id, &tr), "set_playlist_tracks");
                 }
             }
         }
@@ -4529,6 +4622,8 @@ impl App {
         if let Some(hub) = &self.midi.hub {
             hub.set_playback_fps(redraw_fps.unwrap_or_default());
         }
+        #[cfg(windows)]
+        self.capped_redraw_timer.update(matches!(redraw_fps, Some(fps) if fps > 0));
         (running, redraw_fps)
     }
 
@@ -4935,9 +5030,14 @@ impl App {
             }
             Edit::Track { before } => {
                 let previous = self.db.track(before.id);
-                let _ = self.db.update_track(before);
+                crate::db::logged(self.db.update_track(before), "update_track");
                 if let Some(t) = self.track_mut(before.id) {
                     t.clone_from(before);
+                }
+                // Undo/Redo of a tag edit also reaches the file when write-back is on (#84).
+                if let Some(p) = &previous {
+                    let cols = crate::tagwrite::changed(p, before, self.prefs.key_alnum);
+                    crate::tagwrite::after_edit(self, &[before.id], &cols);
                 }
                 self.list_dirty = true;
                 previous.map(|before| Edit::Track { before })
@@ -4950,7 +5050,7 @@ impl App {
                     self.toast_err("This track's analysis is locked; unlock it to change its grid.");
                     return Ok(previous);
                 }
-                let _ = self.db.save_grid(track, before);
+                crate::db::logged(self.db.save_grid(track, before), "save_grid");
                 for n in 0..4u8 {
                     if n != self.px.active && self.px.parked[n as usize].track == Some(track) {
                         let g = before.clone();
@@ -5544,7 +5644,7 @@ impl App {
             self.toast_err(format!("Could not remove the tracks ({e}). Nothing was changed."));
             return;
         }
-        let _ = self.db.conn.execute_batch("COMMIT");
+        crate::db::logged(self.db.conn.execute_batch("COMMIT"), "commit");
         for id in ids {
             if self.deck.track == Some(*id) {
                 self.unload_track();
@@ -5596,6 +5696,7 @@ impl App {
             return;
         }
         for id in ids {
+            self.search_hay.remove(id);
             let e = self.track_tags.entry(*id).or_default();
             if on {
                 e.insert(tag);
@@ -6357,6 +6458,27 @@ mod track_list_cache_tests {
             assert!(app.reload_tracks());
             assert_eq!(app.row_track(first).unwrap().title, "First");
             assert!(!Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn appended_tracks_match_a_full_reload() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::appended_tracks_match_a_full_reload"), |dir| {
+            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: false });
+            let present = dir.join("present.wav");
+            std::fs::write(&present, b"x")?;
+            let first = app.db.insert_track(&Track { path: dir.join("old.wav").to_string_lossy().into_owned(), title: "Old".into(), ..Default::default() })?;
+            assert!(app.reload_tracks());
+            let a = app.db.insert_track(&Track { path: present.to_string_lossy().into_owned(), title: "Present".into(), ..Default::default() })?;
+            let b = app.db.insert_track(&Track { path: dir.join("gone.wav").to_string_lossy().into_owned(), title: "Gone".into(), ..Default::default() })?;
+            app.append_tracks(&[a, b, first]);
+            let appended: Vec<(i64, String, bool)> = app.tracks.iter().map(|t| (t.id, t.title.clone(), t.missing)).collect();
+            assert_eq!(app.track(a).map(|t| t.missing), Some(false));
+            assert_eq!(app.track(b).map(|t| t.missing), Some(true));
+            assert!(app.reload_tracks());
+            let reloaded: Vec<(i64, String, bool)> = app.tracks.iter().map(|t| (t.id, t.title.clone(), t.missing)).collect();
+            assert_eq!(appended, reloaded);
             Ok(())
         })
     }

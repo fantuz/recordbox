@@ -645,7 +645,7 @@ impl App {
             let got: Vec<(i64, f64, f64)> = rx.try_iter().collect();
             let done = rx.is_empty() && got.iter().any(|g| g.0 == -1);
             for (id, secs, bpm) in got.into_iter().filter(|g| g.0 > 0) {
-                let _ = self.db.conn.execute("UPDATE sampler_samples SET duration=?1, bpm100=CASE WHEN mode=?2 AND bpm100=0 THEN ?3 ELSE bpm100 END WHERE id=?4", params![secs, MODE_LOOP, (bpm * 100.0).round() as i64, id]);
+                crate::db::logged(self.db.conn.execute("UPDATE sampler_samples SET duration=?1, bpm100=CASE WHEN mode=?2 AND bpm100=0 THEN ?3 ELSE bpm100 END WHERE id=?4", params![secs, MODE_LOOP, (bpm * 100.0).round() as i64, id]), "update sampler_samples");
                 self.mixx.lib.rows_dirty = true;
             }
             if done {

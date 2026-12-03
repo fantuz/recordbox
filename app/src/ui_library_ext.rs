@@ -942,10 +942,14 @@ pub fn node_menu(app: &mut App, ui: &mut Ui, n: &PlaylistNode) {
         ui.close_menu();
         import_playlist_dialog(app, parent_for_new);
     }
+    if n.kind != NodeKind::Folder && ui.button("Plan Mix Order…").on_hover_text("Order the tracks so that neighbours mix well (tempo, key and sound), and save the result as a new playlist.").clicked() {
+        ui.close_menu();
+        crate::planner::open(app, n.id);
+    }
     if n.kind == NodeKind::Smart && ui.button("Convert to a normal playlist").clicked() {
         let tracks = n.smart.as_ref().map(|r| app.smart_tracks(r)).unwrap_or_default();
         let id = app.db.create_node(n.parent, &format!("{} (copy)", n.name), NodeKind::Playlist, None).unwrap_or(0);
-        let _ = app.db.set_playlist_tracks(id, &tracks);
+        crate::db::logged(app.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
         app.reload_playlists();
         ui.close_menu();
     }
@@ -2094,6 +2098,8 @@ pub fn info_panel(app: &mut App, ui: &mut Ui, r: Rect) {
 pub fn windows(app: &mut App, ctx: &egui::Context) {
     color_picker(app, ctx);
     missing_file_manager(app, ctx);
+    crate::watch::window(app, ctx);
+    crate::planner::window(app, ctx);
     crate::collection_cleanup::ui::show(app, ctx);
     // Duplicates being added to a playlist.
     if let Some((pl, ids)) = app.ext.dup_confirm.clone() {

@@ -378,7 +378,7 @@ impl App {
             let id = self.db.create_node(parent, &name, if l.folder { NodeKind::Folder } else { NodeKind::Playlist }, None).unwrap_or(0);
             if !l.folder && id != 0 {
                 let tracks: Vec<i64> = l.tracks.iter().filter_map(|t| job.map.get(t).copied()).collect();
-                let _ = self.db.set_playlist_tracks(id, &tracks);
+                crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
             }
             made.push(id);
             self.reload_playlists();
@@ -1355,8 +1355,8 @@ pub fn shot_setup(app: &mut App, what: &str) {
                 let f = app.db.create_node(0, "Friday Set", NodeKind::Folder, None).unwrap_or(0);
                 let p = app.db.create_node(f, "Warm Up", NodeKind::Playlist, None).unwrap_or(0);
                 let ids: Vec<i64> = app.tracks.iter().take(5).map(|t| t.id).collect();
-                let _ = app.db.set_playlist_tracks(p, &ids);
-                let _ = app.db.create_node(0, "Closing", NodeKind::Playlist, None);
+                crate::db::logged(app.db.set_playlist_tracks(p, &ids), "set_playlist_tracks");
+                crate::db::logged(app.db.create_node(0, "Closing", NodeKind::Playlist, None), "create_node");
                 app.reload_playlists();
             }
             open_sync_manager(app, &r);

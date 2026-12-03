@@ -59,6 +59,10 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("import_track", "Import Track", false),
     ("import_folder", "Import Folder", false),
     ("import_playlist", "Import Playlist", false),
+    ("watch_folders", "Watch Folders…", false),
+    ("write_tags", "Write Tags to Files", false),
+    ("plan_mix", "Plan Mix Order…", false),
+    ("write_tags_auto", "Write Tag Edits to Files", true),
     ("backup", "Backup Library", false),
     ("restore", "Restore Library", false),
     ("missing", "Display All Missing Files", false),
@@ -227,6 +231,8 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
         Sep,
         Sub("add_to_playlist"),
         C("reload_tags"),
+        C("write_tags"),
+        C("write_tags_auto"),
         Sub("export_track"),
         Sep,
         C("remove_collection"),
@@ -252,6 +258,7 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
         Sep,
         C("sort_items"),
         C("renumber"),
+        C("plan_mix"),
         Sub("save_info"),
         // recordbox's own.
         Sep,
@@ -259,7 +266,7 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
     ];
     vec![
         ("file", file),
-        ("import", vec![C("import_track"), C("import_folder"), C("import_playlist")]),
+        ("import", vec![C("import_track"), C("import_folder"), C("import_playlist"), Sep, C("watch_folders")]),
         ("additional", vec![Sub("sample_pack"), Sub("gc_pack")]),
         ("sample_pack", vec![C("pack_sample_dl"), C("pack_sample_import")]),
         ("gc_pack", vec![C("pack_gc_dl"), C("pack_gc_import")]),
@@ -534,6 +541,8 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "wave_rgb" => (true, app.prefs.wave_color == 1),
             "wave_3band" => (true, app.prefs.wave_color == 2),
             "import_to_collection" => (device_sel, false),
+            "write_tags" => (has_sel && !app.ext.tag_writer.busy(), false),
+            "write_tags_auto" => (true, app.prefs.write_tags_to_files),
             "analyze" | "analyze_missing" | "analyze_key" | "export_tracks" | "reload_tags" | "remove_collection" => (has_sel, false),
             "look_up_match_tags" => (has_sel || !app.match_enrichment_status().is_empty(), false),
             "analysis_lock" => (has_sel, locked),
@@ -549,6 +558,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "copy_to_playlists" => (copyable_list(app), false),
             "sort_items" => (!app.nodes.is_empty(), false),
             "renumber" => (manual, false),
+            "plan_mix" => (node.is_some_and(|n| n.kind != NodeKind::Folder), false),
             _ => (true, false),
         };
         m.insert(id, v);
@@ -739,7 +749,7 @@ pub fn handle(app: &mut App, id: &str) {
                 let name = name.split(" (").next().unwrap_or("Playlist").trim().to_string();
                 match app.db.create_node(0, if name.is_empty() { "Playlist" } else { &name }, NodeKind::Playlist, None) {
                     Ok(pl) => {
-                        let _ = app.db.set_playlist_tracks(pl, &ids);
+                        crate::db::logged(app.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
                         app.reload_playlists();
                         app.side = SideMode::Playlists;
                         app.set_view(View::Playlist(pl));
@@ -783,6 +793,7 @@ pub fn handle(app: &mut App, id: &str) {
                 app.import_paths(vec![d], pl);
             }
         }
+        "watch_folders" => app.ext.watch.open = true,
         "import_playlist" | "p_import_playlist" => {
             if let Some(f) = rfd::FileDialog::new().set_title("Import Playlist").add_filter("Playlist", &["m3u", "m3u8", "pls", "txt"]).pick_file() {
                 let parent = crate::prefs_ext::current_parent(app);
@@ -944,6 +955,17 @@ pub fn handle(app: &mut App, id: &str) {
             }
         }
         "reload_tags" => app.reload_tags_from_files(&sel),
+        "write_tags" => {
+            if !crate::prefs_bridge::library_protected(app) {
+                crate::tagwrite::queue(app, &sel, &crate::tagwrite::FIELDS);
+                app.toast(format!("Writing tags to {} file(s)…", sel.len()));
+            }
+        }
+        "write_tags_auto" => {
+            app.prefs.write_tags_to_files = !app.prefs.write_tags_to_files;
+            app.save_prefs();
+            app.toast(if app.prefs.write_tags_to_files { "Tag edits are now also written to the audio files." } else { "Tag edits stay in the recordbox library." });
+        }
         "show_finder" => {
             if let Some(t) = sel.first().and_then(|t| app.track(*t)) {
                 if let Err(e) = crate::ui_browser::reveal_path(std::path::Path::new(&t.path)) {
@@ -1004,6 +1026,11 @@ pub fn handle(app: &mut App, id: &str) {
             };
             crate::prefs_ext::sort_items(app, parent);
         }
+        "plan_mix" => {
+            if let Some(id) = current_node(app).map(|n| n.id) {
+                crate::planner::open(app, id);
+            }
+        }
         "renumber" => {
             // The order shown (after sorting by a column) becomes the playlist's own order.
             if let Some(pl) = app.is_manual_playlist() {
@@ -1013,7 +1040,7 @@ pub fn handle(app: &mut App, id: &str) {
                 let order = app.list.clone();
                 let all = app.db.playlist_tracks(pl).unwrap_or_default();
                 if order.len() == all.len() {
-                    let _ = app.db.set_playlist_tracks(pl, &order);
+                    crate::db::logged(app.db.set_playlist_tracks(pl, &order), "set_playlist_tracks");
                     app.prefs.sort_col = Col::Num;
                     app.prefs.sort_asc = true;
                     app.save_prefs();

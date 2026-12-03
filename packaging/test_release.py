@@ -273,6 +273,7 @@ class ReleaseTests(unittest.TestCase):
             digest, name = line.split("  "); self.assertEqual(digest, package.sha256(assets / name))
         body = (self.output / "body.md").read_text()
         self.assertNotIn("MACOS-FIRST-LAUNCH.md", body)
+        self.assertNotIn("CDHash", body)
         self.assertIn(f"<!-- recordbox-release-source: {self.commit} -->", body)
         self.assertIn("Author: Example", body); self.assertIn("0.5.0", body)
         self.assertIn(self.log.rstrip(), body)
@@ -315,9 +316,47 @@ class ReleaseTests(unittest.TestCase):
             report["macos_bundle_signature"] = "ad-hoc"
             path.write_text(json.dumps(report))
 
+        # Historical signed smoke artifacts predate the executable identity.
+        self.stage(require_macos_ad_hoc_signature=True)
+        self.assertNotIn("CDHash", (self.output / "body.md").read_text())
+        self.output = self.root / "staged-identities"
+        for arch, cdhash in (("arm64", "1" * 40), ("x86_64", "2" * 40)):
+            path = self.report_path("macos", arch)
+            report = json.loads(path.read_text())
+            report.update(macos_cdhash=cdhash, macos_executable_sha256=hashlib.sha256(executable("macos", arch)).hexdigest())
+            path.write_text(json.dumps(report))
         self.stage(require_macos_ad_hoc_signature=True)
         body = (self.output / "body.md").read_text()
         self.assertIn("The Mac apps carry an ad-hoc bundle signature.", body)
+        self.assertIn(f"| arm64 | `{'1' * 40}` |", body)
+        self.assertIn(f"| x86_64 | `{'2' * 40}` |", body)
+        self.assertNotIn("CDHash", (self.output / "assets/SHA256SUMS").read_text())
+
+        # Repacking another executable and refreshing the archive digest still
+        # cannot reuse the former native signed-executable evidence.
+        def change_binary(entries):
+            for i, (member, data) in enumerate(entries):
+                if member.filename.endswith("/" + package.MACOS_ENTRYPOINT):
+                    entries[i] = (member, data + b"repacked")
+        self.change_zip(change_binary)
+        self.output = self.root / "wrong-identity"
+        with self.assertRaisesRegex(package.PackageError, "executable digest differs"):
+            self.stage(require_macos_ad_hoc_signature=True)
+
+    def test_new_signed_release_requires_a_valid_cdhash(self):
+        path = self.report_path()
+        report = json.loads(path.read_text())
+        report["macos_bundle_signature"] = "ad-hoc"
+        manifest = {"version": "0.9.17-rc.1", "target": report["target"], "distribution": package.MACOS_AD_HOC_DISTRIBUTION}
+        archive = self.packages / report["archive"]
+        for extra in ({}, {"macos_cdhash": "bad"}, {"macos_cdhash": ["a" * 40]}):
+            with self.subTest(extra=extra):
+                path.write_text(json.dumps(report | extra))
+                with self.assertRaisesRegex(package.PackageError, "no valid macOS executable CDHash"):
+                    release.verify_smoke(path.parent, archive, manifest, self.commit, "macos")
+        path.write_text(json.dumps(report | {"macos_cdhash": "a" * 40}))
+        with self.assertRaisesRegex(package.PackageError, "executable digest differs"):
+            release.verify_smoke(path.parent, archive, manifest, self.commit, "macos", macos_executable=archive)
 
     def test_verify_linux_vulkan_archive_against_tagged_shader_and_guide(self):
         shader = self.source / "app/src/stems/vulkan/linear.wgsl"

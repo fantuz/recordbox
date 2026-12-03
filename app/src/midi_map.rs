@@ -1176,6 +1176,11 @@ pub struct Jog {
     /// The message time up to which the last scratch speed stands for the platter's movement
     /// (its time plus its interval): after it, with nothing new, the record stands.
     until: f64,
+    /// The interval of the last message, which a message with the same timestamp shares.
+    last_dt: f64,
+    /// Counts and carried movement of the messages sharing the last timestamp (#61).
+    tie_counts: i32,
+    tie_carry: f64,
 }
 
 /// JogSearch (`DjController::ScanProcessor::processValueSearch` 0x101b5d174): every 200 ms at
@@ -1222,7 +1227,7 @@ impl Scan {
 
 impl Jog {
     pub fn new(cpr: f64) -> Jog {
-        Jog { cpr, bend_ratio: 1.5, rpm: 100.0 / 3.0, vinyl: true, spin_over: 3, state: 0, touched: false, last_t: None, last_speed: 0.0, slow_releases: 0, window: VecDeque::new(), carry: 0.0, until: 0.0 }
+        Jog { cpr, bend_ratio: 1.5, rpm: 100.0 / 3.0, vinyl: true, spin_over: 3, state: 0, touched: false, last_t: None, last_speed: 0.0, slow_releases: 0, window: VecDeque::new(), carry: 0.0, until: 0.0, last_dt: 56.0, tie_counts: 0, tie_carry: 0.0 }
     }
 
     /// Counts per millisecond to speed: 1.0 when the platter turns at its nominal rpm.
@@ -1247,6 +1252,8 @@ impl Jog {
             self.last_t = None;
             self.window.clear();
             self.carry = 0.0;
+            self.tie_counts = 0;
+            self.tie_carry = 0.0;
             self.last_speed = 0.0;
             // Vinyl on: the hand has the record. Vinyl off: a bend while the deck plays.
             self.state = if self.vinyl || !playing { 1 } else { 4 };
@@ -1280,24 +1287,37 @@ impl Jog {
     /// `setMidiInputMap` 0x101ece624) at `t_ms`. While the platter top is held (scratch) the
     /// record follows the counts; otherwise they bend. (`_row`: which row, kept for the log.)
     pub fn rotate(&mut self, delta: i32, t_ms: f64, _row: bool) -> JogOut {
-        // The time since the last message, 56 ms for the first one and at most
-        // (`AudioCallbackTimeStampProcessor2`). Messages sent at the same moment count as
-        // one millisecond apart.
+        // WinMM can give several packets one timestamp. They share the last interval.
+        // If the clock goes backwards, restart with the first-message interval and
+        // discard movement carried from the old clock.
+        let tie = self.last_t == Some(t_ms);
         let dt = match self.last_t {
+            Some(_) if tie => self.last_dt,
             Some(l) if t_ms > l => (t_ms - l).min(56.0),
-            Some(_) => 1.0,
+            Some(_) => {
+                self.window.clear();
+                self.carry = 0.0;
+                self.last_speed = 0.0;
+                56.0
+            }
             None => 56.0,
         };
         self.last_t = Some(t_ms);
+        self.last_dt = dt;
         if self.state == 1 {
-            // `ScratchProcessor::processValue` 0x101b501cc: speed = k x counts / ms; above
-            // 25 it is "illegal" and dropped; the speed sent is held to +-8 and the rest
-            // carried to the next message.
-            let raw = self.k() * delta as f64 / dt;
-            if raw.abs() > 25.0 {
+            if !tie {
+                self.tie_counts = 0;
+                self.tie_carry = self.carry;
+            }
+            // Reject individual spikes. Several valid packets sharing a timestamp can
+            // exceed that threshold together, so send their movement through the 8x cap.
+            let k = self.k();
+            if (k * f64::from(delta) / dt).abs() > 25.0 {
                 return JogOut::Nothing;
             }
-            let mut speed = raw + self.carry / dt;
+            self.tie_counts = self.tie_counts.saturating_add(delta);
+            let raw = k * f64::from(self.tie_counts) / dt;
+            let mut speed = raw + self.tie_carry / dt;
             self.carry = 0.0;
             if speed.abs() > 8.0 {
                 // One observed packet interval may spill over at the cap. A
@@ -1635,6 +1655,57 @@ mod tests {
         out.kind = Kind::Indicator;
         out.code = 0xe001;
         assert_eq!(named_messages(&out, 42), Some(([0xe0, 1, 42], None)));
+    }
+
+    #[test]
+    fn counts_sharing_a_millisecond_move_the_record_as_one_message() {
+        // 2.5 ms of music per count. One message of 6 counts 10 ms after the last ...
+        let mut single = Jog::new(720.0);
+        single.touch(true, true);
+        single.rotate(2, 0.0, true);
+        let one = single.rotate(6, 10.0, true);
+        // ... is the same movement as 2 + 4 counts that WinMM stamps with the same millisecond.
+        let mut tied = Jog::new(720.0);
+        tied.touch(true, true);
+        tied.rotate(2, 0.0, true);
+        tied.rotate(2, 10.0, true);
+        assert_eq!(tied.rotate(4, 10.0, true), one);
+        assert_eq!(one, JogOut::Scratch(1.5));
+        assert_eq!(tied.idle_deadline_ms(), single.idle_deadline_ms());
+        // The next interval starts from the shared timestamp.
+        assert_eq!(tied.rotate(4, 20.0, true), single.rotate(4, 20.0, true));
+    }
+
+    #[test]
+    fn valid_fast_packets_share_a_timestamp_without_losing_counts() {
+        let mut jog = Jog::new(720.0); // 2.5 milliseconds of music per count.
+        jog.touch(true, true);
+        jog.rotate(1, 0.0, true);
+        assert_eq!(jog.rotate(6, 1.0, true), JogOut::Scratch(8.0));
+        // A bad packet must neither add movement nor erase movement already accepted.
+        assert_eq!(jog.rotate(11, 1.0, true), JogOut::Nothing);
+        assert_eq!(jog.rotate(6, 1.0, true), JogOut::Scratch(8.0));
+        assert_eq!(jog.idle_deadline_ms(), Some(2.0));
+        assert_eq!(jog.idle(2.0), JogOut::Scratch(8.0));
+        // Both valid packets account for 30 ms of music, 8 in the initial interval.
+        assert_eq!(jog.idle_deadline_ms(), Some(2.0 + 22.0 / 8.0));
+    }
+
+    #[test]
+    fn backwards_jog_timestamp_restarts_the_interval_and_deadline() {
+        let mut jog = Jog::new(720.0);
+        jog.touch(true, true);
+        jog.rotate(1, 100_000.0, true);
+        assert_eq!(jog.rotate(6, 100_001.0, true), JogOut::Scratch(8.0));
+        assert_eq!(jog.rotate(2, 1.0, true), JogOut::Scratch(5.0 / 56.0));
+        assert_eq!(jog.idle_deadline_ms(), Some(57.0));
+        assert_eq!(jog.rotate(1, 2.0, true), JogOut::Scratch(2.5));
+        assert_eq!(jog.idle_deadline_ms(), Some(3.0));
+
+        let mut jog = Jog::new(720.0);
+        assert_ne!(jog.rotate(30, 100_000.0, false), JogOut::Bend(0.0));
+        assert_eq!(jog.rotate(1, 1.0, false), JogOut::Bend(0.0));
+        assert_eq!(jog.idle_deadline_ms(), Some(61.0));
     }
 
     #[test]

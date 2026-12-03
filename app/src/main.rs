@@ -120,6 +120,10 @@ mod stems;
 mod stem_export;
 mod ui_stem_export;
 mod smart;
+mod search;
+mod watch;
+mod tagwrite;
+mod planner;
 mod playlist_art;
 mod theme;
 mod traffic;
@@ -427,6 +431,8 @@ impl eframe::App for Gui {
             }};
         }
         step!(app.poll_import());
+        step!(crate::watch::poll(app));
+        step!(crate::tagwrite::poll(app));
         step!("app.poll_analysis()", app.poll_analysis(analysis_saves.as_mut()));
         step!(app.poll_match_enrichment());
         step!(app.poll_load());
@@ -577,6 +583,10 @@ impl eframe::App for Gui {
         // A naturally completed recording can remove the close guard during this frame.
         if !self.shutdown.show_write_wait(app, ctx) {
             self.shutdown.begin(app, ctx);
+        }
+        // Library writes that failed this frame: one message per kind of write (#65).
+        if let Some(message) = crate::db::take_write_error() {
+            app.toast_err(message);
         }
         ui_feel::end_frame(app, ctx);
         if let Some(analysis_saves) = analysis_saves {

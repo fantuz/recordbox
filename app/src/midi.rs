@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) mod trace;
@@ -359,6 +359,9 @@ pub enum Stub {
     SlicerCapture,
     Reverse,
     SlipReverse,
+    /// The DIRECTION lever (`DirectionFwdRev`, `DirectionSlipRev`): reverse while it is out of
+    /// FWD, as slip reverse when `true`; back to forward when it returns.
+    Direction(bool),
     /// Vinyl mode on / off (the jog's own vinyl switch follows it here already).
     Vinyl,
     VinylBrake(u8),
@@ -577,6 +580,8 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "Quantize", "Quantize", b, true, A::Quantize);
     add(t, "", "Reverse", "Reverse", b, true, A::Stub(Stub::Reverse));
     add(t, "", "SlipReverse", "SlipReverse", b, true, A::Stub(Stub::SlipReverse));
+    add(t, "", "Direction Reverse", "DirectionFwdRev", b, true, A::Stub(Stub::Direction(false)));
+    add(t, "", "Direction Slip Reverse", "DirectionSlipRev", b, true, A::Stub(Stub::Direction(true)));
     add(t, "", "Vinyl", "Vinyl", b, true, A::Stub(Stub::Vinyl));
     add(t, "", "Instinct P8 Scratch", "HerculesScratch", b, false, A::HerculesScratch);
     add(t, "", "VinylBrakeSpeed LeftDeck", "VinylAdjustBrake.Left", k7, false, A::Stub(Stub::VinylBrake(0)));
@@ -1355,7 +1360,7 @@ impl Device {
         out.link = ports::FeedbackLink::Idle;
     }
 
-    fn follow_output(self: &Arc<Self>, desired: Option<(&ports::Endpoint, &midir::MidiOutputPort)>, claims: &mut ports::OutputClaims) {
+    fn follow_output(self: &Arc<Self>, desired: Option<(&ports::Endpoint, &midir::MidiOutputPort)>, scan: &mut ports::ScanState) {
         {
             let mut out = self.out.lock();
             if out.link.retire_if_changed(desired.map(|(key, _)| key)) {
@@ -1366,9 +1371,21 @@ impl Device {
             if !matches!(out.link, ports::FeedbackLink::Idle) { return; }
         }
         let Some((key, port)) = desired else { return };
-        let Some(lease) = claims.acquire(key) else { return };
-        let Ok(output) = midir::MidiOutput::new("recordbox") else { return };
-        let Ok(mut conn) = output.connect(port, "recordbox-out") else { return };
+        if !scan.output_retries.ready(key, Instant::now()) { return; }
+        let Some(lease) = scan.outputs.acquire(key) else { return };
+        let connection = midir::MidiOutput::new("recordbox")
+            .map_err(|error| error.to_string())
+            .and_then(|output| output.connect(port, "recordbox-out").map_err(|error| error.to_string()));
+        let mut conn = match connection {
+            Ok(conn) => conn,
+            Err(error) => {
+                if scan.output_retries.failed(key.clone(), Instant::now()) {
+                    trace::record(|| format!("PORT [{}] feedback destination [{}] could not open: {error}; retrying",
+                        self.name, key.name));
+                }
+                return;
+            }
+        };
         self.seed_output(key.clone());
         let device = self.clone();
         let thread = std::thread::Builder::new().name(format!("midi-out {}", self.name)).spawn(move || {
@@ -1378,8 +1395,11 @@ impl Device {
         });
         if let Err(error) = thread {
             self.output_closed();
-            trace::record(|| format!("PORT [{}] feedback worker unavailable: {error}", self.name));
+            if scan.output_retries.failed(key.clone(), Instant::now()) {
+                trace::record(|| format!("PORT [{}] feedback worker unavailable: {error}; retrying", self.name));
+            }
         } else {
+            scan.output_retries.clear(key);
             trace::record(|| format!("PORT [{}] feedback destination [{}] id {}", self.name, key.name, key.id));
         }
     }
@@ -1541,6 +1561,7 @@ pub struct Hub {
     routing: Mutex<Routing>,
     paused_input_names: Mutex<Vec<String>>,
     scan_ports: Mutex<ports::ScanState>,
+    port_scan_requests: OnceLock<crossbeam_channel::Sender<()>>,
     mode_epoch: Arc<AtomicU64>,
     pub devices: Mutex<Vec<Arc<Device>>>,
     pub decks: [Arc<Mutex<PlayState>>; 4],
@@ -1607,6 +1628,7 @@ impl Hub {
             routing: Mutex::new(Routing::default()),
             paused_input_names: Default::default(),
             scan_ports: Default::default(),
+            port_scan_requests: Default::default(),
             mode_epoch: Arc::default(),
             devices: Mutex::new(vec![]),
             decks,
@@ -1741,10 +1763,22 @@ impl Hub {
         self.write_override(&dev.name, text.as_bytes())
     }
 
-    /// Look at the MIDI ports: connect controllers that appeared, drop those that left.
-    pub fn scan(self: &Arc<Self>) {
+    /// Ask the scanner to try unavailable endpoints immediately without waiting for the driver.
+    pub(crate) fn retry_midi_ports(&self) {
+        if let Some(requests) = self.port_scan_requests.get() {
+            let _ = requests.try_send(());
+        }
+    }
+
+    /// Connect controllers that appeared and drop those that left.
+    fn scan(self: &Arc<Self>, retry_now: bool) {
         // One inventory at a time, including ownership of destinations on retiring devices.
         let Some(mut scan) = self.scan_ports.try_lock() else { return };
+        if retry_now {
+            let now = Instant::now();
+            scan.input_retries.allow_now(now);
+            scan.output_retries.allow_now(now);
+        }
         let Ok(mut input) = midir::MidiInput::new("recordbox") else { return };
         input.ignore(midir::Ignore::None);
         let ignore = self.ignore.lock().clone();
@@ -1756,7 +1790,7 @@ impl Hub {
         }).collect();
         let visible = ports::Inputs::inspect(ports.iter().filter(|(name, _, _)| ports::allowed_input(name, &ignore, only.as_deref()))
             .map(|(name, id, _)| (name.as_str(), id.as_str())));
-        scan.retries.update_visible(&visible);
+        scan.input_retries.retain(|key| visible.contains(&key.name, &key.id));
         // Exclude MIDI Learn only while publishing the input identity change.
         // Opening or closing a driver and reading the CSVs can take much longer.
         let (mut changed, gone) = {
@@ -1785,21 +1819,20 @@ impl Hub {
                 continue;
             }
             let endpoint = ports::Endpoint { name: name.clone(), id: id.clone() };
-            if !scan.retries.ready(&endpoint, Instant::now()) {
+            if !scan.input_retries.ready(&endpoint, Instant::now()) {
                 continue;
             }
             match self.connect(name, id.clone(), port) {
                 Ok(device) => {
-                    scan.retries.clear(&endpoint);
+                    scan.input_retries.clear(&endpoint);
                     opened.push(device);
                     changed = true;
                 }
-                Err(ports::OpenInputError::Busy) => {
-                    if scan.retries.busy(endpoint, Instant::now()) {
-                        trace::record(|| format!("PORT [{name}] input busy (id {id}); retrying"));
+                Err(error) => {
+                    if scan.input_retries.failed(endpoint, Instant::now()) {
+                        trace::record(|| format!("PORT [{name}] input could not open (id {id}): {error}; retrying"));
                     }
                 }
-                Err(ports::OpenInputError::Unavailable) => scan.retries.clear(&endpoint),
             }
         }
         if changed {
@@ -1811,16 +1844,18 @@ impl Hub {
             if let Ok(output) = midir::MidiOutput::new("recordbox") {
                 let outputs: Vec<_> = output.ports().into_iter().filter_map(|p|
                     Some((ports::Endpoint { name: output.port_name(&p).ok()?, id: p.id() }, p))).collect();
+                scan.output_retries.retain(|key| outputs.iter().any(|(visible, _)| visible == key));
                 let names = outputs.iter().map(|(key, _)| key.name.clone()).collect::<Vec<_>>();
                 let pairs = ports::paired_outputs(&inputs, &names);
                 for device in devices {
                     let target = inputs.iter().position(|n| n == &device.name).and_then(|i| pairs[i])
                         .map(|i| (&outputs[i].0, &outputs[i].1));
-                    device.follow_output(target, &mut scan.outputs);
+                    device.follow_output(target, &mut scan);
                 }
             }
         } else {
-            for device in devices { device.follow_output(None, &mut scan.outputs); }
+            scan.output_retries.retain(|_| false);
+            for device in devices { device.follow_output(None, &mut scan); }
         }
         for dev in opened {
             let summary = dev.mapping_summary();
@@ -1830,13 +1865,13 @@ impl Hub {
         }
     }
 
-    fn connect(self: &Arc<Self>, name: &str, input_id: String, port: &midir::MidiInputPort) -> Result<Arc<Device>, ports::OpenInputError> {
+    fn connect(self: &Arc<Self>, name: &str, input_id: String, port: &midir::MidiInputPort) -> Result<Arc<Device>, String> {
         // Open before reading mapping files. A busy port may remain visible indefinitely.
         let (tx, rx) = crossbeam_channel::unbounded();
         let accepting = Arc::new(std::sync::OnceLock::<Arc<AtomicU64>>::new());
         let callback_epoch = accepting.clone();
         let mode_epoch = self.mode_epoch.clone();
-        let mut input = midir::MidiInput::new("recordbox").map_err(|_| ports::OpenInputError::Unavailable)?;
+        let mut input = midir::MidiInput::new("recordbox").map_err(|error| error.to_string())?;
         input.ignore(midir::Ignore::None);
         let conn = input.connect(port, "recordbox-in", move |t, msg, _| {
             // The driver can call back during mapping I/O. Start delivery when the
@@ -1846,13 +1881,13 @@ impl Hub {
             if let &[status @ 0x80..=0xef, data1, data2] = msg {
                 let _ = tx.send((t, [status, data1, data2], mode_epoch.load(Relaxed), device_epoch.load(Relaxed)));
             }
-        }, ()).map_err(|error| ports::OpenInputError::from_driver(error.kind()))?;
+        }, ()).map_err(|error| error.to_string())?;
         let (map, source) = self.load_map_source(name);
         let dev = Device::mapped(name, input_id, map, source.factory.is_some(), Some(source));
         *dev.in_conn.lock() = Some(conn);
         let (h, d) = (self.clone(), dev.clone());
         std::thread::Builder::new().name(format!("midi-in {name}")).spawn(move || h.run_input(d, rx))
-            .map_err(|_| ports::OpenInputError::Unavailable)?;
+            .map_err(|error| error.to_string())?;
         self.devices.lock().push(dev.clone());
         let _ = accepting.set(dev.input_epoch.clone());
         Ok(dev)
@@ -2597,12 +2632,22 @@ fn start(app: &mut App) {
     // notices of devices coming and going.
     app.midi._keeper = midir::MidiInput::new("recordbox").ok();
     let h = Arc::downgrade(&hub);
-    let _ = std::thread::Builder::new().name("midi-ports".into()).spawn(move || loop {
-        let Some(hub) = h.upgrade() else { return };
-        hub.scan();
-        drop(hub);
-        std::thread::sleep(Duration::from_millis(1000));
+    let (requests, wait) = crossbeam_channel::bounded(1);
+    let scanner = std::thread::Builder::new().name("midi-ports".into()).spawn(move || {
+        let mut retry_now = false;
+        while let Some(hub) = h.upgrade() {
+            hub.scan(retry_now);
+            drop(hub);
+            retry_now = match wait.recv_timeout(Duration::from_secs(1)) {
+                Ok(()) => true,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => false,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            };
+        }
     });
+    if scanner.is_ok() {
+        let _ = hub.port_scan_requests.set(requests);
+    }
     // While the window draws no frames (hidden, minimised: macOS sends it no redraws), the
     // lights that follow the engine are kept going from here, every 50 ms.
     let w = Arc::downgrade(&hub);
@@ -4136,6 +4181,26 @@ pub fn stub(app: &mut App, hub: &Arc<Hub>, s: Stub, deck: u8, val: Val) {
                 note(app, format!("SlipReverse {} deck {}", if press { "on" } else { "off" }, deck + 1));
             }
         }
+        // The DIRECTION lever reports where it is, not a toggle: moving it out of FWD turns
+        // reverse on (unless the REVERSE button already did), returning it turns reverse off
+        // and drops a reverse still waiting for its quantized beat (#71).
+        Stub::Direction(slip) => {
+            if press {
+                app.with_deck(deck, |a| {
+                    if !a.reversed() {
+                        a.reverse_toggle(slip);
+                    }
+                });
+            } else if release {
+                app.with_deck(deck, |a| {
+                    a.wiring.reverse_at[(a.px.active as usize).min(3)] = None;
+                    a.reverse_off();
+                });
+            }
+            if press || release {
+                note(app, format!("Direction {} {} deck {}", if slip { "slip reverse" } else { "reverse" }, if press { "on" } else { "off" }, deck + 1));
+            }
+        }
         // Vinyl mode: the jog's switch follows already; the deck's VINYL button should too.
         Stub::Vinyl => {
             if press {
@@ -4858,13 +4923,13 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
             s.decks[0].assign = 1;
             s.decks[1].assign = 2;
         }
-        hub.scan();
+        hub.scan(false);
         let dev = hub.device(&name).expect("the virtual controller is found by its port name");
         assert!(dev.has_output() && !dev.factory && !dev.needs_auth);
         assert_eq!(dev.interval_ms.load(Relaxed), 2);
         assert!(matches!(rx.try_recv(), Ok(UiEvent::Ports { .. })));
         // A second scan does not connect it twice.
-        hub.scan();
+        hub.scan(false);
         assert_eq!(hub.devices.lock().iter().filter(|d| d.name == name).count(), 1);
         assert_eq!(hub.devices.lock().len(), 1, "no other port was opened");
 
@@ -5015,7 +5080,7 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
         // Losing only the feedback port must preserve the input, its Learn state and mapping.
         drop(_ctl_in);
         wait("the old feedback destination to close", || {
-            hub.scan();
+            hub.scan(false);
             !dev.has_output()
         });
         let replacement_leds = Arc::new(Mutex::new(Vec::new()));
@@ -5024,7 +5089,7 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
             &name, move |_, bytes, _| sink.lock().push(bytes.to_vec()), ()
         ).unwrap();
         wait("the replacement feedback destination", || {
-            hub.scan();
+            hub.scan(false);
             dev.has_output()
         });
         assert!(Arc::ptr_eq(&dev, &hub.device(&name).unwrap()));
@@ -5037,7 +5102,7 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
         drop(ctl_out);
         drop(replacement);
         wait("the device to go", || {
-            hub.scan();
+            hub.scan(false);
             hub.devices.lock().is_empty()
         });
         assert!(!dev.alive.load(Relaxed));

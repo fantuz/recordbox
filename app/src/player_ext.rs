@@ -778,12 +778,13 @@ impl App {
         for n in 0..count {
             let index = usize::from(n);
             let deck = self.deck_of(n);
-            let position = {
+            // While the output renders, its last record answers without the deck lock (#60).
+            let (position, can_take_over) = self.player.deck_reading(index).unwrap_or_else(|| {
                 let state = self.player.decks[index].lock();
-                eligible[index] = may_handover && state.playing && state.search == 0.0
-                    && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse && deck.beats.len() >= 2;
-                state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr))
-            };
+                let can = state.playing && state.search == 0.0 && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse;
+                (state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr)), can)
+            });
+            eligible[index] = may_handover && can_take_over && deck.beats.len() >= 2;
             let track = deck.track.and_then(|id| self.track(id));
             bpms[index] = if deck.beats.is_empty() { track.map_or(0.0, |track| track.bpm) } else { bpm_at(&deck.beats, position) };
             keys_at_deck[index] = track.map_or(-1, |track| track.key);

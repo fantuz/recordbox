@@ -333,6 +333,12 @@ pub struct LibExt {
     pub matches: HashMap<i64, Vec<i64>>,
     pub cleanup: Option<crate::collection_cleanup::ui::Review>,
     pub missing_open: bool,
+    /// Library > Watch Folders (#83).
+    pub watch: crate::watch::WatchState,
+    /// Tag write-back worker (#84).
+    pub tag_writer: crate::tagwrite::TagWriter,
+    /// Plan Mix Order preview (#85).
+    pub mix_plan: Option<crate::planner::Plan>,
     pub missing_sel: HashSet<i64>,
     /// Folder of a file just relocated by hand: offer to look there for the other missing files.
     pub reloc_offer: Option<PathBuf>,
@@ -390,6 +396,9 @@ impl Default for LibExt {
             matches: HashMap::new(),
             cleanup: None,
             missing_open: false,
+            watch: Default::default(),
+            tag_writer: Default::default(),
+            mix_plan: None,
             missing_sel: HashSet::new(),
             reloc_offer: None,
             clipboard: vec![],
@@ -593,6 +602,7 @@ impl App {
         }
         let alnum = self.prefs.key_alnum;
         let mut ok = true;
+        let mut written = Vec::new();
         for id in ids {
             let Some(mut t) = self.track(*id).cloned() else { continue };
             if edit_text(&t, col, alnum) == text.trim() {
@@ -614,6 +624,7 @@ impl App {
                         *slot = t;
                     }
                     self.save_track(*id);
+                    written.push(*id);
                     if col == Col::Bpm {
                         // The grid follows the typed tempo from its first beat.
                         if let Some(g) = self.db.grid(*id).filter(|g| !g.is_empty()) {
@@ -622,13 +633,14 @@ impl App {
                             if self.deck.track == Some(*id) {
                                 self.set_deck_grid(ng, true);
                             } else {
-                                let _ = self.db.save_grid(*id, &ng);
+                                crate::db::logged(self.db.save_grid(*id, &ng), "save_grid");
                             }
                         }
                     }
                 }
             }
         }
+        crate::tagwrite::after_edit(self, &written, &[col]);
         ok
     }
 
@@ -687,7 +699,7 @@ impl App {
             }
             return false;
         };
-        let _ = self.db.set_playlist_tracks(pl, &next);
+        crate::db::logged(self.db.set_playlist_tracks(pl, &next), "set_playlist_tracks");
         self.prefs.sort_col = Col::Num;
         self.prefs.sort_asc = true;
         self.save_prefs();
@@ -707,7 +719,7 @@ impl App {
         }
         let kids: Vec<(i64, String)> = self.nodes.iter().filter(|n| n.parent == parent).map(|n| (n.id, n.name.clone())).collect();
         for (i, id) in sorted_by_name(&kids).into_iter().enumerate() {
-            let _ = self.db.set_node_seq(id, i as i64);
+            crate::db::logged(self.db.set_node_seq(id, i as i64), "set_node_seq");
         }
         self.reload_playlists();
     }
@@ -832,7 +844,7 @@ impl App {
         let name = unique_name(&path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled Playlist".into()), &taken);
         let id = self.db.create_node(parent, &name, NodeKind::Playlist, None).ok()?;
         let now: Vec<i64> = order.iter().filter_map(|k| have.get(k).copied()).collect();
-        let _ = self.db.set_playlist_tracks(id, &now);
+        crate::db::logged(self.db.set_playlist_tracks(id, &now), "set_playlist_tracks");
         self.reload_playlists();
         if parent > 0 {
             self.expanded.insert(parent);
@@ -866,7 +878,7 @@ impl App {
                 Some(id) => id.parse::<i64>().ok().filter(|id| self.index.contains_key(id)),
                 None => self.db.track_by_path(k),
             }).collect();
-            let _ = self.db.set_playlist_tracks(pl, &ids);
+            crate::db::logged(self.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
         }
         self.reload_playlists();
     }
@@ -961,7 +973,7 @@ impl App {
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
         let now = chrono::Local::now().timestamp();
         if let Ok(h) = self.db.history_for_date(&date) {
-            let _ = self.db.history_add(h, track, now);
+            crate::db::logged(self.db.history_add(h, track, now), "history_add");
             if self.view == View::History(h) {
                 self.list_dirty = true;
             }
@@ -979,13 +991,13 @@ impl App {
         let tracks = self.db.history_tracks(history).unwrap_or_default();
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
         let id = self.db.create_node(0, &unique_name(&name, &taken), NodeKind::Playlist, None).ok()?;
-        let _ = self.db.set_playlist_tracks(id, &tracks);
+        crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
         self.reload_playlists();
         self.toast(format!("Saved \"{name}\" as a playlist."));
         Some(id)
     }
     pub fn history_delete(&mut self, history: i64) {
-        let _ = self.db.history_delete(history);
+        crate::db::logged(self.db.history_delete(history), "history_delete");
         if self.view == View::History(history) {
             self.set_view(View::History(0));
         }
@@ -993,14 +1005,14 @@ impl App {
     }
     /// "Clear History": delete every history.
     pub fn history_clear_all(&mut self) {
-        let _ = self.db.history_delete_all();
+        crate::db::logged(self.db.history_delete_all(), "history_delete_all");
         if matches!(self.view, View::History(_)) {
             self.set_view(View::History(0));
         }
         self.ext.histories = vec![];
     }
     pub fn history_remove_tracks(&mut self, history: i64, tracks: &[i64]) {
-        let _ = self.db.history_remove_tracks(history, tracks);
+        crate::db::logged(self.db.history_remove_tracks(history, tracks), "history_remove_tracks");
         self.ext.histories = self.db.histories().unwrap_or_default();
         self.list_dirty = true;
     }
@@ -1022,7 +1034,7 @@ impl App {
             Some(p) => p,
             None => self.db.create_node(folder, &name, NodeKind::Playlist, None).ok()?,
         };
-        let _ = self.db.set_playlist_tracks(pl, &ids);
+        crate::db::logged(self.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
         self.reload_playlists();
         self.toast(format!("Imported \"{}\" ({} of {} tracks are in the collection).", h.name, ids.len(), h.entries.len()));
         Some(pl)
@@ -1056,7 +1068,7 @@ impl App {
         self.set_tag_list(vec![]);
     }
     fn set_tag_list(&mut self, list: Vec<i64>) {
-        let _ = self.db.set_tag_list(&list);
+        crate::db::logged(self.db.set_tag_list(&list), "set_tag_list");
         self.ext.tag_set = list.iter().copied().collect();
         self.ext.tag_list = list;
         if self.view == View::TagList {
@@ -1071,7 +1083,7 @@ impl App {
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
         let id = self.db.create_node(0, &unique_name("Tag List", &taken), NodeKind::Playlist, None).ok()?;
         let list = self.ext.tag_list.clone();
-        let _ = self.db.set_playlist_tracks(id, &list);
+        crate::db::logged(self.db.set_playlist_tracks(id, &list), "set_playlist_tracks");
         self.reload_playlists();
         self.dialogs.rename = Some((id, self.node(id).map(|n| n.name.clone()).unwrap_or_default()));
         self.side = SideMode::Playlists;
@@ -1090,7 +1102,7 @@ impl App {
         if a == b {
             return;
         }
-        let _ = self.db.set_match(a, b, on);
+        crate::db::logged(self.db.set_match(a, b, on), "set_match");
         self.ext.matches = self.db.track_matches().unwrap_or_default();
         if matches!(self.view, View::Matching | View::Related) {
             self.list_dirty = true;
@@ -1237,7 +1249,7 @@ impl App {
         for (k, t) in ids.iter().enumerate() {
             cur.insert(at + k, *t);
         }
-        let _ = self.db.set_playlist_tracks(pl, &cur);
+        crate::db::logged(self.db.set_playlist_tracks(pl, &cur), "set_playlist_tracks");
         self.reload_playlists();
     }
     pub fn can_paste(&self) -> bool {
@@ -1302,7 +1314,7 @@ impl App {
         let name = self.prefs.related_lists.get(self.prefs.related_sel).map(|l| l.name.clone()).unwrap_or_else(|| "Related Tracks".into());
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
         let id = self.db.create_node(0, &unique_name(&name, &taken), NodeKind::Playlist, None).ok()?;
-        let _ = self.db.set_playlist_tracks(id, &tracks);
+        crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
         self.reload_playlists();
         Some(id)
     }
@@ -1436,11 +1448,11 @@ impl App {
                 let id = app.db.create_node(parent, &name, NodeKind::Playlist, None).ok()?;
                 if lib.xml.is_some() {
                     let ids: Vec<i64> = n.tracks.iter().filter_map(|i| xml_ids.get(i).copied()).collect();
-                    let _ = app.db.set_playlist_tracks(id, &ids);
+                    crate::db::logged(app.db.set_playlist_tracks(id, &ids), "set_playlist_tracks");
                 } else {
                     let order: Vec<String> = n.tracks.iter().map(|i| lib.tracks[*i].path.clone()).collect();
                     let now: Vec<i64> = order.iter().filter_map(|p| app.db.track_by_path(p)).collect();
-                    let _ = app.db.set_playlist_tracks(id, &now);
+                    crate::db::logged(app.db.set_playlist_tracks(id, &now), "set_playlist_tracks");
                     pending.push((id, order));
                 }
                 Some(id)
@@ -1488,10 +1500,10 @@ impl App {
             let Ok(id) = self.db.insert_track(&t) else { continue };
             added += 1;
             if let Some(g) = &xt.grid {
-                let _ = self.db.save_grid(id, g);
+                crate::db::logged(self.db.save_grid(id, g), "save_grid");
             }
             if !xt.cues.is_empty() {
-                let _ = self.db.replace_cues(id, &xt.cues);
+                crate::db::logged(self.db.replace_cues(id, &xt.cues), "replace_cues");
             }
             let mut extra = xt.extra.clone();
             extra.grid_fp = crate::importer::grid_fingerprint(&self.db.grid(id));
@@ -1502,10 +1514,10 @@ impl App {
             if xt.cues.is_empty() {
                 extra.marks.clear();
             }
-            let _ = self.db.set_xml_extra(id, &extra);
+            crate::db::logged(self.db.set_xml_extra(id, &extra), "set_xml_extra");
             ids.push(id);
         }
-        let _ = self.db.conn.execute_batch("COMMIT");
+        crate::db::logged(self.db.conn.execute_batch("COMMIT"), "commit");
         if added > 0 {
             self.reload_all();
             if self.prefs.auto_analysis {
@@ -1653,7 +1665,7 @@ pub fn shot_view(app: &mut App, name: &str) {
         }
         let p = app.db.create_node(0, "Warm Up", NodeKind::Playlist, None).unwrap_or(0);
         let ids: Vec<i64> = app.tracks.iter().take(12).map(|t| t.id).collect();
-        let _ = app.db.set_playlist_tracks(p, &ids);
+        crate::db::logged(app.db.set_playlist_tracks(p, &ids), "set_playlist_tracks");
         app.reload_playlists();
         p
     };
@@ -1697,7 +1709,7 @@ pub fn shot_view(app: &mut App, name: &str) {
             }
             if let Ok(h) = app.db.history_for_date("2026-10-03") {
                 for id in some_tracks(app, 2) {
-                    let _ = app.db.history_add(h, id, 0);
+                    crate::db::logged(app.db.history_add(h, id, 0), "history_add");
                 }
             }
             app.ext.histories = app.db.histories().unwrap_or_default();
@@ -1724,6 +1736,18 @@ pub fn shot_view(app: &mut App, name: &str) {
             app.shortcut_add(p);
             app.side = SideMode::Playlists;
             app.set_view(View::Playlist(p));
+        }
+        // Plan Mix Order's preview on the largest playlist (#85).
+        "mixplan" => {
+            let p = ensure_playlist(app);
+            app.side = SideMode::Playlists;
+            app.set_view(View::Playlist(p));
+            crate::planner::open(app, p);
+        }
+        // A field query in the browser search box (#82); PREPDECK_SHOT_QUERY sets it.
+        "query" => {
+            app.search = std::env::var("PREPDECK_SHOT_QUERY").unwrap_or_else(|_| "bpm:118-126 key:~8A".into());
+            app.list_dirty = true;
         }
         "treesearch" => {
             ensure_playlist(app);
@@ -1848,7 +1872,7 @@ pub fn shot_view(app: &mut App, name: &str) {
             let kids = |app: &App| -> Vec<String> { app.nodes.iter().filter(|n| n.parent == folder).map(|n| n.name.clone()).collect() };
             let before = kids(app);
             let last = app.nodes.iter().filter(|n| n.parent == folder).last().map(|n| n.id).unwrap_or(0);
-            let _ = app.db.rename_node(last, "Aardvark");
+            crate::db::logged(app.db.rename_node(last, "Aardvark"), "rename_node");
             app.reload_playlists();
             app.sort_node_children(folder);
             eprintln!("libcheck sort items: {before:?} -> {:?}", kids(app));
@@ -1908,9 +1932,9 @@ pub fn shot_view(app: &mut App, name: &str) {
             if let Some(f) = app.nodes.iter().find(|n| n.parent == 0 && n.kind == NodeKind::Folder && n.name == "rekordbox").map(|n| n.id) {
                 let kids: Vec<i64> = app.nodes.iter().filter(|n| n.parent == f).map(|n| n.id).collect();
                 for (i, k) in kids.iter().enumerate() {
-                    let _ = app.db.move_node(*k, 0, i as i64);
+                    crate::db::logged(app.db.move_node(*k, 0, i as i64), "move_node");
                 }
-                let _ = app.db.delete_node(f);
+                crate::db::logged(app.db.delete_node(f), "delete_node");
                 app.reload_playlists();
             }
         }
@@ -1947,7 +1971,7 @@ pub fn shot_view(app: &mut App, name: &str) {
             // the tracks that have cues, press [Start], and report the tendency.
             if let Some(pl) = app.cue_playlist() {
                 let ids: Vec<i64> = app.tracks.iter().filter(|t| t.analyzed == 1 && app.cue_counts.get(&t.id).map(|c| c.0 + c.1 > 0).unwrap_or(false)).take(40).map(|t| t.id).collect();
-                let _ = app.db.set_playlist_tracks(pl, &ids);
+                crate::db::logged(app.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
                 app.reload_playlists();
                 app.cue_analysis_start();
                 eprintln!("cue analysis: {} tracks registered, tendency {:?}", ids.len(), app.prefs.bx.cue_tendency);

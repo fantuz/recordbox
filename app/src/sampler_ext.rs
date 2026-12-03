@@ -367,7 +367,7 @@ impl App {
             },
         };
         // (The pattern starts on its first frame at the sampler's tempo: that is its grid.)
-        let _ = self.db.save_grid(id, &crate::model::BeatGrid::constant(0.0, bpm as f64, 1));
+        crate::db::logged(self.db.save_grid(id, &crate::model::BeatGrid::constant(0.0, bpm as f64, 1)), "save_grid");
         self.reload_tracks();
         self.with_deck(deck, |a| a.load_track_here(id));
         // "Load the sequence and automatically play.": once the deck has read the file.

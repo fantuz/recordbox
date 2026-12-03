@@ -120,7 +120,7 @@ pub fn mytag_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                 app.dialogs.rename_tag = Some((c.id, n.clone()));
                 if done {
                     if !n.trim().is_empty() {
-                        let _ = app.db.rename_mytag(c.id, n.trim());
+                        crate::db::logged(app.db.rename_mytag(c.id, n.trim()), "rename_mytag");
                     }
                     app.dialogs.rename_tag = None;
                     app.reload_tags();
@@ -142,7 +142,7 @@ pub fn mytag_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                     ui.close_menu();
                 }
                 if ui.button("Delete").clicked() {
-                    let _ = app.db.delete_mytag(cc.id);
+                    crate::db::logged(app.db.delete_mytag(cc.id), "delete_mytag");
                     app.reload_tags();
                     ui.close_menu();
                 }
@@ -175,7 +175,7 @@ pub fn mytag_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                     app.dialogs.rename_tag = Some((tg.id, n.clone()));
                     if done {
                         if !n.trim().is_empty() {
-                            let _ = app.db.rename_mytag(tg.id, n.trim());
+                            crate::db::logged(app.db.rename_mytag(tg.id, n.trim()), "rename_mytag");
                         }
                         app.dialogs.rename_tag = None;
                         app.reload_tags();
@@ -226,7 +226,7 @@ pub fn mytag_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                         ui.close_menu();
                     }
                     if ui.button("Delete").clicked() {
-                        let _ = app.db.delete_mytag(t2.id);
+                        crate::db::logged(app.db.delete_mytag(t2.id), "delete_mytag");
                         app.reload_tags();
                         ui.close_menu();
                     }
@@ -241,7 +241,7 @@ pub fn mytag_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                 app.dialogs.new_tag = Some((c.id, n.clone()));
                 if done {
                     if !n.trim().is_empty() {
-                        let _ = app.db.add_mytag(c.id, n.trim());
+                        crate::db::logged(app.db.add_mytag(c.id, n.trim()), "add_mytag");
                         app.reload_tags();
                     }
                     app.dialogs.new_tag = None;
@@ -759,7 +759,7 @@ pub fn column_view(app: &mut App, ui: &mut Ui, drop: &mut Vec<(Rect, i64)>) {
                         app.dialogs.rename = Some((n.id, name.clone()));
                         if done {
                             if !name.trim().is_empty() {
-                                let _ = app.db.rename_node(n.id, name.trim());
+                                crate::db::logged(app.db.rename_node(n.id, name.trim()), "rename_node");
                             }
                             app.dialogs.rename = None;
                             app.reload_playlists();

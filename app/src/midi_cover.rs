@@ -112,7 +112,6 @@ fn unsupported_reason(device: &str, row: &Row, direction: &str) -> &'static str 
         ("setting", "JogRatency") => "reserved by the device mapping",
         ("setting", _) => "device parameter is not used",
         ("input", "GridAdjust" | "GridSlide") => "needs a held jog mode and an edit on release",
-        ("input", "DirectionFwdRev" | "DirectionSlipRev") => "needs a tracked lever release and quantized reverse handling",
         ("input", "ShiftWeGO4") => "needs the WeGO4 shifted control layer",
         ("input", "BrowseLineNumber" | "SortType" | "ScrollBarControl") => "needs a browser control with verified value meanings",
         ("input", "TransitionFX" | "PhraseSync") if midi_csv::imported_model(device) == Some("DDJ-200")
