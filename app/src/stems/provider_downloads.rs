@@ -18,8 +18,24 @@ pub const ASK: u8 = 0;
 pub const DECLINE: u8 = 2;
 
 static CONSENT: AtomicU8 = AtomicU8::new(ASK);
-/// Providers the last device check skipped because they need a download: "name version".
-static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// A provider that needs a download, identified as the user approves it (#87).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub name: String,
+    pub version: String,
+    /// The MSIX package family it would be installed from.
+    pub package_family: String,
+}
+
+impl Pending {
+    /// What the prompt shows: name and version.
+    pub fn label(&self) -> String {
+        format!("{} {}", self.name, self.version).trim().to_owned()
+    }
+}
+
+/// Providers the last device check skipped because they need a download.
+static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 /// Outcome of the last background download, for the interface.
 static STATUS: Mutex<Option<String>> = Mutex::new(None);
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -38,14 +54,14 @@ pub fn consent() -> u8 {
 }
 
 #[allow(dead_code)] // Only the Windows ML build records providers.
-pub(super) fn record_pending(provider: String) {
+pub(super) fn record_pending(provider: Pending) {
     let mut pending = lock(&PENDING);
     if !pending.contains(&provider) {
         pending.push(provider);
     }
 }
 
-pub fn pending() -> Vec<String> {
+pub fn pending() -> Vec<Pending> {
     lock(&PENDING).clone()
 }
 
@@ -67,7 +83,7 @@ fn finish(message: String) {
 /// pending. Only called from a click on "Download from Microsoft" or "Download now": that
 /// click approves exactly those providers. One the device check adds after the list was drawn
 /// is not included (#87).
-pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<String>) {
+pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<Pending>) {
     let names = approved(shown, &pending());
     if names.is_empty() || RUNNING.swap(true, Relaxed) {
         return;
@@ -80,7 +96,8 @@ pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<String>) {
             let message = match super::directml::download_providers(&names) {
                 Ok(done) if !done.is_empty() => {
                     lock(&PENDING).retain(|p| !done.contains(p));
-                    format!("Downloaded {}. Restart recordbox to use it for STEMS.", done.join(", "))
+                    let labels: Vec<String> = done.iter().map(Pending::label).collect();
+                    format!("Downloaded {}. Restart recordbox to use it for STEMS.", labels.join(", "))
                 }
                 Ok(_) => "Nothing was downloaded.".into(),
                 Err(error) => format!("Download failed: {error:#}"),
@@ -100,15 +117,16 @@ pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<String>) {
 }
 
 /// The providers a click approves: those the user saw that are still pending.
-fn approved(shown: Vec<String>, pending: &[String]) -> Vec<String> {
+fn approved(shown: Vec<Pending>, pending: &[Pending]) -> Vec<Pending> {
     shown.into_iter().filter(|p| pending.contains(p)).collect()
 }
 
 /// What the prompt and Preferences say about these pending providers.
-pub fn describe(listed: &[String]) -> String {
+pub fn describe(listed: &[Pending]) -> String {
+    let labels: Vec<String> = listed.iter().map(Pending::label).collect();
     format!(
         "Windows ML can download {} from Microsoft to accelerate STEMS on this computer's GPU. Nothing is downloaded without your permission. Until then STEMS uses what is already installed, or the CPU.",
-        listed.join(", ")
+        labels.join(", ")
     )
 }
 
@@ -126,13 +144,19 @@ mod tests {
         set_consent(DECLINE);
         assert_eq!(consent(), DECLINE);
         set_consent(ASK);
-        record_pending("MIGraphXExecutionProvider 1.2".into());
-        record_pending("MIGraphXExecutionProvider 1.2".into());
-        assert_eq!(pending(), ["MIGraphXExecutionProvider 1.2"]);
-        // A provider recorded after the prompt was drawn is not approved by that click, and
-        // one that stopped being pending is not downloaded.
-        let now = vec!["MIGraphXExecutionProvider 1.2".to_owned(), "OpenVINOExecutionProvider 2.0".to_owned()];
-        assert_eq!(approved(vec!["MIGraphXExecutionProvider 1.2".into(), "Gone 1".into()], &now), ["MIGraphXExecutionProvider 1.2"]);
+        let p = |name: &str, version: &str, family: &str| Pending { name: name.into(), version: version.into(), package_family: family.into() };
+        let migraphx = p("MIGraphXExecutionProvider", "1.2", "AMD.MIGraphX_8wekyb3d8bbwe");
+        record_pending(migraphx.clone());
+        record_pending(migraphx.clone());
+        assert_eq!(pending(), [migraphx.clone()]);
+        assert_eq!(migraphx.label(), "MIGraphXExecutionProvider 1.2");
+        // A provider recorded after the prompt was drawn is not approved by that click, one that
+        // stopped being pending is not downloaded, and a different package with the same name
+        // and version is a different provider.
+        let now = vec![migraphx.clone(), p("OpenVINOExecutionProvider", "2.0", "Intel.OpenVINO_x")];
+        let impostor = p("MIGraphXExecutionProvider", "1.2", "Someone.Else_y");
+        assert_eq!(approved(vec![migraphx.clone(), p("Gone", "1", "z"), impostor.clone()], &now), [migraphx]);
+        assert!(approved(vec![impostor], &now).is_empty());
         lock(&PENDING).clear();
     }
 }
@@ -146,7 +170,7 @@ fn decide(app: &mut crate::app::App, value: u8) {
 }
 
 /// A one-off approval for the providers the user saw; the saved choice is unchanged.
-fn download_listed(app: &mut crate::app::App, shown: Vec<String>) {
+fn download_listed(app: &mut crate::app::App, shown: Vec<Pending>) {
     DISMISSED.store(true, Relaxed);
     let ctx = app.ctx.clone();
     start_download(&ctx, shown);

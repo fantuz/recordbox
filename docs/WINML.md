@@ -15,7 +15,7 @@ The `winml` build runs the same HTDemucs ONNX network as the Radeon DirectML bui
 
 1. **Driver guard first.** recordbox lists the GPUs with DXGI before touching Windows ML. If a Radeon uses the driver the Vega 8 guard holds (see [DIRECTML.md](DIRECTML.md)), no AMD device is used through Windows ML.
 2. **Load the runtime.** recordbox loads Windows ML's `onnxruntime.dll` from beside `recordbox.exe`. It opens the execution-provider catalog in `Microsoft.Windows.AI.MachineLearning.dll` through its flat C API, `WinMLEpCatalog.h`.
-3. **Register only what this computer can use.** Only certified providers for a GPU vendor present in this computer are considered: AMD MIGraphX, NVIDIA TensorRT for RTX, Intel OpenVINO. NPU-only providers (AMD VitisAI, Qualcomm QNN) are considered only when `RECORDBOX_WINML_NPU=1` is set. Installed providers are registered. One that isn't installed is **never downloaded by the device check**; it's listed for you to approve (below).
+3. **Register only what this computer can use.** Only certified providers for a GPU vendor present in this computer are considered: AMD MIGraphX, NVIDIA TensorRT for RTX, Intel OpenVINO. NPU-only providers (AMD VitisAI, Qualcomm QNN) are considered only when `RECORDBOX_WINML_NPU` is exactly `1`; `0` or any other value leaves NPUs off. Installed providers are registered. One that isn't installed is **never downloaded by the device check**; it's listed for you to approve (below).
 4. **Try devices in order.** Each is checked with a small calculation, with CPU fallback disabled, so it has to run the whole check on the device:
    1. vendor GPU providers;
    2. **the classic Radeon DirectML path**, with its guard, explicit D3D12 queue and settings;
@@ -29,7 +29,9 @@ During separation a vendor provider may run the operators it lacks on the CPU, i
 
 NVIDIA devices get the single-pass, discrete-GPU profile. Other GPUs use the bounded, staged profile, because they may share system memory. ONNX Runtime's position for a device tells identical GPUs apart.
 
-A click approves only the providers the prompt showed: one the device check adds afterwards is asked about separately.
+A click approves only the providers the prompt showed, by exact package identity: name, version and package family. One the device check adds afterwards is asked about separately. When the download starts, each provider must still match that identity and still be certified, or it isn't installed.
+
+A Radeon on a driver the Vega guard holds is skipped, but doesn't pause GPU work while an Intel or NVIDIA GPU can still be tried. The pause applies only when no other device passes, as in the Radeon DirectML build.
 
 ## Requirements
 

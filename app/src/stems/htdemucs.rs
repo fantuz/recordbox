@@ -783,19 +783,21 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     let error = super::compare::relative_error(&cpu1, &gpu1.flatten_all()?.to_vec1()?)?;
     assert!(error < 1e-5, "multi-strip strided conv1d: relative error {error}");
 
-    // Stop between strips: the third check fails; no further strip is submitted and the
-    // error is the stop itself, not a Vulkan failure that would pause the GPU.
-    let mut checks = 0;
+    // Stop after exactly one completed GPU submission: the checkpoint starts failing once the
+    // first strip has finished. No second strip may be submitted, the error is the stop itself
+    // (not a Vulkan failure that would pause the GPU), and Vulkan stays usable afterwards.
     let before = engine.completed_matmuls();
     let stopped = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || {
-        checks += 1;
-        anyhow::ensure!(checks < 3, "stopped");
+        anyhow::ensure!(engine.completed_matmuls() == before, "stopped");
         Ok(())
     }).unwrap_err();
     assert_eq!(stopped.to_string(), "stopped");
     assert!(stopped.downcast_ref::<super::VulkanFailure>().is_none());
-    assert!(engine.completed_matmuls() - before <= 2, "a stopped convolution kept submitting");
+    assert_eq!(engine.completed_matmuls() - before, 1, "Stop must prevent the second submission");
     assert!(super::backend::vulkan_hold().is_none());
+    let again = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?.expect("large enough");
+    let error = super::compare::relative_error(&cpu, &again.flatten_all()?.to_vec1()?)?;
+    assert!(error < 1e-5, "after a stop: relative error {error}");
     Ok(())
 }
 

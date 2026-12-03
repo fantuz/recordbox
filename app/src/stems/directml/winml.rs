@@ -129,6 +129,7 @@ impl Catalog {
                 handle: ep,
                 name: text(info.name),
                 version: text(info.version),
+                package_family: text(info.package_family_name),
                 ready: info.ready_state == READY,
                 present: info.ready_state != NOT_PRESENT,
                 certified: info.certification == CERTIFIED,
@@ -184,6 +185,8 @@ struct Provider {
     handle: Handle,
     name: String,
     version: String,
+    /// The MSIX package family the catalog would install it from.
+    package_family: String,
     ready: bool,
     /// Installed on this computer (Ready or NotReady); NotPresent needs a download.
     present: bool,
@@ -193,6 +196,15 @@ struct Provider {
 impl Provider {
     fn label(&self) -> String {
         format!("{} {}", self.name, self.version).trim().to_owned()
+    }
+
+    /// The exact package a user approves: name, version and package family (#87).
+    fn identity(&self) -> crate::stems::provider_downloads::Pending {
+        crate::stems::provider_downloads::Pending {
+            name: self.name.clone(),
+            version: self.version.clone(),
+            package_family: self.package_family.clone(),
+        }
     }
 }
 
@@ -239,6 +251,12 @@ impl Adapter {
     fn discrete(&self) -> bool {
         self.dedicated_bytes > 512 << 20
     }
+}
+
+/// `RECORDBOX_WINML_NPU`: NPUs are tried only when it is exactly "1" (as documented);
+/// "0", empty or anything else leaves them off (#87).
+pub(super) fn npu_opt_in(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
 }
 
 /// What the device check learned about this computer before asking Windows ML.
@@ -425,20 +443,30 @@ fn catalog() -> Result<std::sync::MutexGuard<'static, Catalog>> {
     Ok(cell.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
-/// Download exactly the providers the user approved ("name version", as
-/// `provider_downloads` lists them). They are registered on the next start, by `targets`.
-pub(in crate::stems) fn download(names: &[String]) -> Result<Vec<String>> {
+/// Download exactly the providers the user approved. Each must still match the approved
+/// package identity (name, version and package family) and still be certified when the
+/// install starts (#87). They are registered on the next start, by `targets`.
+pub(in crate::stems) fn download(approved: &[crate::stems::provider_downloads::Pending]) -> Result<Vec<crate::stems::provider_downloads::Pending>> {
     let catalog = catalog()?;
     let mut done = Vec::new();
     let mut failures = Vec::new();
     for provider in catalog.providers()? {
-        let label = provider.label();
-        if !names.contains(&label) {
+        let identity = provider.identity();
+        if !approved.contains(&identity) {
+            continue;
+        }
+        if !provider.certified {
+            failures.push(format!("{}: no longer certified, not installed", provider.label()));
             continue;
         }
         match catalog.ensure_ready(&provider) {
-            Ok(()) => done.push(label),
-            Err(error) => failures.push(format!("{label}: {error:#}")),
+            Ok(()) => done.push(identity),
+            Err(error) => failures.push(format!("{}: {error:#}", provider.label())),
+        }
+    }
+    for missing in approved.iter().filter(|a| !done.contains(a)) {
+        if !failures.iter().any(|f| f.starts_with(&missing.label())) {
+            failures.push(format!("{}: no longer offered with the approved identity", missing.label()));
         }
     }
     if done.is_empty() && !failures.is_empty() {
@@ -476,7 +504,7 @@ pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)>
             }
             if !provider.present {
                 // Listed for the prompt (unless declined) and for Preferences' Download now.
-                crate::stems::provider_downloads::record_pending(label.clone());
+                crate::stems::provider_downloads::record_pending(provider.identity());
                 notes.push(format!("{label} · needs a download from Microsoft"));
                 continue;
             }
@@ -588,6 +616,14 @@ mod tests {
         assert!(!hw.wants("SomethingNewExecutionProvider"), "unknown providers are not downloaded");
         let held = Hardware { held: vec![AMD], ..hw };
         assert!(!held.wants("MIGraphXExecutionProvider"));
+    }
+
+    #[test]
+    fn npus_need_exactly_one() {
+        assert!(npu_opt_in(Some("1")) && npu_opt_in(Some(" 1 ")));
+        for off in [None, Some("0"), Some(""), Some("true"), Some("yes")] {
+            assert!(!npu_opt_in(off), "{off:?}");
+        }
     }
 
     #[test]

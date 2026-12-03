@@ -347,13 +347,21 @@ pub(in crate::stems) fn adapter_status() -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-fn candidates() -> Result<Vec<Radeon>> {
+/// The Radeons the Vega driver guard allows, and the guard's reason when it held one.
+fn eligible_radeons() -> Result<(Vec<Radeon>, Option<String>)> {
     let mut adapters = adapters()?;
     let mut held = None;
     adapters.retain(|device| match vega_driver_hold(&device.name, device.driver) {
         Some(reason) => { held = Some(reason); false }
         None => true,
     });
+    Ok((adapters, held))
+}
+
+/// The Radeon DirectML build: when the guard held every Radeon, pause GPU work for the
+/// session (there is no other GPU path in this build).
+fn candidates() -> Result<Vec<Radeon>> {
+    let (adapters, held) = eligible_radeons()?;
     if adapters.is_empty() {
         if let Some(reason) = held {
             crate::stems::backend::hold_radeon(reason.clone());
@@ -425,7 +433,7 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
         let hardware = super::winml::Hardware {
             adapters: hardware_adapters().unwrap_or_default(),
             held,
-            allow_npu: std::env::var_os("RECORDBOX_WINML_NPU").is_some(),
+            allow_npu: super::winml::npu_opt_in(std::env::var("RECORDBOX_WINML_NPU").ok().as_deref()),
         };
         let (targets, notes) = match super::winml::targets(&hardware) {
             Ok(found) => found,
@@ -452,9 +460,15 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
             return Ok(found);
         }
         // 2. Radeons through the classic path, before Windows ML's DirectML on another GPU
-        //    (an integrated Intel GPU must not win over a Radeon card).
-        match candidates() {
-            Ok(eligible) => {
+        //    (an integrated Intel GPU must not win over a Radeon card). A held Vega is only
+        //    skipped here: it must not pause a healthy Intel or NVIDIA GPU tried next (#87).
+        let mut held_reason = None;
+        match eligible_radeons() {
+            Ok((eligible, held)) => {
+                if let Some(reason) = &held {
+                    failures.push(reason.clone());
+                }
+                held_reason = held;
                 if let Some(found) = try_radeons(eligible, &mut failures) {
                     return Ok(found);
                 }
@@ -468,6 +482,11 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
             }
         }
         failures.extend(notes);
+        // Nothing usable: report the held driver as the Radeon build does, pausing GPU work.
+        if let Some(reason) = held_reason {
+            crate::stems::backend::hold_radeon(reason.clone());
+            anyhow::bail!("{reason}; {}", failures.join(", "));
+        }
     }
     ensure!(
         !failures.is_empty(),
