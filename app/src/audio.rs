@@ -684,6 +684,50 @@ struct CallbackTiming {
     frame_bounds: AtomicU64,
     peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
+    /// What this stream's callback last saw of each deck's transport.
+    decks: DeckActivity,
+}
+
+/// Each deck's transport as the output callback last rendered it (playing, searching,
+/// scratching or a groove render), and when the callback last ran. While the stream runs, the
+/// interface reads this instead of taking all four deck locks every frame (#60).
+#[derive(Default)]
+struct DeckActivity {
+    running: [std::sync::atomic::AtomicBool; 4],
+    /// Microseconds on `activity_clock_us` when a callback last finished; 0 = never.
+    rendered_at_us: AtomicU64,
+}
+
+fn activity_clock_us() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
+}
+
+impl DeckActivity {
+    fn publish(&self, deck: usize, s: &PlayState) {
+        if let Some(flag) = self.running.get(deck) {
+            flag.store(deck_running(s), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn rendered(&self) {
+        self.rendered_at_us.store(activity_clock_us(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// Some deck ran in a callback that finished within `within`. `None` when the callback has
+    /// not run that recently, so the caller has to look at the decks themselves.
+    fn running_recently(&self, within: std::time::Duration) -> Option<bool> {
+        let at = self.rendered_at_us.load(std::sync::atomic::Ordering::Acquire);
+        if at == 0 || activity_clock_us().saturating_sub(at) > within.as_micros() as u64 {
+            return None;
+        }
+        Some(self.running.iter().any(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+}
+
+/// A deck whose transport needs the display and the output to keep running.
+fn deck_running(s: &PlayState) -> bool {
+    s.playing || s.search != 0.0 || s.dk.scratch_active() || crate::groove::wants_render(s)
 }
 
 impl CallbackTiming {
@@ -785,10 +829,13 @@ impl Player {
     }
 
     pub fn transport_running(&self) -> bool {
-        self.decks.iter().any(|deck| {
-            let s = deck.lock();
-            s.playing || s.search != 0.0 || s.dk.scratch_active() || crate::groove::wants_render(&s)
-        })
+        // During playback the callback's own record answers without the deck locks (#60). A
+        // stopped or just-started transport is confirmed under the locks, where a timed-out
+        // lock in the callback costs nothing audible.
+        if self.stream.is_some() && self.buffer_load.decks.running_recently(std::time::Duration::from_millis(250)) == Some(true) {
+            return true;
+        }
+        self.decks.iter().any(|deck| deck_running(&deck.lock()))
     }
 
     /// Linux ALSA plugins can keep servicing a silent stream after the decks stop.
@@ -855,6 +902,7 @@ impl Player {
         };
         let rate = cfg.sample_rate().0;
         let channels = cfg.channels() as usize;
+        let activity = Arc::clone(&buffer_load);
         let record_time = move |start: std::time::Instant, samples: usize| {
             buffer_load.record(start.elapsed(), samples / channels, rate);
         };
@@ -865,7 +913,7 @@ impl Player {
         let mut deck_recovery = [DeckRecovery::default(); 4];
         let fill = move |out: &mut [f32]| {
             route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
-                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery);
+                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks));
             });
         };
         let on_error = move |e| {
@@ -1669,7 +1717,7 @@ impl DeckRecovery {
 /// The audio callback mix without headphones, used by the offline playback tests.
 #[cfg(test)]
 fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, rate: u32) {
-    render_cue(states, out, &mut [], channels, rate, &mut [DeckRecovery::default(); 4])
+    render_cue(states, out, &mut [], channels, rate, &mut [DeckRecovery::default(); 4], None)
 }
 
 /// The deck BEAT SYNC followers hold their phase to (0 = deck 1).
@@ -1716,7 +1764,7 @@ fn sync_hold(f: &mut PlayState, master: &[f64], t_m: f64, rate: u32) {
 
 /// Fill the master and optional stereo headphone buses. The headphone bus combines cued
 /// decks before their faders with the master mix, as the MIX knob balances them.
-fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4]) {
+fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>) {
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -1805,6 +1853,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
             }
             recovery[index].render(&mut s, &mut buf[..out.len()], cue, channels, rate);
             rec_lift.restore_deck(index, &mut s);
+            if let Some(activity) = activity { activity.publish(index, &s); }
             drop(s);
             rack.process(i, &mut buf[..out.len()], rate);
             for (o, v) in out.iter_mut().zip(&buf) {
@@ -1814,8 +1863,10 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
         } else {
             recovery[index].render(&mut s, out, cue, channels, rate);
             rec_lift.restore_deck(index, &mut s);
+            if let Some(activity) = activity { activity.publish(index, &s); }
         }
     }
+    if let Some(activity) = activity { activity.rendered(); }
     // Decks are unlocked before the sampler and master FX, which use only the mixed signals.
     mix_sampler(out, cue, channels, rate, active_rack.as_deref_mut(), &mut wait);
     if let Some(rack) = active_rack {
@@ -3646,5 +3697,30 @@ mod callback_guard_tests {
         };
         fill_guarded(&mut failing, &mut data, &panics, &bypass);
         assert_eq!((data, panics.load(Relaxed), bypass.load(Relaxed)), ([0.0; 8], 1, true));
+    }
+}
+
+#[cfg(test)]
+mod deck_activity_tests {
+    use super::*;
+
+    #[test]
+    fn the_callbacks_transport_record_answers_only_while_it_is_recent() {
+        let activity = DeckActivity::default();
+        let recent = std::time::Duration::from_millis(250);
+        assert_eq!(activity.running_recently(recent), None, "no callback has run");
+        let mut deck = PlayState::default();
+        activity.publish(2, &deck);
+        activity.rendered();
+        assert_eq!(activity.running_recently(recent), Some(false));
+        deck.playing = true;
+        activity.publish(2, &deck);
+        assert_eq!(activity.running_recently(recent), Some(true));
+        deck.playing = false;
+        deck.search = 2.0;
+        activity.publish(2, &deck);
+        assert_eq!(activity.running_recently(recent), Some(true), "searching keeps the transport running");
+        // A deck index outside the four is ignored rather than written out of bounds.
+        activity.publish(7, &deck);
     }
 }
