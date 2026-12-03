@@ -246,10 +246,15 @@ pub(super) struct Adapter {
     pub(super) software: bool,
 }
 
+/// Integrated GPUs report little or no dedicated video memory (they borrow system RAM), so
+/// more than 512 MiB marks a dedicated GPU. Used for Windows ML devices and classic Radeons.
+pub(super) fn is_discrete(dedicated_bytes: u64) -> bool {
+    dedicated_bytes > 512 << 20
+}
+
 impl Adapter {
-    /// Integrated GPUs report little or no dedicated video memory (they borrow system RAM).
     fn discrete(&self) -> bool {
-        self.dedicated_bytes > 512 << 20
+        is_discrete(self.dedicated_bytes)
     }
 }
 
@@ -437,16 +442,22 @@ pub(super) enum Step {
     Radeon(usize),
 }
 
-/// The order the device check probes devices in (#87): vendor GPU providers, then Radeons on
-/// the classic DirectML path, then Windows ML's DirectML on Intel or NVIDIA, then NPUs.
-/// Within a tier `targets` is already ranked (dedicated GPUs first).
-pub(super) fn plan(targets: &[Target], radeons: usize) -> Vec<Step> {
-    let tier = |t: Tier| targets.iter().enumerate().filter(move |(_, x)| x.tier == t).map(|(i, _)| Step::WinMl(i));
-    tier(Tier::VendorGpu)
-        .chain((0..radeons).map(Step::Radeon))
+/// The order the device check probes devices in (#87). Every dedicated GPU comes before every
+/// integrated one, whichever path it uses, so an integrated GPU with an installed vendor
+/// provider never wins over a Radeon or NVIDIA card. Among dedicated GPUs, and then among
+/// integrated ones: vendor GPU providers, then Radeons on the classic DirectML path, then
+/// Windows ML's DirectML on Intel or NVIDIA. NPUs come last. `radeons` holds whether each
+/// eligible Radeon is dedicated, in Windows' adapter order; within a tier `targets` is already
+/// ranked.
+pub(super) fn plan(targets: &[Target], radeons: &[bool]) -> Vec<Step> {
+    let tier = |t: Tier| targets.iter().enumerate().filter(move |(_, x)| x.tier == t).map(|(i, x)| (x.discrete, Step::WinMl(i)));
+    let mut gpus: Vec<(bool, Step)> = tier(Tier::VendorGpu)
+        .chain(radeons.iter().enumerate().map(|(i, &discrete)| (discrete, Step::Radeon(i))))
         .chain(tier(Tier::DirectMl))
-        .chain(tier(Tier::Npu))
-        .collect()
+        .collect();
+    // Stable: the path order above is kept within the dedicated and the integrated group.
+    gpus.sort_by_key(|&(discrete, _)| !discrete);
+    gpus.into_iter().chain(tier(Tier::Npu)).map(|(_, step)| step).collect()
 }
 
 /// Probe the steps in order and return the first device that passes. When none passes and the
@@ -655,18 +666,31 @@ mod tests {
         // `targets` as rank() returns them; the Radeons come from the classic path.
         let targets = [target(7, Tier::VendorGpu), target(2, Tier::DirectMl), target(9, Tier::Npu), target(3, Tier::DirectMl)];
         assert_eq!(
-            plan(&targets, 2),
+            plan(&targets, &[false, false]),
             [Step::WinMl(0), Step::Radeon(0), Step::Radeon(1), Step::WinMl(1), Step::WinMl(3), Step::WinMl(2)]
         );
-        assert_eq!(plan(&[], 1), [Step::Radeon(0)]);
-        assert!(plan(&[], 0).is_empty());
+        assert_eq!(plan(&[], &[true]), [Step::Radeon(0)]);
+        assert!(plan(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn every_dedicated_gpu_comes_before_every_integrated_one() {
+        let gpu = |index, tier, discrete| Target { discrete, ..target(index, tier) };
+        // OpenVINO on the integrated Intel GPU, a Radeon card and an integrated Radeon on the
+        // classic path, DirectML on an NVIDIA card and on the integrated Intel GPU.
+        let targets = [gpu(0, Tier::VendorGpu, false), gpu(1, Tier::DirectMl, true), gpu(2, Tier::DirectMl, false), gpu(3, Tier::Npu, false)];
+        assert_eq!(
+            plan(&targets, &[false, true]),
+            [Step::Radeon(1), Step::WinMl(1), Step::WinMl(0), Step::Radeon(0), Step::WinMl(2), Step::WinMl(3)]
+        );
+        assert!(is_discrete(2048 << 20) && !is_discrete(512 << 20) && !is_discrete(128 << 20));
     }
 
     #[test]
     fn a_held_vega_pauses_gpu_work_only_when_nothing_else_passes() {
         let held = Some("DirectML paused · Vega 8".to_owned());
         // Held Vega (no eligible Radeon), Intel DirectML passes: it is used, no pause.
-        let steps = plan(&[target(0, Tier::DirectMl)], 0);
+        let steps = plan(&[target(0, Tier::DirectMl)], &[]);
         assert_eq!(first_passing(&steps, held.clone(), |s| (s == Step::WinMl(0)).then_some(s)), Ok(Step::WinMl(0)));
         // Nothing passes: the hold reason comes back, as in the Radeon build.
         assert_eq!(first_passing(&steps, held.clone(), |_| None::<Step>), Err(held.clone()));
@@ -676,8 +700,9 @@ mod tests {
 
     #[test]
     fn a_radeon_card_wins_over_directml_and_failed_vendor_probes_fall_through() {
-        let targets = [target(0, Tier::VendorGpu), target(1, Tier::DirectMl)];
-        let steps = plan(&targets, 1);
+        // MIGraphX on the Radeon card, DirectML on the integrated GPU.
+        let targets = [Target { discrete: true, ..target(0, Tier::VendorGpu) }, target(1, Tier::DirectMl)];
+        let steps = plan(&targets, &[true]);
         let mut tried = Vec::new();
         // MIGraphX fails its probe; the Radeon passes; DirectML on the iGPU is never tried.
         let found = first_passing(&steps, None, |s| {

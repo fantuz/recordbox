@@ -452,7 +452,8 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
             }
             Err(error) => (Vec::new(), None, Some(format!("{error:#}"))),
         };
-        let steps = super::winml::plan(&targets, radeons.len());
+        let dedicated: Vec<bool> = radeons.iter().map(|r| super::winml::is_discrete(r.dedicated_bytes as u64)).collect();
+        let steps = super::winml::plan(&targets, &dedicated);
         let found = super::winml::first_passing(&steps, held_reason, |step| {
             // Report the Radeon guard where the classic step sits in the order: after the
             // vendor GPU providers' results, as before the order became a plan.

@@ -17,13 +17,14 @@ The `winml` build runs the same HTDemucs ONNX network as the Radeon DirectML bui
 2. **Load the runtime.** recordbox loads Windows ML's `onnxruntime.dll` from beside `recordbox.exe`. It opens the execution-provider catalog in `Microsoft.Windows.AI.MachineLearning.dll` through its flat C API, `WinMLEpCatalog.h`.
 3. **Register only what this computer can use.** Only certified providers for a GPU vendor present in this computer are considered: AMD MIGraphX, NVIDIA TensorRT for RTX, Intel OpenVINO. NPU-only providers (AMD VitisAI, Qualcomm QNN) are considered only when `RECORDBOX_WINML_NPU` is exactly `1`; `0` or any other value leaves NPUs off. Installed providers are registered. One that isn't installed is **never downloaded by the device check**; it's listed for you to approve (below).
 4. **Try devices in order.** Each is checked with a small calculation, with CPU fallback disabled, so it has to run the whole check on the device:
-   1. vendor GPU providers;
-   2. **the classic Radeon DirectML path**, with its guard, explicit D3D12 queue and settings;
-   3. Windows ML's own DirectML provider, only on a physical Intel or NVIDIA adapter that ONNX Runtime identifies by DXGI adapter number, with the same settings as the Radeon path;
-   4. NPUs, if allowed;
-   5. then the CPU.
+   1. dedicated GPUs, then integrated GPUs. Within each of the two groups:
+      1. vendor GPU providers;
+      2. **the classic Radeon DirectML path**, with its guard, explicit D3D12 queue and settings, in Windows' adapter order;
+      3. Windows ML's own DirectML provider, only on a physical Intel or NVIDIA adapter that ONNX Runtime identifies by DXGI adapter number, with the same settings as the Radeon path;
+   2. NPUs, if allowed;
+   3. then the CPU.
 
-   Within each step, dedicated GPUs (more than 512 MB of video memory) go before integrated ones. So an integrated Intel GPU never wins over a Radeon card or an NVIDIA dGPU. A Radeon is never used through Windows ML's DirectML.
+   A GPU counts as dedicated when it reports more than 512 MB of video memory. So an integrated GPU never wins over a Radeon or NVIDIA card, even with a vendor provider such as OpenVINO installed. A Radeon can use AMD's MIGraphX provider or the classic Radeon path, never Windows ML's DirectML.
 
 During separation a vendor provider may run the operators it lacks on the CPU, inside the same session. The device check doesn't allow this.
 
@@ -35,7 +36,7 @@ A Radeon on a driver the Vega guard holds is skipped, but doesn't pause GPU work
 
 ## Requirements
 
-- Windows 11 24H2 (build 26100) or later, for the Windows ML execution-provider catalog. On older Windows the build falls back to DirectML (Radeon) or the CPU.
+- Windows 11 24H2 (build 26100) or later, for the Windows ML execution-provider catalog. On older Windows the build is designed to fall back to DirectML (Radeon) or the CPU; that is not tested yet.
 - The runtime files beside `recordbox.exe`:
   - `onnxruntime.dll`
   - `Microsoft.Windows.AI.MachineLearning.dll`

@@ -644,7 +644,7 @@ jobs:
           @(
             "recordbox $version Windows ML STEMS preview ($env:GITHUB_SHA)"
             ''
-            'Unsigned preview for hardware testing, not a release. Windows 11 24H2 or later.'
+            'Unsigned preview for hardware testing, not a release. Windows ML accelerators need Windows 11 24H2 or later.'
             'It includes the Microsoft Windows ML runtime under runtime-notices/WindowsML-LICENSE.txt;'
             'that runtime may send usage data to Microsoft (see its licence).'
             ''
