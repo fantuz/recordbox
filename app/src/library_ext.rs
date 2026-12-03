@@ -337,6 +337,8 @@ pub struct LibExt {
     pub watch: crate::watch::WatchState,
     /// Tag write-back worker (#84).
     pub tag_writer: crate::tagwrite::TagWriter,
+    /// Plan Mix Order preview (#85).
+    pub mix_plan: Option<crate::planner::Plan>,
     pub missing_sel: HashSet<i64>,
     /// Folder of a file just relocated by hand: offer to look there for the other missing files.
     pub reloc_offer: Option<PathBuf>,
@@ -396,6 +398,7 @@ impl Default for LibExt {
             missing_open: false,
             watch: Default::default(),
             tag_writer: Default::default(),
+            mix_plan: None,
             missing_sel: HashSet::new(),
             reloc_offer: None,
             clipboard: vec![],

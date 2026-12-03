@@ -520,6 +520,23 @@ impl App {
         order_rows(rows)
     }
 
+    /// How well `b` follows `a` in a mix (0–1): Track Suggestion's ranking for one pair,
+    /// without registered matches or Related Tracks rules (#85).
+    pub(crate) fn transition_score(&self, a: i64, b: i64) -> f64 {
+        let (Some(ta), Some(tb)) = (self.track(a), self.track(b)) else { return 0.0 };
+        let sa = self.match_sound(a);
+        let sb = sa.and_then(|_| self.match_sound(b));
+        let signals = Signals::new(ta, tb, sa, sb, self.track_tags.get(&a), self.track_tags.get(&b));
+        let assoc = Association::compare(&Metadata::new(ta, self.match_tags(a)), &Metadata::new(tb, self.match_tags(b)));
+        signals.rank(&assoc)
+    }
+
+    /// Tempo change (percent, after a half/double-time reading) and key-wheel steps between
+    /// two tracks, for describing a transition.
+    pub(crate) fn transition_parts(a: &Track, b: &Track) -> (Option<(f64, f64)>, Option<i32>) {
+        (tempo(a.bpm, b.bpm), key_distance(a.key, b.key))
+    }
+
     pub fn suggestions(&self, src: i64, target: i64, kind: u8) -> Vec<(i64, f64)> {
         self.match_rows(src, target, kind.min(3), None)
     }

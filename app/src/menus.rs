@@ -61,6 +61,7 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("import_playlist", "Import Playlist", false),
     ("watch_folders", "Watch Folders…", false),
     ("write_tags", "Write Tags to Files", false),
+    ("plan_mix", "Plan Mix Order…", false),
     ("write_tags_auto", "Write Tag Edits to Files", true),
     ("backup", "Backup Library", false),
     ("restore", "Restore Library", false),
@@ -257,6 +258,7 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
         Sep,
         C("sort_items"),
         C("renumber"),
+        C("plan_mix"),
         Sub("save_info"),
         // recordbox's own.
         Sep,
@@ -556,6 +558,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "copy_to_playlists" => (copyable_list(app), false),
             "sort_items" => (!app.nodes.is_empty(), false),
             "renumber" => (manual, false),
+            "plan_mix" => (node.is_some_and(|n| n.kind != NodeKind::Folder), false),
             _ => (true, false),
         };
         m.insert(id, v);
@@ -1022,6 +1025,11 @@ pub fn handle(app: &mut App, id: &str) {
                 None => 0,
             };
             crate::prefs_ext::sort_items(app, parent);
+        }
+        "plan_mix" => {
+            if let Some(id) = current_node(app).map(|n| n.id) {
+                crate::planner::open(app, id);
+            }
         }
         "renumber" => {
             // The order shown (after sorting by a column) becomes the playlist's own order.

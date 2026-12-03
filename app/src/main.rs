@@ -123,6 +123,7 @@ mod smart;
 mod search;
 mod watch;
 mod tagwrite;
+mod planner;
 mod playlist_art;
 mod theme;
 mod traffic;
