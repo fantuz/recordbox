@@ -1184,7 +1184,7 @@ fn node_rows(app: &mut App, ui: &mut Ui, parent: i64, depth: usize, drop: &mut V
                 app.dialogs.rename.as_mut().unwrap().1 = name.clone();
                 if gave_up {
                     if !name.trim().is_empty() {
-                        let _ = app.db.rename_node(n.id, name.trim());
+                        crate::db::logged(app.db.rename_node(n.id, name.trim()), "rename_node");
                     }
                     app.dialogs.rename = None;
                     app.reload_playlists();
