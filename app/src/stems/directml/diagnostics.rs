@@ -82,7 +82,8 @@ pub(super) fn trace(checkpoint: &Path, adapter: Option<&Binding>) -> Result<()> 
     let wave = signal(2 * TRAINING_FRAMES);
     let run = |binding: Option<&Binding>| -> Result<Vec<(String, Vec<f32>)>> {
         let provider = binding.map(super::Provider::new).transpose()?;
-        let mut engine = session(&model, provider.as_ref())?;
+        // Same settings as the HTDemucs pass sessions it traces.
+        let mut engine = session(&model, provider.as_ref(), false)?;
         let spec = TensorRef::from_array_view(([1, 4, network::BINS, frames], spec.as_slice()))?;
         let wave = TensorRef::from_array_view(([1, 2, TRAINING_FRAMES], wave.as_slice()))?;
         let outputs = engine.run(ort::inputs!["spec"=>spec,"wave"=>wave])?;
