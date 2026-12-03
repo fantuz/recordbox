@@ -244,6 +244,18 @@ impl Engine {
         &self.label
     }
 
+    /// Whether a product with this inner size and output width fits one submission's work
+    /// and buffer limits, so callers can keep a shape the engine would refuse on the CPU
+    /// instead of pausing Vulkan (#86).
+    pub fn accepts(&self, inner: usize, cols: usize) -> bool {
+        let limits = self.device.limits();
+        let limit = MAX_BUFFER_BYTES
+            .min(limits.max_storage_buffer_binding_size as usize)
+            .min(limits.max_buffer_size as usize);
+        matrix_bytes(cols, inner, limit).is_ok()
+            && dispatch_rows(inner, cols, limits.max_compute_workgroups_per_dimension as usize).is_ok()
+    }
+
     pub fn completed_matmuls(&self) -> u64 {
         self.completed.load(Ordering::Relaxed)
     }
