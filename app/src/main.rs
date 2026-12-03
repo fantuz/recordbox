@@ -578,6 +578,10 @@ impl eframe::App for Gui {
         if !self.shutdown.show_write_wait(app, ctx) {
             self.shutdown.begin(app, ctx);
         }
+        // Library writes that failed this frame: one message per kind of write (#65).
+        if let Some(message) = crate::db::take_write_error() {
+            app.toast_err(message);
+        }
         ui_feel::end_frame(app, ctx);
         if let Some(analysis_saves) = analysis_saves {
             use std::sync::atomic::Ordering::Relaxed;
