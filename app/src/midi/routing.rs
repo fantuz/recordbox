@@ -89,7 +89,7 @@ pub(super) fn momentary(act: Act) -> bool {
             | Act::FxAssignHold(..)
             | Act::Shift
             | Act::JogTouch
-            | Act::Stub(Stub::PadFx(..) | Stub::SlicerPad(..) | Stub::SlipReverse)
+            | Act::Stub(Stub::PadFx(..) | Stub::SlicerPad(..) | Stub::SlipReverse | Stub::Direction(_))
     )
 }
 
