@@ -34,6 +34,23 @@ This is the **fantuz/recordbox** fork of Adam Sardo’s original macOS app. It b
   <a href="#running-it">Installation details</a> · <a href="docs/MACOS-FIRST-LAUNCH.md">First launch on macOS</a> · <a href="https://github.com/fantuz/recordbox/releases">All releases</a>
 </p>
 
+<p align="center">
+  <img src="docs/images/export-prepare.png" alt="recordbox EXPORT view: a demo track with hot cues A–D on its beat grid, above a rated and colour-tagged collection" width="900">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/search-fields.png" alt="The browser search box filtering the collection with bpm:120-126 key:~8A -genre:breaks"></td>
+    <td width="50%"><img src="docs/images/plan-mix-order.png" alt="Plan Mix Order preview listing each transition's score, tempo change and key move"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Search by field.</b> <code>bpm:120-126 key:~8A -genre:breaks</code> keeps tracks you can mix with an 8A track.</sub></td>
+    <td align="center"><sub><b>Plan Mix Order.</b> Orders a playlist by tempo, key and sound, and explains each transition.</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots of recordbox 0.9.17 on Linux, with its original synthetic demo loops. Regenerate them with <code>PREPDECK_SHOT_EXTRA=1 PREPDECK_SHOT_VIEW=hotcue recordbox --screenshot FILE</code>. Use the <code>query</code> or <code>mixplan</code> view for the other two.</sub>
+
 ## Project scope
 
 recordbox focuses on local libraries and audio files you own or have permission to use. Streaming-service integration is outside this fork’s roadmap. Dropbox and Google Drive are possible future options for accessing a DJ’s own files. Today, audio from those services needs to be available on the local filesystem.

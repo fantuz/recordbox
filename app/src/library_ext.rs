@@ -1737,6 +1737,18 @@ pub fn shot_view(app: &mut App, name: &str) {
             app.side = SideMode::Playlists;
             app.set_view(View::Playlist(p));
         }
+        // Plan Mix Order's preview on the largest playlist (#85).
+        "mixplan" => {
+            let p = ensure_playlist(app);
+            app.side = SideMode::Playlists;
+            app.set_view(View::Playlist(p));
+            crate::planner::open(app, p);
+        }
+        // A field query in the browser search box (#82); PREPDECK_SHOT_QUERY sets it.
+        "query" => {
+            app.search = std::env::var("PREPDECK_SHOT_QUERY").unwrap_or_else(|_| "bpm:118-126 key:~8A".into());
+            app.list_dirty = true;
+        }
         "treesearch" => {
             ensure_playlist(app);
             app.side = SideMode::Playlists;

@@ -141,6 +141,31 @@ pub fn synth(spec: &DemoSpec, sr: u32) -> Vec<f32> {
 }
 
 /// Write the demo files into the app's data folder; returns their paths.
+/// More original loops for README screenshots only (PREPDECK_SHOT_EXTRA with --screenshot),
+/// so a shot shows a fuller library than the four first-start demos.
+pub const SHOT_EXTRAS: [DemoSpec; 8] = [
+    DemoSpec { name: "Sketch 05 - Low Tide", bpm: 122.0, root: 4, minor: true, bars: 20 },
+    DemoSpec { name: "Sketch 06 - Glass Hours", bpm: 125.0, root: 9, minor: true, bars: 20 },
+    DemoSpec { name: "Sketch 07 - Rooftop", bpm: 126.0, root: 0, minor: false, bars: 20 },
+    DemoSpec { name: "Sketch 08 - Static Bloom", bpm: 124.0, root: 2, minor: true, bars: 20 },
+    DemoSpec { name: "Sketch 09 - Afterglow", bpm: 118.0, root: 7, minor: true, bars: 20 },
+    DemoSpec { name: "Sketch 10 - Tunnel Lights", bpm: 128.0, root: 5, minor: true, bars: 20 },
+    DemoSpec { name: "Sketch 11 - Paper Moon", bpm: 121.0, root: 11, minor: false, bars: 20 },
+    DemoSpec { name: "Sketch 12 - Last Train", bpm: 127.0, root: 9, minor: false, bars: 20 },
+];
+
+pub fn shot_extra_files() -> Vec<PathBuf> {
+    let dir = crate::db::data_dir().join("Demo Tracks");
+    let _ = std::fs::create_dir_all(&dir);
+    SHOT_EXTRAS
+        .iter()
+        .filter_map(|d| {
+            let p = dir.join(format!("{}.wav", d.name));
+            (p.exists() || write_wav(&p, 44100, &synth(d, 44100)).is_ok()).then_some(p)
+        })
+        .collect()
+}
+
 pub fn ensure_demo_files() -> Vec<PathBuf> {
     let dir = crate::db::data_dir().join("Demo Tracks");
     let _ = std::fs::create_dir_all(&dir);

@@ -2246,12 +2246,22 @@ impl App {
         let has_desktop_candidate = discovery.as_ref().is_some_and(|d| !d.candidates.is_empty());
         if private_tracks_readable && app.tracks.is_empty() && app.db.setting("demo_added").is_none() && (!has_desktop_candidate || (app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_SYNC").is_err())) {
             app.db.set_setting("demo_added", "1");
-            let files = crate::demo::ensure_demo_files();
-            for f in files {
-                let mut t = crate::importer::read_track(&f);
+            let mut files = crate::demo::ensure_demo_files();
+            if app.screenshot.is_some() && std::env::var("PREPDECK_SHOT_EXTRA").is_ok() {
+                files.extend(crate::demo::shot_extra_files());
+            }
+            for (i, f) in files.iter().enumerate() {
+                let mut t = crate::importer::read_track(f);
                 t.artist = "recordbox".into();
                 t.album = "Demo Tracks".into();
                 t.genre = "Demo".into();
+                if std::env::var("PREPDECK_SHOT_EXTRA").is_ok() && app.screenshot.is_some() {
+                    const GENRES: [&str; 4] = ["Deep House", "Techno", "Tech House", "Breaks"];
+                    t.genre = GENRES[i % 4].into();
+                    t.album = if i < crate::demo::DEMOS.len() { "Demo Tracks".into() } else { "Sketches".into() };
+                    t.rating = [5, 4, 3, 4, 5, 3, 4, 2, 5, 4, 3, 4][i % 12];
+                    t.color = [0, 1, 0, 5, 0, 3, 0, 0, 6, 0, 1, 0][i % 12];
+                }
                 crate::db::logged(app.db.insert_track(&t), "insert_track");
             }
             app.reload_all();
@@ -2605,9 +2615,12 @@ impl App {
                         app.poll_load();
                     }
                 }
-                if std::env::var("PREPDECK_SHOT_VIEW").map(|v| v == "hotcue" || v == "grid").unwrap_or(false) && app.deck.cues.is_empty() {
+                let auto_a_only = std::env::var("PREPDECK_SHOT_EXTRA").is_ok() && app.deck.cues.len() <= 1;
+                if std::env::var("PREPDECK_SHOT_VIEW").map(|v| v == "hotcue" || v == "grid").unwrap_or(false) && (app.deck.cues.is_empty() || auto_a_only) {
                     let beats = app.deck.beats.clone();
-                    for (slot, bi) in [(0, 16usize), (1, 48), (3, 80)] {
+                    // With Hot Cue Auto Load, A is already set at the first beat.
+                    let slots: [(i32, usize); 3] = if auto_a_only { [(1, 16), (2, 48), (3, 80)] } else { [(0, 16), (1, 48), (3, 80)] };
+                    for (slot, bi) in slots {
                         if let Some(b) = beats.get(bi) {
                             app.seek(b.time);
                             app.hot_cue_down(slot);
