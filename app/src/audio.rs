@@ -696,6 +696,12 @@ struct DeckActivity {
     running: [std::sync::atomic::AtomicBool; 4],
     /// Microseconds on `activity_clock_us` when a callback last finished; 0 = never.
     rendered_at_us: AtomicU64,
+    /// Each deck's position in seconds (f64 bits) and whether it could take over as the
+    /// automatic sync master, as rendered; read by `push_deck_controls` instead of a lock.
+    pos_bits: [AtomicU64; 4],
+    handover: [std::sync::atomic::AtomicBool; 4],
+    /// When each deck was last published (a deck whose lock timed out is skipped).
+    published_at_us: [AtomicU64; 4],
 }
 
 fn activity_clock_us() -> u64 {
@@ -705,9 +711,24 @@ fn activity_clock_us() -> u64 {
 
 impl DeckActivity {
     fn publish(&self, deck: usize, s: &PlayState) {
-        if let Some(flag) = self.running.get(deck) {
-            flag.store(deck_running(s), std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+        let Some(flag) = self.running.get(deck) else { return };
+        flag.store(deck_running(s), Relaxed);
+        let pos = s.audio.as_ref().map_or(0.0, |audio| s.pos / f64::from(audio.sr));
+        self.pos_bits[deck].store(pos.to_bits(), Relaxed);
+        self.handover[deck].store(s.playing && s.search == 0.0 && s.dk.jog == crate::deck::Jog::None && !s.dk.reverse, Relaxed);
+        self.published_at_us[deck].store(activity_clock_us(), Release);
+    }
+
+    /// A deck's published position (seconds) and handover eligibility, when the callback
+    /// rendered it within `within`.
+    fn reading(&self, deck: usize, within: std::time::Duration) -> Option<(f64, bool)> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        let at = self.published_at_us.get(deck)?.load(Acquire);
+        if at == 0 || activity_clock_us().saturating_sub(at) > within.as_micros() as u64 {
+            return None;
         }
+        Some((f64::from_bits(self.pos_bits[deck].load(Relaxed)), self.handover[deck].load(Relaxed)))
     }
 
     fn rendered(&self) {
@@ -826,6 +847,14 @@ impl Player {
         self.device_rate = rate;
         self.error = None;
         Ok(())
+    }
+
+    /// A deck's position (seconds) and whether it could take over as the automatic master,
+    /// from the output callback's last render, without the deck lock (#60). None while no
+    /// stream renders or the deck wasn't rendered in the last 100 ms: lock the deck instead.
+    pub fn deck_reading(&self, deck: usize) -> Option<(f64, bool)> {
+        self.stream.as_ref()?;
+        self.buffer_load.decks.reading(deck, std::time::Duration::from_millis(100))
     }
 
     pub fn transport_running(&self) -> bool {
@@ -3722,5 +3751,25 @@ mod deck_activity_tests {
         assert_eq!(activity.running_recently(recent), Some(true), "searching keeps the transport running");
         // A deck index outside the four is ignored rather than written out of bounds.
         activity.publish(7, &deck);
+        assert_eq!(activity.reading(7, recent), None);
+    }
+
+    #[test]
+    fn the_callbacks_deck_reading_follows_position_and_handover() {
+        let activity = DeckActivity::default();
+        let recent = std::time::Duration::from_millis(100);
+        assert_eq!(activity.reading(1, recent), None, "never rendered");
+        let mut deck = PlayState::default();
+        activity.publish(1, &deck);
+        assert_eq!(activity.reading(1, recent), Some((0.0, false)), "no audio: position 0");
+        deck.audio = Some(Arc::new(Decoded { sr: 48_000, samples: Vec::new(), raw_frames: 0, damaged: 0, truncated: false }));
+        deck.pos = 96_000.0;
+        deck.playing = true;
+        activity.publish(1, &deck);
+        assert_eq!(activity.reading(1, recent), Some((2.0, true)));
+        deck.dk.reverse = true;
+        activity.publish(1, &deck);
+        assert_eq!(activity.reading(1, recent), Some((2.0, false)), "reverse can't take over");
+        assert_eq!(activity.reading(0, recent), None, "other decks keep their own record");
     }
 }
