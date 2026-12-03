@@ -171,7 +171,7 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     return manifest
 
 
-def verify_smoke(directory, archive, manifest, commit, platform):
+def verify_smoke(directory, archive, manifest, commit, platform, *, macos_executable=None):
     require(directory.is_dir() and not directory.is_symlink(), "Missing native smoke artifact")
     allowed = {"smoke.json", "synthetic-window.png", "application.log"} | ({"dll-preflight.log"} if platform == "windows" else set())
     require(all(p.is_file() and not p.is_symlink() and p.name in allowed for p in directory.iterdir()), "Unexpected smoke artifact files")
@@ -182,8 +182,19 @@ def verify_smoke(directory, archive, manifest, commit, platform):
             "Native smoke did not establish a successful isolated application launch")
     require(report.get("archive") == archive.name and report.get("archive_sha256") == sha256(archive)
             and report.get("source_commit") == commit and report.get("target") == manifest["target"], "Smoke/archive provenance mismatch")
+    cdhash = report.get("macos_cdhash")
+    has_identity = "macos_cdhash" in report or "macos_executable_sha256" in report
     if build_archive.distribution_signature_files(manifest["distribution"], platform):
         require(report.get("macos_bundle_signature") == "ad-hoc", "Native smoke did not verify the macOS bundle signature")
+        # Earlier signed releases recorded the native signature check only.
+        version = re.split(r"[-+]", manifest["version"], maxsplit=1)[0]
+        if has_identity or build_archive.version_tuple(version) >= (0, 9, 17):
+            require(isinstance(cdhash, str) and re.fullmatch(r"[0-9a-f]{40}", cdhash),
+                    "Native smoke has no valid macOS executable CDHash")
+            require(macos_executable is not None and report.get("macos_executable_sha256") == sha256(macos_executable),
+                    "Signed macOS executable digest differs from native smoke")
+    else:
+        require(not has_identity, "Unexpected macOS code identity for this archive")
     dimensions = png_dimensions(directory / "synthetic-window.png")
     screenshot = report.get("screenshot")
     require(isinstance(screenshot, dict) and all(type(screenshot.get(k)) is int for k in ("width", "height"))
@@ -191,6 +202,7 @@ def verify_smoke(directory, archive, manifest, commit, platform):
     if "windows_opengl_test_driver" in report:
         driver = report["windows_opengl_test_driver"]
         require(platform == "windows" and isinstance(driver, dict) and driver.get("temporary_override") is True, "Unexpected test-driver report")
+    return cdhash
 
 
 def get_commit_log(source, commit):
@@ -276,20 +288,31 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     require(packages.is_dir() and not packages.is_symlink() and {p.name for p in packages.iterdir()} == expected
             and all(p.is_file() and not p.is_symlink() for p in packages.iterdir()), "Missing, duplicate or unexpected package files")
     require(smoke.is_dir() and not smoke.is_symlink() and {p.name for p in smoke.iterdir()} == {f"smoke-{p}-{a}-{commit}" for p, a in TARGETS}, "Missing/mixed native smoke artifacts")
-    verified = {}; macos_signatures = set()
+    verified = {}; macos_signatures = set(); macos_cdhashes = {}
     with tempfile.TemporaryDirectory(prefix="recordbox-release-verify-") as temporary:
         for platform, arch, variant, name in archives:
             archive = packages / name; checksum = sha256(archive)
             require((packages / (name + ".sha256")).read_text(encoding="utf-8") == f"{checksum}  {name}\n", "Native archive checksum sidecar mismatch")
-            manifest = verify_package(archive, Path(temporary) / name, source, version, commit, platform, arch, variant,
+            unpacked = Path(temporary) / name
+            manifest = verify_package(archive, unpacked, source, version, commit, platform, arch, variant,
                                       require_macos_ad_hoc_signature=require_macos_ad_hoc_signature)
             if not variant:
-                verify_smoke(smoke / f"smoke-{platform}-{arch}-{commit}", archive, manifest, commit, platform)
+                executable = unpacked / "Recordbox.app" / build_archive.MACOS_ENTRYPOINT if platform == "macos" else None
+                cdhash = verify_smoke(smoke / f"smoke-{platform}-{arch}-{commit}", archive, manifest, commit, platform,
+                                      macos_executable=executable)
+                if cdhash:
+                    macos_cdhashes[arch] = cdhash
             if platform == "macos":
                 macos_signatures.add(manifest["distribution"]["signing_performed"])
             verified[name] = checksum
     require(len(macos_signatures) == 1, "macOS archives have different bundle signature policies")
     macos_ad_hoc_signed = macos_signatures == {True}
+    identity_table = ""
+    if macos_cdhashes:
+        require(macos_cdhashes.keys() == {"arm64", "x86_64"}, "Missing macOS code identity for one architecture")
+        identity_table = ("| macOS architecture | Signed executable CDHash |\n| --- | --- |\n"
+                          + "".join(f"| {arch} | `{cdhash}` |\n" for arch, cdhash in sorted(macos_cdhashes.items()))
+                          + "\n")
     notes = (source / f"docs/releases/{version}.md").read_text(encoding="utf-8").strip()
     require(bool(notes), "Release notes are empty")
     # Keep older tags reproducible and link only to a guide shipped by this release.
@@ -304,7 +327,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
             f"Source commit: `{commit}`. The four standard archives passed native screenshot checks. "
             f"{signing_note}Verify downloads with `SHA256SUMS`.\n\n"
-            f"<details>\n<summary>Complete commit history</summary>\n\n{fence}text\n{log.rstrip()}\n{fence}\n\n</details>\n")
+            f"{identity_table}<details>\n<summary>Complete commit history</summary>\n\n{fence}text\n{log.rstrip()}\n{fence}\n\n</details>\n")
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".recordbox-release-", dir=output.parent))
     try:

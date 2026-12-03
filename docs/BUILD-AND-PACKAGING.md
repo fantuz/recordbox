@@ -87,7 +87,11 @@ route distributes directly from GitHub. A Homebrew **cask** could then
 install the same prebuilt app. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
 
 The release process seals the finished macOS bundle with an ad-hoc signature
-and verifies it after extraction. Gatekeeper can still block browser downloads.
+and verifies it after extraction. Release notes report the verified executable's
+code directory hash (CDHash) for each architecture. The packager accepts only
+system dylibs on macOS. If a release starts bundling a framework or dylib, sign
+it before signing the enclosing app, then verify the nested code with
+`codesign --verify --deep --strict`. Gatekeeper can still block browser downloads.
 Enabling Developer ID signing and notarization requires Apple Developer
 Program access, a Developer ID signing identity with its private key, and
 notary-service credentials. For that distribution path, update the validator
@@ -205,9 +209,11 @@ real library imports, audio playback, USB devices or signed installers.
 The full serial application suite and Clippy run on Linux. Every native package
 job runs backup, SQLCipher/WAL, audio-import, analysis-path migration, browser
 cache, playback and PDB-boundary regressions plus GUI smoke. To run the full
-serial suite on Windows, start **Build and package** with `windows_full_tests`
-enabled. That run reuses the standard Windows package job's test executable
-and saves the result in the `checks-windows-full-*` artifact.
+serial suite, start **Build and package** with `windows_full_tests` or
+`macos_full_tests` enabled. Each selected target reuses its standard package job's
+test executable and saves the result in its own artifact such as
+`checks-windows-full-*` or `checks-macos-arm64-full-*`. The hosted Intel package
+and Homebrew jobs currently use macOS 15.
 
 The optional USB real-export oracle group is explicitly ignored and requires
 `RECORDBOX_TEST_ORACLES` fixtures. See

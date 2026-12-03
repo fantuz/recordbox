@@ -144,13 +144,17 @@ def encode_macos_plist(values: dict) -> bytes:
     return run_tool("/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-", input=json.dumps(values)).encode("utf-8")
 
 
-def verify_macos_ad_hoc_signature(bundle: Path) -> None:
+def verify_macos_ad_hoc_signature(bundle: Path) -> str:
     if not (bundle / MACOS_SEAL).is_file():
         raise PackageError("macOS bundle has no resource seal")
     run_tool("/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(bundle))
     signature = run_tool("/usr/bin/codesign", "--display", "--verbose=4", str(bundle))
     if "Signature=adhoc" not in signature.splitlines():
         raise PackageError("Expected an ad-hoc macOS bundle signature")
+    hashes = [line.removeprefix("CDHash=") for line in signature.splitlines() if line.startswith("CDHash=")]
+    if len(hashes) != 1 or not re.fullmatch(r"[0-9a-fA-F]{40}", hashes[0]):
+        raise PackageError("Expected one CDHash for the signed macOS executable")
+    return hashes[0].lower()
 
 
 def parse_macos(architectures: str, libraries: str, commands: str) -> BinaryInfo:

@@ -14,22 +14,6 @@ class Recordbox < Formula
     packager = buildpath/"packaging/build_archive.py"
     python = Formula["python@3.13"].opt_bin/"python3.13"
     ohai "Checking recordbox packaging tools"
-    if packager.read.include?("import plistlib\n")
-      # The tagged packager only writes a plist. Use the native writer so a
-      # Homebrew Python bottle with an incompatible system Expat can still run it.
-      plist_writer = <<~PYTHON
-        def encode_macos_plist(values):
-            return subprocess.run(
-                ["/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-"],
-                input=json.dumps(values).encode("utf-8"), stdout=subprocess.PIPE, check=True,
-            ).stdout
-      PYTHON
-      inreplace packager do |source|
-        source.sub!(/^import plistlib\n/, "")
-        source.sub!("class PackageError(ValueError):", "#{plist_writer}\n\nclass PackageError(ValueError):")
-        source.sub!("plistlib.dumps(plist)", "encode_macos_plist(plist)")
-      end
-    end
     system python, "-c", <<~PYTHON
       import sys
       sys.path.insert(0, "packaging")

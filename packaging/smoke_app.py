@@ -16,7 +16,7 @@ import time
 import zipfile
 import zlib
 
-from build_archive import (PackageError, distribution_signature_files, library_candidates, runtime_closure, sha256,
+from build_archive import (MACOS_ENTRYPOINT, PackageError, distribution_signature_files, library_candidates, runtime_closure, sha256,
                            verify_macos_ad_hoc_signature)
 
 
@@ -138,9 +138,12 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                 path = bundle.joinpath(*relative_path(entry["path"]).parts)
                 if path.stat().st_size != entry["size"] or sha256(path) != entry["sha256"]:
                     raise PackageError(f"Packaged file does not match its manifest: {entry['path']}")
-            if signature_files:
-                verify_macos_ad_hoc_signature(bundle)
             executable = bundle.joinpath(*relative_path(manifest["entrypoint"]).parts)
+            if signature_files:
+                if manifest["entrypoint"] != MACOS_ENTRYPOINT:
+                    raise PackageError("Unexpected signed macOS executable path")
+                cdhash = verify_macos_ad_hoc_signature(bundle)
+                executable_sha256 = sha256(executable)
             screenshot = root / "synthetic-window.png"
             # In screenshot mode the existing app skips library sync and model
             # downloads unless one of these inherited research flags opts in.
@@ -170,8 +173,10 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
             if result.returncode: raise PackageError(f"Native screenshot smoke exited {result.returncode}; inspect application.log")
             if signature_files:
                 # Launch must leave the sealed app unchanged.
-                verify_macos_ad_hoc_signature(bundle)
-                report["macos_bundle_signature"] = "ad-hoc"
+                if verify_macos_ad_hoc_signature(bundle) != cdhash or sha256(executable) != executable_sha256:
+                    raise PackageError("The signed macOS executable changed during the smoke test")
+                report.update(macos_bundle_signature="ad-hoc", macos_cdhash=cdhash,
+                              macos_executable_sha256=executable_sha256)
             width, height = png_dimensions(screenshot)
             shutil.copyfile(screenshot, output / "synthetic-window.png")
             report.update(status="passed", source_commit=manifest["source"]["commit"], target=manifest["target"], screenshot={"width": width, "height": height})

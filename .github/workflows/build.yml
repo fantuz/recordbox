@@ -11,6 +11,10 @@ on:
         description: Run the full serial application suite on Windows as well
         type: boolean
         default: false
+      macos_full_tests:
+        description: Run the full serial application suite on both macOS architectures
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -414,17 +418,20 @@ jobs:
           jobs::analysis_pool_tests::underestimated_duration_retries_once_and_oversize_tracks_report_an_error
           audio::mp3_timeline_tests::batch_decode_uses_actual_frames_and_never_truncates
           ui_prefs::tests::output_buffer_readout_distinguishes_request_from_callback
-      - name: Run the full serial application suite on Windows
-        id: windows_full_tests
-        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.windows_full_tests
+      - name: Run the optional full serial application suite
+        id: native_full_tests
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          ((runner.os == 'Windows' && inputs.windows_full_tests) ||
+           (runner.os == 'macOS' && inputs.macos_full_tests))
         shell: bash
-        run: python packaging/run_tests.py --output reports/windows-full-tests --executable "$RECORDBOX_STANDARD_TEST"
-      - name: Preserve the full Windows application test report
-        if: ${{ !cancelled() && (steps.windows_full_tests.outcome == 'success' || steps.windows_full_tests.outcome == 'failure') }}
+        run: python packaging/run_tests.py --output "reports/${{ matrix.platform }}-full-tests" --executable "$RECORDBOX_STANDARD_TEST"
+      - name: Preserve the full native application test report
+        if: ${{ !cancelled() && (steps.native_full_tests.outcome == 'success' || steps.native_full_tests.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: checks-windows-full-${{ github.sha }}
-          path: reports/windows-full-tests/
+          name: checks-${{ runner.os == 'macOS' && format('macos-{0}', matrix.arch) || 'windows' }}-full-${{ github.sha }}
+          path: reports/${{ matrix.platform }}-full-tests/
           if-no-files-found: error
           overwrite: true
           retention-days: 14
