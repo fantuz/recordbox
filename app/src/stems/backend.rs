@@ -127,7 +127,7 @@ fn select() -> Backend {
     match super::vulkan::Engine::new() {
         Ok(engine) => Backend {
             device: Device::Cpu,
-            label: format!("Experimental Vulkan + CPU · {} · Vulkan transformer linear layers", engine.label()),
+            label: format!("Experimental Vulkan + CPU · {} · Vulkan transformer linear layers · {}", engine.label(), engine.convolutions().1),
             vulkan: Some(engine),
         },
         Err(error) => Backend::cpu(&format!("Vulkan initialization failed: {error:#}")),

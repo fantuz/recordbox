@@ -356,7 +356,7 @@ impl Graph {
         let w = self.w(&format!("{name}.weight"))?;
         let co = w.dim(0)?;
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
-        if let Some(engine) = self.vulkan {
+        if let Some(engine) = self.vulkan.filter(|e| e.convolutions().0) {
             if let Some(y) = vulkan_conv(engine, x, &w, (pad, pad), 1, 1, ck)? {
                 return Ok(y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)?);
             }
@@ -368,7 +368,7 @@ impl Graph {
     /// transfers (#86), otherwise Candle's CPU kernel.
     fn conv1d(&self, x: &Tensor, w: &Tensor, pad: usize, stride: usize, dilation: usize, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         #[cfg(all(target_os = "linux", feature = "vulkan"))]
-        if let Some(engine) = self.vulkan {
+        if let Some(engine) = self.vulkan.filter(|e| e.convolutions().0) {
             let (b, ci, t) = x.dims3()?;
             let (co, wi, k) = w.dims3()?;
             let as_2d = |v: &Tensor, dims: (usize, usize, usize, usize)| v.reshape(dims);

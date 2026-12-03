@@ -137,8 +137,23 @@ fn dispatch_rows(inner: usize, cols: usize, group_limit: usize) -> Result<usize>
     Ok(tile_rows * TILE)
 }
 
+/// Whether HTDemucs convolutions use the Vulkan GEMM (#87), and why. Unset, only dedicated
+/// GPUs do: on integrated GPUs the host im2col and copies may cost more than the GPU saves,
+/// and that is not measured yet. `RECORDBOX_VULKAN_CONV=0` keeps them on the CPU and `=1`
+/// turns them on for any adapter. Transformer projections use the GPU either way.
+pub fn convolution_policy(device_type: wgpu::DeviceType, setting: Option<&str>) -> (bool, &'static str) {
+    match setting.map(str::trim) {
+        Some("0") => (false, "convolutions on the CPU (RECORDBOX_VULKAN_CONV=0)"),
+        Some("1") => (true, "convolutions on the GPU (RECORDBOX_VULKAN_CONV=1)"),
+        _ if device_type == wgpu::DeviceType::DiscreteGpu => (true, "convolutions on the GPU"),
+        _ => (false, "convolutions on the CPU on integrated GPUs until measured; RECORDBOX_VULKAN_CONV=1 moves them"),
+    }
+}
+
 pub struct Engine {
     label: String,
+    /// See `convolution_policy`.
+    convolutions: (bool, &'static str),
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
@@ -166,7 +181,15 @@ impl Engine {
                 continue;
             }
             match Self::open(adapter, adapter_label(&info)) {
-                Ok(engine) => return Ok(engine),
+                Ok(mut engine) => {
+                    engine.convolutions = if software {
+                        // The software-ICD test engine exercises the GPU convolution path.
+                        (true, "convolutions on the GPU (test)")
+                    } else {
+                        convolution_policy(info.device_type, std::env::var("RECORDBOX_VULKAN_CONV").ok().as_deref())
+                    };
+                    return Ok(engine);
+                }
                 Err(err) => reasons.push(format!("{}: {err:#}", info.name)),
             }
         }
@@ -215,6 +238,7 @@ impl Engine {
         let layout = pipeline.get_bind_group_layout(0);
         let engine = Self {
             label,
+            convolutions: (false, "convolutions on the CPU"),
             device,
             queue,
             layout,
@@ -254,6 +278,11 @@ impl Engine {
             .min(limits.max_buffer_size as usize);
         matrix_bytes(cols, inner, limit).is_ok()
             && dispatch_rows(inner, cols, limits.max_compute_workgroups_per_dimension as usize).is_ok()
+    }
+
+    /// Whether convolutions use this engine, and a line for the backend label.
+    pub fn convolutions(&self) -> (bool, &'static str) {
+        self.convolutions
     }
 
     pub fn completed_matmuls(&self) -> u64 {
@@ -447,6 +476,20 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn convolutions_default_to_dedicated_gpus_and_follow_the_switch() {
+        use wgpu::DeviceType::*;
+        assert!(convolution_policy(DiscreteGpu, None).0);
+        for kind in [IntegratedGpu, VirtualGpu, Cpu, Other] {
+            assert!(!convolution_policy(kind, None).0, "{kind:?}");
+            assert!(convolution_policy(kind, Some("1")).0, "{kind:?} forced on");
+        }
+        assert!(!convolution_policy(DiscreteGpu, Some("0")).0);
+        assert!(!convolution_policy(IntegratedGpu, Some("yes")).0, "only 1 forces it on");
+        assert!(convolution_policy(DiscreteGpu, Some(" 1 ")).0);
+    }
+
 
     #[test]
     fn projection_limits_bound_every_submission_and_buffer() {
