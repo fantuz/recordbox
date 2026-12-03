@@ -15,11 +15,11 @@ const DISPATCH_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn adapters() -> Vec<wgpu::Adapter> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    instance.enumerate_adapters(wgpu::Backends::VULKAN)
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
 }
 
 fn adapter_label(info: &wgpu::AdapterInfo) -> String {
@@ -187,10 +187,10 @@ impl Engine {
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::downlevel_defaults(),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
             },
-            None,
         ))?;
-        device.on_uncaptured_error(Box::new(|error| {
+        device.on_uncaptured_error(std::sync::Arc::new(|error| {
             hold_vulkan(format!("Vulkan compute error: {error}"));
         }));
         device.set_device_lost_callback(|reason, message| {
@@ -265,7 +265,10 @@ impl Engine {
         let deadline = Instant::now() + DISPATCH_TIMEOUT;
         loop {
             ready()?;
-            self.device.poll(wgpu::Maintain::Poll);
+            // A non-blocking poll only fails when the device is lost.
+            self.device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|e| terminal(format!("Vulkan poll failed: {e}")))?;
             ready()?;
             match receiver.recv_timeout(Duration::from_millis(1)) {
                 Ok(value) => return Ok(value),
@@ -414,7 +417,12 @@ impl Engine {
         });
         self.wait(rx)?
             .map_err(|e| terminal(format!("Vulkan readback failed: {e}")))?;
-        let values = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        let values = {
+            let view = slice
+                .get_mapped_range()
+                .map_err(|e| terminal(format!("Vulkan readback mapping failed: {e}")))?;
+            bytemuck::cast_slice(&view).to_vec()
+        };
         readback.unmap();
         check_readback(&values, &self.label)?;
         ready()?;
