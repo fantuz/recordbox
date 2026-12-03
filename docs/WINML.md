@@ -13,18 +13,18 @@ The `winml` build runs the same HTDemucs ONNX network as the Radeon DirectML bui
 
 ## How a device is chosen
 
-1. recordbox loads Windows ML's `onnxruntime.dll` from beside `recordbox.exe`.
-2. It opens the execution-provider catalog in `Microsoft.Windows.AI.MachineLearning.dll` through its flat C API, `WinMLEpCatalog.h`.
-3. Each **certified** provider is made ready and registered with ONNX Runtime. Making a provider ready can download it from Microsoft on first use.
-4. The devices ONNX Runtime then lists are tried in this order, using the same small calculation check as the DirectML build:
+1. **Driver guard first.** recordbox lists the GPUs with DXGI before touching Windows ML. If a Radeon uses the driver the Vega 8 guard holds (see [DIRECTML.md](DIRECTML.md)), no AMD device is used through Windows ML.
+2. **Load the runtime.** recordbox loads Windows ML's `onnxruntime.dll` from beside `recordbox.exe`. It opens the execution-provider catalog in `Microsoft.Windows.AI.MachineLearning.dll` through its flat C API, `WinMLEpCatalog.h`.
+3. **Register only what this computer can use.** Only certified providers for a GPU vendor present in this computer are considered: AMD MIGraphX, NVIDIA TensorRT for RTX, Intel OpenVINO. NPU-only providers (AMD VitisAI, Qualcomm QNN) are considered only when `RECORDBOX_WINML_NPU=1` is set. Installed providers are registered. One that isn't installed is **never downloaded by the device check**; it's listed for you to approve (below).
+4. **Try devices in order.** Each is checked with a small calculation, with CPU fallback disabled, so it has to run the whole check on the device:
    1. vendor GPU providers;
-   2. Windows ML's own DirectML provider;
-   3. NPUs, only when `RECORDBOX_WINML_NPU=1` is set, because their HTDemucs operator coverage is unmeasured.
-5. If Windows ML offers nothing usable, the classic DirectML path for Radeon adapters is tried next, then the CPU.
+   2. Windows ML's own DirectML provider, for Intel and NVIDIA GPUs only, with the same DirectML settings as the Radeon path;
+   3. NPUs, if allowed.
+5. **Radeons stay on the classic path.** An AMD GPU is never used through Windows ML's own DirectML. If no Windows ML device passed, the classic DirectML path runs with its guard, explicit D3D12 queue and settings, then the CPU.
 
-Unlike the DirectML build, a vendor provider may run operators it doesn't support on the CPU, inside the same session.
+During separation a vendor provider may run the operators it lacks on the CPU, inside the same session. The device check doesn't allow this.
 
-NVIDIA devices get the single-pass, discrete-GPU profile. Every other GPU uses the bounded, staged profile that integrated Radeon graphics use, because it may share system memory.
+NVIDIA devices get the single-pass, discrete-GPU profile. Other GPUs use the bounded, staged profile, because they may share system memory. ONNX Runtime's position for a device tells identical GPUs apart.
 
 ## Requirements
 
@@ -51,11 +51,12 @@ cargo build --release --locked --manifest-path app/Cargo.toml --features winml
 
 ## Downloads ask first
 
-Making a provider ready can download it from Microsoft. recordbox never does that without permission:
-- **With no permission given,** the device check skips providers that aren't installed. It carries on with what is present: Windows ML's DirectML, the Radeon path, then the CPU.
-- **The question.** The app asks once: **Download from Microsoft**, **Not now** or **Don't ask again**.
+Making a provider ready can download it from Microsoft. recordbox never does that on its own:
+- **The device check** skips providers that aren't installed and carries on with what is present.
+- **The question.** The app asks: **Download from Microsoft**, **Not now** or **Don't ask again**.
+- **Approval is one-off.** **Download from Microsoft** approves exactly the providers listed, once. No saved setting allows later downloads, so a provider that appears later is asked about again.
 - **After a download.** It runs in the background, and the provider is used from the next start.
-- **Changing the choice.** **Preferences → Extensions → STEMS** shows the saved choice and any pending provider. **Download now**, **Ask again next time** and **Never download** change it.
+- **Preferences.** **Preferences → Extensions → STEMS** lists pending providers. **Download now** fetches them. **Don't ask again** / **Ask again from next start** switch the prompt off or on.
 
 A provider that is installed but not yet attached to recordbox needs no download, so the device check attaches it without asking.
 

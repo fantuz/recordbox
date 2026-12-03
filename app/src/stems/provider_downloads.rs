@@ -1,19 +1,20 @@
 //! Ask before Windows ML downloads an execution provider (#86, #87).
 //!
 //! Making a Windows ML provider ready can download it from Microsoft. The device check never
-//! does that on its own: without consent it skips providers that are not installed yet, keeps
-//! going with what is present (Windows ML's DirectML, the Radeon path, then the CPU) and lists
-//! the skipped ones here. The app then asks once; an allowed download runs in the background
-//! and the provider is used from the next start.
+//! does that: it skips providers that are not installed yet, keeps going with what is present
+//! (vendor providers already installed, Windows ML's DirectML for Intel and NVIDIA, the classic
+//! Radeon path, then the CPU) and lists the skipped ones here. Each download is approved by
+//! the user for exactly the providers listed; there is no standing permission (#87). An
+//! approved download runs in the background and the provider is used from the next start.
 //!
 //! This module builds on every platform so the interface needs no conditional code; only the
 //! Windows ML build ever records a pending provider.
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::Mutex;
 
-/// `Prefs::winml_provider_downloads` values.
+/// `Prefs::winml_provider_downloads` values. 1 was "always allowed" in an early draft; it is
+/// read as ASK, so no saved value can authorize a download without a click.
 pub const ASK: u8 = 0;
-pub const ALLOW: u8 = 1;
 pub const DECLINE: u8 = 2;
 
 static CONSENT: AtomicU8 = AtomicU8::new(ASK);
@@ -29,7 +30,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Mirror the saved preference for the device check, which runs off the UI thread.
 pub fn set_consent(value: u8) {
-    CONSENT.store(value.min(DECLINE), Relaxed);
+    CONSENT.store(if value == DECLINE { DECLINE } else { ASK }, Relaxed);
 }
 
 pub fn consent() -> u8 {
@@ -62,9 +63,11 @@ fn finish(message: String) {
     RUNNING.store(false, Relaxed);
 }
 
-/// Download the pending providers in the background (only after the user allowed it).
+/// Download the pending providers in the background. Only called from a click on
+/// "Download from Microsoft" or "Download now": that click is the approval, for these
+/// providers only.
 pub fn start_download(ctx: &eframe::egui::Context) {
-    if consent() != ALLOW || pending().is_empty() || RUNNING.swap(true, Relaxed) {
+    if pending().is_empty() || RUNNING.swap(true, Relaxed) {
         return;
     }
     *lock(&STATUS) = Some("Downloading from Microsoft…".into());
@@ -98,7 +101,7 @@ pub fn start_download(ctx: &eframe::egui::Context) {
 /// What the prompt and Preferences say about the pending providers.
 pub fn describe() -> String {
     format!(
-        "Windows ML can download {} from Microsoft to accelerate STEMS on this computer. Nothing is downloaded without your permission. Until then STEMS uses the drivers already installed, or the CPU.",
+        "Windows ML can download {} from Microsoft to accelerate STEMS on this computer's GPU. Nothing is downloaded without your permission. Until then STEMS uses what is already installed, or the CPU.",
         pending().join(", ")
     )
 }
@@ -108,8 +111,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn consent_is_clamped_and_pending_is_deduplicated() {
-        set_consent(9);
+    fn no_saved_value_allows_downloads_and_pending_is_deduplicated() {
+        // The early draft's "always allowed" (1) and unknown values read as ASK.
+        for value in [1, 9] {
+            set_consent(value);
+            assert_eq!(consent(), ASK);
+        }
+        set_consent(DECLINE);
         assert_eq!(consent(), DECLINE);
         set_consent(ASK);
         record_pending("MIGraphXExecutionProvider 1.2".into());
@@ -125,15 +133,18 @@ fn decide(app: &mut crate::app::App, value: u8) {
     app.prefs.winml_provider_downloads = value;
     set_consent(value);
     app.save_prefs();
-    if value == ALLOW {
-        let ctx = app.ctx.clone();
-        start_download(&ctx);
-    }
+}
+
+/// A one-off approval for the providers listed now; the saved choice is unchanged.
+fn download_listed(app: &mut crate::app::App) {
+    DISMISSED.store(true, Relaxed);
+    let ctx = app.ctx.clone();
+    start_download(&ctx);
 }
 
 /// The one-time question, shown when a device check skipped a provider that needs a download.
 pub fn window(app: &mut crate::app::App, ctx: &eframe::egui::Context) {
-    if consent() != ASK || pending().is_empty() || DISMISSED.load(Relaxed) {
+    if consent() != ASK || pending().is_empty() || DISMISSED.load(Relaxed) || downloading() {
         return;
     }
     let mut answer = None;
@@ -144,7 +155,7 @@ pub fn window(app: &mut crate::app::App, ctx: &eframe::egui::Context) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Download from Microsoft").clicked() {
-                answer = Some(ALLOW);
+                answer = Some(1);
             }
             if ui.button("Not now").clicked() {
                 answer = Some(ASK);
@@ -155,8 +166,12 @@ pub fn window(app: &mut crate::app::App, ctx: &eframe::egui::Context) {
         });
     });
     match answer {
+        Some(1) => download_listed(app),
         Some(ASK) => DISMISSED.store(true, Relaxed),
-        Some(value) => decide(app, value),
+        Some(value) => {
+            DISMISSED.store(true, Relaxed);
+            decide(app, value);
+        }
         None => {}
     }
 }
@@ -168,10 +183,10 @@ pub fn preferences(app: &mut crate::app::App, ui: &mut eframe::egui::Ui) {
     }
     ui.add_space(4.0);
     ui.label(eframe::egui::RichText::new("Windows ML accelerators").strong());
-    let choice = match app.prefs.winml_provider_downloads {
-        ALLOW => "Downloads from Microsoft are allowed.",
-        DECLINE => "Downloads from Microsoft are declined.",
-        _ => "recordbox asks before downloading from Microsoft.",
+    let choice = if app.prefs.winml_provider_downloads == DECLINE {
+        "recordbox does not ask about accelerator downloads. Use Download now to fetch a listed one."
+    } else {
+        "recordbox asks before each accelerator download from Microsoft."
     };
     ui.label(choice);
     if !pending().is_empty() {
@@ -183,13 +198,15 @@ pub fn preferences(app: &mut crate::app::App, ui: &mut eframe::egui::Ui) {
     ui.horizontal(|ui| {
         let can = !pending().is_empty() && !downloading();
         if ui.add_enabled(can, eframe::egui::Button::new("Download now")).clicked() {
-            decide(app, ALLOW);
+            download_listed(app);
         }
-        if app.prefs.winml_provider_downloads != ASK && ui.button("Ask again next time").clicked() {
-            decide(app, ASK);
-            DISMISSED.store(false, Relaxed);
-        }
-        if app.prefs.winml_provider_downloads != DECLINE && ui.button("Never download").clicked() {
+        if app.prefs.winml_provider_downloads == DECLINE {
+            if ui.button("Ask again from next start").clicked() {
+                // Takes effect at the next start, as the label says: no prompt right now.
+                DISMISSED.store(true, Relaxed);
+                decide(app, ASK);
+            }
+        } else if ui.button("Don't ask again").clicked() {
             decide(app, DECLINE);
         }
     });

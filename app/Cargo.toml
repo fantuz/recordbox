@@ -11,7 +11,8 @@ path = "src/main.rs"
 [features]
 directml = ["dep:ort", "dep:onnx-rs", "dep:bumpalo", "dep:windows"]
 # Windows ML (#86): the DirectML build with the Windows App SDK ONNX Runtime and its vendor
-# execution providers (AMD, Intel, NVIDIA, Qualcomm); DirectML stays the Radeon fallback.
+# execution providers (AMD MIGraphX, Intel OpenVINO, NVIDIA TensorRT for RTX). Radeons never use
+# Windows ML's own DirectML: they keep the classic DirectML path and its driver guard (#87).
 winml = ["directml"]
 cuda12 = ["candle-core/cuda", "candle-nn/cuda", "dep:windows"]
 vulkan = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]

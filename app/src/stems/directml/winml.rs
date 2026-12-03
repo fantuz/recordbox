@@ -74,9 +74,9 @@ struct Catalog {
     path: PathGet,
 }
 
-// The catalog's handles are used from one thread at a time (selection holds a lock).
+// SAFETY: the catalog and the provider handles it returns are only used while holding
+// CATALOG's mutex, so one thread at a time; the handles are plain pointers into the DLL.
 unsafe impl Send for Catalog {}
-unsafe impl Sync for Catalog {}
 
 impl Drop for Catalog {
     fn drop(&mut self) {
@@ -198,80 +198,156 @@ impl Provider {
 
 // ---------------------------------------------------------------- device choice
 
-/// A device that one registered execution provider offers, as ONNX Runtime lists it.
+/// PCI vendor ids.
+pub(super) const AMD: u32 = 0x1002;
+pub(super) const NVIDIA: u32 = 0x10DE;
+pub(super) const INTEL: u32 = 0x8086;
+
+/// The vendor whose hardware a catalog provider drives, and whether it targets NPUs only.
+/// Unknown providers return None and are skipped (#87: only download what this PC can use).
+fn provider_vendor(name: &str) -> Option<(u32, bool)> {
+    let n = name.to_ascii_lowercase();
+    if n.contains("migraphx") {
+        Some((AMD, false))
+    } else if n.contains("vitisai") {
+        Some((AMD, true))
+    } else if n.contains("nv") && n.contains("tensorrt") {
+        Some((NVIDIA, false))
+    } else if n.contains("openvino") {
+        Some((INTEL, false))
+    } else if n.contains("qnn") {
+        // Qualcomm's provider serves the Hexagon NPU (and Adreno on Arm64, which recordbox
+        // does not ship for).
+        Some((0x5143, true))
+    } else {
+        None
+    }
+}
+
+/// What the device check learned about this computer before asking Windows ML.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Hardware {
+    /// PCI vendor ids of the physical GPUs (DXGI, software adapters excluded).
+    pub(super) vendors: Vec<u32>,
+    /// Vendors whose GPUs must not be used (an AMD driver the Vega guard holds).
+    pub(super) held: Vec<u32>,
+    pub(super) allow_npu: bool,
+}
+
+impl Hardware {
+    fn wants(&self, provider: &str) -> bool {
+        match provider_vendor(provider) {
+            Some((vendor, npu_only)) => {
+                (!npu_only || self.allow_npu) && self.vendors.contains(&vendor) && !self.held.contains(&vendor)
+            }
+            None => false,
+        }
+    }
+}
+
+/// One device ONNX Runtime lists after registration.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Listed {
+    pub(super) index: usize,
+    pub(super) ep: String,
+    pub(super) vendor_id: u32,
+    pub(super) vendor: String,
+    pub(super) ty: DeviceType,
+}
+
+/// A device that one registered execution provider offers.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::stems) struct Target {
+    /// Position in ONNX Runtime's device list. Identical GPUs share a PCI device id, so the
+    /// position is what tells them apart; the list only changes when a provider is registered.
+    pub(super) index: usize,
     /// Execution provider name, e.g. "MIGraphXExecutionProvider".
     pub(super) ep: String,
-    /// ONNX Runtime's id for the hardware device (unique per device).
-    pub(super) device: u32,
+    pub(super) vendor_id: u32,
     pub(super) vendor: String,
     pub(super) kind: &'static str,
 }
 
 impl Target {
     pub(super) fn describe(&self) -> String {
-        format!("Windows ML execution provider {} · device {}", self.ep, self.device)
+        format!("Windows ML execution provider {} · {} {} (device {})", self.ep, self.vendor, self.kind, self.index)
     }
 
-    /// Add this device to a session. Unlike the DirectML path, operators a vendor provider
-    /// lacks may fall back to the CPU inside the same session.
+    /// Windows ML's own DirectML provider: sessions get the classic DirectML settings.
+    pub(super) fn is_directml(&self) -> bool {
+        self.ep == DIRECTML_EP
+    }
+
+    /// Add this device to a session.
     pub(super) fn attach(&self, builder: SessionBuilder) -> ort::Result<SessionBuilder> {
         let env = ort::environment::current()?;
         let device = env
             .devices()
-            .find(|d| d.ep().is_ok_and(|ep| ep == self.ep) && d.id() == self.device)
-            .ok_or_else(|| ort::Error::new(format!("{} device {} is no longer registered", self.ep, self.device)))?;
+            .nth(self.index)
+            .filter(|d| d.ep().is_ok_and(|ep| ep == self.ep) && vendor_id(d) == self.vendor_id)
+            .ok_or_else(|| ort::Error::new(format!("{} is no longer registered", self.describe())))?;
         Ok(builder.with_devices([device], None)?)
+    }
+}
+
+fn vendor_id(device: &ort::device::Device<'_>) -> u32 {
+    use ort::AsPointer;
+    // SAFETY: the device belongs to the live environment; these are plain getters of ORT's C API.
+    unsafe {
+        let hardware = (ort::api().EpDevice_Device)(device.ptr());
+        (ort::api().HardwareDevice_VendorId)(hardware)
     }
 }
 
 const DIRECTML_EP: &str = "DmlExecutionProvider";
 
-/// Rank the devices ONNX Runtime lists after registration. Vendor GPU providers come first,
-/// then Windows ML's own DirectML provider; NPUs only when asked for (their operator
-/// coverage for HTDemucs is unmeasured, #86); never the CPU provider.
-pub(super) fn rank(devices: &[(String, u32, String, DeviceType)], allow_npu: bool) -> Vec<Target> {
-    let score = |ep: &str, ty: DeviceType| -> Option<u8> {
-        match ty {
+/// Rank the listed devices. Vendor GPU providers come first, then Windows ML's DirectML for
+/// non-AMD GPUs; NPUs only when allowed (their HTDemucs coverage is unmeasured, #86).
+/// AMD GPUs never go through Windows ML's DirectML: the classic Radeon path keeps its driver
+/// guard, explicit queue and settings for them (#87). Held vendors are left out entirely.
+pub(super) fn rank(devices: &[Listed], hardware: &Hardware) -> Vec<Target> {
+    let score = |d: &Listed| -> Option<u8> {
+        if hardware.held.contains(&d.vendor_id) {
+            return None;
+        }
+        match d.ty {
             DeviceType::CPU => None,
-            DeviceType::NPU if !allow_npu => None,
+            DeviceType::NPU if !hardware.allow_npu => None,
             DeviceType::NPU => Some(2),
-            DeviceType::GPU if ep == DIRECTML_EP => Some(1),
+            DeviceType::GPU if d.ep == DIRECTML_EP && d.vendor_id == AMD => None,
+            DeviceType::GPU if d.ep == DIRECTML_EP => Some(1),
             DeviceType::GPU => Some(0),
         }
     };
-    let mut ranked: Vec<(u8, usize, Target)> = devices
+    let mut ranked: Vec<(u8, Target)> = devices
         .iter()
-        .enumerate()
-        .filter_map(|(i, (ep, id, vendor, ty))| {
-            let s = score(ep, *ty)?;
-            let kind = match ty {
-                DeviceType::NPU => "NPU",
-                _ => "GPU",
-            };
-            Some((s, i, Target { ep: ep.clone(), device: *id, vendor: vendor.clone(), kind }))
+        .filter_map(|d| {
+            let kind = if d.ty == DeviceType::NPU { "NPU" } else { "GPU" };
+            Some((score(d)?, Target { index: d.index, ep: d.ep.clone(), vendor_id: d.vendor_id, vendor: d.vendor.clone(), kind }))
         })
         .collect();
-    ranked.sort_by_key(|(s, i, _)| (*s, *i));
-    ranked.into_iter().map(|(_, _, t)| t).collect()
+    ranked.sort_by_key(|(s, t)| (*s, t.index));
+    ranked.into_iter().map(|(_, t)| t).collect()
 }
 
-static CATALOG: OnceLock<Catalog> = OnceLock::new();
+static CATALOG: OnceLock<std::sync::Mutex<Catalog>> = OnceLock::new();
 
-fn catalog(dir: &Path) -> Result<&'static Catalog> {
-    if let Some(c) = CATALOG.get() {
-        return Ok(c);
-    }
-    let opened = Catalog::open(dir)?;
-    Ok(CATALOG.get_or_init(|| opened))
+fn catalog() -> Result<std::sync::MutexGuard<'static, Catalog>> {
+    let cell = match CATALOG.get() {
+        Some(c) => c,
+        None => {
+            let exe = std::env::current_exe()?;
+            let opened = Catalog::open(exe.parent().context("recordbox.exe has no folder")?)?;
+            CATALOG.get_or_init(|| std::sync::Mutex::new(opened))
+        }
+    };
+    Ok(cell.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
-/// Download the named providers ("name version", as `provider_downloads` lists them) after
-/// the user allowed it. They are registered on the next start, by `targets`.
+/// Download exactly the providers the user approved ("name version", as
+/// `provider_downloads` lists them). They are registered on the next start, by `targets`.
 pub(in crate::stems) fn download(names: &[String]) -> Result<Vec<String>> {
-    let exe = std::env::current_exe()?;
-    let catalog = catalog(exe.parent().context("recordbox.exe has no folder")?)?;
+    let catalog = catalog()?;
     let mut done = Vec::new();
     let mut failures = Vec::new();
     for provider in catalog.providers()? {
@@ -299,42 +375,50 @@ pub(in crate::stems) fn packaged() -> Result<String> {
     Ok("Windows ML · execution providers are checked on first use".into())
 }
 
-/// Load the packaged ONNX Runtime and register every certified execution provider. Returns
-/// the devices to try in order, with a line per provider for diagnostics.
-pub(super) fn targets() -> Result<(Vec<Target>, Vec<String>)> {
-    let exe = std::env::current_exe()?;
-    let dir = exe.parent().context("recordbox.exe has no folder")?;
-    let catalog = catalog(dir)?;
+/// Register the installed, certified providers that match this computer's GPUs and return
+/// the devices to try in order, with a line per provider for diagnostics. Never downloads:
+/// a matching provider that is not installed is recorded for the user to approve (#87).
+pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)> {
     let env = ort::environment::current()?;
     let mut notes = Vec::new();
-    for provider in catalog.providers()? {
-        if !provider.certified {
-            notes.push(format!("{} {} · not certified, skipped", provider.name, provider.version));
-            continue;
-        }
-        // An installed provider (ready, or only not yet in this process) needs no download.
-        // One that is not present would be downloaded: only with the user's permission.
-        if !provider.ready && !provider.present && crate::stems::provider_downloads::consent() != crate::stems::provider_downloads::ALLOW {
-            crate::stems::provider_downloads::record_pending(provider.label());
-            notes.push(format!("{} · needs a download from Microsoft, not allowed yet", provider.label()));
-            continue;
-        }
-        match catalog.prepare(&provider).and_then(|path| Ok(env.register_ep_library(provider.name.clone(), &path)?)) {
-            Ok(library) => {
-                notes.push(format!("{} {} · registered", provider.name, provider.version));
-                REGISTERED.lock().unwrap_or_else(|p| p.into_inner()).push(library);
+    {
+        let catalog = catalog()?;
+        for provider in catalog.providers()? {
+            let label = provider.label();
+            if !provider.certified {
+                notes.push(format!("{label} · not certified, skipped"));
+                continue;
             }
-            Err(error) => notes.push(format!("{} {} · {error:#}", provider.name, provider.version)),
+            if !hardware.wants(&provider.name) {
+                notes.push(format!("{label} · no eligible matching device here, skipped"));
+                continue;
+            }
+            if !provider.present {
+                // Listed for the prompt (unless declined) and for Preferences' Download now.
+                crate::stems::provider_downloads::record_pending(label.clone());
+                notes.push(format!("{label} · needs a download from Microsoft"));
+                continue;
+            }
+            // Installed: making it ready only adds its package to this process.
+            match catalog.prepare(&provider).and_then(|path| Ok(env.register_ep_library(provider.name.clone(), &path)?)) {
+                Ok(library) => {
+                    notes.push(format!("{label} · registered"));
+                    REGISTERED.lock().unwrap_or_else(|p| p.into_inner()).push(library);
+                }
+                Err(error) => notes.push(format!("{label} · {error:#}")),
+            }
         }
     }
-    let devices: Vec<(String, u32, String, DeviceType)> = env
+    let devices: Vec<Listed> = env
         .devices()
-        .filter_map(|d| Some((d.ep().ok()?.to_owned(), d.id(), d.vendor().unwrap_or("").to_owned(), d.ty())))
+        .enumerate()
+        .filter_map(|(index, d)| {
+            Some(Listed { index, ep: d.ep().ok()?.to_owned(), vendor_id: vendor_id(&d), vendor: d.vendor().unwrap_or("").to_owned(), ty: d.ty() })
+        })
         .collect();
-    let allow_npu = std::env::var_os("RECORDBOX_WINML_NPU").is_some();
-    let ranked = rank(&devices, allow_npu);
+    let ranked = rank(&devices, hardware);
     if ranked.is_empty() {
-        bail!("Windows ML offered no GPU device ({})", if notes.is_empty() { "no execution providers".into() } else { notes.join("; ") });
+        bail!("Windows ML offered no eligible device ({})", if notes.is_empty() { "no execution providers".into() } else { notes.join("; ") });
     }
     Ok((ranked, notes))
 }
@@ -343,18 +427,48 @@ pub(super) fn targets() -> Result<(Vec<Target>, Vec<String>)> {
 mod tests {
     use super::*;
 
+    fn listed(index: usize, ep: &str, vendor_id: u32, ty: DeviceType) -> Listed {
+        Listed { index, ep: ep.to_owned(), vendor_id, vendor: String::new(), ty }
+    }
+
     #[test]
-    fn vendor_gpus_come_before_directml_and_npus_are_opt_in() {
+    fn radeons_stay_on_the_classic_path_and_npus_are_opt_in() {
         let devices = vec![
-            ("CPUExecutionProvider".to_owned(), 1, "AMD".to_owned(), DeviceType::CPU),
-            (DIRECTML_EP.to_owned(), 2, "AMD".to_owned(), DeviceType::GPU),
-            ("VitisAIExecutionProvider".to_owned(), 3, "AMD".to_owned(), DeviceType::NPU),
-            ("MIGraphXExecutionProvider".to_owned(), 2, "AMD".to_owned(), DeviceType::GPU),
+            listed(0, "CPUExecutionProvider", AMD, DeviceType::CPU),
+            listed(1, DIRECTML_EP, AMD, DeviceType::GPU),
+            listed(2, DIRECTML_EP, NVIDIA, DeviceType::GPU),
+            listed(3, "VitisAIExecutionProvider", AMD, DeviceType::NPU),
+            listed(4, "MIGraphXExecutionProvider", AMD, DeviceType::GPU),
         ];
-        let eps = |v: Vec<Target>| v.into_iter().map(|t| t.ep).collect::<Vec<_>>();
-        assert_eq!(eps(rank(&devices, false)), ["MIGraphXExecutionProvider", DIRECTML_EP]);
-        assert_eq!(eps(rank(&devices, true)), ["MIGraphXExecutionProvider", DIRECTML_EP, "VitisAIExecutionProvider"]);
-        assert!(rank(&devices[..1], true).is_empty());
+        let eps = |v: Vec<Target>| v.into_iter().map(|t| (t.ep, t.index)).collect::<Vec<_>>();
+        let hw = Hardware { vendors: vec![AMD, NVIDIA], held: vec![], allow_npu: false };
+        // Windows ML's DirectML never takes the Radeon; NVIDIA may use it.
+        assert_eq!(eps(rank(&devices, &hw)), [("MIGraphXExecutionProvider".into(), 4), (DIRECTML_EP.into(), 2)]);
+        let npu = Hardware { allow_npu: true, ..hw.clone() };
+        assert_eq!(rank(&devices, &npu).len(), 3);
+        // A held AMD driver keeps every AMD device out, NPU included.
+        let held = Hardware { held: vec![AMD], allow_npu: true, ..hw };
+        assert_eq!(eps(rank(&devices, &held)), [(DIRECTML_EP.into(), 2)]);
+    }
+
+    #[test]
+    fn identical_gpus_stay_distinct() {
+        let devices = vec![listed(3, "NvTensorRTRTXExecutionProvider", NVIDIA, DeviceType::GPU), listed(4, "NvTensorRTRTXExecutionProvider", NVIDIA, DeviceType::GPU)];
+        let ranked = rank(&devices, &Hardware { vendors: vec![NVIDIA], ..Default::default() });
+        assert_eq!(ranked.iter().map(|t| t.index).collect::<Vec<_>>(), [3, 4]);
+    }
+
+    #[test]
+    fn only_providers_for_present_eligible_hardware_are_wanted() {
+        let hw = Hardware { vendors: vec![AMD, INTEL], held: vec![], allow_npu: false };
+        assert!(hw.wants("MIGraphXExecutionProvider"));
+        assert!(hw.wants("OpenVINOExecutionProvider"));
+        assert!(!hw.wants("NvTensorRTRTXExecutionProvider"), "no NVIDIA GPU here");
+        assert!(!hw.wants("VitisAIExecutionProvider"), "NPU-only without RECORDBOX_WINML_NPU");
+        assert!(!hw.wants("QNNExecutionProvider"));
+        assert!(!hw.wants("SomethingNewExecutionProvider"), "unknown providers are not downloaded");
+        let held = Hardware { held: vec![AMD], ..hw };
+        assert!(!held.wants("MIGraphXExecutionProvider"));
     }
 
     #[test]

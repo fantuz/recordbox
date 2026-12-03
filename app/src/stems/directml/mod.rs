@@ -78,7 +78,9 @@ impl<'a> Provider<'a> {
     }
 }
 
-fn session(model: &[u8], provider: Option<&Provider<'_>>) -> ort::Result<Session> {
+/// `strict`: no CPU fallback, so a session only builds when the device runs every node. The
+/// device check is strict; HTDemucs pass sessions on a vendor provider are not (#87).
+fn session(model: &[u8], provider: Option<&Provider<'_>>, strict: bool) -> ort::Result<Session> {
     let mut builder = Session::builder()?
         .with_optimization_level(GraphOptimizationLevel::Level1)?
         .with_intra_threads(1)?
@@ -88,9 +90,20 @@ fn session(model: &[u8], provider: Option<&Provider<'_>>) -> ort::Result<Session
         #[cfg(windows)]
         {
             if let Some(target) = provider.binding.winml_target() {
-                // Windows ML (#86): the vendor provider partitions the graph itself; operators it
-                // lacks run on the CPU in the same session, so CPU fallback stays enabled.
                 builder = target.attach(builder)?;
+                if target.is_directml() {
+                    // Windows ML's DirectML (Intel, NVIDIA): the classic path's settings (#87).
+                    if provider.binding.shared_memory {
+                        builder = builder.with_config_entry("ep.dml.disable_memory_arena", "1")?;
+                    }
+                    builder = builder
+                        .with_config_entry("ep.dml.disable_graph_fusion", "1")?
+                        .with_disable_cpu_fallback()?;
+                } else if strict {
+                    builder = builder.with_disable_cpu_fallback()?;
+                }
+                // Otherwise a vendor provider partitions the graph itself, and operators it
+                // lacks run on the CPU in the same session.
             } else if let Some(commands) = &provider.commands {
                 if provider.binding.shared_memory {
                     // The arena can retain allocations between dispatches. The Vega APU and host share RAM.
@@ -115,7 +128,7 @@ fn session(model: &[u8], provider: Option<&Provider<'_>>) -> ort::Result<Session
 
 fn probe(adapter: Option<&Binding>) -> Result<()> {
     let provider = adapter.map(Provider::new).transpose()?;
-    let mut session = session(&network::probe_model(), provider.as_ref())?;
+    let mut session = session(&network::probe_model(), provider.as_ref(), true)?;
     let input = TensorRef::from_array_view(([1, 1, 3], &[1f32, 2., 3.][..]))?;
     let outputs = session.run(ort::inputs![input])?;
     let (_, result) = outputs["result"].try_extract_tensor::<f32>()?;
@@ -171,7 +184,7 @@ impl Engine {
         let provider = adapter.as_ref().map(Provider::new).transpose()?;
         let mut passes = Vec::with_capacity(parts.len());
         for (index, part) in parts.into_iter().enumerate() {
-            let session = session(&part.bytes, provider.as_ref())
+            let session = session(&part.bytes, provider.as_ref(), false)
                 .map_err(|e| runtime_error(adapter.as_ref(), &format!("Preparing {}", part.label), e))?;
             let release = part
                 .inputs
