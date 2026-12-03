@@ -716,11 +716,11 @@ impl App {
             return;
         }
         // (rekordbox: a `djmdActiveCensor` row per region and on / effect per content.)
-        let _ = self.db.conn.execute_batch(
+        crate::db::logged(self.db.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS active_censor(id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL, in_ms REAL NOT NULL, out_ms REAL NOT NULL, params TEXT NOT NULL DEFAULT '');
              CREATE INDEX IF NOT EXISTS active_censor_track ON active_censor(track_id);
              CREATE TABLE IF NOT EXISTS active_censor_content(track_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, effect INTEGER NOT NULL DEFAULT 0);",
-        );
+        ), "create active_censor");
         self.pads.tables = true;
     }
 
@@ -755,7 +755,7 @@ impl App {
 
     fn censor_save_content(&mut self) {
         let (Some(id), on, kind) = (self.pdr().censor.track, self.pdr().censor.on, self.pdr().censor.kind) else { return };
-        let _ = self.db.conn.execute("INSERT OR REPLACE INTO active_censor_content(track_id, enabled, effect) VALUES(?1, ?2, ?3)", rusqlite::params![id, on as i64, kind as i64]);
+        crate::db::logged(self.db.conn.execute("INSERT OR REPLACE INTO active_censor_content(track_id, enabled, effect) VALUES(?1, ?2, ?3)", rusqlite::params![id, on as i64, kind as i64]), "insert active_censor_content");
     }
 
     /// Hand the regions to the audio thread (with the beat of the effect in use, in seconds).
@@ -917,7 +917,7 @@ impl App {
         self.pd().censor.adjust = 0;
         let Some(r) = self.pdr().censor.regions.get(i).cloned() else { return };
         if r.id > 0 {
-            let _ = self.db.conn.execute("UPDATE active_censor SET in_ms=?1, out_ms=?2 WHERE id=?3", rusqlite::params![r.a * 1000.0, r.b * 1000.0, r.id]);
+            crate::db::logged(self.db.conn.execute("UPDATE active_censor SET in_ms=?1, out_ms=?2 WHERE id=?3", rusqlite::params![r.a * 1000.0, r.b * 1000.0, r.id]), "update active_censor");
         }
     }
 
@@ -941,7 +941,7 @@ impl App {
         };
         let r = self.pd().censor.regions.remove(i);
         if r.id > 0 {
-            let _ = self.db.conn.execute("DELETE FROM active_censor WHERE id=?1", [r.id]);
+            crate::db::logged(self.db.conn.execute("DELETE FROM active_censor WHERE id=?1", [r.id]), "delete active_censor");
         }
         self.censor_push();
         true
@@ -984,7 +984,7 @@ impl App {
             (r.id, encode_beats(&r.beats))
         };
         if id > 0 {
-            let _ = self.db.conn.execute("UPDATE active_censor SET params=?1 WHERE id=?2", rusqlite::params![text, id]);
+            crate::db::logged(self.db.conn.execute("UPDATE active_censor SET params=?1 WHERE id=?2", rusqlite::params![text, id]), "update active_censor");
         }
         self.censor_push();
     }
