@@ -707,6 +707,7 @@ pub fn reset_prefs(old: &Prefs) -> Prefs {
         audio_device: old.audio_device.clone(),
         stem_model: old.stem_model.clone(),
         relocate_folders: old.relocate_folders.clone(),
+        watch_folders: old.watch_folders.clone(),
         itunes_xml: old.itunes_xml.clone(),
         rekordbox_xml_path: old.rekordbox_xml_path.clone(),
         other: old.other.clone(),

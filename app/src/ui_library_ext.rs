@@ -2094,6 +2094,7 @@ pub fn info_panel(app: &mut App, ui: &mut Ui, r: Rect) {
 pub fn windows(app: &mut App, ctx: &egui::Context) {
     color_picker(app, ctx);
     missing_file_manager(app, ctx);
+    crate::watch::window(app, ctx);
     crate::collection_cleanup::ui::show(app, ctx);
     // Duplicates being added to a playlist.
     if let Some((pl, ids)) = app.ext.dup_confirm.clone() {

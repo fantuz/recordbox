@@ -484,6 +484,8 @@ pub struct Prefs {
     /// Library (see library_ext.rs). Auto Relocate Search Folders: missing files are looked
     /// for under these.
     pub relocate_folders: Vec<String>,
+    /// Library > Watch Folders: new audio files under these are imported automatically (#83).
+    pub watch_folders: Vec<String>,
     /// iTunes Library File chosen by the user (None: the usual places, else the Music app).
     pub itunes_xml: Option<String>,
     /// The rekordbox xml file browsed under "rekordbox xml" in the tree.
@@ -1217,6 +1219,7 @@ impl Default for Prefs {
             phrase_analysis: true,
             classic_phrase_estimator: false,
             relocate_folders: vec![],
+            watch_folders: vec![],
             itunes_xml: None,
             rekordbox_xml_path: None,
             artwork_full: false,

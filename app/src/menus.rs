@@ -59,6 +59,7 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("import_track", "Import Track", false),
     ("import_folder", "Import Folder", false),
     ("import_playlist", "Import Playlist", false),
+    ("watch_folders", "Watch Folders…", false),
     ("backup", "Backup Library", false),
     ("restore", "Restore Library", false),
     ("missing", "Display All Missing Files", false),
@@ -259,7 +260,7 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
     ];
     vec![
         ("file", file),
-        ("import", vec![C("import_track"), C("import_folder"), C("import_playlist")]),
+        ("import", vec![C("import_track"), C("import_folder"), C("import_playlist"), Sep, C("watch_folders")]),
         ("additional", vec![Sub("sample_pack"), Sub("gc_pack")]),
         ("sample_pack", vec![C("pack_sample_dl"), C("pack_sample_import")]),
         ("gc_pack", vec![C("pack_gc_dl"), C("pack_gc_import")]),
@@ -783,6 +784,7 @@ pub fn handle(app: &mut App, id: &str) {
                 app.import_paths(vec![d], pl);
             }
         }
+        "watch_folders" => app.ext.watch.open = true,
         "import_playlist" | "p_import_playlist" => {
             if let Some(f) = rfd::FileDialog::new().set_title("Import Playlist").add_filter("Playlist", &["m3u", "m3u8", "pls", "txt"]).pick_file() {
                 let parent = crate::prefs_ext::current_parent(app);

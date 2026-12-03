@@ -333,6 +333,8 @@ pub struct LibExt {
     pub matches: HashMap<i64, Vec<i64>>,
     pub cleanup: Option<crate::collection_cleanup::ui::Review>,
     pub missing_open: bool,
+    /// Library > Watch Folders (#83).
+    pub watch: crate::watch::WatchState,
     pub missing_sel: HashSet<i64>,
     /// Folder of a file just relocated by hand: offer to look there for the other missing files.
     pub reloc_offer: Option<PathBuf>,
@@ -390,6 +392,7 @@ impl Default for LibExt {
             matches: HashMap::new(),
             cleanup: None,
             missing_open: false,
+            watch: Default::default(),
             missing_sel: HashSet::new(),
             reloc_offer: None,
             clipboard: vec![],

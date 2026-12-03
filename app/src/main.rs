@@ -121,6 +121,7 @@ mod stem_export;
 mod ui_stem_export;
 mod smart;
 mod search;
+mod watch;
 mod playlist_art;
 mod theme;
 mod traffic;
@@ -428,6 +429,7 @@ impl eframe::App for Gui {
             }};
         }
         step!(app.poll_import());
+        step!(crate::watch::poll(app));
         step!("app.poll_analysis()", app.poll_analysis(analysis_saves.as_mut()));
         step!(app.poll_match_enrichment());
         step!(app.poll_load());
