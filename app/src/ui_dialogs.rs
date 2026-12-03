@@ -870,11 +870,11 @@ fn smart_window(app: &mut App, ctx: &Context) {
             let nm = if name.trim().is_empty() { "Untitled Intelligent List".to_string() } else { name.trim().to_string() };
             match id {
                 Some(id) => {
-                    let _ = app.db.rename_node(id, &nm);
-                    let _ = app.db.set_smart(id, &rule);
+                    crate::db::logged(app.db.rename_node(id, &nm), "rename_node");
+                    crate::db::logged(app.db.set_smart(id, &rule), "set_smart");
                 }
                 None => {
-                    let _ = app.db.create_node(parent, &nm, NodeKind::Smart, Some(&rule));
+                    crate::db::logged(app.db.create_node(parent, &nm, NodeKind::Smart, Some(&rule)), "create_node");
                 }
             }
             app.reload_playlists();
@@ -1055,7 +1055,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
             answer = kit::dialog_buttons(ui, &["OK", "Cancel"]);
         });
         if answer == Some(0) {
-            let _ = app.db.delete_node(id);
+            crate::db::logged(app.db.delete_node(id), "delete_node");
             if app.view == View::Playlist(id) {
                 app.set_view(View::Collection);
             }
@@ -1215,7 +1215,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
             }
             Some(false) => {
                 for id in &ids {
-                    let _ = app.db.conn.execute("DELETE FROM trash WHERE id=?1", [id]);
+                    crate::db::logged(app.db.conn.execute("DELETE FROM trash WHERE id=?1", [id]), "delete trash");
                 }
                 app.dialogs.trash = Some(Default::default());
             }
