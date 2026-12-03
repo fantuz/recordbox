@@ -615,6 +615,60 @@ jobs:
           $device = & $exe --stems-device
           Write-Host ($device -join "`n")
           if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "Windows ML device check did not complete: $device" }
+      - name: Bundle the Windows ML preview for hardware testers
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          # Not a release asset: an unsigned preview ZIP so people with Radeon, Intel Arc or RTX
+          # hardware can run docs/STEMS-BENCHMARKS.md without building it (#86, #87). It lives
+          # outside dist/ so release verification is unchanged.
+          $version = (Get-Content VERSION -Raw).Trim()
+          $name = "recordbox-$version-windows-x86_64-winml-preview"
+          $root = Join-Path $env:RUNNER_TEMP 'recordbox-winml-preview'
+          $dir = New-Item -ItemType Directory -Force (Join-Path $root $name)
+          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
+          Copy-Item $env:RECORDBOX_WINML_APP -Destination (Join-Path $dir 'recordbox.exe')
+          Copy-Item (Join-Path $runtime '*.dll') -Destination $dir
+          Copy-Item (Join-Path $env:RECORDBOX_VCPKG 'installed/x64-windows/bin/*.dll') -Destination $dir
+          Copy-Item (Join-Path $env:RECORDBOX_VC_CRT '*.dll') -Destination $dir
+          $notices = New-Item -ItemType Directory -Force (Join-Path $dir 'runtime-notices')
+          Copy-Item (Join-Path $runtime '*.txt') -Destination $notices
+          Copy-Item LICENSE -Destination (Join-Path $notices 'recordbox-LICENSE.txt')
+          Copy-Item (Join-Path $env:RECORDBOX_VCPKG 'installed/x64-windows/share/openssl/copyright') -Destination (Join-Path $notices 'openssl-copyright.txt')
+          @(
+            "recordbox $version Windows ML STEMS preview ($env:GITHUB_SHA)"
+            ''
+            'Unsigned preview for hardware testing, not a release. Windows 11 24H2 or later.'
+            'It includes the Microsoft Windows ML runtime under runtime-notices/WindowsML-LICENSE.txt;'
+            'that runtime may send usage data to Microsoft (see its licence).'
+            ''
+            'Check:      .\recordbox.exe --stems-status'
+            '            .\recordbox.exe --stems-device'
+            'Benchmark:  .\recordbox.exe --compare-stems "C:\Music\track.wav"'
+            'Steps and what to report: docs/STEMS-BENCHMARKS.md in the recordbox repository.'
+            'Execution-provider downloads always ask first. RECORDBOX_WINML_NPU=1 also tries NPUs.'
+          ) | Set-Content -Encoding utf8 (Join-Path $dir 'PREVIEW.txt')
+          $zip = Join-Path $root "$name.zip"
+          Compress-Archive -Path $dir -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content -Encoding ascii -NoNewline "$zip.sha256"
+          # The ZIP must run on its own: extract it and start it with the default PATH.
+          $check = Join-Path $env:RUNNER_TEMP 'recordbox-winml-preview-check'
+          Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
+          $status = & (Join-Path $check "$name/recordbox.exe") --stems-status
+          Write-Host ($status -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML runtime files: present') { throw "The Windows ML preview ZIP does not start on its own: $status" }
+      - name: Upload the Windows ML preview
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winml-preview-windows-x86_64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/recordbox-winml-preview/*.zip
+            ${{ runner.temp }}/recordbox-winml-preview/*.zip.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Install CUDA 12.9 build components
         if: runner.os != 'macOS'
         uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36

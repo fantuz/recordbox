@@ -1,6 +1,6 @@
 # Windows ML STEMS (draft)
 
-> **Status: draft, not released.** CI compiles this build, runs its unit tests, runs the DirectML suites on Microsoft's WARP software adapter against Windows ML's runtime, and logs what Windows ML offers on GitHub's hosted Windows runner. That runner has no GPU, so CI does not validate GPU execution. No release ZIP is published yet. Tracking issue: [#86](https://github.com/fantuz/recordbox/issues/86).
+> **Status: draft, not released.** Each non-tag CI run publishes an unsigned `winml-preview-windows-x86_64-<commit>` ZIP as an Actions artifact for hardware testers ([how to test](STEMS-BENCHMARKS.md)). CI compiles this build, runs its unit tests, runs the DirectML suites on Microsoft's WARP software adapter against Windows ML's runtime, and logs what Windows ML offers on GitHub's hosted Windows runner. That runner has no GPU, so CI does not validate GPU execution. No release ZIP is published yet. Tracking issue: [#86](https://github.com/fantuz/recordbox/issues/86).
 
 Microsoft has put DirectML in maintenance mode and moved new work to **Windows ML**. Windows ML ships its own ONNX Runtime and installs each hardware vendor's execution provider:
 
