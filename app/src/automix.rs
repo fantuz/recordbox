@@ -1338,7 +1338,7 @@ impl App {
             name = format!("Untitled Automix playlist ({n})");
         }
         let id = self.db.create_node(0, &name, NodeKind::Playlist, None).ok()?;
-        let _ = self.db.set_playlist_tracks(id, &self.mixx.automix.list);
+        crate::db::logged(self.db.set_playlist_tracks(id, &self.mixx.automix.list), "set_playlist_tracks");
         self.reload_playlists();
         Some(id)
     }
