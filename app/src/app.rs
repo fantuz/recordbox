@@ -1808,9 +1808,32 @@ mod collection_category_tests {
     }
 }
 
+/// Windows rounds timed waits up to the system timer tick (about 15.6 ms by default), so a
+/// capped playback redraw (15, 30 or 40 fps) lands late and alternates between intervals.
+/// Ask for 1 ms timer resolution only while such a redraw is scheduled; vsync-paced (uncapped)
+/// redraws and a stopped transport return to the default (#61).
+#[cfg(windows)]
+fn fine_timer_for_capped_redraws(fine: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static FINE: AtomicBool = AtomicBool::new(false);
+    if FINE.swap(fine, Relaxed) == fine {
+        return;
+    }
+    // SAFETY: plain winmm calls without pointers; every begin is paired with one end.
+    unsafe {
+        if fine {
+            windows_sys::Win32::Media::timeBeginPeriod(1);
+        } else {
+            windows_sys::Win32::Media::timeEndPeriod(1);
+        }
+    }
+}
+
 pub struct App {
     pub deck_options: crate::DeckOptions,
     pub db: Db,
+    /// Checkpoints the library's write-ahead log off the UI thread (#65).
+    pub(crate) db_checkpoint: Option<crate::db::WalCheckpointer>,
     pub prefs: Prefs,
     /// Edit through `track_mut` or call `invalidate_track_metadata` after a bulk change to keep row snapshots current.
     pub(crate) tracks: Vec<Track>,
@@ -2031,6 +2054,7 @@ impl App {
         egui_extras::install_image_loaders(ctx);
         let db_path = crate::db::data_dir().join("library.db");
         let db = Db::open(&db_path).expect("open library database");
+        let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let _ = db.purge_trash(Some(now - 30 * 86_400));
@@ -2063,6 +2087,7 @@ impl App {
         App {
             deck_options,
             db,
+            db_checkpoint,
             prefs,
             tracks: vec![],
             collection_categories: CollectionCategories::default(),
@@ -2195,7 +2220,7 @@ impl App {
                 t.artist = "recordbox".into();
                 t.album = "Demo Tracks".into();
                 t.genre = "Demo".into();
-                let _ = app.db.insert_track(&t);
+                crate::db::logged(app.db.insert_track(&t), "insert_track");
             }
             app.reload_all();
             if app.screenshot.is_some() {
@@ -2237,10 +2262,10 @@ impl App {
                             let f = app.db.create_node(0, "Friday Set", NodeKind::Folder, None).unwrap_or(0);
                             let p = app.db.create_node(f, "Warm Up", NodeKind::Playlist, None).unwrap_or(0);
                             let ids: Vec<i64> = app.tracks.iter().map(|t| t.id).collect();
-                            let _ = app.db.set_playlist_tracks(p, &ids);
+                            crate::db::logged(app.db.set_playlist_tracks(p, &ids), "set_playlist_tracks");
                             let mut rule = SmartRule::default();
                             rule.conditions[0] = crate::smart::Condition { field: crate::smart::Field::Bpm, op: crate::smart::Op::InRange, value: "120".into(), value2: "128".into(), months: false };
-                            let _ = app.db.create_node(0, "120-128 BPM", NodeKind::Smart, Some(&rule));
+                            crate::db::logged(app.db.create_node(0, "120-128 BPM", NodeKind::Smart, Some(&rule)), "create_node");
                             app.reload_playlists();
                             app.expanded.insert(f);
                             app.view = View::Playlist(p);
@@ -2774,7 +2799,7 @@ impl App {
             if t.analyzed == 3 {
                 t.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
             }
-            let _ = self.db.update_track(&t);
+            crate::db::logged(self.db.update_track(&t), "update_track");
         }
         self.list_dirty = true;
     }
@@ -2791,7 +2816,7 @@ impl App {
             if t.analyzed == 3 {
                 t.analyzed = self.analysis_previous_status.get(&id).copied().unwrap_or(0);
             }
-            let _ = self.db.update_track(&t);
+            crate::db::logged(self.db.update_track(&t), "update_track");
         }
         self.list_dirty = true;
     }
@@ -3310,7 +3335,7 @@ impl App {
             self.vocal_failed.insert(id);
         }
         if let Some(levels) = r {
-            let _ = self.db.save_vocal(id, &levels);
+            crate::db::logged(self.db.save_vocal(id, &levels), "save_vocal");
             if self.deck.track == Some(id) {
                 self.deck.vocal = Some(std::sync::Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels)));
             }
@@ -3419,7 +3444,7 @@ impl App {
                         cur.push(*a);
                     }
                 }
-                let _ = self.db.set_playlist_tracks(pl, &cur);
+                crate::db::logged(self.db.set_playlist_tracks(pl, &cur), "set_playlist_tracks");
                 self.reload_playlists();
             }
             if self.prefs.auto_analysis {
@@ -3830,7 +3855,7 @@ impl App {
                 StemMsg::VocalLevels(key, levels) => {
                     if (0..4).any(|n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key))
                         && self.db.vocal(key.track).is_none() {
-                        let _ = self.db.save_vocal(key.track, &levels);
+                        crate::db::logged(self.db.save_vocal(key.track, &levels), "save_vocal");
                         let vocal = Arc::new((crate::stems::VOCAL_HOP as f64 / 44100.0, levels));
                         for n in 0..4 {
                             let deck = self.deck_of_mut(n);
@@ -4095,7 +4120,7 @@ impl App {
                     // KeyType="1" playlists refer to tracks by file location.
                     let tr: Vec<i64> = n.track_keys.iter().filter_map(|k| if n.by_location { app.db.track_by_path(k) } else { idmap.get(k).copied() }).collect();
                     *missing += n.track_keys.len() - tr.len();
-                    let _ = app.db.set_playlist_tracks(id, &tr);
+                    crate::db::logged(app.db.set_playlist_tracks(id, &tr), "set_playlist_tracks");
                 }
             }
         }
@@ -4529,6 +4554,8 @@ impl App {
         if let Some(hub) = &self.midi.hub {
             hub.set_playback_fps(redraw_fps.unwrap_or_default());
         }
+        #[cfg(windows)]
+        fine_timer_for_capped_redraws(matches!(redraw_fps, Some(fps) if fps > 0));
         (running, redraw_fps)
     }
 
@@ -4935,7 +4962,7 @@ impl App {
             }
             Edit::Track { before } => {
                 let previous = self.db.track(before.id);
-                let _ = self.db.update_track(before);
+                crate::db::logged(self.db.update_track(before), "update_track");
                 if let Some(t) = self.track_mut(before.id) {
                     t.clone_from(before);
                 }
@@ -4950,7 +4977,7 @@ impl App {
                     self.toast_err("This track's analysis is locked; unlock it to change its grid.");
                     return Ok(previous);
                 }
-                let _ = self.db.save_grid(track, before);
+                crate::db::logged(self.db.save_grid(track, before), "save_grid");
                 for n in 0..4u8 {
                     if n != self.px.active && self.px.parked[n as usize].track == Some(track) {
                         let g = before.clone();
@@ -5544,7 +5571,7 @@ impl App {
             self.toast_err(format!("Could not remove the tracks ({e}). Nothing was changed."));
             return;
         }
-        let _ = self.db.conn.execute_batch("COMMIT");
+        crate::db::logged(self.db.conn.execute_batch("COMMIT"), "commit");
         for id in ids {
             if self.deck.track == Some(*id) {
                 self.unload_track();
