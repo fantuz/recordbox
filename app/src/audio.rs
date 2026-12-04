@@ -1032,12 +1032,14 @@ impl Player {
             cpal::ErrorKind::Xrun => {}
             cpal::ErrorKind::DeviceNotAvailable => {
                 eprintln!("audio error: {e}");
+                crate::applog::warn(format!("audio output lost: {e}"));
                 lost.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             // The device is still there with another format (a sample-rate change, an ASIO
             // driver reset): the stream has to be built again (#61).
             cpal::ErrorKind::StreamInvalidated => {
                 eprintln!("audio error: {e}");
+                crate::applog::warn(format!("audio output invalidated, rebuilding: {e}"));
                 invalidated.store(true, std::sync::atomic::Ordering::Relaxed);
                 lost.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1046,6 +1048,11 @@ impl Player {
         let stream = build_output_stream(&dev, &config, cfg.sample_format(), fill, record_time, on_error)?;
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
+        crate::applog::info(format!(
+            "audio output opened: {} · {rate} Hz · {channels} ch · first channel {first_ch} · buffer {} · fallback {fell_back}",
+            device_label(&dev).unwrap_or_default(),
+            requested_buffer_frames.map_or_else(|| "default".to_string(), |frames| format!("{frames} frames")),
+        ));
         HP_ACTIVE.store(phones.is_some(), std::sync::atomic::Ordering::Relaxed);
         Ok((stream, rate, requested_buffer_frames, fell_back))
     }
