@@ -1115,10 +1115,7 @@ fn pad_editor(app: &mut App, ui: &mut Ui) {
     let modes = MODES.get_or_init(read_mode_csv);
     // The eight buttons' modes for the assign shown (rekordbox's `select` column by default).
     let assign = (app.prefs.pads.editor_assign as usize).min(1);
-    while app.prefs.pads.editor_modes.len() < 2 {
-        let defaults: Vec<String> = (1..=8u8).map(|k| modes.iter().find(|m| m.select == Some(k)).map(|m| m.function.clone()).unwrap_or_default()).collect();
-        app.prefs.pads.editor_modes.push(defaults);
-    }
+    crate::pads::fill_editor_modes(&mut app.prefs.pads.editor_modes, modes);
     let slot = (app.prefs.pads.editor_slot as usize).min(7);
     let slot_fn = app.prefs.pads.editor_modes[assign].get(slot).cloned().unwrap_or_default();
     let user_of = |f: &str| f.strip_prefix("User").and_then(|n| n.parse::<usize>().ok()).filter(|n| (1..=8).contains(n)).map(|n| n - 1);
