@@ -545,13 +545,14 @@ pub enum TrialProfile {
     Rx3,
     OpusQuad,
     Grv6,
+    ConsoleRmx,
     InstinctP8,
     Inpulse200,
     MixtrackProFx,
 }
 
 impl TrialProfile {
-    pub(crate) const ALL: [Self; 10] = [Self::Ddj200, Self::Ddj400, Self::Ddj800, Self::Ddj1000, Self::Rx3, Self::OpusQuad, Self::Grv6, Self::InstinctP8, Self::Inpulse200, Self::MixtrackProFx];
+    pub(crate) const ALL: [Self; 11] = [Self::Ddj200, Self::Ddj400, Self::Ddj800, Self::Ddj1000, Self::Rx3, Self::OpusQuad, Self::Grv6, Self::ConsoleRmx, Self::InstinctP8, Self::Inpulse200, Self::MixtrackProFx];
 
     pub fn model(self) -> &'static str {
         match self {
@@ -562,6 +563,7 @@ impl TrialProfile {
             Self::Rx3 => "XDJ-RX3",
             Self::OpusQuad => "OPUS-QUAD",
             Self::Grv6 => "DDJ-GRV6",
+            Self::ConsoleRmx => "DJ Console Rmx",
             Self::InstinctP8 => "DJControl Instinct P8",
             Self::Inpulse200 => "DJControl Inpulse 200",
             Self::MixtrackProFx => "Mixtrack Pro FX",
@@ -577,6 +579,7 @@ impl TrialProfile {
             Self::Rx3 => include_bytes!("midi/profiles/XDJ-RX3.csv"),
             Self::OpusQuad => include_bytes!("midi/profiles/OPUS-QUAD.csv"),
             Self::Grv6 => include_bytes!("midi/profiles/DDJ-GRV6.csv"),
+            Self::ConsoleRmx => include_bytes!("midi/profiles/DJ Console Rmx.csv"),
             Self::InstinctP8 => include_bytes!("midi/profiles/DJControl Instinct P8.csv"),
             Self::Inpulse200 => include_bytes!("midi/profiles/DJControl Inpulse 200.csv"),
             Self::MixtrackProFx => include_bytes!("midi/profiles/Mixtrack Pro FX.csv"),
@@ -591,6 +594,7 @@ impl TrialProfile {
             Self::Rx3 => "Choose SOURCE → SOFTWARE CONTROL and press LOAD for each deck. Set MIXER MODE to MIDI CONTROL to use the software mixer.",
             Self::OpusQuad => "Choose SOURCE → SOFTWARE CONTROL and press LOAD 1/3 or LOAD 2/4 for each side. Select a four-deck PERFORMANCE layout for decks 3 and 4.",
             Self::Grv6 => "Connect the device USB port. In a four-deck PERFORMANCE layout the DECK buttons switch between decks 1/3 and 2/4.",
+            Self::ConsoleRmx => "Choose the original DJ Console Rmx MIDI port and set MIDI channel 2 in the Hercules control panel. Choose the audio output separately in Preferences.",
             Self::InstinctP8 => "Connect the Instinct P8 by USB on MIDI channel 1. Select CUE or SAMPLE on the controller to use the corresponding pads.",
             Self::Inpulse200 => "Connect the original Inpulse 200 by USB. Use HOTCUE for cues or hold the second pad mode button for SAMPLER.",
             Self::MixtrackProFx => "Connect the Mixtrack Pro FX by USB and select a two-deck PERFORMANCE layout. Choose the audio output in Preferences.",
@@ -599,6 +603,7 @@ impl TrialProfile {
 
     fn branded_label(self) -> Option<&'static str> {
         match self {
+            Self::ConsoleRmx => Some("Hercules DJ Console Rmx"),
             Self::InstinctP8 => Some("Hercules DJControl Instinct P8"),
             Self::Inpulse200 => Some("Hercules DJControl Inpulse 200"),
             Self::MixtrackProFx => Some("Numark Mixtrack Pro FX"),
@@ -611,6 +616,7 @@ impl TrialProfile {
             || self.branded_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
             || self == Self::OpusQuad && name.eq_ignore_ascii_case("OPUS-QUAD MIDI")
             || self == Self::Grv6 && ["DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
+            || self == Self::ConsoleRmx && ["DJ Console Rmx MIDI", "Hercules DJ Console Rmx MIDI"].iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::MixtrackProFx && ["Mixtrack Pro FX MIDI 1", "Numark Mixtrack Pro FX MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
     }
 }
@@ -653,6 +659,31 @@ fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
     }
     for sibling in ["DJ Control Instinct", "DJControl Instinct", "DJControl Inpulse 300", "DJControl Inpulse 200 MK2"] {
         assert!(trial_profile(sibling).is_none(), "{sibling}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn original_rmx_matches_the_named_primary_endpoint_only() {
+    let profile = TrialProfile::ConsoleRmx;
+    let model = profile.model();
+    for name in [
+        "DJ Console RMX", "Hercules DJ Console Rmx", "DJ Console Rmx MIDI",
+        "MIDIIN (Hercules DJ Console RMX MIDI)",
+        "Hercules DJ Console RMX:Hercules DJ Console RMX MIDI 1 24:0",
+    ] {
+        assert_eq!(trial_profile(name), Some(profile), "{name}");
+        assert!(factory_matches(name, model), "{name}");
+    }
+    for name in [
+        "DJ Console Rmx2", "DJ Console Rmx 2", "Hercules DJ Console Rmx 2",
+        "DJControl Inpulse Rmx", "MIDIIN2 (DJ Console Rmx)", "MIDIOUT (DJ Console Rmx)",
+        "Hercules:Hercules DJ Console Rmx 24:0", "DJ Console Rmx:DJ Console Rmx MIDI 1 24:1",
+        "DJ Console Rmx:MIDI 2 24:0",
+    ] {
+        assert_eq!(trial_profile(name), None, "{name}");
+        assert!(!factory_matches(name, model), "{name}");
+        assert!(!factory_matches(name, "Hercules DJ Console Rmx"), "{name}");
     }
 }
 
@@ -858,8 +889,8 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
         if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||
             endpoint == "MIDI 1" {
             if !names.contains(&client) { names.push(client); }
-        } else if endpoint.starts_with(client) && !TrialProfile::MixtrackProFx.primary_label(endpoint) {
-            // A generic MixTrack client also names other Numark controllers.
+        } else if endpoint.starts_with(client) && ![TrialProfile::MixtrackProFx, TrialProfile::ConsoleRmx].iter().any(|profile| profile.primary_label(endpoint)) {
+            // Generic Numark and Hercules clients can name other controllers.
             names.push(endpoint);
         }
     }

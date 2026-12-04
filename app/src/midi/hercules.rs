@@ -4,6 +4,7 @@ use crate::midi_csv::TrialProfile;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Model {
+    ConsoleRmx,
     InstinctP8,
     Inpulse200,
 }
@@ -11,16 +12,18 @@ pub(crate) enum Model {
 impl Model {
     pub(crate) fn from_profile(profile: Option<TrialProfile>) -> Option<Self> {
         match profile {
+            Some(TrialProfile::ConsoleRmx) => Some(Self::ConsoleRmx),
             Some(TrialProfile::InstinctP8) => Some(Self::InstinctP8),
             Some(TrialProfile::Inpulse200) => Some(Self::Inpulse200),
             _ => None,
         }
     }
 
-    /// Both charts specify 01..3F clockwise and 7F..40 counterclockwise.
+    /// The manufacturer charts specify 01..3F clockwise and 7F..40 counterclockwise.
     /// Unlisted CCs retain the encoding chosen by the mapping row.
     pub(crate) fn relative(self, code: u16, byte: u8) -> Option<i32> {
         let encoder = match (self, code.to_be_bytes()) {
+            (Self::ConsoleRmx, [0xb1, 0x2f | 0x30]) => true,
             (Self::InstinctP8, [0xb0, 0x30..=0x39 | 0x57..=0x59 | 0x60..=0x6c]) => true,
             (Self::Inpulse200, [0xb1 | 0xb2 | 0xb4 | 0xb5, 0x09 | 0x0a]) => true,
             (Self::Inpulse200, [0xb0, 0x01 | 0x02] | [0xb3, 0x01]) => true,
@@ -33,6 +36,17 @@ impl Model {
                 i32::from(byte) - 128
             }
         })
+    }
+
+    /// The Rmx manual (p. 25) puts zero at full clockwise on the rotary pots
+    /// and at full down on the pitch sliders. In Recordbox both ends mean maximum.
+    pub(crate) fn absolute(self, code: u16, value: u8) -> u8 {
+        match (self, code) {
+            // Treat either middle value of the 7-bit pitch range as neutral.
+            (Self::ConsoleRmx, 0xb131 | 0xb13b) if matches!(value, 63 | 64) => 64,
+            (Self::ConsoleRmx, 0xb131 | 0xb133..=0xb136 | 0xb13a..=0xb13b | 0xb13d..=0xb140) => 127 - value,
+            _ => value,
+        }
     }
 
     pub(crate) fn sampler_led(self, loaded: bool, (playing, queued): (bool, bool)) -> super::Led {
@@ -208,7 +222,7 @@ mod tests {
             let mut out = dev.out.lock();
             std::iter::from_fn(|| out.queue.pop()).collect()
         }
-        for (model, status, key) in [(InstinctP8, 0x90, 0x51), (Inpulse200, 0x92, 7)] {
+        for (model, status, key) in [(InstinctP8, 0x90, 0x51), (Inpulse200, 0x92, 7), (ConsoleRmx, 0xb1, 0x23)] {
             let name = port(model);
             let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
             let (hub, _events) = Hub::new(decks, PathBuf::new(), true);
@@ -222,7 +236,7 @@ mod tests {
             hub.devices.lock().push(dev.clone());
             hub.set_profile_trial(&dev, true);
             assert!(dev.profile_trial_active());
-            assert!(packets(&dev).iter().all(|p| p[0] & 0xf0 == 0x90));
+            assert!(packets(&dev).iter().all(|p| p[0] >> 4 == status >> 4));
             hub.decks[1].lock().audio = Some(Arc::new(crate::audio::Decoded {
                 sr: 1000,
                 raw_frames: 2000,
@@ -250,9 +264,97 @@ mod tests {
                     .is_none()
             );
             let reset = packets(&dev);
-            assert!(reset.iter().all(|p| p[0] & 0xf0 == 0x90 && p[2] == 0));
+            assert!(reset.iter().all(|p| p[0] >> 4 == status >> 4 && p[2] == 0));
             assert!(reset.contains(&[status, key, 0]));
         }
+    }
+
+    #[test]
+    fn rmx_factory_channel_controls_and_lamps() {
+        let csv = CsvFile::parse(ConsoleRmx.csv()).unwrap();
+        let name = "MIDIIN (Hercules DJ Console Rmx MIDI)";
+        let mut map = MidiMap::load(name, None, Some(ConsoleRmx.csv())).unwrap();
+        assert_eq!(map.rejected, 0);
+        for row in csv.rows() {
+            assert!(mapped_input_acts(name, row), "{}", row.name);
+            assert!(mapped_output_acts(name, row), "{}", row.name);
+        }
+        assert_eq!(map.outputs.len(), 10);
+        for row in &map.outputs {
+            let [status, key] = row.code.to_be_bytes();
+            assert_eq!(status, 0xb1);
+            assert!(matches!((row.deck, key), (1, 7 | 8 | 0x0b | 0x0c | 0x14) | (2, 0x1f | 0x15 | 0x23 | 0x24 | 0x18)));
+            assert_eq!(map.led_message(row, 127), [status, key, 127]);
+            assert_eq!(map.led_message(row, 0), [status, key, 0]);
+        }
+        for (id, deck) in [(0x2f, 1), (0x30, 2)] {
+            for (b, delta) in [(0, 0), (1, 1), (0x3f, 63), (0x40, -64), (0x7f, -1)] {
+                let ev = map.handle(&[0xb1, id, b], 12.).unwrap();
+                assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta, t_ms: 12. }));
+            }
+        }
+        assert_eq!(jog_counts(name), 128.0);
+        for cc in [0x31, 0x3b] {
+            for (byte, expected) in [(0, 16383), (63, 8192), (64, 8192), (127, 0)] {
+                let event = map.handle(&[0xb1, cc, byte], 13.).unwrap();
+                assert_eq!(event.val.position14(), Some(expected));
+            }
+        }
+        // The gain/EQ and monitor mix knobs increase clockwise; faders increase upwards.
+        for cc in [0x33, 0x34, 0x35, 0x36, 0x3a, 0x3d, 0x3e, 0x3f, 0x40] {
+            assert_eq!(map.handle(&[0xb1, cc, 0], 14.).unwrap().val.unit(), Some(1.0));
+            assert_eq!(map.handle(&[0xb1, cc, 127], 15.).unwrap().val.unit(), Some(0.0));
+        }
+        for cc in [0x32, 0x38, 0x39, 0x3c] {
+            assert_eq!(map.handle(&[0xb1, cc, 0], 16.).unwrap().val.unit(), Some(0.0));
+            assert_eq!(map.handle(&[0xb1, cc, 127], 17.).unwrap().val.unit(), Some(1.0));
+        }
+        assert!(map.handle(&[0xb0, 0x0b, 127], 18.).is_none());
+        assert!(map.handle(&[0xb1, 0x29, 127], 19.).is_none());
+    }
+
+    #[test]
+    fn rmx_stop_preserves_position_and_cue_across_presses_and_preview_release() {
+        let name = ConsoleRmx.model();
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _events) = Hub::new(decks, PathBuf::new(), true);
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 2;
+        hub.snap.lock().decks[1].cue_point = 0.25;
+        let dev = Device::mapped(
+            name, name.into(), MidiMap::load(name, Some(ConsoleRmx.csv()), None).unwrap(),
+            true, None,
+        );
+        let input = |cc, byte| hub.input_message(&dev, [0xb1, cc, byte], 1.0, 0, 0);
+        hub.decks[0].lock().playing = true;
+        {
+            let mut right = hub.decks[1].lock();
+            right.audio = Some(Arc::new(crate::audio::Decoded {
+                sr: 1000, raw_frames: 2000, samples: vec![0.0; 4000], damaged: 0, truncated: false,
+            }));
+            right.pos = 250.0;
+        }
+        input(0x24, 127); // Cue preview on deck B.
+        assert!(hub.decks[1].lock().playing);
+        {
+            let mut right = hub.decks[1].lock();
+            right.pos = 700.0;
+            right.search = 3.0;
+            right.dk.jog = crate::deck::Jog::Speed(1.0);
+            right.dk.jog_left = Some(80.0);
+        }
+        input(0x25, 127); // Stop, release, and press again while already stopped.
+        input(0x25, 0);
+        input(0x25, 127);
+        input(0x24, 0); // Releasing the old cue cannot rewind.
+        let right = hub.decks[1].lock();
+        assert!(!right.playing);
+        assert_eq!(right.pos, 700.0);
+        assert_eq!(right.search, 0.0);
+        assert_eq!(right.dk.jog, crate::deck::Jog::None);
+        assert_eq!(right.dk.jog_left, None);
+        assert_eq!(hub.snap.lock().decks[1].cue_point, 0.25);
+        assert!(hub.decks[0].lock().playing);
     }
 
     #[test]

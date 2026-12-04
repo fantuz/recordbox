@@ -200,7 +200,7 @@ fn device(midi: &MidiState) -> Option<std::sync::Arc<Device>> {
 }
 
 fn editable_device(midi: &MidiState) -> Option<(&Hub, std::sync::Arc<Device>)> {
-    Some((midi.hub.as_deref()?, device(midi).filter(|d| !d.profile_trial_active())?))
+    Some((midi.hub.as_deref()?, device(midi).filter(|d| !d.uses_direct_hid() && !d.profile_trial_active())?))
 }
 
 fn save(app: &mut App) {
@@ -691,7 +691,8 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(o + vec2(x, y), vec2(w, h));
     let selected = device(&app.midi);
     let trial = selected.as_ref().is_some_and(|d| d.profile_trial_active());
-    let can_edit = selected.is_some() && !trial;
+    let hid = selected.as_ref().is_some_and(|d| d.uses_direct_hid());
+    let can_edit = selected.is_some() && !trial && !hid;
     let tips = app.prefs.tooltips;
     let tip = move |r: egui::Response, t: &str| if tips { r.on_hover_text(t) } else { r };
 
@@ -703,7 +704,9 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
     let cr = at(16.0, 40.0, 208.0, 24.0);
     let cresp = combo_box(ui, cr, "device", &shown, cur.is_empty(), live);
     app.midi.win.at.insert("device".into(), cr.center());
-    let source_tip = if trial {
+    let source_tip = if hid {
+        "The original Rmx is connected over USB HID. This preview uses a fixed input mapping. MIDI Learn is available when the controller connects over MIDI."
+    } else if trial {
         "The experimental controller profile is active for this connection. Stop the trial to return to your previous mapping."
     } else if selected.as_ref().is_some_and(|d| d.from_rekordbox()) {
         "This controller uses your AlphaTheta Rekordbox user mapping. MIDI Learn saves your edits in recordbox."
@@ -718,7 +721,9 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
     } else {
         app.midi.win.at = at_map;
     }
-    if let Some(profile) = selected.as_ref().and_then(|d| d.automatic_profile()).filter(|_| !trial) {
+    if hid {
+        p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Direct HID · fixed input mapping", jf(13.0), hex(0xAEB3B6));
+    } else if let Some(profile) = selected.as_ref().and_then(|d| d.automatic_profile()).filter(|_| !trial) {
         let label = format!("{} · built-in test profile", profile.model());
         let r = at(240.0, 40.0, 405.0, 24.0);
         p.text(r.left_center(), Align2::LEFT_CENTER, label, jf(13.0), hex(0xAEB3B6));

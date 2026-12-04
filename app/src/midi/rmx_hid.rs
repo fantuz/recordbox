@@ -1,0 +1,449 @@
+//! Input-only pilot for the original USB DJ Console Rmx. The HID report fields
+//! are documented in the controller guide. Encode them as the corresponding
+//! documented MIDI CCs so both transports use the same Recordbox action map.
+use anyhow::{bail, ensure, Context, Result};
+use hidapi::{DeviceInfo, HidApi, HidDevice};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use super::{wake, Device, Hub, MappingSource, MidiMap, UiEvent};
+use crate::midi_csv::{self, TrialProfile};
+
+const INPUT_ID: &str = "recordbox:original-rmx-hid";
+const REPORT_SIZE: usize = 25;
+const JOG_TIMEOUT_MS: i32 = 30;
+const IDLE_TIMEOUT_MS: i32 = 250;
+static REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request() {
+    REQUESTED.store(true, Relaxed);
+}
+
+pub(super) fn requested() -> bool {
+    REQUESTED.load(Relaxed)
+}
+
+pub(super) fn is_device(device: &Device) -> bool {
+    device.input_id == INPUT_ID
+}
+
+pub(super) fn shadows_midi(name: &str) -> bool {
+    requested() && midi_csv::trial_profile(name) == Some(TrialProfile::ConsoleRmx)
+}
+
+fn original_rmx(info: &DeviceInfo) -> bool {
+    (info.vendor_id(), info.product_id()) == (0x06f8, 0xb101)
+}
+
+fn open() -> Result<HidDevice> {
+    let api = HidApi::new().context("Could not enumerate USB HID devices")?;
+    let mut candidates = api
+        .device_list()
+        .filter(|info| original_rmx(info) && matches!(info.interface_number(), -1 | 5));
+    let Some(info) = candidates.next() else {
+        let interfaces: Vec<_> = api
+            .device_list()
+            .filter(|info| original_rmx(info))
+            .map(DeviceInfo::interface_number)
+            .collect();
+        if !interfaces.is_empty() {
+            bail!("Original DJ Console Rmx detected (06f8:b101), but expected HID interface 5. The OS reports {interfaces:?}");
+        }
+        bail!("No original DJ Console Rmx HID interface found (06f8:b101)");
+    };
+    ensure!(
+        candidates.all(|other| other.path() == info.path()),
+        "Multiple Rmx HID interfaces found. Connect one original Rmx to use this pilot"
+    );
+    info.open_device(&api)
+        .context("Could not open the Rmx HID interface")
+}
+
+/// Device reports have a numbered header and at least 24 data bytes. Windows
+/// can pad reports to the endpoint's maximum input length.
+fn report(bytes: &[u8]) -> Option<[u8; REPORT_SIZE]> {
+    let data: [u8; REPORT_SIZE] = bytes.get(..REPORT_SIZE)?.try_into().ok()?;
+    (data[0] == 1).then_some(data)
+}
+
+// (Byte offset in report 1, MIDI CC for each set bit). Zero marks a button
+// omitted from the pilot, including hardware-only and unverified controls.
+const BUTTONS: [[u8; 8]; 6] = [
+    [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08],
+    [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0, 0, 0],
+    [0x11, 0x12, 0, 0x14, 0x15, 0x16, 0, 0x18],
+    [0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20],
+    [0x21, 0x22, 0x23, 0x24, 0x25, 0, 0, 0],
+    [0, 0x2a, 0x2b, 0x2c, 0x2d, 0, 0, 0],
+];
+
+#[derive(Default)]
+struct Decoder {
+    last: Option<[u8; REPORT_SIZE]>,
+}
+
+impl Decoder {
+    fn update(&mut self, bytes: &[u8], mut emit: impl FnMut([u8; 3])) {
+        let Some(current) = report(bytes) else { return };
+        // A state snapshot on connect is only a baseline. In particular it
+        // cannot toggle playback or move a fader on its own.
+        let Some(last) = self.last.replace(current) else {
+            return;
+        };
+        for (offset, controls) in BUTTONS.iter().enumerate() {
+            let byte = 1 + offset;
+            let changed = current[byte] ^ last[byte];
+            for (bit, &cc) in controls.iter().enumerate() {
+                let mask = 1 << bit;
+                if cc != 0 && changed & mask != 0 {
+                    let value = if current[byte] & mask == 0 { 0 } else { 127 };
+                    emit([0xb1, cc, value]);
+                }
+            }
+        }
+        for (byte, cc) in [(7, 0x2f), (8, 0x30)] {
+            let delta = current[byte].wrapping_sub(last[byte]) as i8;
+            // A larger discontinuity is ambiguous on this wrapping counter.
+            if delta != 0 && (-64..=63).contains(&delta) {
+                emit([0xb1, cc, delta as u8 & 0x7f]);
+            }
+        }
+        // Report bytes 9..24 follow the MIDI chart's consecutive pitch, mixer
+        // and EQ CCs (31h..40h). Balance (37h) has no Performance mixer action.
+        for (offset, (&raw, &previous)) in current[9..].iter().zip(&last[9..]).enumerate() {
+            let cc = 0x31 + offset as u8;
+            let value = raw >> 1;
+            if cc == 0x37 || value == previous >> 1 {
+                continue;
+            }
+            // Native gain/EQ and monitor mix rise clockwise. The vendor MIDI
+            // encoding for those knobs counts down; the shared map normalizes it.
+            let midi = match cc {
+                0x33..=0x36 | 0x3a | 0x3d..=0x40 => 127 - value,
+                _ => value,
+            };
+            emit([0xb1, cc, midi]);
+        }
+    }
+}
+
+pub(crate) fn probe() -> Result<()> {
+    let hid = open()?;
+    println!("Original DJ Console Rmx · USB HID 06f8:b101 · up to 10 seconds or 256 changed input reports");
+    if let Ok(info) = hid.get_device_info() {
+        println!(
+            "Interface {} · device release {:04x}",
+            info.interface_number(),
+            info.release_number()
+        );
+    }
+    let mut descriptor = [0u8; 4096];
+    match hid.get_report_descriptor(&mut descriptor) {
+        Ok(size) => {
+            let label = if cfg!(windows) {
+                "Reconstructed descriptor"
+            } else {
+                "Descriptor"
+            };
+            println!("{label} {:02x?}", &descriptor[..size]);
+        }
+        Err(error) => eprintln!("Could not read the HID descriptor: {error}"),
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut buffer = [0u8; 256];
+    let mut last: Option<Vec<u8>> = None;
+    let mut count = 0;
+    let mut compatible = 0;
+    while Instant::now() < deadline && count < 256 {
+        let size = hid.read_timeout(&mut buffer, 100)?;
+        if size != 0 && last.as_deref() != Some(&buffer[..size]) {
+            println!("Report {:02x?}", &buffer[..size]);
+            compatible += usize::from(report(&buffer[..size]).is_some());
+            last = Some(buffer[..size].to_vec());
+            count += 1;
+        }
+    }
+    println!("{count} changed input reports · {compatible} match the Rmx input layout");
+    ensure!(
+        count > 0,
+        "No HID reports received. Move one control during the probe"
+    );
+    ensure!(
+        compatible > 0,
+        "The reports do not match the Rmx input layout"
+    );
+    Ok(())
+}
+
+pub(super) fn start(hub: &Arc<Hub>) {
+    let hub = Arc::downgrade(hub);
+    let result = std::thread::Builder::new()
+        .name("rmx-hid".into())
+        .spawn(move || {
+            let mut last_error = String::new();
+            while hub.strong_count() != 0 {
+                let result = open().and_then(|hid| run(&hub, hid));
+                if let Err(error) = result {
+                    let detail = format!("{error:#}");
+                    if detail != last_error {
+                        eprintln!("Rmx HID: {detail}");
+                        last_error = detail;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
+    if let Err(error) = result {
+        eprintln!("Could not start the Rmx HID reader: {error}");
+    }
+}
+
+fn mapped_device() -> Result<Arc<Device>> {
+    let profile = TrialProfile::ConsoleRmx;
+    let name = profile.model();
+    let mut map = MidiMap::load(name, Some(profile.csv()), None)
+        .map_err(|_| anyhow::anyhow!("Could not load the built-in Rmx mapping"))?;
+    map.outputs.clear();
+    let source = MappingSource {
+        builtin: Some(profile),
+        ..Default::default()
+    };
+    Ok(Device::mapped(
+        name,
+        INPUT_ID.into(),
+        map,
+        false,
+        Some(source),
+    ))
+}
+
+fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
+    let mut buffer = [0u8; 256];
+    let started = Instant::now();
+    let mut decoder = Decoder::default();
+    // Verify the report layout on the live interface before registering a device.
+    while decoder.last.is_none() {
+        if hub.strong_count() == 0 {
+            return Ok(());
+        }
+        let size = hid.read_timeout(&mut buffer, 100)?;
+        decoder.update(&buffer[..size], |_| {});
+        ensure!(
+            decoder.last.is_some() || started.elapsed() < Duration::from_secs(10),
+            "No compatible Rmx report received. Move a control or run --rmx-hid-probe"
+        );
+    }
+    let device = mapped_device()?;
+    if let Some(hub) = hub.upgrade() {
+        hub.devices.lock().push(device.clone());
+        hub.deliver_ui(
+            UiEvent::Ports {
+                removed: Vec::new(),
+                paused: hub.paused_input_names.lock().clone(),
+            },
+            wake::Priority::Urgent,
+        );
+        eprintln!("Rmx HID: connected · input only");
+    }
+    let mut jog_until = started;
+    let result = loop {
+        let check_jog = Instant::now() < jog_until;
+        let timeout = if check_jog {
+            JOG_TIMEOUT_MS
+        } else {
+            IDLE_TIMEOUT_MS
+        };
+        let size = match hid.read_timeout(&mut buffer, timeout) {
+            Ok(size) => size,
+            Err(error) => break Err(error.into()),
+        };
+        let Some(hub) = hub.upgrade() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let mode_epoch = hub.mode_epoch.load(Relaxed);
+        let input_epoch = device.input_epoch.load(Relaxed);
+        decoder.update(&buffer[..size], |event| {
+            if matches!(event[1], 0x2f | 0x30) {
+                jog_until = now + Duration::from_millis(250);
+            }
+            hub.input_message(
+                &device,
+                event,
+                now.duration_since(hub.born).as_secs_f64() * 1000.0,
+                mode_epoch,
+                input_epoch,
+            );
+        });
+        if check_jog {
+            hub.idle_jogs(&device, now);
+        }
+    };
+    if let Some(hub) = hub.upgrade() {
+        device.alive.store(false, Relaxed);
+        hub.devices
+            .lock()
+            .retain(|other| !Arc::ptr_eq(other, &device));
+        hub.release_device(&device);
+        hub.deliver_ui(
+            UiEvent::Ports {
+                removed: vec![device.name.clone()],
+                paused: hub.paused_input_names.lock().clone(),
+            },
+            wake::Priority::Urgent,
+        );
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_hid_profile_cannot_change_vendor_midi_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, _events) = Hub::new(Default::default(), dir.path().join("maps"), true);
+        let dev = mapped_device().unwrap();
+        hub.devices.lock().push(dev.clone());
+        assert!(dev.uses_direct_hid());
+        hub.set_learning(&dev, true);
+        assert!(!dev.learning.load(Relaxed));
+        hub.edit_mapping(&dev, |_| panic!("changed the fixed direct HID map"));
+        hub.set_profile_trial(&dev, true);
+        assert!(!dev.profile_trial_active());
+        assert!(dev.map.lock().outputs.is_empty());
+        assert!(hub.save_map(&dev).is_err());
+        let empty = midi_csv::empty_user_file(&dev.name);
+        assert!(hub.write_override(&dev.name, empty.as_bytes()).is_err());
+        assert!(!hub.user_file(&dev.name).exists());
+    }
+
+    #[test]
+    fn analog_controls_reach_their_deck_and_polarity_through_the_shared_map() {
+        let profile = TrialProfile::ConsoleRmx;
+        let mut map = MidiMap::load(profile.model(), Some(profile.csv()), None).unwrap();
+        let mut decoder = Decoder::default();
+        let mut raw = [0; REPORT_SIZE];
+        raw[0] = 1;
+        decoder.update(&raw, |_| panic!("unexpected initial input"));
+        // (HID offset, MIDI CC, deck, final position for raw 255).
+        for (offset, cc, deck, high) in [
+            (9, 0x31, 1, 0.),
+            (10, 0x32, 1, 1.),
+            (11, 0x33, 1, 1.),
+            (12, 0x34, 1, 1.),
+            (13, 0x35, 1, 1.),
+            (14, 0x36, 1, 1.),
+            (16, 0x38, 0, 1.),
+            (17, 0x39, 0, 1.),
+            (18, 0x3a, 0, 1.),
+            (19, 0x3b, 2, 0.),
+            (20, 0x3c, 2, 1.),
+            (21, 0x3d, 2, 1.),
+            (22, 0x3e, 2, 1.),
+            (23, 0x3f, 2, 1.),
+            (24, 0x40, 2, 1.),
+        ] {
+            for (value, expected) in [(255, high), (0, 1.0 - high)] {
+                raw[offset] = value;
+                let mut events = Vec::new();
+                decoder.update(&raw, |packet| {
+                    assert_eq!((packet[0], packet[1]), (0xb1, cc));
+                    let event = map.handle(&packet, 1.).unwrap();
+                    events.push((event.deck, event.val.unit()));
+                });
+                assert_eq!(events, [(deck, Some(expected))]);
+            }
+        }
+        raw[15] = 255;
+        decoder.update(&raw, |_| panic!("balance has no software mixer control"));
+        for (offset, bit, cc, action) in [
+            (1, 2, 0x03, "ReloopExit"),
+            (1, 5, 0x06, "4BeatLoop"),
+            (2, 4, 0x0d, "DeckStop"),
+            (4, 2, 0x1b, "ReloopExit"),
+            (4, 5, 0x1e, "4BeatLoop"),
+            (5, 4, 0x25, "DeckStop"),
+        ] {
+            for value in [true, false] {
+                raw[offset] ^= 1 << bit;
+                let mut events = Vec::new();
+                decoder.update(&raw, |packet| {
+                    assert_eq!(packet, [0xb1, cc, if value { 127 } else { 0 }]);
+                    let event = map.handle(&packet, 1.).unwrap();
+                    let row = map.inputs[event.entry].as_ref().unwrap();
+                    events.push(row.e.name.clone());
+                });
+                assert_eq!(events, [action]);
+            }
+        }
+    }
+
+    #[test]
+    fn every_mapped_rmx_input_is_reachable_once_in_a_full_hid_report() {
+        let dev = mapped_device().unwrap();
+        let mut expected: Vec<_> = dev
+            .map
+            .lock()
+            .live_inputs()
+            .map(|input| input.e.code)
+            .collect();
+        let mut baseline = [0; REPORT_SIZE];
+        baseline[0] = 1;
+        let mut decoder = Decoder::default();
+        decoder.update(&baseline, |_| panic!("baseline must be quiet"));
+        let mut changed = [255; REPORT_SIZE];
+        changed[0] = 1;
+        changed[7] = 1;
+        changed[8] = 1;
+        let mut received = Vec::new();
+        decoder.update(&changed, |[status, cc, _]| {
+            received.push(u16::from_be_bytes([status, cc]))
+        });
+        expected.sort_unstable();
+        received.sort_unstable();
+        assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn snapshots_are_quiet_and_both_decks_route_press_release_and_wrap() {
+        let mut decoder = Decoder::default();
+        let mut report = [0u8; REPORT_SIZE];
+        report[0] = 1;
+        report[7] = 255;
+        report[8] = 0;
+        report[10] = 200;
+        let mut packets = Vec::new();
+        decoder.update(&report, |packet| packets.push(packet));
+        assert!(packets.is_empty());
+
+        report[2] = 0x04;
+        report[5] = 0x08;
+        report[7] = 0;
+        report[8] = 255;
+        report[10] = 203;
+        decoder.update(&report[..24], |_| panic!("truncated report"));
+        decoder.update(&report, |packet| packets.push(packet));
+        assert_eq!(
+            packets,
+            [
+                [0xb1, 0x0b, 127],
+                [0xb1, 0x24, 127],
+                [0xb1, 0x2f, 1],
+                [0xb1, 0x30, 127],
+                [0xb1, 0x32, 101]
+            ]
+        );
+
+        packets.clear();
+        decoder.update(&report, |packet| packets.push(packet));
+        assert!(packets.is_empty());
+        report[2] = 0;
+        report[5] = 0;
+        report[7] = 1;
+        decoder.update(&report, |packet| packets.push(packet));
+        assert_eq!(packets, [[0xb1, 0x0b, 0], [0xb1, 0x24, 0], [0xb1, 0x2f, 1]]);
+    }
+}
