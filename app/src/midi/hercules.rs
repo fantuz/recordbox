@@ -42,7 +42,7 @@ impl Model {
     /// and at full down on the pitch sliders. In Recordbox both ends mean maximum.
     pub(crate) fn absolute(self, code: u16, value: u8) -> u8 {
         match (self, code) {
-            // Firmware revisions report either 63 or 64 at the pitch detent.
+            // Treat either middle value of the 7-bit pitch range as neutral.
             (Self::ConsoleRmx, 0xb131 | 0xb13b) if matches!(value, 63 | 64) => 64,
             (Self::ConsoleRmx, 0xb131 | 0xb133..=0xb136 | 0xb13a..=0xb13b | 0xb13d..=0xb140) => 127 - value,
             _ => value,
@@ -311,6 +311,50 @@ mod tests {
         }
         assert!(map.handle(&[0xb0, 0x0b, 127], 18.).is_none());
         assert!(map.handle(&[0xb1, 0x29, 127], 19.).is_none());
+    }
+
+    #[test]
+    fn rmx_stop_preserves_position_and_cue_across_presses_and_preview_release() {
+        let name = ConsoleRmx.model();
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _events) = Hub::new(decks, PathBuf::new(), true);
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 2;
+        hub.snap.lock().decks[1].cue_point = 0.25;
+        let dev = Device::mapped(
+            name, name.into(), MidiMap::load(name, Some(ConsoleRmx.csv()), None).unwrap(),
+            true, None,
+        );
+        let input = |cc, byte| hub.input_message(&dev, [0xb1, cc, byte], 1.0, 0, 0);
+        hub.decks[0].lock().playing = true;
+        {
+            let mut right = hub.decks[1].lock();
+            right.audio = Some(Arc::new(crate::audio::Decoded {
+                sr: 1000, raw_frames: 2000, samples: vec![0.0; 4000], damaged: 0, truncated: false,
+            }));
+            right.pos = 250.0;
+        }
+        input(0x24, 127); // Cue preview on deck B.
+        assert!(hub.decks[1].lock().playing);
+        {
+            let mut right = hub.decks[1].lock();
+            right.pos = 700.0;
+            right.search = 3.0;
+            right.dk.jog = crate::deck::Jog::Speed(1.0);
+            right.dk.jog_left = Some(80.0);
+        }
+        input(0x25, 127); // Stop, release, and press again while already stopped.
+        input(0x25, 0);
+        input(0x25, 127);
+        input(0x24, 0); // Releasing the old cue cannot rewind.
+        let right = hub.decks[1].lock();
+        assert!(!right.playing);
+        assert_eq!(right.pos, 700.0);
+        assert_eq!(right.search, 0.0);
+        assert_eq!(right.dk.jog, crate::deck::Jog::None);
+        assert_eq!(right.dk.jog_left, None);
+        assert_eq!(hub.snap.lock().decks[1].cue_point, 0.25);
+        assert!(hub.decks[0].lock().playing);
     }
 
     #[test]

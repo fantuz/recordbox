@@ -286,7 +286,7 @@ impl Hub {
         // Keep MIDI input outside the interval between changing the table and
         // tagging its entries, including when an import keeps the same binding.
         let mut route = self.routing.lock();
-        if dev.profile_trial_active() {
+        if dev.uses_direct_hid() || dev.profile_trial_active() {
             return Err(crate::midi_map::Reject::Revert);
         }
         let mut map = dev.map.lock();
@@ -319,6 +319,7 @@ impl Hub {
     /// A manual, reversible switch for this connection. The usual factory and
     /// user loaders also remain authoritative when the device next connects.
     pub(crate) fn set_profile_trial(&self, dev: &Arc<Device>, on: bool) {
+        if dev.uses_direct_hid() { return; }
         let Some(profile) = crate::midi_csv::trial_profile(&dev.name) else { return };
         // Every profile in this positive primary-port list documents ordinary
         // USB MIDI operation. Some of these units also have a separate native mode.
@@ -408,7 +409,7 @@ impl Hub {
 
     pub(crate) fn set_learning(&self, device: &Arc<Device>, on: bool) {
         let mut route = self.routing.lock();
-        if on && device.profile_trial_active() { return; }
+        if on && (device.uses_direct_hid() || device.profile_trial_active()) { return; }
         if device.learning.swap(on, Relaxed) != on {
             device.input_epoch.fetch_add(1, Relaxed);
             if on {

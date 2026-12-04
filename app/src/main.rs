@@ -1147,7 +1147,7 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-ports          List the available input and output port names.");
         println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
         #[cfg(feature = "rmx-hid")]
-        println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID (experimental input).\n  --rmx-hid-probe       Read original Rmx reports for ten seconds and exit.");
+        println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID (experimental input).\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
         return Ok(());
