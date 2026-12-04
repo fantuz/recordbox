@@ -9,8 +9,8 @@ not change Rust code, install dependencies, import a library, or download models
 | macOS ARM64 `.app` + ZIP | Rust, Xcode SDK/Clang, `lipo`, `otool` | Primary platform |
 | macOS x86_64 `.app` + ZIP | Same, on a native x86_64 runner | Primary platform |
 | Windows x86_64 portable ZIP | Rust MSVC, Visual Studio tools including `dumpbin`, OpenSSL runtime | Supported |
-| Windows ARM64 preview ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Preview, not released |
-| Windows x86_64 ASIO preview ZIP | As Windows x86_64, plus Steinberg's ASIO SDK and libclang | Preview under GPLv3, not released |
+| Windows ARM64 portable ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Supported from 0.9.21, CPU STEMS |
+| Windows x86_64 ASIO portable ZIP | As Windows x86_64, plus Steinberg's ASIO SDK and libclang | Supported from 0.9.21, under GPLv3 |
 | Linux x86_64 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd` | Experimental |
 
 The root `rust-toolchain.toml` pins Rust **1.100.0**, rustfmt and Clippy, matching
@@ -118,8 +118,9 @@ automatically create a tag or publish a release.
 
 The tag starts the same **Build and package** workflow for that exact revision.
 Before heavy builds, its version gate requires the tag, `VERSION`, Cargo manifest
-and lockfile to agree. It can reuse all four native packages and matching smoke
-artifacts from **one completed, successful `main` push** of this workflow in the
+and lockfile to agree. It can reuse every native package (from 0.9.21 including
+the Windows on Arm and ASIO archives) and the matching smoke artifacts from
+**one completed, successful `main` push** of this workflow in the
 same repository, for the exact tag SHA and embedded `VERSION`. PR/fork runs,
 other branches/revisions, incomplete or expired sets, and mixed runs are refused.
 Immutable artifact IDs select the original archives and smoke reports; the old
@@ -146,18 +147,21 @@ verification checks the embedded shader against the tagged source, the setup
 guide and the archive checksum. Testing acceleration on a physical GPU requires
 a Linux machine with a compatible driver. [Vulkan setup and test](VULKAN.md)
 
-From v0.9.21 a separate `windows_previews` job builds two Windows previews on
-pull requests and `main`. They are never release assets: download them from the
-run's artifacts. `arm64-preview-windows-<commit>` is a native Windows on Arm
-build from the `windows-11-arm` runner. `asio-preview-windows-x86_64-<commit>`
-adds ASIO outputs, listed as `ASIO: <driver>` in **Preferences → Audio**. It
-links Steinberg's ASIO SDK under its GPLv3 option, so that ZIP as a whole is
+From v0.9.21 a separate `windows_targets` job adds two Windows release archives.
+`Recordbox-<version>-windows-arm64.zip` is a native Windows on Arm build from
+the `windows-11-arm` runner. `Recordbox-<version>-windows-x86_64-asio.zip` adds
+ASIO outputs, listed as `ASIO: <driver>` in **Preferences → Audio**. It links
+Steinberg's ASIO SDK under its GPLv3 option, so that ZIP as a whole is
 distributed under GPLv3. It carries the GPL text, the SDK with its licence, and
-`ASIO-PREVIEW.txt`, which points to the recordbox source at that commit. The job
+`ASIO-README.txt`, which points to the recordbox source at that commit. The job
 refuses to build it when the downloaded SDK carries no GPLv3 terms. The standard
-Windows ZIP stays MIT and has no ASIO. Each preview runs focused tests natively,
-is packaged with `build_archive.py --preview`, and must start from the extracted
-ZIP with only Windows' own folders on `PATH`.
+Windows ZIP stays MIT and has no ASIO. Both run STEMS on the CPU. Each runs
+focused tests natively, is packaged with `build_archive.py` (`--asio` for the
+second), and must start from the extracted ZIP with only Windows' own folders
+on `PATH`. Neither has screenshot smoke evidence. Release verification checks
+the ARM64 executable, the ASIO manifest entry and the GPL text's published
+checksum. Their run artifacts are `recordbox-windows-arm64-<commit>` and
+`recordbox-windows-x86_64-asio-<commit>`.
 
 Only the native compilation/smoke
 jobs are skipped when that complete trusted set was explicitly selected.
@@ -316,11 +320,11 @@ and [VS 2022 redistributable list](https://learn.microsoft.com/en-us/visualstudi
 For Windows on Arm, build with `--target aarch64-pc-windows-msvc` and pass
 `--arch arm64` with the `arm64-windows` vcpkg directory and the `arm64`
 redistributable directory; the binary is then under
-`app/target/aarch64-pc-windows-msvc/release/`. `--preview NAME` packages a
-standard build that is published apart from the release. The name must end in
-`preview` (`preview`, `asio-preview`); it ends the archive and folder names and
-is recorded as `target.preview` in `runtime-manifest.json`. CUDA, DirectML and
-Vulkan builds cannot be previews.
+`app/target/aarch64-pc-windows-msvc/release/`. `--asio` packages a Windows
+x86_64 build made with the `asio` feature. The archive and folder names end in
+`-asio`, `runtime-manifest.json` records `target.audio` as `asio`, and the
+GPLv3 text must be passed as the runtime notice `COPYING-GPL-3.0.txt`. CUDA,
+DirectML and Vulkan builds cannot use `--asio`.
 
 For Linux:
 
