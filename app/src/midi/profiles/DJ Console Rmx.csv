@@ -1,0 +1,36 @@
+@file,1,DJ Console Rmx
+# Original Hercules DJ Console Rmx, factory CC assignments, MIDI channel 2.
+# Wire addresses: Hercules DJ Console Rmx user manual, section 10, pp. 24–26.
+
+# Two decks; use only documented steady lamp addresses.
+PlayPause,Play / pause,Button,,B10B,B123,,,,B10B,B123,,,Fast;,
+Cue,Cue,Button,,B10C,B124,,,,B10C,B124,,,Fast;,
+Sync,Sync,Button,,B107,B11F,,,,B107,B11F,,,,
+MasterTempo,Beat Lock,Button,,B108,B115,,,,B108,B115,,,,
+TempoReset,Reset tempo,Button,,B111,B120,,,,,,,,,
+HeadphoneCue,Headphone cue,Button,,B114,B118,,,,B114,B118,,,,
+Load,Load selected track,Button,,B112,B116,,,,,,,,,
+SearchRev,Backward,Button,,B109,B121,,,,,,,,,
+SearchFwd,Forward,Button,,B10A,B122,,,,,,,,,
+
+# Four browser arrows; default keypad assignments from section 7.7.
+BrowseUp,Up,Button,B12A,,,,,,,,,,,
+BrowseDown,Down,Button,B12B,,,,,,,,,,,
+Back,Left,Button,B12C,,,,,,,,,,,
+Forward,Right,Button,B12D,,,,,,,,,,,
+LoopIn,Button 1,Button,,B101,B119,,,,,,,,,
+PitchBendDown,Button 2,Button,,B102,B11A,,,,,,,,,
+LoopOut,Button 4,Button,,B104,B11C,,,,,,,,,
+PitchBendUp,Button 5,Button,,B105,B11D,,,,,,,,,
+
+# Non-touch platters report signed increments. All analog controls use one 7-bit CC.
+JogPitchBend,Platter,JogRotate,,B12F,B130,,,,,,,,RO;,
+TempoSlider,Pitch fader,KnobSlider,,B131,B13B,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B132,B13C,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B133,B13D,,,,,,,,Fast;,
+EQHigh,Treble,KnobSlider,,B134,B13E,,,,,,,,Fast;,
+EQMid,Mid,KnobSlider,,B135,B13F,,,,,,,,Fast;,
+EQLow,Bass,KnobSlider,,B136,B140,,,,,,,,Fast;,
+MasterLevel,Main volume,KnobSlider,B138,,,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B139,,,,,,,,,,Fast;,
+HeadphonesMix,Monitor select,KnobSlider,B13A,,,,,,,,,,,

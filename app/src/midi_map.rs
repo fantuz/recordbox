@@ -547,6 +547,7 @@ impl MidiMap {
             Kind::JogTouch => Val::On(b == 127, b),
             Kind::KnobSlider | Kind::Value => {
                 let (lo, hi, half) = bounds(kind, &o);
+                let b = self.hercules.map_or(b, |model| model.absolute(inp.e.code, b));
                 Val::Abs { v: scale7(b, lo, hi, half), lo, mid: lo + half as i32, hi }
             }
             Kind::RawValue => Val::Raw(b),
@@ -1108,6 +1109,8 @@ pub fn jog_counts(device: &str) -> f64 {
     // Original Inpulse 200, calibrated by Hercules Technical Support's Mixxx
     // mapping. Instinct P8 publishes velocity bytes but no counts per revolution.
     match crate::midi_csv::trial_profile(device) {
+        // Original Rmx, default wheel sensitivity, from the Mixxx MIDI scratch calibration.
+        Some(crate::midi_csv::TrialProfile::ConsoleRmx) => return 128.0,
         Some(crate::midi_csv::TrialProfile::Inpulse200) => return 248.0,
         // Start with Mixxx's scratch calibration until the physical platter is measured.
         Some(crate::midi_csv::TrialProfile::MixtrackProFx) => return 1024.0,
