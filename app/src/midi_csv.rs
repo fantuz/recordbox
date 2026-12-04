@@ -999,6 +999,16 @@ pub(crate) fn reserved_indicator(raw: &str) -> bool {
     c.next().is_some_and(|opts| opts.split(';').any(|o| o == "RO")) && c.next().is_some()
 }
 
+/// Factory DDJ-WeGO4 and XDJ-AERO files declare a few controls with a function, a type and
+/// MIDI codes but no name, so there is nothing to bind. Keep their exact bytes like the
+/// reserved indicator slots and bind nothing, as the reader of installed files already does.
+pub(crate) fn unnamed_control(raw: &str) -> bool {
+    let cells: Vec<&str> = raw.split(',').collect();
+    let code = |cell: &&str| cell.len() <= 4 && cell.bytes().all(|b| b.is_ascii_hexdigit());
+    cells.len() >= 15 && cells[0].is_empty() && !cells[1].trim().is_empty() && !cells[2].trim().is_empty()
+        && cells[3..13].iter().all(code) && cells[3..13].iter().any(|cell| !cell.is_empty())
+}
+
 pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
     use std::io::{Error, ErrorKind::InvalidData};
     let file = CsvFile::parse(bytes).map_err(|_| Error::new(InvalidData, "Expected a version 1 MIDI mapping CSV."))?;
@@ -1006,7 +1016,7 @@ pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
     for (index, line) in file.lines.iter().enumerate() {
         if line.raw.split(',').next().is_some_and(|k| k.eq_ignore_ascii_case("@file")) {
             headers += 1;
-        } else if line.row.is_none() && !line.raw.trim_start().starts_with('#') && line.raw.chars().any(|c| c != ',' && !c.is_whitespace()) && !reserved_indicator(&line.raw) {
+        } else if line.row.is_none() && !line.raw.trim_start().starts_with('#') && line.raw.chars().any(|c| c != ',' && !c.is_whitespace()) && !reserved_indicator(&line.raw) && !unnamed_control(&line.raw) {
             return Err(Error::new(InvalidData, format!("Invalid MIDI mapping row on line {}.", index + 1)));
         }
     }
@@ -1096,6 +1106,22 @@ pub fn paired_output(input: &str, outputs: &[String]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_without_a_name_keep_their_bytes_and_bind_nothing() {
+        let unnamed = [",Example+Shift,Rotary,B001,,,,,,,,,,,", ",Example,Button,9001,0,1,2,3,,,,,,,"];
+        let text = format!("@file,1,Test\r\nPlay,Play,Button,900B,0,1,,,,,,,,,\r\n{}\r\n{}\r\n", unnamed[0], unnamed[1]);
+        let file = parse_mapping(text.as_bytes()).unwrap();
+        assert_eq!(file.rows().count(), 1);
+        assert_eq!(file.to_bytes(), text.as_bytes());
+        assert!(unnamed.iter().all(|line| unnamed_control(line)));
+        // A function, a type and at least one valid code are required.
+        for invalid in [",,Button,9001,,,,,,,,,,,", ",Example,,9001,,,,,,,,,,,", ",Example,Button,,,,,,,,,,,,", ",Example,Button,90ZZ,,,,,,,,,,,", ",Example,Button,9001"] {
+            assert!(!unnamed_control(invalid), "{invalid}");
+            let err = parse_mapping(format!("@file,1,Test\n{invalid}").as_bytes()).err().unwrap();
+            assert!(err.to_string().contains("line 2"), "{invalid}");
+        }
+    }
 
     #[test]
     fn deck_cells_are_offsets_full_codes_or_absent() {

@@ -124,6 +124,28 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(self.github.mutations[0][1]["draft"])
         self.assertEqual(self.github.mutations[0][1]["target_commitish"], SOURCE)
 
+    def test_oversized_legacy_bundle_resumes_a_draft_with_the_same_short_body(self):
+        assets = self.directory / "assets"
+        log = f"commit {SOURCE}\n" + "Long history entry\n" * 8000
+        (assets / "COMMIT-LOG.txt").write_text(log)
+        (assets / "SHA256SUMS").write_text("".join(
+            f"{publisher.file_digest(path)}  {path.name}\n"
+            for path in sorted(assets.iterdir()) if path.name != "SHA256SUMS"))
+        old_body = (self.body + "\n<details>\n<summary>Complete commit history</summary>\n\n"
+                    f"```text\n{log.rstrip()}\n```\n\n</details>\n")
+        (self.directory / "body.md").write_text(old_body)
+        self.prepare_draft()
+        result = self.publish()
+        self.assertEqual(result["body"], self.body)
+        self.assertFalse(result["draft"])
+        self.assertEqual(next(a for a in self.github.assets if a["name"] == "COMMIT-LOG.txt")["size"], len(log))
+
+    def test_oversized_notes_without_the_verified_history_block_are_rejected(self):
+        (self.directory / "body.md").write_text(self.body + "x" * 125_000)
+        with self.assertRaisesRegex(publisher.ReleaseError, "description exceeds"):
+            self.publish()
+        self.assertEqual(self.github.mutations, [])
+
     def test_newer_stable_release_becomes_latest(self):
         self.github.latest = {"tag_name": "v0.4.9", "draft": False, "prerelease": False}
         self.publish()

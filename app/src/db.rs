@@ -263,6 +263,44 @@ fn migrate_rb_analysis_paths(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Keep each track's overview strip in wave_previews, apart from its detailed waveform.
+/// A waves row stores the strip after about half a megabyte of detail, so reading every strip
+/// from that table reads all of it: most of a large library file, on every start.
+/// The triggers copy each strip as it is stored. An earlier version, which writes only waves,
+/// therefore keeps this table current, and the schema version stays the same.
+fn ensure_wave_previews(conn: &Connection) -> Result<()> {
+    let present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='wave_previews')",
+        [], |r| r.get(0),
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS wave_previews(
+            track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, preview BLOB NOT NULL);
+         CREATE TRIGGER IF NOT EXISTS wave_preview_stored AFTER INSERT ON waves
+         BEGIN
+            DELETE FROM wave_previews WHERE track_id=NEW.track_id;
+            INSERT INTO wave_previews(track_id,preview) VALUES(NEW.track_id,NEW.preview);
+         END;
+         CREATE TRIGGER IF NOT EXISTS wave_preview_changed AFTER UPDATE OF track_id, preview ON waves
+         BEGIN
+            DELETE FROM wave_previews WHERE track_id IN (OLD.track_id, NEW.track_id);
+            INSERT INTO wave_previews(track_id,preview) VALUES(NEW.track_id,NEW.preview);
+         END;
+         CREATE TRIGGER IF NOT EXISTS wave_preview_removed AFTER DELETE ON waves
+         BEGIN DELETE FROM wave_previews WHERE track_id=OLD.track_id; END;",
+    )?;
+    if !present {
+        // Once per library, the last read of every waveform row. A row without a track (possible
+        // only while foreign keys were off) is left out, so it cannot stop the library from opening.
+        conn.execute(
+            "INSERT OR REPLACE INTO wave_previews(track_id,preview)
+             SELECT track_id,preview FROM waves WHERE track_id IN (SELECT id FROM tracks)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 impl Db {
     /// The main database attached to this connection (including a custom library directory).
     pub fn active_library_path(&self) -> &str {
@@ -397,6 +435,7 @@ impl Db {
             if version < 5 {
                 migrate_rb_analysis_paths(&conn)?;
             }
+            ensure_wave_previews(&conn)?;
             track_ids::initialize(&conn)?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             Ok(())
@@ -953,8 +992,10 @@ impl Db {
         self.conn.execute("INSERT OR REPLACE INTO waves(track_id,data,preview) VALUES(?1,?2,?3)", params![track, w.to_bytes(), preview])?;
         Ok(())
     }
+    /// Overview strips for the track list, read without the detailed waveforms (see
+    /// ensure_wave_previews).
     pub fn previews(&self) -> Result<std::collections::HashMap<i64, Vec<u8>>> {
-        let mut st = self.conn.prepare("SELECT track_id, preview FROM waves")?;
+        let mut st = self.conn.prepare("SELECT track_id, preview FROM wave_previews")?;
         let mut m = std::collections::HashMap::new();
         for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?.flatten() {
             m.insert(r.0, r.1);
@@ -1275,6 +1316,63 @@ mod schema_tests {
         Connection::open(&p).unwrap().execute_batch("PRAGMA user_version = 99;").unwrap();
         assert!(Db::open(&p).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn previews_are_kept_apart_from_the_detailed_waveforms() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let a = db.insert_track(&Track { path: "/a.mp3".into(), ..Default::default() })?;
+        let b = db.insert_track(&Track { path: "/b.mp3".into(), ..Default::default() })?;
+        let wave = Waveform::default();
+        db.save_wave(a, &wave, &[1, 2, 3])?;
+        db.save_wave(b, &wave, &[4])?;
+        // Analysing a track again replaces its preview.
+        db.save_wave(a, &wave, &[9, 9])?;
+        assert_eq!(db.previews()?, std::collections::HashMap::from([(a, vec![9u8, 9]), (b, vec![4u8])]));
+        // A removed track takes its preview along and brings it back.
+        db.trash_track(b)?;
+        assert_eq!(db.previews()?.get(&b), None);
+        let removed = db.trash_list()?[0].0;
+        assert_eq!(db.restore_trash(removed)?, Some(b));
+        assert_eq!(db.previews()?.get(&b), Some(&vec![4u8]));
+        // Changes made to a waveform row in plain SQL are followed as well.
+        db.conn.execute("UPDATE waves SET preview=x'0506' WHERE track_id=?1", [a])?;
+        assert_eq!(db.previews()?.get(&a), Some(&vec![5u8, 6]));
+        db.conn.execute("DELETE FROM waves WHERE track_id=?1", [a])?;
+        assert_eq!(db.previews()?.get(&a), None);
+        // The list is read from the side table alone, never from the waveform rows.
+        db.conn.execute("DELETE FROM wave_previews WHERE track_id=?1", [b])?;
+        assert!(db.has_wave(b)? && db.previews()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_earlier_library_gets_its_previews_copied_without_a_schema_upgrade() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let library = dir.path().join("library.db");
+        let db = Db::open(&library)?;
+        let a = db.insert_track(&Track { path: "/a.mp3".into(), ..Default::default() })?;
+        db.save_wave(a, &Waveform::default(), &[7, 7, 7])?;
+        // As an earlier version left it: the same schema version, no side table and no triggers.
+        // A waveform row whose track is gone must not stop the library from opening.
+        db.conn.execute_batch(
+            "DROP TRIGGER wave_preview_stored; DROP TRIGGER wave_preview_changed;
+             DROP TRIGGER wave_preview_removed; DROP TABLE wave_previews;
+             PRAGMA foreign_keys=OFF;
+             INSERT INTO waves(track_id,data,preview) VALUES(999,x'02',x'01');",
+        )?;
+        drop(db);
+        let db = Db::open(&library)?;
+        assert_eq!(db.previews()?, std::collections::HashMap::from([(a, vec![7u8, 7, 7])]));
+        // The format version did not change, so no upgrade backup is written.
+        let backups = std::fs::read_dir(dir.path())?.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".bak.db")).count();
+        assert_eq!(backups, 0);
+        // A later start finds the table and reads no waveform row again.
+        db.conn.execute("DELETE FROM wave_previews", [])?;
+        drop(db);
+        assert!(Db::open(&library)?.previews()?.is_empty());
+        Ok(())
     }
 
     fn legacy_analysis_library(path: &Path, json: &str) -> Result<Db> {

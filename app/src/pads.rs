@@ -792,8 +792,33 @@ pub fn fraction_text(b: (u16, u16)) -> String {
 // ---------------------------------------------------------------------------------------------
 // USER 1..8 and the Pad Editor (`PadEditorData` 0x1020eea2c, `PadCsv` 0x1020f9a2c)
 
-/// Where rekordbox keeps the pad mode templates (read when needed; nothing is copied).
-pub const PAD_DIR: &str = "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/pad";
+/// The pad mode templates inside rekordbox 7 on macOS, as a last place to look.
+const MAC_PAD_DIR: &str = "/Applications/rekordbox 7/rekordbox.app/Contents/Resources/pad";
+
+/// Where an installed rekordbox keeps its pad mode templates: the `pad` folder beside each
+/// `MidiMappings` folder, in the same order. That is inside the application on macOS and in
+/// the program folder on Windows. The files are read when needed; nothing is copied.
+fn pad_dirs_beside(mappings: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    mappings.iter().filter_map(|dir| dir.parent()).map(|dir| dir.join("pad")).collect()
+}
+
+/// `<name>.pad.csv` from the first folder that has it. rekordbox's own names are letters and digits.
+fn pad_text_in(dirs: &[std::path::PathBuf], name: &str) -> Option<String> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    dirs.iter().find_map(|dir| std::fs::read_to_string(dir.join(format!("{name}.pad.csv"))).ok())
+}
+
+fn pad_text(name: &str) -> Option<String> {
+    static DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let dirs = DIRS.get_or_init(|| {
+        let mut dirs = pad_dirs_beside(&crate::midi_csv::factory_dirs());
+        dirs.push(MAC_PAD_DIR.into());
+        dirs
+    });
+    pad_text_in(dirs, name)
+}
 
 /// One pad of a USER mode.
 #[derive(Clone, Debug, PartialEq)]
@@ -835,7 +860,7 @@ pub fn parse_pad_csv(text: &str) -> Vec<PadItem> {
 
 /// rekordbox's template for USER `n` (0..7), read from its installation; empty without it.
 pub fn user_template(n: usize) -> Vec<PadItem> {
-    std::fs::read_to_string(format!("{PAD_DIR}/User{}.pad.csv", n + 1)).map(|t| parse_pad_csv(&t)).unwrap_or_default()
+    pad_text(&format!("User{}", n + 1)).map(|t| parse_pad_csv(&t)).unwrap_or_default()
 }
 
 /// The Pad Editor's functions for one pad and the values each offers (`PadMenu`'s tables).
@@ -879,7 +904,7 @@ pub struct ModeEntry {
 
 /// `Mode.pad.csv` (`PadEditorData::read`): booleans are on / yes / true.
 pub fn read_mode_csv() -> Vec<ModeEntry> {
-    let Ok(t) = std::fs::read_to_string(format!("{PAD_DIR}/Mode.pad.csv")) else { return Vec::new() };
+    let Some(t) = pad_text("Mode") else { return Vec::new() };
     let yes = |v: &str| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "yes" | "true");
     t.lines()
         .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
@@ -903,9 +928,29 @@ pub fn read_mode_csv() -> Vec<ModeEntry> {
         .collect()
 }
 
+/// The mode each of the eight pad mode buttons selects by default: `Mode.pad.csv`'s `select` column.
+pub fn default_editor_modes(modes: &[ModeEntry]) -> Vec<String> {
+    (1..=8u8).map(|k| modes.iter().find(|m| m.select == Some(k)).map(|m| m.function.clone()).unwrap_or_default()).collect()
+}
+
+/// Fill the Pad Editor's two assigns. An assign saved while no mode list was found has eight
+/// empty buttons and offered nothing to choose; it gets the defaults once the list can be read.
+pub fn fill_editor_modes(saved: &mut Vec<Vec<String>>, modes: &[ModeEntry]) {
+    while saved.len() < 2 {
+        saved.push(default_editor_modes(modes));
+    }
+    if !modes.is_empty() {
+        for assigned in saved.iter_mut().take(2) {
+            if assigned.iter().all(|f| f.is_empty()) {
+                *assigned = default_editor_modes(modes);
+            }
+        }
+    }
+}
+
 /// The sixteen items of a preset or combination mode (`<function>.pad.csv`).
 pub fn mode_items(function: &str) -> Vec<PadItem> {
-    std::fs::read_to_string(format!("{PAD_DIR}/{function}.pad.csv")).map(|t| parse_pad_csv(&t)).unwrap_or_default()
+    pad_text(function).map(|t| parse_pad_csv(&t)).unwrap_or_default()
 }
 
 /// The Pad Editor's window (`PadEditorComponent::show` / `resized` / `resizedPadItem`): 640 x 578;
@@ -1358,6 +1403,41 @@ mod tests {
         assert_eq!(censor_beat_step(0, (32, 1), true), (32, 1));
         assert_eq!(fraction_text((3, 4)), "3/4");
         assert_eq!(fraction_text((32, 1)), "32");
+    }
+
+    #[test]
+    fn pad_templates_are_read_beside_the_installed_mappings() {
+        let root = tempfile::tempdir().unwrap();
+        let (old, new) = (root.path().join("rekordbox 7.2.0"), root.path().join("rekordbox 7.3.0"));
+        std::fs::create_dir_all(new.join("pad")).unwrap();
+        std::fs::write(new.join("pad").join("User1.pad.csv"), "function=HotCue,value=A\r\nfunction=Sampler,value=1\r\n").unwrap();
+        // The folders follow the mapping folders' order; an installation without one is passed over.
+        let dirs = pad_dirs_beside(&[old.join("MidiMappings"), new.join("MidiMappings")]);
+        assert_eq!(dirs, [old.join("pad"), new.join("pad")]);
+        let items = parse_pad_csv(&pad_text_in(&dirs, "User1").unwrap());
+        assert_eq!(items.iter().map(user_act).collect::<Vec<_>>(), [UserAct::HotCue(0), UserAct::Sampler(0)]);
+        assert!(pad_text_in(&dirs, "Mode").is_none());
+        // Only rekordbox's own file names are looked up.
+        assert!(pad_text_in(&dirs, "../pad/User1").is_none());
+        assert!(pad_text_in(&dirs, "").is_none());
+    }
+
+    #[test]
+    fn pad_editor_assigns_saved_without_a_mode_list_get_the_defaults() {
+        let mode = |function: &str, select| ModeEntry { function: function.into(), kind: "preset".into(), mode: true, template: true, pad: true, text: function.to_uppercase(), select };
+        let modes = [mode("HotCue", Some(1)), mode("Sampler", Some(4)), mode("Slicers", None)];
+        let defaults = default_editor_modes(&modes);
+        assert_eq!(defaults, ["HotCue", "", "", "Sampler", "", "", "", ""]);
+        // No list: eight empty buttons are all there is to save.
+        let mut saved = Vec::new();
+        fill_editor_modes(&mut saved, &[]);
+        assert_eq!(saved, vec![vec![String::new(); 8]; 2]);
+        // The list appears: an empty assign takes the defaults, one with a chosen mode is kept.
+        saved[1][2] = "Slicers".into();
+        fill_editor_modes(&mut saved, &modes);
+        assert_eq!(saved[0], defaults);
+        assert_eq!(saved[1][2], "Slicers");
+        assert!(saved[1][0].is_empty());
     }
 
     #[test]
