@@ -2039,6 +2039,53 @@ impl LiveDisplay {
     }
 }
 
+/// When the next capped playback frame is due, given when this one was due. The schedule is
+/// fixed: a frame's own work and a late wake-up do not push the later frames back, so a 30 fps
+/// cap draws 30 frames a second. Counting each period from the frame before gave 28. A frame
+/// drawn early for another reason keeps the appointment. After a pause or a stall of a period
+/// or more the schedule starts again from now, without catching up.
+fn next_playback_frame(due: Option<std::time::Instant>, now: std::time::Instant, period: std::time::Duration) -> std::time::Instant {
+    // A timer may wake a little before its deadline: that is still the scheduled frame.
+    const EARLY: std::time::Duration = std::time::Duration::from_millis(2);
+    match due {
+        Some(due) if now + EARLY < due => due.min(now + period),
+        Some(due) if now < due + period => due + period,
+        _ => now + period,
+    }
+}
+
+#[cfg(test)]
+mod playback_pacing_tests {
+    use super::next_playback_frame;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn capped_playback_frames_keep_a_fixed_schedule() {
+        let ms = Duration::from_millis;
+        let period = Duration::from_secs_f64(1.0 / 30.0);
+        let start = Instant::now();
+        // The first frame, and a frame after a pause or a stall of a period or more, start a new schedule.
+        assert_eq!(next_playback_frame(None, start, period), start + period);
+        let due = start + period;
+        assert_eq!(next_playback_frame(Some(due), due + period, period), due + period + period);
+        assert_eq!(next_playback_frame(Some(due), due + ms(500), period), due + ms(500) + period);
+        // Thirty frames that each run 2 ms after they were due still span thirty periods.
+        let mut next = due;
+        for _ in 0..30 {
+            next = next_playback_frame(Some(next), next + ms(2), period);
+        }
+        assert_eq!(next, due + period * 30);
+        // A wake-up a millisecond early is the scheduled frame.
+        assert_eq!(next_playback_frame(Some(due), due - ms(1), period), due + period);
+        // A frame drawn early for input, and a second request in the same frame, keep the appointment.
+        assert_eq!(next_playback_frame(Some(due), due - ms(20), period), due);
+        let advanced = next_playback_frame(Some(due), due + ms(2), period);
+        assert_eq!(next_playback_frame(Some(advanced), due + ms(3), period), advanced);
+        // A deadline left by a slower cap never waits longer than the current period.
+        assert_eq!(next_playback_frame(Some(start + ms(66)), start, period), start + period);
+    }
+}
+
 #[cfg(test)]
 mod live_display_tests {
     use super::LiveDisplay;
@@ -4570,6 +4617,7 @@ impl App {
         }
     }
 
+    /// Capped playback frames follow a fixed schedule kept between frames (`next_playback_frame`).
     /// egui subtracts predicted_dt from nonzero repaint delays. Account for it
     /// so a 30 Hz preference does not request another frame after just 16 ms.
     pub fn repaint_playback(&self, ctx: &egui::Context) -> u8 {
@@ -4577,7 +4625,12 @@ impl App {
         match fps {
             0 => ctx.request_repaint(),
             fps => {
-                let delay = 1.0 / f32::from(fps) + ctx.input(|i| i.predicted_dt);
+                let id = egui::Id::new(("playback_frame_due", ctx.viewport_id()));
+                let now = std::time::Instant::now();
+                let period = std::time::Duration::from_secs_f64(1.0 / f64::from(fps));
+                let due = next_playback_frame(ctx.data(|d| d.get_temp(id)), now, period);
+                ctx.data_mut(|d| d.insert_temp(id, due));
+                let delay = due.saturating_duration_since(now).as_secs_f32() + ctx.input(|i| i.predicted_dt);
                 ctx.request_repaint_after_secs(delay);
             }
         }
