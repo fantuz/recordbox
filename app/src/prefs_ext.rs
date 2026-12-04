@@ -607,16 +607,16 @@ pub fn stems_entering_solo(on: [bool; 4], three: bool) -> [bool; 4] {
 pub fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::SupportedStreamConfig, cpal::StreamConfig, usize)> {
     use cpal::traits::DeviceTrait;
     let (rate, buffer, ch) = *STREAM_OPTS.lock();
-    let mut cfg = dev.default_output_config()?;
-    if rate != 0 && rate != cfg.sample_rate().0 {
+    let mut cfg = dev.default_output_config().map_err(crate::audio::output_failure)?;
+    if rate != 0 && rate != cfg.sample_rate() {
         if let Ok(mut ranges) = dev.supported_output_configs() {
             let (fmt, chans) = (cfg.sample_format(), cfg.channels());
-            if let Some(r) = ranges.find(|r| r.sample_format() == fmt && r.channels() == chans && r.min_sample_rate().0 <= rate && rate <= r.max_sample_rate().0) {
-                cfg = r.with_sample_rate(cpal::SampleRate(rate));
+            if let Some(r) = ranges.find(|r| r.sample_format() == fmt && r.channels() == chans && r.min_sample_rate() <= rate && rate <= r.max_sample_rate()) {
+                cfg = r.with_sample_rate(rate);
             }
         }
     }
-    let mut config: cpal::StreamConfig = cfg.clone().into();
+    let mut config: cpal::StreamConfig = cfg.into();
     if buffer != 0 {
         let ok = match cfg.buffer_size() {
             cpal::SupportedBufferSize::Range { min, max } => (*min..=*max).contains(&buffer),
@@ -666,11 +666,10 @@ pub fn audio_caps_within(device: Option<String>, timeout: std::time::Duration) -
     let (tx, rx) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         use cpal::traits::{DeviceTrait, HostTrait};
-        let host = cpal::default_host();
-        let dev = device.and_then(|want| host.output_devices().ok().and_then(|mut it| it.find(|d| d.name().map(|n| n == want).unwrap_or(false)))).or_else(|| host.default_output_device());
+        let dev = device.and_then(|want| crate::audio::output_device(&want)).or_else(|| cpal::default_host().default_output_device());
         let caps = dev.and_then(|d| {
             let def = d.default_output_config().ok()?;
-            let mut c = AudioCaps { name: d.name().unwrap_or_default(), default_rate: def.sample_rate().0, channels: def.channels(), ..Default::default() };
+            let mut c = AudioCaps { name: crate::audio::device_label(&d).unwrap_or_default(), default_rate: def.sample_rate(), channels: def.channels(), ..Default::default() };
             if let cpal::SupportedBufferSize::Range { min, max } = def.buffer_size() {
                 c.buffer = Some((*min, *max));
             }
@@ -679,7 +678,7 @@ pub fn audio_caps_within(device: Option<String>, timeout: std::time::Duration) -
                     continue;
                 }
                 for rate in COMMON_RATES {
-                    if r.min_sample_rate().0 <= rate && rate <= r.max_sample_rate().0 && !c.rates.contains(&rate) {
+                    if r.min_sample_rate() <= rate && rate <= r.max_sample_rate() && !c.rates.contains(&rate) {
                         c.rates.push(rate);
                     }
                 }
