@@ -336,6 +336,35 @@ For frame pacing, capture steady playback at each redraw cap and at display rate
 
 For jog timing, launch with `RECORDBOX_MIDI_LOG=1`. Each input row's `backend_ms` is the timestamp reported by the MIDI backend in milliseconds. WinMM uses whole milliseconds, so several packets can share that value. Use those rows to compare jog counts and platter motion during a fast scratch. [MIDI replay notes](studies/midi-replay/README.md)
 
+## Check memory kept per drawn frame
+
+On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox draws (#97). On one laptop with driver 621.47 (RTX A2000 Laptop GPU), private memory grew by about 0.11 MB per frame with an empty library, and by about 0.6 MB per frame with a deck playing in PERFORMANCE: 35 MB/s at 60 frames/s. Windows ended the process when its commit charge reached the system limit, at about 36 GB on that laptop. On the same laptop, Intel's OpenGL driver kept nothing per frame for the same builds.
+
+The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. The OpenGL call that keeps the memory is not known. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
+
+| Setup | Result |
+|---|---|
+| Windows, NVIDIA OpenGL driver | Measured: grows per frame, standard and CUDA12 builds |
+| Windows Optimus laptop, CUDA12 build | Draws on the NVIDIA GPU by default, so it grows |
+| Windows Optimus laptop, standard build | Drew on Intel graphics by default |
+| Windows, Intel OpenGL driver | Measured: no growth |
+| Windows AMD, Windows on Arm, Linux NVIDIA | Not measured |
+| macOS | No NVIDIA OpenGL driver |
+
+recordbox prints the OpenGL driver to standard error at startup, for example `renderer: OpenGL 4.6.0 NVIDIA 621.47 | NVIDIA Corporation | NVIDIA RTX A2000 Laptop GPU/PCIe/SSE2`.
+
+Fewer frames keep less memory. During playback the drawing rate in **Preferences → View → Waveform** limits frames. In 0.9.21 and earlier, the REC panel's level meter asked for a frame every 36 ms, and egui shortened that by its predicted frame time to about 20 ms. So 15 fps playback drew about 60 frames a second whenever the REC panel showed a level, also while minimized. The meter now follows the playback rate while decks play, and keeps its own 36 ms when they are stopped.
+
+On an Optimus laptop, Intel graphics can draw the window while CUDA keeps using the NVIDIA GPU. The measurements chose the GPU by setting `SHIM_MCCOMPAT=0x800000000` (integrated) or `0x800000001` (NVIDIA) in recordbox's environment. The NVIDIA Control Panel's per-program **Preferred graphics processor** setting makes the same choice, but it was not measured.
+
+To measure a build, run the check with the recordbox executable:
+
+```sh
+python packaging/memory_growth.py --executable <folder>/recordbox.exe --output memory-report
+```
+
+The check starts the screenshot benchmark on a new, empty data folder, waits 15 seconds, samples memory for 30 seconds, and divides the growth by the frame rate from the app's frame statistics. It fails above 32 KB per frame, and writes `memory-growth.json` and the application log to the output folder. Windows measures private bytes (the commit charge), Linux anonymous resident plus swapped memory, and macOS resident memory. Add `--env SHIM_MCCOMPAT=0x800000001` to draw on an Optimus laptop's NVIDIA GPU. The benchmark draws as fast as the driver allows, so compare KB per frame between drivers rather than MB per second. CI tests the check against a stand-in process; CI runners have no NVIDIA GPU, so the driver measurement is manual.
+
 ## Check sustained Linux process CPU
 
 In the usual Linux `top` display, 100% means one logical CPU. On a four-core

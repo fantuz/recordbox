@@ -270,6 +270,20 @@ fn decks_drawable_for_transport(decks_visible: bool, minimized: Option<bool>) ->
     decks_visible && minimized != Some(true)
 }
 
+/// Names the OpenGL driver that draws the window, on stderr: playback memory depends on it.
+/// NVIDIA's Windows OpenGL driver keeps memory for every frame drawn (#97), and
+/// packaging/memory_growth.py reports this line with its measurement.
+fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
+    use eframe::glow::{self, HasContext};
+    let Some(gl) = cc.gl.as_ref() else { return };
+    // SAFETY: eframe makes the context current before it creates the app, and these three
+    // queries (OpenGL 1.1) only read strings, as egui_glow's own Painter::new does.
+    let (version, vendor, renderer) = unsafe {
+        (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::VENDOR), gl.get_parameter_string(glow::RENDERER))
+    };
+    eprintln!("renderer: OpenGL {version} | {vendor} | {renderer}");
+}
+
 /// The recorder's next frame, asked for after the transport has scheduled its own (#97).
 fn request_rec_redraw(ctx: &egui::Context, frames: ui_rec::RecFrames, transport_running: bool, minimized: Option<bool>) {
     if let Some(delay) = ui_rec::redraw_after(frames, transport_running, minimized == Some(true)) {
@@ -1304,6 +1318,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native("recordbox", options, Box::new(move |cc| {
         #[cfg(target_os = "linux")]
         x11_fullscreen::install(cc);
+        log_gl_driver(cc);
         let app = App::new(cc, screenshot, deck_options);
         if bench_on() {
             eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
