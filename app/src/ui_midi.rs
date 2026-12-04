@@ -1236,7 +1236,7 @@ fn test_ctl_start() -> bool { false }
 
 #[cfg(unix)]
 fn test_ctl_start() -> bool {
-    use midir::os::unix::{VirtualInput, VirtualOutput};
+    use midir::ext::{VirtualInput, VirtualOutput};
     let mut g = TEST.lock();
     if g.is_some() {
         return true;
