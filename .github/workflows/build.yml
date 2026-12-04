@@ -903,8 +903,15 @@ jobs:
           Write-Host "ASIO SDK licence: $($licence.Name)"
           Copy-Item $licence.FullName (Join-Path $root 'ASIO-SDK-LICENSE.txt')
           $gpl = Join-Path $root 'COPYING-GPL-3.0.txt'
-          Invoke-WebRequest -Uri 'https://www.gnu.org/licenses/gpl-3.0.txt' -OutFile $gpl
-          if ((Get-FileHash $gpl -Algorithm SHA256).Hash -ne '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986') { throw 'The GPLv3 text does not match its published checksum' }
+          # gnu.org does not always answer hosted runners; any copy with the published checksum will do.
+          $found = $false
+          foreach ($url in 'https://www.gnu.org/licenses/gpl-3.0.txt', 'https://raw.githubusercontent.com/bminor/bash/master/COPYING', 'https://raw.githubusercontent.com/coreutils/coreutils/master/COPYING') {
+            try { Invoke-WebRequest -Uri $url -OutFile $gpl -TimeoutSec 60 } catch { Write-Host "Could not fetch $url"; continue }
+            $hash = (Get-FileHash $gpl -Algorithm SHA256).Hash
+            if ($hash -eq '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986') { $found = $true; break }
+            Write-Host "$url is not the expected GPLv3 text ($hash)"
+          }
+          if (-not $found) { throw 'Could not fetch the GPLv3 text with its published checksum' }
           "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
           "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
           # asio-sys generates its bindings with bindgen, which needs libclang.
