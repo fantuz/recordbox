@@ -928,6 +928,26 @@ pub fn read_mode_csv() -> Vec<ModeEntry> {
         .collect()
 }
 
+/// The mode each of the eight pad mode buttons selects by default: `Mode.pad.csv`'s `select` column.
+pub fn default_editor_modes(modes: &[ModeEntry]) -> Vec<String> {
+    (1..=8u8).map(|k| modes.iter().find(|m| m.select == Some(k)).map(|m| m.function.clone()).unwrap_or_default()).collect()
+}
+
+/// Fill the Pad Editor's two assigns. An assign saved while no mode list was found has eight
+/// empty buttons and offered nothing to choose; it gets the defaults once the list can be read.
+pub fn fill_editor_modes(saved: &mut Vec<Vec<String>>, modes: &[ModeEntry]) {
+    while saved.len() < 2 {
+        saved.push(default_editor_modes(modes));
+    }
+    if !modes.is_empty() {
+        for assigned in saved.iter_mut().take(2) {
+            if assigned.iter().all(|f| f.is_empty()) {
+                *assigned = default_editor_modes(modes);
+            }
+        }
+    }
+}
+
 /// The sixteen items of a preset or combination mode (`<function>.pad.csv`).
 pub fn mode_items(function: &str) -> Vec<PadItem> {
     pad_text(function).map(|t| parse_pad_csv(&t)).unwrap_or_default()
@@ -1400,6 +1420,24 @@ mod tests {
         // Only rekordbox's own file names are looked up.
         assert!(pad_text_in(&dirs, "../pad/User1").is_none());
         assert!(pad_text_in(&dirs, "").is_none());
+    }
+
+    #[test]
+    fn pad_editor_assigns_saved_without_a_mode_list_get_the_defaults() {
+        let mode = |function: &str, select| ModeEntry { function: function.into(), kind: "preset".into(), mode: true, template: true, pad: true, text: function.to_uppercase(), select };
+        let modes = [mode("HotCue", Some(1)), mode("Sampler", Some(4)), mode("Slicers", None)];
+        let defaults = default_editor_modes(&modes);
+        assert_eq!(defaults, ["HotCue", "", "", "Sampler", "", "", "", ""]);
+        // No list: eight empty buttons are all there is to save.
+        let mut saved = Vec::new();
+        fill_editor_modes(&mut saved, &[]);
+        assert_eq!(saved, vec![vec![String::new(); 8]; 2]);
+        // The list appears: an empty assign takes the defaults, one with a chosen mode is kept.
+        saved[1][2] = "Slicers".into();
+        fill_editor_modes(&mut saved, &modes);
+        assert_eq!(saved[0], defaults);
+        assert_eq!(saved[1][2], "Slicers");
+        assert!(saved[1][0].is_empty());
     }
 
     #[test]
