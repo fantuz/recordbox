@@ -560,6 +560,13 @@ pub fn separate_with_live(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mu
     phase(SeparationPhase::CheckingDevice);
     let device = execution.device()?;
     let _job = execution.reserve_gpu(progress, || phase(SeparationPhase::WaitingForGpu))?;
+    // The app log notes each job and where it ran (#94).
+    let started = std::time::Instant::now();
+    crate::applog::info(format!(
+        "stems: separating {:.0} s of audio on {} ({execution:?})",
+        samples.len() as f64 / 2.0 / f64::from(sr),
+        if device.is_cpu() { "CPU" } else { "GPU" },
+    ));
     phase(SeparationPhase::PreparingAudio);
     let (planar, len) = planar_44k(samples, sr);
     let live = live.filter(|live| live.len() == len && execution != SeparationDevice::Cpu && !device.is_cpu());
@@ -598,6 +605,10 @@ pub fn separate_with_live(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mu
         Ok(out)
     };
     let data = run(progress);
+    match &data {
+        Ok(_) => crate::applog::info(format!("stems: finished in {:.1} s", started.elapsed().as_secs_f64())),
+        Err(error) => crate::applog::warn(format!("stems: ended without stems: {error:#}")),
+    }
     htdemucs::release_scratch();
     Ok(Stems { len, data: data? })
 }
