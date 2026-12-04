@@ -345,6 +345,8 @@ jobs:
           midi_map::tests:: midi_csv:: midi_cover::tests:: ui_midi::tests:: midi::trace::tests:: midi::diagnostics::tests:: midi::wake::tests::
           midi::setup::tests:: midi::setup_ui_tests:: midi::ddj_mixer::tests:: midi::flx_controls::tests:: midi::xdj_rr_rx2_tests:: midi::hercules::tests:: midi::controller_controls::tests:: midi::rx3_tests:: midi::opus_tests:: midi::feedback::tests:: midi::keyboard::tests::
           midi::rmx_hid::tests::
+          pads::tests::pad_templates_are_read_beside_the_installed_mappings
+          pads::tests::pad_editor_assigns_saved_without_a_mode_list_get_the_defaults
           midi::performance::tests:: groove::drum_beat_tests:: preview::tests::
       - name: Check native Linux MIDI loopback when the runner has an ALSA sequencer
         if: runner.os == 'Linux'
@@ -402,12 +404,15 @@ jobs:
           app::hot_cue_persistence_tests::first_analysis::failed_analysis_save_rolls_back_database_and_keeps_decks_unchanged
           app::hot_cue_persistence_tests::rejected_cue_edits_keep_saved_cues_and_history
           db::schema_tests::failed_playlist_commit_leaves_no_open_transaction
+          db::schema_tests::previews_are_kept_apart_from_the_detailed_waveforms
+          db::schema_tests::an_earlier_library_gets_its_previews_copied_without_a_schema_upgrade
           db::schema_tests::migrates_indexed_analysis_paths_and_keeps_the_legacy_backup
           db::schema_tests::keeps_an_unreadable_analysis_map_and_refuses_cleanup
           shutdown::tests::
           device_ext::tests::a_device_import_burst_yields_before_its_final_message
           device_ext::tests::a_track_and_its_analysis_link_commit_together
           jobs::analysis_pool_tests::playback_limits_new_dispatches_and_idle_resumes_waiting_work
+          app::playback_pacing_tests::capped_playback_frames_keep_a_fixed_schedule
           recorder::tests::the_master_volume_comes_after_the_tap
       - name: Check bulk collection analysis on Windows
         if: runner.os == 'Windows'
