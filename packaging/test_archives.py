@@ -283,6 +283,19 @@ build_archive.main()
         with self.assertRaisesRegex(package.PackageError, "Architecture mismatch"):
             self.build("windows", "x86_64", inspect, runtime_files=[library])
 
+    def test_windows_previews_have_distinct_names_and_stay_standard_builds(self):
+        windows = lambda architecture: lambda *_: package.BinaryInfo(architecture, {"kernel32.dll": None})
+        result = self.build("windows", "arm64", windows("arm64"), preview="preview")
+        self.assertEqual(Path(result["archive"]).name, "Recordbox-0.1.0-windows-arm64-preview.zip")
+        self.assertEqual(Path(result["bundle"]).name, "Recordbox-0.1.0-windows-arm64-preview")
+        self.assertEqual(result["manifest"]["target"]["preview"], "preview")
+        result = self.build("windows", "x86_64", windows("x86_64"), preview="asio-preview")
+        self.assertEqual(Path(result["archive"]).name, "Recordbox-0.1.0-windows-x86_64-asio-preview.zip")
+        self.assertNotIn("preview", self.build("windows", "x86_64", windows("x86_64"))["manifest"]["target"])
+        for name, options in (("asio", {}), ("ASIO-preview", {}), ("asio-preview", {"cuda12": True}), ("asio-preview", {"vulkan": True})):
+            with self.subTest(name=name, options=options), self.assertRaisesRegex(package.PackageError, "standard build"):
+                self.build("windows", "x86_64", preview=name, **options)
+
     def test_linux_tar_launcher_modes_runtime_and_abi(self):
         library = self.root / "libcustom.so.1"; library.write_bytes(b"custom native library")
         def inspect(path, _):
