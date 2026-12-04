@@ -21,6 +21,7 @@ from check_advisories import load_json
 from smoke_app import extract_archive, png_dimensions
 
 
+# The standard targets with native screenshot smoke evidence.
 TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"))
 MACOS_FIRST_LAUNCH = "docs/MACOS-FIRST-LAUNCH.md"
 
@@ -86,7 +87,7 @@ def verify_machine(path, platform, architecture):
             stream.seek(offset); pe = stream.read(24)
             machine, sections = struct.unpack_from("<HH", pe, 4)
             optional, flags = struct.unpack_from("<HH", pe, 20)
-            require(pe[:4] == b"PE\0\0" and machine == 0x8664 and sections > 0 and flags & 2
+            require(pe[:4] == b"PE\0\0" and machine == {"x86_64": 0x8664, "arm64": 0xAA64}[architecture] and sections > 0 and flags & 2
                     and not flags & 0x2000 and optional >= 112 and offset + 24 + optional + sections * 40 <= size
                     and stream.read(2) == b"\x0b\x02", "Wrong PE architecture/type or truncated headers")
         else:
@@ -148,8 +149,13 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     require(manifest.get("entrypoint") == ("recordbox" if platform == "linux" else executable), "Wrong product entrypoint")
     require(stat.S_IMODE((bundle / executable).stat().st_mode) == 0o755, "Executable permission is missing")
     verify_machine(bundle / executable, platform, architecture)
-    backends = {"": None, "cuda12": "cuda12-sm61", "directml": "directml-radeon", "vulkan": "vulkan"}
+    backends = {"": None, "cuda12": "cuda12-sm61", "directml": "directml-radeon", "vulkan": "vulkan", "asio": None}
     require(variant in backends and target.get("stems") == backends[variant], "Wrong STEMS build variant")
+    require(target.get("audio") == ("asio" if variant == "asio" else None), "Wrong audio output build variant")
+    if variant == "asio":
+        # The ASIO SDK's GPLv3 option makes the whole archive GPLv3, so it must carry that text.
+        notices = list((resource / "runtime-notices").glob("*-COPYING-GPL-3.0.txt"))
+        require(len(notices) == 1 and sha256(notices[0]) == build_archive.GPL3_SHA256, "The ASIO archive lacks the GPLv3 text")
     if variant == "vulkan":
         build_archive.check_vulkan_binary(bundle / executable, source)
         require(sha256(resource / "VULKAN.md") in source_hashes(source / "docs/VULKAN.md", platform), "Wrong Vulkan setup guide")
@@ -248,7 +254,7 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
     rows.extend(["| Platform | Archive |", "| --- | --- |"])
     labels = {("macos", "arm64"): "macOS Apple Silicon", ("macos", "x86_64"): "macOS Intel",
               ("windows", "x86_64"): "Windows x64" if build_archive.has_directml(version) else "Windows x64, experimental",
-              ("linux", "x86_64"): "Linux x64, experimental"}
+              ("linux", "x86_64"): "Linux x64, experimental", ("windows", "arm64"): "Windows on Arm"}
     for platform, architecture, variant, name in build_archive.release_archives(version):
         label = labels[platform, architecture]
         if variant == "cuda12":
@@ -259,6 +265,8 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
             label = f"{label}, Radeon DirectML STEMS preview"
         elif variant == "vulkan":
             label = f"{label}, Vulkan + CPU STEMS"
+        elif variant == "asio":
+            label = f"{label}, ASIO outputs (GPLv3)"
         rows.append(f"| {label} | {link(name)} |")
     rows.extend(["", f"Download {link('SHA256SUMS')} to verify the release archives and {link('COMMIT-LOG.txt')}",
                  "for the complete source history. See the",
@@ -296,7 +304,8 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
             unpacked = Path(temporary) / name
             manifest = verify_package(archive, unpacked, source, version, commit, platform, arch, variant,
                                       require_macos_ad_hoc_signature=require_macos_ad_hoc_signature)
-            if not variant:
+            # Windows on Arm has no screenshot smoke: its own job checks that the extracted ZIP starts.
+            if not variant and (platform, arch) in TARGETS:
                 executable = unpacked / "Recordbox.app" / build_archive.MACOS_ENTRYPOINT if platform == "macos" else None
                 cdhash = verify_smoke(smoke / f"smoke-{platform}-{arch}-{commit}", archive, manifest, commit, platform,
                                       macos_executable=executable)
@@ -321,8 +330,11 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     if not has_macos_guide:
         signing_note = ("The macOS apps carry ad-hoc signatures and ship without Apple notarization. " if macos_ad_hoc_signed
                         else "Archives are unsigned and macOS builds are not notarized. ")
+    checks = "The four standard archives passed native screenshot checks. "
+    if build_archive.has_windows_arm64_and_asio(version):
+        checks += "The Windows on Arm and ASIO archives started from their extracted ZIPs on native runners. "
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
-            f"Source commit: `{commit}`. The four standard archives passed native screenshot checks. "
+            f"Source commit: `{commit}`. {checks}"
             f"{signing_note}Verify downloads with `SHA256SUMS`.\n{identity_table}")
     require(len(body) <= GITHUB_RELEASE_BODY_LIMIT,
             f"Release description is {len(body):,} characters. GitHub allows {GITHUB_RELEASE_BODY_LIMIT:,}. "
