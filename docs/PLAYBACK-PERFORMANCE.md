@@ -338,7 +338,7 @@ For jog timing, launch with `RECORDBOX_MIDI_LOG=1`. Each input row's `backend_ms
 
 ## Check memory kept per drawn frame
 
-On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox draws (#97). On one laptop with driver 621.47 (RTX A2000 Laptop GPU), private memory grew by about 0.11 MB per frame with an empty library, and by about 0.6 MB per frame with a deck playing in PERFORMANCE: 35 MB/s at 60 frames/s. Windows ended the process when its commit charge reached the system limit, at about 36 GB on that laptop. On the same laptop, Intel's OpenGL driver kept nothing per frame for the same builds.
+On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox draws (#97). On one laptop with driver 621.47 (RTX A2000 Laptop GPU), private memory grew by about 0.11 MB per frame with an empty library, and by about 0.6 MB per frame with a deck playing in PERFORMANCE: 35 MB/s at 60 frames/s. A run left playing crashed with an access violation (`0xC0000005`) when its private memory reached about 36 GB, the commit limit on that laptop. On the same laptop, Intel's OpenGL driver kept nothing per frame for the same builds.
 
 The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. The OpenGL call that keeps the memory is not known. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
 
