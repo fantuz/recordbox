@@ -567,6 +567,123 @@ jobs:
           $device = & $exe --stems-device
           Write-Host "$device"
           if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'DirectML .*DXGI adapter|no hardware AMD Radeon adapter') { throw "Radeon archive failed its device check: $device" }
+      - name: Compile the Windows ML preview and its native test executable
+        if: runner.os == 'Windows'
+        # Its own step: native_checks writes RECORDBOX_WINML_APP/TEST to GITHUB_ENV, which
+        # only later steps see.
+        run: python packaging/native_checks.py build --variant winml
+      - name: Test the Windows ML preview and its DirectML fallback on WARP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Windows ML (#86, #87): the DirectML code with the Windows App SDK ONNX Runtime and
+          # vendor execution providers. No package is published yet.
+          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
+          python packaging/winml_runtime.py "$runtime"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The classic DirectML path (Radeons, and the fallback) must work with Windows ML's
+          # runtime too: run the DirectML suites on Microsoft's WARP software adapter with it.
+          $testDir = Split-Path $env:RECORDBOX_WINML_TEST
+          Copy-Item (Join-Path $runtime '*.dll') -Destination $testDir -Force
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'recordbox-warp/build/native/bin/x64/d3d10warp.dll') -Destination $testDir -Force
+          $env:ORT_DYLIB_PATH = Join-Path $runtime 'onnxruntime.dll'
+          $env:PATH = "$runtime;$env:PATH"
+          $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-radeon-test'
+          $env:RECORDBOX_TEST_CHECKPOINT = Join-Path $env:PREPDECK_DATA 'models/955717e8-8726e21a.th'
+          python packaging/native_checks.py test --variant winml stems::directml::winml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/native_checks.py test --variant winml --include-ignored stems::directml::device::tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/native_checks.py test --variant winml --include-ignored --nocapture stems::directml::tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Report what Windows ML offers on the hosted runner (informational)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The hosted runner has no GPU, so this cannot validate GPU execution: it checks that
+          # the packaged runtime files are found and that the device check completes, and logs
+          # the Windows ML providers and the chosen backend for reference.
+          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
+          $app = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'recordbox-winml-app')
+          Copy-Item $env:RECORDBOX_WINML_APP -Destination (Join-Path $app 'recordbox.exe')
+          Copy-Item (Join-Path $runtime '*.dll') -Destination $app
+          $env:PATH = "$env:RECORDBOX_VCPKG\installed\x64-windows\bin;$env:RECORDBOX_VC_CRT;$env:PATH"
+          $exe = Join-Path $app 'recordbox.exe'
+          $status = & $exe --stems-status
+          Write-Host ($status -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML build' -or "$status" -notmatch 'Windows ML runtime files: present') { throw "Windows ML diagnostics failed" }
+          $device = & $exe --stems-device
+          Write-Host ($device -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "Windows ML device check did not complete: $device" }
+      - name: Bundle the Windows ML preview for hardware testers
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          # Not a release asset: an unsigned preview ZIP so people with Radeon, Intel Arc or RTX
+          # hardware can run docs/STEMS-BENCHMARKS.md without building it (#86, #87). It lives
+          # outside dist/ so release verification is unchanged.
+          $version = (Get-Content VERSION -Raw).Trim()
+          $name = "recordbox-$version-windows-x86_64-winml-preview"
+          $root = Join-Path $env:RUNNER_TEMP 'recordbox-winml-preview'
+          $dir = New-Item -ItemType Directory -Force (Join-Path $root $name)
+          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
+          Copy-Item $env:RECORDBOX_WINML_APP -Destination (Join-Path $dir 'recordbox.exe')
+          Copy-Item (Join-Path $runtime '*.dll') -Destination $dir
+          Copy-Item (Join-Path $env:RECORDBOX_VCPKG 'installed/x64-windows/bin/*.dll') -Destination $dir
+          Copy-Item (Join-Path $env:RECORDBOX_VC_CRT '*.dll') -Destination $dir
+          $notices = New-Item -ItemType Directory -Force (Join-Path $dir 'runtime-notices')
+          Copy-Item (Join-Path $runtime '*.txt') -Destination $notices
+          Copy-Item LICENSE -Destination (Join-Path $notices 'recordbox-LICENSE.txt')
+          Copy-Item (Join-Path $env:RECORDBOX_VCPKG 'installed/x64-windows/share/openssl/copyright') -Destination (Join-Path $notices 'openssl-copyright.txt')
+          # The same notices every recordbox archive carries (packaging/build_archive.py): the
+          # statically linked LAME encoder's LGPL sources and relinking notes, and the Inter font.
+          python -c "import sys; sys.path.insert(0, 'packaging'); from pathlib import Path; import build_archive as b; b.bundle_mp3_sources(Path('.'), Path(sys.argv[1]), sys.argv[2])" (Join-Path $notices 'LAME') ($env:GITHUB_SHA.ToLowerInvariant())
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item app/assets/fonts/README.txt -Destination (Join-Path $dir 'Inter-NOTICE.txt')
+          Copy-Item packaging/Inter-OFL.txt -Destination (Join-Path $dir 'Inter-OFL.txt')
+          @(
+            "recordbox $version Windows ML STEMS preview ($env:GITHUB_SHA)"
+            ''
+            'Unsigned preview for hardware testing, not a release. Windows ML accelerators need Windows 11 24H2 or later.'
+            'It includes the Microsoft Windows ML runtime under runtime-notices/WindowsML-LICENSE.txt;'
+            'that runtime may send usage data to Microsoft (see its licence).'
+            ''
+            'Check:      .\recordbox.exe --stems-status'
+            '            .\recordbox.exe --stems-device'
+            'Benchmark:  .\recordbox.exe --compare-stems "C:\Music\track.wav"'
+            'Steps and what to report: docs/STEMS-BENCHMARKS.md in the recordbox repository.'
+            'Execution-provider downloads always ask first. RECORDBOX_WINML_NPU=1 also tries NPUs.'
+          ) | Set-Content -Encoding utf8 (Join-Path $dir 'PREVIEW.txt')
+          $zip = Join-Path $root "$name.zip"
+          Compress-Archive -Path $dir -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content -Encoding ascii -NoNewline "$zip.sha256"
+          # The ZIP must run on its own. The job's PATH already reaches vcpkg's OpenSSL, so check
+          # the bundled DLLs are there and start it with only Windows' own folders on PATH.
+          $check = Join-Path $env:RUNNER_TEMP 'recordbox-winml-preview-check'
+          Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
+          $bundle = Join-Path $check $name
+          foreach ($required in 'libssl-3-x64.dll', 'libcrypto-3-x64.dll', 'vcruntime140.dll', 'onnxruntime.dll', 'Microsoft.Windows.AI.MachineLearning.dll', 'DirectML.dll', 'runtime-notices/LAME/LGPL-3.0.txt', 'Inter-OFL.txt') {
+            if (-not (Test-Path (Join-Path $bundle $required))) { throw "The Windows ML preview ZIP is missing $required" }
+          }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $status = & (Join-Path $bundle 'recordbox.exe') --stems-status
+          Write-Host ($status -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML runtime files: present') { throw "The Windows ML preview ZIP does not start on its own: $status" }
+          $device = & (Join-Path $bundle 'recordbox.exe') --stems-device
+          Write-Host ($device -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "The Windows ML preview ZIP's device check did not complete: $device" }
+      - name: Upload the Windows ML preview
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winml-preview-windows-x86_64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/recordbox-winml-preview/*.zip
+            ${{ runner.temp }}/recordbox-winml-preview/*.zip.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Install CUDA 12.9 build components
         if: runner.os != 'macOS'
         uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
@@ -612,12 +729,15 @@ jobs:
 
           cargo_args=(--manifest-path app/Cargo.toml --release --locked --features vulkan)
           for test_name in stems::vulkan::tests::projection_limits_bound_every_submission_and_buffer \
+                           stems::vulkan::tests::convolutions_default_to_dedicated_gpus_and_follow_the_switch \
                            stems::vulkan::tests::initialization_deadline_pauses_vulkan \
                            stems::vulkan::tests::nonfinite_readback_pauses_vulkan \
                            app::prefs_tests::vulkan_dispatch_failure_offers_cpu_retry_with_the_same_model \
                            app::prefs_tests::legacy_preferences_require_opt_in_for_automatic_cpu_separation \
                            stems::vulkan::tests::software_vulkan_linear_matches_reference \
                            stems::htdemucs::vulkan_transformer_projections_match_cpu \
+                           stems::htdemucs::vulkan_convolutions_match_cpu \
+                           stems::htdemucs::vulkan_convolution_strips_and_stop \
                            stems::backend::vulkan_tests::passive_vulkan_detection_and_cpu_override \
                            stems::backend::vulkan_tests::vulkan_loss_stops_gpu_requests_and_keeps_explicit_cpu_available; do
             cargo test "${cargo_args[@]}" "$test_name" -- --exact --include-ignored | tee "$RUNNER_TEMP/vulkan-test.log"

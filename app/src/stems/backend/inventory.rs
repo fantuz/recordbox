@@ -26,7 +26,8 @@ impl GpuCapability {
     }
 }
 
-const PACKAGE: &str = if cfg!(all(windows, feature = "directml")) { "Windows DirectML" }
+const PACKAGE: &str = if cfg!(all(windows, feature = "winml")) { "Windows ML" }
+    else if cfg!(all(windows, feature = "directml")) { "Windows DirectML" }
     else if cfg!(target_os = "macos") { "Apple Metal" }
     else if cfg!(all(target_os = "linux", feature = "vulkan")) { "experimental Linux Vulkan + CPU" }
     else if cfg!(feature = "cuda12") { "CUDA 12" }
@@ -85,7 +86,7 @@ pub fn gpu_capability() -> GpuCapability {
 #[cfg(all(windows, feature = "directml"))]
 fn inspect() -> Inventory {
     match crate::stems::directml::available() {
-        Ok(name) => Inventory::detected(name, "DirectML device checked on first use"),
+        Ok(name) => Inventory::detected(name, if cfg!(feature = "winml") { "Windows ML device checked on first use" } else { "DirectML device checked on first use" }),
         Err(error) => match backend_hold() {
             Some(reason) => Inventory { state: GpuState::Paused, identity: reason.to_owned(), detail: reason.to_owned() },
             None => Inventory::message(GpuState::Unavailable, format!("CPU · {error:#}")),
@@ -99,7 +100,13 @@ fn inspect() -> Inventory {
         Ok(names) if names.is_empty() => Inventory::message(GpuState::Unavailable, "CPU · no physical Vulkan compute adapter detected"),
         Ok(mut names) => {
             names.sort();
-            Inventory::detected(names.join(", "), "experimental Vulkan + CPU · transformer linear layers checked on first use")
+            // Before the first job the adapter type is unknown; an explicit setting is not (#87).
+            let convolutions = match std::env::var("RECORDBOX_VULKAN_CONV").ok().as_deref().map(str::trim) {
+                Some("0") => "convolutions on the CPU (RECORDBOX_VULKAN_CONV=0)",
+                Some("1") => "convolutions on the GPU (RECORDBOX_VULKAN_CONV=1)",
+                _ => "convolutions on dedicated GPUs",
+            };
+            Inventory::detected(names.join(", "), &format!("experimental Vulkan + CPU · transformer layers, {convolutions}, checked on first use"))
         }
         Err(error) => Inventory::message(GpuState::Unavailable, format!("CPU · Vulkan adapter detection failed: {error:#}")),
     }

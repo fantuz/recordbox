@@ -346,23 +346,47 @@ impl Graph {
     fn w(&self, name: &str) -> Result<Tensor> {
         self.weights.get(name).cloned().ok_or_else(|| candle_core::Error::Msg(format!("missing weight {name}")))
     }
-    fn conv1(&self, x: &Tensor, name: &str, pad: usize, stride: usize, dilation: usize) -> Result<Tensor> {
+    fn conv1(&self, x: &Tensor, name: &str, pad: usize, stride: usize, dilation: usize, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         let w = self.w(&format!("{name}.weight"))?;
         let co = w.dim(0)?;
-        x.conv1d(&w, pad, stride, dilation, 1)?.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)
+        let y = self.conv1d(x, &w, pad, stride, dilation, ck)?;
+        Ok(y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?)
     }
-    fn conv2(&self, x: &Tensor, name: &str, pad: usize) -> Result<Tensor> {
+    fn conv2(&self, x: &Tensor, name: &str, pad: usize, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         let w = self.w(&format!("{name}.weight"))?;
         let co = w.dim(0)?;
-        x.conv2d(&w, pad, 1, 1, 1)?.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)
+        #[cfg(all(target_os = "linux", feature = "vulkan"))]
+        if let Some(engine) = self.vulkan.filter(|e| e.convolutions().0) {
+            if let Some(y) = vulkan_conv(engine, x, &w, (pad, pad), 1, 1, ck)? {
+                return Ok(y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)?);
+            }
+        }
+        let _ = &ck; // Only the Vulkan path reaches a cancellation point inside a convolution.
+        Ok(x.conv2d(&w, pad, 1, 1, 1)?.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1, 1))?)?)
     }
-    fn freq_conv(&self, x: &Tensor, name: &str) -> Result<Tensor> {
+    /// A 1-D convolution: through the Vulkan GEMM when it is large enough to pay for the
+    /// transfers (#86), otherwise Candle's CPU kernel.
+    fn conv1d(&self, x: &Tensor, w: &Tensor, pad: usize, stride: usize, dilation: usize, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
+        #[cfg(all(target_os = "linux", feature = "vulkan"))]
+        if let Some(engine) = self.vulkan.filter(|e| e.convolutions().0) {
+            let (b, ci, t) = x.dims3()?;
+            let (co, wi, k) = w.dims3()?;
+            let as_2d = |v: &Tensor, dims: (usize, usize, usize, usize)| v.reshape(dims);
+            if let Some(y) = vulkan_conv(engine, &as_2d(x, (b, ci, 1, t))?, &as_2d(w, (co, wi, 1, k))?, (0, pad), stride, dilation, ck)? {
+                let (_, _, _, to) = y.dims4()?;
+                return Ok(y.reshape((b, co, to))?);
+            }
+        }
+        let _ = &ck;
+        Ok(x.conv1d(w, pad, stride, dilation, 1)?)
+    }
+    fn freq_conv(&self, x: &Tensor, name: &str, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         let (b, c, f, t) = x.dims4()?;
         let w = self.w(&format!("{name}.weight"))?.squeeze(3)?;
         let co = w.dim(0)?;
-        let y = x.permute((0, 3, 1, 2))?.contiguous()?.reshape((b * t, c, f))?.conv1d(&w, 2, 4, 1, 1)?;
+        let y = self.conv1d(&x.permute((0, 3, 1, 2))?.contiguous()?.reshape((b * t, c, f))?, &w, 2, 4, 1, ck)?;
         let fo = y.dim(2)?;
-        y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?.reshape((b, t, co, fo))?.permute((0, 2, 3, 1))?.contiguous()
+        Ok(y.broadcast_add(&self.w(&format!("{name}.bias"))?.reshape((1, co, 1))?)?.reshape((b, t, co, fo))?.permute((0, 2, 3, 1))?.contiguous()?)
     }
     fn transpose1(&self, x: &Tensor, w: &Tensor) -> Result<Tensor> {
         if matches!(x.device(), Device::Cpu) {
@@ -398,49 +422,51 @@ impl Graph {
         let half = x.dim(1)? / 2;
         x.narrow(1, 0, half)?.mul(&candle_nn::ops::sigmoid(&x.narrow(1, half, half)?)?)
     }
-    fn dconv(&self, x: &Tensor, name: &str) -> Result<Tensor> {
+    fn dconv(&self, x: &Tensor, name: &str, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         let mut x = x.clone();
         for i in 0..2 {
             let p = format!("{name}.layers.{i}");
             let dilation = 1 << i;
-            let y = self.conv1(&x, &format!("{p}.0"), dilation, 1, dilation)?;
+            let y = self.conv1(&x, &format!("{p}.0"), dilation, 1, dilation, ck)?;
             let y = self.gn(&y, &format!("{p}.1"))?.gelu_erf()?;
-            let y = self.conv1(&y, &format!("{p}.3"), 0, 1, 1)?;
+            let y = self.conv1(&y, &format!("{p}.3"), 0, 1, 1, ck)?;
             let y = self.glu(&self.gn(&y, &format!("{p}.4"))?)?;
             let scale = self.w(&format!("{p}.6.scale"))?.reshape((1, x.dim(1)?, 1))?;
             x = (x + y.broadcast_mul(&scale)?)?;
         }
         Ok(x)
     }
-    fn spatial_dconv(&self, x: &Tensor, name: &str, freq: bool) -> Result<Tensor> {
+    fn spatial_dconv(&self, x: &Tensor, name: &str, freq: bool, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         if !freq {
-            return self.dconv(x, name);
+            return self.dconv(x, name, ck);
         }
         let (b, c, f, t) = x.dims4()?;
-        self.dconv(&x.permute((0, 2, 1, 3))?.contiguous()?.reshape((b * f, c, t))?, name)?.reshape((b, f, c, t))?.permute((0, 2, 1, 3))?.contiguous()
+        Ok(self.dconv(&x.permute((0, 2, 1, 3))?.contiguous()?.reshape((b * f, c, t))?, name, ck)?.reshape((b, f, c, t))?.permute((0, 2, 1, 3))?.contiguous()?)
     }
-    fn encode(&self, x: &Tensor, name: &str, freq: bool) -> Result<Tensor> {
+    fn encode(&self, x: &Tensor, name: &str, freq: bool, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         let y = if freq {
-            self.freq_conv(x, &format!("{name}.conv"))?
+            self.freq_conv(x, &format!("{name}.conv"), ck)?
         } else {
             let len = x.dim(2)?;
             let x = x.pad_with_zeros(2, 0, (4 - len % 4) % 4)?;
-            self.conv1(&x, &format!("{name}.conv"), 2, 4, 1)?
+            self.conv1(&x, &format!("{name}.conv"), 2, 4, 1, ck)?
         }
         .gelu_erf()?;
-        let y = self.spatial_dconv(&y, &format!("{name}.dconv"), freq)?;
-        let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 0)? } else { self.conv1(&y, &format!("{name}.rewrite"), 0, 1, 1)? };
-        self.glu(&y)
+        let y = self.spatial_dconv(&y, &format!("{name}.dconv"), freq, ck)?;
+        let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 0, ck)? } else { self.conv1(&y, &format!("{name}.rewrite"), 0, 1, 1, ck)? };
+        Ok(self.glu(&y)?)
     }
-    fn decode(&self, x: &Tensor, skip: &Tensor, name: &str, freq: bool, length: usize, last: bool) -> Result<Tensor> {
+    // The layer's own arguments plus the Stop checkpoint every model step threads through.
+    #[allow(clippy::too_many_arguments)]
+    fn decode(&self, x: &Tensor, skip: &Tensor, name: &str, freq: bool, length: usize, last: bool, ck: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
         let y = (x + skip)?;
-        let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 1)? } else { self.conv1(&y, &format!("{name}.rewrite"), 1, 1, 1)? };
-        let pre = self.spatial_dconv(&self.glu(&y)?, &format!("{name}.dconv"), freq)?;
+        let y = if freq { self.conv2(&y, &format!("{name}.rewrite"), 1, ck)? } else { self.conv1(&y, &format!("{name}.rewrite"), 1, 1, 1, ck)? };
+        let pre = self.spatial_dconv(&self.glu(&y)?, &format!("{name}.dconv"), freq, ck)?;
         let z = self.transposed(&pre, &format!("{name}.conv_tr"), freq, length)?;
         if last {
             Ok(z)
         } else {
-            z.gelu_erf()
+            Ok(z.gelu_erf()?)
         }
     }
     fn linear_weight(&self, x: &Tensor, w: &Tensor, bias: &Tensor, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Tensor> {
@@ -542,8 +568,8 @@ impl Graph {
         for i in 0..4 {
             checkpoint()?;
             lengths_t.push(xt.dim(2)?);
-            xt = self.encode(&xt, &format!("tencoder.{i}"), false)?;
-            x = self.encode(&x, &format!("encoder.{i}"), true)?;
+            xt = self.encode(&xt, &format!("tencoder.{i}"), false, checkpoint)?;
+            x = self.encode(&x, &format!("encoder.{i}"), true, checkpoint)?;
             if i == 0 {
                 let embedding = (self.w("freq_emb.embedding.weight")?.t()?.unsqueeze(0)?.unsqueeze(3)? * 10.)?;
                 x = x.broadcast_add(&(embedding * 0.2)?)?;
@@ -552,15 +578,15 @@ impl Graph {
             saved_t.push(xt.clone());
         }
         let (_, co, f, t) = x.dims4()?;
-        x = self.conv1(&x.reshape((b, co, f * t))?, "channel_upsampler", 0, 1, 1)?.reshape((b, 512, f, t))?;
-        xt = self.conv1(&xt, "channel_upsampler_t", 0, 1, 1)?;
+        x = self.conv1(&x.reshape((b, co, f * t))?, "channel_upsampler", 0, 1, 1, checkpoint)?.reshape((b, 512, f, t))?;
+        xt = self.conv1(&xt, "channel_upsampler_t", 0, 1, 1, checkpoint)?;
         (x, xt) = self.transformer(&x, &xt, checkpoint)?;
-        x = self.conv1(&x.reshape((b, 512, f * t))?, "channel_downsampler", 0, 1, 1)?.reshape((b, co, f, t))?;
-        xt = self.conv1(&xt, "channel_downsampler_t", 0, 1, 1)?;
+        x = self.conv1(&x.reshape((b, 512, f * t))?, "channel_downsampler", 0, 1, 1, checkpoint)?.reshape((b, co, f, t))?;
+        xt = self.conv1(&xt, "channel_downsampler_t", 0, 1, 1, checkpoint)?;
         for i in 0..4 {
             checkpoint()?;
-            x = self.decode(&x, &saved.pop().unwrap(), &format!("decoder.{i}"), true, t, i == 3)?;
-            xt = self.decode(&xt, &saved_t.pop().unwrap(), &format!("tdecoder.{i}"), false, lengths_t.pop().unwrap(), i == 3)?;
+            x = self.decode(&x, &saved.pop().unwrap(), &format!("decoder.{i}"), true, t, i == 3, checkpoint)?;
+            xt = self.decode(&xt, &saved_t.pop().unwrap(), &format!("tdecoder.{i}"), false, lengths_t.pop().unwrap(), i == 3, checkpoint)?;
         }
         let x = x.reshape((b, 4, 4, freq, frames))?.broadcast_mul(&std.unsqueeze(1)?)?.broadcast_add(&mean.unsqueeze(1)?)?;
         let complex = x.reshape((b * 4, 2, 2, freq, frames))?.permute((0, 1, 3, 4, 2))?.contiguous()?;
@@ -597,6 +623,184 @@ fn vulkan_linear(engine: &super::vulkan::Engine, x: &Tensor, weights: &Tensor, r
             err.context(super::VulkanFailure(message))
         }
     })
+}
+
+/// Smallest convolution, in multiply-adds, sent to the Vulkan GEMM. Smaller ones (the first
+/// time-branch layers have 2–48 input channels) cost more in transfers than they save.
+#[cfg(all(target_os = "linux", feature = "vulkan"))]
+const VULKAN_CONV_MIN_FMAS: usize = 1 << 24;
+/// Each im2col strip and its result stay well under the engine's 32 MiB buffer cap.
+#[cfg(all(target_os = "linux", feature = "vulkan"))]
+const VULKAN_CONV_STRIP_ELEMENTS: usize = 4 << 20;
+
+/// A convolution as a matrix product on the Vulkan GEMM (#86): im2col on the host, then
+/// patches[rows, ci·kh·kw] × weights[co, ci·kh·kw]ᵀ, in row strips. `x` is [b, ci, h, w]
+/// and `w` is [co, ci, kh, kw]; the height uses stride 1 and no dilation (as HTDemucs does),
+/// `stride` and `dilation` apply to the width. Returns [b, co, ho, wo] without the bias, or
+/// None when the convolution is too small or too wide for the GPU path.
+#[cfg(all(target_os = "linux", feature = "vulkan"))]
+fn vulkan_conv(engine: &super::vulkan::Engine, x: &Tensor, w: &Tensor, pad: (usize, usize), stride: usize, dilation: usize,
+    checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Option<Tensor>> {
+    vulkan_conv_strips(engine, x, w, pad, stride, dilation, VULKAN_CONV_STRIP_ELEMENTS, checkpoint)
+}
+
+/// `vulkan_conv` with an explicit strip size, so tests can cross strip boundaries. Stop is
+/// checked before each strip and between the engine's submissions (#87).
+#[cfg(all(target_os = "linux", feature = "vulkan"))]
+#[allow(clippy::too_many_arguments)]
+fn vulkan_conv_strips(engine: &super::vulkan::Engine, x: &Tensor, w: &Tensor, (pad_h, pad_w): (usize, usize), stride: usize, dilation: usize,
+    strip_elements: usize, checkpoint: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<Option<Tensor>> {
+    if let Some(reason) = super::backend::vulkan_hold() {
+        return Err(super::VulkanFailure(reason.to_owned()).into());
+    }
+    let (b, ci, h, wd) = x.dims4()?;
+    let (co, wci, kh, kw) = w.dims4()?;
+    anyhow::ensure!(wci == ci, "Convolution expects {wci} input channels, found {ci}");
+    let span = dilation * (kw - 1) + 1;
+    if h + 2 * pad_h < kh || wd + 2 * pad_w < span || stride == 0 {
+        return Ok(None);
+    }
+    let (ho, wo) = (h + 2 * pad_h - kh + 1, (wd + 2 * pad_w - span) / stride + 1);
+    let (rows, inner) = (b * ho * wo, ci * kh * kw);
+    if rows.saturating_mul(inner).saturating_mul(co) < VULKAN_CONV_MIN_FMAS || !engine.accepts(inner, co) {
+        return Ok(None);
+    }
+    let x = x.flatten_all()?.to_vec1::<f32>()?;
+    let weights = w.flatten_all()?.to_vec1::<f32>()?;
+    let strip = (strip_elements / inner.max(co)).max(1).min(rows);
+    let (plane, out_plane) = (h * wd, ho * wo);
+    let mut out = vec![0f32; b * co * out_plane];
+    let mut patches = Vec::with_capacity(strip * inner);
+    for first in (0..rows).step_by(strip) {
+        let count = strip.min(rows - first);
+        patches.clear();
+        for r in first..first + count {
+            let (bi, pos) = (r / out_plane, r % out_plane);
+            let (oh, ow) = (pos / wo, pos % wo);
+            for c in 0..ci {
+                let channel = &x[(bi * ci + c) * plane..(bi * ci + c + 1) * plane];
+                for i in 0..kh {
+                    let sh = (oh + i).checked_sub(pad_h).filter(|&v| v < h);
+                    for j in 0..kw {
+                        let sw = (ow * stride + j * dilation).checked_sub(pad_w).filter(|&v| v < wd);
+                        patches.push(match (sh, sw) {
+                            (Some(sh), Some(sw)) => channel[sh * wd + sw],
+                            _ => 0.0,
+                        });
+                    }
+                }
+            }
+        }
+        checkpoint()?;
+        // A stop requested through the checkpoint is not a device failure: pass it on as is.
+        let mut stopped = false;
+        let product = engine.linear(&patches, &weights, count, inner, co, &mut || {
+            let result = checkpoint();
+            stopped = result.is_err();
+            result
+        }).map_err(|err| {
+            if stopped { err } else {
+                let message = format!("Vulkan convolution on {}: {err:#}", engine.label());
+                err.context(super::VulkanFailure(message))
+            }
+        })?;
+        for (k, row) in product.chunks_exact(co).enumerate() {
+            let r = first + k;
+            let (bi, pos) = (r / out_plane, r % out_plane);
+            for (o, v) in row.iter().enumerate() {
+                out[(bi * co + o) * out_plane + pos] = *v;
+            }
+        }
+    }
+    Ok(Some(Tensor::from_vec(out, (b, co, ho, wo), &Device::Cpu)?))
+}
+
+#[cfg(all(test, target_os = "linux", feature = "vulkan"))]
+#[test]
+#[ignore = "requires a software Vulkan ICD"]
+fn vulkan_convolutions_match_cpu() -> anyhow::Result<()> {
+    static ENGINE: std::sync::OnceLock<super::vulkan::Engine> = std::sync::OnceLock::new();
+    let engine = ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
+    let samples = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32 + 3.) * 0.37).sin()).collect() };
+    let mut graph = Graph::from_weights(HashMap::new(), false)?;
+    // DConv's dilated kernel-3 layer, a strided encoder layer and a 1x1 rewrite, each large
+    // enough to take the GPU path; then a 3x3 decoder rewrite through conv2.
+    let cases_1d = [(2usize, 64usize, 1500usize, 96usize, 3usize, 2usize, 1usize, 2usize), (1, 96, 4000, 192, 8, 2, 4, 1), (3, 128, 700, 256, 1, 0, 1, 1)];
+    for (b, ci, t, co, k, pad, stride, dilation) in cases_1d {
+        let x = Tensor::from_vec(samples(b * ci * t), (b, ci, t), &Device::Cpu)?;
+        let w = Tensor::from_vec(samples(co * ci * k), (co, ci, k), &Device::Cpu)?;
+        graph.vulkan = None;
+        let cpu = graph.conv1d(&x, &w, pad, stride, dilation, &mut || Ok(()))?;
+        graph.vulkan = Some(engine);
+        let before = engine.completed_matmuls();
+        let gpu = graph.conv1d(&x, &w, pad, stride, dilation, &mut || Ok(()))?;
+        assert!(engine.completed_matmuls() > before, "{ci}x{k} convolution stayed on the CPU");
+        assert_eq!(cpu.dims(), gpu.dims());
+        let error = super::compare::relative_error(&cpu.flatten_all()?.to_vec1()?, &gpu.flatten_all()?.to_vec1()?)?;
+        assert!(error < 1e-5, "conv1d {ci}->{co} k{k}: relative error {error}");
+    }
+    let (b, ci, h, wd, co) = (1, 48, 64, 120, 96);
+    let x = Tensor::from_vec(samples(b * ci * h * wd), (b, ci, h, wd), &Device::Cpu)?;
+    let w = Tensor::from_vec(samples(co * ci * 9), (co, ci, 3, 3), &Device::Cpu)?;
+    let gpu = vulkan_conv(engine, &x, &w, (1, 1), 1, 1, &mut || Ok(()))?.expect("large enough for the GPU");
+    let cpu = x.conv2d(&w, 1, 1, 1, 1)?;
+    let error = super::compare::relative_error(&cpu.flatten_all()?.to_vec1()?, &gpu.flatten_all()?.to_vec1()?)?;
+    assert!(error < 1e-5, "conv2d 3x3: relative error {error}");
+    // A convolution too wide for one submission stays on the CPU rather than pausing Vulkan.
+    let wide = Tensor::from_vec(samples(4 * 768 * 40), (4, 768, 1, 40), &Device::Cpu)?;
+    assert!(vulkan_conv(engine, &wide, &Tensor::from_vec(samples(1536 * 768 * 3), (1536, 768, 1, 3), &Device::Cpu)?, (0, 1), 1, 1, &mut || Ok(()))?.is_none());
+    // A small convolution is left to the CPU.
+    let tiny = Tensor::from_vec(samples(2 * 100), (1, 2, 1, 100), &Device::Cpu)?;
+    assert!(vulkan_conv(engine, &tiny, &Tensor::from_vec(samples(48 * 2 * 8), (48, 2, 1, 8), &Device::Cpu)?, (0, 2), 4, 1, &mut || Ok(()))?.is_none());
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux", feature = "vulkan"))]
+#[test]
+#[ignore = "requires a software Vulkan ICD"]
+fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
+    static ENGINE: std::sync::OnceLock<super::vulkan::Engine> = std::sync::OnceLock::new();
+    let engine = ENGINE.get_or_init(|| super::vulkan::Engine::new_for_test().expect("software Vulkan ICD"));
+    let samples = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i as f32 + 1.) * 0.29).cos()).collect() };
+    // A 3x3 convolution over two batches, with padding at every edge: 2 × 64 × 120 = 15360
+    // output rows. Strips of 9 rows (the strip size is not a multiple of the row length, the
+    // batch size or the engine's 256-row submission) cross every kind of boundary.
+    let (b, ci, h, wd, co) = (2, 48, 64, 120, 96);
+    let x = Tensor::from_vec(samples(b * ci * h * wd), (b, ci, h, wd), &Device::Cpu)?;
+    let w = Tensor::from_vec(samples(co * ci * 9), (co, ci, 3, 3), &Device::Cpu)?;
+    let cpu = x.conv2d(&w, 1, 1, 1, 1)?.flatten_all()?.to_vec1::<f32>()?;
+    let inner = ci * 9;
+    let before = engine.completed_matmuls();
+    let gpu = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?.expect("large enough");
+    let strips = engine.completed_matmuls() - before;
+    assert_eq!(strips as usize, (b * h * wd).div_ceil(9));
+    let error = super::compare::relative_error(&cpu, &gpu.flatten_all()?.to_vec1()?)?;
+    assert!(error < 1e-5, "multi-strip conv2d: relative error {error}");
+    // Strided, dilated 1-D convolution split into strips that cross the batch boundary.
+    let (b1, c1, t1, o1) = (3, 64, 1500, 96);
+    let x1 = Tensor::from_vec(samples(b1 * c1 * t1), (b1, c1, 1, t1), &Device::Cpu)?;
+    let w1 = Tensor::from_vec(samples(o1 * c1 * 3), (o1, c1, 1, 3), &Device::Cpu)?;
+    let cpu1 = x1.squeeze(2)?.conv1d(&w1.squeeze(2)?, 2, 2, 2, 1)?.flatten_all()?.to_vec1::<f32>()?;
+    let gpu1 = vulkan_conv_strips(engine, &x1, &w1, (0, 2), 2, 2, 700 * 192, &mut || Ok(()))?.expect("large enough");
+    let error = super::compare::relative_error(&cpu1, &gpu1.flatten_all()?.to_vec1()?)?;
+    assert!(error < 1e-5, "multi-strip strided conv1d: relative error {error}");
+
+    // Stop after exactly one completed GPU submission: the checkpoint starts failing once the
+    // first strip has finished. No second strip may be submitted, the error is the stop itself
+    // (not a Vulkan failure that would pause the GPU), and Vulkan stays usable afterwards.
+    let before = engine.completed_matmuls();
+    let stopped = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || {
+        anyhow::ensure!(engine.completed_matmuls() == before, "stopped");
+        Ok(())
+    }).unwrap_err();
+    assert_eq!(stopped.to_string(), "stopped");
+    assert!(stopped.downcast_ref::<super::VulkanFailure>().is_none());
+    assert_eq!(engine.completed_matmuls() - before, 1, "Stop must prevent the second submission");
+    assert!(super::backend::vulkan_hold().is_none());
+    let again = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?.expect("large enough");
+    let error = super::compare::relative_error(&cpu, &again.flatten_all()?.to_vec1()?)?;
+    assert!(error < 1e-5, "after a stop: relative error {error}");
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux", feature = "vulkan"))]
@@ -653,8 +857,9 @@ fn vulkan_checkpoint_matches_cpu() -> anyhow::Result<()> {
     assert_eq!(engine.completed_matmuls(), before);
     graph.vulkan = Some(engine);
     let actual = run(&graph)?;
-    // Both transformer branches run six projections in each of the model's five layers.
-    assert_eq!(engine.completed_matmuls() - before, 60);
+    // Both transformer branches run six projections in each of the model's five layers; the
+    // larger convolutions add their own strips (#86).
+    assert!(engine.completed_matmuls() - before > 60);
     assert_eq!((expected.len(), actual.len()), (8 * len, 8 * len));
     for ((name, reference), actual) in SOURCES.iter().zip(expected.chunks_exact(2 * len)).zip(actual.chunks_exact(2 * len)) {
         let error = super::compare::relative_error(reference, actual)?;

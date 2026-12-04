@@ -1,6 +1,10 @@
 //! ONNX Runtime DirectML execution, restricted to physical Radeon adapters.
 #[cfg(windows)]
 mod device;
+#[cfg(all(windows, feature = "winml"))]
+mod winml;
+#[cfg(all(windows, feature = "winml"))]
+pub(super) use winml::{download as download_providers, provider_notes, RUNTIME_FILES as WINML_RUNTIME_FILES};
 #[cfg(test)]
 mod diagnostics;
 mod network;
@@ -49,28 +53,34 @@ fn runtime_error(adapter: Option<&Binding>, stage: &str, error: ort::Error) -> a
 
 struct Provider<'a> {
     binding: &'a Binding,
+    /// The explicit D3D12 queue of the classic DirectML path; None for a Windows ML device.
     #[cfg(windows)]
-    commands: device::Commands,
+    commands: Option<device::Commands>,
 }
 
 impl<'a> Provider<'a> {
     fn new(binding: &'a Binding) -> Result<Self> {
         #[cfg(windows)]
         {
+            if binding.winml_target().is_some() {
+                return Ok(Self { binding, commands: None });
+            }
             let commands = binding.commands().map_err(|e| {
                 super::DirectMlFailure(format!(
                     "Opening the DirectML execution queue\n{}\n{e:#}",
                     binding.failure_detail()
                 ))
             })?;
-            Ok(Self { binding, commands })
+            Ok(Self { binding, commands: Some(commands) })
         }
         #[cfg(not(windows))]
         match *binding {}
     }
 }
 
-fn session(model: &[u8], provider: Option<&Provider<'_>>) -> ort::Result<Session> {
+/// `strict`: no CPU fallback, so a session only builds when the device runs every node. The
+/// device check is strict; HTDemucs pass sessions on a vendor provider are not (#87).
+fn session(model: &[u8], provider: Option<&Provider<'_>>, strict: bool) -> ort::Result<Session> {
     let mut builder = Session::builder()?
         .with_optimization_level(GraphOptimizationLevel::Level1)?
         .with_intra_threads(1)?
@@ -79,16 +89,33 @@ fn session(model: &[u8], provider: Option<&Provider<'_>>) -> ort::Result<Session
     if let Some(provider) = provider {
         #[cfg(windows)]
         {
-            if provider.binding.shared_memory {
-                // The arena can retain allocations between dispatches. The Vega APU and host share RAM.
-                builder = builder.with_config_entry("ep.dml.disable_memory_arena", "1")?;
+            if let Some(target) = provider.binding.winml_target() {
+                builder = target.attach(builder)?;
+                if target.is_directml() {
+                    // Windows ML's DirectML (Intel, NVIDIA): the classic path's settings (#87).
+                    if provider.binding.shared_memory {
+                        builder = builder.with_config_entry("ep.dml.disable_memory_arena", "1")?;
+                    }
+                    builder = builder
+                        .with_config_entry("ep.dml.disable_graph_fusion", "1")?
+                        .with_disable_cpu_fallback()?;
+                } else if strict {
+                    builder = builder.with_disable_cpu_fallback()?;
+                }
+                // Otherwise a vendor provider partitions the graph itself, and operators it
+                // lacks run on the CPU in the same session.
+            } else if let Some(commands) = &provider.commands {
+                if provider.binding.shared_memory {
+                    // The arena can retain allocations between dispatches. The Vega APU and host share RAM.
+                    builder = builder.with_config_entry("ep.dml.disable_memory_arena", "1")?;
+                }
+                commands.attach(&mut builder)?;
+                // Keep the FP32 operators and their intermediate results explicit.
+                // DirectML's whole-graph fusion can alter HTDemucs separation results.
+                builder = builder
+                    .with_config_entry("ep.dml.disable_graph_fusion", "1")?
+                    .with_disable_cpu_fallback()?;
             }
-            provider.commands.attach(&mut builder)?;
-            // Keep the FP32 operators and their intermediate results explicit.
-            // DirectML's whole-graph fusion can alter HTDemucs separation results.
-            builder = builder
-                .with_config_entry("ep.dml.disable_graph_fusion", "1")?
-                .with_disable_cpu_fallback()?;
         }
         #[cfg(not(windows))]
         match *provider.binding {}
@@ -101,7 +128,7 @@ fn session(model: &[u8], provider: Option<&Provider<'_>>) -> ort::Result<Session
 
 fn probe(adapter: Option<&Binding>) -> Result<()> {
     let provider = adapter.map(Provider::new).transpose()?;
-    let mut session = session(&network::probe_model(), provider.as_ref())?;
+    let mut session = session(&network::probe_model(), provider.as_ref(), true)?;
     let input = TensorRef::from_array_view(([1, 1, 3], &[1f32, 2., 3.][..]))?;
     let outputs = session.run(ort::inputs![input])?;
     let (_, result) = outputs["result"].try_extract_tensor::<f32>()?;
@@ -157,7 +184,7 @@ impl Engine {
         let provider = adapter.as_ref().map(Provider::new).transpose()?;
         let mut passes = Vec::with_capacity(parts.len());
         for (index, part) in parts.into_iter().enumerate() {
-            let session = session(&part.bytes, provider.as_ref())
+            let session = session(&part.bytes, provider.as_ref(), false)
                 .map_err(|e| runtime_error(adapter.as_ref(), &format!("Preparing {}", part.label), e))?;
             let release = part
                 .inputs

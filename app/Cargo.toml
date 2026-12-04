@@ -1,6 +1,6 @@
 [package]
 name = "recordbox"
-version = "0.9.17"
+version = "0.9.18"
 edition = "2021"
 description = "Local DJ library, track analysis, set preparation and Pioneer-compatible USB export"
 
@@ -10,6 +10,10 @@ path = "src/main.rs"
 
 [features]
 directml = ["dep:ort", "dep:onnx-rs", "dep:bumpalo", "dep:windows"]
+# Windows ML (#86): the DirectML build with the Windows App SDK ONNX Runtime and its vendor
+# execution providers (AMD MIGraphX, Intel OpenVINO, NVIDIA TensorRT for RTX). Radeons never use
+# Windows ML's own DirectML: they keep the classic DirectML path and its driver guard (#87).
+winml = ["directml"]
 cuda12 = ["candle-core/cuda", "candle-nn/cuda", "dep:windows"]
 vulkan = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
@@ -64,13 +68,13 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.9"
 x11rb = "0.13"
-wgpu = { version = "24.0", default-features = false, features = ["wgsl"], optional = true }
+wgpu = { version = "30.0", default-features = false, features = ["wgsl", "vulkan"], optional = true }
 pollster = { version = "0.4", optional = true }
 bytemuck = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_AI_MachineLearning_DirectML"], optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Media", "Win32_Security_Authorization", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media", "Win32_Security_Authorization", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 candle-core = { version = "0.11.1", features = ["metal"] }

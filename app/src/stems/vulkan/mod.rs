@@ -15,11 +15,11 @@ const DISPATCH_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn adapters() -> Vec<wgpu::Adapter> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    instance.enumerate_adapters(wgpu::Backends::VULKAN)
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
 }
 
 fn adapter_label(info: &wgpu::AdapterInfo) -> String {
@@ -137,8 +137,23 @@ fn dispatch_rows(inner: usize, cols: usize, group_limit: usize) -> Result<usize>
     Ok(tile_rows * TILE)
 }
 
+/// Whether HTDemucs convolutions use the Vulkan GEMM (#87), and why. Unset, only dedicated
+/// GPUs do: on integrated GPUs the host im2col and copies may cost more than the GPU saves,
+/// and that is not measured yet. `RECORDBOX_VULKAN_CONV=0` keeps them on the CPU and `=1`
+/// turns them on for any adapter. Transformer projections use the GPU either way.
+pub fn convolution_policy(device_type: wgpu::DeviceType, setting: Option<&str>) -> (bool, &'static str) {
+    match setting.map(str::trim) {
+        Some("0") => (false, "convolutions on the CPU (RECORDBOX_VULKAN_CONV=0)"),
+        Some("1") => (true, "convolutions on the GPU (RECORDBOX_VULKAN_CONV=1)"),
+        _ if device_type == wgpu::DeviceType::DiscreteGpu => (true, "convolutions on the GPU"),
+        _ => (false, "convolutions on the CPU on integrated GPUs until measured; RECORDBOX_VULKAN_CONV=1 moves them"),
+    }
+}
+
 pub struct Engine {
     label: String,
+    /// See `convolution_policy`.
+    convolutions: (bool, &'static str),
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
@@ -166,7 +181,15 @@ impl Engine {
                 continue;
             }
             match Self::open(adapter, adapter_label(&info)) {
-                Ok(engine) => return Ok(engine),
+                Ok(mut engine) => {
+                    engine.convolutions = if software {
+                        // The software-ICD test engine exercises the GPU convolution path.
+                        (true, "convolutions on the GPU (test)")
+                    } else {
+                        convolution_policy(info.device_type, std::env::var("RECORDBOX_VULKAN_CONV").ok().as_deref())
+                    };
+                    return Ok(engine);
+                }
                 Err(err) => reasons.push(format!("{}: {err:#}", info.name)),
             }
         }
@@ -187,10 +210,10 @@ impl Engine {
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::downlevel_defaults(),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
             },
-            None,
         ))?;
-        device.on_uncaptured_error(Box::new(|error| {
+        device.on_uncaptured_error(std::sync::Arc::new(|error| {
             hold_vulkan(format!("Vulkan compute error: {error}"));
         }));
         device.set_device_lost_callback(|reason, message| {
@@ -215,6 +238,7 @@ impl Engine {
         let layout = pipeline.get_bind_group_layout(0);
         let engine = Self {
             label,
+            convolutions: (false, "convolutions on the CPU"),
             device,
             queue,
             layout,
@@ -244,6 +268,23 @@ impl Engine {
         &self.label
     }
 
+    /// Whether a product with this inner size and output width fits one submission's work
+    /// and buffer limits, so callers can keep a shape the engine would refuse on the CPU
+    /// instead of pausing Vulkan (#86).
+    pub fn accepts(&self, inner: usize, cols: usize) -> bool {
+        let limits = self.device.limits();
+        let limit = MAX_BUFFER_BYTES
+            .min(limits.max_storage_buffer_binding_size as usize)
+            .min(limits.max_buffer_size as usize);
+        matrix_bytes(cols, inner, limit).is_ok()
+            && dispatch_rows(inner, cols, limits.max_compute_workgroups_per_dimension as usize).is_ok()
+    }
+
+    /// Whether convolutions use this engine, and a line for the backend label.
+    pub fn convolutions(&self) -> (bool, &'static str) {
+        self.convolutions
+    }
+
     pub fn completed_matmuls(&self) -> u64 {
         self.completed.load(Ordering::Relaxed)
     }
@@ -251,16 +292,32 @@ impl Engine {
     // Poll without asking the driver to block on an unsignaled fence.
     fn wait<T>(&self, receiver: mpsc::Receiver<T>) -> Result<T> {
         let deadline = Instant::now() + DISPATCH_TIMEOUT;
+        let mut spins = 0u32;
         loop {
             ready()?;
-            self.device.poll(wgpu::Maintain::Poll);
+            // A non-blocking poll only fails when the device is lost.
+            self.device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|e| terminal(format!("Vulkan poll failed: {e}")))?;
             ready()?;
-            match receiver.recv_timeout(Duration::from_millis(1)) {
+            match receiver.try_recv() {
                 Ok(value) => return Ok(value),
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+                Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {}
+                Err(mpsc::TryRecvError::Empty) => {
+                    return Err(terminal("Vulkan submission did not finish: timed out".into()))
+                }
                 Err(err) => {
                     return Err(terminal(format!("Vulkan submission did not finish: {err}")))
                 }
+            }
+            // A strip of a convolution finishes in well under a millisecond on a GPU, so a
+            // fixed 1 ms sleep per submission dominated (#87). Yield at first, then back off
+            // to short sleeps so a slow job does not keep a core busy.
+            spins += 1;
+            if spins < 64 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(Duration::from_micros(if spins < 256 { 50 } else { 500 }));
             }
         }
     }
@@ -402,7 +459,12 @@ impl Engine {
         });
         self.wait(rx)?
             .map_err(|e| terminal(format!("Vulkan readback failed: {e}")))?;
-        let values = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        let values = {
+            let view = slice
+                .get_mapped_range()
+                .map_err(|e| terminal(format!("Vulkan readback mapping failed: {e}")))?;
+            bytemuck::cast_slice(&view).to_vec()
+        };
         readback.unmap();
         check_readback(&values, &self.label)?;
         ready()?;
@@ -414,6 +476,20 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn convolutions_default_to_dedicated_gpus_and_follow_the_switch() {
+        use wgpu::DeviceType::*;
+        assert!(convolution_policy(DiscreteGpu, None).0);
+        for kind in [IntegratedGpu, VirtualGpu, Cpu, Other] {
+            assert!(!convolution_policy(kind, None).0, "{kind:?}");
+            assert!(convolution_policy(kind, Some("1")).0, "{kind:?} forced on");
+        }
+        assert!(!convolution_policy(DiscreteGpu, Some("0")).0);
+        assert!(!convolution_policy(IntegratedGpu, Some("yes")).0, "only 1 forces it on");
+        assert!(convolution_policy(DiscreteGpu, Some(" 1 ")).0);
+    }
+
 
     #[test]
     fn projection_limits_bound_every_submission_and_buffer() {

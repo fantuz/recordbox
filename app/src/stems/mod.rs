@@ -18,6 +18,7 @@ pub use hardware::Hardware;
 pub use backend::{forced_cpu, gpu_capability, GpuState};
 #[cfg(feature = "directml")]
 mod directml;
+pub mod provider_downloads;
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 mod vulkan;
 mod compare;
@@ -33,6 +34,22 @@ use std::path::{Path, PathBuf};
 pub fn assess() -> Hardware {
     backend::discover_adapters();
     hardware::system_hardware()
+}
+
+/// Runtime files the Radeon DirectML ZIP carries beside recordbox.exe.
+#[cfg(all(windows, feature = "directml", not(feature = "winml")))]
+const DIRECTML_RUNTIME_FILES: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"];
+
+/// The Windows ML catalog's providers as the last device check saw them (empty elsewhere).
+pub fn provider_notes() -> Vec<String> {
+    #[cfg(all(windows, feature = "winml"))]
+    {
+        directml::provider_notes()
+    }
+    #[cfg(not(all(windows, feature = "winml")))]
+    {
+        Vec::new()
+    }
 }
 
 /// Passive support report, also available before the first separation job.
@@ -54,9 +71,13 @@ pub fn status_report() -> String {
             lines.push(directml::adapter_status().unwrap_or_else(|e| format!("DXGI adapter status: {e:#}")));
         }
         if let Ok(executable) = std::env::current_exe() {
-            let missing: Vec<_> = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "directml.dll"]
-                .into_iter().filter(|dll| !executable.with_file_name(dll).is_file()).collect();
-            lines.push(if missing.is_empty() { "DirectML runtime files: present".into() }
+            #[cfg(feature = "winml")]
+            let (runtime, files): (&str, &[&str]) = ("Windows ML", &directml::WINML_RUNTIME_FILES);
+            #[cfg(not(feature = "winml"))]
+            let (runtime, files): (&str, &[&str]) = ("DirectML", &DIRECTML_RUNTIME_FILES);
+            let missing: Vec<_> = files
+                .iter().copied().filter(|dll| !executable.with_file_name(dll).is_file()).collect();
+            lines.push(if missing.is_empty() { format!("{runtime} runtime files: present") }
                 else { format!("Missing packaged runtime files: {}", missing.join(", ")) });
         }
     }

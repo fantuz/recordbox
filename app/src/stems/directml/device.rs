@@ -25,10 +25,34 @@ use windows::{
 /// Keep the D3D12 device used for inference so a driver failure can report its own removal reason.
 #[derive(Clone)]
 pub(in crate::stems) struct Binding {
-    adapter: IDXGIAdapter1,
+    /// The Radeon DXGI adapter for the classic DirectML path; None for a Windows ML device.
+    adapter: Option<IDXGIAdapter1>,
     d3d: Option<ID3D12Device>,
     pub(super) name: String,
     pub(in crate::stems) shared_memory: bool,
+    /// A Windows ML execution-provider device (#86); sessions attach it instead of a D3D12 queue.
+    #[cfg(feature = "winml")]
+    pub(super) winml: Option<super::winml::Target>,
+}
+
+/// The Windows ML device type, or an uninhabited stand-in in the plain DirectML build so the
+/// shared session code needs no conditional types.
+#[cfg(feature = "winml")]
+pub(super) type WinMlTarget = super::winml::Target;
+#[cfg(not(feature = "winml"))]
+#[derive(Clone)]
+pub(super) enum WinMlTarget {}
+#[cfg(not(feature = "winml"))]
+impl WinMlTarget {
+    pub(super) fn attach(&self, _: SessionBuilder) -> ort::Result<SessionBuilder> {
+        match *self {}
+    }
+    pub(super) fn describe(&self) -> String {
+        match *self {}
+    }
+    pub(super) fn is_directml(&self) -> bool {
+        match *self {}
+    }
 }
 
 fn use_shared_memory_profile(uma: Option<bool>) -> bool {
@@ -58,11 +82,39 @@ impl Binding {
         .ok()
         .map(|()| arch.UMA.as_bool());
         Ok(Self {
-            adapter,
+            adapter: Some(adapter),
             d3d: Some(d3d),
             name,
             shared_memory: use_shared_memory_profile(uma),
+            #[cfg(feature = "winml")]
+            winml: None,
         })
+    }
+
+    /// A Windows ML device. Only NVIDIA's discrete providers get the single-pass profile; any
+    /// other GPU may share system memory, so it uses the bounded, staged profile.
+    #[cfg(feature = "winml")]
+    pub(super) fn from_winml(target: super::winml::Target) -> Self {
+        let shared_memory = !target.vendor.to_ascii_lowercase().contains("nvidia");
+        Self {
+            adapter: None,
+            d3d: None,
+            name: format!("{} {} · {}", target.vendor, target.kind, target.ep),
+            shared_memory,
+            winml: Some(target),
+        }
+    }
+
+    /// The Windows ML device these sessions run on, if any.
+    pub(super) fn winml_target(&self) -> Option<&WinMlTarget> {
+        #[cfg(feature = "winml")]
+        {
+            self.winml.as_ref()
+        }
+        #[cfg(not(feature = "winml"))]
+        {
+            None
+        }
     }
 
     /// Assessment retains the adapter identity. Only a live session owns a compute device.
@@ -73,8 +125,8 @@ impl Binding {
 
     pub(super) fn for_model(&self) -> Result<Self> {
         let mut active = self.clone();
-        if active.d3d.is_none() {
-            active.d3d = Some(Self::open_device(&self.adapter)?);
+        if let (None, Some(adapter)) = (&active.d3d, &self.adapter) {
+            active.d3d = Some(Self::open_device(adapter)?);
         }
         Ok(active)
     }
@@ -105,7 +157,10 @@ impl Binding {
                 reason.code().0 as u32
             ));
         }
-        if let Ok(adapter) = self.adapter.cast::<IDXGIAdapter3>() {
+        if let Some(target) = self.winml_target() {
+            lines.push(target.describe());
+        }
+        if let Some(Ok(adapter)) = self.adapter.as_ref().map(|a| a.cast::<IDXGIAdapter3>()) {
             for (label, group) in [
                 ("Local", DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
                 ("Non-local", DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL),
@@ -221,6 +276,29 @@ struct Radeon {
     shared_bytes: usize,
 }
 
+/// Every DXGI adapter, for choosing and identifying Windows ML devices.
+#[cfg(feature = "winml")]
+fn hardware_adapters() -> Result<Vec<super::winml::Adapter>> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
+    let mut list = Vec::new();
+    for number in 0.. {
+        let adapter = match unsafe { factory.EnumAdapters1(number) } {
+            Ok(a) => a,
+            Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(e) => return Err(e.into()),
+        };
+        let desc = unsafe { adapter.GetDesc1()? };
+        list.push(super::winml::Adapter {
+            number,
+            vendor: desc.VendorId,
+            device: desc.DeviceId,
+            dedicated_bytes: desc.DedicatedVideoMemory as u64,
+            software: desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0,
+        });
+    }
+    Ok(list)
+}
+
 // DXGI adapter descriptions are metadata. This path never creates a D3D12 device, queue or ORT session.
 fn adapters() -> Result<Vec<Radeon>> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
@@ -269,13 +347,21 @@ pub(in crate::stems) fn adapter_status() -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-fn candidates() -> Result<Vec<Radeon>> {
+/// The Radeons the Vega driver guard allows, and the guard's reason when it held one.
+fn eligible_radeons() -> Result<(Vec<Radeon>, Option<String>)> {
     let mut adapters = adapters()?;
     let mut held = None;
     adapters.retain(|device| match vega_driver_hold(&device.name, device.driver) {
         Some(reason) => { held = Some(reason); false }
         None => true,
     });
+    Ok((adapters, held))
+}
+
+/// The Radeon DirectML build: when the guard held every Radeon, pause GPU work for the
+/// session (there is no other GPU path in this build).
+fn candidates() -> Result<Vec<Radeon>> {
+    let (adapters, held) = eligible_radeons()?;
     if adapters.is_empty() {
         if let Some(reason) = held {
             crate::stems::backend::hold_radeon(reason.clone());
@@ -286,6 +372,10 @@ fn candidates() -> Result<Vec<Radeon>> {
 }
 
 pub(in crate::stems) fn available() -> Result<String> {
+    #[cfg(feature = "winml")]
+    if let Ok(status) = super::winml::packaged() {
+        return Ok(status);
+    }
     candidates()?
         .into_iter()
         .next()
@@ -293,7 +383,31 @@ pub(in crate::stems) fn available() -> Result<String> {
         .context("no hardware AMD Radeon adapter")
 }
 
+/// Probe the classic Radeon DirectML path on the eligible adapters, in DXGI order (the Radeon
+/// build; the Windows ML build probes them as steps of `winml::plan`).
+#[cfg(not(feature = "winml"))]
+fn try_radeons(eligible: Vec<Radeon>, failures: &mut Vec<String>) -> Option<(Binding, String)> {
+    for Radeon { index, name, adapter, .. } in eligible {
+        match Binding::new(adapter, name.clone()).and_then(|binding| {
+            super::probe(Some(&binding))?;
+            Ok(binding)
+        }) {
+            Ok(binding) => {
+                return Some((
+                    binding.into_standby(),
+                    format!("DirectML · {name} · DXGI adapter {index}"),
+                ));
+            }
+            Err(error) => failures.push(format!("{name}: {error:#}")),
+        }
+    }
+    None
+}
+
 pub(in crate::stems) fn select() -> Result<(Binding, String)> {
+    // Radeon DirectML build: check the adapters (and the Vega driver guard) before loading
+    // the runtime, exactly as before Windows ML existed.
+    #[cfg(not(feature = "winml"))]
     let eligible = candidates()?;
     let dll = std::env::current_exe()?.with_file_name("onnxruntime.dll");
     ensure!(
@@ -304,18 +418,86 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
         .context("Loading the packaged ONNX Runtime")?
         .commit();
     let mut failures = Vec::new();
-    for Radeon { index, name, adapter, .. } in eligible {
-        match Binding::new(adapter, name.clone()).and_then(|binding| {
-            super::probe(Some(&binding))?;
-            Ok(binding)
-        }) {
-            Ok(binding) => {
-                return Ok((
-                    binding.into_standby(),
-                    format!("DirectML · {name} · DXGI adapter {index}"),
-                ));
+    #[cfg(not(feature = "winml"))]
+    if let Some(found) = try_radeons(eligible, &mut failures) {
+        return Ok(found);
+    }
+    #[cfg(feature = "winml")]
+    {
+        // The Vega driver guard runs before anything touches a GPU: a Radeon on a held driver
+        // keeps every AMD device out of Windows ML (#87).
+        let held = match adapters() {
+            Ok(radeons) if radeons.iter().any(|r| vega_driver_hold(&r.name, r.driver).is_some()) => vec![super::winml::AMD],
+            Ok(_) => Vec::new(),
+            Err(_) => vec![super::winml::AMD],
+        };
+        let hardware = super::winml::Hardware {
+            adapters: hardware_adapters().unwrap_or_default(),
+            held,
+            allow_npu: super::winml::npu_opt_in(std::env::var("RECORDBOX_WINML_NPU").ok().as_deref()),
+        };
+        let (targets, notes) = match super::winml::targets(&hardware) {
+            Ok(found) => found,
+            Err(error) => {
+                failures.push(format!("Windows ML: {error:#}"));
+                (Vec::new(), Vec::new())
             }
-            Err(error) => failures.push(format!("{name}: {error:#}")),
+        };
+        // Radeons on the classic path: the Vega guard only skips a held one here, so it cannot
+        // pause a healthy Intel or NVIDIA GPU later in the order (#87).
+        let (radeons, held_reason, mut radeon_note) = match eligible_radeons() {
+            Ok((eligible, held)) => {
+                let note = held.clone();
+                (eligible, held, note)
+            }
+            Err(error) => (Vec::new(), None, Some(format!("{error:#}"))),
+        };
+        let dedicated: Vec<bool> = radeons.iter().map(|r| super::winml::is_discrete(r.dedicated_bytes as u64)).collect();
+        let steps = super::winml::plan(&targets, &dedicated);
+        let found = super::winml::first_passing(&steps, held_reason, |step| {
+            // Report the Radeon guard where the classic step sits in the order: after the
+            // vendor GPU providers' results, as before the order became a plan.
+            if !matches!(step, super::winml::Step::WinMl(i) if targets[i].tier == super::winml::Tier::VendorGpu) {
+                failures.extend(radeon_note.take());
+            }
+            match step {
+            super::winml::Step::WinMl(i) => {
+                let target = &targets[i];
+                let binding = Binding::from_winml(target.clone());
+                match super::probe(Some(&binding)) {
+                    Ok(()) => Some((binding, format!("Windows ML · {} {} · {}", target.vendor, target.kind, target.ep))),
+                    Err(error) => {
+                        failures.push(format!("{}: {error:#}", binding.name));
+                        None
+                    }
+                }
+            }
+            super::winml::Step::Radeon(i) => {
+                let Radeon { index, name, adapter, .. } = &radeons[i];
+                match Binding::new(adapter.clone(), name.clone()).and_then(|binding| {
+                    super::probe(Some(&binding))?;
+                    Ok(binding)
+                }) {
+                    Ok(binding) => Some((binding.into_standby(), format!("DirectML · {name} · DXGI adapter {index}"))),
+                    Err(error) => {
+                        failures.push(format!("{name}: {error:#}"));
+                        None
+                    }
+                }
+            }
+            }
+        });
+        match found {
+            Ok(found) => return Ok(found),
+            Err(held) => {
+                failures.extend(radeon_note);
+                failures.extend(notes);
+                // Nothing usable: report the held driver as the Radeon build does, pausing GPU work.
+                if let Some(reason) = held {
+                    crate::stems::backend::hold_radeon(reason.clone());
+                    anyhow::bail!("{reason}; {}", failures.join(", "));
+                }
+            }
         }
     }
     ensure!(

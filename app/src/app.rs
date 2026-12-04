@@ -398,6 +398,9 @@ pub struct Prefs {
     pub stems_auto_separate: bool,
     /// Also start uncached model inference on Load when no accelerator is available.
     pub stems_auto_cpu: bool,
+    /// Windows ML execution-provider downloads from Microsoft (#87): 0 ask, 1 allowed,
+    /// 2 declined (see stems::provider_downloads).
+    pub winml_provider_downloads: u8,
     /// Preview finalized sections during eligible GPU jobs started after this preference is set.
     pub stems_progressive_preview: bool,
     /// Storage budget in decimal GB. At zero, each successful new save keeps only its own result.
@@ -1179,6 +1182,7 @@ impl Default for Prefs {
             ch_fader_curve: 1,
             stems_auto_separate: true,
             stems_auto_cpu: false,
+            winml_provider_downloads: crate::stems::provider_downloads::ASK,
             stems_progressive_preview: false,
             stem_cache_gb: DEFAULT_STEM_CACHE_GB,
             keep_all_stems: false,
@@ -3535,6 +3539,8 @@ impl App {
     // ------------------------------------------------------------------ stems
     /// Assess the hardware, settle on a model and download it if needed (background thread).
     pub fn stems_init(&mut self) {
+        // Before any device check: Windows ML never downloads a provider without consent (#87).
+        crate::stems::provider_downloads::set_consent(self.prefs.winml_provider_downloads);
         self.hardware_setup.status = None;
         let tx = self.stem.tx.clone();
         let ctx = self.ctx.clone();
