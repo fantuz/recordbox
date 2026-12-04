@@ -9,6 +9,8 @@ not change Rust code, install dependencies, import a library, or download models
 | macOS ARM64 `.app` + ZIP | Rust, Xcode SDK/Clang, `lipo`, `otool` | Primary platform |
 | macOS x86_64 `.app` + ZIP | Same, on a native x86_64 runner | Primary platform |
 | Windows x86_64 portable ZIP | Rust MSVC, Visual Studio tools including `dumpbin`, OpenSSL runtime | Supported |
+| Windows ARM64 preview ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Preview, not released |
+| Windows x86_64 ASIO preview ZIP | As Windows x86_64, plus Steinberg's ASIO SDK and libclang | Preview under GPLv3, not released |
 | Linux x86_64 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd` | Experimental |
 
 The root `rust-toolchain.toml` pins Rust **1.100.0**, rustfmt and Clippy, matching
@@ -141,6 +143,19 @@ checks the extracted launcher's diagnostics and CPU selection. Release
 verification checks the embedded shader against the tagged source, the setup
 guide and the archive checksum. Testing acceleration on a physical GPU requires
 a Linux machine with a compatible driver. [Vulkan setup and test](VULKAN.md)
+
+From v0.9.21 a separate `windows_previews` job builds two Windows previews on
+pull requests and `main`. They are never release assets: download them from the
+run's artifacts. `arm64-preview-windows-<commit>` is a native Windows on Arm
+build from the `windows-11-arm` runner. `asio-preview-windows-x86_64-<commit>`
+adds ASIO outputs, listed as `ASIO: <driver>` in **Preferences → Audio**. It
+links Steinberg's ASIO SDK under its GPLv3 option, so that ZIP as a whole is
+distributed under GPLv3. It carries the GPL text, the SDK with its licence, and
+`ASIO-PREVIEW.txt`, which points to the recordbox source at that commit. The job
+refuses to build it when the downloaded SDK carries no GPLv3 terms. The standard
+Windows ZIP stays MIT and has no ASIO. Each preview runs focused tests natively,
+is packaged with `build_archive.py --preview`, and must start from the extracted
+ZIP with only Windows' own folders on `PATH`.
 
 Only the native compilation/smoke
 jobs are skipped when that complete trusted set was explicitly selected.
@@ -285,6 +300,15 @@ The workflow pins vcpkg to `9eec002df1cd109f8f104cd966a763daf9751489`
 Visual Studio redistributable directory; see Microsoft's
 [redistribution guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)
 and [VS 2022 redistributable list](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
+
+For Windows on Arm, build with `--target aarch64-pc-windows-msvc` and pass
+`--arch arm64` with the `arm64-windows` vcpkg directory and the `arm64`
+redistributable directory; the binary is then under
+`app/target/aarch64-pc-windows-msvc/release/`. `--preview NAME` packages a
+standard build that is published apart from the release. The name must end in
+`preview` (`preview`, `asio-preview`); it ends the archive and folder names and
+is recorded as `target.preview` in `runtime-manifest.json`. CUDA, DirectML and
+Vulkan builds cannot be previews.
 
 For Linux:
 
