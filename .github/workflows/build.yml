@@ -801,19 +801,20 @@ jobs:
           overwrite: true
           retention-days: 14
 
-  windows_previews:
-    # Previews published apart from the release, never release assets: a native Windows on Arm
-    # build (#86) and an x86_64 build with ASIO outputs (#61). The ASIO build links Steinberg's
-    # ASIO SDK under its GPLv3 option, so that ZIP as a whole is GPLv3 and carries its sources.
-    name: Windows preview (${{ matrix.label }})
+  windows_targets:
+    # Release archives from 0.9.21 without screenshot smoke evidence: a native Windows on Arm build
+    # (#86) and an x86_64 build with ASIO outputs (#61). The ASIO build links Steinberg's ASIO SDK
+    # under its GPLv3 option, so that ZIP as a whole is GPLv3 and carries its sources. A tag that
+    # reuses a main build takes both archives from it, like the four standard packages.
+    name: Package (windows-${{ matrix.label }})
     needs: version
-    if: needs.version.outputs.reuse_run_id == '' && !startsWith(github.ref, 'refs/tags/')
+    if: needs.version.outputs.reuse_run_id == ''
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {label: arm64, os: windows-11-arm, arch: arm64, rust_target: aarch64-pc-windows-msvc, triplet: arm64-windows, vc_host: Hostarm64, vc_target: arm64, vc_component: Microsoft.VisualStudio.Component.VC.Tools.ARM64, features: rmx-hid, preview: preview, artifact: arm64-preview-windows}
-          - {label: x86_64 ASIO, os: windows-2022, arch: x86_64, rust_target: x86_64-pc-windows-msvc, triplet: x64-windows, vc_host: Hostx64, vc_target: x64, vc_component: Microsoft.VisualStudio.Component.VC.Tools.x86.x64, features: 'rmx-hid,asio', preview: asio-preview, artifact: asio-preview-windows-x86_64}
+          - {label: arm64, os: windows-11-arm, arch: arm64, rust_target: aarch64-pc-windows-msvc, triplet: arm64-windows, vc_host: Hostarm64, vc_target: arm64, vc_component: Microsoft.VisualStudio.Component.VC.Tools.ARM64, features: rmx-hid, audio: '', artifact: recordbox-windows-arm64}
+          - {label: x86_64-asio, os: windows-2022, arch: x86_64, rust_target: x86_64-pc-windows-msvc, triplet: x64-windows, vc_host: Hostx64, vc_target: x64, vc_component: Microsoft.VisualStudio.Component.VC.Tools.x86.x64, features: 'rmx-hid,asio', audio: asio, artifact: recordbox-windows-x86_64-asio}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     env:
@@ -899,7 +900,7 @@ jobs:
           if (-not $header) { throw 'The ASIO SDK has no common/asio.h' }
           # Build and redistribute only an SDK that this download itself offers under the GPLv3.
           $licence = Get-ChildItem -Recurse -File $sdk | Where-Object { $_.Name -match '^(licen[cs]e|copying)' -and (Get-Content -Raw $_.FullName) -match 'General Public License|GPLv3|GPL-3' } | Select-Object -First 1
-          if (-not $licence) { throw 'The downloaded ASIO SDK carries no GPLv3 licence, so an ASIO preview cannot be redistributed' }
+          if (-not $licence) { throw 'The downloaded ASIO SDK carries no GPLv3 licence, so the ASIO build cannot be redistributed' }
           Write-Host "ASIO SDK licence: $($licence.Name)"
           Copy-Item $licence.FullName (Join-Path $root 'ASIO-SDK-LICENSE.txt')
           $gpl = Join-Path $root 'COPYING-GPL-3.0.txt'
@@ -924,7 +925,7 @@ jobs:
           shared-key: preview-${{ matrix.os }}-${{ matrix.arch }}-1.100.0
           env-vars: VCPKG_COMMIT OPENSSL_ CPAL_
           cache-on-failure: true
-      - name: Run focused tests natively and build the preview
+      - name: Run focused tests natively and build recordbox
         shell: pwsh
         run: |
           rustc -vV
@@ -933,77 +934,81 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build @cargo --bin recordbox
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Package the preview
+      - name: Package the archive
         shell: pwsh
         run: |
-          $notices = @('--runtime-notice', "$env:RECORDBOX_OPENSSL/share/openssl/copyright")
+          $options = @('--runtime-notice', "$env:RECORDBOX_OPENSSL/share/openssl/copyright")
           if ($env:RECORDBOX_ASIO) {
             $version = (Get-Content VERSION -Raw).Trim()
             @(
-              "recordbox $version Windows x86_64 ASIO preview ($env:GITHUB_SHA)"
+              "recordbox $version for Windows x86_64 with ASIO outputs ($env:GITHUB_SHA)"
               ''
-              'Unsigned preview, not a release. Preferences > Audio also lists ASIO outputs, named "ASIO: <driver>".'
+              'Preferences > Audio also lists ASIO outputs, named "ASIO: <driver>".'
               '.\recordbox.exe --audio-devices prints every output this build can open.'
               ''
               "This build links Steinberg's ASIO SDK under its GPLv3 licence option, so this ZIP as a whole is"
               'distributed under the GNU General Public License version 3 (runtime-notices/*-COPYING-GPL-3.0.txt).'
-              "recordbox's own source code stays under the MIT licence (LICENSE.txt)."
+              "recordbox's own source code stays under the MIT licence (LICENSE.txt), and so does the"
+              'standard Windows x64 ZIP, which has no ASIO.'
               "Corresponding source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA"
               'with the Rust crates pinned by its app/Cargo.lock, and the ASIO SDK in'
               'runtime-notices/*-ASIO-SDK-source.zip (its licence: runtime-notices/*-ASIO-SDK-LICENSE.txt).'
               'ASIO is a trademark of Steinberg Media Technologies GmbH.'
-            ) | Set-Content -Encoding utf8 (Join-Path $env:RECORDBOX_ASIO 'ASIO-PREVIEW.txt')
-            foreach ($name in 'ASIO-PREVIEW.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
-              $notices += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
+            ) | Set-Content -Encoding utf8 (Join-Path $env:RECORDBOX_ASIO 'ASIO-README.txt')
+            foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
+              $options += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
             }
+            $options += '--asio'
           }
-          python packaging/build_archive.py --binary "app/target/${{ matrix.rust_target }}/release/recordbox.exe" --platform windows --arch ${{ matrix.arch }} --preview ${{ matrix.preview }} --source-commit $env:GITHUB_SHA --output preview-dist --runtime-dir "$env:RECORDBOX_OPENSSL/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @notices
+          python packaging/build_archive.py --binary "app/target/${{ matrix.rust_target }}/release/recordbox.exe" --platform windows --arch ${{ matrix.arch }} --source-commit $env:GITHUB_SHA --output windows-dist --runtime-dir "$env:RECORDBOX_OPENSSL/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Check that the preview ZIP starts on its own
+      - name: Check that the ZIP starts on its own
         shell: pwsh
         run: |
-          $zip = Get-Item -Path 'preview-dist/*.zip'
-          $check = Join-Path $env:RUNNER_TEMP 'recordbox-preview-check'
+          $zip = Get-Item -Path 'windows-dist/*.zip'
+          $check = Join-Path $env:RUNNER_TEMP 'recordbox-zip-check'
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $check
           $bundle = Join-Path $check $zip.BaseName
           foreach ($required in 'recordbox.exe', 'vcruntime140.dll', 'LICENSE.txt', 'runtime-manifest.json', 'runtime-notices/LAME/LGPL-3.0.txt') {
-            if (-not (Test-Path (Join-Path $bundle $required))) { throw "The preview ZIP is missing $required" }
+            if (-not (Test-Path (Join-Path $bundle $required))) { throw "The ZIP is missing $required" }
           }
           $manifest = Get-Content -Raw (Join-Path $bundle 'runtime-manifest.json') | ConvertFrom-Json
-          if ($manifest.target.architecture -ne '${{ matrix.arch }}' -or $manifest.target.preview -ne '${{ matrix.preview }}') { throw 'The preview manifest names the wrong target' }
-          if ($env:RECORDBOX_ASIO -and -not (Get-ChildItem (Join-Path $bundle 'runtime-notices') -Filter '*-COPYING-GPL-3.0.txt')) { throw 'The ASIO preview is missing its GPLv3 text' }
+          if ($manifest.target.architecture -ne '${{ matrix.arch }}' -or "$($manifest.target.audio)" -ne '${{ matrix.audio }}') { throw 'The manifest names the wrong target' }
+          if ($env:RECORDBOX_ASIO -and -not (Get-ChildItem (Join-Path $bundle 'runtime-notices') -Filter '*-COPYING-GPL-3.0.txt')) { throw 'The ASIO ZIP is missing its GPLv3 text' }
           # Only Windows' own folders on PATH, and a throwaway library folder.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-preview-data'
+          $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-check-data'
           $exe = Join-Path $bundle 'recordbox.exe'
           $status = & $exe --stems-status
           Write-Host ($status -join "`n")
-          if ($LASTEXITCODE -ne 0) { throw "The preview ZIP does not start on its own: $status" }
+          if ($LASTEXITCODE -ne 0) { throw "The ZIP does not start on its own: $status" }
           $devices = & $exe --audio-devices
           Write-Host ($devices -join "`n")
           # 1 means no output answered in time (hosted runners have no sound card), not a crash.
           if ($LASTEXITCODE -notin 0, 1) { throw "Listing the audio outputs failed with exit code $LASTEXITCODE" }
           exit 0
-      - name: Upload the preview
+      - name: Upload the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}-${{ github.sha }}
           path: |
-            preview-dist/*.zip
-            preview-dist/*.zip.sha256
+            windows-dist/*.zip
+            windows-dist/*.zip.sha256
           if-no-files-found: error
           overwrite: true
           retention-days: 14
 
   release_assets:
     name: Verify release assets
-    needs: [version, tests, audit, packages]
+    needs: [version, tests, audit, packages, windows_targets]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' &&
           needs.tests.result == 'success' && needs.audit.result == 'success' &&
-          ((needs.version.outputs.reuse_run_id == '' && needs.packages.result == 'success') ||
+          ((needs.version.outputs.reuse_run_id == '' && needs.packages.result == 'success' &&
+            needs.windows_targets.result == 'success') ||
            (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
-            needs.version.outputs.reuse_run_id != '' && needs.packages.result == 'skipped')) }}
+            needs.version.outputs.reuse_run_id != '' && needs.packages.result == 'skipped' &&
+            needs.windows_targets.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -1066,7 +1071,7 @@ jobs:
   required:
     name: Build and security checks
     if: always()
-    needs: [version, tests, audit, packages, release_assets]
+    needs: [version, tests, audit, packages, windows_targets, release_assets]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -1076,15 +1081,16 @@ jobs:
           TESTS: ${{ needs.tests.result }}
           AUDIT: ${{ needs.audit.result }}
           PACKAGES: ${{ needs.packages.result }}
+          WINDOWS_TARGETS: ${{ needs.windows_targets.result }}
           RELEASE_ASSETS: ${{ needs.release_assets.result }}
           REUSE_RUN_ID: ${{ needs.version.outputs.reuse_run_id }}
         run: |
           test "$VERSION_CHECK" = success && test "$TESTS" = success && test "$AUDIT" = success && test "$RELEASE_ASSETS" = success || exit 1
           if [ -n "$REUSE_RUN_ID" ]; then
             test "$GITHUB_EVENT_NAME" = push && [[ "$GITHUB_REF" == refs/tags/v* ]] &&
-              [[ "$REUSE_RUN_ID" =~ ^[1-9][0-9]*$ ]] && test "$PACKAGES" = skipped
+              [[ "$REUSE_RUN_ID" =~ ^[1-9][0-9]*$ ]] && test "$PACKAGES" = skipped && test "$WINDOWS_TARGETS" = skipped
           else
-            test "$PACKAGES" = success
+            test "$PACKAGES" = success && test "$WINDOWS_TARGETS" = success
           fi
 
   publish:
