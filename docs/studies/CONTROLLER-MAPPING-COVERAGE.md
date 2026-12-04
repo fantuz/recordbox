@@ -58,3 +58,86 @@ Each entry shows supported rows over declared rows in that direction, before and
 | XDJ-RR | 143/155 | 155/155 | 84/92 | 92/92 |
 | XDJ-RX2 | 206/261 | 240/261 | 129/171 | 154/171 |
 | XDJ-RX3 | 190/226 | 222/226 | 128/151 | 151/151 |
+
+## Coverage of a rekordbox 7.3.0 installation
+
+A Windows installation of rekordbox 7.3.0 supplies 70 mapping files, all for Pioneer DJ and AlphaTheta hardware. It has no generic mapping for controllers of other makers. Those use a built-in profile or MIDI Learn. The files stay in the installation, and recordbox reads them from there.
+
+The table shows supported rows over declared rows in 0.9.18, measured with `--midi-coverage-summary`. A header that the installation supplies under two port names with the same counts is listed once. Over the 70 files recordbox routes 10,457 of 12,961 input rows (80.7%) and 7,388 of 9,673 output rows (76.4%), and reads 94 of 141 device settings. Every input row is routed in 11 files and at least 90% in 34.
+
+| Factory file header | Files | Input | Output |
+| --- | ---: | ---: | ---: |
+| DDJ-1000 | 1 | 334/424 | 281/376 |
+| DDJ-200 | 1 | 88/90 | 80/85 |
+| DDJ-400 | 1 | 178/180 | 135/140 |
+| DDJ-800 | 1 | 337/421 | 271/364 |
+| DDJ-ERGO | 2 | 116/116 | 55/55 |
+| DDJ-FLX10 | 1 | 362/442 | 296/386 |
+| DDJ-FLX2 | 1 | 88/92 | 73/79 |
+| DDJ-FLX4 | 1 | 183/188 | 136/147 |
+| DDJ-FLX6 | 1 | 231/234 | 141/159 |
+| DDJ-GRV6 | 1 | 254/255 | 167/178 |
+| DDJ-RB | 1 | 176/191 | 151/169 |
+| DDJ-REV5 | 1 | 245/296 | 189/231 |
+| DDJ-REV7 | 1 | 245/279 | 199/231 |
+| DDJ-RR | 1 | 261/297 | 208/254 |
+| DDJ-RX | 2 | 299/337 | 229/260 |
+| DDJ-RZ | 1 | 288/358 | 228/274 |
+| DDJ-RZX | 1 | 310/455 | 229/321 |
+| DDJ-SB | 2 | 138/139 | 91/92 |
+| DDJ-SB2 | 2 | 144/145 | 92/93 |
+| DDJ-SP1 | 1 | 214/246 | 185/209 |
+| DDJ-SR | 1 | 261/292 | 202/231 |
+| DDJ-SX | 2 | 284/317 | 216/241 |
+| DDJ-SX2 | 2 | 289/322 | 219/245 |
+| DDJ-SZ | 1 | 277/329 | 210/236 |
+| DDJ-WeGO | 1 | 89/91 | 37/39 |
+| DDJ-WeGO2 | 1 | 89/91 | 37/39 |
+| DDJ-WeGO3 | 1 | 75/75 | 33/34 |
+| DDJ-WeGO4 | 1 | 55/56 | 33/35 |
+| DDJ-XP1 | 1 | 40/340 | 37/333 |
+| DDJ-XP2 | 1 | 38/338 | 35/331 |
+| DJM-250MK2 | 1 | 2/8 | none |
+| DJM-450 | 1 | 2/9 | none |
+| DJM-750MK2 | 1 | 3/8 | none |
+| DJM-900NXS2 | 1 | 3/11 | none |
+| DJM-A7 | 1 | 3/11 | none |
+| DJM-A9 | 1 | 3/13 | none |
+| DJM-S11 | 1 | 116/429 | 58/382 |
+| DJM-S7 | 1 | 88/384 | 22/314 |
+| DJM-S9 | 1 | 198/229 | 153/179 |
+| DJM-T1 | 2 | 75/81 | 49/49 |
+| DJM-TOUR1 | 1 | 3/11 | none |
+| DJM-V10 | 1 | 3/33 | none |
+| DJM-V5 | 1 | 1/5 | none |
+| EUPHONIA | 1 | 1/5 | none |
+| OMNIS-DUO | 1 | 67/67 | 24/24 |
+| OPUS-QUAD | 2 | 61/61 | 36/36 |
+| PLX-CRSS12 | 1 | 86/90 | 84/88 |
+| XDJ-AERO | 2 | 71/106 | 15/47 |
+| XDJ-AN | 1 | 184/184 | 132/132 |
+| XDJ-AZ | 2 | 190/190 | 164/165 |
+| XDJ-R1 | 1 | 92/144 | 27/75 |
+| XDJ-RR | 2 | 155/155 | 92/92 |
+| XDJ-RX | 2 | 178/187 | 90/99 |
+| XDJ-RX2 | 2 | 240/261 | 154/171 |
+| XDJ-RX3 | 1 | 222/226 | 151/151 |
+| XDJ-XZ (1) | 1 | 178/195 | 140/157 |
+| XDJ-XZ (2) | 1 | 4/5 | none |
+
+Fewer than half of the input rows are routed in 14 files. Ten are club mixers, whose unsupported rows are channel input selections and USB port names. The DDJ-XP1 and DDJ-XP2 pad controllers and the DJM-S7 and DJM-S11 mixers have pad rows named by pad mode number, `PADn_PadMode1` to `PADn_PadMode8`. The Pad Editor assigns a mode to each of those eight numbers. Rows named after a pad mode number are the largest unsupported group: 1,296 input rows and 1,336 output rows of the 4,836 unsupported rows, and the DDJ-800, DDJ-1000 and DDJ-FLX10 files have them too.
+
+The functions missing from the most files are:
+
+- `JogRatency`, a device setting reported as reserved by the device mapping, in 47 files
+- the `InputSelect` functions and the `PeerUsbPortName` settings, in 10 to 16 files
+- the shifted Slicer and Slicer Loop pads, in 14 files
+- the second pad parameter buttons of the Hot Cue, Sampler, Pad FX 1, Pad FX 2 and Velocity Sampler modes, in 12 to 14 files
+- `GridAdjust` and `GridSlide`, in 13 files
+- Velocity Sampler pads with velocity, `EndWarningIndicator`, and the fader start, demo mode, crossfader cut lag, back spin length, master peak limiter and master mono settings, in 8 to 12 files
+
+Three files list a control with a function, a type and MIDI codes but no name: one row in the DDJ-WeGO4 file and two in each XDJ-AERO file. Until 0.9.18 the whole file was refused when its folder was chosen in Controller setup or passed to the coverage commands. recordbox now keeps those lines unchanged and binds nothing to them, as it already did when it read the same files from an installation. The coverage report counts them separately, and the counts above leave them out.
+
+## Pad mode templates
+
+rekordbox keeps its pad mode list and the items of each mode in `.pad.csv` files, in a `pad` folder beside `MidiMappings`. Version 7.3.0 has 35. The Pad Editor takes its mode list, its templates and the items of the preset modes from them, and USER 1 to 8 start from their templates. recordbox reads the `pad` folder beside each installed `MidiMappings` folder: inside the application on macOS, in the program folder on Windows. Before 0.9.18 only the macOS location was read, so the Pad Editor had none of this on Windows. On Linux, set `RECORDBOX_MIDI_FACTORY_DIR` to a copied `MidiMappings` folder that has the `pad` folder next to it. The templates are read when needed and are not copied.
