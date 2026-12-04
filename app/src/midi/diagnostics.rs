@@ -43,7 +43,7 @@ use linux::virtual_controller;
 
 #[cfg(target_os = "macos")]
 fn virtual_controller(name: &str, duration: Duration) -> Result<()> {
-    use midir::os::unix::{VirtualInput, VirtualOutput};
+    use midir::ext::{VirtualInput, VirtualOutput};
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::sync::Arc;
     use std::time::Instant;
