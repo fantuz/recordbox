@@ -1,6 +1,6 @@
 [package]
 name = "recordbox"
-version = "0.9.21"
+version = "0.9.22"
 edition = "2021"
 description = "Local DJ library, track analysis, set preparation and Pioneer-compatible USB export"
 
@@ -18,6 +18,8 @@ cuda12 = ["candle-core/cuda", "candle-nn/cuda", "dep:windows"]
 vulkan = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 # Experimental direct input for the original Hercules DJ Console Rmx.
 rmx-hid = ["dep:hidapi"]
+# Experimental direct USB input and lamps for the first Traktor Kontrol X1 (17cc:2305).
+x1-usb = ["dep:nusb"]
 # Optional ASIO output on Windows (#61). It links Steinberg's ASIO SDK, which is available under
 # GPLv3 (or Steinberg's proprietary licence), so builds with this feature are distributed under
 # GPLv3 as separate preview packages. The default packages never enable it.
@@ -70,6 +72,7 @@ md-5 = "0.10.6"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 hidapi = { version = "=2.6.7", default-features = false, features = ["linux-native-basic-udev", "macos-shared-device", "windows-native"], optional = true }
+nusb = { version = "0.2.9", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -83,7 +86,7 @@ bytemuck = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_AI_MachineLearning_DirectML"], optional = true }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media", "Win32_Security_Authorization", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media", "Win32_Security_Authorization", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 candle-core = { version = "0.11.1", features = ["metal"] }

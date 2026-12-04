@@ -22,7 +22,7 @@ class NativeChecksTests(unittest.TestCase):
                 path.touch()
                 return json.dumps(dict({"reason": "compiler-artifact", "manifest_path": str(manifest),
                     "target": {"name": "recordbox", "kind": ["bin"]}, "executable": str(path),
-                    "features": ["directml", "rmx-hid"], "profile": {"test": test}}, **overrides))
+                    "features": ["directml", "rmx-hid", "x1-usb"], "profile": {"test": test}}, **overrides))
             app, harness = message("app"), message("harness", True)
             decoy = message("foreign", True, manifest_path=str(base / "unrelated" / "Cargo.toml"))
             self.assertEqual(native_checks.targets([decoy, harness, app], manifest, "directml"),
@@ -38,7 +38,7 @@ class NativeChecksTests(unittest.TestCase):
             app = Path(root).resolve()
             (app / "src").mkdir()
             (app / "Cargo.toml").write_text('[package]\nname="recordbox"\nversion="0.1.0"\n'
-                                            'edition="2021"\n[features]\ndirectml=[]\nwinml=["directml"]\nrmx-hid=[]\n')
+                                            'edition="2021"\n[features]\ndirectml=[]\nwinml=["directml"]\nrmx-hid=[]\nx1-usb=[]\n')
             (app / "src/main.rs").write_text('fn main() { println!("{}", cfg!(feature="directml")); }\n'
                 '#[test] fn release_build() { assert!(!cfg!(debug_assertions)); }\n'
                 '#[test] #[ignore] fn manual_check() { assert!(cfg!(feature="directml")); }\n')

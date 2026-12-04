@@ -1,0 +1,106 @@
+# Native Instruments Traktor Kontrol X1 (first generation)
+
+recordbox 0.9.22 can use the first Traktor Kontrol X1 directly over USB, without Traktor. This X1 (USB `17cc:2305`) is neither a MIDI nor a HID device: Native Instruments' driver talks to it over one vendor-specific interface with bulk endpoints. recordbox reads that interface itself, turns each control into a packet of the built-in map [`Traktor Kontrol X1.csv`](../../app/src/midi/profiles/Traktor%20Kontrol%20X1.csv) and lights the lamps from the map's output rows. Later X1 models speak a different protocol and are not covered here.
+
+The transport is experimental and opt-in, like the [Rmx direct HID pilot](HERCULES-MIDI.md#experimental-direct-hid-input). Its map is fixed: MIDI Learn, saved mappings and overrides do not apply, and **MIDI → Controller setup** shows it as "Direct USB · fixed mapping".
+
+## What you need
+
+- A build with the `x1-usb` Cargo feature. The native Windows, macOS and Linux packages built by CI and the Homebrew formula include it. The CUDA previews do not.
+- Access to the X1's USB interface (see [Driver setup](#driver-setup)). Traktor and Controller Editor cannot use the X1 while recordbox has it.
+- Start recordbox with `--x1-usb`, for example `.\recordbox.exe --x1-usb` on Windows. recordbox looks for the X1 every three seconds, so you can connect it later. If it cannot open the X1, the reason goes to the console and to the [app log](../../README.md#app-log).
+
+## Driver setup
+
+### Windows
+
+Windows has no generic driver that lets an application open the X1, so bind WinUSB to it with [Zadig](https://zadig.akeo.ie/):
+
+1. Quit Traktor and Controller Editor, and connect the X1.
+2. Run Zadig and choose **Options → List All Devices**.
+3. Select **Traktor Kontrol X1** (USB ID `17CC 2305`). If Zadig lists more than one entry for it, choose **Interface 0**.
+4. Choose **WinUSB** as the driver and click **Replace Driver** (or **Install Driver**).
+5. Check it with `.\recordbox.exe --x1-usb-probe`.
+
+While WinUSB is bound, Traktor and Controller Editor no longer see the X1. To give it back to Native Instruments' driver, open Device Manager, find the X1 under **Universal Serial Bus devices**, choose **Uninstall device**, tick **Attempt to remove the driver for this device**, then reconnect the X1. If Windows does not pick up the NI driver again, reinstall the X1 driver from Native Access.
+
+If recordbox reports that it could not open the X1, the message names the driver Windows has bound (for example "none" or the NI driver).
+
+### macOS
+
+macOS needs no extra driver, but only one program can hold the X1. Quit Traktor and Controller Editor, stop Native Instruments' hardware agent (in Activity Monitor), then reconnect the X1 and start recordbox. This path has not been checked on a Mac yet.
+
+### Linux
+
+The kernel's `snd-usb-caiaq` driver binds the X1. recordbox detaches it from interface 0 while it runs; reconnect the X1 afterwards to give it back to the kernel. To open the device without root, add a udev rule, for example `/etc/udev/rules.d/70-traktor-kontrol-x1.rules`:
+
+```
+SUBSYSTEM=="usb", ATTRS{idVendor}=="17cc", ATTRS{idProduct}=="2305", MODE="0660", TAG+="uaccess"
+```
+
+Then reload the rules with `sudo udevadm control --reload-rules` and `sudo udevadm trigger`, and reconnect the X1.
+
+## Checking the X1: `--x1-usb-probe`
+
+Run `recordbox --x1-usb-probe` by itself. It prints the interface's alternate setting and report size, then lights each of the 31 lamps for 0.4 s with its number. After that, move one control at a time: for up to ten seconds or 256 changed reports it prints each report in hex and the packets the decoder makes from it. The probe needs at least one report to pass.
+
+Things to confirm on a real unit, since the layout comes from public sources and has not been checked on hardware yet:
+
+- Lamps 28 and 30 belong to SHIFT and HOTCUE (lamp 29 is not used).
+- Turning an encoder clockwise gives values 1 to 7, counter-clockwise 127 to 121.
+- Reports keep coming on the alternate setting recordbox kept.
+
+## Mapping
+
+Deck A is deck 1 and deck B is deck 2. The same buttons exist on both deck sections.
+
+| Control | Action | With SHIFT |
+|---|---|---|
+| PLAY | Play/pause | – |
+| CUE | Cue | Jump to track start |
+| SYNC | Sync | Tempo reset |
+| CUP | Master Tempo | Master |
+| <BEAT, BEAT> | Pitch bend down, up | Move the loop left, right |
+| IN, OUT | Loop in, loop out | – |
+| LOOP, turn | Halve or double the loop | Move the loop |
+| LOOP, push | Auto loop | Reloop/exit |
+| BROWSE, turn | Browse | Beat of Beat FX 1 (deck A) or 2 (deck B) |
+| BROWSE, push | Load into the deck | Back (deck A), forward (deck B) |
+| FX1, FX2 on a deck | Assign FX unit 1 or 2 to the deck | – |
+| FX knobs 1–3 | Parameter of the unit's slot | – |
+| FX DRY/WET | Filter of deck A (FX1) or deck B (FX2) | – |
+| FX buttons 1–3 | Slot on/off | Choose the slot's effect |
+| FX ON | Unit mode | Tap beat |
+| HOTCUE | Switch HOTCUE mode on or off | – |
+
+In HOTCUE mode the eight transport buttons of each deck become hot cues 1–8 in this order: IN, <BEAT, CUE, PLAY, OUT, BEAT>, CUP, SYNC. With SHIFT they send the SHIFT hot cue action of the same pad. Press HOTCUE again to get the transport back. SHIFT itself sends nothing; it only changes what the other controls send.
+
+Lamps are dim when off and bright when on. The SHIFT lamp shows SHIFT held and the HOTCUE lamp shows HOTCUE mode. Every output row of the map has a lamp of its own.
+
+## Protocol
+
+| Part | Detail |
+|---|---|
+| Interface | 0, vendor-specific |
+| Endpoint 0x01 (bulk out) | Commands |
+| Endpoint 0x81 (bulk in) | Replies to commands, read and dropped |
+| Endpoint 0x84 (bulk in) | 24-byte reports |
+| Start reports | `0b 01 0a 05`, as the Linux caiaq driver sends |
+| Lamps | `0c` followed by 31 levels: `05` dim, `7f` bright |
+
+Byte 0 of a report says which parts are valid: bits 0–1 for bytes 1–7 (the button bits and the four encoders, each a 4-bit counter), bit 2 for bytes 8–23 (eight knobs, 12-bit big-endian). The decoder acts only on what changed since the previous report and ignores the first report it sees, so controls that are already pressed or turned do not fire at start.
+
+Each control becomes a three-byte packet of the map. The status byte gives the layer: `B0` normal, `B1` SHIFT held, `B2` HOTCUE mode, `B3` HOTCUE mode with SHIFT held. Buttons send `7F` and `00`, and a release always uses the layer of its press. Encoders send relative steps, and a jump of eight steps is skipped because its direction is unknown. Knobs (codes `40` to `47`) send their 12-bit value as 7 bits and move only after half a step, so they do not flicker.
+
+Lamp numbers (the position in the lamp frame, minus the leading `0c`):
+
+| Lamps | Buttons |
+|---|---|
+| 0–3 | FX2 buttons 3, 2, 1, FX2 ON |
+| 4–7 | FX1 buttons 3, 2, 1, FX1 ON |
+| 8–15 | Deck B: SYNC, PLAY, CUP, CUE, BEAT>, <BEAT, OUT, IN |
+| 16–23 | Deck A: OUT, IN, BEAT>, <BEAT, CUP, CUE, SYNC, PLAY |
+| 24–27 | Deck A FX1, FX2, deck B FX1, FX2 |
+| 28, 30 | SHIFT, HOTCUE |
+
+Sources: the [caiaq driver in Linux](https://github.com/torvalds/linux/tree/master/sound/usb/caiaq) and an open-source X1 Mk1 to MIDI converter's board layout.

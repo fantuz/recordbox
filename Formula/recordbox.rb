@@ -31,8 +31,10 @@ class Recordbox < Formula
     ohai "Compiling recordbox from source. Use brew install --verbose to see Cargo progress."
     manifest = buildpath/"app/Cargo.toml"
     cargo_args = ["--manifest-path", manifest, "--release", "--locked", "--target-dir", "target"]
-    # The release pin can still point to a source archive from before the HID pilot.
-    cargo_args += ["--features", "rmx-hid"] if manifest.read.match?(/^rmx-hid\s*=/)
+    # The release pin can still point to a source archive from before the HID or X1 pilots.
+    toml = manifest.read
+    features = %w[rmx-hid x1-usb].select { |feature| toml.match?(/^#{feature}\s*=/) }
+    cargo_args += ["--features", features.join(",")] unless features.empty?
     system rustup, "run", toolchain, "cargo", "build", *cargo_args
 
     revision = stable.specs.fetch(:revision)

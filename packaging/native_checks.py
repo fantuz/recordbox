@@ -9,11 +9,12 @@ import subprocess
 
 APP = Path(__file__).resolve().parents[1] / "app"
 VARIANTS = ("standard", "directml", "winml")
-# Native desktop packages include the opt-in Rmx HID transport. Windows ML builds on DirectML.
+# Native desktop packages include the opt-in Rmx HID and Traktor Kontrol X1 USB transports.
+# Windows ML builds on DirectML.
 FEATURES = {
-    "standard": {"rmx-hid"},
-    "directml": {"rmx-hid", "directml"},
-    "winml": {"rmx-hid", "directml", "winml"},
+    "standard": {"rmx-hid", "x1-usb"},
+    "directml": {"rmx-hid", "x1-usb", "directml"},
+    "winml": {"rmx-hid", "x1-usb", "directml", "winml"},
 }
 
 

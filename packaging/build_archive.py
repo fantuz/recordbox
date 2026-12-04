@@ -248,7 +248,7 @@ dxcore dxgi gdi32 gdi32full hid imm32 iphlpapi kernel32 kernelbase mf mfplat mfr
 mfuuid mmdevapi msimg32 msvcrt ncrypt netapi32 ntdll ole32 oleacc oleaut32 opengl32 powrprof
 propsys psapi rpcrt4 sechost secur32 setupapi shell32 shcore shlwapi synchronization
 ucrtbase uiautomationcore user32 userenv uxtheme version winhttp wininet winmm winspool wintrust
-wldap32 ws2_32 wtsapi32
+winusb wldap32 ws2_32 wtsapi32
 """.split())
 
 

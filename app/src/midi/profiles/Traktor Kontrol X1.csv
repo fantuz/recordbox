@@ -1,0 +1,83 @@
+@file,1,Traktor Kontrol X1
+# Native Instruments Traktor Kontrol X1 (first generation) through the direct USB reader (--x1-usb).
+# recordbox reads the unit's vendor bulk reports and encodes each control as the code below:
+# B0 normal, B1 SHIFT held, B2 HOTCUE mode, B3 HOTCUE mode with SHIFT held. Output rows light the
+# lamp of the same button. Deck A is deck 1 and deck B is deck 2. See docs/studies/TRAKTOR-KONTROL-X1.md.
+
+# Transport. SHIFT reaches the second function printed on each button.
+PlayPause,PLAY,Button,,B001,B011,,,,B001,B011,,,Fast;,
+Cue,CUE,Button,,B002,B012,,,,B002,B012,,,Fast;,
+JumpToTrackStart,SHIFT + CUE,Button,,B102,B112,,,,,,,,,
+Sync,SYNC,Button,,B018,B010,,,,B018,B010,,,,
+TempoReset,SHIFT + SYNC,Button,,B118,B110,,,,,,,,,
+MasterTempo,CUP,Button,,B017,B00F,,,,B017,B00F,,,,
+Master,SHIFT + CUP,Button,,B117,B10F,,,,,,,,,
+PitchBendDown,<BEAT,Button,,B003,B013,,,,B003,B013,,,,
+LoopMoveLeft,SHIFT + <BEAT,Button,,B103,B113,,,,,,,,,
+PitchBendUp,BEAT>,Button,,B016,B00E,,,,B016,B00E,,,,
+LoopMoveRight,SHIFT + BEAT>,Button,,B116,B10E,,,,,,,,,
+LoopIn,IN,Button,,B015,B00D,,,,B015,B00D,,,,
+LoopOut,OUT,Button,,B004,B014,,,,B004,B014,,,,
+
+# Encoders send signed steps; Value=0 keeps every detent one step.
+LoopHalfDouble,Turn LOOP,Rotary,,B032,B033,,,,,,,,Value=0;,
+LoopMove,SHIFT + turn LOOP,Rotary,,B132,B133,,,,,,,,Value=0;,
+AutoLoop,Push LOOP,Button,,B01B,B01C,,,,,,,,,
+ReloopExit,SHIFT + push LOOP,Button,,B11B,B11C,,,,,,,,,
+Browse,Turn deck A BROWSE,Rotary,B030,,,,,,,,,,Value=0;,
+Browse,Turn deck B BROWSE,Rotary,B031,,,,,,,,,,Value=0;,
+FX1BeatUpDown,SHIFT + turn deck A BROWSE,Rotary,B130,,,,,,,,,,Value=0;,
+FX2BeatUpDown,SHIFT + turn deck B BROWSE,Rotary,B131,,,,,,,,,,Value=0;,
+Load,Push BROWSE,Button,,B019,B01A,,,,,,,,,
+Back,SHIFT + push deck A BROWSE,Button,B119,,,,,,,,,,,
+Forward,SHIFT + push deck B BROWSE,Button,B11A,,,,,,,,,,,
+
+# The FX1 and FX2 buttons of each deck assign it to the effect units.
+FX1Assign1,Deck A FX1,Button,B00A,,,,,B00A,,,,,,
+FX2Assign1,Deck A FX2,Button,B009,,,,,B009,,,,,,
+FX1Assign2,Deck B FX1,Button,B027,,,,,B027,,,,,,
+FX2Assign2,Deck B FX2,Button,B026,,,,,B026,,,,,,
+
+# Effect units. DRY/WET drives the deck filter (Sound Color FX) of the deck on the same side.
+FX1-1,FX1 knob 1,KnobSlider,B046,,,,,,,,,,,
+FX1-2,FX1 knob 2,KnobSlider,B047,,,,,,,,,,,
+FX1-3,FX1 knob 3,KnobSlider,B045,,,,,,,,,,,
+CFXParameterCH1,FX1 DRY/WET - deck A filter,KnobSlider,B044,,,,,,,,,,,
+FX1-1On,FX1 button 1,Button,B01E,,,,,B01E,,,,,,
+FX1-2On,FX1 button 2,Button,B01F,,,,,B01F,,,,,,
+FX1-3On,FX1 button 3,Button,B020,,,,,B020,,,,,,
+FX1-1Select,SHIFT + FX1 button 1,Button,B11E,,,,,,,,,,,
+FX1-2Select,SHIFT + FX1 button 2,Button,B11F,,,,,,,,,,,
+FX1-3Select,SHIFT + FX1 button 3,Button,B120,,,,,,,,,,,
+FX1FXMode,FX1 ON,Button,B01D,,,,,B01D,,,,,,
+FX1TapBeat,SHIFT + FX1 ON,Button,B11D,,,,,,,,,,,
+FX2-1,FX2 knob 1,KnobSlider,B041,,,,,,,,,,,
+FX2-2,FX2 knob 2,KnobSlider,B040,,,,,,,,,,,
+FX2-3,FX2 knob 3,KnobSlider,B043,,,,,,,,,,,
+CFXParameterCH2,FX2 DRY/WET - deck B filter,KnobSlider,B042,,,,,,,,,,,
+FX2-1On,FX2 button 1,Button,B022,,,,,B022,,,,,,
+FX2-2On,FX2 button 2,Button,B023,,,,,B023,,,,,,
+FX2-3On,FX2 button 3,Button,B024,,,,,B024,,,,,,
+FX2-1Select,SHIFT + FX2 button 1,Button,B122,,,,,,,,,,,
+FX2-2Select,SHIFT + FX2 button 2,Button,B123,,,,,,,,,,,
+FX2-3Select,SHIFT + FX2 button 3,Button,B124,,,,,,,,,,,
+FX2FXMode,FX2 ON,Button,B021,,,,,B021,,,,,,
+FX2TapBeat,SHIFT + FX2 ON,Button,B121,,,,,,,,,,,
+
+# HOTCUE mode: the eight transport buttons of each deck are hot cues 1-8; SHIFT deletes.
+PAD1_HotCue,IN in HOTCUE mode,Pad,,B215,B20D,,,,B215,B20D,,,Fast;,
+PAD2_HotCue,<BEAT in HOTCUE mode,Pad,,B203,B213,,,,B203,B213,,,Fast;,
+PAD3_HotCue,CUE in HOTCUE mode,Pad,,B202,B212,,,,B202,B212,,,Fast;,
+PAD4_HotCue,PLAY in HOTCUE mode,Pad,,B201,B211,,,,B201,B211,,,Fast;,
+PAD5_HotCue,OUT in HOTCUE mode,Pad,,B204,B214,,,,B204,B214,,,Fast;,
+PAD6_HotCue,BEAT> in HOTCUE mode,Pad,,B216,B20E,,,,B216,B20E,,,Fast;,
+PAD7_HotCue,CUP in HOTCUE mode,Pad,,B217,B20F,,,,B217,B20F,,,Fast;,
+PAD8_HotCue,SYNC in HOTCUE mode,Pad,,B218,B210,,,,B218,B210,,,Fast;,
+PAD1_HotCue+Shift,SHIFT + IN in HOTCUE mode,Pad,,B315,B30D,,,,,,,,,
+PAD2_HotCue+Shift,SHIFT + <BEAT in HOTCUE mode,Pad,,B303,B313,,,,,,,,,
+PAD3_HotCue+Shift,SHIFT + CUE in HOTCUE mode,Pad,,B302,B312,,,,,,,,,
+PAD4_HotCue+Shift,SHIFT + PLAY in HOTCUE mode,Pad,,B301,B311,,,,,,,,,
+PAD5_HotCue+Shift,SHIFT + OUT in HOTCUE mode,Pad,,B304,B314,,,,,,,,,
+PAD6_HotCue+Shift,SHIFT + BEAT> in HOTCUE mode,Pad,,B316,B30E,,,,,,,,,
+PAD7_HotCue+Shift,SHIFT + CUP in HOTCUE mode,Pad,,B317,B30F,,,,,,,,,
+PAD8_HotCue+Shift,SHIFT + SYNC in HOTCUE mode,Pad,,B318,B310,,,,,,,,,

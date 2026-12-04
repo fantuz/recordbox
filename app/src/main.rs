@@ -4,6 +4,8 @@ use eframe::egui;
 mod analysis;
 mod app;
 mod app_hooks;
+mod applog;
+mod instance;
 mod audio;
 mod automix;
 mod backup;
@@ -157,6 +159,8 @@ mod ui_player2;
 mod xmlexport;
 #[cfg(target_os = "linux")]
 mod x11_fullscreen;
+#[cfg(all(windows, target_pointer_width = "64"))]
+mod win_close;
 mod vocal_rb;
 #[cfg(all(test, target_os = "macos"))]
 mod vocal_rb_mp3;
@@ -270,7 +274,8 @@ fn decks_drawable_for_transport(decks_visible: bool, minimized: Option<bool>) ->
     decks_visible && minimized != Some(true)
 }
 
-/// Names the OpenGL driver that draws the window, on stderr: playback memory depends on it.
+/// Names the OpenGL driver that draws the window, on stderr and in the app log (#94):
+/// playback memory depends on it.
 /// NVIDIA's Windows OpenGL driver keeps memory for every frame drawn (#97), and
 /// packaging/memory_growth.py reports this line with its measurement.
 fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
@@ -282,6 +287,7 @@ fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
         (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::VENDOR), gl.get_parameter_string(glow::RENDERER))
     };
     eprintln!("renderer: OpenGL {version} | {vendor} | {renderer}");
+    crate::applog::info(format!("renderer: OpenGL {version} | {vendor} | {renderer}"));
 }
 
 /// The recorder's next frame, asked for after the transport has scheduled its own (#97).
@@ -1206,6 +1212,8 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
         #[cfg(feature = "rmx-hid")]
         println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID (experimental input).\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.");
+        #[cfg(feature = "x1-usb")]
+        println!("  --x1-usb              Use the first Native Instruments Traktor Kontrol X1 over USB (experimental; needs WinUSB on Windows).\n  --x1-usb-probe        Light each X1 lamp, print its reports for up to ten seconds and exit.");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
         return Ok(());
@@ -1237,6 +1245,28 @@ fn main() -> eframe::Result<()> {
                 return Ok(());
             }
             midi::rmx_hid::request();
+        }
+    }
+    if args.iter().skip(1).any(|arg| matches!(arg.as_str(), "--x1-usb" | "--x1-usb-probe")) {
+        #[cfg(not(feature = "x1-usb"))]
+        {
+            eprintln!("This build has no Traktor Kontrol X1 USB support. Build with --features x1-usb.");
+            std::process::exit(2);
+        }
+        #[cfg(feature = "x1-usb")]
+        {
+            if args.iter().skip(1).any(|arg| arg == "--x1-usb-probe") {
+                if args.len() != 2 {
+                    eprintln!("Use --x1-usb-probe by itself.");
+                    std::process::exit(2);
+                }
+                if let Err(error) = midi::x1_usb::probe() {
+                    eprintln!("X1 USB probe failed: {error:#}");
+                    std::process::exit(2);
+                }
+                return Ok(());
+            }
+            midi::x1_usb::request();
         }
     }
     if args.iter().skip(1).any(|arg| arg == "--audio-devices") {
@@ -1287,6 +1317,24 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // One copy per library (#95). A second copy on the same data folder would load
+    // the same library, prefs and stems cache, and whichever closed last would
+    // overwrite what the other saved. The command-line tools above stay usable
+    // while the app is open.
+    let data = db::shared_data_dir();
+    let claim = instance::claim(&data);
+    if matches!(claim, instance::Claim::Busy) {
+        eprintln!("recordbox is already running with this library.");
+        if !args.iter().any(|a| a == "--screenshot") {
+            instance::tell_already_running();
+        }
+        std::process::exit(3);
+    }
+    applog::init(&data);
+    applog::startup(&args[1..]);
+    if let instance::Claim::Unavailable(error) = claim {
+        applog::warn(format!("could not lock the data folder against a second copy: {error}"));
+    }
     let deck_options = DeckOptions::from_args(&args[1..]);
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
     let shot_mode = screenshot.is_some();
@@ -1323,6 +1371,8 @@ fn main() -> eframe::Result<()> {
         if bench_on() {
             eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
         }
+        #[cfg(all(windows, target_pointer_width = "64"))]
+        win_close::install(cc);
         Ok(Box::new(Gui {
             app,
             pending_docked_size: None,
