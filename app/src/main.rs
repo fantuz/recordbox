@@ -274,7 +274,8 @@ fn decks_drawable_for_transport(decks_visible: bool, minimized: Option<bool>) ->
     decks_visible && minimized != Some(true)
 }
 
-/// Names the OpenGL driver that draws the window, on stderr: playback memory depends on it.
+/// Names the OpenGL driver that draws the window, on stderr and in the app log (#94):
+/// playback memory depends on it.
 /// NVIDIA's Windows OpenGL driver keeps memory for every frame drawn (#97), and
 /// packaging/memory_growth.py reports this line with its measurement.
 fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
@@ -286,6 +287,7 @@ fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
         (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::VENDOR), gl.get_parameter_string(glow::RENDERER))
     };
     eprintln!("renderer: OpenGL {version} | {vendor} | {renderer}");
+    crate::applog::info(format!("renderer: OpenGL {version} | {vendor} | {renderer}"));
 }
 
 /// The recorder's next frame, asked for after the transport has scheduled its own (#97).
