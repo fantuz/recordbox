@@ -16,7 +16,7 @@ from urllib.parse import quote
 import zipfile
 
 import build_archive
-from build_archive import PackageError, sha256
+from build_archive import GITHUB_RELEASE_BODY_LIMIT, PackageError, sha256
 from check_advisories import load_json
 from smoke_app import extract_archive, png_dimensions
 
@@ -310,9 +310,8 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     identity_table = ""
     if macos_cdhashes:
         require(macos_cdhashes.keys() == {"arm64", "x86_64"}, "Missing macOS code identity for one architecture")
-        identity_table = ("| macOS architecture | Signed executable CDHash |\n| --- | --- |\n"
-                          + "".join(f"| {arch} | `{cdhash}` |\n" for arch, cdhash in sorted(macos_cdhashes.items()))
-                          + "\n")
+        identity_table = ("\n| macOS architecture | Signed executable CDHash |\n| --- | --- |\n"
+                          + "".join(f"| {arch} | `{cdhash}` |\n" for arch, cdhash in sorted(macos_cdhashes.items())))
     notes = (source / f"docs/releases/{version}.md").read_text(encoding="utf-8").strip()
     require(bool(notes), "Release notes are empty")
     # Keep older tags reproducible and link only to a guide shipped by this release.
@@ -322,12 +321,13 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     if not has_macos_guide:
         signing_note = ("The macOS apps carry ad-hoc signatures and ship without Apple notarization. " if macos_ad_hoc_signed
                         else "Archives are unsigned and macOS builds are not notarized. ")
-    log = get_commit_log(source, commit); require(bool(log.strip()), "Commit log is empty")
-    fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", log)), default=0))
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
             f"Source commit: `{commit}`. The four standard archives passed native screenshot checks. "
-            f"{signing_note}Verify downloads with `SHA256SUMS`.\n\n"
-            f"{identity_table}<details>\n<summary>Complete commit history</summary>\n\n{fence}text\n{log.rstrip()}\n{fence}\n\n</details>\n")
+            f"{signing_note}Verify downloads with `SHA256SUMS`.\n{identity_table}")
+    require(len(body) <= GITHUB_RELEASE_BODY_LIMIT,
+            f"Release description is {len(body):,} characters. GitHub allows {GITHUB_RELEASE_BODY_LIMIT:,}. "
+            f"Shorten docs/releases/{version}.md.")
+    log = get_commit_log(source, commit); require(bool(log.strip()), "Commit log is empty")
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".recordbox-release-", dir=output.parent))
     try:

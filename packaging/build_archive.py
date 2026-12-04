@@ -25,6 +25,7 @@ class PackageError(ValueError):
 
 MACOS_ENTRYPOINT = "Contents/MacOS/recordbox"
 MACOS_SEAL = "Contents/_CodeSignature/CodeResources"
+GITHUB_RELEASE_BODY_LIMIT = 125_000
 MACOS_SIGNATURE_FILES = frozenset({MACOS_ENTRYPOINT, MACOS_SEAL})
 UNSIGNED_DISTRIBUTION = {"signing_performed": False, "notarization_performed": False}
 MACOS_AD_HOC_DISTRIBUTION = {

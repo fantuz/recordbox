@@ -275,10 +275,31 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("MACOS-FIRST-LAUNCH.md", body)
         self.assertNotIn("CDHash", body)
         self.assertIn(f"<!-- recordbox-release-source: {self.commit} -->", body)
-        self.assertIn("Author: Example", body); self.assertIn("0.5.0", body)
-        self.assertIn(self.log.rstrip(), body)
+        self.assertIn("Tested native archives.", body)
+        self.assertEqual(body.count("<!-- recordbox-downloads:start -->"), 1)
+        self.assertEqual((assets / "COMMIT-LOG.txt").read_text(), self.log)
         for name in set(self.names.values()) | {"COMMIT-LOG.txt", "SHA256SUMS"}:
             self.assertIn(f"[`{name}`](https://github.com/fixture-owner/recordbox/releases/download/v0.5.0/{name})", body)
+
+    def test_history_larger_than_github_description_limit_remains_downloadable_in_full(self):
+        self.stage()
+        original_body = (self.output / "body.md").read_bytes()
+        self.output = self.root / "staged-long-history"
+        self.log += "Long history entry\n" * 8_000
+        self.assertGreater(len(self.log), release.GITHUB_RELEASE_BODY_LIMIT)
+        self.stage()
+        self.assertEqual((self.output / "body.md").read_bytes(), original_body)
+        assets = self.output / "assets"
+        self.assertEqual((assets / "COMMIT-LOG.txt").read_text(), self.log)
+        self.assertIn(f"{package.sha256(assets / 'COMMIT-LOG.txt')}  COMMIT-LOG.txt",
+                      (assets / "SHA256SUMS").read_text().splitlines())
+
+    def test_oversized_release_description_fails_before_staging(self):
+        notes = self.source / "docs/releases/0.5.0.md"
+        notes.write_text("x" * release.GITHUB_RELEASE_BODY_LIMIT)
+        with self.assertRaisesRegex(package.PackageError, "GitHub allows 125,000"):
+            self.stage()
+        self.assertFalse(self.output.exists())
 
     def test_stage_links_to_mac_first_launch_guide_only_if_in_release_checkout(self):
         (self.source / "docs/MACOS-FIRST-LAUNCH.md").write_text("# Open recordbox on macOS\n")

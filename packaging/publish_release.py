@@ -11,7 +11,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from build_archive import release_archives
+from build_archive import GITHUB_RELEASE_BODY_LIMIT, release_archives
 
 
 class ReleaseError(Exception):
@@ -128,10 +128,21 @@ def local_release(repository, tag, source, directory):
     if any(expected[name][1] != digest for name, digest in checksums.items()):
         raise ReleaseError("Local SHA256SUMS mismatch")
     body = (Path(directory) / "body.md").read_text(encoding="utf-8")
+    log = files["COMMIT-LOG.txt"].read_text(encoding="utf-8")
+    if len(body) > GITHUB_RELEASE_BODY_LIMIT:
+        # Recover a verified bundle from an older packager. Remove only the
+        # generated duplicate of the already checksummed history attachment.
+        fence = "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", log)), default=0))
+        inline_log = (f"<details>\n<summary>Complete commit history</summary>\n\n"
+                      f"{fence}text\n{log.rstrip()}\n{fence}\n\n</details>\n")
+        if body.endswith(inline_log):
+            body = body.removesuffix(inline_log).rstrip() + "\n"
+        if len(body) > GITHUB_RELEASE_BODY_LIMIT:
+            raise ReleaseError("Release description exceeds GitHub's 125,000-character limit")
     marker = f"<!-- recordbox-release-source: {source} -->"
     if body.count("recordbox-release-source:") != 1 or marker not in body:
         raise ReleaseError("Release body must identify the exact source commit")
-    if source not in files["COMMIT-LOG.txt"].read_text(encoding="utf-8"):
+    if source not in log:
         raise ReleaseError("Commit log must include the source commit")
     return files, expected, body
 
