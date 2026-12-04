@@ -1,0 +1,153 @@
+name: Branch check (temporary)
+
+# Temporary helper for the issues-60-61-86-88 branch, deleted before its pull request is marked
+# ready. The web editor cannot run Cargo, so this refreshes app/Cargo.lock after the dependency
+# changes and compile-checks the branch with its focused tests on each platform.
+on:
+  push:
+    branches: [issues-60-61-86-88]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-check-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 3
+  RUST_BACKTRACE: 1
+
+jobs:
+  lockfile:
+    name: Refresh Cargo.lock
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.0
+      - name: Resolve and commit the lockfile
+        shell: bash
+        run: |
+          cargo metadata --manifest-path app/Cargo.toml --format-version 1 > /dev/null
+          if git diff --quiet -- app/Cargo.lock; then
+            echo "Cargo.lock is current."
+            exit 0
+          fi
+          git diff -U0 -- app/Cargo.lock | grep -E '^[-+](name|version) = ' || true
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Refresh Cargo.lock for cpal 0.18, midir 0.11 and alsa 0.11' -- app/Cargo.lock
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+  linux:
+    name: Linux compile and focused tests
+    needs: lockfile
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.0
+      - name: Native dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app -> target
+          shared-key: branch-check-linux-1.100.0
+          cache-on-failure: true
+      - name: Compile everything and run the changed tests
+        run: cargo test --manifest-path app/Cargo.toml --locked -- audio::output_error_tests:: midi::browser_transport_tests::transport_feedback stems::provider_downloads::tests::
+
+  windows:
+    name: Windows compile (Windows ML and ASIO) and focused tests
+    needs: lockfile
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      VCPKG_COMMIT: 9eec002df1cd109f8f104cd966a763daf9751489
+      VCPKG_DISABLE_METRICS: '1'
+      VCPKG_BINARY_SOURCES: clear
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.0
+      - name: Fetch pinned vcpkg
+        shell: pwsh
+        run: |
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'recordbox-vcpkg'
+          git init $vcpkg
+          git -C $vcpkg remote add origin https://github.com/microsoft/vcpkg.git
+          git -C $vcpkg fetch --depth 1 origin $env:VCPKG_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg fetch failed' }
+          git -C $vcpkg checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg checkout failed' }
+          "RECORDBOX_VCPKG=$vcpkg" >> $env:GITHUB_ENV
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/recordbox-vcpkg/installed
+            ${{ runner.temp }}/recordbox-vcpkg/downloads
+          key: vcpkg-windows-2022-x64-windows-${{ env.VCPKG_COMMIT }}
+      - name: Build OpenSSL and locate libclang
+        shell: pwsh
+        run: |
+          & "$env:RECORDBOX_VCPKG/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+          & "$env:RECORDBOX_VCPKG/vcpkg.exe" install openssl:x64-windows --disable-metrics
+          if ($LASTEXITCODE -ne 0) { throw 'OpenSSL build failed' }
+          "OPENSSL_LIB_DIR=$env:RECORDBOX_VCPKG/installed/x64-windows/lib" >> $env:GITHUB_ENV
+          "OPENSSL_INCLUDE_DIR=$env:RECORDBOX_VCPKG/installed/x64-windows/include" >> $env:GITHUB_ENV
+          "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" >> $env:GITHUB_PATH
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath
+          $clang = @("$env:ProgramFiles/LLVM/bin", "$vs/VC/Tools/Llvm/x64/bin") | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
+          if (-not $clang) { throw 'libclang.dll is missing' }
+          "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app -> target
+          shared-key: branch-check-windows-1.100.0
+          env-vars: VCPKG_COMMIT OPENSSL_
+          cache-on-failure: true
+      - name: Compile with Windows ML and ASIO, and run the changed tests
+        shell: pwsh
+        run: |
+          # asio-sys downloads Steinberg's ASIO SDK itself when CPAL_ASIO_DIR is unset.
+          cargo test --manifest-path app/Cargo.toml --locked --features winml,asio -- stems::directml::device::tests::only_confirmed_device_loss_holds_windows_ml audio::output_error_tests:: stems::provider_downloads::tests:: midi::browser_transport_tests::transport_feedback
+          if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
+
+  macos:
+    name: macOS compile and focused tests
+    needs: lockfile
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app -> target
+          shared-key: branch-check-macos-1.100.0
+          cache-on-failure: true
+      - name: Compile everything and run the changed tests
+        run: cargo test --manifest-path app/Cargo.toml --locked -- audio::output_error_tests:: midi::browser_transport_tests::transport_feedback
