@@ -1146,6 +1146,8 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-coverage-summary FILE [FILE ...]  Compare mapping coverage as JSON without opening any MIDI ports.");
         println!("  --midi-ports          List the available input and output port names.");
         println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
+        #[cfg(feature = "rmx-hid")]
+        println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID (experimental input).\n  --rmx-hid-probe       Read original Rmx reports for ten seconds and exit.");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
         return Ok(());
@@ -1156,6 +1158,28 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
         return Ok(());
+    }
+    if args.iter().skip(1).any(|arg| matches!(arg.as_str(), "--rmx-hid" | "--rmx-hid-probe")) {
+        #[cfg(not(feature = "rmx-hid"))]
+        {
+            eprintln!("This build has no Rmx HID support. Build with --features rmx-hid.");
+            std::process::exit(2);
+        }
+        #[cfg(feature = "rmx-hid")]
+        {
+            if args.iter().skip(1).any(|arg| arg == "--rmx-hid-probe") {
+                if args.len() != 2 {
+                    eprintln!("Use --rmx-hid-probe by itself.");
+                    std::process::exit(2);
+                }
+                if let Err(error) = midi::rmx_hid::probe() {
+                    eprintln!("Rmx HID probe failed: {error:#}");
+                    std::process::exit(2);
+                }
+                return Ok(());
+            }
+            midi::rmx_hid::request();
+        }
     }
     let timeline = audio::Mp3Timeline::from_args(&args[1..]).unwrap_or_else(|error| {
         eprintln!("{error}");

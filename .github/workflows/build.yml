@@ -344,6 +344,7 @@ jobs:
           midi::universal_tests:: midi::browser_transport_tests:: midi::tempo_tests:: midi::ports::
           midi_map::tests:: midi_csv:: midi_cover::tests:: ui_midi::tests:: midi::trace::tests:: midi::diagnostics::tests:: midi::wake::tests::
           midi::setup::tests:: midi::setup_ui_tests:: midi::ddj_mixer::tests:: midi::flx_controls::tests:: midi::xdj_rr_rx2_tests:: midi::hercules::tests:: midi::controller_controls::tests:: midi::rx3_tests:: midi::opus_tests:: midi::feedback::tests:: midi::keyboard::tests::
+          midi::rmx_hid::tests::
           midi::performance::tests:: groove::drum_beat_tests:: preview::tests::
       - name: Check native Linux MIDI loopback when the runner has an ALSA sequencer
         if: runner.os == 'Linux'
@@ -727,7 +728,7 @@ jobs:
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/vulkan-runtime"
           install -d -m 700 "$XDG_RUNTIME_DIR"
 
-          cargo_args=(--manifest-path app/Cargo.toml --release --locked --features vulkan)
+          cargo_args=(--manifest-path app/Cargo.toml --release --locked --features vulkan,rmx-hid)
           for test_name in stems::vulkan::tests::projection_limits_bound_every_submission_and_buffer \
                            stems::vulkan::tests::convolutions_default_to_dedicated_gpus_and_follow_the_switch \
                            stems::vulkan::tests::initialization_deadline_pauses_vulkan \

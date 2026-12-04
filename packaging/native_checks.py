@@ -9,8 +9,12 @@ import subprocess
 
 APP = Path(__file__).resolve().parents[1] / "app"
 VARIANTS = ("standard", "directml", "winml")
-# Cargo features each variant's executables report; winml builds on the DirectML code (#86).
-FEATURES = {"standard": set(), "directml": {"directml"}, "winml": {"directml", "winml"}}
+# Native desktop packages include the opt-in Rmx HID transport. Windows ML builds on DirectML.
+FEATURES = {
+    "standard": {"rmx-hid"},
+    "directml": {"rmx-hid", "directml"},
+    "winml": {"rmx-hid", "directml", "winml"},
+}
 
 
 def targets(messages, manifest, variant):
@@ -39,8 +43,7 @@ def build(app, variant):
     manifest = (app / "Cargo.toml").resolve()
     args = ["cargo", "build", "--manifest-path", str(manifest), "--locked", "--release", "--bin",
             "recordbox", "--tests", "--message-format=json-render-diagnostics"]
-    if variant != "standard":
-        args.extend(["--features", variant])
+    args.extend(["--features", ",".join(sorted(FEATURES[variant]))])
     result = subprocess.run(args, cwd=app, stdout=subprocess.PIPE, check=True, text=True, encoding="utf-8")
     return targets(result.stdout.splitlines(), manifest, variant)
 
