@@ -120,6 +120,26 @@ jobs:
           $clang = @("$env:ProgramFiles/LLVM/bin", "$vs/VC/Tools/Llvm/x64/bin") | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
           if (-not $clang) { throw 'libclang.dll is missing' }
           "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
+      - name: Fetch the ASIO SDK as the preview job does
+        shell: pwsh
+        run: |
+          # asio-sys's own download expects a different folder layout, so point it at the SDK.
+          $root = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'recordbox-asio')
+          $zip = Join-Path $root 'ASIO-SDK-source.zip'
+          Invoke-WebRequest -Uri 'https://www.steinberg.net/asiosdk' -OutFile $zip
+          Write-Host "ASIO SDK SHA-256: $((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant())"
+          $sdk = Join-Path $root 'sdk'
+          Expand-Archive -LiteralPath $zip -DestinationPath $sdk
+          Get-ChildItem -Recurse -Depth 1 $sdk | ForEach-Object { Write-Host $_.FullName.Substring($sdk.Length) }
+          $header = Get-ChildItem -Recurse -File $sdk -Filter 'asio.h' | Where-Object { $_.Directory.Name -eq 'common' } | Select-Object -First 1
+          if (-not $header) { throw 'The ASIO SDK has no common/asio.h' }
+          $licence = Get-ChildItem -Recurse -File $sdk | Where-Object { $_.Name -match '^(licen[cs]e|copying)' -and (Get-Content -Raw $_.FullName) -match 'General Public License|GPLv3|GPL-3' } | Select-Object -First 1
+          if (-not $licence) { throw 'The downloaded ASIO SDK carries no GPLv3 licence, so an ASIO preview cannot be redistributed' }
+          Write-Host "ASIO SDK licence: $($licence.FullName.Substring($sdk.Length))"
+          $gpl = Join-Path $root 'COPYING-GPL-3.0.txt'
+          Invoke-WebRequest -Uri 'https://www.gnu.org/licenses/gpl-3.0.txt' -OutFile $gpl
+          if ((Get-FileHash $gpl -Algorithm SHA256).Hash -ne '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986') { throw 'The GPLv3 text does not match its published checksum' }
+          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app -> target
@@ -129,7 +149,6 @@ jobs:
       - name: Compile with Windows ML and ASIO, and run the changed tests
         shell: pwsh
         run: |
-          # asio-sys downloads Steinberg's ASIO SDK itself when CPAL_ASIO_DIR is unset.
           cargo test --manifest-path app/Cargo.toml --locked --features winml,asio -- stems::directml::device::tests::only_confirmed_device_loss_holds_windows_ml audio::output_error_tests:: stems::provider_downloads::tests:: midi::browser_transport_tests::transport_feedback
           if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
 
