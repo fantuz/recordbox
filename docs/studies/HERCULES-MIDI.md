@@ -1,6 +1,6 @@
 # Hercules USB MIDI profiles
 
-recordbox includes two-deck Performance profiles for the DJControl Instinct P8 and the original DJControl Inpulse 200. Connect by USB and open **PERFORMANCE → MIDI → Controller setup**. With automatic profiles enabled, recordbox selects the matching profile when the primary input connects and no factory file takes precedence. The connected input lists the mapping in use. If you choose a temporary trial over an existing mapping, stopping the trial restores the previous mapping for that connection. The MIDI monitor and read-only coverage report are available without a controller audio output.
+Connect by USB and open **PERFORMANCE → MIDI → Controller setup**. With automatic profiles enabled, recordbox selects the matching built-in profile when the primary input connects and no factory file takes precedence. The connected input lists the mapping in use. If you choose a temporary trial over an existing mapping, stopping the trial restores the previous mapping for that connection. The MIDI monitor and read-only coverage report are available without a controller audio output. See the [original DJ Console Rmx setup](#original-dj-console-rmx) for that controller's driver and audio requirements.
 
 | Control | DJControl Instinct P8 | Original DJControl Inpulse 200 |
 | --- | --- | --- |
@@ -18,3 +18,40 @@ The original Inpulse 200 uses status bytes `91` and `92` for the left and right 
 Both wheels and browser encoders report clockwise steps from `01` through `3F` and counterclockwise steps from `7F` through `40`. The trial selects the signed encoder format only on documented addresses of a recognized primary endpoint. Canonical USB product names, exact Hercules-prefixed names, WinMM primary input wrappers and ALSA port zero with matching client/port labels are recognized. A duplicate or ambiguous output stays unclaimed. Original DJ Control Instinct and Inpulse 200 MK2 require separate mappings.
 
 The built-in P8 profile declares 80 input addresses and 43 lamp addresses. The Inpulse 200 declares 96 input addresses and 38 lamp addresses, including the fine bytes of its 14-bit controls. Tests cover actual transport routing to the audio engine, signed wheel motion, release, output bytes, paired faders and restoring the previous connection mapping. USB enumeration, latency, audio routing and lamp appearance on physical controllers remain unverified. Beatmatch guides, energy meters, unlisted pad modes and device configuration remain outside these profiles. Neither profile sends a startup control-state request or changes firmware settings.
+
+## Original DJ Console Rmx
+
+The original **DJ Console Rmx** and the **DJConsole Rmx2** use different mappings. The Rmx MIDI profile uses the port exposed by a compatible driver. It expects factory MIDI assignments on channel 2 and covers basic two-deck controls, mixer controls, library navigation, jog pitch bend and LED feedback. If the MIDI channel was changed, select channel 2 under **Advanced** in the Hercules DJ Control Panel. [Rmx user manual, sections 7 and 10](https://ts.hercules.com/download/sound/manuals/Rmx/01_DJ%20Console%20Rmx_eng.pdf)
+
+Connect the Rmx and run `recordbox --midi-ports` to list MIDI inputs and outputs. On Windows, use `.\recordbox.exe --midi-ports` from the directory containing the executable. If the controller has an input, run `recordbox --midi-probe "exact input name"` with the name from the list and move a control. Audio can appear in Preferences even when the MIDI port is unavailable.
+
+| Platform | What to check |
+| --- | --- |
+| Windows | Try direct HID on Windows 10 or 11. Hercules lists `2020.HDJS.1` for Windows 7–8.1 on the original Rmx page. If you already have a working Hercules MIDI port, choose the Rmx profile. Use **WDM** for recordbox's WASAPI output if the Hercules panel offers a driver mode. [Windows detection article](https://support.hercules.com/en/kb/1004-en/) · [Hercules drivers](https://support.hercules.com/en/product/djconsolermx-en/#drivers) |
+| Intel macOS | Check the audio device in **Audio MIDI Setup**. If you need the MIDI path, Hercules lists `6.58s` for macOS 11–27 and `6.18s` for OS X 10.6–macOS 10.15.7. [Hercules drivers](https://support.hercules.com/en/product/djconsolermx-en/#drivers) |
+| Apple Silicon | Try direct HID and check audio in **Audio MIDI Setup**. The `6.58s` installer declares an Intel host. Verify the actual MIDI port before relying on the driver. [Hercules installer](https://ts.hercules.com/download/pub/webupdate/DJCSeries/DJSeriesInstall_6_58s.pkg) |
+| Linux | Check for the Rmx audio device and an ALSA MIDI port. Try direct HID if the MIDI port is absent. Mixxx documents class-compliant USB Audio and HID on Linux. [Mixxx Rmx guide](https://manual.mixxx.org/2.5/en/hardware/controllers/hercules_dj_console_rmx) |
+
+If the Rmx is undetected on a USB 3 computer, Hercules says its firmware version must end in **32** for USB 3 detection. Check **About** in the Hercules DJ Control Panel on a system that recognizes it and follow the manufacturer's procedure if an update is needed. Hercules also suggests a short shielded USB 2 cable or a powered USB hub for detection problems. [Hercules Rmx support](https://support.hercules.com/en/product/djconsolermx-en/)
+
+### Experimental direct HID input
+
+In a build with the `rmx-hid` Cargo feature, run `recordbox --rmx-hid-probe` and move one control at a time. The command captures up to ten seconds or 256 changed input reports and counts which reports match the input layout. It prints the descriptor when available. The Windows backend reconstructs the descriptor, so include the captured input reports when checking the layout. On Windows use `.\recordbox.exe --rmx-hid-probe`. On macOS run `/Applications/Recordbox.app/Contents/MacOS/recordbox --rmx-hid-probe` if installed in Applications. The probe sends no device reports. [Original Rmx USB identity and interface](https://github.com/bkero/hdjmod/blob/b924bc9cae1658d91cdf15b32c1a5fe288401bfa/device.h#L33-L44) · [Reference input layout](https://github.com/mixxxdj/mixxx/blob/1708154286f80f7073d5aef2bf5276d96a982488/res/controllers/Hercules-DJ-Console-RMX-hid-scripts.js#L317-L396)
+
+Launch recordbox with `--rmx-hid` and select PERFORMANCE. Move a control to establish the first input snapshot. The launch option chooses direct input for one original Rmx and skips recognized Rmx MIDI ports for the session. Close any external MIDI bridge for the Rmx during the test. If you want to switch back to the vendor MIDI port, relaunch without `--rmx-hid`.
+
+Both profiles cover two-deck transport, browsing, loading, jog bends, pitch and mixer controls. **Stop** halts the deck at the current playhead and preserves its cue. Keypad buttons **1–6** are Loop In, Pitch Bend Down, Reloop/Exit, Loop Out, Pitch Bend Up and a four-beat loop. Direct HID uses a fixed input mapping. Choose MIDI when you need MIDI Learn or LED feedback.
+
+On Linux, the user session needs access to the matching `hidraw` device. If the probe reports a permissions error, a local udev rule scoped to the original Rmx grants access to the active seat. Place it in `/etc/udev/rules.d/70-recordbox-rmx.rules` and reconnect the controller after the rule is loaded.
+
+```udev
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="06f8", ATTRS{idProduct}=="b101", TAG+="uaccess"
+```
+
+On Windows and macOS the OS needs to expose the original USB HID interface to the app. Probe with other DJ apps closed. USB detection, direct HID control and reconnect still need a physical unit on each platform. [HID access on Linux](https://www.kernel.org/doc/html/latest/hid/hidraw.html) · [Hercules support](https://support.hercules.com/en/product/djconsolermx-en/)
+
+### Audio and hardware checks
+
+Select the Rmx in **Preferences → Audio**. In PERFORMANCE mode, when the OS presents a four-channel default output stream, open **Audio → Input/Output** and set **Master Output** to channels 1–2 and **Headphones Output** to 3–4. The headphone jack shares channels 3–4 with the rear outputs. A stereo default stream provides the master mix only. [Rmx user manual, sections 5.1–5.2](https://ts.hercules.com/download/sound/manuals/Rmx/01_DJ%20Console%20Rmx_eng.pdf)
+
+For a physical check, record the OS, firmware, input and output port names, and audio channel count. Verify both decks' Play and Cue buttons, mixer controls, jog directions, and LEDs. With four output channels available, cue the second deck while the first plays and confirm that the cued track stays in the headphones. Repeat after disconnecting and reconnecting the controller with playback stopped. Physical checks remain pending on all three platforms.

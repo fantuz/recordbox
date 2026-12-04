@@ -29,8 +29,11 @@ class Recordbox < Formula
     toolchain = (buildpath/"rust-toolchain.toml").read[/^channel = "([^"]+)"$/, 1]
     system rustup, "toolchain", "install", toolchain, "--profile", "minimal"
     ohai "Compiling recordbox from source. Use brew install --verbose to see Cargo progress."
-    system rustup, "run", toolchain, "cargo", "build", "--manifest-path", "app/Cargo.toml",
-           "--release", "--locked", "--target-dir", "target"
+    manifest = buildpath/"app/Cargo.toml"
+    cargo_args = ["--manifest-path", manifest, "--release", "--locked", "--target-dir", "target"]
+    # The release pin can still point to a source archive from before the HID pilot.
+    cargo_args += ["--features", "rmx-hid"] if manifest.read.match?(/^rmx-hid\s*=/)
+    system rustup, "run", toolchain, "cargo", "build", *cargo_args
 
     revision = stable.specs.fetch(:revision)
     arch = Hardware::CPU.arm? ? "arm64" : "x86_64"

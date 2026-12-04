@@ -51,6 +51,8 @@ mod rx3_tests;
 #[cfg(test)]
 mod opus_tests;
 mod routing;
+#[cfg(feature = "rmx-hid")]
+pub(crate) mod rmx_hid;
 mod wake;
 #[cfg(test)]
 mod grv6_groove_tests;
@@ -381,6 +383,7 @@ pub enum Act {
     Opus(opus_controls::Action),
     Rx3(rx3_controls::Action),
     PlayPause,
+    DeckStop,
     Cue,
     TrackStart,
     Track(i32),
@@ -569,6 +572,7 @@ fn build_registry() -> Vec<Func> {
     // ---- DECK
     let t = Tab::Deck;
     add(t, "", "PlayPause", "PlayPause", b, true, A::PlayPause);
+    add(t, "", "Stop", "DeckStop", b, true, A::DeckStop);
     add(t, "", "Cue", "Cue", b, true, A::Cue);
     add(t, "", "JumpToTrackStart", "JumpToTrackStart", b, true, A::TrackStart);
     add(t, "", "TrackSearch Next", "TrackNext", b, true, A::Track(1));
@@ -1099,6 +1103,13 @@ pub struct Device {
 }
 
 impl Device {
+    pub(crate) fn uses_direct_hid(&self) -> bool {
+        #[cfg(feature = "rmx-hid")]
+        { rmx_hid::is_device(self) }
+        #[cfg(not(feature = "rmx-hid"))]
+        { false }
+    }
+
     /// Queued packets captured before selecting a different Learn row or typing a cell
     /// must not become assignments for the new target.
     pub(crate) fn change_learn_target(&self) {
@@ -1237,6 +1248,7 @@ impl Device {
     pub fn mapping_summary(&self) -> String {
         let source = self.source.lock();
         let mut origins = Vec::new();
+        if self.uses_direct_hid() { origins.push("direct HID input".into()); }
         if let Some(profile) = source.builtin { origins.push(format!("built-in {} (experimental)", profile.model())); }
         if let Some(path) = &source.factory { origins.push(format!("factory {}", path.display())); }
         if let Some((path, native)) = &source.user {
@@ -1732,6 +1744,9 @@ impl Hub {
 
     pub fn write_override(&self, device: &str, bytes: &[u8]) -> std::io::Result<()> {
         let controller = self.device(device);
+        if controller.as_ref().is_some_and(|d| d.uses_direct_hid()) {
+            return Err(std::io::Error::other("Direct HID uses a fixed mapping."));
+        }
         let original = controller.as_ref().map(|d| d.profile_original.lock());
         if original.as_ref().is_some_and(|saved| saved.is_some()) {
             return Err(std::io::Error::other("Stop the controller profile trial before changing a mapping."));
@@ -1753,6 +1768,9 @@ impl Hub {
     }
 
     pub fn save_map(&self, dev: &Device) -> std::io::Result<()> {
+        if dev.uses_direct_hid() {
+            return Err(std::io::Error::other("Direct HID uses a fixed mapping."));
+        }
         let text = {
             let original = dev.profile_original.lock();
             if original.is_some() {
@@ -1786,6 +1804,8 @@ impl Hub {
         let ports: Vec<_> = input.ports().into_iter().filter_map(|port| {
             let name = input.port_name(&port).ok()?;
             if name.is_empty() || name == "<error>" || name == "Arduino Leonardo" { return None; }
+            #[cfg(feature = "rmx-hid")]
+            if only.is_none() && rmx_hid::shadows_midi(&name) { return None; }
             Some((name, port.id(), port))
         }).collect();
         let visible = ports::Inputs::inspect(ports.iter().filter(|(name, _, _)| ports::allowed_input(name, &ignore, only.as_deref()))
@@ -1797,7 +1817,11 @@ impl Hub {
             let mut previous = self.paused_input_names.lock();
             let changed = *previous != visible.paused;
             if changed { previous.clone_from(&visible.paused); }
-            let gone: Vec<_> = self.devices.lock().extract_if(.., |d| !visible.contains(&d.name, &d.input_id)).collect();
+            let gone: Vec<_> = self.devices.lock().extract_if(.., |d| {
+                #[cfg(feature = "rmx-hid")]
+                if rmx_hid::is_device(d) { return false; }
+                !visible.contains(&d.name, &d.input_id)
+            }).collect();
             for device in &gone { device.alive.store(false, Relaxed); }
             (changed, gone)
         };
@@ -1848,6 +1872,8 @@ impl Hub {
                 let names = outputs.iter().map(|(key, _)| key.name.clone()).collect::<Vec<_>>();
                 let pairs = ports::paired_outputs(&inputs, &names);
                 for device in devices {
+                    #[cfg(feature = "rmx-hid")]
+                    if rmx_hid::is_device(&device) { continue; }
                     let target = inputs.iter().position(|n| n == &device.name).and_then(|i| pairs[i])
                         .map(|i| (&outputs[i].0, &outputs[i].1));
                     device.follow_output(target, &mut scan);
@@ -2052,6 +2078,21 @@ impl Hub {
             if preview.gate_latch && preview.return_frame.take().is_some() { return; }
         }
         s.playing = !s.playing;
+    }
+
+    /// Halt at the current position and retire any MIDI preview that would seek
+    /// back to its cue on release. Keep the cue and loop points intact.
+    fn stop_deck(&self, n: usize) {
+        let mut s = self.decks[n].lock();
+        s.playing = false;
+        s.search = 0.0;
+        s.dk.jog = crate::deck::Jog::None;
+        s.dk.jog_left = None;
+        s.slip_hold = false;
+        s.slip_pos = None;
+        self.cue_preview[n].lock().take();
+        self.hot_preview[n].lock().take();
+        self.pads_down[n].store(0, Relaxed);
     }
 
     /// CUE pressed or released. False: the deck stands away from the cue point, so the press
@@ -2286,6 +2327,13 @@ impl Hub {
             Act::PlayPause => {
                 if press {
                     self.play_pause(n);
+                    self.transport_leds(n);
+                }
+                true
+            }
+            Act::DeckStop => {
+                if press {
+                    self.stop_deck(n);
                     self.transport_leds(n);
                 }
                 true
@@ -2568,6 +2616,7 @@ pub struct MidiState {
     rx: Option<crossbeam_channel::Receiver<UiEvent>>,
     /// The CoreMIDI client made on the main thread, kept so that port changes are noticed.
     _keeper: Option<midir::MidiInput>,
+    midi_keeper_pending: bool,
     pub win: crate::ui_midi::Win,
     /// Device names, as the MIDI setting window lists them.
     pub devices: Vec<String>,
@@ -2594,7 +2643,7 @@ pub struct MidiState {
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
+        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
     }
 }
 
@@ -2608,7 +2657,7 @@ impl MidiState {
     }
 }
 
-fn start(app: &mut App) {
+fn start(app: &mut App, midi_ready: bool) {
     trace::init();
     app.midi.started = true;
     if std::env::var("PREPDECK_MIDI").map(|v| v == "off").unwrap_or(false) {
@@ -2628,9 +2677,17 @@ fn start(app: &mut App) {
     if std::env::var("PREPDECK_SHOT_PLAYER").map(|v| v.split(',').any(|x| x.trim() == "miditest")).unwrap_or(false) || std::env::var("PREPDECK_SHOT_MIDI").is_ok() {
         *hub.only.lock() = Some(vec![crate::ui_midi::TEST_NAME.to_string()]);
     }
-    // The first client is made here, on the main thread, whose run loop delivers CoreMIDI's
-    // notices of devices coming and going.
-    app.midi._keeper = midir::MidiInput::new("recordbox").ok();
+    #[cfg(feature = "rmx-hid")]
+    if rmx_hid::requested() && hub.only.lock().is_none() {
+        rmx_hid::start(&hub);
+    }
+    // The run loop on this thread delivers CoreMIDI's device change notices.
+    // Direct HID can start while the MIDI server is still warming up.
+    if midi_ready {
+        app.midi._keeper = midir::MidiInput::new("recordbox").ok();
+    } else {
+        app.midi.midi_keeper_pending = true;
+    }
     let h = Arc::downgrade(&hub);
     let (requests, wait) = crossbeam_channel::bounded(1);
     let scanner = std::thread::Builder::new().name("midi-ports".into()).spawn(move || {
@@ -2759,10 +2816,18 @@ pub fn poll(app: &mut App) {
             app.midi.started = true;
             return;
         }
-        if !midi_server_ready() {
+        let midi_ready = midi_server_ready();
+        if !midi_ready {
+            #[cfg(not(feature = "rmx-hid"))]
             return;
+            #[cfg(feature = "rmx-hid")]
+            if !rmx_hid::requested() { return; }
         }
-        start(app);
+        start(app, midi_ready);
+    }
+    if app.midi.midi_keeper_pending && midi_server_ready() {
+        app.midi.midi_keeper_pending = false;
+        app.midi._keeper = midir::MidiInput::new("recordbox").ok();
     }
     let Some(hub) = app.midi.hub.clone() else { return };
     flx_controls::sync_layouts(&app.prefs.pads, &hub);
@@ -3095,6 +3160,16 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                     hub.play_pause(ni);
                     app.with_deck(n, |a| if a.playing() { a.sync_align() });
                 }
+            }
+        }
+        Act::DeckStop => {
+            if press {
+                if !fast_done { hub.stop_deck(ni); }
+                app.with_deck(n, |a| {
+                    a.deck.cue_preview = false;
+                    a.deck.hot_preview = None;
+                    a.search(0);
+                });
             }
         }
         Act::Cue => {
