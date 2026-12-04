@@ -4781,6 +4781,8 @@ impl App {
         if old.audio.is_some() {
             self.deck_backup = Some((old, old_pos, old_gain));
         }
+        // The app log keeps track ids only: no paths or titles (#94).
+        crate::applog::info(format!("deck load: track {id}"));
         self.deck.track = Some(id);
         self.deck.duration = t.duration;
         self.deck.wave = self.db.wave(id);
