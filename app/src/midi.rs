@@ -53,6 +53,8 @@ mod opus_tests;
 mod routing;
 #[cfg(feature = "rmx-hid")]
 pub(crate) mod rmx_hid;
+#[cfg(feature = "x1-usb")]
+pub(crate) mod x1_usb;
 mod wake;
 #[cfg(test)]
 mod grv6_groove_tests;
@@ -1103,11 +1105,21 @@ pub struct Device {
 }
 
 impl Device {
-    pub(crate) fn uses_direct_hid(&self) -> bool {
+    /// The direct USB reader behind this device, if any. Its fixed map cannot be edited.
+    pub(crate) fn direct_transport(&self) -> Option<&'static str> {
         #[cfg(feature = "rmx-hid")]
-        { rmx_hid::is_device(self) }
-        #[cfg(not(feature = "rmx-hid"))]
-        { false }
+        if rmx_hid::is_device(self) {
+            return Some("direct HID input");
+        }
+        #[cfg(feature = "x1-usb")]
+        if x1_usb::is_device(self) {
+            return Some("direct USB input (built-in Traktor Kontrol X1 map)");
+        }
+        None
+    }
+
+    pub(crate) fn uses_direct_hid(&self) -> bool {
+        self.direct_transport().is_some()
     }
 
     /// Queued packets captured before selecting a different Learn row or typing a cell
@@ -1248,7 +1260,7 @@ impl Device {
     pub fn mapping_summary(&self) -> String {
         let source = self.source.lock();
         let mut origins = Vec::new();
-        if self.uses_direct_hid() { origins.push("direct HID input".into()); }
+        if let Some(transport) = self.direct_transport() { origins.push(transport.into()); }
         if let Some(profile) = source.builtin { origins.push(format!("built-in {} (experimental)", profile.model())); }
         if let Some(path) = &source.factory { origins.push(format!("factory {}", path.display())); }
         if let Some((path, native)) = &source.user {
@@ -1766,7 +1778,7 @@ impl Hub {
     pub fn write_override(&self, device: &str, bytes: &[u8]) -> std::io::Result<()> {
         let controller = self.device(device);
         if controller.as_ref().is_some_and(|d| d.uses_direct_hid()) {
-            return Err(std::io::Error::other("Direct HID uses a fixed mapping."));
+            return Err(std::io::Error::other("Direct USB input uses a fixed mapping."));
         }
         let original = controller.as_ref().map(|d| d.profile_original.lock());
         if original.as_ref().is_some_and(|saved| saved.is_some()) {
@@ -1790,7 +1802,7 @@ impl Hub {
 
     pub fn save_map(&self, dev: &Device) -> std::io::Result<()> {
         if dev.uses_direct_hid() {
-            return Err(std::io::Error::other("Direct HID uses a fixed mapping."));
+            return Err(std::io::Error::other("Direct USB input uses a fixed mapping."));
         }
         let text = {
             let original = dev.profile_original.lock();
@@ -1839,8 +1851,8 @@ impl Hub {
             let changed = *previous != visible.paused;
             if changed { previous.clone_from(&visible.paused); }
             let gone: Vec<_> = self.devices.lock().extract_if(.., |d| {
-                #[cfg(feature = "rmx-hid")]
-                if rmx_hid::is_device(d) { return false; }
+                // Direct USB devices come and go with their own reader.
+                if d.uses_direct_hid() { return false; }
                 !visible.contains(&d.name, &d.input_id)
             }).collect();
             for device in &gone { device.alive.store(false, Relaxed); }
@@ -1855,6 +1867,7 @@ impl Hub {
             device.in_conn.lock().take();
             self.release_device(&device);
             trace::record(|| format!("PORT [{}] input disconnected (id {})", device.name, device.input_id));
+            crate::applog::info(format!("MIDI input disconnected: {}", device.name));
             removed.push(device.name.clone());
             changed = true;
         }
@@ -1883,7 +1896,8 @@ impl Hub {
         if changed {
             self.deliver_ui(UiEvent::Ports { removed, paused: visible.paused }, wake::Priority::Urgent);
         }
-        let devices = self.devices.lock().clone();
+        // Direct USB devices drive their own lamps.
+        let devices: Vec<_> = self.devices.lock().iter().filter(|d| !d.uses_direct_hid()).cloned().collect();
         if !devices.is_empty() && std::env::var("PREPDECK_MIDI_NO_OUT").as_deref() != Ok("1") {
             let inputs: Vec<_> = ports.into_iter().map(|(name, _, _)| name).collect();
             if let Ok(output) = midir::MidiOutput::new("recordbox") {
@@ -1893,8 +1907,6 @@ impl Hub {
                 let names = outputs.iter().map(|(key, _)| key.name.clone()).collect::<Vec<_>>();
                 let pairs = ports::paired_outputs(&inputs, &names);
                 for device in devices {
-                    #[cfg(feature = "rmx-hid")]
-                    if rmx_hid::is_device(&device) { continue; }
                     let target = inputs.iter().position(|n| n == &device.name).and_then(|i| pairs[i])
                         .map(|i| (&outputs[i].0, &outputs[i].1));
                     device.follow_output(target, &mut scan);
@@ -1907,6 +1919,7 @@ impl Hub {
         for dev in opened {
             let summary = dev.mapping_summary();
             eprintln!("### MIDI:open success [{}] {summary}", dev.name);
+            crate::applog::info(format!("MIDI input connected: {} · feedback {}", dev.name, if dev.has_output() { "open" } else { "unavailable" }));
             trace::record(|| format!("PORT [{}] input connected (id {}); {summary}; feedback {}",
                 dev.name, dev.input_id, if dev.has_output() { "open" } else { "unavailable" }));
         }
@@ -2708,8 +2721,12 @@ fn start(app: &mut App, midi_ready: bool) {
     if rmx_hid::requested() && hub.only.lock().is_none() {
         rmx_hid::start(&hub);
     }
+    #[cfg(feature = "x1-usb")]
+    if x1_usb::requested() && hub.only.lock().is_none() {
+        x1_usb::start(&hub);
+    }
     // The run loop on this thread delivers CoreMIDI's device change notices.
-    // Direct HID can start while the MIDI server is still warming up.
+    // Direct USB input can start while the MIDI server is still warming up.
     if midi_ready {
         app.midi._keeper = midir::MidiInput::new("recordbox").ok();
     } else {
@@ -2835,6 +2852,19 @@ impl MidiState {
     }
 }
 
+/// A direct USB reader was asked for on the command line.
+fn direct_requested() -> bool {
+    #[cfg(feature = "rmx-hid")]
+    if rmx_hid::requested() {
+        return true;
+    }
+    #[cfg(feature = "x1-usb")]
+    if x1_usb::requested() {
+        return true;
+    }
+    false
+}
+
 /// Deliver controller events and refresh their feedback once per frame.
 pub fn poll(app: &mut App) {
     rx3_controls::refresh_fx(app);
@@ -2844,11 +2874,8 @@ pub fn poll(app: &mut App) {
             return;
         }
         let midi_ready = midi_server_ready();
-        if !midi_ready {
-            #[cfg(not(feature = "rmx-hid"))]
+        if !midi_ready && !direct_requested() {
             return;
-            #[cfg(feature = "rmx-hid")]
-            if !rmx_hid::requested() { return; }
         }
         start(app, midi_ready);
     }
