@@ -44,8 +44,9 @@ the committed Dependabot configuration schedules weekly Cargo and Actions update
 Build jobs have read-only contents access, Actions use immutable commits, and
 builds use `--locked`. Reports/development artifacts expire after 14 days;
 published release assets are retained separately. Only the fork's gated release
-publication job receives contents-write access. Automation does not change
-repository protection settings.
+publication jobs and the Homebrew pin's promotion job receive contents-write
+access; the dispatched publication may also create a new version tag.
+Automation does not change repository protection settings.
 
 For the downloadable Mac ZIP, see the [checksum and first-launch instructions](MACOS-FIRST-LAUNCH.md).
 
@@ -111,7 +112,8 @@ feature baseline and disclose the tracked test/security findings below.
 After the release pull request passes its checks, merge it to the fork's `main`
 and wait for **Build and package** to finish successfully on that exact merged
 revision. A maintainer then creates and pushes
-the immutable `v<version>` tag at that validated commit. Merging to `main` does not
+the immutable `v<version>` tag at that validated commit, or has **Publish a
+validated release bundle** create it (see below). Merging to `main` does not
 automatically create a tag or publish a release.
 
 The tag starts the same **Build and package** workflow for that exact revision.
@@ -172,6 +174,16 @@ If a tag build cannot acquire a runner, maintainers can run **Publish a
 validated release bundle** from the default branch with the existing tag. It
 requires a complete, successful `main` build for that exact tagged commit and
 verifies the bundle before making the release public.
+
+From 0.9.21, a maintainer without a local Git client can tick **create_tag**
+when running that workflow on the default branch with the new version tag. It
+tags the current head of `main` only if its `VERSION` matches the tag, the tag
+does not exist yet and that commit has a complete, successful `main` build;
+then it publishes from that build's verified bundle in the same job. A tag made
+with the workflow's own token starts no tag build, so this path does not repeat
+the application suite and advisory audit that the `main` build already ran.
+Afterwards, run **Pin Homebrew to the published release**, or let the next
+`main` build update the formula.
 
 `packaging/prepare_release.py` validates the notes, complete archive/checksum set,
 and each archive's manifest, source revision, runtime/file hashes and target,
