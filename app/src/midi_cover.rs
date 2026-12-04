@@ -150,6 +150,7 @@ struct Summary {
     rows: usize,
     unassigned: usize,
     reserved_indicators: usize,
+    unnamed_controls: usize,
     inputs: Counts,
     outputs: Counts,
     settings: Counts,
@@ -236,8 +237,10 @@ fn inspect_csv(file: &Path, csv: midi_csv::CsvFile, mut out: impl Write) -> io::
     settings.write(&mut out, "Device settings")?;
     let reserved_indicators = csv.lines.iter().filter(|l| l.row.is_none() && midi_csv::reserved_indicator(&l.raw)).count();
     if reserved_indicators > 0 { writeln!(out, "Reserved output slots without a function: {reserved_indicators}")?; }
+    let unnamed_controls = csv.lines.iter().filter(|l| l.row.is_none() && midi_csv::unnamed_control(&l.raw)).count();
+    if unnamed_controls > 0 { writeln!(out, "Controls without a name, not bound: {unnamed_controls}")?; }
     out.flush()?;
-    Ok(Summary { file: file.into(), device: csv.device, rows, unassigned, reserved_indicators, inputs, outputs, settings, unsupported_rows })
+    Ok(Summary { file: file.into(), device: csv.device, rows, unassigned, reserved_indicators, unnamed_controls, inputs, outputs, settings, unsupported_rows })
 }
 
 #[cfg(test)]
@@ -260,6 +263,17 @@ mod tests {
             let err = midi_csv::parse_mapping(format!("@file,1,DDJ-FLX6\n{invalid}").as_bytes()).err().unwrap();
             assert!(err.to_string().contains("line 2"));
         }
+    }
+
+    #[test]
+    fn controls_without_a_name_are_counted_and_not_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controller.csv");
+        std::fs::write(&path, "@file,1,Test\r\n,Example,Button,9001,0,1,2,3,,,,,,,\r\n").unwrap();
+        let mut result = Vec::new();
+        let summary = inspect(&path, &mut result).unwrap();
+        assert_eq!((summary.unnamed_controls, summary.rows, summary.inputs.supported), (1, 0, 0));
+        assert!(String::from_utf8(result).unwrap().contains("Controls without a name, not bound: 1"));
     }
 
     #[test]
