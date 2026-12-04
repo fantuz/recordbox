@@ -270,6 +270,29 @@ fn decks_drawable_for_transport(decks_visible: bool, minimized: Option<bool>) ->
     decks_visible && minimized != Some(true)
 }
 
+/// Names the OpenGL driver that draws the window, on stderr: playback memory depends on it.
+/// NVIDIA's Windows OpenGL driver keeps memory for every frame drawn (#97), and
+/// packaging/memory_growth.py reports this line with its measurement.
+fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
+    use eframe::glow::{self, HasContext};
+    let Some(gl) = cc.gl.as_ref() else { return };
+    // SAFETY: eframe makes the context current before it creates the app, and these three
+    // queries (OpenGL 1.1) only read strings, as egui_glow's own Painter::new does.
+    let (version, vendor, renderer) = unsafe {
+        (gl.get_parameter_string(glow::VERSION), gl.get_parameter_string(glow::VENDOR), gl.get_parameter_string(glow::RENDERER))
+    };
+    eprintln!("renderer: OpenGL {version} | {vendor} | {renderer}");
+}
+
+/// The recorder's next frame, asked for after the transport has scheduled its own (#97).
+fn request_rec_redraw(ctx: &egui::Context, frames: ui_rec::RecFrames, transport_running: bool, minimized: Option<bool>) {
+    if let Some(delay) = ui_rec::redraw_after(frames, transport_running, minimized == Some(true)) {
+        // egui shortens nonzero delays by predicted_dt (see App::repaint_playback): add it
+        // back so 36 ms stays 36 ms.
+        ctx.request_repaint_after_secs(delay + ctx.input(|i| i.predicted_dt));
+    }
+}
+
 fn main_fullscreen(ctx: &egui::Context) -> bool {
     #[cfg(target_os = "linux")]
     if let Some(fullscreen) = x11_fullscreen::main_fullscreen(ctx) {
@@ -564,13 +587,16 @@ impl eframe::App for Gui {
         // A minimized root has no visible deck animation. Keep transport housekeeping on the
         // existing hidden-deck cadence instead of rendering waveforms at playback speed while
         // the detached library (or another application) is in front.
-        let decks_drawable =
-            decks_drawable_for_transport(decks_visible, ctx.input(|i| i.viewport().minimized));
+        let minimized = ctx.input(|i| i.viewport().minimized);
+        let decks_drawable = decks_drawable_for_transport(decks_visible, minimized);
         let (transport_running, playback_redraw_fps) = app.update_transport(ctx, decks_drawable);
         // Playback already schedules its own frames. Reuse its transport check for meter decay.
         if let Some(delay) = meter_redraw.filter(|_| !transport_running) {
             ctx.request_repaint_after_secs(delay);
         }
+        // The recorder's meter and standby follow the same rule, so the playback frame cap holds
+        // while the REC panel shows a level (#97).
+        request_rec_redraw(ctx, app.rec.frames, transport_running, minimized);
         // Preferences rows of other files' features take effect (prefs_bridge.rs).
         if app.dialogs.prefs_open || app.ctx.cumulative_pass_nr() < 3 {
             app.prefs_bridge();
@@ -1078,6 +1104,37 @@ mod launch_tests {
         assert!(!decks_drawable_for_transport(false, Some(false)));
     }
 
+    /// The repaint delay egui reports after one frame that runs `request` (#97).
+    fn repaint_delay_after(request: impl FnMut(&super::egui::Context)) -> std::time::Duration {
+        use super::egui;
+        let ctx = egui::Context::default();
+        // A new context draws its first frames at once; let it settle.
+        for _ in 0..3 {
+            let _ = ctx.run(egui::RawInput::default(), |_| {});
+        }
+        let raw = egui::RawInput { predicted_dt: 1.0 / 60.0, ..Default::default() };
+        ctx.run(raw, request).viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    #[test]
+    fn the_recorder_keeps_its_36_ms_and_leaves_running_decks_to_the_frame_cap() {
+        use super::{request_rec_redraw, ui_rec::{RecFrames, HIDDEN_PERIOD_S, METER_PERIOD_S}};
+        use std::time::Duration;
+        let meter = RecFrames { busy: false, meter: true };
+        let busy = RecFrames { busy: true, meter: false };
+        assert_eq!(repaint_delay_after(|_| {}), Duration::MAX);
+        // Stopped transport: the meter's own 36 ms, not 36 ms less egui's predicted_dt (~20 ms).
+        let idle = repaint_delay_after(|ctx| request_rec_redraw(ctx, meter, false, Some(false)));
+        assert!((idle.as_secs_f32() - METER_PERIOD_S).abs() < 0.001, "{idle:?}");
+        let hidden = repaint_delay_after(|ctx| request_rec_redraw(ctx, busy, false, Some(true)));
+        assert!((hidden.as_secs_f32() - HIDDEN_PERIOD_S).abs() < 0.001, "{hidden:?}");
+        // Running transport: no recorder frames ahead of the playback cap, shown or minimized.
+        for minimized in [None, Some(false), Some(true)] {
+            let delay = repaint_delay_after(|ctx| request_rec_redraw(ctx, meter, true, minimized));
+            assert_eq!(delay, Duration::MAX, "minimized {minimized:?}");
+        }
+    }
+
     #[test]
     fn redocking_defers_size_constraints_until_the_window_manager_restores_the_player() {
         use super::{egui, restore_docked_size, DetachedLibrary, MAIN_MIN_SIZE};
@@ -1261,6 +1318,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native("recordbox", options, Box::new(move |cc| {
         #[cfg(target_os = "linux")]
         x11_fullscreen::install(cc);
+        log_gl_driver(cc);
         let app = App::new(cc, screenshot, deck_options);
         if bench_on() {
             eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
