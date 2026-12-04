@@ -34,6 +34,8 @@ A click approves only the providers the prompt showed, by exact package identity
 
 A Radeon on a driver the Vega guard holds is skipped, but doesn't pause GPU work while an Intel or NVIDIA GPU can still be tried. The pause applies only when no other device passes, as in the Radeon DirectML build.
 
+**A lost device.** If Windows reports during separation that the chosen GPU was removed, hung, reset or hit an internal driver error, recordbox pauses GPU separation for the rest of the session and names the device and the cause. Otherwise every later track would fail on the same device first. Manual CPU separation stays available, and the next start tries the GPU again.
+
 ## Requirements
 
 - Windows 11 24H2 (build 26100) or later, for the Windows ML execution-provider catalog. On older Windows the build is designed to fall back to DirectML (Radeon) or the CPU; that is not tested yet.
@@ -64,6 +66,7 @@ Making a provider ready can download it from Microsoft. recordbox never does tha
 - **The question.** The app asks: **Download from Microsoft**, **Not now** or **Don't ask again**.
 - **Approval is one-off.** **Download from Microsoft** approves exactly the providers listed, once. No saved setting allows later downloads, so a provider that appears later is asked about again.
 - **After a download.** It runs in the background, and the provider is used from the next start.
+- **Partial installs.** If only some approved providers install, the message names each one and why the others failed. A provider that failed for a reason that may pass, such as a network error, stays listed for **Download now**. One that is no longer certified, or no longer offered with the approved identity, is dropped.
 - **Preferences.** **Preferences → Extensions → STEMS** lists pending providers. **Download now** fetches them. **Don't ask again** / **Ask again from next start** switch the prompt off or on.
 
 A provider that is installed but not yet attached to recordbox needs no download, so the device check attaches it without asking.
