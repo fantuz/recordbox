@@ -16,6 +16,8 @@ directml = ["dep:ort", "dep:onnx-rs", "dep:bumpalo", "dep:windows"]
 winml = ["directml"]
 cuda12 = ["candle-core/cuda", "candle-nn/cuda", "dep:windows"]
 vulkan = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+# Experimental direct input for the original Hercules DJ Console Rmx.
+rmx-hid = ["dep:hidapi"]
 
 [dependencies]
 eframe = "0.31.1"
@@ -61,6 +63,9 @@ arboard = { version = "3", default-features = false }
 zip = { version = "9.7.1", default-features = false, features = ["deflate-flate2"] }
 egui_extras = { version = "0.31.1", default-features = false, features = ["svg"] }
 md-5 = "0.10.6"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+hidapi = { version = "=2.6.7", default-features = false, features = ["linux-native-basic-udev", "macos-shared-device", "windows-native"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
