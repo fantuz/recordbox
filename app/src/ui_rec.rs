@@ -208,6 +208,43 @@ pub struct RecUi {
     /// A recording dragged from the Recordings list that is not in the collection yet: it is
     /// imported, and the drag carries it once it is there.
     drag_file: Option<String>,
+    /// What this frame's `poll_rec` needs further frames for (`redraw_after`).
+    pub frames: RecFrames,
+}
+
+/// What the recorder needs frames for. `poll_rec` decides it; the frame loop turns it into a
+/// repaint request once the transport's own frame schedule is known (`redraw_after`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RecFrames {
+    /// A recording or the REC standby must be serviced: the writer's end, free space, the
+    /// level threshold, the blinking button.
+    pub busy: bool,
+    /// The level indicator is in use and still moving.
+    pub meter: bool,
+}
+
+/// The level indicator reads the recorder every 36 ms (`poll_rec`).
+pub const METER_PERIOD_S: f32 = 0.036;
+/// A minimized window draws nothing. A recording is still serviced at the transport's own
+/// cadence for decks that cannot be seen (`App::update_transport`).
+pub const HIDDEN_PERIOD_S: f32 = 0.25;
+
+/// How soon the recorder needs another frame, in seconds; `None` when it needs none of its own.
+///
+/// Running decks already schedule frames: at the playback frame cap, or every 250 ms while the
+/// decks cannot be seen. That is often enough for the meter, whose fall scales with the time
+/// between readings, and for a recording, whose one-second pre-roll covers the REC standby. So
+/// the recorder asks for no frames of its own then. Its own 36 ms request used to override the
+/// cap: egui shortens a nonzero delay by `predicted_dt`, so 36 ms became about 20 ms, and
+/// 15 fps playback drew about 60 frames a second whenever the REC panel showed a level (#97).
+pub fn redraw_after(frames: RecFrames, transport_running: bool, minimized: bool) -> Option<f32> {
+    if transport_running {
+        None
+    } else if minimized {
+        frames.busy.then_some(HIDDEN_PERIOD_S)
+    } else {
+        (frames.busy || frames.meter).then_some(METER_PERIOD_S)
+    }
 }
 
 impl RecUi {
@@ -426,6 +463,7 @@ impl App {
     /// Once per frame: the level and the trigger, the three-hour limit, the on-air log, and
     /// the steps after a recording.
     pub fn poll_rec(&mut self) {
+        self.rec.frames = RecFrames::default();
         if self.rec.saving_on_quit.is_some() {
             return;
         }
@@ -508,9 +546,11 @@ impl App {
                 }
             }
         }
-        if self.rec.session.is_some() || self.rec.armed || self.rec.shown_db.iter().any(|d| *d > -100.0) {
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(36));
-        }
+        // The frame loop asks for the next frame once it knows the transport's (`redraw_after`).
+        self.rec.frames = RecFrames {
+            busy: self.rec.session.is_some() || self.rec.armed,
+            meter: self.rec.shown_db.iter().any(|d| *d > -100.0),
+        };
         self.rec_post();
     }
 
@@ -1904,6 +1944,41 @@ mod tests {
         // Settings files from before recording existed still load.
         let old: RecPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(old.silence_db, -38.0);
+    }
+
+    const METER: RecFrames = RecFrames { busy: false, meter: true };
+    const BUSY: RecFrames = RecFrames { busy: true, meter: false };
+    const BOTH: RecFrames = RecFrames { busy: true, meter: true };
+
+    #[test]
+    fn running_decks_keep_the_playback_frame_cap_while_the_recorder_shows_a_level() {
+        // #97: the recorder's own 36 ms request (about 20 ms after egui's predicted_dt) ran ahead
+        // of the 15/30/40 fps playback cap, visible or minimized, recording or not.
+        for frames in [METER, BUSY, BOTH, RecFrames::default()] {
+            for minimized in [false, true] {
+                assert_eq!(redraw_after(frames, true, minimized), None, "{frames:?}, minimized {minimized}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stopped_transport_leaves_the_recorder_its_own_frames() {
+        // The meter falls and the standby blinks at the meter's own rate.
+        assert_eq!(redraw_after(METER, false, false), Some(METER_PERIOD_S));
+        assert_eq!(redraw_after(BUSY, false, false), Some(METER_PERIOD_S));
+        assert_eq!(redraw_after(BOTH, false, false), Some(METER_PERIOD_S));
+        // A silent, idle recorder asks for nothing: the app stays idle.
+        assert_eq!(redraw_after(RecFrames::default(), false, false), None);
+    }
+
+    #[test]
+    fn a_minimized_window_services_a_recording_without_drawing_the_meter() {
+        assert_eq!(redraw_after(METER, false, true), None);
+        assert_eq!(redraw_after(BUSY, false, true), Some(HIDDEN_PERIOD_S));
+        assert_eq!(redraw_after(BOTH, false, true), Some(HIDDEN_PERIOD_S));
+        // The standby still starts within its pre-roll, so no sound before the trigger is lost.
+        let hidden = std::time::Duration::from_secs_f32(HIDDEN_PERIOD_S);
+        assert!(hidden < std::time::Duration::from_millis(rec::PREROLL_MS));
     }
 
     #[test]
