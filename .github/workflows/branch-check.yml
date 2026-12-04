@@ -68,7 +68,9 @@ jobs:
           shared-key: branch-check-linux-1.100.0
           cache-on-failure: true
       - name: Compile everything and run the changed tests
-        run: cargo test --manifest-path app/Cargo.toml --locked -- audio::output_error_tests:: midi::browser_transport_tests::transport_feedback stems::provider_downloads::tests::
+        # A block scalar keeps YAML from reading the "tests:: " filters as mapping keys.
+        run: |
+          cargo test --manifest-path app/Cargo.toml --locked -- audio::output_error_tests:: midi::browser_transport_tests::transport_feedback stems::provider_downloads::tests::
 
   windows:
     name: Windows compile (Windows ML and ASIO) and focused tests
@@ -150,4 +152,5 @@ jobs:
           shared-key: branch-check-macos-1.100.0
           cache-on-failure: true
       - name: Compile everything and run the changed tests
-        run: cargo test --manifest-path app/Cargo.toml --locked -- audio::output_error_tests:: midi::browser_transport_tests::transport_feedback
+        run: |
+          cargo test --manifest-path app/Cargo.toml --locked -- audio::output_error_tests:: midi::browser_transport_tests::transport_feedback
