@@ -488,34 +488,34 @@ fn catalog() -> Result<std::sync::MutexGuard<'static, Catalog>> {
 
 /// Download exactly the providers the user approved. Each must still match the approved
 /// package identity (name, version and package family) and still be certified when the
-/// install starts (#87). They are registered on the next start, by `targets`.
-pub(in crate::stems) fn download(approved: &[crate::stems::provider_downloads::Pending]) -> Result<Vec<crate::stems::provider_downloads::Pending>> {
+/// install starts (#87). They are registered on the next start, by `targets`. Every approved
+/// provider gets an outcome, so a partial install names what failed and why (#88); only a
+/// catalog that cannot be read is an error.
+pub(in crate::stems) fn download(approved: &[crate::stems::provider_downloads::Pending]) -> Result<crate::stems::provider_downloads::Outcome> {
+    use crate::stems::provider_downloads::{Failure, Outcome};
     let catalog = catalog()?;
-    let mut done = Vec::new();
-    let mut failures = Vec::new();
+    let mut outcome = Outcome::default();
     for provider in catalog.providers()? {
         let identity = provider.identity();
         if !approved.contains(&identity) {
             continue;
         }
         if !provider.certified {
-            failures.push(format!("{}: no longer certified, not installed", provider.label()));
+            outcome.failed.push(Failure { provider: identity, reason: "no longer certified".into(), retry: false });
             continue;
         }
         match catalog.ensure_ready(&provider) {
-            Ok(()) => done.push(identity),
-            Err(error) => failures.push(format!("{}: {error:#}", provider.label())),
+            Ok(()) => outcome.installed.push(identity),
+            // A network or install failure: Download now tries again, with the same checks.
+            Err(error) => outcome.failed.push(Failure { provider: identity, reason: format!("{error:#}"), retry: true }),
         }
     }
-    for missing in approved.iter().filter(|a| !done.contains(a)) {
-        if !failures.iter().any(|f| f.starts_with(&missing.label())) {
-            failures.push(format!("{}: no longer offered with the approved identity", missing.label()));
+    for missing in approved {
+        if !outcome.installed.contains(missing) && !outcome.failed.iter().any(|failure| &failure.provider == missing) {
+            outcome.failed.push(Failure { provider: missing.clone(), reason: "no longer offered with the approved identity".into(), retry: false });
         }
     }
-    if done.is_empty() && !failures.is_empty() {
-        bail!("{}", failures.join("; "));
-    }
-    Ok(done)
+    Ok(outcome)
 }
 static REGISTERED: std::sync::Mutex<Vec<ort::ep::ExecutionProviderLibrary>> = std::sync::Mutex::new(Vec::new());
 /// One line per catalog provider from the last device check, for --stems-device.

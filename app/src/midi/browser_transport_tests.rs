@@ -73,6 +73,32 @@ fn transport_feedback_follows_held_preview_playback_and_track_end() {
 }
 
 #[test]
+fn transport_feedback_never_waits_for_a_busy_deck() {
+    let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+    let (hub, _) = Hub::new(decks, PathBuf::new(), true);
+    let dev = opus();
+    hub.devices.lock().push(dev.clone());
+    hub.snap.lock().count = 4;
+    hub.decks[0].lock().audio = Some(Arc::new(crate::audio::Decoded {
+        sr: 1000, samples: vec![0.0; 2000], raw_frames: 1000, damaged: 0, truncated: false,
+    }));
+    // The audio callback is rendering deck 1 (#60): feedback skips it instead of waiting.
+    let held = hub.decks[0].lock();
+    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+    let worker = Arc::clone(&hub);
+    std::thread::spawn(move || {
+        worker.transport_leds(0);
+        worker.engine_outputs();
+        let _ = done_tx.send(());
+    });
+    assert!(done_rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(), "feedback waited for the deck lock");
+    drop(held);
+    hub.transport_leds(0);
+    assert_eq!(dev.leds.lock()[&(registry().tag("PlayPause"), 1)], Led::BlinkMs(1000));
+    assert_eq!(dev.leds.lock()[&(registry().tag("Cue"), 1)], Led::On);
+}
+
+#[test]
 fn browser_packets_follow_filtered_rows_tree_and_folder_focus() {
     const TEST: &str = "midi::browser_transport_tests::browser_packets_follow_filtered_rows_tree_and_folder_focus";
     const PROFILE: &str = "RECORDBOX_MIDI_BROWSER_TEST_PROFILE";

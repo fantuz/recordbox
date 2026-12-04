@@ -34,6 +34,25 @@ impl Pending {
     }
 }
 
+/// A provider an approved download did not install, and why (#88).
+#[allow(dead_code)] // Constructed by the Windows ML build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub provider: Pending,
+    pub reason: String,
+    /// An install or network failure that Download now may retry. A provider that is no longer
+    /// certified, or no longer offered with the approved identity, is not retried.
+    pub retry: bool,
+}
+
+/// What one approved download did with each provider (#88).
+#[allow(dead_code)] // Constructed by the Windows ML build.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    pub installed: Vec<Pending>,
+    pub failed: Vec<Failure>,
+}
+
 /// Providers the last device check skipped because they need a download.
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 /// Outcome of the last background download, for the interface.
@@ -94,12 +113,10 @@ pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<Pending>) {
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("stems-winml-download".into()).spawn(move || {
             let message = match super::directml::download_providers(&names) {
-                Ok(done) if !done.is_empty() => {
-                    lock(&PENDING).retain(|p| !done.contains(p));
-                    let labels: Vec<String> = done.iter().map(Pending::label).collect();
-                    format!("Downloaded {}. Restart recordbox to use it for STEMS.", labels.join(", "))
+                Ok(outcome) => {
+                    settle(&mut lock(&PENDING), &outcome);
+                    report(&outcome)
                 }
-                Ok(_) => "Nothing was downloaded.".into(),
                 Err(error) => format!("Download failed: {error:#}"),
             };
             finish(message);
@@ -114,6 +131,35 @@ pub fn start_download(ctx: &eframe::egui::Context, shown: Vec<Pending>) {
         let _ = (ctx, names);
         finish("Windows ML downloads are only available in the Windows ML build.".into());
     }
+}
+
+/// Forget the providers a download installed or can never install; failures worth retrying
+/// stay listed for Download now (#88).
+#[allow(dead_code)] // Only the Windows ML build downloads.
+fn settle(pending: &mut Vec<Pending>, outcome: &Outcome) {
+    pending.retain(|p| !outcome.installed.contains(p) && !outcome.failed.iter().any(|f| &f.provider == p && !f.retry));
+}
+
+/// The status line after a download: every provider's outcome, with the reason for each failure.
+#[allow(dead_code)] // Only the Windows ML build downloads.
+fn report(outcome: &Outcome) -> String {
+    let mut parts = Vec::new();
+    if !outcome.installed.is_empty() {
+        let labels: Vec<String> = outcome.installed.iter().map(Pending::label).collect();
+        parts.push(format!("Downloaded {}. Restart recordbox to use it for STEMS.", labels.join(", ")));
+    }
+    if !outcome.failed.is_empty() {
+        let reasons: Vec<String> = outcome.failed.iter().map(|f| format!("{} ({})", f.provider.label(), f.reason)).collect();
+        let lead = if outcome.installed.is_empty() { "Download failed" } else { "Not installed" };
+        parts.push(format!("{lead}: {}.", reasons.join("; ")));
+        if outcome.failed.iter().any(|f| f.retry) {
+            parts.push("Download now tries again.".into());
+        }
+    }
+    if parts.is_empty() {
+        return "Nothing was downloaded.".into();
+    }
+    parts.join(" ")
 }
 
 /// The providers a click approves: those the user saw that are still pending.
@@ -158,6 +204,30 @@ mod tests {
         assert_eq!(approved(vec![migraphx.clone(), p("Gone", "1", "z"), impostor.clone()], &now), [migraphx]);
         assert!(approved(vec![impostor], &now).is_empty());
         lock(&PENDING).clear();
+    }
+
+    #[test]
+    fn partial_installs_report_every_provider_and_keep_retryable_failures() {
+        let p = |name: &str| Pending { name: name.into(), version: "1".into(), package_family: format!("{name}_x") };
+        let (installed, flaky, withdrawn) = (p("MIGraphX"), p("OpenVINO"), p("TensorRT"));
+        let mut pending = vec![installed.clone(), flaky.clone(), withdrawn.clone()];
+        let outcome = Outcome {
+            installed: vec![installed],
+            failed: vec![
+                Failure { provider: flaky.clone(), reason: "network timeout".into(), retry: true },
+                Failure { provider: withdrawn, reason: "no longer certified".into(), retry: false },
+            ],
+        };
+        // The retryable failure stays listed for Download now; the others leave the list.
+        settle(&mut pending, &outcome);
+        assert_eq!(pending, [flaky]);
+        let message = report(&outcome);
+        assert!(message.starts_with("Downloaded MIGraphX 1. Restart recordbox"), "{message}");
+        assert!(message.contains("Not installed: OpenVINO 1 (network timeout); TensorRT 1 (no longer certified)."), "{message}");
+        assert!(message.ends_with("Download now tries again."), "{message}");
+        let failed_only = Outcome { installed: Vec::new(), failed: vec![outcome.failed[1].clone()] };
+        assert_eq!(report(&failed_only), "Download failed: TensorRT 1 (no longer certified).");
+        assert_eq!(report(&Outcome::default()), "Nothing was downloaded.");
     }
 }
 

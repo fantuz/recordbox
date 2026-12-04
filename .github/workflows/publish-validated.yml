@@ -4,9 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing stable version tag on main
+        description: Stable version tag on main, such as v0.9.21 (it must exist unless create_tag is set)
         required: true
         type: string
+      create_tag:
+        description: Create the tag at the head of main first, for maintainers without Git
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -30,6 +34,39 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Create the tag at the validated head of main
+        if: inputs.create_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD_BOX_RELEASE_TAG: ${{ inputs.tag }}
+          PYTHONPATH: packaging
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+
+          from publish_release import GitHub, stable_version
+          from select_release_build import select_build
+
+          tag = os.environ['RECORD_BOX_RELEASE_TAG']
+          stable_version(tag)
+          commit = os.environ['GITHUB_SHA']
+          repository = os.environ['GITHUB_REPOSITORY']
+          version = subprocess.check_output(['git', 'show', f'{commit}:VERSION'], text=True).strip()
+          if tag != f'v{version}':
+              raise SystemExit(f'{tag} does not match VERSION {version} at the head of main.')
+          # Tags are never moved: an existing one is published as it is, without create_tag.
+          if subprocess.run(['git', 'rev-parse', '--verify', '--quiet', f'refs/tags/{tag}'],
+                            capture_output=True).returncode == 0:
+              raise SystemExit(f'{tag} already exists. Run the workflow again without create_tag.')
+          github = GitHub(os.environ['GH_TOKEN'])
+          if not select_build(lambda path: github.api('GET', path), repository, commit, tag, version):
+              raise SystemExit('The head of main has no complete, successful main build yet.')
+          # A tag made with this token starts no tag build, so this job alone publishes the release.
+          github.api('POST', f'/repos/{repository}/git/refs', {'ref': f'refs/tags/{tag}', 'sha': commit})
+          subprocess.run(['git', 'tag', tag, commit], check=True)
+          print(f'Created {tag} at {commit}.')
+          PY
       - name: Find the successful main build for the tagged commit
         id: validated
         env:

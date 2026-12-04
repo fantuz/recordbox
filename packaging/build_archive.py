@@ -26,6 +26,8 @@ class PackageError(ValueError):
 MACOS_ENTRYPOINT = "Contents/MacOS/recordbox"
 MACOS_SEAL = "Contents/_CodeSignature/CodeResources"
 GITHUB_RELEASE_BODY_LIMIT = 125_000
+# SHA-256 of the GPLv3 text that gnu.org publishes, which an ASIO archive carries.
+GPL3_SHA256 = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 MACOS_SIGNATURE_FILES = frozenset({MACOS_ENTRYPOINT, MACOS_SEAL})
 UNSIGNED_DISTRIBUTION = {"signing_performed": False, "notarization_performed": False}
 MACOS_AD_HOC_DISTRIBUTION = {
@@ -51,6 +53,11 @@ def has_directml(version):
     return version_tuple(re.split(r"[-+]", version, maxsplit=1)[0]) >= (0, 5, 6)
 
 
+def has_windows_arm64_and_asio(version):
+    # From 0.9.21 the Windows on Arm and ASIO builds are release archives too.
+    return version_tuple(re.split(r"[-+]", version, maxsplit=1)[0]) >= (0, 9, 21)
+
+
 def release_archives(version):
     targets = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"))
     variants = [(platform, architecture, "") for platform, architecture in targets]
@@ -59,6 +66,8 @@ def release_archives(version):
         variants.append(("windows", "x86_64", "directml"))
     if version_tuple(re.split(r"[-+]", version, maxsplit=1)[0]) >= (0, 6, 0):
         variants.append(("linux", "x86_64", "vulkan"))
+    if has_windows_arm64_and_asio(version):
+        variants.extend((("windows", "arm64", ""), ("windows", "x86_64", "asio")))
     for platform, architecture, variant in variants:
         suffix = f"-{variant}" if variant else ""
         ext = ".tar.gz" if platform == "linux" else ".zip"
@@ -378,13 +387,19 @@ exec "$bundle_dir/bin/recordbox" "$@"
 def build_archive(binary: Path, source_root: Path, output: Path, platform: str, architecture: str, source_commit: str,
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
                   runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
-                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None) -> dict:
+                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
     if macos_ad_hoc_sign and platform != "macos":
         raise PackageError("Ad-hoc bundle signing is only supported on macOS")
     if macos_minimum is not None and (platform != "macos" or not re.fullmatch(r"\d+(?:\.\d+){0,2}", macos_minimum)):
         raise PackageError("A required macOS minimum needs a macOS package and a version such as 11.0")
+    # The ASIO build links Steinberg's ASIO SDK under its GPLv3 option, so its archive carries the
+    # GPLv3 text. It is the standard Windows x64 build plus ASIO outputs, never a STEMS variant.
+    if asio and (platform != "windows" or architecture != "x86_64" or cuda12 or directml is not None or vulkan):
+        raise PackageError("The ASIO package requires a separate standard Windows x86_64 build")
+    if asio and not any(notice.name == "COPYING-GPL-3.0.txt" for notice in runtime_notices or []):
+        raise PackageError("The ASIO package must carry the GPLv3 text as the runtime notice COPYING-GPL-3.0.txt")
     if not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", source_commit):
         raise PackageError("Provide the full Git source commit")
     if not binary.is_file() or binary.is_symlink():
@@ -420,6 +435,8 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         label += "-cuda12"
     elif directml:
         label += "-directml"
+    if asio:
+        label += "-asio"
     bundle_name = "Recordbox.app" if platform == "macos" else label
     archive_name = label + (".tar.gz" if platform == "linux" else ".zip")
     output.mkdir(parents=True, exist_ok=True)
@@ -488,6 +505,8 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             metadata["target"]["stems"] = "cuda12-sm61"
         if vulkan:
             metadata["target"]["stems"] = "vulkan"
+        if asio:
+            metadata["target"]["audio"] = "asio"
         write_file(resources / "runtime-manifest.json", (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode())
         if macos_ad_hoc_sign:
             run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(bundle))
@@ -507,6 +526,7 @@ def main() -> None:
     parser.add_argument("--directml-runtime", type=Path, help="Package Windows Radeon STEMS with the pinned runtime directory")
     parser.add_argument("--cuda12", action="store_true", help="Package the NVIDIA CUDA 12 STEMS variant")
     parser.add_argument("--vulkan", action="store_true", help="Package the experimental Linux Vulkan STEMS build")
+    parser.add_argument("--asio", action="store_true", help="Package the Windows x86_64 build with ASIO outputs (GPLv3: pass COPYING-GPL-3.0.txt as a runtime notice)")
     parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Seal the macOS app bundle with an ad-hoc signature")
     parser.add_argument("--macos-minimum", help="Require the macOS binary's deployment target (e.g. the pinned MACOSX_DEPLOYMENT_TARGET)")
     parser.add_argument("--check-version", action="store_true", help="Validate VERSION and Cargo versions without packaging")
@@ -516,7 +536,7 @@ def main() -> None:
     args = parser.parse_args()
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum):
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio):
         parser.error("--check-version cannot be combined with packaging arguments")
     if not args.check_version and any(value is None for value in packaging):
         parser.error("packaging requires --binary, --output, --platform, --arch and --source-commit")
@@ -527,7 +547,7 @@ def main() -> None:
                 raise PackageError(f"Release tag must be v{version}, received {args.tag!r}")
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum)
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))

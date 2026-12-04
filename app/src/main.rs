@@ -1145,6 +1145,7 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-coverage FILE  Report software support for MIDI inputs and outputs in one mapping CSV and exit.");
         println!("  --midi-coverage-summary FILE [FILE ...]  Compare mapping coverage as JSON without opening any MIDI ports.");
         println!("  --midi-ports          List the available input and output port names.");
+        println!("  --audio-devices       List the audio outputs recordbox can open and exit.");
         println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
         #[cfg(feature = "rmx-hid")]
         println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID (experimental input).\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.");
@@ -1179,6 +1180,22 @@ fn main() -> eframe::Result<()> {
                 return Ok(());
             }
             midi::rmx_hid::request();
+        }
+    }
+    if args.iter().skip(1).any(|arg| arg == "--audio-devices") {
+        // The names Preferences > Audio offers and saves (#61), ASIO drivers included in builds
+        // that have ASIO.
+        match audio::Player::output_devices_within(std::time::Duration::from_secs(10)) {
+            Some(names) => {
+                for name in names {
+                    println!("{name}");
+                }
+                return Ok(());
+            }
+            None => {
+                eprintln!("Listing audio outputs did not finish within 10 seconds.");
+                std::process::exit(1);
+            }
         }
     }
     let timeline = audio::Mp3Timeline::from_args(&args[1..]).unwrap_or_else(|error| {

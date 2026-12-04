@@ -103,6 +103,16 @@ class SelectionTests(unittest.TestCase):
         self.listings[122] = []
         self.assertEqual(self.select()["reuse_run_id"], "123")
 
+    def test_windows_on_arm_and_asio_packages_are_required_from_0_9_21(self):
+        extra = [f"recordbox-windows-arm64-{COMMIT}", f"recordbox-windows-x86_64-asio-{COMMIT}"]
+        rows = [{**copy.deepcopy(self.artifacts[0]), "id": index, "name": name} for index, name in enumerate(extra, 10)]
+        def select():
+            return selector.select_build(self.read, REPOSITORY, COMMIT, "v0.9.21", "0.9.21", now=NOW)
+        self.listings[123] = self.artifacts + rows
+        self.assertEqual(select()["package_ids"], "1,2,3,4,10,11")
+        self.listings[123] = self.artifacts + rows[:1]
+        self.assertIsNone(select())
+
     def test_truncated_listing_uses_native_fallback(self):
         def read(path):
             result = self.read(path)
@@ -135,12 +145,12 @@ class WorkflowGateTests(unittest.TestCase):
 
     def check_gate(self, **changes):
         environment = {**os.environ, "VERSION_CHECK": "success", "TESTS": "success", "AUDIT": "success",
-                       "RELEASE_ASSETS": "success", "PACKAGES": "success", "REUSE_RUN_ID": "",
+                       "RELEASE_ASSETS": "success", "PACKAGES": "success", "WINDOWS_TARGETS": "success", "REUSE_RUN_ID": "",
                        "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v0.5.1", **changes}
         return subprocess.run(["bash", "-e", "-c", self.gate], env=environment, capture_output=True).returncode
 
     def test_both_planned_paths_require_all_other_checks_and_fresh_asset_verification(self):
-        for mode in ({}, {"REUSE_RUN_ID": "123", "PACKAGES": "skipped"}):
+        for mode in ({}, {"REUSE_RUN_ID": "123", "PACKAGES": "skipped", "WINDOWS_TARGETS": "skipped"}):
             self.assertEqual(self.check_gate(**mode), 0)
             for job in ("VERSION_CHECK", "TESTS", "AUDIT", "RELEASE_ASSETS"):
                 for failure in ("failure", "cancelled", "skipped", ""):
@@ -149,6 +159,8 @@ class WorkflowGateTests(unittest.TestCase):
 
     def test_no_blanket_skipped_acceptance_or_unplanned_reuse(self):
         for values in ({"PACKAGES": "skipped"}, {"PACKAGES": "failure"}, {"PACKAGES": "cancelled"},
+                       {"WINDOWS_TARGETS": "skipped"}, {"WINDOWS_TARGETS": "failure"},
+                       {"REUSE_RUN_ID": "123", "PACKAGES": "skipped"},
                        {"REUSE_RUN_ID": "123"}, {"REUSE_RUN_ID": "invalid", "PACKAGES": "skipped"},
                        {"REUSE_RUN_ID": "123", "PACKAGES": "skipped", "GITHUB_EVENT_NAME": "pull_request"},
                        {"REUSE_RUN_ID": "123", "PACKAGES": "skipped", "GITHUB_REF": "refs/heads/main"}):

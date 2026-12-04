@@ -60,6 +60,22 @@ fn use_shared_memory_profile(uma: Option<bool>) -> bool {
     uma.unwrap_or(true)
 }
 
+/// The cause when a Windows ML or DirectML error means the GPU itself was lost (removed, hung,
+/// reset, or its driver failed) rather than one model or operator failing. A Windows ML binding
+/// owns no D3D12 device to ask for a removal reason, so the provider's own message is matched
+/// against the DXGI codes and their wording (#88).
+pub(super) fn lost_device(error: &str) -> Option<&'static str> {
+    const CAUSES: [(&str, &[&str]); 5] = [
+        ("device removed", &["887a0005", "device_removed", "device removed"]),
+        ("device hung", &["887a0006", "device_hung", "device hung"]),
+        ("device reset", &["887a0007", "device_reset", "device reset"]),
+        ("driver internal error", &["887a0020", "driver_internal_error", "driver internal error"]),
+        ("device lost", &["device_lost", "device lost", "fallen off the bus"]),
+    ];
+    let error = error.to_ascii_lowercase();
+    CAUSES.iter().find(|(_, signs)| signs.iter().any(|sign| error.contains(sign))).map(|(cause, _)| *cause)
+}
+
 impl Binding {
     fn open_device(adapter: &IDXGIAdapter1) -> Result<ID3D12Device> {
         let mut d3d: Option<ID3D12Device> = None;
@@ -139,6 +155,22 @@ impl Binding {
         // Exercise the integrated Radeon profile on the headless Windows runner.
         binding.shared_memory = true;
         Ok(binding)
+    }
+
+    /// Hold GPU separation for this session when a Windows ML device reports a confirmed loss
+    /// (#88): queued jobs then stop instead of retrying the failed device, and manual CPU
+    /// separation stays available. The classic DirectML path asks its own D3D12 device in
+    /// `failure_detail`; ordinary model and operator errors keep their fallback.
+    pub(super) fn hold_if_lost(&self, error: &str) {
+        if self.winml_target().is_none() {
+            return;
+        }
+        if let Some(cause) = lost_device(error) {
+            crate::stems::backend::hold_radeon(format!(
+                "GPU separation paused for this session · {} · {cause}. Manual CPU separation is available.",
+                self.name
+            ));
+        }
     }
 
     pub(super) fn failure_detail(&self) -> String {
@@ -576,6 +608,26 @@ mod tests {
         assert!(vega_driver_hold(vega, Some(version + 1)).is_none());
         for other in ["Radeon RX Vega 56", "Radeon Vega 80", "AMD Radeon RX 7800 XT"] {
             assert!(vega_driver_hold(other, Some(version)).is_none());
+        }
+    }
+
+    #[test]
+    fn only_confirmed_device_loss_holds_windows_ml() {
+        for lost in [
+            "Non-zero status code returned while running Conv node. D3D12 call failed with 0x887A0005",
+            "DXGI_ERROR_DEVICE_HUNG",
+            "the GPU has fallen off the bus",
+        ] {
+            assert!(lost_device(lost).is_some(), "{lost}");
+        }
+        assert_eq!(lost_device("HRESULT 0x887A0007"), Some("device reset"));
+        // Model and operator errors keep their ordinary fallback.
+        for ordinary in [
+            "Failed to allocate memory for requested buffer of size 268435456",
+            "Could not find an implementation for GridSample(16) node",
+            "Invalid input name: mix",
+        ] {
+            assert_eq!(lost_device(ordinary), None, "{ordinary}");
         }
     }
 }

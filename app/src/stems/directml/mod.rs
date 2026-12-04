@@ -45,6 +45,10 @@ fn query_tile(adapter: Option<&Binding>) -> i64 {
 fn runtime_error(adapter: Option<&Binding>, stage: &str, error: ort::Error) -> anyhow::Error {
     #[cfg(windows)]
     if let Some(binding) = adapter {
+        // A Windows ML device has no D3D12 device to ask: its own error says whether the GPU
+        // was lost (#88).
+        let error = error.to_string();
+        binding.hold_if_lost(&error);
         return super::DirectMlFailure(format!("{stage}\n{}\n{error}", binding.failure_detail())).into();
     }
     let _ = adapter;

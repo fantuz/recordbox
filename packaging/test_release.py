@@ -61,6 +61,20 @@ class DownloadNotesTests(unittest.TestCase):
                     self.assertIn(f"| Linux x64, experimental, Vulkan + CPU STEMS | [`{name}`]"
                                   f"(https://github.com/test/recordbox/releases/download/v{version}/{name}) |", body)
 
+    def test_windows_on_arm_and_asio_downloads_start_with_0_9_21(self):
+        self.assertEqual(len(list(package.release_archives("0.9.20"))), 8)
+        archives = list(package.release_archives("0.9.21"))
+        self.assertEqual(len(archives), 10)
+        self.assertIn(("windows", "arm64", "", "Recordbox-0.9.21-windows-arm64.zip"), archives)
+        self.assertIn(("windows", "x86_64", "asio", "Recordbox-0.9.21-windows-x86_64-asio.zip"), archives)
+        previous = release.render_release_downloads(self.notes, "test/recordbox", "v0.9.20")
+        self.assertNotIn("Windows on Arm", previous); self.assertNotIn("-asio.zip", previous)
+        body = release.render_release_downloads(self.notes, "test/recordbox", "v0.9.21")
+        base = "https://github.com/test/recordbox/releases/download/v0.9.21"
+        for label, name in (("Windows on Arm", "Recordbox-0.9.21-windows-arm64.zip"),
+                            ("Windows x64, ASIO outputs (GPLv3)", "Recordbox-0.9.21-windows-x86_64-asio.zip")):
+            self.assertIn(f"| {label} | [`{name}`]({base}/{name}) |", body)
+
     def test_radeon_runtime_verification_rejects_a_missing_or_modified_file(self):
         from unittest.mock import patch
         from hashlib import sha256
@@ -174,7 +188,7 @@ def executable(platform, architecture):
                            0, 2, 1, 72, 0, 0) + struct.pack("<II", 0x19, 72) + bytes(64)
     if platform == "windows":
         dos = bytearray(64); dos[:2] = b"MZ"; struct.pack_into("<I", dos, 60, 64)
-        return bytes(dos) + b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 112, 2) + b"\x0b\x02" + bytes(110 + 40)
+        return bytes(dos) + b"PE\0\0" + struct.pack("<HHIIIHH", 0xAA64 if architecture == "arm64" else 0x8664, 1, 0, 0, 0, 112, 2) + b"\x0b\x02" + bytes(110 + 40)
     return (b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0x400000,
             64, 0, 0, 64, 56, 1, 0, 0, 0) + struct.pack("<IIQQQQQQ", 1, 5, 0, 0x400000, 0, 120, 120, 4096))
 
@@ -224,6 +238,14 @@ class ReleaseTests(unittest.TestCase):
     def stage(self, tag="v0.5.0", **kwargs):
         with patch.object(release, "get_commit_log", return_value=self.log):
             return release.prepare_release(self.input, self.output, self.source, self.commit, tag, "fixture-owner/recordbox", **kwargs)
+
+    def test_windows_executables_must_match_the_requested_architecture(self):
+        for architecture, other in (("x86_64", "arm64"), ("arm64", "x86_64")):
+            with self.subTest(architecture=architecture):
+                path = self.root / f"recordbox-{architecture}.exe"; path.write_bytes(executable("windows", architecture))
+                release.verify_machine(path, "windows", architecture)
+                with self.assertRaisesRegex(package.PackageError, "Wrong PE architecture"):
+                    release.verify_machine(path, "windows", other)
 
     def report_path(self, platform="macos", architecture="arm64"):
         return self.smoke / f"smoke-{platform}-{architecture}-{self.commit}" / "smoke.json"

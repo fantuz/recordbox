@@ -119,13 +119,18 @@ impl Preview {
             None => cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("No audio output device"))?,
         };
         let (cfg, config, _) = crate::prefs_ext::stream_config(&dev)?;
-        let rate = config.sample_rate.0;
+        let rate = config.sample_rate;
         let channels = usize::from(config.channels);
         let first = pairs.first(channels)?;
         let error_state = state.clone();
         let stream = crate::audio::build_output_stream(&dev, &config, cfg.sample_format(),
             move |out| render(&mut state.lock(), out, channels, rate, first), |_, _| {},
-            move |error| {
+            move |error: cpal::Error| {
+                // Underruns, a followed change of the default output and a refused real-time
+                // priority leave the preview playing.
+                if matches!(error.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied) {
+                    return;
+                }
                 let mut st = error_state.lock();
                 st.error = Some(format!("Preview output failed: {error}"));
                 st.generation += 1;
@@ -133,7 +138,7 @@ impl Preview {
                 st.playing = false;
                 st.pending = None;
             })?;
-        stream.play()?;
+        stream.play().map_err(crate::audio::output_failure)?;
         Ok(stream)
     }
 

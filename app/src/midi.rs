@@ -1622,6 +1622,27 @@ struct EngineFeedback {
     transport: (Led, Led),
 }
 
+/// What PLAY and CUE feedback needs of a deck, copied under its lock so the preview locks are
+/// taken after the deck lock is released (#60).
+struct TransportView {
+    audio: Option<std::sync::Weak<crate::audio::Decoded>>,
+    seconds: f64,
+    at_end: bool,
+    playing: bool,
+}
+
+impl TransportView {
+    fn of(state: &PlayState) -> Self {
+        let audio = state.audio.as_ref();
+        TransportView {
+            audio: audio.map(Arc::downgrade),
+            seconds: audio.map_or(0.0, |a| state.pos / a.sr.max(1) as f64),
+            at_end: audio.is_some_and(|a| state.pos >= a.frames().saturating_sub(1) as f64),
+            playing: state.playing,
+        }
+    }
+}
+
 impl Preview {
     fn belongs_to(&self, state: &PlayState) -> bool {
         state.audio.as_ref().is_some_and(|a| self.audio.ptr_eq(&Arc::downgrade(a)))
@@ -2460,17 +2481,21 @@ impl Hub {
         }
         let snap = *self.snap.lock();
         Self::send_engine_outputs(&devs, &snap, |n| {
-            let state = self.decks[n].try_lock()?;
-            Some(self.read_engine_feedback(n, &state, &snap))
+            // Copy under the deck lock and work out the lamps after releasing it (#60).
+            let copied = Self::copy_engine_feedback(&*self.decks[n].try_lock()?, &snap, n);
+            Some(self.engine_feedback(n, copied, &snap))
         });
     }
 
-    fn read_engine_feedback(&self, n: usize, state: &PlayState, snap: &Snapshot) -> EngineFeedback {
-        let ui = snap.decks[n];
-        EngineFeedback {
-            deck: feedback::Deck::read(state, ui, snap.rpm45),
-            transport: self.read_transport_leds(n, state, ui),
-        }
+    /// What engine feedback needs of a deck, copied while its lock is held.
+    fn copy_engine_feedback(state: &PlayState, snap: &Snapshot, n: usize) -> (feedback::Deck, TransportView) {
+        (feedback::Deck::read(state, snap.decks[n], snap.rpm45), TransportView::of(state))
+    }
+
+    /// Engine feedback from a copy, worked out after the deck lock is released: the preview
+    /// locks it takes never lengthen the audio callback's wait for the deck (#60).
+    fn engine_feedback(&self, n: usize, (deck, view): (feedback::Deck, TransportView), snap: &Snapshot) -> EngineFeedback {
+        EngineFeedback { deck, transport: self.read_transport_leds(n, &view, snap.decks[n]) }
     }
 
     /// Send transport, jog, meter and status feedback after releasing the deck locks.
@@ -2506,22 +2531,24 @@ impl Hub {
         }
     }
 
-    /// PLAY and CUE feedback from the live transport, including momentary previews.
+    /// PLAY and CUE feedback from the live transport, including momentary previews. A deck the
+    /// audio callback is rendering is not waited for: the next engine refresh sets its lamps
+    /// (#60).
     pub fn transport_leds(&self, n: usize) {
         let snap = *self.snap.lock();
-        let leds = self.read_transport_leds(n, &self.decks[n].lock(), snap.decks[n]);
+        let Some(view) = self.decks[n].try_lock().map(|state| TransportView::of(&state)) else { return };
+        let leds = self.read_transport_leds(n, &view, snap.decks[n]);
         Self::send_transport_leds(&self.devices.lock(), n, usize::from(snap.active), leds);
     }
 
-    fn read_transport_leds(&self, n: usize, state: &PlayState, deck: DeckSnap) -> (Led, Led) {
-        let Some(audio) = state.audio.as_ref() else { return (Led::Off, Led::Off) };
-        let held = |p: &Preview| p.return_frame.is_some() && p.belongs_to(state);
+    fn read_transport_leds(&self, n: usize, view: &TransportView, deck: DeckSnap) -> (Led, Led) {
+        let Some(audio) = view.audio.as_ref() else { return (Led::Off, Led::Off) };
+        let held = |p: &Preview| p.return_frame.is_some() && p.audio.ptr_eq(audio);
         let preview = deck.ui_preview || self.cue_preview[n].lock().as_ref().is_some_and(held)
             || self.hot_preview[n].lock().as_ref().is_some_and(held);
-        let at_cue = (state.pos / audio.sr.max(1) as f64 - deck.cue_point).abs() < 0.01;
-        let at_end = state.pos >= audio.frames().saturating_sub(1) as f64;
-        let play = if state.playing && !preview { Led::On } else { Led::BlinkMs(1000) };
-        let cue = if at_end { Led::Off } else if state.playing || at_cue || preview { Led::On } else { Led::BlinkMs(500) };
+        let at_cue = (view.seconds - deck.cue_point).abs() < 0.01;
+        let play = if view.playing && !preview { Led::On } else { Led::BlinkMs(1000) };
+        let cue = if view.at_end { Led::Off } else if view.playing || at_cue || preview { Led::On } else { Led::BlinkMs(500) };
         (play, cue)
     }
 
@@ -4356,17 +4383,21 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
     }
     let mut ds: [Option<D>; 4] = std::array::from_fn(|_| None);
     Hub::send_engine_outputs(&devs, &snap, |n| {
-        let state = hub.decks[n].try_lock()?;
-        ds[n] = Some(D {
-            loaded: state.audio.is_some(),
-            looping: state.loop_range.is_some(),
-            slip: state.slip,
-            searching: if state.search > 0.0 { 1 } else if state.search < 0.0 { -1 } else { 0 },
-            reverse: state.dk.reverse,
-            stem_on: state.stem_on,
-            rx3: rx3_controls::PadLights::read(app, n as u8, &state),
-        });
-        Some(hub.read_engine_feedback(n, &state, &snap))
+        // Copy under the deck lock and work out the lamps after releasing it (#60).
+        let copied = {
+            let state = hub.decks[n].try_lock()?;
+            ds[n] = Some(D {
+                loaded: state.audio.is_some(),
+                looping: state.loop_range.is_some(),
+                slip: state.slip,
+                searching: if state.search > 0.0 { 1 } else if state.search < 0.0 { -1 } else { 0 },
+                reverse: state.dk.reverse,
+                stem_on: state.stem_on,
+                rx3: rx3_controls::PadLights::read(app, n as u8, &state),
+            });
+            Hub::copy_engine_feedback(&state, &snap, n)
+        };
+        Some(hub.engine_feedback(n, copied, &snap))
     });
     let on = |b: bool| if b { Led::On } else { Led::Off };
     let groove_enabled = app.groove_visible() && !app.deck_options.disable_play;
@@ -4955,7 +4986,7 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
     #[cfg(target_os = "macos")]
     #[test]
     fn a_virtual_controller_plays_a_deck_moves_the_mixer_and_gets_its_leds() {
-        use midir::os::unix::{VirtualInput, VirtualOutput};
+        use midir::ext::{VirtualInput, VirtualOutput};
         let name = format!("recordbox test ctl {}", std::process::id());
         let dir = std::env::temp_dir().join(format!("recordbox-midi-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

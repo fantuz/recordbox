@@ -2287,6 +2287,8 @@ impl App {
         app.reload_library_ext();
         if let Some(e) = app.player.error.clone() {
             app.toast_err(format!("Audio output unavailable: {e}"));
+        } else if let (true, Some(want)) = (app.player.fell_back, app.prefs.audio_device.clone()) {
+            app.toast_err(format!("The chosen audio output \"{want}\" is not connected, so the system's default output plays. Reconnect it, then choose it again in Preferences > Audio."));
         }
         // First start: add original demo loops (like the bundled demo tracks of the original).
         let discovery = app.prefs.import_rekordbox_at_startup.then(crate::rbimport::discovery::discover_installed);
@@ -3409,6 +3411,14 @@ impl App {
     pub fn poll_audio_device(&mut self) {
         if !self.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
             self.audio_retry = None;
+            return;
+        }
+        // The device changed its format under the stream (a sample-rate change, an ASIO driver
+        // reset) but is still there: the chosen output opens again first (#61).
+        if self.player.invalidated.swap(false, std::sync::atomic::Ordering::Relaxed)
+            && self.player.switch_device(self.prefs.audio_device.as_deref()).is_ok() {
+            self.audio_retry = None;
+            self.toast("Audio output restarted after the device changed its format.");
             return;
         }
         let (last, told) = self.audio_retry.unwrap_or((Instant::now() - std::time::Duration::from_secs(10), false));

@@ -283,6 +283,28 @@ build_archive.main()
         with self.assertRaisesRegex(package.PackageError, "Architecture mismatch"):
             self.build("windows", "x86_64", inspect, runtime_files=[library])
 
+    def test_windows_on_arm_and_asio_archives_have_distinct_names_and_stay_standard_builds(self):
+        windows = lambda architecture: lambda *_: package.BinaryInfo(architecture, {"kernel32.dll": None})
+        result = self.build("windows", "arm64", windows("arm64"))
+        self.assertEqual(Path(result["archive"]).name, "Recordbox-0.1.0-windows-arm64.zip")
+        self.assertNotIn("audio", result["manifest"]["target"])
+        gpl = self.root / "COPYING-GPL-3.0.txt"; gpl.write_text("GPLv3 fixture\n")
+        with self.assertRaisesRegex(package.PackageError, "GPLv3 text"):
+            self.build("windows", "x86_64", windows("x86_64"), asio=True)
+        result = self.build("windows", "x86_64", windows("x86_64"), runtime_notices=[gpl], asio=True)
+        self.assertEqual(Path(result["archive"]).name, "Recordbox-0.1.0-windows-x86_64-asio.zip")
+        self.assertEqual(Path(result["bundle"]).name, "Recordbox-0.1.0-windows-x86_64-asio")
+        self.assertEqual(result["manifest"]["target"]["audio"], "asio")
+        self.assertEqual((Path(result["bundle"]) / "runtime-notices/1-COPYING-GPL-3.0.txt").read_bytes(), gpl.read_bytes())
+        self.assertNotIn("audio", self.build("windows", "x86_64", windows("x86_64"))["manifest"]["target"])
+        for platform, architecture, options in (("windows", "arm64", {}), ("linux", "x86_64", {}),
+                                                ("windows", "x86_64", {"cuda12": True}), ("windows", "x86_64", {"vulkan": True})):
+            with self.subTest(platform=platform, architecture=architecture, options=options), \
+                 self.assertRaisesRegex(package.PackageError, "standard Windows x86_64 build"):
+                self.build(platform, architecture, runtime_notices=[gpl], asio=True, **options)
+        self.assertFalse(any(variant == "asio" or platform == "windows" and architecture == "arm64"
+                             for platform, architecture, variant, _ in package.release_archives("0.9.20")))
+
     def test_linux_tar_launcher_modes_runtime_and_abi(self):
         library = self.root / "libcustom.so.1"; library.write_bytes(b"custom native library")
         def inspect(path, _):

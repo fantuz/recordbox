@@ -666,6 +666,12 @@ pub struct Player {
     pub decks: [Arc<Mutex<PlayState>>; 4],
     /// Set by the stream when its device stops working (unplugged, switched off).
     pub lost: Arc<std::sync::atomic::AtomicBool>,
+    /// Set with `lost` when the device is still there but changed its format under the stream
+    /// (a sample-rate change, an ASIO driver reset): the chosen output opens again (#61).
+    pub invalidated: Arc<std::sync::atomic::AtomicBool>,
+    /// The chosen output was missing when the stream last opened, so the system's default
+    /// output plays instead (#61).
+    pub fell_back: bool,
     stream: Option<cpal::Stream>,
     output_enabled: bool,
     buffer_load: Arc<CallbackTiming>,
@@ -790,6 +796,75 @@ pub(crate) struct OutputTiming {
     pub(crate) load_pct: Option<f32>,
 }
 
+/// Prefix of ASIO drivers' names in the output list and in saved preferences (#61).
+#[cfg(all(windows, feature = "asio"))]
+const ASIO_PREFIX: &str = "ASIO: ";
+
+/// The hosts whose outputs Preferences > Audio offers, each with the prefix its outputs' names
+/// carry: the system's own host, then the ASIO drivers in builds that have ASIO (#61).
+fn output_hosts() -> Vec<(cpal::Host, &'static str)> {
+    #[allow(unused_mut)]
+    let mut hosts = vec![(cpal::default_host(), "")];
+    #[cfg(all(windows, feature = "asio"))]
+    match cpal::host_from_id(cpal::HostId::Asio) {
+        Ok(asio) => hosts.push((asio, ASIO_PREFIX)),
+        Err(error) => eprintln!("ASIO is unavailable: {error}"),
+    }
+    hosts
+}
+
+/// The name recordbox shows and saves for an output. CPAL 0.18 replaced `name()`: ALSA keeps
+/// its PCM name (the device id), so saved Linux choices still match; the other hosts give the
+/// description's name (on Windows the endpoint's friendly name, as before).
+pub(crate) fn device_label(device: &cpal::Device) -> Option<String> {
+    use cpal::traits::DeviceTrait;
+    #[cfg(target_os = "linux")]
+    if let Ok(id) = device.id() {
+        return Some(id.id().to_string());
+    }
+    device.description().ok().map(|description| description.name().to_string())
+}
+
+/// The names of every output the hosts offer, as Preferences > Audio lists and saves them.
+/// Blocking: call it from its own thread (see `Player::output_devices_within`).
+pub(crate) fn output_device_names() -> Vec<String> {
+    use cpal::traits::HostTrait;
+    let mut names = Vec::new();
+    for (host, prefix) in output_hosts() {
+        let Ok(devices) = host.output_devices() else { continue };
+        names.extend(devices.filter_map(|device| device_label(&device)).map(|name| format!("{prefix}{name}")));
+    }
+    names
+}
+
+/// The output saved under `want`, on whichever host offers it. Blocking, like
+/// `output_device_names`.
+pub(crate) fn output_device(want: &str) -> Option<cpal::Device> {
+    use cpal::traits::HostTrait;
+    output_hosts().into_iter().find_map(|(host, prefix)| {
+        let name = want.strip_prefix(prefix)?;
+        host.output_devices().ok()?.find(|device| device_label(device).as_deref() == Some(name))
+    })
+}
+
+/// Why an output would not open or start, what to do about it (#61), and CPAL's own detail.
+pub(crate) fn output_failure(error: cpal::Error) -> anyhow::Error {
+    use cpal::ErrorKind as Kind;
+    let advice = match error.kind() {
+        Kind::DeviceBusy => "The output is in use by another application. Close it, or turn off its exclusive mode, then choose the output again in Preferences > Audio.",
+        Kind::DeviceNotAvailable => "The output is not connected. Reconnect it or choose another output in Preferences > Audio.",
+        Kind::PermissionDenied => "The system refused access to the output. Check its privacy and permission settings.",
+        Kind::UnsupportedConfig => "The output does not accept this sample rate, buffer size or format. Choose another in Preferences > Audio.",
+        Kind::HostUnavailable => "The audio system is not running. Start it, then choose the output again in Preferences > Audio.",
+        Kind::ResourceExhausted => "The system ran out of audio resources. Close other audio applications and try again.",
+        _ => return anyhow!("The output could not be opened: {error}"),
+    };
+    match error.message() {
+        Some(detail) => anyhow!("{advice} ({detail})"),
+        None => anyhow!("{advice}"),
+    }
+}
+
 impl Player {
     #[allow(dead_code)]
     pub fn new() -> Player {
@@ -801,21 +876,22 @@ impl Player {
         let decks: [Arc<Mutex<PlayState>>; 4] = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
         let state = decks[0].clone();
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut player = Player { state, decks, lost, stream: None, output_enabled, buffer_load: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
+        let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut player = Player { state, decks, lost, invalidated, fell_back: false, stream: None, output_enabled, buffer_load: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
         if let Err(e) = player.switch_device(device) {
             player.error = Some(e.to_string());
         }
         player
     }
 
-    /// Names of the output devices this Mac offers. Listing devices can block indefinitely on
+    /// Names of the output devices this computer offers, with ASIO drivers in builds that have
+    /// ASIO (#61). Listing devices can block indefinitely on
     /// some systems (seen with a CoreAudio device on the development Mac), so it runs on its
     /// own thread and gives up after `timeout`: None then.
     pub fn output_devices_within(timeout: std::time::Duration) -> Option<Vec<String>> {
         let (tx, rx) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
-            use cpal::traits::{DeviceTrait, HostTrait};
-            let names: Vec<String> = cpal::default_host().output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+            let names = output_device_names();
             let _ = tx.send(names);
         });
         rx.recv_timeout(timeout).ok()
@@ -826,8 +902,7 @@ impl Player {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let want = want.to_string();
         std::thread::spawn(move || {
-            use cpal::traits::{DeviceTrait, HostTrait};
-            let d = cpal::default_host().output_devices().ok().and_then(|mut it| it.find(|d| d.name().map(|n| n == want).unwrap_or(false)));
+            let d = output_device(&want);
             let _ = tx.send(d);
         });
         rx.recv_timeout(timeout).ok().flatten()
@@ -837,10 +912,12 @@ impl Player {
     pub fn switch_device(&mut self, device: Option<&str>) -> Result<()> {
         if !self.output_enabled { return Ok(()); }
         let buffer_load = Arc::default();
-        let (s, rate, requested_buffer_frames) = Self::open_stream(self.decks.clone(), device, self.lost.clone(), Arc::clone(&buffer_load))?;
+        let (s, rate, requested_buffer_frames, fell_back) = Self::open_stream(self.decks.clone(), device, self.lost.clone(), self.invalidated.clone(), Arc::clone(&buffer_load))?;
         self.buffer_load = buffer_load;
         self.requested_buffer_frames = requested_buffer_frames;
+        self.fell_back = fell_back;
         self.lost.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.invalidated.store(false, std::sync::atomic::Ordering::Relaxed);
         self.stream = Some(s);
         self.parked = false;
         self.idle_since = None;
@@ -914,11 +991,15 @@ impl Player {
         })
     }
 
-    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], device: Option<&str>, lost: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>)> {
+    /// Open the named output (None: the system's default) and start it. The last value is true
+    /// when the named output was missing and the default output opened instead.
+    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], device: Option<&str>, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>, bool)> {
         use cpal::traits::{HostTrait, StreamTrait};
         let host = cpal::default_host();
         let named = device.and_then(|want| Self::find_device(want, std::time::Duration::from_secs(3)));
-        // A device that is no longer connected falls back to the default output.
+        // A device that is no longer connected falls back to the default output, and the window
+        // says so (#61).
+        let fell_back = device.is_some() && named.is_none();
         let dev = match named {
             Some(d) => d,
             None => host.default_output_device().ok_or_else(|| anyhow!("no audio output device"))?,
@@ -929,7 +1010,7 @@ impl Player {
             cpal::BufferSize::Fixed(frames) => Some(frames),
             cpal::BufferSize::Default => None,
         };
-        let rate = cfg.sample_rate().0;
+        let rate = cfg.sample_rate();
         let channels = cfg.channels() as usize;
         let activity = Arc::clone(&buffer_load);
         let record_time = move |start: std::time::Instant, samples: usize| {
@@ -945,16 +1026,28 @@ impl Player {
                 render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks));
             });
         };
-        let on_error = move |e| {
-            eprintln!("audio error: {e}");
-            if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+        let on_error = move |e: cpal::Error| match e.kind() {
+            // CPAL 0.18 reports every underrun; printing each one from the audio thread under
+            // load would only add to the next.
+            cpal::ErrorKind::Xrun => {}
+            cpal::ErrorKind::DeviceNotAvailable => {
+                eprintln!("audio error: {e}");
                 lost.store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            // The device is still there with another format (a sample-rate change, an ASIO
+            // driver reset): the stream has to be built again (#61).
+            cpal::ErrorKind::StreamInvalidated => {
+                eprintln!("audio error: {e}");
+                invalidated.store(true, std::sync::atomic::Ordering::Relaxed);
+                lost.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            _ => eprintln!("audio error: {e}"),
         };
         let stream = build_output_stream(&dev, &config, cfg.sample_format(), fill, record_time, on_error)?;
-        stream.play()?;
+        // CPAL 0.18 builds every stream paused, on every host.
+        stream.play().map_err(output_failure)?;
         HP_ACTIVE.store(phones.is_some(), std::sync::atomic::Ordering::Relaxed);
-        Ok((stream, rate, requested_buffer_frames))
+        Ok((stream, rate, requested_buffer_frames, fell_back))
     }
 }
 
@@ -1036,23 +1129,25 @@ pub(crate) fn build_output_stream(
     dev: &cpal::Device, config: &cpal::StreamConfig, format: cpal::SampleFormat,
     mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
-    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
     Ok(match format {
-        cpal::SampleFormat::F32 => dev.build_output_stream(config, move |data: &mut [f32], _| {
+        cpal::SampleFormat::F32 => dev.build_output_stream(*config, move |data: &mut [f32], _| {
             #[cfg(windows)]
             mmcss.register();
             let start = std::time::Instant::now();
             fill_guarded(&mut fill, data, &AUDIO_PANICS, &FX_BYPASSED);
             record_time(start, data.len());
-        }, on_error, None)?,
+        }, on_error, None).map_err(output_failure)?,
         cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, fill, record_time, on_error)?,
         cpal::SampleFormat::U8 => converted_output::<u8>(dev, config, fill, record_time, on_error)?,
         cpal::SampleFormat::I16 => converted_output::<i16>(dev, config, fill, record_time, on_error)?,
         cpal::SampleFormat::U16 => converted_output::<u16>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::I24 => converted_output::<cpal::I24>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::U24 => converted_output::<cpal::U24>(dev, config, fill, record_time, on_error)?,
         cpal::SampleFormat::I32 => converted_output::<i32>(dev, config, fill, record_time, on_error)?,
         cpal::SampleFormat::U32 => converted_output::<u32>(dev, config, fill, record_time, on_error)?,
         cpal::SampleFormat::I64 => converted_output::<i64>(dev, config, fill, record_time, on_error)?,
@@ -1065,13 +1160,13 @@ pub(crate) fn build_output_stream(
 fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device, config: &cpal::StreamConfig, mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
-    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
     let mut scratch = Vec::with_capacity(8192);
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
-    Ok(device.build_output_stream(config, move |data: &mut [T], _| {
+    Ok(device.build_output_stream(*config, move |data: &mut [T], _| {
         #[cfg(windows)]
         mmcss.register();
         let start = std::time::Instant::now();
@@ -1079,7 +1174,7 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         fill_guarded(&mut fill, &mut scratch, &AUDIO_PANICS, &FX_BYPASSED);
         convert_output(data, &scratch);
         record_time(start, data.len());
-    }, on_error, None)?)
+    }, on_error, None).map_err(output_failure)?)
 }
 
 /// Run one output callback's `fill` and keep a panic inside it: the buffer is silenced, the
@@ -3771,5 +3866,31 @@ mod deck_activity_tests {
         activity.publish(1, &deck);
         assert_eq!(activity.reading(1, recent), Some((2.0, false)), "reverse can't take over");
         assert_eq!(activity.reading(0, recent), None, "other decks keep their own record");
+    }
+}
+
+#[cfg(test)]
+mod output_error_tests {
+    use super::output_failure;
+
+    #[test]
+    fn a_busy_output_names_the_cause_and_keeps_the_detail() {
+        let message = output_failure(cpal::Error::with_message(cpal::ErrorKind::DeviceBusy, "AUDCLNT_E_DEVICE_IN_USE")).to_string();
+        assert!(message.starts_with("The output is in use by another application."), "{message}");
+        assert!(message.ends_with(" (AUDCLNT_E_DEVICE_IN_USE)"), "{message}");
+    }
+
+    #[test]
+    fn a_missing_output_points_to_preferences() {
+        let message = output_failure(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable)).to_string();
+        assert_eq!(message, "The output is not connected. Reconnect it or choose another output in Preferences > Audio.");
+    }
+
+    #[test]
+    fn other_failures_keep_what_cpal_said() {
+        let message = output_failure(cpal::Error::with_message(cpal::ErrorKind::BackendError, "code 0x88890004")).to_string();
+        assert_eq!(message, "The output could not be opened: code 0x88890004");
+        let bare = output_failure(cpal::Error::new(cpal::ErrorKind::Other)).to_string();
+        assert_eq!(bare, "The output could not be opened: An error occurred.");
     }
 }
