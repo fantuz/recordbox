@@ -1,0 +1,27 @@
+@file,1,i-Mix Reload
+# Converted by recordbox from the Mixxx mapping "DJ-Tech i-Mix Reload.midi.xml" (DJ-Tech i-Mix Reload).
+# Mixxx mapping authors: vininim. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 14 other script bindings (jog wheels, shift layers, LED scripts).
+
+LoopIn,Loop in,Button,,9007,901F,,,,,,,,Fast;,
+Cue,Cue,Button,,900B,9029,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9011,902F,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,900D,9025,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9013,902B,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9015,901B,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,B041,,,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B043,B042,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B045,B04B,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B047,B051,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B04F,B048,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B04A,,,,,,,,,,,
+EQLow,Low EQ,KnobSlider,,B04D,B052,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B04E,B050,,,,,,,,Fast;,
+SearchFwd,Search forward,Button,,9070,9074,,,,,,,,,
+SearchRev,Search back,Button,,9071,9075,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,9073,9077,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,9072,9076,,,,,,,,,
+BrowseUp,Browse up,Button,9065,,,,,,,,,,,
+BrowseDown,Browse down,Button,9064,,,,,,,,,,,
+Load,Load selected track,Button,,9028,902E,,,,,,,,,

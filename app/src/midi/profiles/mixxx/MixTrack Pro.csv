@@ -1,0 +1,21 @@
+@file,1,MixTrack Pro
+# Converted by recordbox from the Mixxx mapping "Numark Mixtrack Pro.midi.xml" (Numark MixTrack Pro).
+# Mixxx mapping authors: Matteo (matteo@magm3.com), James Ralston, and D. J. Freije (dario2004@gmail.com). Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 10. Not converted: 28 other script bindings (jog wheels, shift layers, LED scripts).
+
+HeadphonesMix,Headphones mix,KnobSlider,B00C,,,,,,,,,,,
+Gain,Gain,KnobSlider,,B01D,B020,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,903B,9042,,,,903B,9042,,,Fast;,
+Cue,Cue,Button,,9033,903C,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9065,9066,,,,9065,9066,,,,
+EQHigh,High EQ,KnobSlider,,B010,B011,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B012,B013,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B014,B015,,,,,,,,Fast;,
+LoopIn,Loop in,Button,,9053,9056,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,9054,9057,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9055,9058,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B008,B009,,,,,,,,Fast;,
+PitchBendUp,Pitch bend up,Button,,9044,9046,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,9043,9045,,,,,,,,,
+MasterTempo,Key lock,Button,,9051,9052,,,,9051,9052,,,,

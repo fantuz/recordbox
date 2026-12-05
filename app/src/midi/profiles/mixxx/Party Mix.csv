@@ -1,0 +1,16 @@
+@file,1,Party Mix
+# Converted by recordbox from the Mixxx mapping "Numark-Party-Mix.midi.xml" (Numark Party Mix).
+# Mixxx mapping authors: olaf. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 18. Not converted: 41 other script bindings (jog wheels, shift layers, LED scripts).
+
+MasterLevel,Master level,KnobSlider,BF0A,,,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,BF0D,,,,,,,,,,,
+HeadphonesVolume,Headphones volume,KnobSlider,BF0C,,,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,BF08,,,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B017,B117,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B01C,B11C,,,,,,,,Fast;,
+Sync,Sync,Button,,9002,9102,,,,,,,,,
+Cue,Cue,Button,,9001,9101,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9000,9100,,,,,,,,Fast;,
+Load,Load selected track,Button,,9F02,9F03,,,,,,,,,

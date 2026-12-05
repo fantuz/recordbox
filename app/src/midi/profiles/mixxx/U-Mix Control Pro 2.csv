@@ -1,0 +1,28 @@
+@file,1,U-Mix Control Pro 2
+# Converted by recordbox from the Mixxx mapping "MixVibes U-Mix Control Pro 2.midi.xml" (MixVibes U-Mix Control Pro 2).
+# Mixxx mapping authors: tomtom (thomas-8). Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 4 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B201,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B207,,,,,,,,,,,
+Gain,Gain,KnobSlider,,B011,B111,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B015,B115,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9010,9110,,,,9010,9110,,,,
+MasterTempo,Key lock,Button,,9007,9107,,,,9007,9107,,,,
+EQHigh,High EQ,KnobSlider,,B012,B112,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B013,B113,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B014,B114,,,,,,,,Fast;,
+Cue,Cue,Button,,9001,9101,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9002,9102,,,,,,,,Fast;,
+Sync,Sync,Button,,9003,9103,,,,,,,,,
+PAD1_HotCue,Hot cue 1,Pad,,9009,9109,,,,9009,9109,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,900A,910A,,,,900A,910A,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,900B,910B,,,,900B,910B,,,Fast;,
+PAD4_HotCue,Hot cue 4,Pad,,900C,910C,,,,900C,910C,,,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,9309,9409,,,,,,,,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,930A,940A,,,,,,,,Fast;,
+PAD3_HotCue+Shift,Delete hot cue 3,Pad,,930B,940B,,,,,,,,Fast;,
+PAD4_HotCue+Shift,Delete hot cue 4,Pad,,930C,940C,,,,,,,,Fast;,
+Browse,Browse,Rotary,B204,,,,,,,,,,Value=0;,
+Load,Load selected track,Button,,9205,9206,,,,,,,,,

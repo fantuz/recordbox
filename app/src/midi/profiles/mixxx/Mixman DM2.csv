@@ -1,0 +1,22 @@
+@file,1,Mixman DM2
+# Converted by recordbox from the Mixxx mapping "Mixman DM2 (Linux).midi.xml" (Mixman DM2 (Linux)).
+# Mixxx mapping authors: Jan Jockusch. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 5 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B002,,,,,,,,,,Fast;,
+BrowseDown,Browse down,Button,9041,,,,,,,,,,,
+BrowseUp,Browse up,Button,9042,,,,,,,,,,,
+Load,Load selected track,Button,,9043,9044,,,,,,,,,
+PlayPause,Play / pause,Button,,9037,9036,,,,B058,B059,,,Fast;,
+Reverse,Reverse,Button,,9014,9024,,,,,,,,,
+Gain,Gain,KnobSlider,,B017,B027,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B016,B026,,,,,,,,Fast;,
+Cue,Cue,Button,,903B,903A,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B015,B025,,,,,,,,Fast;,
+SearchRev,Search back,Button,,903F,9030,,,,,,,,,
+SearchFwd,Search forward,Button,,903E,9031,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,903D,9032,,,,,,,,,
+EQHigh,High EQ,KnobSlider,,B010,B020,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B011,B021,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B012,B022,,,,,,,,Fast;,

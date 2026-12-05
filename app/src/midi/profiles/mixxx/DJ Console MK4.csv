@@ -1,0 +1,20 @@
+@file,1,DJ Console MK4
+# Converted by recordbox from the Mixxx mapping "Hercules DJ Console Mk4.midi.xml" (Hercules DJ Console MK4).
+# Mixxx mapping authors: Dj kork. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 6. Not converted: 29 other script bindings (jog wheels, shift layers, LED scripts).
+
+HeadphonesMix,Headphones mix,KnobSlider,B03D,,,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B034,B039,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B035,B03A,,,,,,,,Fast;,
+SearchFwd,Search forward,Button,,900D,9021,,,,,,,,,
+EQMid,Mid EQ,KnobSlider,,B036,B03B,,,,,,,,Fast;,
+Cue,Cue,Button,,900E,9022,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B037,B03C,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B038,,,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9010,9024,,,,9010,9024,,,,
+SearchRev,Search back,Button,,900C,9020,,,,,,,,,
+Sync,Sync,Button,,9012,9026,,,,,,,,,
+PlayPause,Play / pause,Button,,900F,9023,,,,900F,9023,,,Fast;,
+BrowseUp,Browse up,Button,9029,,,,,,,,,,,
+BrowseDown,Browse down,Button,902A,,,,,,,,,,,

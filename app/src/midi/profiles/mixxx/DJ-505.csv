@@ -1,0 +1,18 @@
+@file,1,DJ-505
+# Converted by recordbox from the Mixxx mapping "Roland_DJ-505.midi.xml" (Roland DJ-505).
+# Mixxx mapping authors: Jan Holthuis. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 64. Not converted: 292 other script bindings (jog wheels, shift layers, LED scripts).
+
+PlayPause,Play / pause,Button,,9000,9100,9200,9300,,,,,,Fast;,
+Cue,Cue,Button,,9001,9101,9201,9301,,,,,,Fast;,
+Sync,Sync,Button,,9002,9102,9202,9302,,,,,,,
+TempoSlider,Tempo,KnobSlider,,B009,B109,B209,B309,,,,,,Fast;,
+MasterTempo,Key lock,Button,,900D,910D,920D,930D,,,,,,,
+LoopHalf,Loop 1/2,Button,,9434,9534,9634,9734,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,9435,9535,9635,9735,,,,,,Fast;,
+LoopIn,Loop in,Button,,9438,9538,9638,9738,,,,,,Fast;,
+LoopOut,Loop out,Button,,9439,9539,9639,9739,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B016,B116,B216,B316,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,901B,911B,921B,931B,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B01C,B11C,B21C,B31C,,,,,,Fast;,

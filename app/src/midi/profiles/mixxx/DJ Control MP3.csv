@@ -1,0 +1,19 @@
+@file,1,DJ Control MP3
+# Converted by recordbox from the Mixxx mapping "Hercules DJ Control MP3.midi.xml" (Hercules DJ Control MP3).
+# Mixxx mapping authors: Vittorio Colao. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 15 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B031,,,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,B008,B002,,,,,,,,Fast;,
+Cue,Cue,Button,,B009,B003,,,,,,,,Fast;,
+SearchRev,Search back,Button,,B00B,B005,,,,,,,,,
+SearchFwd,Search forward,Button,,B00C,B006,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B032,B033,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B02E,B02B,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B02F,B02C,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B030,B02D,,,,,,,,Fast;,
+PitchBendUp,Pitch bend up,Button,,B013,B017,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,B014,B018,,,,,,,,,
+Sync,Sync,Button,,B00A,B004,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,B015,B019,,,,,,,,,

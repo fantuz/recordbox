@@ -1,0 +1,14 @@
+@file,1,N4
+# Converted by recordbox from the Mixxx mapping "Numark N4.midi.xml" (Numark N4).
+# Mixxx mapping authors: Swiftb0y. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 48. Not converted: 204 other script bindings (jog wheels, shift layers, LED scripts).
+
+Load,Load selected track,Button,,9106,9206,9306,9406,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9031,9032,9033,9034,,,,,,,
+Cue,Cue,Button,,9110,9210,9310,9410,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9111,9211,9311,9411,,,,,,Fast;,
+Sync,Sync,Button,,910F,920F,930F,940F,,,,,,,
+MasterTempo,Key lock,Button,,911B,921B,931B,941B,,,,,,,
+CrossFader,Crossfader,KnobSliderHiRes,B007,,,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSliderHiRes,,B008,B00D,B013,B018,,,,,,Fast;,

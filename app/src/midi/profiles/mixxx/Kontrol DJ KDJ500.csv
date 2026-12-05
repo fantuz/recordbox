@@ -1,0 +1,17 @@
+@file,1,Kontrol DJ KDJ500
+# Converted by recordbox from the Mixxx mapping "Kontrol Dj KDJ500.midi.xml" (Kontrol DJ KDJ500).
+# Mixxx mapping authors: bonkhead and dnine. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 4 other script bindings (jog wheels, shift layers, LED scripts).
+
+Cue,Cue,Button,,900E,9024,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9010,9026,,,,,,,,Fast;,
+Load,Load selected track,Button,,9014,9028,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,902C,902E,,,,,,,,,
+Gain,Gain,KnobSlider,,B001,B005,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B002,B006,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B003,B007,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B004,B008,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B009,B00A,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B00B,B00C,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B00D,,,,,,,,,,Fast;,

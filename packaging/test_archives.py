@@ -355,6 +355,13 @@ build_archive.main()
         result = self.build("linux", "x86_64", vulkan=True)
         self.assertEqual(Path(result["archive"]).name, "Recordbox-0.10.0-linux-x86_64.tar.gz")
 
+    def test_mixxx_profile_notices_ship_in_every_archive(self):
+        mixxx = self.source / "app/src/midi/profiles/mixxx"; mixxx.mkdir(parents=True)
+        (mixxx / "NOTICE.md").write_text("Mixxx attributions fixture\n"); (mixxx / "GPL-2.0.txt").write_text("GPL fixture\n")
+        bundle = Path(self.build()["bundle"]) / "Contents/Resources/runtime-notices/Mixxx-controller-profiles"
+        self.assertEqual((bundle / "NOTICE.md").read_text(), "Mixxx attributions fixture\n")
+        self.assertEqual((bundle / "GPL-2.0.txt").read_text(), "GPL fixture\n")
+
     def test_linux_tar_launcher_modes_runtime_and_abi(self):
         library = self.root / "libcustom.so.1"; library.write_bytes(b"custom native library")
         def inspect(path, _):

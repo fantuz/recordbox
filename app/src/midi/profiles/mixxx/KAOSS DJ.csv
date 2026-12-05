@@ -1,0 +1,30 @@
+@file,1,KAOSS DJ
+# Converted by recordbox from the Mixxx mapping "Korg-KAOSS-DJ.midi.xml" (Korg KAOSS DJ).
+# Mixxx mapping authors: Seb Dooris, Fayaaz Ahmed, Lee Arromba, Raphael Quast. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 28 other script bindings (jog wheels, shift layers, LED scripts).
+
+LoopHalf,Loop 1/2,Button,,970F,980F,,,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,9711,9811,,,,,,,,Fast;,
+PAD1_HotCue,Hot cue 1,Pad,,9712,9812,,,,9712,9812,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,9713,9813,,,,9713,9813,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,9714,9814,,,,9714,9814,,,Fast;,
+PitchBendDown,Pitch bend down,Button,,9715,9815,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,9717,9817,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,B617,,,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B718,B818,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9719,9819,,,,9719,9819,,,,
+TempoSlider,Tempo,KnobSlider,,B719,B819,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B71A,B81A,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,971B,981B,,,,971B,981B,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B71B,B81B,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B71C,B81C,,,,,,,,Fast;,
+Sync,Sync,Button,,971D,981D,,,,971D,981D,,,,
+EQLow,Low EQ,KnobSlider,,B71D,B81D,,,,,,,,Fast;,
+Cue,Cue,Button,,971E,981E,,,,971E,981E,,,Fast;,
+LoopIn,Loop in,Button,,9728,9828,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9729,9829,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,972A,982A,,,,,,,,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,972B,982B,,,,,,,,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,972C,982C,,,,,,,,Fast;,
+PAD3_HotCue+Shift,Delete hot cue 3,Pad,,972D,982D,,,,,,,,Fast;,

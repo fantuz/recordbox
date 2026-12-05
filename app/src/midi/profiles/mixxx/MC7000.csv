@@ -1,0 +1,32 @@
+@file,1,MC7000
+# Converted by recordbox from the Mixxx mapping "Denon-MC7000.midi.xml" (Denon MC7000).
+# Mixxx mapping authors: OsZ, JL. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 8. Not converted: 204 other script bindings (jog wheels, shift layers, LED scripts).
+
+EQHigh,High EQ,KnobSlider,,B017,B117,B217,B317,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B018,B118,B218,B318,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B019,B119,B219,B319,,,,,,Fast;,
+CFXParameterCH1,Deck 1 color knob,KnobSlider,B01A,,,,,,,,,,,
+CFXParameterCH2,Deck 2 color knob,KnobSlider,B11A,,,,,,,,,,,
+CFXParameterCH3,Deck 3 color knob,KnobSlider,B21A,,,,,,,,,,,
+CFXParameterCH4,Deck 4 color knob,KnobSlider,B31A,,,,,,,,,,,
+Gain,Gain,KnobSlider,,B016,B116,B216,B316,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B01C,B11C,B21C,B31C,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,BF08,,,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,901B,911B,921B,931B,,901B,911B,921B,931B,,
+PlayPause,Play / pause,Button,,9000,9100,9200,9300,,9000,9100,9200,9300,Fast;,
+Cue,Cue,Button,,9001,9101,9201,9301,,9001,9101,9201,9301,Fast;,
+Sync,Sync,Button,,9002,9102,9202,9302,,9002,9102,9202,9302,,
+Quantize,Quantize,Button,,9447,9547,9647,9747,,9447,9547,9647,9747,,
+AutoLoop,Auto loop,Button,,9432,9532,9632,9732,,,,,,,
+LoopHalf,Loop 1/2,Button,,9434,9534,9634,9734,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,9435,9535,9635,9735,,,,,,Fast;,
+LoopIn,Loop in,Button,,9438,9538,9638,9738,,,,,,Fast;,
+LoopOut,Loop out,Button,,9439,9539,9639,9739,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9433,9533,9633,9733,,,,,,Fast;,
+Browse,Browse,Rotary,BF00,,,,,,,,,,Value=0;,
+Load,Load selected track,Button,,9F02,9F03,9F04,9F05,,,,,,,
+Forward,Open / enter,Button,9F1F,,,,,,,,,,,
+Slip,Slip,Button,,900F,910F,920F,930F,,900F,910F,920F,930F,,
+MasterTempo,Key lock,Button,,900D,910D,920D,930D,,900D,910D,920D,930D,,

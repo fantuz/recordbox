@@ -1,0 +1,14 @@
+@file,1,Discover DJ
+# Converted by recordbox from the Mixxx mapping "Ion Discover DJ.midi.xml" (Ion Discover DJ).
+# Mixxx mapping authors: Rick Prokup. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 10 other script bindings (jog wheels, shift layers, LED scripts).
+
+EQLow,Low EQ,KnobSlider,,B008,B009,,,,,,,,Fast;,
+Reverse,Reverse,Button,,9033,903C,,,,,,,,,
+EQMid,Mid EQ,KnobSlider,,B014,B015,,,,,,,,Fast;,
+Cue,Cue,Button,,903B,9042,,,,,,,,Fast;,
+Sync,Sync,Button,,9040,9047,,,,,,,,,
+PlayPause,Play / pause,Button,,904A,904C,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B010,B011,,,,,,,,Fast;,
+Browse,Browse,Rotary,B01A,,,,,,,,,,Value=0;,

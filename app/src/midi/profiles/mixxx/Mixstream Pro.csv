@@ -1,0 +1,23 @@
+@file,1,Mixstream Pro
+# Converted by recordbox from the Mixxx mapping "Numark-Mixstream-Pro.midi.xml" (Numark Mixstream Pro).
+# Mixxx mapping authors: danielkinahan and ptrex (aka audministrator). Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 4. Not converted: 43 other script bindings (jog wheels, shift layers, LED scripts).
+
+MasterLevel,Master level,KnobSlider,BF0F,,,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,BF09,,,,,,,,,,,
+HeadphonesVolume,Headphones volume,KnobSlider,BF0A,,,,,,,,,,,
+EQHigh,High EQ,KnobSlider,,B004,B104,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B006,B106,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B008,B108,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B003,B103,,,,,,,,Fast;,
+Browse,Browse,Rotary,BF05,,,,,,,,,,Value=0;,
+Forward,Open / enter,Button,9F06,,,,,,,,,,,
+Sync,Sync,Button,,9208,9308,,,,9208,9308,,,,
+Cue,Cue,Button,,9209,9309,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,920A,930A,,,,920A,930A,,,Fast;,
+CFXParameterCH1,Deck 1 color knob,KnobSlider,B00B,,,,,,,,,,,
+CFXParameterCH2,Deck 2 color knob,KnobSlider,B10B,,,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,900D,910D,,,,900D,910D,,,,
+ChannelFader,Channel fader,KnobSlider,,B00E,B10E,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,BF0E,,,,,,,,,,Fast;,

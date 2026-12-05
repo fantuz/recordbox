@@ -1,0 +1,366 @@
+"""Convert Mixxx controller mappings (``*.midi.xml``) into recordbox built-in profiles.
+
+Mixxx (https://mixxx.org) is free software under the GNU General Public License, version 2
+or later. Its controller mappings are part of it, so every profile this tool writes is a
+derivative of a Mixxx file and is distributed under the same licence. Each output file names
+its source file, authors and the Mixxx commit, and the profiles folder carries the GPL text.
+
+Only plain MIDI bindings convert: a Mixxx control bound to a ``[ChannelN] play`` key becomes a
+recordbox ``PlayPause`` row for deck N, and so on. Bindings handled by Mixxx's JavaScript
+(``<script-binding/>``: most jog wheels, shift layers and complex LEDs) have no recordbox
+equivalent and are listed in the profile's comments as not converted.
+
+Usage:
+    python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PROFILES = ROOT / "app/src/midi/profiles"
+OUT = PROFILES / "mixxx"
+MANIFEST = PROFILES / "library.json"
+
+# Deck controls: Mixxx key -> (recordbox function, label, kind). Kinds: B = button, P = pad,
+# K = continuous knob or fader.
+DECK = {
+    "play": ("PlayPause", "Play / pause", "B"),
+    "cue_default": ("Cue", "Cue", "B"),
+    "stop": ("DeckStop", "Stop", "B"),
+    "sync_enabled": ("Sync", "Sync", "B"),
+    "beatsync": ("Sync", "Sync", "B"),
+    "keylock": ("MasterTempo", "Key lock", "B"),
+    "pfl": ("HeadphoneCue", "Headphones cue", "B"),
+    "volume": ("ChannelFader", "Channel fader", "K"),
+    "pregain": ("Gain", "Gain", "K"),
+    "filterLow": ("EQLow", "Low EQ", "K"),
+    "filterMid": ("EQMid", "Mid EQ", "K"),
+    "filterHigh": ("EQHigh", "High EQ", "K"),
+    "rate": ("TempoSlider", "Tempo", "K"),
+    "rate_temp_up": ("PitchBendUp", "Pitch bend up", "B"),
+    "rate_temp_down": ("PitchBendDown", "Pitch bend down", "B"),
+    "fwd": ("SearchFwd", "Search forward", "B"),
+    "back": ("SearchRev", "Search back", "B"),
+    "reverse": ("Reverse", "Reverse", "B"),
+    "slip_enabled": ("Slip", "Slip", "B"),
+    "quantize": ("Quantize", "Quantize", "B"),
+    "LoadSelectedTrack": ("Load", "Load selected track", "B"),
+    "loop_in": ("LoopIn", "Loop in", "B"),
+    "loop_out": ("LoopOut", "Loop out", "B"),
+    "reloop_exit": ("ReloopExit", "Reloop / exit", "B"),
+    "reloop_toggle": ("ReloopExit", "Reloop / exit", "B"),
+    "loop_halve": ("LoopHalf", "Loop 1/2", "B"),
+    "loop_double": ("LoopDouble", "Loop x2", "B"),
+    "beatloop_4_activate": ("4BeatLoop", "4-beat loop", "B"),
+    "beatloop_4_toggle": ("4BeatLoop", "4-beat loop", "B"),
+    "beatloop_activate": ("AutoLoop", "Auto loop", "B"),
+    "start": ("JumpToTrackStart", "Jump to track start", "B"),
+}
+for n in range(1, 9):
+    DECK[f"hotcue_{n}_activate"] = (f"PAD{n}_HotCue", f"Hot cue {n}", "P")
+    DECK[f"hotcue_{n}_clear"] = (f"PAD{n}_HotCue+Shift", f"Delete hot cue {n}", "P")
+
+EQ = {"parameter1": ("EQLow", "Low EQ"), "parameter2": ("EQMid", "Mid EQ"), "parameter3": ("EQHigh", "High EQ")}
+
+# Controls without a deck: (group, key) -> (function, label, kind). R = relative encoder.
+GLOBAL = {
+    ("[Master]", "crossfader"): ("CrossFader", "Crossfader", "K"),
+    ("[Master]", "gain"): ("MasterLevel", "Master level", "K"),
+    ("[Master]", "headGain"): ("HeadphonesVolume", "Headphones volume", "K"),
+    ("[Master]", "headMix"): ("HeadphonesMix", "Headphones mix", "K"),
+    ("[Playlist]", "SelectTrackKnob"): ("Browse", "Browse", "R"),
+    ("[Library]", "MoveVertical"): ("Browse", "Browse", "R"),
+    ("[Playlist]", "SelectNextTrack"): ("BrowseDown", "Browse down", "B"),
+    ("[Playlist]", "SelectPrevTrack"): ("BrowseUp", "Browse up", "B"),
+    ("[Library]", "MoveDown"): ("BrowseDown", "Browse down", "B"),
+    ("[Library]", "MoveUp"): ("BrowseUp", "Browse up", "B"),
+    ("[Library]", "GoToItem"): ("Forward", "Open / enter", "B"),
+}
+
+# Deck outputs: Mixxx key -> recordbox function that lights.
+OUTPUTS = {
+    "play_indicator": "PlayPause", "play": "PlayPause", "cue_indicator": "Cue", "sync_enabled": "Sync",
+    "pfl": "HeadphoneCue", "keylock": "MasterTempo", "slip_enabled": "Slip", "quantize": "Quantize",
+    "reverse": "Reverse",
+}
+for n in range(1, 9):
+    OUTPUTS[f"hotcue_{n}_enabled"] = f"PAD{n}_HotCue"
+    OUTPUTS[f"hotcue_{n}_status"] = f"PAD{n}_HotCue"
+
+FAST = {"PlayPause", "Cue", "TempoSlider", "ChannelFader", "CrossFader", "Gain", "EQLow", "EQMid", "EQHigh",
+        "LoopIn", "LoopOut", "ReloopExit", "4BeatLoop", "LoopHalf", "LoopDouble"}
+GLOBAL_FUNCTIONS = {"CrossFader", "MasterLevel", "HeadphonesVolume", "HeadphonesMix", "Browse", "BrowseUp",
+                    "BrowseDown", "Forward"}
+
+VENDORS = ["Allen and Heath", "American Audio", "Native Instruments", "DJ TechTools", "DJ-Tech", "MixVibes",
+           "M-Audio", "Numark", "Hercules", "Pioneer", "Denon", "Reloop", "Vestax", "Stanton", "Behringer",
+           "Akai", "Korg", "Novation", "Roland", "Gemini", "Ion", "Icon", "Rane", "Traktor"]
+
+# recordbox already has its own profile for these, or reads them another way.
+SKIP_MODELS = re.compile(r"DDJ-200|DDJ-400|Inpulse.200|Mixtrack Pro FX|Kontrol X1|DJ Console RMX$"
+                         # Generic surfaces, apps and keyboards: their names would claim unrelated ports.
+                         r"|MIDI.Keyboard|Wireless DJ App|MPD24|nanoKONTROL|nanoPAD|Launchpad|QuNeo|Midi.for.light"
+                         r"|MidiControl|iControls|P1Nano|BCR2000|Tweaker|TEK2|joyMIDI|KeyLab|SMK|SMC|TrakProDJ", re.I)
+
+
+def port_labels(name: str, model: str) -> list[str]:
+    """MIDI port names the profile claims: the model without its vendor, the full name, and
+    each member of a "2/4" family. OS notes in brackets are dropped."""
+    labels = set()
+    for base in (model, name):
+        base = re.sub(r"\s*\((?:Linux|OS X|Windows|macOS)\)", "", base).strip()
+        variants = {base}
+        optional = re.fullmatch(r"(.*?)\s*\((\w+)\)\s*(.*)", base)  # "MixTrack (Pro) 3"
+        if optional:
+            variants = {re.sub(r"\s+", " ", f"{optional[1]} {optional[3]}").strip(),
+                        re.sub(r"\s+", " ", f"{optional[1]} {optional[2]} {optional[3]}").strip()}
+        for variant in variants:
+            m = re.fullmatch(r"(.*?)(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?)(.*)", variant)
+            if m:
+                labels.update({f"{m[1]}{m[2]}{m[4]}".strip(), f"{m[1]}{m[3]}{m[4]}".strip()})
+            else:
+                labels.add(variant)
+    return sorted(label for label in labels if len(label) >= 4)
+
+
+# Component names (lower case, "Button" dropped) of Mixxx Components-style scripts -> Mixxx key.
+COMPONENTS = {
+    "play": "play", "cue": "cue_default", "sync": "sync_enabled", "keylock": "keylock", "pfl": "pfl",
+    "headphonecue": "pfl", "load": "LoadSelectedTrack", "slip": "slip_enabled", "quantize": "quantize",
+    "volume": "volume", "channelfader": "volume", "volumefader": "volume", "gain": "pregain", "pregain": "pregain",
+    "trim": "pregain", "tempofader": "rate", "pitchfader": "rate", "rate": "rate", "loopin": "loop_in",
+    "loopout": "loop_out", "reloop": "reloop_exit", "loophalve": "loop_halve", "loopdouble": "loop_double",
+}
+
+
+def component_function(group: str, key: str) -> str | None:
+    if not deck_of(group):
+        return None
+    parts = [p for p in re.split(r"\.", key) if p]
+    # The component is the part before .input / .inputMSB (or the last part).
+    while parts and parts[-1].lower() in {"input", "inputmsb", "press", "onpress"}:
+        parts.pop()
+    if not parts or parts[-1].lower() == "inputlsb":
+        return None
+    name = re.sub(r"\[\d+\]$", "", parts[-1])
+    hot = re.fullmatch(r"hotcues?(?:button|pad)?\[(\d)\]", parts[-1], re.I)
+    if hot and 1 <= int(hot[1]) <= 8:
+        return f"hotcue_{hot[1]}_activate"
+    name = re.sub(r"(?i)button$", "", name).lower()
+    return COMPONENTS.get(name)
+
+
+@dataclass
+class Row:
+    name: str
+    label: str
+    kind: str
+    inputs: dict = field(default_factory=dict)   # deck (0 = none) -> code
+    outputs: dict = field(default_factory=dict)
+    options: str = ""
+
+
+def code(status: str, midino: str) -> int:
+    return (int(status, 16) & 0xFF) << 8 | (int(midino, 16) & 0x7F)
+
+
+def text(element, tag):
+    found = element.find(tag)
+    return (found.text or "").strip() if found is not None and found.text else ""
+
+
+def deck_of(group: str) -> int | None:
+    m = re.fullmatch(r"\[Channel([1-4])\]", group)
+    return int(m[1]) if m else None
+
+
+def convert(path: Path, commit: str) -> dict | None:
+    try:
+        tree = ET.parse(path)
+    except ET.ParseError:
+        return None
+    root = tree.getroot()
+    info = root.find("info")
+    name = text(info, "name") if info is not None else ""
+    authors = text(info, "author") if info is not None else ""
+    if not name or SKIP_MODELS.search(name):
+        return None
+    rows: dict[str, Row] = {}
+    skipped: dict[str, int] = {}
+    inferred_count = [0]
+    used: set[int] = set()
+    hires_lsb = set()
+    controls = root.findall("./controller/controls/control")
+    for c in controls:
+        opts = c.find("options")
+        names = {o.tag.lower() for o in opts} if opts is not None else set()
+        if "fourteen-bit-lsb" in names:
+            hires_lsb.add((text(c, "group"), text(c, "key")))
+    for c in controls:
+        group, key, status, midino = text(c, "group"), text(c, "key"), text(c, "status"), text(c, "midino")
+        opts = c.find("options")
+        names = {o.tag.lower() for o in opts} if opts is not None else set()
+        if not status or not midino:
+            continue
+        inferred = False
+        if "script-binding" in names or "." in key:
+            # A script binding still names its MIDI message and, in Components-style mappings,
+            # the deck component it drives ("deck[0].playButton.input"). Unambiguous component
+            # names are mapped; everything else stays with the script.
+            guess = component_function(group, key)
+            if guess is None:
+                skipped["script"] = skipped.get("script", 0) + 1
+                continue
+            key, inferred = guess, True
+            inferred_count[0] += 1
+        if "invert" in names or "fourteen-bit-lsb" in names:
+            continue
+        hi = int(status, 16) & 0xF0
+        deck = deck_of(group)
+        target = None
+        if deck and key in DECK:
+            target = DECK[key]
+        elif (m := re.fullmatch(r"\[EqualizerRack1_\[Channel([1-4])\]_Effect1\]", group)) and key in EQ:
+            deck = int(m[1]); target = (*EQ[key], "K")
+        elif (m := re.fullmatch(r"\[QuickEffectRack1_\[Channel([1-4])\]\]", group)) and key == "super1":
+            target = (f"CFXParameterCH{m[1]}", f"Deck {m[1]} color knob", "K"); deck = 0
+        elif (group, key) in GLOBAL:
+            target = GLOBAL[(group, key)]; deck = 0
+        if target is None:
+            skipped["unmapped"] = skipped.get("unmapped", 0) + 1
+            continue
+        function, label, kind = target
+        if function in GLOBAL_FUNCTIONS:
+            deck = 0
+        if kind in "BP" and hi not in (0x80, 0x90, 0xB0):
+            continue
+        if kind == "K" and hi != 0xB0:
+            continue
+        if kind == "R" and (hi != 0xB0 or "selectknob" not in names):
+            continue
+        existing = rows.get(function)
+        if existing and deck in existing.inputs:
+            continue
+        status_byte = int(status, 16)
+        if hi == 0x80:  # Mixxx binds note-off separately; recordbox reads both from the note-on code.
+            status_byte = 0x90 | (status_byte & 0x0F)
+        message = (status_byte << 8) | (int(midino, 16) & 0x7F)
+        if message in used:  # One message drives one function; the first binding wins.
+            continue
+        used.add(message)
+        row = rows.setdefault(function, Row(function, label, kind))
+        row.inputs[deck] = message
+        if kind == "K" and "fourteen-bit-msb" in names and (group, key) in hires_lsb:
+            row.kind = "H"
+    for o in root.findall("./controller/outputs/output"):
+        group, key, status, midino = text(o, "group"), text(o, "key"), text(o, "status"), text(o, "midino")
+        deck = deck_of(group)
+        if not deck or key not in OUTPUTS or not status or not midino:
+            continue
+        row = rows.get(OUTPUTS[key])
+        if row and deck in row.inputs and deck not in row.outputs:
+            row.outputs[deck] = code(status, midino)
+    decks_with = lambda f: len(rows[f].inputs) if f in rows else 0
+    if decks_with("PlayPause") < 2 or decks_with("Cue") < 2 or len(rows) < 8:
+        return None
+    model = name
+    for vendor in sorted(VENDORS, key=len, reverse=True):
+        if model.lower().startswith(vendor.lower() + " ") or model.lower().startswith(vendor.lower() + "-"):
+            model = model[len(vendor) + 1:].strip()
+            break
+    model = re.sub(r"\s*\((?:Linux|OS X|Windows|macOS)\)", "", model.replace("_", " ")).strip()
+    kinds = {"B": "Button", "P": "Pad", "K": "KnobSlider", "H": "KnobSliderHiRes", "R": "Rotary"}
+    lines = [f"@file,1,{model}",
+             f"# Converted by recordbox from the Mixxx mapping \"{path.name}\" ({name}).",
+             f"# Mixxx mapping authors: {authors or 'see the Mixxx file'}. Mixxx commit {commit}.",
+             "# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.",
+             f"# Script bindings mapped by their component name: {inferred_count[0]}. Not converted: {skipped.get('script', 0)} other script bindings (jog wheels, shift layers, LED scripts).",
+             ""]
+    for row in rows.values():
+        cells = [""] * 15
+        cells[0], cells[1], cells[2] = row.name, row.label, kinds[row.kind]
+        for d, c in row.inputs.items():
+            cells[3 + d] = f"{c:04X}"
+        for d, c in row.outputs.items():
+            cells[8 + d] = f"{c:04X}"
+        options = "Fast;" if row.name in FAST or row.name.startswith("PAD") else ""
+        if row.kind == "R":
+            options += "Value=0;"
+        cells[13] = options
+        lines.append(",".join(cells))
+    return {"model": model, "name": name, "source": path.name, "authors": authors,
+            "csv": "\r\n".join(lines) + "\r\n", "rows": len(rows), "script": skipped.get("script", 0)}
+
+
+def write_notices(mixxx: Path, commit: str, converted: list[dict]) -> None:
+    """The GPL text (version 2, from Mixxx's own LICENSE file) and one attribution line per
+    converted profile. build_archive.py ships both in every package."""
+    licence = (mixxx / "LICENSE").read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(licence) if line.strip() == "GNU GENERAL PUBLIC LICENSE")
+    terms_end = next(i for i, line in enumerate(licence) if i > start and "END OF TERMS AND CONDITIONS" in line)
+    # The GPL's appendix runs until the next licence in the file: a heading underlined with "="
+    # or the LGPL.
+    end = next((i for i in range(terms_end + 1, len(licence) - 1)
+                if re.fullmatch(r"=+", licence[i + 1].strip()) or "GNU LESSER GENERAL PUBLIC LICENSE" in licence[i]),
+               len(licence))
+    (OUT / "GPL-2.0.txt").write_text("\n".join(licence[start:end]).rstrip() + "\n", encoding="utf-8")
+    lines = ["# Controller profiles converted from Mixxx", "",
+             "The profiles in this folder are converted from the controller mappings of Mixxx",
+             "(https://mixxx.org, https://github.com/mixxxdj/mixxx), which is Copyright (C) 2001-2026 the",
+             "Mixxx Development Team and its respective authors. Mixxx and its mappings are free software",
+             "under the GNU General Public License, version 2 or (at your option) any later version.",
+             "These converted profiles are distributed under the same licence. GPL-2.0.txt is the licence",
+             "text as it appears in Mixxx's LICENSE file, including the permission Mixxx adds there.",
+             "recordbox's own source code is MIT-licensed; the converted profiles are compiled into the",
+             "recordbox executable, which therefore carries this notice.", "",
+             f"Source: Mixxx commit {commit}, folder res/controllers. Converter:",
+             "tools/controllers/mixxx_import.py in the recordbox repository.", "",
+             "| Profile | Mixxx mapping | Authors |", "| --- | --- | --- |"]
+    for p in converted:
+        source = p["source"].removeprefix("Mixxx ")
+        file, _, authors = source.partition(" by ")
+        lines.append(f"| {p['model']} | {file} | {authors} |")
+    (OUT / "NOTICE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("mixxx", type=Path, help="A Mixxx source checkout")
+    parser.add_argument("--commit", required=True, help="The Mixxx commit the files come from")
+    args = parser.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    for old in OUT.glob("*.csv"):
+        old.unlink()
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.is_file() else {"profiles": []}
+    kept = [p for p in manifest["profiles"] if p.get("origin") != "mixxx"]
+    taken = {p["model"].lower() for p in kept}
+    converted = []
+    for path in sorted((args.mixxx / "res/controllers").glob("*.midi.xml")):
+        result = convert(path, args.commit)
+        if not result or result["model"].lower() in taken:
+            continue
+        taken.add(result["model"].lower())
+        file = re.sub(r"[^A-Za-z0-9 ._-]", "_", result["model"]) + ".csv"
+        (OUT / file).write_bytes(result["csv"].encode("utf-8"))
+        converted.append({"model": result["model"], "labels": port_labels(result["name"], result["model"]),
+                          "file": f"mixxx/{file}", "origin": "mixxx", "licence": "GPL-2.0-or-later",
+                          "source": f"Mixxx {result['source']} by {result['authors'] or 'the Mixxx contributors'}",
+                          "tip": f"Connect the {result['name']} by USB. Converted from Mixxx: buttons, faders and lamps are mapped; "
+                                 "jog wheels and controls Mixxx drives by script need MIDI Learn."})
+        print(f"{result['model']}: {result['rows']} functions, {result['script']} script bindings not converted")
+    write_notices(args.mixxx, args.commit, converted)
+    manifest["profiles"] = kept + converted
+    MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"{len(converted)} Mixxx mappings converted")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

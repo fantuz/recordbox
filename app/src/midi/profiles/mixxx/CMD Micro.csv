@@ -1,0 +1,17 @@
+@file,1,CMD Micro
+# Converted by recordbox from the Mixxx mapping "Behringer CMD Micro.midi.xml" (Behringer CMD Micro).
+# Mixxx mapping authors: tecywiz121. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 14 other script bindings (jog wheels, shift layers, LED scripts).
+
+PlayPause,Play / pause,Button,,9017,9027,,,,9017,9027,,,Fast;,
+MasterLevel,Master level,KnobSlider,B030,,,,,,,,,,,
+4BeatLoop,4-beat loop,Button,,9012,9022,,,,,,,,Fast;,
+Sync,Sync,Button,,9016,9026,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,B040,,,,,,,,,,Fast;,
+Load,Load selected track,Button,,9014,9025,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B012,B022,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9019,9029,,,,9019,9029,,,,
+Cue,Cue,Button,,9018,9028,,,,9018,9028,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B010,B020,,,,,,,,Fast;,
+HeadphonesVolume,Headphones volume,KnobSlider,B031,,,,,,,,,,,

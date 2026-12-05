@@ -1,0 +1,24 @@
+@file,1,VCI-400
+# Converted by recordbox from the Mixxx mapping "Vestax VCI-400.midi.xml" (Vestax VCI-400).
+# Mixxx mapping authors: Owen Williams, Tobias Rafreider. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 8. Not converted: 102 other script bindings (jog wheels, shift layers, LED scripts).
+
+Sync,Sync,Button,,9201,9301,9401,9501,,9201,9301,9401,9501,,
+HeadphoneCue,Headphones cue,Button,,9205,9305,9405,9505,,9205,9305,9405,9505,,
+Gain,Gain,KnobSlider,,B20C,B30C,B40C,B50C,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B20D,B30D,B40D,B50D,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B20E,B30E,B40E,B50E,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B20F,B30F,B40F,B50F,,,,,,Fast;,
+CFXParameterCH1,Deck 1 color knob,KnobSlider,B210,,,,,,,,,,,
+CFXParameterCH2,Deck 2 color knob,KnobSlider,B310,,,,,,,,,,,
+CFXParameterCH3,Deck 3 color knob,KnobSlider,B410,,,,,,,,,,,
+CFXParameterCH4,Deck 4 color knob,KnobSlider,B510,,,,,,,,,,,
+ChannelFader,Channel fader,KnobSliderHiRes,,B211,B311,B411,B511,,,,,,Fast;,
+TempoSlider,Tempo,KnobSliderHiRes,,B212,B312,B412,B512,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9214,9314,9414,9514,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B014,,,,,,,,,,Fast;,
+Cue,Cue,Button,,9219,9319,941C,951C,,921B,931B,9420,9520,Fast;,
+PlayPause,Play / pause,Button,,921A,931A,941D,951D,,921C,931C,9421,9521,Fast;,
+Browse,Browse,Rotary,BE28,,,,,,,,,,Value=0;,
+HeadphonesMix,Headphones mix,KnobSlider,BE2A,,,,,,,,,,,

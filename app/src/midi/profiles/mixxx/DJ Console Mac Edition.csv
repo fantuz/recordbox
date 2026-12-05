@@ -1,0 +1,18 @@
+@file,1,DJ Console Mac Edition
+# Converted by recordbox from the Mixxx mapping "Hercules DJ Console Mac Edition.midi.xml" (Hercules DJ Console Mac Edition).
+# Mixxx mapping authors: Daniel Svensson. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B128,,,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B12B,B12C,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B127,B124,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B126,B123,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B125,B122,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B129,B12A,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,B108,B102,,,,,,,,Fast;,
+Cue,Cue,Button,,B109,B103,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,B115,B119,,,,,,,,,
+Sync,Sync,Button,,B10A,B104,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,,B117,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,,B118,,,,,,,,,

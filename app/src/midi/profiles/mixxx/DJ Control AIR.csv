@@ -1,0 +1,27 @@
+@file,1,DJ Control AIR
+# Converted by recordbox from the Mixxx mapping "Hercules DJ Control AIR.midi.xml" (Hercules DJ Control AIR).
+# Mixxx mapping authors: rojaro. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 18 other script bindings (jog wheels, shift layers, LED scripts).
+
+TempoSlider,Tempo,KnobSlider,,B034,B035,,,,,,,,Fast;,
+Quantize,Quantize,Button,,9003,9019,,,,9003,9019,,,,
+MasterTempo,Key lock,Button,,9004,901A,,,,9004,901A,,,,
+ChannelFader,Channel fader,KnobSlider,,B036,B03B,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B037,B03C,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B038,B03D,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B039,B03E,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B03A,,,,,,,,,,Fast;,
+LoopIn,Loop in,Button,,9009,901F,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,900A,9020,,,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,900B,9021,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,900C,9022,,,,,,,,Fast;,
+SearchRev,Search back,Button,,900F,9025,,,,,,,,,
+SearchFwd,Search forward,Button,,9010,9026,,,,,,,,,
+Cue,Cue,Button,,9011,9027,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9012,9028,,,,9012,9028,,,Fast;,
+Sync,Sync,Button,,9013,9029,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9014,902A,,,,9014,902A,,,,
+Load,Load selected track,Button,,9015,902B,,,,,,,,,
+BrowseUp,Browse up,Button,9033,,,,,,,,,,,
+BrowseDown,Browse down,Button,9034,,,,,,,,,,,

@@ -1,0 +1,16 @@
+@file,1,DJ2Go
+# Converted by recordbox from the Mixxx mapping "Numark DJ2Go.midi.xml" (Numark DJ2Go).
+# Mixxx mapping authors: Alimantado, mod by Coval. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 18. Not converted: 9 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B00A,,,,,,,,,,Fast;,
+Load,Load selected track,Button,,904B,9034,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B008,B009,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,9043,9045,,,,,,,,Fast;,
+LoopIn,Loop in,Button,,9044,9046,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B00D,B00E,,,,,,,,Fast;,
+Sync,Sync,Button,,9040,9047,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9065,9066,,,,,,,,,
+Cue,Cue,Button,,9033,903C,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,903B,9042,,,,,,,,Fast;,

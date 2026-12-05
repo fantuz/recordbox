@@ -1,0 +1,765 @@
+{
+  "profiles": [
+    {
+      "model": "DDJ-FLX4",
+      "labels": [
+        "DDJ-FLX4",
+        "Pioneer DDJ-FLX4",
+        "AlphaTheta DDJ-FLX4"
+      ],
+      "file": "authored/DDJ-FLX4.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0",
+      "tip": "Connect the DDJ-FLX4 by USB and use its MIDI controller mode for DJ software. Choose the audio output in Preferences."
+    },
+    {
+      "model": "VMS2",
+      "labels": [
+        "American Audio VMS2",
+        "VMS2"
+      ],
+      "file": "mixxx/VMS2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx American Audio VMS2.midi.xml by Stefan Nuernberger",
+      "tip": "Connect the American Audio VMS2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "VMS4/4.1",
+      "labels": [
+        "American Audio VMS4",
+        "American Audio VMS4.1",
+        "VMS4",
+        "VMS4.1"
+      ],
+      "file": "mixxx/VMS4_4.1.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx American Audio VMS4.midi.xml by Anders Gunnarsson & Sean M. Pappalardo",
+      "tip": "Connect the American Audio VMS4/4.1 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "BCD2000",
+      "labels": [
+        "BCD2000",
+        "Behringer BCD2000"
+      ],
+      "file": "mixxx/BCD2000.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Behringer BCD2000.midi.xml by Golzo",
+      "tip": "Connect the Behringer BCD2000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "BCD3000 Advanced",
+      "labels": [
+        "BCD3000 Advanced",
+        "Behringer BCD3000 Advanced"
+      ],
+      "file": "mixxx/BCD3000 Advanced.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Behringer BCD3000 Advanced.midi.xml by Joachim",
+      "tip": "Connect the Behringer BCD3000 Advanced by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "BCD3000",
+      "labels": [
+        "BCD3000",
+        "Behringer BCD3000"
+      ],
+      "file": "mixxx/BCD3000.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Behringer BCD3000.midi.xml by Aposto",
+      "tip": "Connect the Behringer BCD3000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "CMD Micro",
+      "labels": [
+        "Behringer CMD Micro",
+        "CMD Micro"
+      ],
+      "file": "mixxx/CMD Micro.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Behringer CMD Micro.midi.xml by tecywiz121",
+      "tip": "Connect the Behringer CMD Micro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "CMD STUDIO 4a",
+      "labels": [
+        "Behringer CMD STUDIO 4a",
+        "CMD STUDIO 4a"
+      ],
+      "file": "mixxx/CMD STUDIO 4a.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Behringer CMDStudio4a.midi.xml by Craig Easton",
+      "tip": "Connect the Behringer CMD STUDIO 4a by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MIX-101",
+      "labels": [
+        "DJ-Tech MIX-101",
+        "MIX-101"
+      ],
+      "file": "mixxx/MIX-101.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx DJ-Tech Mix-101.midi.xml by rasda",
+      "tip": "Connect the DJ-Tech MIX-101 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "i-Mix Reload",
+      "labels": [
+        "DJ-Tech i-Mix Reload",
+        "i-Mix Reload"
+      ],
+      "file": "mixxx/i-Mix Reload.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx DJ-Tech i-Mix Reload.midi.xml by vininim",
+      "tip": "Connect the DJ-Tech i-Mix Reload by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MC4000",
+      "labels": [
+        "Denon MC4000",
+        "MC4000"
+      ],
+      "file": "mixxx/MC4000.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Denon MC4000.midi.xml by Tim Rae",
+      "tip": "Connect the Denon MC4000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MC6000MK2",
+      "labels": [
+        "Denon MC6000MK2",
+        "MC6000MK2"
+      ],
+      "file": "mixxx/MC6000MK2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Denon-MC6000MK2.midi.xml by Uwe Klotz a/k/a tapir",
+      "tip": "Connect the Denon MC6000MK2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MC7000",
+      "labels": [
+        "Denon MC7000",
+        "MC7000"
+      ],
+      "file": "mixxx/MC7000.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Denon-MC7000.midi.xml by OsZ, JL",
+      "tip": "Connect the Denon MC7000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Evolution X-Session",
+      "labels": [
+        "Evolution X-Session"
+      ],
+      "file": "mixxx/Evolution X-Session.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Evolution_Xsession.midi.xml by Amias Channer",
+      "tip": "Connect the Evolution X-Session by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "FaderFox DJ2",
+      "labels": [
+        "FaderFox DJ2"
+      ],
+      "file": "mixxx/FaderFox DJ2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx FaderFoxDJ2.midi.xml by Sacha Berger, Gosseyn",
+      "tip": "Connect the FaderFox DJ2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "FirstMix",
+      "labels": [
+        "FirstMix",
+        "Gemini FirstMix"
+      ],
+      "file": "mixxx/FirstMix.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Gemini FirstMix.midi.xml by mcsquared88",
+      "tip": "Connect the Gemini FirstMix by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ Console Mac Edition",
+      "labels": [
+        "DJ Console Mac Edition",
+        "Hercules DJ Console Mac Edition"
+      ],
+      "file": "mixxx/DJ Console Mac Edition.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJ Console Mac Edition.midi.xml by Daniel Svensson",
+      "tip": "Connect the Hercules DJ Console Mac Edition by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ Console Mk2",
+      "labels": [
+        "DJ Console Mk2",
+        "Hercules DJ Console Mk2"
+      ],
+      "file": "mixxx/DJ Console Mk2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJ Console Mk2.midi.xml by Garth Dahlstrom",
+      "tip": "Connect the Hercules DJ Console Mk2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ Console MK4",
+      "labels": [
+        "DJ Console MK4",
+        "Hercules DJ Console MK4"
+      ],
+      "file": "mixxx/DJ Console MK4.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJ Console Mk4.midi.xml by Dj kork",
+      "tip": "Connect the Hercules DJ Console MK4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ Console RMX2",
+      "labels": [
+        "DJ Console RMX2",
+        "Hercules DJ Console RMX2"
+      ],
+      "file": "mixxx/DJ Console RMX2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJ Console RMX 2.midi.xml by Circuitfry",
+      "tip": "Connect the Hercules DJ Console RMX2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ Control AIR",
+      "labels": [
+        "DJ Control AIR",
+        "Hercules DJ Control AIR"
+      ],
+      "file": "mixxx/DJ Control AIR.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJ Control AIR.midi.xml by rojaro",
+      "tip": "Connect the Hercules DJ Control AIR by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ Control Instinct",
+      "labels": [
+        "DJ Control Instinct",
+        "Hercules DJ Control Instinct"
+      ],
+      "file": "mixxx/DJ Control Instinct.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJ Control Instinct.midi.xml by Mich Wyser",
+      "tip": "Connect the Hercules DJ Control Instinct by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ Control MP3",
+      "labels": [
+        "DJ Control MP3",
+        "Hercules DJ Control MP3"
+      ],
+      "file": "mixxx/DJ Control MP3.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJ Control MP3.midi.xml by Vittorio Colao",
+      "tip": "Connect the Hercules DJ Control MP3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJControl Compact",
+      "labels": [
+        "DJControl Compact",
+        "Hercules DJControl Compact"
+      ],
+      "file": "mixxx/DJControl Compact.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJControl Compact.midi.xml by Owen Williams",
+      "tip": "Connect the Hercules DJControl Compact by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJControl MIX",
+      "labels": [
+        "DJControl MIX",
+        "Hercules DJControl MIX"
+      ],
+      "file": "mixxx/DJControl MIX.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJControl MIX.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley",
+      "tip": "Connect the Hercules DJControl MIX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJControl Starlight",
+      "labels": [
+        "DJControl Starlight",
+        "Hercules DJControl Starlight"
+      ],
+      "file": "mixxx/DJControl Starlight.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules DJControl Starlight.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley",
+      "tip": "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJControl Inpulse 300",
+      "labels": [
+        "DJControl Inpulse 300",
+        "Hercules DJControl Inpulse 300"
+      ],
+      "file": "mixxx/DJControl Inpulse 300.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules_DJControl_Inpulse_300.midi.xml by DJ Phatso for Hercules Technical Support",
+      "tip": "Connect the Hercules DJControl Inpulse 300 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJControl Inpulse 500",
+      "labels": [
+        "DJControl Inpulse 500",
+        "Hercules DJControl Inpulse 500"
+      ],
+      "file": "mixxx/DJControl Inpulse 500.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules_DJControl_Inpulse_500.midi.xml by DJ Phatso, Event1ne and Reset Reboot",
+      "tip": "Connect the Hercules DJControl Inpulse 500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJControl Jogvision",
+      "labels": [
+        "DJControl Jogvision",
+        "Hercules DJControl Jogvision"
+      ],
+      "file": "mixxx/DJControl Jogvision.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Hercules_DJControl_Jogvision.midi.xml by DJ Phatso for Hercules Technical Support",
+      "tip": "Connect the Hercules DJControl Jogvision by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Discover DJ",
+      "labels": [
+        "Discover DJ",
+        "Ion Discover DJ"
+      ],
+      "file": "mixxx/Discover DJ.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Ion Discover DJ.midi.xml by Rick Prokup",
+      "tip": "Connect the Ion Discover DJ by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Discover DJ Pro",
+      "labels": [
+        "Discover DJ Pro",
+        "Ion Discover DJ Pro"
+      ],
+      "file": "mixxx/Discover DJ Pro.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Ion-Discover-DJ-Pro.midi.xml by joachim,meltedpianoman",
+      "tip": "Connect the Ion Discover DJ Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Kontrol DJ KDJ500",
+      "labels": [
+        "Kontrol DJ KDJ500"
+      ],
+      "file": "mixxx/Kontrol DJ KDJ500.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Kontrol Dj KDJ500.midi.xml by bonkhead and dnine",
+      "tip": "Connect the Kontrol DJ KDJ500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "KAOSS DJ",
+      "labels": [
+        "KAOSS DJ",
+        "Korg KAOSS DJ"
+      ],
+      "file": "mixxx/KAOSS DJ.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Korg-KAOSS-DJ.midi.xml by Seb Dooris, Fayaaz Ahmed, Lee Arromba, Raphael Quast",
+      "tip": "Connect the Korg KAOSS DJ by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "X-Session Pro",
+      "labels": [
+        "M-Audio X-Session Pro",
+        "X-Session Pro"
+      ],
+      "file": "mixxx/X-Session Pro.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx M-Audio_Xsession_pro.midi.xml by Karli",
+      "tip": "Connect the M-Audio X-Session Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "U-Mix Control 2",
+      "labels": [
+        "MixVibes U-Mix Control 2",
+        "U-Mix Control 2"
+      ],
+      "file": "mixxx/U-Mix Control 2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx MixVibes U-Mix Control 2.midi.xml by peper",
+      "tip": "Connect the MixVibes U-Mix Control 2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "U-Mix Control Pro 2",
+      "labels": [
+        "MixVibes U-Mix Control Pro 2",
+        "U-Mix Control Pro 2"
+      ],
+      "file": "mixxx/U-Mix Control Pro 2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx MixVibes U-Mix Control Pro 2.midi.xml by tomtom (thomas-8)",
+      "tip": "Connect the MixVibes U-Mix Control Pro 2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Mixman DM2",
+      "labels": [
+        "Mixman DM2"
+      ],
+      "file": "mixxx/Mixman DM2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Mixman DM2 (Linux).midi.xml by Jan Jockusch",
+      "tip": "Connect the Mixman DM2 (Linux) by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ2Go",
+      "labels": [
+        "DJ2Go",
+        "Numark DJ2Go"
+      ],
+      "file": "mixxx/DJ2Go.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark DJ2Go.midi.xml by Alimantado, mod by Coval",
+      "tip": "Connect the Numark DJ2Go by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MIXTRACK",
+      "labels": [
+        "MIXTRACK",
+        "Numark MIXTRACK"
+      ],
+      "file": "mixxx/MIXTRACK.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark MIXTRACK.midi.xml by Matteo (matteo@magm3.com), RAWRR, and uncleeugene",
+      "tip": "Connect the Numark MIXTRACK by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MixTrack (Pro) II",
+      "labels": [
+        "MixTrack II",
+        "MixTrack Pro II",
+        "Numark MixTrack II",
+        "Numark MixTrack Pro II"
+      ],
+      "file": "mixxx/MixTrack _Pro_ II.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark Mixtrack 2.midi.xml by SNOWY, Armen Rizal, ninomp, special thanks to Thomas Preston and Ricecows (rj@ricecows.net)",
+      "tip": "Connect the Numark MixTrack (Pro) II by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Mixtrack Platinum FX",
+      "labels": [
+        "Mixtrack Platinum FX",
+        "Numark Mixtrack Platinum FX"
+      ],
+      "file": "mixxx/Mixtrack Platinum FX.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark Mixtrack Platinum FX.midi.xml by Evoixmr mixxx 2.4 version updated from - QGazQ tweaks of Octopussy based on mapping from h67ma, bad1dea5, photoenix, Matthew Nicholson, Ending, Kaj Bostrom",
+      "tip": "Connect the Numark Mixtrack Platinum FX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MixTrack Pro",
+      "labels": [
+        "MixTrack Pro",
+        "Numark MixTrack Pro"
+      ],
+      "file": "mixxx/MixTrack Pro.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark Mixtrack Pro.midi.xml by Matteo (matteo@magm3.com), James Ralston, and D. J. Freije (dario2004@gmail.com)",
+      "tip": "Connect the Numark MixTrack Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "N4",
+      "labels": [
+        "Numark N4"
+      ],
+      "file": "mixxx/N4.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark N4.midi.xml by Swiftb0y",
+      "tip": "Connect the Numark N4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Mixstream Pro",
+      "labels": [
+        "Mixstream Pro",
+        "Numark Mixstream Pro"
+      ],
+      "file": "mixxx/Mixstream Pro.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark-Mixstream-Pro.midi.xml by danielkinahan and ptrex (aka audministrator)",
+      "tip": "Connect the Numark Mixstream Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Mixtrack (Pro) 3",
+      "labels": [
+        "Mixtrack 3",
+        "Mixtrack Pro 3",
+        "Numark Mixtrack 3",
+        "Numark Mixtrack Pro 3"
+      ],
+      "file": "mixxx/Mixtrack _Pro_ 3.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark-Mixtrack-3.midi.xml by Stéphane Morin",
+      "tip": "Connect the Numark Mixtrack (Pro) 3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Party Mix",
+      "labels": [
+        "Numark Party Mix",
+        "Party Mix"
+      ],
+      "file": "mixxx/Party Mix.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark-Party-Mix.midi.xml by olaf",
+      "tip": "Connect the Numark Party Mix by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ2GO2 Touch",
+      "labels": [
+        "DJ2GO2 Touch",
+        "Numark DJ2GO2 Touch"
+      ],
+      "file": "mixxx/DJ2GO2 Touch.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Numark_DJ2GO2_Touch.midi.xml by tandy1000",
+      "tip": "Connect the Numark DJ2GO2 Touch by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "CDJ-2000",
+      "labels": [
+        "CDJ-2000",
+        "Pioneer CDJ-2000"
+      ],
+      "file": "mixxx/CDJ-2000.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Pioneer CDJ-2000.midi.xml by Ilkka Tuohela <hile@iki.fi>",
+      "tip": "Connect the Pioneer CDJ-2000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "CDJ-850",
+      "labels": [
+        "CDJ-850",
+        "Pioneer CDJ-850"
+      ],
+      "file": "mixxx/CDJ-850.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Pioneer CDJ-850.midi.xml by Ilkka Tuohela <hile@iki.fi>",
+      "tip": "Connect the Pioneer CDJ-850 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DDJ-SX",
+      "labels": [
+        "DDJ-SX",
+        "Pioneer DDJ-SX"
+      ],
+      "file": "mixxx/DDJ-SX.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Pioneer DDJ-SX.midi.xml by Maximilian Beiersdorfer, DJMaxergy",
+      "tip": "Connect the Pioneer DDJ-SX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DDJ-SB",
+      "labels": [
+        "DDJ-SB",
+        "Pioneer DDJ-SB"
+      ],
+      "file": "mixxx/DDJ-SB.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Pioneer-DDJ-SB.midi.xml by Joan Ardiaca Jové",
+      "tip": "Connect the Pioneer DDJ-SB by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DDJ-SB2",
+      "labels": [
+        "DDJ-SB2",
+        "Pioneer DDJ-SB2"
+      ],
+      "file": "mixxx/DDJ-SB2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Pioneer-DDJ-SB2.midi.xml by Be, Michael Stahl (DG3NEC)",
+      "tip": "Connect the Pioneer DDJ-SB2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DDJ-SB3",
+      "labels": [
+        "DDJ-SB3",
+        "Pioneer DDJ-SB3"
+      ],
+      "file": "mixxx/DDJ-SB3.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Pioneer-DDJ-SB3.midi.xml by Dancephy.com",
+      "tip": "Connect the Pioneer DDJ-SB3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Jockey 3 ME",
+      "labels": [
+        "Jockey 3 ME",
+        "Reloop Jockey 3 ME"
+      ],
+      "file": "mixxx/Jockey 3 ME.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Reloop Jockey 3 ME.midi.xml by Chris2000SP",
+      "tip": "Connect the Reloop Jockey 3 ME by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Terminal Mix 2/4",
+      "labels": [
+        "Reloop Terminal Mix 2",
+        "Reloop Terminal Mix 4",
+        "Terminal Mix 2",
+        "Terminal Mix 4"
+      ],
+      "file": "mixxx/Terminal Mix 2_4.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Reloop Terminal Mix 2-4.midi.xml by Sean M. Pappalardo (1.11), ronso0 (2.1 update)",
+      "tip": "Connect the Reloop Terminal Mix 2/4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Beatmix 2/4 MK2",
+      "labels": [
+        "Beatmix 2 MK2",
+        "Beatmix 4 MK2",
+        "Reloop Beatmix 2 MK2",
+        "Reloop Beatmix 4 MK2"
+      ],
+      "file": "mixxx/Beatmix 2_4 MK2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Reloop-Beatmix-2-4-MK2.midi.xml by Sébastien Blaisot <sebastien@blaisot.org>",
+      "tip": "Connect the Reloop Beatmix 2/4 MK2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Digital Jockey 2 Interface Edition",
+      "labels": [
+        "Digital Jockey 2 Interface Edition",
+        "Reloop Digital Jockey 2 Interface Edition"
+      ],
+      "file": "mixxx/Digital Jockey 2 Interface Edition.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Reloop-Digital-Jockey-2-IE.midi.xml by DJ aK",
+      "tip": "Connect the Reloop Digital Jockey 2 Interface Edition by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJ-505",
+      "labels": [
+        "DJ-505",
+        "Roland DJ-505"
+      ],
+      "file": "mixxx/DJ-505.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Roland_DJ-505.midi.xml by Jan Holthuis",
+      "tip": "Connect the Roland DJ-505 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJC.4",
+      "labels": [
+        "DJC.4",
+        "Stanton DJC.4"
+      ],
+      "file": "mixxx/DJC.4.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Stanton-DJC-4.midi.xml by Martin Bruset Solberg, Christoph Zimmermann",
+      "tip": "Connect the Stanton DJC.4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Typhoon",
+      "labels": [
+        "Typhoon",
+        "Vestax Typhoon"
+      ],
+      "file": "mixxx/Typhoon.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Vestax Typhoon.midi.xml by bestdani",
+      "tip": "Connect the Vestax Typhoon by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "VCI-100MKII",
+      "labels": [
+        "VCI-100MKII",
+        "Vestax VCI-100MKII"
+      ],
+      "file": "mixxx/VCI-100MKII.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Vestax VCI-100MKII.midi.xml by Takeshi Soejima",
+      "tip": "Connect the Vestax VCI-100MKII by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "VCI-400",
+      "labels": [
+        "VCI-400",
+        "Vestax VCI-400"
+      ],
+      "file": "mixxx/VCI-400.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider",
+      "tip": "Connect the Vestax VCI-400 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Yaeltex MiniMixxx",
+      "labels": [
+        "Yaeltex MiniMixxx"
+      ],
+      "file": "mixxx/Yaeltex MiniMixxx.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams",
+      "tip": "Connect the Yaeltex MiniMixxx by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    }
+  ]
+}

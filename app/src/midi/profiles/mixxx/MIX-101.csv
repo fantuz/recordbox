@@ -1,0 +1,15 @@
+@file,1,MIX-101
+# Converted by recordbox from the Mixxx mapping "DJ-Tech Mix-101.midi.xml" (DJ-Tech MIX-101).
+# Mixxx mapping authors: rasda. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+HeadphoneCue,Headphones cue,Button,,9001,9002,,,,9001,9002,,,,
+Cue,Cue,Button,,9003,9004,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9009,9007,,,,900A,9007,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B021,B022,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B023,,,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B024,B025,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B026,B027,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B028,B029,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B02A,B02B,,,,,,,,Fast;,

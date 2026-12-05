@@ -1,0 +1,24 @@
+@file,1,BCD3000 Advanced
+# Converted by recordbox from the Mixxx mapping "Behringer BCD3000 Advanced.midi.xml" (Behringer BCD3000 Advanced).
+# Mixxx mapping authors: Joachim. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 7 other script bindings (jog wheels, shift layers, LED scripts).
+
+PitchBendDown,Pitch bend down,Button,,9002,9008,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,9003,9009,,,,,,,,,
+SearchRev,Search back,Button,,9000,9006,,,,,,,,,
+SearchFwd,Search forward,Button,,9001,9007,,,,,,,,,
+LoopIn,Loop in,Button,,9004,900A,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9005,900B,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,900F,9017,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9012,901A,,,,B012,B00A,,,Fast;,
+Cue,Cue,Button,,9013,901B,,,,,,,,Fast;,
+Sync,Sync,Button,,9010,9018,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B000,B002,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B001,,,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B003,B007,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B004,B008,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B005,B009,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B006,B00A,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9023,9024,,,,B002,B001,,,,
+TempoSlider,Tempo,KnobSlider,,B00B,B00C,,,,,,,,Fast;,

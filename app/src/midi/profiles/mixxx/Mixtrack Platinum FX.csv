@@ -1,0 +1,16 @@
+@file,1,Mixtrack Platinum FX
+# Converted by recordbox from the Mixxx mapping "Numark Mixtrack Platinum FX.midi.xml" (Numark Mixtrack Platinum FX).
+# Mixxx mapping authors: Evoixmr mixxx 2.4 version updated from - QGazQ tweaks of Octopussy based on mapping from h67ma, bad1dea5, photoenix, Matthew Nicholson, Ending, Kaj Bostrom. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 80. Not converted: 337 other script bindings (jog wheels, shift layers, LED scripts).
+
+PlayPause,Play / pause,Button,,9000,9100,9200,9300,,,,,,Fast;,
+Browse,Browse,Rotary,BF00,,,,,,,,,,Value=0;,
+Cue,Cue,Button,,9001,9101,9201,9301,,,,,,Fast;,
+Sync,Sync,Button,,9002,9102,9202,9302,,,,,,,
+Load,Load selected track,Button,,9F02,9F03,9F04,9F05,,,,,,,
+CrossFader,Crossfader,KnobSlider,BF08,,,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B016,B116,B216,B316,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,901B,911B,921B,931B,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B01C,B11C,B21C,B31C,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,9435,9535,9635,9735,,,,,,Fast;,

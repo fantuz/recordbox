@@ -1,0 +1,18 @@
+@file,1,DJ Console Mk2
+# Converted by recordbox from the Mixxx mapping "Hercules DJ Console Mk2.midi.xml" (Hercules DJ Console Mk2).
+# Mixxx mapping authors: Garth Dahlstrom. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 6. Not converted: 16 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B031,,,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,B008,B002,,,,B008,B002,,,Fast;,
+Cue,Cue,Button,,B009,B003,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B032,B033,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,B021,B022,,,,,,,,,
+EQLow,Low EQ,KnobSlider,,B02E,B02B,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B02F,B02C,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B030,B02D,,,,,,,,Fast;,
+PitchBendUp,Pitch bend up,Button,,B013,B017,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,B014,B018,,,,,,,,,
+Sync,Sync,Button,,B00A,B004,,,,,,,,,
+MasterTempo,Key lock,Button,,B016,B01A,,,,,,,,,

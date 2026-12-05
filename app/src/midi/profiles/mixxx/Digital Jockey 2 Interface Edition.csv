@@ -1,0 +1,26 @@
+@file,1,Digital Jockey 2 Interface Edition
+# Converted by recordbox from the Mixxx mapping "Reloop-Digital-Jockey-2-IE.midi.xml" (Reloop Digital Jockey 2 Interface Edition).
+# Mixxx mapping authors: DJ aK. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 24. Not converted: 72 other script bindings (jog wheels, shift layers, LED scripts).
+
+MasterLevel,Master level,KnobSlider,B00F,,,,,,,,,,,
+HeadphonesVolume,Headphones volume,KnobSlider,B010,,,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,B011,,,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,B012,,,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9019,9055,,,,,,,,Fast;,
+Cue,Cue,Button,,9018,9054,,,,9017,9053,,,Fast;,
+Sync,Sync,Button,,9001,903D,,,,,,,,,
+Forward,Open / enter,Button,9022,,,,,,,,,,,
+EQLow,Low EQ,KnobSlider,,B005,B041,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B004,B040,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B003,B03F,,,,,,,,Fast;,
+CFXParameterCH1,Deck 1 color knob,KnobSlider,B021,,,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B006,B042,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B002,B03E,,,,,,,,Fast;,
+MasterTempo,Key lock,Button,,9002,903E,,,,9002,903E,,,,
+HeadphoneCue,Headphones cue,Button,,9005,9041,,,,9005,9041,,,,
+Load,Load selected track,Button,,9013,904F,,,,,,,,,
+CFXParameterCH2,Deck 2 color knob,KnobSlider,B05D,,,,,,,,,,,
+LoopIn,Loop in,Button,,900F,904B,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,9010,904C,,,,,,,,Fast;,
