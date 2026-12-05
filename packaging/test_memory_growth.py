@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import memory_growth as check
 
@@ -68,6 +69,11 @@ class ArithmeticTests(unittest.TestCase):
         self.assertEqual((env["PREPDECK_MIDI"], env["PREPDECK_BENCH"]), ("off", str(check.BENCH_FRAMES)))
         self.assertEqual(env["SHIM_MCCOMPAT"], "0x800000001")
 
+    def test_environment_cannot_redirect_the_benchmark_to_another_library(self):
+        for name in ("PREPDECK_DATA", "prepdeck_data", "RECORDBOX_FRAME_STATS"):
+            with self.subTest(name=name), self.assertRaises(check.CheckError):
+                check.run_environment({}, Path("data"), Path("frames.csv"), {name: "other"})
+
     def test_extra_environment_is_name_equals_value(self):
         self.assertEqual(check.parse_assignments(["A=1", "B=x=y", "C="]), {"A": "1", "B": "x=y", "C": ""})
         for bad in ("A", "=1"):
@@ -92,6 +98,44 @@ class StandInAppTests(unittest.TestCase):
             self.assertEqual(report["renderer"], "OpenGL 4.6 | Fake vendor | fake renderer")
             self.assertGreaterEqual(report["samples"], 10)
             return report
+
+    def test_the_growth_limit_stops_the_process_during_warmup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "fake_recordbox.py"
+            script.write_text(FAKE_APP, encoding="utf-8")
+            output = Path(temporary) / "report"
+            values = iter([100 * 1024**2, 106 * 1024**2])
+            with patch.object(check, "memory_reader", return_value=(lambda: next(values), "test bytes")):
+                with self.assertRaisesRegex(check.CheckError, "Stopped at the 5 MiB growth limit"):
+                    check.measure([sys.executable, str(script)], output, warmup=3.0, measure_s=3.0,
+                                  interval=0.2, max_kb_per_frame=16.0, extra_env={}, max_growth_mib=5.0)
+            report = json.loads((output / check.REPORT).read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["stopped_at_growth_mib"], 6.0)
+            self.assertFalse(report["ended_before_measurement"])
+
+    def test_a_partial_measurement_cannot_pass_after_a_read_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "fake_recordbox.py"
+            script.write_text(FAKE_APP, encoding="utf-8")
+            output = Path(temporary) / "report"
+            count = 0
+
+            def read():
+                nonlocal count
+                count += 1
+                if count > 5:
+                    raise OSError("synthetic memory counter failure")
+                return 1024**2
+
+            with patch.object(check, "memory_reader", return_value=(read, "test bytes")):
+                with self.assertRaisesRegex(check.CheckError, "synthetic memory counter failure"):
+                    check.measure([sys.executable, str(script)], output, warmup=0.0, measure_s=3.0,
+                                  interval=0.05, max_kb_per_frame=16.0, extra_env={})
+            report = json.loads((output / check.REPORT).read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["samples"], 5)
+            self.assertNotIn("passed", report)
 
     def test_an_app_that_keeps_memory_for_every_frame_fails(self):
         report = self.run_stand_in(64)

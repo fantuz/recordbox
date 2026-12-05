@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -42,11 +43,16 @@ def parse_assignments(values: list[str]) -> dict[str, str]:
 
 def run_environment(base: dict[str, str], data: Path, frame_stats: Path, extra: dict[str, str]) -> dict[str, str]:
     """The benchmark's environment: no inherited research flags, a new data folder, no MIDI."""
-    environment = {key: value for key, value in base.items() if not key.upper().startswith("PREPDECK_")}
-    environment = {key: value for key, value in environment.items() if key.upper() != "RECORDBOX_FRAME_STATS"}
+    def reserved(name: str) -> bool:
+        key = name.upper()
+        return key.startswith("PREPDECK_") or key == "RECORDBOX_FRAME_STATS"
+
+    if any(reserved(key) for key in extra):
+        raise CheckError("Benchmark data, frame statistics, and research options are set by the benchmark.")
+    environment = {key: value for key, value in base.items() if not reserved(key)}
+    environment.update(extra)
     environment.update(PREPDECK_DATA=str(data), PREPDECK_BENCH=str(BENCH_FRAMES), PREPDECK_MIDI="off",
                        RECORDBOX_FRAME_STATS=str(frame_stats))
-    environment.update(extra)
     return environment
 
 
@@ -155,10 +161,12 @@ def stop(process: subprocess.Popen) -> None:
 
 
 def measure(command: list[str], output: Path, *, warmup: float, measure_s: float, interval: float,
-            max_kb_per_frame: float, extra_env: dict[str, str]) -> dict:
+            max_kb_per_frame: float, extra_env: dict[str, str], max_growth_mib: float = 512.0) -> dict:
     """Runs `command --screenshot <png>` and returns the report it also writes to `output`."""
     output.mkdir(parents=True, exist_ok=True)
-    report = {"status": "failed", "warmup_s": warmup, "measure_s": measure_s, "extra_env": extra_env}
+    report = {"status": "failed", "warmup_s": warmup, "measure_s": measure_s, "extra_env": extra_env,
+              "max_growth_mib": max_growth_mib}
+    incomplete = None
     try:
         with tempfile.TemporaryDirectory(prefix="recordbox memory ", ignore_cleanup_errors=True) as temporary:
             root = Path(temporary)
@@ -172,28 +180,44 @@ def measure(command: list[str], output: Path, *, warmup: float, measure_s: float
                 try:
                     read, metric = memory_reader(process)
                     report["metric"] = metric
-                    time.sleep(warmup)
-                    if process.poll() is not None:
-                        raise CheckError(f"recordbox exited during the warm-up with code {process.returncode}; see application.log")
                     started = time.monotonic()
+                    baseline = None
                     while process.poll() is None:
                         elapsed = time.monotonic() - started
                         try:
-                            samples.append((elapsed, read()))
-                        except (OSError, ValueError, subprocess.CalledProcessError):
-                            break  # It exited between the check and the reading.
-                        if elapsed >= measure_s:
+                            used = read()
+                        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                            incomplete = f"Could not sample the application: {error}"
+                            break
+                        if baseline is None:
+                            baseline = used
+                        grew_mib = (used - baseline) / 1024**2
+                        if grew_mib >= max_growth_mib:
+                            report["stopped_at_growth_mib"] = round(grew_mib, 1)
+                            incomplete = f"Stopped at the {max_growth_mib:g} MiB growth limit"
+                            break
+                        if elapsed >= warmup:
+                            samples.append((elapsed - warmup, used))
+                        if elapsed >= warmup + measure_s:
                             break
                         time.sleep(interval)
-                    report["ended_before_measurement"] = process.poll() is not None
+                    ended = process.poll() is not None
+                    report["ended_before_measurement"] = ended
+                    if ended and incomplete is None:
+                        incomplete = f"recordbox exited early with code {process.returncode}; see application.log"
                 finally:
                     stop(process)
             csv_text = frame_stats.read_text(encoding="utf-8", errors="replace") if frame_stats.exists() else ""
+        if csv_text:
+            (output / "frame-stats.csv").write_text(csv_text, encoding="utf-8")
         report["renderer"] = renderer_line(log_path.read_text(encoding="utf-8", errors="replace"))
         report["samples"] = len(samples)
         if samples:
+            report["observed_measure_s"] = round(samples[-1][0] - samples[0][0], 3)
             report["first_mb"] = round(samples[0][1] / 1024**2, 1)
             report["last_mb"] = round(samples[-1][1] / 1024**2, 1)
+        if incomplete:
+            raise CheckError(incomplete)
         growth = slope(samples)
         fps = frame_rate(csv_text, measure_s)
         if not fps:
@@ -217,14 +241,19 @@ def main() -> None:
     parser.add_argument("--interval", type=float, default=1.0, help="seconds between samples (default 1)")
     parser.add_argument("--max-kb-per-frame", type=float, default=DEFAULT_MAX_KB_PER_FRAME,
                         help=f"growth that fails the check (default {DEFAULT_MAX_KB_PER_FRAME:g})")
+    parser.add_argument("--max-growth-mib", type=float, default=512.0,
+                        help="stop the test when process memory grows by this many MiB (default 512)")
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="extra environment for recordbox")
     args = parser.parse_args()
-    if args.warmup < 0 or args.measure <= 0 or args.interval <= 0:
-        parser.error("--warmup must not be negative; --measure and --interval must be positive")
+    if (not all(map(math.isfinite, (args.warmup, args.measure, args.interval)))
+            or args.warmup < 0 or args.measure <= 0 or args.interval <= 0):
+        parser.error("Use finite times, nonnegative --warmup, positive --measure and --interval")
+    if not math.isfinite(args.max_growth_mib) or args.max_growth_mib <= 0:
+        parser.error("--max-growth-mib must be finite and positive")
     try:
         report = measure([str(args.executable.resolve())], args.output.resolve(), warmup=args.warmup,
                          measure_s=args.measure, interval=args.interval, max_kb_per_frame=args.max_kb_per_frame,
-                         extra_env=parse_assignments(args.env))
+                         extra_env=parse_assignments(args.env), max_growth_mib=args.max_growth_mib)
     except (CheckError, OSError) as error:
         parser.exit(2, f"Memory check did not complete: {error}\n")
     print(json.dumps(report, indent=2))

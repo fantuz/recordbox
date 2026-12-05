@@ -431,6 +431,10 @@ impl eframe::App for Gui {
             return;
         }
         let app = &mut self.app;
+        #[cfg(windows)]
+        if applog::take_commit_warning() {
+            app.toast_err("Windows is close to its system commit limit. Save your work and free memory.");
+        }
         if let Some(msg) = self.frame_stats.begin(ctx) {
             app.toast(msg);
         }

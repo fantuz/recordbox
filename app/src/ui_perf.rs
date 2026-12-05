@@ -521,13 +521,17 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
             if press_fired(ui, &resp) && loaded {
                 app.hot_cue_down(slot as i32);
             }
-            let held = app.deck.hot_preview.is_some() || app.player.state.lock().slip_hold;
-            if held && !ui.input(|i| i.pointer.any_down()) && !app.midi.pad_held(n) && !crate::keycmd::holding(n) {
-                app.hot_cue_up();
-            }
             if let Some(c) = cue {
                 resp.context_menu(|ui| crate::ui_player::hot_cue_menu(app, ui, &c));
             }
+        }
+        // Check the bank once after processing presses so quick taps release in the same frame.
+        if !ui.input(|i| i.pointer.any_down())
+            && (app.deck.hot_preview.is_some() || app.player.state.lock().slip_hold)
+            && !app.midi.pad_held(n)
+            && !crate::keycmd::holding(n)
+        {
+            app.hot_cue_up();
         }
     }
     if crate::ui_pads::pull_down(app, ui, r, n, c4) {

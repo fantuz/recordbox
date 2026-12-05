@@ -365,6 +365,28 @@ python packaging/memory_growth.py --executable <folder>/recordbox.exe --output m
 
 The check starts the screenshot benchmark on a new, empty data folder, waits 15 seconds, samples memory for 30 seconds, and divides the growth by the frame rate from the app's frame statistics. It fails above 32 KB per frame, and writes `memory-growth.json` and the application log to the output folder. Windows measures private bytes (the commit charge), Linux anonymous resident plus swapped memory, and macOS resident memory. Add `--env SHIM_MCCOMPAT=0x800000001` to draw on an Optimus laptop's NVIDIA GPU. The benchmark draws as fast as the driver allows, so compare KB per frame between drivers rather than MB per second. CI tests the check against a stand-in process; CI runners have no NVIDIA GPU, so the driver measurement is manual.
 
+### Compare renderers during the Windows crash investigation
+
+Use the same extracted build on the Intel renderer and on NVIDIA OpenGL, and
+check the recorded renderer in each report. Run the bounded empty-library
+benchmark first. The helper stops at 512 MiB of measured growth by default,
+including during warm-up. Use `--max-growth-mib` to choose a smaller budget.
+An early stop leaves the JSON report, startup log and any frame statistics
+written before it stopped.
+
+To compare playback with FX off and on, keep the renderer, version, audio
+output, buffer, and frame cap the same. Record the private memory trend and
+frame statistics over equal short windows. Save the app log so the FX changes,
+GPU driver, audio settings, and any low system commit warning can be lined up
+by time. Leave the Windows pagefile enabled and stop after a low commit warning
+or a clear upward trend. Keep any existing Windows event or dump for a separate
+crash diagnosis.
+
+The earlier measurements linked growth to the NVIDIA OpenGL renderer and the
+number of frames. The kernel crash in #93 still has no confirmed faulting
+module. [Windows crash report](https://github.com/fantuz/recordbox/issues/93) ·
+[Memory investigation](https://github.com/fantuz/recordbox/issues/97)
+
 ## Check sustained Linux process CPU
 
 In the usual Linux `top` display, 100% means one logical CPU. On a four-core

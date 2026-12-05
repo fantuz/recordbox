@@ -22,9 +22,33 @@ Windows has no generic driver that lets an application open the X1, so bind WinU
 4. Choose **WinUSB** as the driver and click **Replace Driver** (or **Install Driver**).
 5. Check it with `.\recordbox.exe --x1-usb-probe`.
 
-While WinUSB is bound, Traktor and Controller Editor no longer see the X1. To give it back to Native Instruments' driver, open Device Manager, find the X1 under **Universal Serial Bus devices**, choose **Uninstall device**, tick **Attempt to remove the driver for this device**, then reconnect the X1. If Windows does not pick up the NI driver again, reinstall the X1 driver from Native Access.
+#### Switch between installed drivers
 
-If recordbox reports that it could not open the X1, the message names the driver Windows has bound (for example "none" or the NI driver).
+Windows binds one driver to the X1 at a time. WinUSB is for recordbox, and the
+Native Instruments driver is for Traktor and Controller Editor. When both X1
+driver packages are installed, try this Device Manager sequence before
+reinstalling either package.
+
+1. Close recordbox, Traktor and Controller Editor. Leave the X1 connected.
+2. In Device Manager, find the X1. It can appear under **Universal Serial Bus
+   devices** when using WinUSB. Check the device's hardware ID for
+   `VID_17CC&PID_2305` and use interface 0 if Windows presents interfaces.
+3. Choose **Update driver → Browse my computer for drivers → Let me pick from a
+   list of available drivers on my computer**. Keep **Show compatible hardware**
+   selected.
+4. Pick the existing WinUSB package for the X1 to use recordbox, or the Native
+   Instruments X1 driver to use Traktor. Both entries can have the same device
+   name. Check the provider and version before selecting.
+5. Verify with `.\recordbox.exe --x1-usb-probe` for WinUSB or with Traktor or
+   Controller Editor for the Native Instruments driver.
+
+If the package you need is absent from the compatible list, reinstall that X1
+package from its original source. Keep the packages installed so Windows can
+offer them on the next switch. Exact entry names and the full switch have yet to
+be verified on an X1 in Windows 11. [Microsoft's Device Manager guide](https://support.microsoft.com/en-us/windows/update-drivers-through-device-manager-in-windows-ec62f46c-ff14-c91d-eead-d7126dc1f7b6)
+
+The recordbox error names the current driver. If WinUSB is already bound, close
+other controller applications and reconnect the X1 before retrying.
 
 ### macOS
 
