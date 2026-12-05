@@ -14,6 +14,176 @@
       "tip": "Connect the DDJ-FLX4 by USB and use its MIDI controller mode for DJ software. Choose the audio output in Preferences."
     },
     {
+      "model": "DDJ-FLX6",
+      "labels": [
+        "DDJ-FLX6",
+        "DDJ-FLX6-GT",
+        "Pioneer DDJ-FLX6",
+        "AlphaTheta DDJ-FLX6"
+      ],
+      "file": "authored/DDJ-FLX6.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages",
+      "tip": "Connect the DDJ-FLX6 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. The DECK buttons switch each side between decks 1/3 and 2/4."
+    },
+    {
+      "model": "DDJ-1000SRT",
+      "labels": [
+        "DDJ-1000SRT",
+        "Pioneer DDJ-1000SRT",
+        "AlphaTheta DDJ-1000SRT"
+      ],
+      "file": "authored/DDJ-1000SRT.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages",
+      "tip": "Connect the DDJ-1000SRT by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-FLX10",
+      "labels": [
+        "DDJ-FLX10",
+        "Pioneer DDJ-FLX10",
+        "AlphaTheta DDJ-FLX10"
+      ],
+      "file": "authored/DDJ-FLX10.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages",
+      "tip": "Connect the DDJ-FLX10 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-RR",
+      "labels": [
+        "DDJ-RR",
+        "Pioneer DDJ-RR",
+        "AlphaTheta DDJ-RR"
+      ],
+      "file": "authored/DDJ-RR.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages",
+      "tip": "Connect the DDJ-RR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-RX",
+      "labels": [
+        "DDJ-RX",
+        "Pioneer DDJ-RX",
+        "AlphaTheta DDJ-RX"
+      ],
+      "file": "authored/DDJ-RX.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-RX List of MIDI messages",
+      "tip": "Connect the DDJ-RX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-RZ",
+      "labels": [
+        "DDJ-RZ",
+        "Pioneer DDJ-RZ",
+        "AlphaTheta DDJ-RZ"
+      ],
+      "file": "authored/DDJ-RZ.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-RZ List of MIDI messages",
+      "tip": "Connect the DDJ-RZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-RZX",
+      "labels": [
+        "DDJ-RZX",
+        "Pioneer DDJ-RZX",
+        "AlphaTheta DDJ-RZX"
+      ],
+      "file": "authored/DDJ-RZX.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-RZX List of MIDI messages",
+      "tip": "Connect the DDJ-RZX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-SR",
+      "labels": [
+        "DDJ-SR",
+        "Pioneer DDJ-SR",
+        "AlphaTheta DDJ-SR"
+      ],
+      "file": "authored/DDJ-SR.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SR List of MIDI messages",
+      "tip": "Connect the DDJ-SR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-SR2",
+      "labels": [
+        "DDJ-SR2",
+        "Pioneer DDJ-SR2",
+        "AlphaTheta DDJ-SR2"
+      ],
+      "file": "authored/DDJ-SR2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SR2 List of MIDI messages",
+      "tip": "Connect the DDJ-SR2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-SX2",
+      "labels": [
+        "DDJ-SX2",
+        "Pioneer DDJ-SX2",
+        "AlphaTheta DDJ-SX2"
+      ],
+      "file": "authored/DDJ-SX2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SX2 List of MIDI messages",
+      "tip": "Connect the DDJ-SX2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-SX3",
+      "labels": [
+        "DDJ-SX3",
+        "Pioneer DDJ-SX3",
+        "AlphaTheta DDJ-SX3"
+      ],
+      "file": "authored/DDJ-SX3.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages",
+      "tip": "Connect the DDJ-SX3 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-SZ",
+      "labels": [
+        "DDJ-SZ",
+        "Pioneer DDJ-SZ",
+        "AlphaTheta DDJ-SZ"
+      ],
+      "file": "authored/DDJ-SZ.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages",
+      "tip": "Connect the DDJ-SZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
+      "model": "DDJ-SZ2",
+      "labels": [
+        "DDJ-SZ2",
+        "Pioneer DDJ-SZ2",
+        "AlphaTheta DDJ-SZ2"
+      ],
+      "file": "authored/DDJ-SZ2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages",
+      "tip": "Connect the DDJ-SZ2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+    },
+    {
       "model": "VMS2",
       "labels": [
         "American Audio VMS2",

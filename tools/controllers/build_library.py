@@ -56,6 +56,13 @@ def main():
            "[the notice](../app/src/midi/profiles/mixxx/NOTICE.md). Hand-made profiles (DDJ-200, DDJ-400,",
            "DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in",
            "[Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).", "",
+           "Pioneer DJ profiles marked \"generated\" come from AlphaTheta's published *List of MIDI",
+           "messages* for each model (on pioneerdj.com, and collected at",
+           "[pestrela/ddj](https://github.com/pestrela/ddj)). `tools/controllers/pioneer_profile.py`",
+           "keeps a row only when the model's list confirms its MIDI channels, number, SHIFT state and",
+           "control name, so these profiles cover the decks, jogs, mixer, browser and hot cue pads",
+           "without guessing; map the remaining controls with MIDI Learn. Checked against the hand-made",
+           "DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.", "",
            "Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA`, then",
            "`python tools/controllers/build_library.py`.", "",
            "| Model | MIDI port names | Source | Licence |", "| --- | --- | --- | --- |"]

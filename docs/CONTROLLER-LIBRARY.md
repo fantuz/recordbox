@@ -11,12 +11,33 @@ with MIDI Learn. They are GPL-2.0-or-later: see
 DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in
 [Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).
 
+Pioneer DJ profiles marked "generated" come from AlphaTheta's published *List of MIDI
+messages* for each model (on pioneerdj.com, and collected at
+[pestrela/ddj](https://github.com/pestrela/ddj)). `tools/controllers/pioneer_profile.py`
+keeps a row only when the model's list confirms its MIDI channels, number, SHIFT state and
+control name, so these profiles cover the decks, jogs, mixer, browser and hot cue pads
+without guessing; map the remaining controls with MIDI Learn. Checked against the hand-made
+DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.
+
 Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA`, then
 `python tools/controllers/build_library.py`.
 
 | Model | MIDI port names | Source | Licence |
 | --- | --- | --- | --- |
 | DDJ-FLX4 | DDJ-FLX4, Pioneer DDJ-FLX4, AlphaTheta DDJ-FLX4 | recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0 | MIT |
+| DDJ-FLX6 | DDJ-FLX6, DDJ-FLX6-GT, Pioneer DDJ-FLX6, AlphaTheta DDJ-FLX6 | recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages | MIT |
+| DDJ-1000SRT | DDJ-1000SRT, Pioneer DDJ-1000SRT, AlphaTheta DDJ-1000SRT | recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages | MIT |
+| DDJ-FLX10 | DDJ-FLX10, Pioneer DDJ-FLX10, AlphaTheta DDJ-FLX10 | recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages | MIT |
+| DDJ-RR | DDJ-RR, Pioneer DDJ-RR, AlphaTheta DDJ-RR | recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages | MIT |
+| DDJ-RX | DDJ-RX, Pioneer DDJ-RX, AlphaTheta DDJ-RX | recordbox, generated from AlphaTheta's DDJ-RX List of MIDI messages | MIT |
+| DDJ-RZ | DDJ-RZ, Pioneer DDJ-RZ, AlphaTheta DDJ-RZ | recordbox, generated from AlphaTheta's DDJ-RZ List of MIDI messages | MIT |
+| DDJ-RZX | DDJ-RZX, Pioneer DDJ-RZX, AlphaTheta DDJ-RZX | recordbox, generated from AlphaTheta's DDJ-RZX List of MIDI messages | MIT |
+| DDJ-SR | DDJ-SR, Pioneer DDJ-SR, AlphaTheta DDJ-SR | recordbox, generated from AlphaTheta's DDJ-SR List of MIDI messages | MIT |
+| DDJ-SR2 | DDJ-SR2, Pioneer DDJ-SR2, AlphaTheta DDJ-SR2 | recordbox, generated from AlphaTheta's DDJ-SR2 List of MIDI messages | MIT |
+| DDJ-SX2 | DDJ-SX2, Pioneer DDJ-SX2, AlphaTheta DDJ-SX2 | recordbox, generated from AlphaTheta's DDJ-SX2 List of MIDI messages | MIT |
+| DDJ-SX3 | DDJ-SX3, Pioneer DDJ-SX3, AlphaTheta DDJ-SX3 | recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages | MIT |
+| DDJ-SZ | DDJ-SZ, Pioneer DDJ-SZ, AlphaTheta DDJ-SZ | recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages | MIT |
+| DDJ-SZ2 | DDJ-SZ2, Pioneer DDJ-SZ2, AlphaTheta DDJ-SZ2 | recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages | MIT |
 | VMS2 | American Audio VMS2, VMS2 | Mixxx American Audio VMS2.midi.xml by Stefan Nuernberger | GPL-2.0-or-later |
 | VMS4/4.1 | American Audio VMS4, American Audio VMS4.1, VMS4, VMS4.1 | Mixxx American Audio VMS4.midi.xml by Anders Gunnarsson & Sean M. Pappalardo | GPL-2.0-or-later |
 | BCD2000 | BCD2000, Behringer BCD2000 | Mixxx Behringer BCD2000.midi.xml by Golzo | GPL-2.0-or-later |
