@@ -707,7 +707,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
     let source_tip = if hid {
         "This controller is read straight from USB with a fixed built-in mapping: the original Rmx over HID, the first Traktor Kontrol X1 over its bulk interface. MIDI Learn is available when a controller connects over MIDI."
     } else if trial {
-        "The experimental controller profile is active for this connection. Stop the trial to return to your previous mapping."
+        "The built-in controller profile is on trial for this connection. Stop the trial to return to your previous mapping."
     } else if selected.as_ref().is_some_and(|d| d.from_rekordbox()) {
         "This controller uses your AlphaTheta Rekordbox user mapping. MIDI Learn saves your edits in recordbox."
     } else {

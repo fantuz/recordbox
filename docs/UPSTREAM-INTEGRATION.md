@@ -70,7 +70,7 @@ The follow-up audit covered 36 upstream commits. It recovered Low- and Mid-mood 
 | `3eae535` | Export vocals and instrumentals to standalone files, add the results to the collection and optionally to the source playlist. Extend contrast coverage across the browser and dialogs. |
 | `ae3d557` | Extend the optional model to changing-tempo tracks. Run the downbeat network in sections, repair the joins and estimate local tempo. The fork limits the model’s working memory and falls back to the selected ordinary Dynamic estimator when a section cannot be resolved. |
 
-The MIDI window gains the new palette. The controller protocol change in this integration comes from a separate fork contribution. The experimental OPUS-QUAD profile maps the manufacturer's published messages through the same input, feedback and map-restoration paths as the XDJ-RX3 trial. A physical OPUS-QUAD is still needed to check jog calibration, lamps and audio routing. Its standalone player reads OneLibrary. [OPUS-QUAD setup and hardware checks](studies/OPUS-QUAD.md) · [USB compatibility](USB-COMPATIBILITY.md)
+The MIDI window gains the new palette. The controller protocol change in this integration comes from a separate fork contribution. The OPUS-QUAD profile maps the manufacturer's published messages through the same input, feedback and map-restoration paths as the XDJ-RX3 trial. A physical OPUS-QUAD is still needed to check jog calibration, lamps and audio routing. Its standalone player reads OneLibrary. [OPUS-QUAD setup and hardware checks](studies/OPUS-QUAD.md) · [USB compatibility](USB-COMPATIBILITY.md)
 
 On Linux/X11, the native detached library showed both sync directions and their source and destination paths in Light appearance. Choosing a vocal export in the child brought the main window forward for confirmation. The Light EXPORT and PERFORMANCE headers measured 18.43:1 text contrast on the rendered fixture. [Desktop sync and write-back](LIBRARY-SYNC.md)
 
@@ -158,7 +158,7 @@ Vocal detection uses the local graph selected through `RECORDBOX_VOCAL_GRAPH` wh
 
 | Device or build | Behavior |
 | --- | --- |
-| Vega via Windows DirectML or experimental Linux Vulkan, Quadro P2000 via CUDA 12, CPU and other devices outside the preview limits | Use completed, cached separations with the existing GPU limits, cancellation and CPU controls. |
+| Vega via Windows DirectML or Linux Vulkan, Quadro P2000 via CUDA 12, CPU and other devices outside the preview limits | Use completed, cached separations with the existing GPU limits, cancellation and CPU controls. |
 | Eligible Apple Silicon Metal or CUDA 12 hardware | In **Preferences → Extensions → STEMS**, enable **Preview finished sections during new separations**. The deck can mute or solo parts in the finished portion. Seeking beyond it plays the original until that area is ready or the job finishes. |
 | Apple GPU family 10 or later exposing Apple10 and Metal 4 support | Eligible matrix multiplies can use public Metal tensor operations. The app compiles and numerically checks the kernels on the actual device before use. Set `RECORDBOX_METAL_TENSOR_OPS=0` to use the existing Metal implementation. |
 

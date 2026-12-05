@@ -5,6 +5,8 @@ mod analysis;
 mod app;
 mod app_hooks;
 mod applog;
+mod package_advice;
+mod ui_package;
 mod instance;
 mod audio;
 mod automix;
@@ -584,6 +586,7 @@ impl eframe::App for Gui {
             step!(library_panel(app, ctx));
         }
         step!(ui_prefs::prefs_window(app, ctx));
+        step!(ui_package::notice(app, ctx));
         if app.library_window.is_none() {
             step!(ui_dialogs::library_dialogs(app, ctx));
         } else if app.ext.cleanup.is_some() {
@@ -1215,11 +1218,16 @@ fn main() -> eframe::Result<()> {
         println!("  --audio-devices       List the audio outputs recordbox can open and exit.");
         println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
         #[cfg(feature = "rmx-hid")]
-        println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID (experimental input).\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.");
+        println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID.\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.");
         #[cfg(feature = "x1-usb")]
-        println!("  --x1-usb              Use the first Native Instruments Traktor Kontrol X1 over USB (experimental; needs WinUSB on Windows).\n  --x1-usb-probe        Light each X1 lamp, print its reports for up to ten seconds and exit.");
+        println!("  --x1-usb              Use the first Native Instruments Traktor Kontrol X1 over USB (needs WinUSB on Windows).\n  --x1-usb-probe        Light each X1 lamp, print its reports for up to ten seconds and exit.");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
+        println!("  --package-check       Say which download suits this computer, and why, then exit.");
+        return Ok(());
+    }
+    if args.iter().skip(1).any(|arg| arg == "--package-check") {
+        print!("{}", package_advice::assess(true).report());
         return Ok(());
     }
     if let Some(result) = midi::diagnostics::cli(&args[1..]) {

@@ -706,6 +706,7 @@ pub fn page_stems(app: &mut App, ui: &mut Ui) {
         stored(it, "");
         it.pill(52.0, 56.0, &mut p.drum_auto_import, "Automatically import audio files");
     });
+    crate::ui_package::prefs_card(app, ui);
     crate::ui_prefs::stem_model_card(app, ui);
     crate::ui_stem_export::prefs_group(app, ui);
     let after = (app.prefs.rb.clone(), app.prefs.show_stems, app.prefs.stem_parts, app.prefs.stem_waveform, app.prefs.stem_reset_on_load);

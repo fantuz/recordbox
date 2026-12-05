@@ -17,9 +17,10 @@ from native_checks import FEATURES as NATIVE_FEATURES
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "app" / "Cargo.toml"
-# The CUDA previews are full applications: they carry the same controller transports as the
-# standard packages (Rmx direct HID, Traktor Kontrol X1 over USB) plus the CUDA STEMS backend.
-FEATURES = ",".join(sorted(NATIVE_FEATURES["standard"] | {"cuda12"}))
+# The CUDA packages are full applications: they carry the standard controller transports (Rmx
+# direct HID, Traktor Kontrol X1 over USB), ASIO on Windows x64 and the CUDA STEMS backend. They
+# leave out the other STEMS backends (DirectML, Vulkan), which would take precedence over CUDA.
+FEATURES = ",".join(sorted(NATIVE_FEATURES["standard"] | {"cuda12"} | ({"asio"} if sys.platform == "win32" else set())))
 KERNEL_BUILD_SHA = "aab4cf3bf981980e3a907692138122d9a5e50c293de7e4813443f23132efb49e"
 
 

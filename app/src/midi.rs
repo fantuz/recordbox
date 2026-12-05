@@ -1261,7 +1261,7 @@ impl Device {
         let source = self.source.lock();
         let mut origins = Vec::new();
         if let Some(transport) = self.direct_transport() { origins.push(transport.into()); }
-        if let Some(profile) = source.builtin { origins.push(format!("built-in {} (experimental)", profile.model())); }
+        if let Some(profile) = source.builtin { origins.push(format!("built-in {}", profile.model())); }
         if let Some(path) = &source.factory { origins.push(format!("factory {}", path.display())); }
         if let Some((path, native)) = &source.user {
             origins.push(format!("{} {}", if *native { "AlphaTheta rekordbox" } else { "recordbox override" }, path.display()));

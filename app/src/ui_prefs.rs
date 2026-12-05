@@ -1584,8 +1584,8 @@ pub(crate) fn stem_model_card(app: &mut App, ui: &mut Ui) {
         if preview_reason.is_none() {
             note(ui, "Mute and solo work in finished sections, up to 6 min 20 s. Each job checks available memory. The original track plays until a section is ready.");
         }
-        let automatic_reason = crate::stems::backend_hold().or(if crate::app::MANUAL_STEMS_PREVIEW {
-            Some("The experimental Vulkan build starts separation manually. Load a track and choose Separate on the deck.")
+        let automatic_reason = crate::stems::backend_hold().or(if crate::app::manual_stems() {
+            Some("Vulkan separation starts manually. Load a track and choose Separate on the deck.")
         } else { None });
         capability_toggle(ui, &mut app.prefs.stems_auto_separate, "Separate tracks when they are loaded", automatic_reason);
         let cpu_reason = (!app.prefs.stems_auto_separate).then_some("Enable separation on track load to allow automatic CPU jobs.");

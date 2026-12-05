@@ -150,13 +150,24 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     require(stat.S_IMODE((bundle / executable).stat().st_mode) == 0o755, "Executable permission is missing")
     verify_machine(bundle / executable, platform, architecture)
     backends = {"": None, "cuda12": "cuda12-sm61", "directml": "directml-radeon", "vulkan": "vulkan", "asio": None}
+    consolidated = build_archive.consolidated(version)
+    if consolidated and not variant and (platform, architecture) == ("windows", "x86_64"):
+        backends[""] = "windows-ml"
+    elif consolidated and not variant and (platform, architecture) == ("linux", "x86_64"):
+        backends[""] = "vulkan"
+    asio = variant == "asio" or (consolidated and (platform, architecture) == ("windows", "x86_64"))
     require(variant in backends and target.get("stems") == backends[variant], "Wrong STEMS build variant")
-    require(target.get("audio") == ("asio" if variant == "asio" else None), "Wrong audio output build variant")
-    if variant == "asio":
+    require(target.get("audio") == ("asio" if asio else None), "Wrong audio output build variant")
+    if asio:
         # The ASIO SDK's GPLv3 option makes the whole archive GPLv3, so it must carry that text.
         notices = list((resource / "runtime-notices").glob("*-COPYING-GPL-3.0.txt"))
         require(len(notices) == 1 and sha256(notices[0]) == build_archive.GPL3_SHA256, "The ASIO archive lacks the GPLv3 text")
-    if variant == "vulkan":
+    if target.get("stems") == "windows-ml":
+        build_archive.check_directml_binary(bundle / executable)
+        build_archive.winml_runtime.verify(bundle, packaged=True)
+        require({n.lower() for n in build_archive.winml_runtime.LIBRARIES} <= set(manifest["runtime"]["bundled_libraries"]), "Missing Windows ML libraries")
+        require(sha256(resource / "WINML.md") in source_hashes(source / "docs/WINML.md", platform), "Wrong Windows ML guide")
+    if target.get("stems") == "vulkan":
         build_archive.check_vulkan_binary(bundle / executable, source)
         require(sha256(resource / "VULKAN.md") in source_hashes(source / "docs/VULKAN.md", platform), "Wrong Vulkan setup guide")
     elif variant == "directml":
@@ -252,10 +263,20 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
             "",
         ])
     rows.extend(["| Platform | Archive |", "| --- | --- |"])
+    if build_archive.consolidated(version):
+        names = {("macos", "arm64", ""): "macOS Apple Silicon", ("macos", "x86_64", ""): "macOS Intel",
+                 ("windows", "x86_64", ""): "Windows x64 (Windows ML, DirectML, ASIO; GPLv3)",
+                 ("linux", "x86_64", ""): "Linux x64 (Vulkan)",
+                 ("windows", "x86_64", "cuda12"): "Windows x64, NVIDIA CUDA 12 (ASIO; GPLv3)",
+                 ("linux", "x86_64", "cuda12"): "Linux x64, NVIDIA CUDA 12", ("windows", "arm64", ""): "Windows on Arm"}
+        for platform, architecture, variant, name in build_archive.release_archives(version):
+            rows.append(f"| {names[platform, architecture, variant]} | {link(name)} |")
+        rows.extend(["", "Not sure which Windows download fits? Any of them can tell you: run `recordbox.exe --package-check`,",
+                     "or see **Preferences → Extensions → STEMS → Download for this computer**."])
     labels = {("macos", "arm64"): "macOS Apple Silicon", ("macos", "x86_64"): "macOS Intel",
               ("windows", "x86_64"): "Windows x64" if build_archive.has_directml(version) else "Windows x64, experimental",
               ("linux", "x86_64"): "Linux x64, experimental", ("windows", "arm64"): "Windows on Arm"}
-    for platform, architecture, variant, name in build_archive.release_archives(version):
+    for platform, architecture, variant, name in ([] if build_archive.consolidated(version) else build_archive.release_archives(version)):
         label = labels[platform, architecture]
         if variant == "cuda12":
             if not build_archive.has_directml(version):
@@ -331,7 +352,10 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
         signing_note = ("The macOS apps carry ad-hoc signatures and ship without Apple notarization. " if macos_ad_hoc_signed
                         else "Archives are unsigned and macOS builds are not notarized. ")
     checks = "The four standard archives passed native screenshot checks. "
-    if build_archive.has_windows_arm64_and_asio(version):
+    if build_archive.consolidated(version):
+        checks = ("The macOS, Windows x64 and Linux x64 archives passed native screenshot checks. "
+                  "The Windows on Arm archive started from its extracted ZIP on a native runner. ")
+    elif build_archive.has_windows_arm64_and_asio(version):
         checks += "The Windows on Arm and ASIO archives started from their extracted ZIPs on native runners. "
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
             f"Source commit: `{commit}`. {checks}"

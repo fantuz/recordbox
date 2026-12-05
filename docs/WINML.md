@@ -1,6 +1,8 @@
-# Windows ML STEMS (draft)
+# Windows ML STEMS
 
-> **Status: draft, not released.** Each non-tag CI run publishes an unsigned `winml-preview-windows-x86_64-<commit>` ZIP as an Actions artifact for hardware testers ([how to test](STEMS-BENCHMARKS.md)). CI compiles this build, runs its unit tests, runs the DirectML suites on Microsoft's WARP software adapter against Windows ML's runtime, and logs what Windows ML offers on GitHub's hosted Windows runner. That runner has no GPU, so CI does not validate GPU execution. No release ZIP is published yet. Tracking issue: [#86](https://github.com/fantuz/recordbox/issues/86).
+> **From 0.10.0 Windows ML is part of the Windows x64 ZIP.** It replaces the separate DirectML ZIP: the classic Radeon DirectML path is one step of its device order, and the CPU is the last. CI compiles it, runs its unit tests, runs the DirectML suites on Microsoft's WARP software adapter against Windows ML's runtime, and starts the extracted ZIP on Windows Server 2022 (build 20348), where no execution-provider catalog exists, to check the fallback. GitHub's hosted runners have no GPU, so CI does not validate GPU execution; reports from real Radeon, Intel Arc and RTX machines are welcome ([how to test](STEMS-BENCHMARKS.md), [#88](https://github.com/fantuz/recordbox/issues/88)).
+>
+> **Privacy.** recordbox turns off ONNX Runtime's telemetry events when it loads the runtime. The Windows ML runtime's licence (`runtime-notices/WindowsML-LICENSE.txt`) still says the runtime may send usage data to Microsoft, and its execution-provider catalog is not covered by that switch. Execution-provider downloads from Microsoft always ask first.
 
 Microsoft has put DirectML in maintenance mode and moved new work to **Windows ML**. Windows ML ships its own ONNX Runtime and installs each hardware vendor's execution provider:
 
@@ -38,7 +40,7 @@ A Radeon on a driver the Vega guard holds is skipped, but doesn't pause GPU work
 
 ## Requirements
 
-- Windows 11 24H2 (build 26100) or later, for the Windows ML execution-provider catalog. On older Windows the build is designed to fall back to DirectML (Radeon) or the CPU; that is not tested yet.
+- Windows 11 24H2 (build 26100) or later, for the Windows ML execution-provider catalog. On older Windows 10 and 11 the ZIP falls back to DirectML on Radeon GPUs and to the CPU otherwise; CI starts the extracted ZIP on build 20348 to check this. NVIDIA GPUs that Windows ML does not serve (before Ampere, or on older Windows) can use the CUDA 12 ZIP; the app tells you when that applies.
 - The runtime files beside `recordbox.exe`:
   - `onnxruntime.dll`
   - `Microsoft.Windows.AI.MachineLearning.dll`
@@ -79,8 +81,8 @@ A provider that is installed but not yet attached to recordbox needs no download
   - indemnify Microsoft.
 
   That is the same position as the DirectML runtime already shipped. Release notes for a Windows ML ZIP should name the licence and mention that the runtime may send usage data to Microsoft.
-- **Hardware.** Measurements will follow. The working estimate is that a mid-range modern laptop or desktop GPU benefits. `--compare-stems` timings and accuracy on Radeon (RDNA 3/3.5), Intel Arc and RTX machines will decide defaults, and whether the DirectML ZIP can retire.
+- **Hardware.** Measurements will follow. The working estimate is that a mid-range modern laptop or desktop GPU benefits. `--compare-stems` timings and accuracy on Radeon (RDNA 3/3.5), Intel Arc and RTX machines will decide defaults and the default device order.
 
 ## Still to do
 
-- `build_archive.py` support for a `-windows-x86_64-winml.zip`.
+- Physical-hardware validation of provider selection and fallback (#88).

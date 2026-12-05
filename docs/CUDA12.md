@@ -1,18 +1,20 @@
-# NVIDIA CUDA 12 STEMS preview
+# NVIDIA CUDA 12 STEMS
 
-Choose the **Windows x64 CUDA 12** or **Linux x64 CUDA 12** archive from the release. Each contains the full application, including the controller support of the standard archive: MIDI profiles and feedback, the experimental [Rmx direct HID](studies/HERCULES-MIDI.md#experimental-direct-hid-input) input (`--rmx-hid`) and the [Traktor Kontrol X1 over USB](studies/TRAKTOR-KONTROL-X1.md) (`--x1-usb`). The standard Windows and Linux archives run STEMS on the CPU. macOS uses Metal when available.
+Choose the **Windows x64 CUDA 12** or **Linux x64 CUDA 12** archive from the release. Each contains the full application, with the same library, playback and controller features as the main archive for its platform, including the [Rmx direct HID](studies/HERCULES-MIDI.md#direct-hid-input) input (`--rmx-hid`) and the [Traktor Kontrol X1 over USB](studies/TRAKTOR-KONTROL-X1.md) (`--x1-usb`). The Windows CUDA ZIP also has ASIO outputs, so like the main Windows x64 ZIP it is distributed under GPLv3. The main Windows x64 ZIP uses Windows ML, which serves NVIDIA GPUs from Ampere (RTX 30 series) on Windows 11 24H2 and later; the CUDA ZIP covers NVIDIA GPUs from Pascal (GeForce 10, Quadro P) on any Windows 10 or 11.
+
+**Which download?** Both Windows x64 ZIPs check the PC and say which one fits, with the reason: in **Preferences → Extensions → STEMS → Download for this computer**, in a notice after startup when the other download fits better, and with `recordbox.exe --package-check`. From 0.10.0 the Windows CUDA ZIP starts even without NVIDIA's driver or the CUDA runtime: it then separates on the CPU and names what is missing. The Linux CUDA tarball's `./recordbox` launcher prints the missing libraries instead.
 
 ## On your computer
 
-1. Check the adapter and driver with `nvidia-smi --query-gpu=name,driver_version --format=csv,noheader`. This preview targets NVIDIA compute capability **6.1** and newer architectures supported by CUDA 12.9. The Quadro P2000 is a Pascal target. The GeForce GTX 750 is below the build's minimum. The model also needs enough free graphics memory for one segment.
-2. Install a driver that supports CUDA 12.9 PTX and the **CUDA Toolkit 12.9 Update 1** runtime libraries, including cuBLAS, cuRAND and the CUDA runtime. The toolkit installer supplies these libraries. On Windows, its `bin` directory must be on `PATH`. On Linux, register its runtime library directory with the loader or add it to `LD_LIBRARY_PATH`. The standard archive works on systems without these dependencies. [NVIDIA installer](https://developer.nvidia.com/cuda-12-9-1-download-archive) · [NVIDIA driver compatibility](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-toolkit-release-notes/index.html) · [NVIDIA GPU capabilities](https://developer.nvidia.com/cuda/gpus/legacy)
+1. Check the adapter and driver with `nvidia-smi --query-gpu=name,driver_version --format=csv,noheader`. This download targets NVIDIA compute capability **6.1** and newer architectures supported by CUDA 12.9. The Quadro P2000 is a Pascal target. The GeForce GTX 750 is below the build's minimum. The model also needs enough free graphics memory for one segment.
+2. Install a driver that supports CUDA 12.9 PTX (R575 or newer) and the **CUDA Toolkit 12.9 Update 1** runtime libraries, including cuBLAS, cuRAND and the CUDA runtime. The toolkit installer supplies these libraries. **Choose Custom setup and untick its Display Driver component**: otherwise the installer replaces your graphics driver with the one it bundles, which may be older than or different from your PC maker's ([#93](https://github.com/fantuz/recordbox/issues/93)). On Windows, its `bin` directory must be on `PATH`. On Linux, register its runtime library directory with the loader or add it to `LD_LIBRARY_PATH`. The main archive for your platform works without these dependencies. [NVIDIA installer](https://developer.nvidia.com/cuda-12-9-1-download-archive) · [NVIDIA driver compatibility](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-toolkit-release-notes/index.html) · [NVIDIA GPU capabilities](https://developer.nvidia.com/cuda/gpus/legacy)
 3. Extract the CUDA archive into its own folder. From that folder, run the following in PowerShell, or use `./recordbox --stems-device` on Linux.
 
    ```powershell
    .\recordbox.exe --stems-device
    ```
 
-   A successful probe prints the GPU name, compute capability and total VRAM after a small FP32 convolution and matrix multiplication. The same information appears in **Preferences → Extensions → STEMS**. If initialization fails after startup, the app reports the reason and selects the CPU. If the OS reports a missing NVIDIA DLL or shared library before startup, install the runtime above or launch the standard archive.
+   A successful probe prints the GPU name, compute capability and total VRAM after a small FP32 convolution and matrix multiplication. The same information appears in **Preferences → Extensions → STEMS**. If initialization fails after startup, the app reports the reason and selects the CPU. On Windows a missing NVIDIA DLL no longer stops recordbox from starting; on Linux the launcher lists the missing libraries. Install the runtime above, or use the main archive for your platform.
 
 4. Choose **Prioritize speed** in **Preferences → Extensions → STEMS** and download **HTDemucs**. To test one track interactively, turn off **Separate tracks when they are loaded**, load the track, then click a stem part. A previous separation can be served from cache. To request CPU separation explicitly, start the application with `--stems-cpu`.
 
@@ -24,7 +26,7 @@ This command decodes the named file, runs the same HTDemucs checkpoint on the se
 .\recordbox.exe --compare-stems "C:\Music\example.wav"
 ```
 
-On Linux use `./recordbox --compare-stems "/path/to/example.wav"`. To watch device memory in another terminal, run `nvidia-smi --query-gpu=name,memory.used,utilization.gpu --format=csv -l 1`. Other programs sharing the GPU contribute to these readings. For an out-of-memory error, close other GPU jobs or use the standard CPU build.
+On Linux use `./recordbox --compare-stems "/path/to/example.wav"`. To watch device memory in another terminal, run `nvidia-smi --query-gpu=name,memory.used,utilization.gpu --format=csv -l 1`. Other programs sharing the GPU contribute to these readings. For an out-of-memory error, close other GPU jobs or use the main archive for your platform.
 
 ## Build from source
 

@@ -299,13 +299,17 @@ impl Col {
     }
 }
 
-/// The experimental hybrid backend is exercised by an explicit separation request.
-pub(crate) const MANUAL_STEMS_PREVIEW: bool = cfg!(all(target_os = "linux", feature = "vulkan"));
+/// The hybrid Vulkan + CPU backend is exercised by an explicit separation request.
+/// Linux Vulkan STEMS starts separation manually (Separate on the deck) while a physical Vulkan
+/// adapter serves it. Without one, the Linux build behaves like a CPU build.
+pub(crate) fn manual_stems() -> bool {
+    cfg!(all(target_os = "linux", feature = "vulkan")) && crate::stems::gpu_capability().candidate()
+}
 pub(crate) const DEFAULT_STEM_CACHE_GB: u32 = 50;
 
 impl Prefs {
     pub(crate) fn auto_stems_on_load(&self, gpu: bool) -> bool {
-        !MANUAL_STEMS_PREVIEW && self.show_stems && self.stems_auto_separate && (gpu || self.stems_auto_cpu) && crate::stems::backend_hold().is_none()
+        !manual_stems() && self.show_stems && self.stems_auto_separate && (gpu || self.stems_auto_cpu) && crate::stems::backend_hold().is_none()
     }
 
     fn stem_cache_limit(&self) -> Option<u64> {
@@ -401,6 +405,8 @@ pub struct Prefs {
     /// Windows ML execution-provider downloads from Microsoft (#87): 0 ask, 1 allowed,
     /// 2 declined (see stems::provider_downloads).
     pub winml_provider_downloads: u8,
+    /// The download recommendation the user dismissed (`package_advice::Advice::key`).
+    pub package_notice_dismissed: String,
     /// Preview finalized sections during eligible GPU jobs started after this preference is set.
     pub stems_progressive_preview: bool,
     /// Storage budget in decimal GB. At zero, each successful new save keeps only its own result.
@@ -887,9 +893,9 @@ mod prefs_tests {
     fn legacy_preferences_require_opt_in_for_automatic_cpu_separation() {
         let mut p: super::Prefs = serde_json::from_str(r#"{"show_stems":true,"stems_auto_separate":true}"#).unwrap();
         assert!(!p.auto_stems_on_load(false));
-        assert_eq!(p.auto_stems_on_load(true), !super::MANUAL_STEMS_PREVIEW);
+        assert_eq!(p.auto_stems_on_load(true), !super::manual_stems());
         p.stems_auto_cpu = true;
-        assert_eq!(p.auto_stems_on_load(false), !super::MANUAL_STEMS_PREVIEW);
+        assert_eq!(p.auto_stems_on_load(false), !super::manual_stems());
         p.stems_auto_separate = false;
         assert!(!p.auto_stems_on_load(false));
         assert!(!p.auto_stems_on_load(true));
@@ -1183,6 +1189,7 @@ impl Default for Prefs {
             stems_auto_separate: true,
             stems_auto_cpu: false,
             winml_provider_downloads: crate::stems::provider_downloads::ASK,
+            package_notice_dismissed: String::new(),
             stems_progressive_preview: false,
             stem_cache_gb: DEFAULT_STEM_CACHE_GB,
             keep_all_stems: false,
@@ -1484,7 +1491,7 @@ impl StemState {
         let model = self.status_model()?.name;
         let backend = if self.execution == crate::stems::SeparationDevice::Cpu || !self.gpu_available() {
             " on CPU"
-        } else if MANUAL_STEMS_PREVIEW {
+        } else if manual_stems() {
             " with Vulkan + CPU"
         } else {
             ""
@@ -1669,6 +1676,8 @@ pub struct Toast {
 #[derive(Default)]
 pub struct Dialogs {
     pub prefs_open: bool,
+    /// The download recommendation: None until checked, then whether its window is open.
+    pub package_notice: Option<bool>,
     pub match_lookup: Option<crate::ui_dialogs::MatchLookupDialog>,
     /// Chosen by the user in this session. An imported library cannot supply an executable.
     pub onetagger_cli: Option<std::path::PathBuf>,
@@ -2333,6 +2342,11 @@ impl App {
         }
         if app.screenshot.is_none() || std::env::var("PREPDECK_SHOT_STEMS").is_ok() {
             app.stems_init();
+        }
+        if app.screenshot.is_none() {
+            // Load the NVIDIA driver library only while a recommendation can still be shown.
+            crate::package_advice::start(app.prefs.package_notice_dismissed.is_empty()
+                || !app.prefs.package_notice_dismissed.starts_with(env!("CARGO_PKG_VERSION")));
         }
         // Test switch: open Preferences at launch.
         if std::env::var("PREPDECK_OPEN_PREFS").is_ok() {
@@ -3301,7 +3315,7 @@ impl App {
 /// Vocal detection for the loaded track when neither rekordbox nor an earlier run has it:
     /// the vocal stem of an already-downloaded separation model, in the background.
     fn start_deck_vocal(&mut self, a: Arc<Decoded>) {
-        if MANUAL_STEMS_PREVIEW || !self.prefs.vocal_analysis || self.deck.vocal.is_some() || self.screenshot.is_some() {
+        if manual_stems() || !self.prefs.vocal_analysis || self.deck.vocal.is_some() || self.screenshot.is_some() {
             return;
         }
         // rekordbox's detector (CPU, about a second per track) unless PREPDECK_VOCAL=stems or
@@ -3343,7 +3357,7 @@ impl App {
     /// mix without its drums (the drums stem subtracted), which agrees with rekordbox more
     /// often; otherwise with the ordinary analysis.
     pub fn analyze_key_tracks(&mut self, ids: &[i64]) {
-        let stems_ok = !MANUAL_STEMS_PREVIEW && crate::stems::CATALOG.iter().any(crate::stems::model_ready) && self.stem.gpu_available();
+        let stems_ok = !manual_stems() && crate::stems::CATALOG.iter().any(crate::stems::model_ready) && self.stem.gpu_available();
         // Locked tracks keep their key (Analysis Lock).
         let ids: Vec<i64> = ids.iter().copied().filter(|id| self.track(*id).map(|t| !(t.grid_locked && t.analyzed == 1)).unwrap_or(false)).collect();
         let ids = &ids[..];

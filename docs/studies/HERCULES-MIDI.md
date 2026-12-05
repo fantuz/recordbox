@@ -34,7 +34,7 @@ Connect the Rmx and run `recordbox --midi-ports` to list MIDI inputs and outputs
 
 If the Rmx is undetected on a USB 3 computer, Hercules says its firmware version must end in **32** for USB 3 detection. Check **About** in the Hercules DJ Control Panel on a system that recognizes it and follow the manufacturer's procedure if an update is needed. Hercules also suggests a short shielded USB 2 cable or a powered USB hub for detection problems. [Hercules Rmx support](https://support.hercules.com/en/product/djconsolermx-en/)
 
-### Experimental direct HID input
+### Direct HID input
 
 In a build with the `rmx-hid` Cargo feature, run `recordbox --rmx-hid-probe` and move one control at a time. The command captures up to ten seconds or 256 changed input reports and counts which reports match the input layout. It prints the descriptor when available. The Windows backend reconstructs the descriptor, so include the captured input reports when checking the layout. On Windows use `.\recordbox.exe --rmx-hid-probe`. On macOS run `/Applications/Recordbox.app/Contents/MacOS/recordbox --rmx-hid-probe` if installed in Applications. The probe sends no device reports. [Original Rmx USB identity and interface](https://github.com/bkero/hdjmod/blob/b924bc9cae1658d91cdf15b32c1a5fe288401bfa/device.h#L33-L44) · [Reference input layout](https://github.com/mixxxdj/mixxx/blob/1708154286f80f7073d5aef2bf5276d96a982488/res/controllers/Hercules-DJ-Console-RMX-hid-scripts.js#L317-L396)
 

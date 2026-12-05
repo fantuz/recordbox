@@ -32,9 +32,15 @@ def digest(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
-def verify(root):
+def verify(root, packaged=False):
+    """Check the runtime files. In a packaged archive the libraries sit beside recordbox.exe
+    under lower-case names (Windows matches them case-insensitively) and the licence texts are
+    in runtime-notices/."""
     for name, expected in FILES.items():
-        path = root / name
+        folder = root / ("runtime-notices" if packaged and name not in LIBRARIES else "")
+        path = folder / name
+        if packaged and not path.exists() and folder.is_dir():
+            path = next((p for p in folder.iterdir() if p.name.lower() == name.lower()), path)
         if not path.is_file() or path.is_symlink() or digest(path) != expected:
             raise ValueError(f"Missing or incorrect Windows ML runtime file: {name}")
 

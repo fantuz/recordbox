@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -18,8 +19,28 @@ FEATURES = {
 }
 
 
+def platform_features(system=None, machine=None):
+    """Features every package on this platform carries (0.10.0): ASIO on Windows x64, Vulkan
+    STEMS on Linux x64."""
+    system = system or platform.system()
+    machine = (machine or platform.machine()).lower()
+    if system == "Windows" and machine in {"amd64", "x86_64"}:
+        return {"asio"}
+    if system == "Linux" and machine in {"amd64", "x86_64"}:
+        return {"vulkan"}
+    return set()
+
+
+def variant_features(variant, system=None, machine=None):
+    features = set(FEATURES[variant]) | platform_features(system, machine)
+    # Windows x64 ships one main package: Windows ML, which includes the classic DirectML path.
+    if variant == "standard" and "asio" in features:
+        features |= FEATURES["winml"]
+    return features
+
+
 def targets(messages, manifest, variant):
-    expected = FEATURES[variant]
+    expected = variant_features(variant)
     selected = {}
     for line in messages:
         item = json.loads(line)
@@ -44,7 +65,7 @@ def build(app, variant):
     manifest = (app / "Cargo.toml").resolve()
     args = ["cargo", "build", "--manifest-path", str(manifest), "--locked", "--release", "--bin",
             "recordbox", "--tests", "--message-format=json-render-diagnostics"]
-    args.extend(["--features", ",".join(sorted(FEATURES[variant]))])
+    args.extend(["--features", ",".join(sorted(variant_features(variant)))])
     result = subprocess.run(args, cwd=app, stdout=subprocess.PIPE, check=True, text=True, encoding="utf-8")
     return targets(result.stdout.splitlines(), manifest, variant)
 

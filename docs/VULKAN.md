@@ -1,11 +1,11 @@
-# Experimental Linux Vulkan STEMS
+# Linux Vulkan STEMS
 
-The Linux x64 Vulkan preview runs the HTDemucs transformer's linear layers on a physical GPU through Vulkan compute. On dedicated GPUs, or with `RECORDBOX_VULKAN_CONV=1`, it also runs the larger convolutions there. Each convolution is unfolded on the CPU into a matrix and multiplied on the GPU. The CPU still runs the Fourier transforms, normalisation, attention scores, transposed convolutions and the smallest convolutions. CPU time and transfers between the CPU and GPU both affect total separation time. The single-checkpoint **Prioritize speed** model is a good first test.
+From 0.10.0 the Linux x64 tarball includes Vulkan STEMS. It runs the HTDemucs transformer's linear layers on a physical GPU through Vulkan compute. On dedicated GPUs, or with `RECORDBOX_VULKAN_CONV=1`, it also runs the larger convolutions there. Each convolution is unfolded on the CPU into a matrix and multiplied on the GPU. The CPU still runs the Fourier transforms, normalisation, attention scores, transposed convolutions and the smallest convolutions. CPU time and transfers between the CPU and GPU both affect total separation time. The single-checkpoint **Prioritize speed** model is a good first test.
 
 ## Try it on Linux
 
 1. Install the Vulkan loader and a driver for your GPU. On Debian with Radeon Vega graphics, the packages are `libvulkan1` and `mesa-vulkan-drivers`. The optional `vulkan-tools` package provides `vulkaninfo --summary`. Look for your Radeon in that output. A device named `llvmpipe` runs on the CPU.
-2. From release 0.6.0 onward, download `Recordbox-<version>-linux-x86_64-vulkan.tar.gz` and `SHA256SUMS` from the same release. Run `sha256sum --check --ignore-missing SHA256SUMS` beside the tarball, confirm that its filename is reported as `OK`, then unpack it into its own directory. Development builds also provide a `vulkan-preview-linux-x86_64-<commit>` Actions artifact with its own checksum. [Releases](https://github.com/fantuz/recordbox/releases) · [Build and package runs](https://github.com/fantuz/recordbox/actions/workflows/build.yml)
+2. Download `Recordbox-<version>-linux-x86_64.tar.gz` and `SHA256SUMS` from the same release. (From 0.6.0 to 0.9.23 Vulkan was a separate `-vulkan.tar.gz`.) Run `sha256sum --check --ignore-missing SHA256SUMS` beside the tarball, confirm that its filename is reported as `OK`, then unpack it into its own directory. Without a physical Vulkan GPU the tarball behaves like a CPU build, including automatic separation on load when you allow it.
 3. Open a terminal in the extracted directory and inspect the device.
 
    ```sh
@@ -14,7 +14,7 @@ The Linux x64 Vulkan preview runs the HTDemucs transformer's linear layers on a 
    ```
 
    The first command lists detected hardware and installed checkpoints. The second runs a small calculation and reports the selected backend. A successful GPU probe identifies **Vulkan + CPU** and the adapter name. A CPU result gives the reason. A full-model test exercises much more of the driver than the probe does.
-4. In **Preferences → Extensions → STEMS**, enable STEMS, select **Prioritize speed** and download **HTDemucs**. Load a track and choose **STEMS → Separate**. In this preview, loading a track can load cached parts. Starting a new deck separation requires pressing **Separate**, including when earlier versions saved an automatic-separation preference. In Export Dual Player, choose **STEMS · SEPARATE** on one deck and **STEMS · QUEUE** on the other to prepare both. The second job starts after the first one finishes.
+4. In **Preferences → Extensions → STEMS**, enable STEMS, select **Prioritize speed** and download **HTDemucs**. Load a track and choose **STEMS → Separate**. While Vulkan serves separation, loading a track can load cached parts. Starting a new deck separation requires pressing **Separate**, including when earlier versions saved an automatic-separation preference. In Export Dual Player, choose **STEMS · SEPARATE** on one deck and **STEMS · QUEUE** on the other to prepare both. The second job starts after the first one finishes.
 
 ## Reuse a quality separation
 
@@ -38,10 +38,10 @@ A convolution goes to the GPU only when it needs at least 16 million multiply-ad
 
 After a Vulkan timeout or device loss, GPU work pauses for the rest of the session. **Retry CPU** repeats the failed track with its original model. To start directly on the CPU, launch `./recordbox --stems-cpu`. The comparison requires a working GPU backend.
 
-## Build the preview
+## Build it
 
 Install the normal Linux build prerequisites and run the following from the repository root. [Build requirements](BUILD-AND-PACKAGING.md)
 
 ```sh
-cargo build --release --locked --manifest-path app/Cargo.toml --features vulkan
+cargo build --release --locked --manifest-path app/Cargo.toml --features vulkan,rmx-hid,x1-usb
 ```

@@ -17,6 +17,7 @@ import tomllib
 import zipfile
 
 import directml_runtime
+import winml_runtime
 
 
 class PackageError(ValueError):
@@ -58,7 +59,21 @@ def has_windows_arm64_and_asio(version):
     return version_tuple(re.split(r"[-+]", version, maxsplit=1)[0]) >= (0, 9, 21)
 
 
+def consolidated(version):
+    # From 0.10.0 each platform has one archive with every feature it can use (Windows x64:
+    # Windows ML, DirectML, ASIO; Linux x64: Vulkan), plus the CUDA 12 archives.
+    return version_tuple(re.split(r"[-+]", version, maxsplit=1)[0]) >= (0, 10, 0)
+
+
 def release_archives(version):
+    if consolidated(version):
+        for platform, architecture, variant in (("macos", "arm64", ""), ("macos", "x86_64", ""), ("windows", "x86_64", ""),
+                                                ("linux", "x86_64", ""), ("windows", "x86_64", "cuda12"),
+                                                ("linux", "x86_64", "cuda12"), ("windows", "arm64", "")):
+            suffix = f"-{variant}" if variant else ""
+            ext = ".tar.gz" if platform == "linux" else ".zip"
+            yield platform, architecture, variant, f"Recordbox-{version}-{platform}-{architecture}{suffix}{ext}"
+        return
     targets = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"))
     variants = [(platform, architecture, "") for platform, architecture in targets]
     variants.extend((platform, "x86_64", "cuda12") for platform in cuda_platforms(version))
@@ -77,6 +92,18 @@ def release_archives(version):
 def check_directml_binary(binary):
     if b"recordbox_htdemucs" not in binary.read_bytes():
         raise PackageError("DirectML package requires the compiled HTDemucs ONNX network")
+
+
+WINDOWS_CUDA_DELAY_LOADED = {"nvcuda.dll", "cublas64_12.dll", "cudart64_12.dll"}
+
+
+def check_cuda_delay_load(dependents: str) -> None:
+    # From 0.10.0 the Windows CUDA executable delay-loads NVIDIA's libraries (app/build.rs), so it
+    # starts without them and can say which download or runtime the PC needs.
+    _, marker, delayed = dependents.partition("delay load dependencies")
+    names = {m[1].lower() for m in re.finditer(r"^\s+([\w.+-]+\.dll)\s*$", delayed, re.M | re.I)}
+    if not marker or not WINDOWS_CUDA_DELAY_LOADED <= names:
+        raise PackageError("The Windows CUDA executable must delay-load nvcuda.dll, cudart64_12.dll and cublas64_12.dll")
 
 
 def check_vulkan_binary(binary, source_root):
@@ -382,22 +409,52 @@ bundle_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export LD_LIBRARY_PATH="$bundle_dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$bundle_dir/bin/recordbox" "$@"
 '''
+# The CUDA 12 archive links NVIDIA's libraries. Without them the loader refuses to start the
+# program, so the launcher names what is missing and the download to use instead.
+LINUX_CUDA_CHECK = b'''if command -v ldd >/dev/null 2>&1; then
+  missing=$(ldd "$bundle_dir/bin/recordbox" 2>/dev/null | awk '/not found/ {print $1}' | tr '\\n' ' ')
+  if [ -n "$missing" ]; then
+    standard=$(basename "$bundle_dir" | sed 's/-cuda12$//')
+    echo "recordbox: this CUDA 12 download needs NVIDIA's driver and the CUDA 12.9 runtime libraries." >&2
+    echo "Missing: $missing" >&2
+    echo "Install the NVIDIA driver (R575 or newer) and the CUDA Toolkit 12.9 runtime, or use $standard instead." >&2
+    exit 127
+  fi
+fi
+'''
+
+
+def linux_launcher(cuda12=False):
+    if not cuda12:
+        return LINUX_LAUNCHER
+    head, tail = LINUX_LAUNCHER.split(b"exec ", 1)
+    return head + LINUX_CUDA_CHECK + b"exec " + tail
 
 
 def build_archive(binary: Path, source_root: Path, output: Path, platform: str, architecture: str, source_commit: str,
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
                   runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
-                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False) -> dict:
+                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False, winml=None) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
     if macos_ad_hoc_sign and platform != "macos":
         raise PackageError("Ad-hoc bundle signing is only supported on macOS")
     if macos_minimum is not None and (platform != "macos" or not re.fullmatch(r"\d+(?:\.\d+){0,2}", macos_minimum)):
         raise PackageError("A required macOS minimum needs a macOS package and a version such as 11.0")
-    # The ASIO build links Steinberg's ASIO SDK under its GPLv3 option, so its archive carries the
-    # GPLv3 text. It is the standard Windows x64 build plus ASIO outputs, never a STEMS variant.
-    if asio and (platform != "windows" or architecture != "x86_64" or cuda12 or directml is not None or vulkan):
+    # ASIO builds link Steinberg's ASIO SDK under its GPLv3 option, so their archives carry the
+    # GPLv3 text. Before 0.10.0 ASIO was a separate standard Windows x64 archive; from 0.10.0
+    # every Windows x64 archive includes it.
+    try:
+        early_version = read_release_version(source_root)
+    except PackageError:
+        early_version = "0"  # Reported below, after the source commit check.
+    if asio and (platform != "windows" or architecture != "x86_64" or vulkan
+                 or (not consolidated(early_version) and (cuda12 or directml is not None or winml is not None))):
         raise PackageError("The ASIO package requires a separate standard Windows x86_64 build")
+    if consolidated(early_version) and platform == "windows" and architecture == "x86_64" and not asio:
+        raise PackageError("From 0.10.0 every Windows x64 archive includes ASIO outputs")
+    if directml is not None and winml is not None:
+        raise PackageError("Package either the DirectML or the Windows ML runtime")
     if asio and not any(notice.name == "COPYING-GPL-3.0.txt" for notice in runtime_notices or []):
         raise PackageError("The ASIO package must carry the GPLv3 text as the runtime notice COPYING-GPL-3.0.txt")
     if not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", source_commit):
@@ -409,8 +466,12 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
     candidates = library_candidates(runtime_files or [], runtime_dirs or [], platform)
     if vulkan:
         if platform != "linux" or architecture != "x86_64" or cuda12 or directml is not None:
-            raise PackageError("The Vulkan preview requires a separate Linux x86_64 build")
+            raise PackageError("The Vulkan build requires a separate Linux x86_64 build")
         check_vulkan_binary(binary, source_root)
+    if consolidated(version) and platform == "linux" and architecture == "x86_64" and not cuda12 and not vulkan:
+        raise PackageError("From 0.10.0 the Linux x64 archive includes Vulkan STEMS")
+    if consolidated(version) and platform == "windows" and architecture == "x86_64" and not cuda12 and winml is None:
+        raise PackageError("From 0.10.0 the Windows x64 archive includes the Windows ML runtime")
     if cuda12 and (platform not in cuda_platforms(version) or architecture != "x86_64"):
         raise PackageError("Unsupported CUDA package target")
     dynamic = {}
@@ -421,6 +482,16 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         check_directml_binary(binary)
         dynamic = {name: directml / name for name in directml_runtime.LIBRARIES}
         candidates.update(dynamic)
+    if winml is not None:
+        if cuda12 or platform != "windows" or architecture != "x86_64" or not consolidated(version):
+            raise PackageError("Unsupported Windows ML package target")
+        try:
+            winml_runtime.verify(winml)
+        except ValueError as error:
+            raise PackageError(str(error)) from error
+        check_directml_binary(binary)
+        dynamic = {name.lower(): winml / name for name in winml_runtime.LIBRARIES}
+        candidates.update(dynamic)
     info, bundled, system, abi = runtime_closure(binary, platform, architecture, candidates, cuda12, dynamic)
     if macos_minimum is not None and not same_version(info.minimum_macos, macos_minimum):
         # The deployment target the build pinned. A higher one would make the app refuse to
@@ -428,15 +499,18 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         raise PackageError(f"The binary requires macOS {info.minimum_macos}; the build pinned {macos_minimum}")
     if cuda12:
         check_cuda_binary(binary, info.dependencies, platform)
+        if platform == "windows" and consolidated(version):
+            check_cuda_delay_load(run_tool("dumpbin", "/dependents", str(binary)))
     label = f"Recordbox-{version}-{platform}-{architecture}"
-    if vulkan:
-        label += "-vulkan"
-    elif cuda12:
+    if cuda12:
         label += "-cuda12"
-    elif directml:
-        label += "-directml"
-    if asio:
-        label += "-asio"
+    elif not consolidated(version):
+        if vulkan:
+            label += "-vulkan"
+        elif directml:
+            label += "-directml"
+        if asio:
+            label += "-asio"
     bundle_name = "Recordbox.app" if platform == "macos" else label
     archive_name = label + (".tar.gz" if platform == "linux" else ".zip")
     output.mkdir(parents=True, exist_ok=True)
@@ -457,7 +531,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             write_file(bundle / "Contents/Info.plist", encode_macos_plist(plist))
             write_file(bundle / "Contents/PkgInfo", b"APPL????")
         if platform == "linux":
-            write_file(bundle / "recordbox", LINUX_LAUNCHER, 0o755)
+            write_file(bundle / "recordbox", linux_launcher(cuda12 and consolidated(version)), 0o755)
             (bundle / "lib").mkdir()
         for name, path in sorted(bundled.items()):
             write_file(bundle / ("lib" if platform == "linux" else "") / name, path.read_bytes(), 0o644)
@@ -467,6 +541,12 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             for name in directml_runtime.FILES:
                 if name not in dynamic:
                     write_file(resources / "runtime-notices" / name, (directml / name).read_bytes())
+        if winml is not None:
+            write_file(resources / "WINML.md", (source_root / "docs/WINML.md").read_bytes())
+            write_file(resources / "DIRECTML.md", (source_root / "docs/DIRECTML.md").read_bytes())
+            for name in winml_runtime.FILES:
+                if name not in winml_runtime.LIBRARIES:
+                    write_file(resources / "runtime-notices" / name, (winml / name).read_bytes())
         if cuda12:
             write_file(resources / "CUDA12.md", (source_root / "docs/CUDA12.md").read_bytes())
         if vulkan:
@@ -501,6 +581,8 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                     "distribution": dict(distribution), "files": files}
         if directml:
             metadata["target"]["stems"] = "directml-radeon"
+        if winml is not None:
+            metadata["target"]["stems"] = "windows-ml"
         if cuda12:
             metadata["target"]["stems"] = "cuda12-sm61"
         if vulkan:
@@ -525,7 +607,8 @@ def main() -> None:
     parser.add_argument("--arch", choices=["arm64", "x86_64"]); parser.add_argument("--source-commit")
     parser.add_argument("--directml-runtime", type=Path, help="Package Windows Radeon STEMS with the pinned runtime directory")
     parser.add_argument("--cuda12", action="store_true", help="Package the NVIDIA CUDA 12 STEMS variant")
-    parser.add_argument("--vulkan", action="store_true", help="Package the experimental Linux Vulkan STEMS build")
+    parser.add_argument("--winml-runtime", type=Path, help="Package the Windows x64 build with the pinned Windows ML runtime directory (0.10.0 and later)")
+    parser.add_argument("--vulkan", action="store_true", help="Package the Linux Vulkan STEMS build")
     parser.add_argument("--asio", action="store_true", help="Package the Windows x86_64 build with ASIO outputs (GPLv3: pass COPYING-GPL-3.0.txt as a runtime notice)")
     parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Seal the macOS app bundle with an ad-hoc signature")
     parser.add_argument("--macos-minimum", help="Require the macOS binary's deployment target (e.g. the pinned MACOSX_DEPLOYMENT_TARGET)")
@@ -536,7 +619,7 @@ def main() -> None:
     args = parser.parse_args()
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio):
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio):
         parser.error("--check-version cannot be combined with packaging arguments")
     if not args.check_version and any(value is None for value in packaging):
         parser.error("packaging requires --binary, --output, --platform, --arch and --source-commit")
@@ -547,7 +630,7 @@ def main() -> None:
                 raise PackageError(f"Release tag must be v{version}, received {args.tag!r}")
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio)
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))

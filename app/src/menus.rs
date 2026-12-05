@@ -148,6 +148,7 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("export_device", "Export to USB Device…", false),
     ("manual", "User's Manual", false),
     ("shortcuts", "Keyboard Shortcuts", false),
+    ("open_logs", "Open the App Log Folder", false),
     ("h_about", "About recordbox", false),
     ("copy_to_playlists", "Copy to Playlists", false),
 ];
@@ -279,7 +280,7 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
         ("analysis_lock", vec![C("lock_on"), C("lock_off")]),
         ("playlist", playlist),
         ("save_info", vec![C("save_info_txt"), C("save_info_m3u8")]),
-        ("help", vec![C("manual"), C("shortcuts"), Sep, C("h_about")]),
+        ("help", vec![C("manual"), C("shortcuts"), C("open_logs"), Sep, C("h_about")]),
     ]
 }
 
@@ -781,6 +782,13 @@ pub fn handle(app: &mut App, id: &str) {
             Err(e) => app.toast_err(format!("The manual could not be opened: {e}")),
         },
         "shortcuts" => app.dialogs.ext.shortcuts_open = true,
+        // The app log (#94) for bug reports: logs/recordbox.log in the data folder.
+        "open_logs" => {
+            let dir = crate::db::data_dir().join("logs");
+            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| crate::ui_browser::open_directory(&dir)) {
+                app.toast_err(format!("The log folder {} could not be opened: {e}", dir.display()));
+            }
+        }
         "import_track" | "t_import_track" => {
             if let Some(files) = rfd::FileDialog::new().set_title("Import Track").add_filter("Audio", &AUDIO_EXT).pick_files() {
                 let pl = app.is_manual_playlist();
