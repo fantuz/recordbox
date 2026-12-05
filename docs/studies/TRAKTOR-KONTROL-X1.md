@@ -6,7 +6,7 @@ The transport is experimental and opt-in, like the [Rmx direct HID pilot](HERCUL
 
 ## What you need
 
-- A build with the `x1-usb` Cargo feature. The native Windows, macOS and Linux packages built by CI and the Homebrew formula include it. The CUDA previews do not.
+- A build with the `x1-usb` Cargo feature. The native Windows, macOS and Linux packages built by CI, including the CUDA 12 and Linux Vulkan archives, and the Homebrew formula include it.
 - Access to the X1's USB interface (see [Driver setup](#driver-setup)). Traktor and Controller Editor cannot use the X1 while recordbox has it.
 - Start recordbox with `--x1-usb`, for example `.\recordbox.exe --x1-usb` on Windows. recordbox looks for the X1 every three seconds, so you can connect it later. If it cannot open the X1, the reason goes to the console and to the [app log](../../README.md#app-log).
 

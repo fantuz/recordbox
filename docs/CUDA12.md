@@ -1,6 +1,6 @@
 # NVIDIA CUDA 12 STEMS preview
 
-Choose the **Windows x64 CUDA 12** or **Linux x64 CUDA 12** archive from the release. Each contains the full application. The standard Windows and Linux archives run STEMS on the CPU. macOS uses Metal when available.
+Choose the **Windows x64 CUDA 12** or **Linux x64 CUDA 12** archive from the release. Each contains the full application, including the controller support of the standard archive: MIDI profiles and feedback, the experimental [Rmx direct HID](studies/HERCULES-MIDI.md#experimental-direct-hid-input) input (`--rmx-hid`) and the [Traktor Kontrol X1 over USB](studies/TRAKTOR-KONTROL-X1.md) (`--x1-usb`). The standard Windows and Linux archives run STEMS on the CPU. macOS uses Metal when available.
 
 ## On your computer
 

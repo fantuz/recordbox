@@ -12,9 +12,14 @@ import subprocess
 import sys
 import tempfile
 
+from native_checks import FEATURES as NATIVE_FEATURES
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "app" / "Cargo.toml"
+# The CUDA previews are full applications: they carry the same controller transports as the
+# standard packages (Rmx direct HID, Traktor Kontrol X1 over USB) plus the CUDA STEMS backend.
+FEATURES = ",".join(sorted(NATIVE_FEATURES["standard"] | {"cuda12"}))
 KERNEL_BUILD_SHA = "aab4cf3bf981980e3a907692138122d9a5e50c293de7e4813443f23132efb49e"
 
 
@@ -92,7 +97,7 @@ def main():
         parser.error(f"Unsupported build host {host}")
     args.target_dir = args.target_dir.resolve()
     args.target_dir.mkdir(parents=True, exist_ok=True)
-    flags = ["--manifest-path", str(MANIFEST), "--locked", "--features", "cuda12"]
+    flags = ["--manifest-path", str(MANIFEST), "--locked", "--features", FEATURES]
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", *flags, "--format-version", "1", "--filter-platform", host,
     ]))

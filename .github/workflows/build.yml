@@ -737,7 +737,7 @@ jobs:
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/vulkan-runtime"
           install -d -m 700 "$XDG_RUNTIME_DIR"
 
-          cargo_args=(--manifest-path app/Cargo.toml --release --locked --features vulkan,rmx-hid)
+          cargo_args=(--manifest-path app/Cargo.toml --release --locked --features vulkan,rmx-hid,x1-usb)
           for test_name in stems::vulkan::tests::projection_limits_bound_every_submission_and_buffer \
                            stems::vulkan::tests::convolutions_default_to_dedicated_gpus_and_follow_the_switch \
                            stems::vulkan::tests::initialization_deadline_pauses_vulkan \
