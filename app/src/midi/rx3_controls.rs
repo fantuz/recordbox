@@ -474,10 +474,32 @@ pub(super) struct PadLights {
     held: Option<u8>,
 }
 
+/// What the pad lights need from a deck, copied while its lock is held. The beat-grid work
+/// happens after the lock is released (#60).
+#[derive(Default, Clone, Copy)]
+pub(super) struct PadInput {
+    range: Option<(f64, f64)>,
+    held: Option<u8>,
+}
+
+impl PadInput {
+    pub(super) fn capture(state: &PlayState) -> Self {
+        Self {
+            range: state.loop_range.or(state.dk.arm_loop),
+            held: state.held_slip_loop.as_ref().filter(|hold| hold.owns(state)).map(|hold| hold.slot),
+        }
+    }
+}
+
 impl PadLights {
+    #[allow(dead_code)] // Kept for callers that already hold the deck.
     pub(super) fn read(app: &App, n: u8, state: &PlayState) -> Self {
+        Self::from_input(app, n, PadInput::capture(state))
+    }
+
+    pub(super) fn from_input(app: &App, n: u8, input: PadInput) -> Self {
         let deck = app.deck_of(n);
-        let range = state.loop_range.or(state.dk.arm_loop);
+        let range = input.range;
         let loop_beats =
             range.map(
                 |(a, b)| match (grid_pos(&deck.beats, a), grid_pos(&deck.beats, b)) {
@@ -493,12 +515,7 @@ impl PadLights {
                     }
                 },
             );
-        let held = state
-            .held_slip_loop
-            .as_ref()
-            .filter(|hold| hold.owns(state))
-            .map(|hold| hold.slot);
-        Self { loop_beats, held }
+        Self { loop_beats, held: input.held }
     }
 }
 

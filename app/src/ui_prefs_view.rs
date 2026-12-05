@@ -148,6 +148,24 @@ fn display_type(app: &mut App, ui: &mut Ui, mode: Mode) {
             }
         });
     });
+    if crate::renderer::direct3d12_available() {
+        // Machine-wide and read before the window opens, so it is kept beside the library,
+        // not in the library's preferences (#97).
+        use crate::renderer::{save, saved, Renderer};
+        let data = crate::db::shared_data_dir();
+        let current = saved(&data);
+        item(ui, "ViewGraphics", 118.0, |it| {
+            it.title("Graphics");
+            it.hint("Takes effect at the next start. Direct3D 12 avoids the memory growth of NVIDIA's OpenGL driver during playback. If Direct3D 12 cannot draw, recordbox starts with OpenGL again.");
+            if it.radio(52.0, 56.0, current == Renderer::OpenGl, "OpenGL") && current != Renderer::OpenGl {
+                save(&data, Renderer::OpenGl);
+            }
+            if it.radio(52.0, 82.0, current == Renderer::Direct3D12, "Direct3D 12") && current != Renderer::Direct3D12 {
+                save(&data, Renderer::Direct3D12);
+            }
+            it.no_hint();
+        });
+    }
     item(ui, "ViewBeatCount", 144.0, |it| {
         it.title("Beat Count Display");
         let mut sel = app.prefs.beat_count_mode.min(2) as usize;

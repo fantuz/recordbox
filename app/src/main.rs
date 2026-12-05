@@ -5,6 +5,7 @@ mod analysis;
 mod app;
 mod app_hooks;
 mod applog;
+mod renderer;
 mod package_advice;
 mod ui_package;
 mod instance;
@@ -176,6 +177,9 @@ struct Gui {
     pending_docked_size: Option<egui::Vec2>,
     shutdown: shutdown::Shutdown,
     frame_stats: frame_stats::FrameStats,
+    /// The graphics API of this session, and frames drawn until a Direct3D 12 trial is kept.
+    renderer: renderer::Renderer,
+    renderer_frames: u8,
 }
 
 const MAIN_MIN_SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
@@ -290,6 +294,19 @@ fn log_gl_driver(cc: &eframe::CreationContext<'_>) {
     };
     eprintln!("renderer: OpenGL {version} | {vendor} | {renderer}");
     crate::applog::info(format!("renderer: OpenGL {version} | {vendor} | {renderer}"));
+}
+
+/// Names the Direct3D 12 adapter that draws the window, like `log_gl_driver` (#97).
+fn log_wgpu_adapter(cc: &eframe::CreationContext<'_>) {
+    #[cfg(windows)]
+    if let Some(state) = cc.wgpu_render_state.as_ref() {
+        let info = state.adapter.get_info();
+        let line = format!("renderer: Direct3D 12 | {:?} | {} | driver {} {}", info.backend, info.name, info.driver, info.driver_info);
+        eprintln!("{line}");
+        crate::applog::info(line);
+    }
+    #[cfg(not(windows))]
+    let _ = cc;
 }
 
 /// The recorder's next frame, asked for after the transport has scheduled its own (#97).
@@ -407,6 +424,12 @@ impl eframe::App for Gui {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let bench_t0 = std::time::Instant::now();
+        if self.renderer_frames < 3 {
+            self.renderer_frames += 1;
+            if self.renderer_frames == 3 {
+                renderer::confirm_first_frame(&db::shared_data_dir(), self.renderer);
+            }
+        }
         self.shutdown.begin(&mut self.app, ctx);
         if self.shutdown.owns_window() {
             self.frame_stats.stop();
@@ -1363,6 +1386,16 @@ fn main() -> eframe::Result<()> {
         }
     }
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    // OpenGL, or Direct3D 12 on Windows when chosen in Preferences → View → Graphics (#97).
+    let (graphics, graphics_note) = renderer::for_this_start(&data, &args[1..]);
+    #[cfg(windows)]
+    if graphics == renderer::Renderer::Direct3D12 {
+        options.renderer = eframe::Renderer::Wgpu;
+        let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+        options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+    }
+    applog::info(format!("graphics: {} selected for this start", graphics.label()));
     if shot_mode {
         options.event_loop_builder = Some(Box::new(|b| {
             #[cfg(target_os = "macos")]
@@ -1375,11 +1408,15 @@ fn main() -> eframe::Result<()> {
         options.run_and_return = false;
     }
     let t0 = std::time::Instant::now();
-    eframe::run_native("recordbox", options, Box::new(move |cc| {
+    let result = eframe::run_native("recordbox", options, Box::new(move |cc| {
         #[cfg(target_os = "linux")]
         x11_fullscreen::install(cc);
         log_gl_driver(cc);
-        let app = App::new(cc, screenshot, deck_options);
+        log_wgpu_adapter(cc);
+        let mut app = App::new(cc, screenshot, deck_options);
+        if let Some(note) = graphics_note {
+            app.toast_err(note);
+        }
         if bench_on() {
             eprintln!("bench: ready to draw {:.0} ms after launch", t0.elapsed().as_secs_f32() * 1000.0);
         }
@@ -1390,6 +1427,14 @@ fn main() -> eframe::Result<()> {
             pending_docked_size: None,
             shutdown: Default::default(),
             frame_stats: Default::default(),
+            renderer: graphics,
+            renderer_frames: 0,
         }))
-    }))
+    }));
+    if let Err(error) = &result {
+        // The next start uses OpenGL if Direct3D 12 could not open the window.
+        renderer::failed_to_start(&data, graphics);
+        applog::error(format!("renderer: {} could not start: {error}", graphics.label()));
+    }
+    result
 }

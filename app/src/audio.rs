@@ -710,6 +710,95 @@ struct DeckActivity {
     published_at_us: [AtomicU64; 4],
 }
 
+/// Controller feedback for one deck as an output callback last rendered it (#60). The MIDI
+/// feedback paths read this instead of taking the deck lock while the transport runs. The
+/// fields are separate atomics; `at_us`, written last, brackets a read so a torn sample is
+/// rejected and the reader falls back to `try_lock`.
+pub struct FeedbackCell {
+    /// Address of the deck's `Arc<Decoded>`; 0 when the deck is empty.
+    audio: std::sync::atomic::AtomicUsize,
+    seconds: AtomicU64,
+    level: std::sync::atomic::AtomicU32,
+    flags: std::sync::atomic::AtomicU8,
+    at_us: AtomicU64,
+}
+
+/// One coherent [`FeedbackCell`] reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeedbackSample {
+    pub audio: usize,
+    pub seconds: f64,
+    pub level: f32,
+    pub playing: bool,
+    pub looping: bool,
+    pub slipping: bool,
+    pub original_tempo: bool,
+    pub reverse: bool,
+}
+
+impl FeedbackCell {
+    const PLAYING: u8 = 1;
+    const LOOPING: u8 = 2;
+    const SLIPPING: u8 = 4;
+    const ORIGINAL_TEMPO: u8 = 8;
+    const REVERSE: u8 = 16;
+
+    #[allow(clippy::declare_interior_mutable_const)]
+    const EMPTY: Self = Self {
+        audio: std::sync::atomic::AtomicUsize::new(0),
+        seconds: AtomicU64::new(0),
+        level: std::sync::atomic::AtomicU32::new(0),
+        flags: std::sync::atomic::AtomicU8::new(0),
+        at_us: AtomicU64::new(0),
+    };
+
+    fn publish(&self, s: &PlayState, at_us: u64) {
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+        let (audio, seconds) = s.audio.as_ref().map_or((0, 0.0), |a| (Arc::as_ptr(a) as usize, s.pos / f64::from(a.sr.max(1))));
+        let flags = [
+            (s.playing, Self::PLAYING),
+            (s.loop_range.is_some(), Self::LOOPING),
+            (s.slip && s.slip_pos.is_some(), Self::SLIPPING),
+            ((s.tempo - 1.0).abs() < 1e-9, Self::ORIGINAL_TEMPO),
+            (s.dk.reverse, Self::REVERSE),
+        ].into_iter().fold(0, |bits, (on, bit)| if on { bits | bit } else { bits });
+        self.at_us.store(0, Relaxed);
+        // A reader that saw the previous stamp must not see these fields before the 0.
+        std::sync::atomic::fence(Release);
+        self.audio.store(audio, Relaxed);
+        self.seconds.store(seconds.to_bits(), Relaxed);
+        self.level.store(s.peak[0].max(s.peak[1]).to_bits(), Relaxed);
+        self.flags.store(flags, Relaxed);
+        self.at_us.store(at_us, Release);
+    }
+
+    /// The last sample, if a callback published it within `within` and no publish overlapped
+    /// this read.
+    pub fn read(&self, within: std::time::Duration) -> Option<FeedbackSample> {
+        use std::sync::atomic::{fence, Ordering::{Acquire, Relaxed}};
+        let before = self.at_us.load(Acquire);
+        if before == 0 || activity_clock_us().saturating_sub(before) > within.as_micros() as u64 {
+            return None;
+        }
+        let flags = self.flags.load(Relaxed);
+        let sample = FeedbackSample {
+            audio: self.audio.load(Relaxed),
+            seconds: f64::from_bits(self.seconds.load(Relaxed)),
+            level: f32::from_bits(self.level.load(Relaxed)),
+            playing: flags & Self::PLAYING != 0,
+            looping: flags & Self::LOOPING != 0,
+            slipping: flags & Self::SLIPPING != 0,
+            original_tempo: flags & Self::ORIGINAL_TEMPO != 0,
+            reverse: flags & Self::REVERSE != 0,
+        };
+        fence(Acquire);
+        (self.at_us.load(Relaxed) == before).then_some(sample)
+    }
+}
+
+/// Each deck's controller feedback as the output callback last rendered it (#60).
+pub static DECK_FEEDBACK: [FeedbackCell; 4] = [FeedbackCell::EMPTY; 4];
+
 fn activity_clock_us() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
@@ -723,7 +812,9 @@ impl DeckActivity {
         let pos = s.audio.as_ref().map_or(0.0, |audio| s.pos / f64::from(audio.sr));
         self.pos_bits[deck].store(pos.to_bits(), Relaxed);
         self.handover[deck].store(s.playing && s.search == 0.0 && s.dk.jog == crate::deck::Jog::None && !s.dk.reverse, Relaxed);
-        self.published_at_us[deck].store(activity_clock_us(), Release);
+        let now = activity_clock_us();
+        DECK_FEEDBACK[deck].publish(s, now);
+        self.published_at_us[deck].store(now, Release);
     }
 
     /// A deck's published position (seconds) and handover eligibility, when the callback
@@ -3873,6 +3964,34 @@ mod deck_activity_tests {
         activity.publish(1, &deck);
         assert_eq!(activity.reading(1, recent), Some((2.0, false)), "reverse can't take over");
         assert_eq!(activity.reading(0, recent), None, "other decks keep their own record");
+    }
+
+    #[test]
+    fn controller_feedback_is_published_without_the_deck_lock() {
+        let cell = FeedbackCell::EMPTY;
+        let recent = std::time::Duration::from_millis(100);
+        assert_eq!(cell.read(recent), None, "never published");
+        let mut deck = PlayState::default();
+        cell.publish(&deck, activity_clock_us());
+        let empty = cell.read(recent).unwrap();
+        assert_eq!((empty.audio, empty.playing), (0, false));
+        let audio = Arc::new(Decoded { sr: 44_100, samples: vec![0.0; 2 * 44_100], raw_frames: 44_100, damaged: 0, truncated: false });
+        deck.audio = Some(audio.clone());
+        deck.pos = 22_050.0;
+        deck.playing = true;
+        deck.tempo = 1.0;
+        deck.peak = [0.25, 0.5];
+        deck.loop_range = Some((0.0, 1.0));
+        deck.dk.reverse = true;
+        cell.publish(&deck, activity_clock_us());
+        let sample = cell.read(recent).unwrap();
+        assert_eq!(sample.audio, Arc::as_ptr(&audio) as usize);
+        assert_eq!((sample.seconds, sample.level), (0.5, 0.5));
+        assert!(sample.playing && sample.looping && sample.original_tempo && sample.reverse && !sample.slipping);
+        // A sample older than the window is not used.
+        cell.publish(&deck, 1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(cell.read(std::time::Duration::from_millis(1)), None);
     }
 }
 

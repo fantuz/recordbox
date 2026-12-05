@@ -1604,6 +1604,8 @@ pub struct Hub {
     /// A physical release belongs to the audio loaded at the time of the press.
     cue_preview: [Mutex<Option<Preview>>; 4],
     hot_preview: [Mutex<Option<Preview>>; 4],
+    /// Each deck's audio as last read under its lock, to name the callback's published sample.
+    feedback_audio: [Mutex<Option<std::sync::Weak<crate::audio::Decoded>>>; 4],
     /// Pads held, per deck (for the on-screen pads, which end a hold when no pointer is down).
     pub pads_down: [AtomicU8; 4],
     takeover: Mutex<[TempoTakeover; 4]>,
@@ -1688,6 +1690,7 @@ impl Hub {
             native_user_dirs: crate::midi_csv::native_user_dirs(),
             cue_preview: Default::default(),
             hot_preview: Default::default(),
+            feedback_audio: Default::default(),
             pads_down: std::array::from_fn(|_| AtomicU8::new(0)),
             takeover: Mutex::new([TempoTakeover::default(); 4]),
             pickup: Mutex::new([[Pickup::default(); 3]; 4]),
@@ -2494,10 +2497,44 @@ impl Hub {
         }
         let snap = *self.snap.lock();
         Self::send_engine_outputs(&devs, &snap, |n| {
-            // Copy under the deck lock and work out the lamps after releasing it (#60).
-            let copied = Self::copy_engine_feedback(&*self.decks[n].try_lock()?, &snap, n);
+            // The callback's published state first; otherwise copy under the deck lock and work
+            // out the lamps after releasing it (#60).
+            let copied = match self.published_feedback(n, &snap) {
+                Some(copied) => copied,
+                None => self.locked_feedback(&*self.decks[n].try_lock()?, &snap, n),
+            };
             Some(self.engine_feedback(n, copied, &snap))
         });
+    }
+
+    /// Engine feedback from the audio callback's published sample, without the deck lock (#60).
+    /// `None` when the callback has not rendered the deck recently, or when its audio changed
+    /// since the last locked read; the caller then takes the lock.
+    fn published_feedback(&self, n: usize, snap: &Snapshot) -> Option<(feedback::Deck, TransportView)> {
+        let sample = crate::audio::DECK_FEEDBACK.get(n)?.read(Duration::from_millis(100))?;
+        if sample.audio == 0 {
+            let view = TransportView { audio: None, seconds: 0.0, at_end: false, playing: sample.playing };
+            return Some((feedback::Deck::default(), view));
+        }
+        // The cached Weak keeps its allocation, so an equal address is the same audio.
+        let weak = self.feedback_audio.get(n)?.lock().clone().filter(|w| w.as_ptr() as usize == sample.audio)?;
+        let (frames, sr) = weak.upgrade().map(|audio| (audio.frames(), f64::from(audio.sr.max(1))))?;
+        let view = TransportView {
+            audio: Some(weak.clone()),
+            seconds: sample.seconds,
+            at_end: sample.seconds * sr >= frames.saturating_sub(1) as f64,
+            playing: sample.playing,
+        };
+        Some((feedback::Deck::from_sample(&sample, weak, snap.decks[n], snap.rpm45), view))
+    }
+
+    /// `copy_engine_feedback` under the deck lock, remembering the deck's audio for
+    /// `published_feedback`.
+    fn locked_feedback(&self, state: &PlayState, snap: &Snapshot, n: usize) -> (feedback::Deck, TransportView) {
+        if let Some(cache) = self.feedback_audio.get(n) {
+            *cache.lock() = state.audio.as_ref().map(Arc::downgrade);
+        }
+        Self::copy_engine_feedback(state, snap, n)
     }
 
     /// What engine feedback needs of a deck, copied while its lock is held.
@@ -2549,7 +2586,8 @@ impl Hub {
     /// (#60).
     pub fn transport_leds(&self, n: usize) {
         let snap = *self.snap.lock();
-        let Some(view) = self.decks[n].try_lock().map(|state| TransportView::of(&state)) else { return };
+        let published = self.published_feedback(n, &snap).map(|(_, view)| view);
+        let Some(view) = published.or_else(|| self.decks[n].try_lock().map(|state| TransportView::of(&state))) else { return };
         let leds = self.read_transport_leds(n, &view, snap.decks[n]);
         Self::send_transport_leds(&self.devices.lock(), n, usize::from(snap.active), leds);
     }
@@ -4406,7 +4444,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
         searching: i32,
         reverse: bool,
         stem_on: [bool; 4],
-        rx3: rx3_controls::PadLights,
+        rx3: rx3_controls::PadInput,
     }
     let mut ds: [Option<D>; 4] = std::array::from_fn(|_| None);
     Hub::send_engine_outputs(&devs, &snap, |n| {
@@ -4420,13 +4458,16 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 searching: if state.search > 0.0 { 1 } else if state.search < 0.0 { -1 } else { 0 },
                 reverse: state.dk.reverse,
                 stem_on: state.stem_on,
-                rx3: rx3_controls::PadLights::read(app, n as u8, &state),
+                rx3: rx3_controls::PadInput::capture(&state),
             });
-            Hub::copy_engine_feedback(&state, &snap, n)
+            hub.locked_feedback(&state, &snap, n)
         };
         Some(hub.engine_feedback(n, copied, &snap))
     });
     let on = |b: bool| if b { Led::On } else { Led::Off };
+    // Pad lights from the copied loop and slip state, worked out once per deck after the
+    // deck locks are released (#60).
+    let rx3_lights: [std::cell::OnceCell<rx3_controls::PadLights>; 4] = Default::default();
     let groove_enabled = app.groove_visible() && !app.deck_options.disable_play;
     // Read each mapped Groove deck once, without waiting on its audio callback.
     let drum_slots: [_; crate::groove::DECKS] = std::array::from_fn(|_| std::cell::OnceCell::new());
@@ -4475,7 +4516,7 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 Act::AutoLoop | Act::Loop4 | Act::Reloop | Act::LoopIn | Act::LoopOut => on(d.looping),
                 Act::PitchBend(dir) => on(dk.x.bend == dir),
                 Act::PadMode(mode) => on(pad_mode == mode),
-                Act::Rx3(action) => action.led(app, n, d.loaded, d.rx3),
+                Act::Rx3(action) => action.led(app, n, d.loaded, *rx3_lights[ni].get_or_init(|| rx3_controls::PadLights::from_input(app, n, d.rx3))),
                 Act::HotCue(slot) | Act::HotCueDelete(slot) => match dk.cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot as i32) {
                     Some(_) if hercules.is_some() => Led::On,
                     Some(c) => Led::Value(hot_cue_led(c.color, slot as i32, c.end.is_some(), app.prefs.pads.hot_cue_color)),

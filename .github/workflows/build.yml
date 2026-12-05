@@ -735,8 +735,16 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'recordbox-cuda-zip'
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
           $exe = Join-Path (Join-Path $dest $zip.BaseName) 'recordbox.exe'
+          dumpbin /nologo /dependents $exe | Write-Host
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-cuda-zip-data'
+          # Report how the process ends, so a loader failure (0xC0000135) or a delay-load
+          # exception (0xC06D007E) is named instead of an empty reply.
+          $out = Join-Path $env:RUNNER_TEMP 'cuda-device.out'
+          $err = Join-Path $env:RUNNER_TEMP 'cuda-device.err'
+          $run = Start-Process -FilePath $exe -ArgumentList '--stems-device' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          Write-Host ("--stems-device exit code 0x{0:X8}" -f $run.ExitCode)
+          Get-Content $out, $err | Write-Host
           $device = & $exe --stems-device
           Write-Host ($device -join "`n")
           if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'CPU' -or "$device" -notmatch 'nvcuda.dll') { throw "The CUDA ZIP did not fall back to the CPU without NVIDIA's driver: $device" }

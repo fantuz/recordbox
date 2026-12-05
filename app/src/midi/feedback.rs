@@ -262,6 +262,22 @@ pub(super) struct Deck {
 }
 
 impl Deck {
+    /// The same values from the audio callback's published sample (#60).
+    pub(super) fn from_sample(sample: &crate::audio::FeedbackSample, audio: Weak<crate::audio::Decoded>, ui: DeckSnap, rpm45: bool) -> Self {
+        Self {
+            loaded: true,
+            audio: Some(audio),
+            angle: angle(sample.seconds, rpm45),
+            cue_angle: if ui.loaded { angle(ui.cue_point, rpm45) } else { None },
+            level: sample.level,
+            looping: sample.looping,
+            slipping: sample.slipping,
+            playing: sample.playing,
+            original_tempo: sample.original_tempo,
+            reverse: sample.reverse,
+        }
+    }
+
     pub(super) fn read(engine: &crate::audio::PlayState, ui: DeckSnap, rpm45: bool) -> Self {
         let Some(audio) = &engine.audio else {
             return Self::default();
