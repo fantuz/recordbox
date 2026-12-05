@@ -45,7 +45,13 @@ def pascal_kernel_copy(source, destination):
         dynamic = b'println!("cargo:rustc-link-lib=dylib=cudart");'
         if script.count(dynamic) != 1:
             raise ValueError("Missing Candle's CUDA runtime link line")
-        script = script.replace(dynamic, b'println!("cargo:rustc-link-lib=static=cudart_static");')
+        # rustc looks for a bundled static library itself and does not read the linker's LIB
+        # variable, so name the toolkit's library folder and leave the file to the final link.
+        static = (b'if let Ok(cuda) = std::env::var("CUDA_PATH") {\n'
+                  b'        println!("cargo:rustc-link-search=native={}", std::path::Path::new(&cuda).join("lib").join("x64").display());\n'
+                  b'    }\n'
+                  b'    println!("cargo:rustc-link-lib=static:-bundle=cudart_static");')
+        script = script.replace(dynamic, static)
     (destination / "build.rs").write_bytes(script)
     # A scalar half-precision atomic add first appeared on SM 7.0. HTDemucs
     # uses FP32 reductions. Keep all its ordinary SM 6.1 reduction kernels.
