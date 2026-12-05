@@ -273,6 +273,7 @@ pub struct FxExtra {
     pub loaded: bool,
     /// A change waits to be written.
     pub pending: Option<std::time::Instant>,
+    logged_beat_fx: [Option<BeatFxLogState>; 2],
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
     pub cfx_bypassed: bool,
@@ -288,7 +289,95 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BeatFxLogValue {
+    None,
+    BeatSetting(f32),
+    Milliseconds(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BeatFxLogSlot {
+    kind: Kind,
+    on: bool,
+    value: BeatFxLogValue,
+}
+
+impl From<fx::SlotParams> for BeatFxLogSlot {
+    fn from(slot: fx::SlotParams) -> Self {
+        let value = if let Some(ms) = slot.time_ms.filter(|ms| ms.is_finite()) {
+            BeatFxLogValue::Milliseconds(ms)
+        } else if slot.value.is_finite() {
+            BeatFxLogValue::BeatSetting(slot.value)
+        } else {
+            BeatFxLogValue::None
+        };
+        Self { kind: slot.kind, on: slot.on, value }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BeatFxLogMode {
+    Single(BeatFxLogSlot),
+    Multi([BeatFxLogSlot; 3]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BeatFxLogState {
+    routes: [bool; fx::CHANNELS],
+    mode: BeatFxLogMode,
+}
+
+impl BeatFxLogState {
+    fn from_routed(unit: &UnitParams) -> Self {
+        let mode = if unit.single {
+            BeatFxLogMode::Single(unit.one.into())
+        } else {
+            BeatFxLogMode::Multi(unit.slots.map(BeatFxLogSlot::from))
+        };
+        Self { routes: unit.assign, mode }
+    }
+
+    fn message(&self, unit: usize) -> String {
+        let (single, slots) = match &self.mode {
+            BeatFxLogMode::Single(slot) => (true, std::slice::from_ref(slot)),
+            BeatFxLogMode::Multi(slots) => (false, &slots[..]),
+        };
+        let channels = ["deck 1", "deck 2", "deck 3", "deck 4", "master", "sampler"];
+        let routes = channels.into_iter().zip(self.routes)
+            .filter_map(|(name, assigned)| assigned.then_some(name)).collect::<Vec<_>>();
+        let mode = if single { "single" } else { "multi" };
+        let mut line = format!("Beat FX unit {unit} {mode} · routes [{}]", routes.join(", "));
+        for (i, slot) in slots.iter().enumerate() {
+            use std::fmt::Write;
+            let info = fx::info_of(slot.kind);
+            let id = if single { info.single_id } else { info.multi_id };
+            let enabled = if slot.on { "on" } else { "off" };
+            let setting = match slot.value {
+                BeatFxLogValue::None => "-".to_owned(),
+                BeatFxLogValue::BeatSetting(value) => fx::value_text(slot.kind, value),
+                BeatFxLogValue::Milliseconds(ms) => format!("{ms} ms"),
+            };
+            let _ = write!(line, " · slot {} {} (id {id}) {enabled}, setting {setting}", i + 1, info.name);
+        }
+        line
+    }
+}
+
+fn beat_fx_changes(
+    prior: &mut [Option<BeatFxLogState>; 2], units: &[UnitParams; 2],
+    mut emit: impl FnMut(usize, BeatFxLogState),
+) {
+    for (i, (previous, unit)) in prior.iter_mut().zip(units).enumerate() {
+        let next = BeatFxLogState::from_routed(unit);
+        if *previous != Some(next) {
+            *previous = Some(next);
+            emit(i + 1, next);
+        }
     }
 }
 
@@ -410,6 +499,11 @@ pub fn sync(app: &mut App) {
         app.px.fx[0].hardware_release.or(if panel { app.px.fx[0].params.release } else { None })
     } else { None };
     let settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release));
+    // This uses the same routed settings as the audio rack. Sending a
+    // changed snapshot is best-effort and does not wait for disk or the rack.
+    beat_fx_changes(&mut app.px.fxx.logged_beat_fx, &settings, |unit, state| {
+        crate::applog::try_info(state.message(unit));
+    });
     let master_cfx = routed_color(app, fx::MASTER);
     let mut sampler_cfx = routed_color(app, fx::SAMPLER);
     if !app.prefs.sampler.cfx_on_sampler { sampler_cfx.1 = 0.5; }
@@ -1374,6 +1468,52 @@ pub fn selftest_state(app: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beat_fx_log_only_reports_meaningful_routed_transitions() {
+        let mut fx = [FxUi::new(), FxUi::new()];
+        let mut prior = [None; 2];
+        let memo = |prior: &mut [Option<BeatFxLogState>; 2], fx: &[FxUi; 2], panel| {
+            let routed = fx.each_ref().map(|unit| unit.routed(panel, false));
+            let mut lines = Vec::new();
+            beat_fx_changes(prior, &routed, |unit, state| lines.push(state.message(unit)));
+            lines
+        };
+        assert_eq!(memo(&mut prior, &fx, true).len(), 2);
+        assert!(memo(&mut prior, &fx, true).is_empty());
+        fx[0].params.slots[0].level = 0.8;
+        fx[0].params.one.on = true; // The single-mode slot is inactive in multi mode.
+        assert!(memo(&mut prior, &fx, true).is_empty());
+
+        fx[0].set_kind(0, Kind::Echo);
+        fx[0].set_index(0, 2);
+        fx[0].params.slots[0].on = true;
+        fx[0].params.assign[1] = true;
+        let change = memo(&mut prior, &fx, true);
+        assert_eq!(change.len(), 1);
+        assert!(change[0].starts_with("Beat FX unit 1 multi · routes [deck 2]"));
+        assert!(change[0].contains("slot 1 ECHO (id 1) on, setting 1/4"));
+        assert!(memo(&mut prior, &fx, true).is_empty());
+
+        let hidden = memo(&mut prior, &fx, false);
+        assert_eq!(hidden.len(), 1);
+        assert!(hidden[0].contains("routes []"));
+        assert!(hidden[0].contains("slot 1 ECHO (id 1) off"));
+        fx[0].hardware_slots[0] = true;
+        let hardware = memo(&mut prior, &fx, false);
+        assert_eq!(hardware.len(), 1);
+        assert!(hardware[0].contains("routes [deck 2]"));
+        assert!(hardware[0].contains("slot 1 ECHO (id 1) on"));
+
+        fx[0].params.single = true;
+        fx[0].hardware_slots[3] = true;
+        fx[0].params.one.time_ms = Some(125.0);
+        let single = memo(&mut prior, &fx, false);
+        assert_eq!(single.len(), 1);
+        assert!(single[0].contains("unit 1 single"));
+        assert!(single[0].contains("slot 1 DELAY (id 0) on, setting 125 ms"));
+        assert!(!single[0].contains("slot 2"));
+    }
 
     #[test]
     fn updating_fx_preferences_preserves_engine_ids_and_reuses_saved_buffers() {

@@ -996,11 +996,8 @@ impl Db {
     /// ensure_wave_previews).
     pub fn previews(&self) -> Result<std::collections::HashMap<i64, Vec<u8>>> {
         let mut st = self.conn.prepare("SELECT track_id, preview FROM wave_previews")?;
-        let mut m = std::collections::HashMap::new();
-        for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?.flatten() {
-            m.insert(r.0, r.1);
-        }
-        Ok(m)
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // ---- playlists

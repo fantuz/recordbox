@@ -457,12 +457,22 @@ impl Usb {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_open_hint(driver: Option<&str>) -> String {
+    let driver = driver.unwrap_or("none");
+    let next = if driver.eq_ignore_ascii_case("winusb") {
+        "WinUSB is already bound. Close other controller applications, reconnect the X1, and try again."
+    } else {
+        "Select the installed compatible X1 WinUSB driver in Device Manager. Use the initial Zadig setup if that package is missing."
+    };
+    format!("Could not open the Traktor Kontrol X1 (driver: {driver}). {next} See docs/studies/TRAKTOR-KONTROL-X1.md")
+}
+
 /// What to do when the X1 is there but cannot be opened.
 fn hint(info: &DeviceInfo) -> String {
     #[cfg(windows)]
     {
-        let driver = info.driver().unwrap_or("none");
-        format!("Could not open the Traktor Kontrol X1 (driver: {driver}). Bind it to WinUSB with Zadig; Traktor then no longer sees it until Native Instruments' driver is restored. See docs/studies/TRAKTOR-KONTROL-X1.md")
+        windows_open_hint(info.driver())
     }
     #[cfg(target_os = "macos")]
     {
@@ -638,6 +648,17 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
 mod tests {
     use super::*;
     use crate::midi_csv::{self, CsvFile};
+
+    #[test]
+    fn windows_hint_distinguishes_winusb_from_a_driver_switch() {
+        let bound = windows_open_hint(Some("WinUSB"));
+        assert!(bound.contains("already bound"));
+        assert!(!bound.contains("Zadig"));
+        let alternate = windows_open_hint(Some("Native Instruments"));
+        assert!(alternate.contains("Native Instruments"));
+        assert!(alternate.contains("Device Manager"));
+        assert!(windows_open_hint(None).contains("driver: none"));
+    }
 
     fn map() -> MidiMap {
         MidiMap::load(NAME, Some(CSV), None).unwrap()

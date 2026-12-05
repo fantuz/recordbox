@@ -6,6 +6,9 @@ use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -17,6 +20,10 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const MEMORY_INTERVAL: Duration = Duration::from_secs(60);
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
+static PENDING_INFO: OnceLock<SyncSender<String>> = OnceLock::new();
+
+#[cfg(windows)]
+static COMMIT_WARNING: AtomicBool = AtomicBool::new(false);
 
 struct Log {
     dir: PathBuf,
@@ -52,8 +59,8 @@ impl Log {
 
     /// Hand what was written to the disk, not only to the system's cache.
     fn sync(&mut self) {
-        if std::mem::take(&mut self.dirty) {
-            let _ = self.file.sync_data();
+        if self.dirty && self.file.sync_data().is_ok() {
+            self.dirty = false;
         }
         self.synced = Instant::now();
     }
@@ -91,22 +98,97 @@ pub fn init(data: &Path) {
         return;
     }
     install_panic_hook();
-    let started = std::thread::Builder::new().name("app-log".into()).spawn(|| {
+    let (send, receive) = mpsc::sync_channel(64);
+    let started = std::thread::Builder::new().name("app-log".into()).spawn(move || {
         let mut next_sample = Instant::now();
+        let mut next_sync = next_sample;
+        #[cfg(windows)]
+        let mut commit = CommitPressure::default();
         loop {
-            if Instant::now() >= next_sample {
+            let now = Instant::now();
+            if now >= next_sample {
                 info(memory());
-                next_sample = Instant::now() + MEMORY_INTERVAL;
+                next_sample = now + MEMORY_INTERVAL;
             }
-            if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
-                log.sync();
+            if now >= next_sync {
+                #[cfg(windows)]
+                check_system_commit(&mut commit);
+                if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
+                    log.sync();
+                }
+                next_sync = Instant::now() + SYNC_INTERVAL;
             }
-            std::thread::sleep(SYNC_INTERVAL);
+            let until_sync = next_sync.saturating_duration_since(Instant::now());
+            match receive.recv_timeout(until_sync) {
+                Ok(message) => info(message),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         }
     });
-    if let Err(error) = started {
-        eprintln!("Could not start the app log: {error}");
+    match started {
+        Ok(_) => {
+            let _ = PENDING_INFO.set(send);
+        }
+        Err(error) => eprintln!("Could not start the app log: {error}"),
     }
+}
+
+/// Record a UI transition through the log worker without waiting for disk or space in the queue.
+pub fn try_info(message: String) {
+    if let Some(send) = PENDING_INFO.get() {
+        let _ = send.try_send(message);
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct CommitPressure {
+    low: bool,
+}
+
+#[cfg(any(windows, test))]
+impl CommitPressure {
+    fn observe(&mut self, committed: usize, limit: usize) -> bool {
+        if limit == 0 {
+            return false;
+        }
+        let available = limit.saturating_sub(committed);
+        if self.low {
+            if available >= limit.saturating_mul(15) / 100 {
+                self.low = false;
+            }
+            false
+        } else if available <= limit / 10 {
+            self.low = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+fn check_system_commit(pressure: &mut CommitPressure) {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+
+    // SAFETY: The API fills this plain-data structure of the supplied size.
+    let mut memory: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
+    let bytes = std::mem::size_of_val(&memory) as u32;
+    if unsafe { K32GetPerformanceInfo(&mut memory, bytes) } == 0 {
+        return;
+    }
+    if pressure.observe(memory.CommitTotal, memory.CommitLimit) {
+        let remaining = memory.CommitLimit.saturating_sub(memory.CommitTotal);
+        let available_mib = remaining.saturating_mul(memory.PageSize) >> 20;
+        COMMIT_WARNING.store(true, Ordering::Relaxed);
+        warn(format!("Windows system commit is nearly full · {available_mib} MiB available"));
+    }
+}
+
+#[cfg(windows)]
+pub fn take_commit_warning() -> bool {
+    COMMIT_WARNING.swap(false, Ordering::Relaxed)
 }
 
 /// The first line of a session: version, system, build features and the options given.
@@ -251,6 +333,19 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["recordbox.1.log", "recordbox.2.log", "recordbox.3.log", "recordbox.4.log", "recordbox.log"]);
+    }
+
+    #[test]
+    fn commit_warning_fires_once_until_headroom_recovers() {
+        let mut pressure = CommitPressure::default();
+        assert!(!pressure.observe(99, 0));
+        assert!(!pressure.observe(89, 100));
+        assert!(pressure.observe(90, 100));
+        assert!(!pressure.observe(105, 100));
+        assert!(!pressure.observe(87, 100));
+        assert!(!pressure.observe(94, 100));
+        assert!(!pressure.observe(85, 100));
+        assert!(pressure.observe(92, 100));
     }
 
     #[test]

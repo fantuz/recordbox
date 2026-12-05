@@ -15,6 +15,10 @@ on:
         description: Run the full serial application suite on both macOS architectures
         type: boolean
         default: false
+      macos_intel_tahoe:
+        description: Smoke-test the same Intel Mac ZIP on macOS Tahoe after packaging
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -798,6 +802,46 @@ jobs:
             dist/*-vulkan.tar.gz
             dist/*-vulkan.tar.gz.sha256
           if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  macos_intel_tahoe:
+    name: Smoke-test the Intel package on macOS Tahoe
+    needs: packages
+    if: github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Record the Intel Tahoe runner
+        run: |
+          mkdir -p smoke/intel-tahoe
+          { sw_vers; uname -m; } | tee smoke/intel-tahoe/runner.txt
+          test "$(uname -m)" = x86_64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+      - name: Download the standard Intel archive from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: recordbox-macos-x86_64-${{ github.sha }}
+          path: intel-tahoe-input
+      - name: Check the checksum, startup and bundle seal
+        shell: bash
+        run: |
+          archive="Recordbox-$(cat VERSION)-macos-x86_64.zip"
+          (cd intel-tahoe-input && shasum -a 256 -c "$archive.sha256")
+          python packaging/smoke_app.py --archive "intel-tahoe-input/$archive" --output smoke/intel-tahoe --timeout 240
+      - name: Preserve Intel Tahoe smoke evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-intel-tahoe-check-${{ github.sha }}
+          path: smoke/intel-tahoe/
+          if-no-files-found: warn
           overwrite: true
           retention-days: 14
 

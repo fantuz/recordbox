@@ -2720,12 +2720,30 @@ impl App {
 
     // ------------------------------------------------------------------ loading
     pub fn reload_all(&mut self) -> bool {
+        let previews = self.db.previews();
+        // On a read failure retain previews only for the same track and path. A restored
+        // database may reuse IDs for different audio. Clone paths only for the fallback.
+        let previous_paths: HashMap<_, _> = if previews.is_err() {
+            self.tracks.iter().filter(|track| self.previews.contains_key(&track.id))
+                .map(|track| (track.id, track.path.clone())).collect()
+        } else {
+            HashMap::new()
+        };
         if !self.reload_tracks() {
             return false;
         }
         self.ext.panel_cache = [None, None];
         self.reload_match_evidence();
-        self.previews = self.db.previews().unwrap_or_default();
+        match previews {
+            Ok(previews) => self.previews = previews,
+            Err(error) => {
+                let (index, tracks) = (&self.index, &self.tracks);
+                self.previews.retain(|id, _| {
+                    index.get(id).is_some_and(|&row| previous_paths.get(id) == Some(&tracks[row].path))
+                });
+                self.toast_err(format!("Could not read waveform previews. {error:#}"));
+            }
+        }
         self.match_audio.get_mut().clear();
         self.cue_counts = self.db.tracks_with_cues().unwrap_or_default();
         self.hot_positions = self.db.hot_positions().unwrap_or_default();
@@ -6529,6 +6547,45 @@ mod track_list_cache_tests {
             assert!(app.reload_tracks());
             assert_eq!(app.row_track(first).unwrap().title, "First");
             assert!(!Arc::ptr_eq(&untouched, &app.row_track(second).unwrap()));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn failed_preview_reload_keeps_complete_previous_evidence_for_unchanged_tracks() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::failed_preview_reload_keeps_complete_previous_evidence_for_unchanged_tracks"), |dir| {
+            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+            let insert = |name: &str| {
+                app.db.insert_track(&Track {
+                    path: dir.join(format!("{name}.wav")).to_string_lossy().into_owned(),
+                    ..Default::default()
+                })
+            };
+            let good = insert("Good")?;
+            let malformed = insert("Malformed")?;
+            let rebound = insert("Rebound")?;
+            let removed = insert("Removed")?;
+            let wave = super::Waveform::default();
+            for (id, level) in [(good, 1), (malformed, 2), (rebound, 3), (removed, 4)] {
+                app.db.save_wave(id, &wave, &[level])?;
+            }
+            assert!(app.reload_all());
+            assert_eq!(app.previews.len(), 4);
+
+            app.db.conn.execute("UPDATE wave_previews SET preview=x'09' WHERE track_id=?1", [good])?;
+            app.db.conn.execute("UPDATE wave_previews SET preview='unexpected text' WHERE track_id=?1", [malformed])?;
+            app.db.conn.execute("UPDATE tracks SET path=?2 WHERE id=?1", rusqlite::params![rebound, dir.join("Different.wav").to_string_lossy()])?;
+            app.db.trash_track(removed)?;
+
+            assert!(app.reload_all());
+            assert_eq!(app.previews, std::collections::HashMap::from([(good, vec![1]), (malformed, vec![2])]));
+            assert!(app.toasts.iter().any(|toast| toast.error && toast.text.starts_with("Could not read waveform previews")));
+            assert!(app.track(rebound).is_some() && app.track(removed).is_none());
+
+            app.db.conn.execute("UPDATE wave_previews SET preview=x'08' WHERE track_id=?1", [malformed])?;
+            assert!(app.reload_all());
+            assert_eq!(app.previews.get(&good), Some(&vec![9]));
+            assert_eq!(app.previews.get(&malformed), Some(&vec![8]));
             Ok(())
         })
     }
