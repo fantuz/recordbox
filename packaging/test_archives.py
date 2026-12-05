@@ -336,7 +336,10 @@ build_archive.main()
         cuda = lambda *_: package.BinaryInfo("x86_64", {"kernel32.dll": None, "nvcuda.dll": None, "cublas64_12.dll": None})
         self.binary.write_bytes(self.binary.read_bytes() + b".target sm_61 .entry conv1d_f32( .entry softmax_f32(")
         eager = "  Image has the following dependencies:\n\n    nvcuda.dll\n    cublas64_12.dll\n"
-        delayed = eager + "\n  Image has the following delay load dependencies:\n\n    nvcuda.dll\n    cudart64_12.dll\n    cublas64_12.dll\n"
+        delayed = "  Image has the following dependencies:\n\n    kernel32.dll\n\n  Image has the following delay load dependencies:\n\n    nvcuda.dll\n    cublas64_12.dll\n"
+        with patch.object(package, "run_tool", return_value=eager + delayed[delayed.index("\n  Image has the following delay"):]), \
+             self.assertRaisesRegex(package.PackageError, "no NVIDIA library at startup"):
+            self.build("windows", "x86_64", cuda, runtime_notices=[gpl], asio=True, cuda12=True)
         (self.source / "docs/CUDA12.md").write_text("CUDA fixture\n")
         with patch.object(package, "run_tool", return_value=eager), self.assertRaisesRegex(package.PackageError, "delay-load"):
             self.build("windows", "x86_64", cuda, runtime_notices=[gpl], asio=True, cuda12=True)

@@ -94,16 +94,21 @@ def check_directml_binary(binary):
         raise PackageError("DirectML package requires the compiled HTDemucs ONNX network")
 
 
-WINDOWS_CUDA_DELAY_LOADED = {"nvcuda.dll", "cublas64_12.dll", "cudart64_12.dll"}
+WINDOWS_CUDA_DELAY_LOADED = {"nvcuda.dll", "cublas64_12.dll"}
+WINDOWS_CUDA_LIBRARIES = {name.lower() for name in ("nvcuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll",
+                                                    "curand64_10.dll", "nvrtc64_120_0.dll")}
 
 
 def check_cuda_delay_load(dependents: str) -> None:
-    # From 0.10.0 the Windows CUDA executable delay-loads NVIDIA's libraries (app/build.rs), so it
-    # starts without them and can say which download or runtime the PC needs.
-    _, marker, delayed = dependents.partition("delay load dependencies")
-    names = {m[1].lower() for m in re.finditer(r"^\s+([\w.+-]+\.dll)\s*$", delayed, re.M | re.I)}
-    if not marker or not WINDOWS_CUDA_DELAY_LOADED <= names:
-        raise PackageError("The Windows CUDA executable must delay-load nvcuda.dll, cudart64_12.dll and cublas64_12.dll")
+    # From 0.10.0 the Windows CUDA executable delay-loads NVIDIA's libraries (app/build.rs) and
+    # links the CUDA runtime statically (build_cuda12.py), so it starts without them and can say
+    # which download or runtime the PC needs. No NVIDIA library may be an ordinary import.
+    eager, marker, delayed = dependents.partition("delay load dependencies")
+    dll = r"^\s+([\w.+-]+\.dll)\s*$"
+    names = {m[1].lower() for m in re.finditer(dll, delayed, re.M | re.I)}
+    loaded_at_start = {m[1].lower() for m in re.finditer(dll, eager, re.M | re.I)} & WINDOWS_CUDA_LIBRARIES
+    if not marker or not WINDOWS_CUDA_DELAY_LOADED <= names or loaded_at_start:
+        raise PackageError("The Windows CUDA executable must delay-load nvcuda.dll and cublas64_12.dll and import no NVIDIA library at startup")
 
 
 def check_vulkan_binary(binary, source_root):

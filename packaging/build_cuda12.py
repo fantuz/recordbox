@@ -38,6 +38,14 @@ def pascal_kernel_copy(source, destination):
     if os.name == "nt":
         # rustc resolves -lmoe as moe.lib for the MSVC target.
         script = script.replace(b'out_dir.join("libmoe.a")', b'out_dir.join("moe.lib")')
+        # nvcc's static kernels register their fat binaries with the CUDA runtime when the
+        # program starts. With cudart64_12.dll that is a DLL call before main, which a
+        # delay-loaded DLL cannot survive on a PC without the CUDA runtime. The static runtime
+        # registers in-process and loads NVIDIA's driver only when CUDA is first used.
+        dynamic = b'println!("cargo:rustc-link-lib=dylib=cudart");'
+        if script.count(dynamic) != 1:
+            raise ValueError("Missing Candle's CUDA runtime link line")
+        script = script.replace(dynamic, b'println!("cargo:rustc-link-lib=static=cudart_static");')
     (destination / "build.rs").write_bytes(script)
     # A scalar half-precision atomic add first appeared on SM 7.0. HTDemucs
     # uses FP32 reductions. Keep all its ordinary SM 6.1 reduction kernels.
