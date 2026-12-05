@@ -341,11 +341,21 @@ pub(in crate::stems) struct Target {
     pub(super) kind: &'static str,
     pub(super) tier: Tier,
     pub(super) discrete: bool,
+    // Keep this for diagnostics only. It must not change the device selection.
+    confirmed_adapter: Option<u32>,
 }
 
 impl Target {
     pub(super) fn describe(&self) -> String {
         format!("Windows ML execution provider {} · {} {} (device {})", self.ep, self.vendor, self.kind, self.index)
+    }
+
+    pub(super) fn selected_label(&self) -> String {
+        let mut label = format!("Windows ML · {} {} · {} · ORT device {}", self.vendor, self.kind, self.ep, self.index);
+        if let Some(number) = self.confirmed_adapter {
+            label.push_str(&format!(" · DXGI adapter {number}"));
+        }
+        label
     }
 
     /// Windows ML's own DirectML provider: sessions get the classic DirectML settings.
@@ -427,6 +437,9 @@ pub(super) fn rank(devices: &[Listed], hardware: &Hardware) -> Vec<Target> {
                 kind,
                 tier,
                 discrete: adapter.is_some_and(Adapter::discrete),
+                confirmed_adapter: adapter
+                    .filter(|a| a.vendor == d.vendor_id && a.device == d.device_id)
+                    .map(|a| a.number),
             })
         })
         .collect();
@@ -654,11 +667,19 @@ mod tests {
     fn identical_gpus_stay_distinct() {
         let hw = Hardware { adapters: vec![adapter(0, NVIDIA, 8192), adapter(1, NVIDIA, 8192)], ..Default::default() };
         let devices = vec![listed(3, "NvTensorRTRTXExecutionProvider", NVIDIA, Some(0), DeviceType::GPU), listed(4, "NvTensorRTRTXExecutionProvider", NVIDIA, Some(1), DeviceType::GPU)];
-        assert_eq!(rank(&devices, &hw).iter().map(|t| t.index).collect::<Vec<_>>(), [3, 4]);
+        let ranked = rank(&devices, &hw);
+        assert_eq!(ranked.iter().map(|t| t.index).collect::<Vec<_>>(), [3, 4]);
+        assert!(ranked[0].selected_label().ends_with("ORT device 3 · DXGI adapter 0"));
+        assert!(ranked[1].selected_label().ends_with("ORT device 4 · DXGI adapter 1"));
+
+        // An adapter number without matching hardware identity is not confirmed.
+        let unconfirmed = Listed { device_id: 0, ..devices[0].clone() };
+        let ranked = rank(&[unconfirmed], &hw);
+        assert!(ranked[0].selected_label().ends_with("ORT device 3"));
     }
 
     fn target(index: usize, tier: Tier) -> Target {
-        Target { index, ep: String::new(), vendor_id: 0, vendor: String::new(), kind: "GPU", tier, discrete: false }
+        Target { index, ep: String::new(), vendor_id: 0, vendor: String::new(), kind: "GPU", tier, discrete: false, confirmed_adapter: None }
     }
 
     #[test]

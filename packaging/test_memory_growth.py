@@ -114,6 +114,29 @@ class StandInAppTests(unittest.TestCase):
             self.assertEqual(report["stopped_at_growth_mib"], 6.0)
             self.assertFalse(report["ended_before_measurement"])
 
+    def test_a_partial_measurement_cannot_pass_after_a_read_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "fake_recordbox.py"
+            script.write_text(FAKE_APP, encoding="utf-8")
+            output = Path(temporary) / "report"
+            count = 0
+
+            def read():
+                nonlocal count
+                count += 1
+                if count > 5:
+                    raise OSError("synthetic memory counter failure")
+                return 1024**2
+
+            with patch.object(check, "memory_reader", return_value=(read, "test bytes")):
+                with self.assertRaisesRegex(check.CheckError, "synthetic memory counter failure"):
+                    check.measure([sys.executable, str(script)], output, warmup=0.0, measure_s=3.0,
+                                  interval=0.05, max_kb_per_frame=16.0, extra_env={})
+            report = json.loads((output / check.REPORT).read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["samples"], 5)
+            self.assertNotIn("passed", report)
+
     def test_an_app_that_keeps_memory_for_every_frame_fails(self):
         report = self.run_stand_in(64)
         self.assertEqual(report["status"], "failed")

@@ -1034,6 +1034,14 @@ impl Db {
         self.conn.execute("INSERT INTO playlists(parent,name,kind,seq,smart) VALUES(?1,?2,?3,?4,?5)", params![parent, name, k, seq, sj])?;
         Ok(self.conn.last_insert_rowid())
     }
+    /// Save a new static playlist and its ordered membership together.
+    pub(crate) fn create_playlist_with_tracks(&self, parent: i64, name: &str, tracks: &[i64]) -> Result<i64> {
+        let transaction = self.conn.unchecked_transaction()?;
+        let id = self.create_node(parent, name, NodeKind::Playlist, None)?;
+        self.set_playlist_tracks(id, tracks)?;
+        transaction.commit()?;
+        Ok(id)
+    }
     pub fn rename_node(&self, id: i64, name: &str) -> Result<()> {
         self.conn.execute("UPDATE playlists SET name=?2 WHERE id=?1", params![id, name])?;
         Ok(())
@@ -1208,6 +1216,31 @@ mod schema_tests {
         assert!(db.set_playlist_tracks(playlist, &[i64::MAX]).is_err());
         assert!(db.conn.is_autocommit());
         assert_eq!(db.playlist_tracks(playlist)?, [track]);
+        Ok(())
+    }
+
+    #[test]
+    fn new_playlist_and_ordered_membership_commit_together() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let first = db.insert_track(&Track { path: "first.mp3".into(), ..Default::default() })?;
+        let second = db.insert_track(&Track { path: "second.mp3".into(), ..Default::default() })?;
+        let parent = db.create_node(0, "Folder", NodeKind::Folder, None)?;
+        let original = db.create_playlist_with_tracks(parent, "Original", &[first, second])?;
+
+        for pragma in ["PRAGMA defer_foreign_keys=OFF", "PRAGMA defer_foreign_keys=ON"] {
+            db.conn.execute_batch(pragma)?;
+            assert!(db.create_playlist_with_tracks(parent, "Broken copy", &[first, i64::MAX]).is_err());
+            assert!(db.conn.is_autocommit());
+            assert!(db.playlists()?.iter().all(|node| node.name != "Broken copy"));
+            assert_eq!(db.playlist_tracks(original)?, [first, second]);
+            let memberships: i64 = db.conn.query_row("SELECT COUNT(*) FROM playlist_tracks", [], |row| row.get(0))?;
+            assert_eq!(memberships, 2);
+        }
+
+        let copy = db.create_playlist_with_tracks(parent, "Copy", &[second, first])?;
+        assert_eq!(db.playlist_tracks(copy)?, [second, first]);
+        assert_eq!(db.playlists()?.iter().find(|node| node.id == copy).map(|node| node.parent), Some(parent));
         Ok(())
     }
 

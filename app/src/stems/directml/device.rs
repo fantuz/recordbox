@@ -497,7 +497,7 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
                 let target = &targets[i];
                 let binding = Binding::from_winml(target.clone());
                 match super::probe(Some(&binding)) {
-                    Ok(()) => Some((binding, format!("Windows ML · {} {} · {}", target.vendor, target.kind, target.ep))),
+                    Ok(()) => Some((binding, target.selected_label())),
                     Err(error) => {
                         failures.push(format!("{}: {error:#}", binding.name));
                         None

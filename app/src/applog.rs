@@ -45,6 +45,7 @@ impl Log {
         if self.size >= MAX_BYTES {
             if let Err(error) = self.rotate() {
                 eprintln!("Could not rotate the app log: {error}");
+                return;
             }
         }
         let line = format!("{} {level} {message}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"));
@@ -53,16 +54,18 @@ impl Log {
             self.dirty = true;
         }
         if level != "INFO" || self.synced.elapsed() >= SYNC_INTERVAL {
-            self.sync();
+            let _ = self.sync();
         }
     }
 
     /// Hand what was written to the disk, not only to the system's cache.
-    fn sync(&mut self) {
-        if self.dirty && self.file.sync_data().is_ok() {
+    fn sync(&mut self) -> std::io::Result<()> {
+        self.synced = Instant::now();
+        if self.dirty {
+            self.file.sync_data()?;
             self.dirty = false;
         }
-        self.synced = Instant::now();
+        Ok(())
     }
 
     fn name(index: usize) -> String {
@@ -72,14 +75,32 @@ impl Log {
     /// recordbox.log becomes recordbox.1.log and so on; the oldest goes. The standard library
     /// opens files so that Windows lets them be renamed while open.
     fn rotate(&mut self) -> std::io::Result<()> {
-        self.sync();
-        let _ = std::fs::remove_file(self.dir.join(Self::name(KEEP - 1)));
-        for index in (0..KEEP - 1).rev() {
-            let _ = std::fs::rename(self.dir.join(Self::name(index)), self.dir.join(Self::name(index + 1)));
+        fn allow_missing(result: std::io::Result<()>) -> std::io::Result<()> {
+            result.or_else(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })
         }
-        // Without a new file, the old handle keeps writing to recordbox.1.log for another 5 MB.
-        self.size = 0;
-        self.file = OpenOptions::new().create(true).append(true).open(self.dir.join(FILE))?;
+
+        self.sync()?;
+        let current = self.dir.join(FILE);
+        // If the previous rotation renamed the file but opening its replacement failed,
+        // retry opening the current file without moving the archives again.
+        if current.try_exists()? {
+            allow_missing(std::fs::remove_file(self.dir.join(Self::name(KEEP - 1))))?;
+            for index in (0..KEEP - 1).rev() {
+                allow_missing(std::fs::rename(
+                    self.dir.join(Self::name(index)),
+                    self.dir.join(Self::name(index + 1)),
+                ))?;
+            }
+        }
+        let replacement = OpenOptions::new().create(true).append(true).open(current)?;
+        self.size = replacement.metadata()?.len();
+        self.file = replacement;
         Ok(())
     }
 }
@@ -114,7 +135,7 @@ pub fn init(data: &Path) {
                 #[cfg(windows)]
                 check_system_commit(&mut commit);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
-                    log.sync();
+                    let _ = log.sync();
                 }
                 next_sync = Instant::now() + SYNC_INTERVAL;
             }
@@ -333,6 +354,31 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["recordbox.1.log", "recordbox.2.log", "recordbox.3.log", "recordbox.4.log", "recordbox.log"]);
+    }
+
+    #[test]
+    fn failed_rotation_keeps_the_current_log_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        log.write("INFO", "first");
+        log.size = MAX_BYTES;
+        let conflict = dir.path().join(Log::name(KEEP - 1));
+        std::fs::create_dir(&conflict).unwrap();
+        assert!(log.rotate().is_err());
+        log.write("WARN", "held while rotation is blocked");
+        assert_eq!(log.size, MAX_BYTES);
+        assert!(std::fs::read_to_string(dir.path().join(FILE))
+            .unwrap()
+            .ends_with(" INFO first\n"));
+
+        std::fs::remove_dir(conflict).unwrap();
+        log.write("WARN", "second");
+        assert!(std::fs::read_to_string(dir.path().join(FILE))
+            .unwrap()
+            .ends_with(" WARN second\n"));
+        assert!(std::fs::read_to_string(dir.path().join(Log::name(1)))
+            .unwrap()
+            .ends_with(" INFO first\n"));
     }
 
     #[test]
