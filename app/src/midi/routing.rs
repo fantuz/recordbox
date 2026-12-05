@@ -319,10 +319,17 @@ impl Hub {
     /// A manual, reversible switch for this connection. The usual factory and
     /// user loaders also remain authoritative when the device next connects.
     pub(crate) fn set_profile_trial(&self, dev: &Arc<Device>, on: bool) {
-        if dev.uses_direct_hid() { return; }
-        let Some(profile) = crate::midi_csv::trial_profile(&dev.name) else { return };
         // Every profile in this positive primary-port list documents ordinary
         // USB MIDI operation. Some of these units also have a separate native mode.
+        let Some(profile) = crate::midi_csv::trial_profile(&dev.name) else { return };
+        self.set_session_profile(dev, on.then_some(profile));
+    }
+
+    /// Applies a built-in profile or a template to this connection only, or with `None` returns
+    /// to the mapping it had before. MIDI Learn stays off while one is applied.
+    pub(crate) fn set_session_profile(&self, dev: &Arc<Device>, profile: Option<crate::midi_csv::TrialProfile>) {
+        if dev.uses_direct_hid() { return; }
+        let on = profile.is_some();
         let mut route = self.routing.lock();
         let mut original = dev.profile_original.lock();
         if !dev.alive.load(Relaxed) || original.is_some() == on {
@@ -339,6 +346,7 @@ impl Hub {
         if let Some(previous) = original.take() {
             *map = previous;
         } else {
+            let Some(profile) = profile else { return };
             let pilot = MidiMap::load(&dev.name, Some(profile.csv()), None).expect("built-in MIDI profile");
             *original = Some(std::mem::replace(&mut *map, pilot));
         }

@@ -103,11 +103,15 @@ VENDORS = ["Allen and Heath", "American Audio", "Native Instruments", "DJ TechTo
            "M-Audio", "Numark", "Hercules", "Pioneer", "Denon", "Reloop", "Vestax", "Stanton", "Behringer",
            "Akai", "Korg", "Novation", "Roland", "Gemini", "Ion", "Icon", "Rane", "Traktor"]
 
-# recordbox already has its own profile for these, or reads them another way.
-SKIP_MODELS = re.compile(r"DDJ-200|DDJ-400|Inpulse.200|Mixtrack Pro FX|Kontrol X1|DJ Console RMX$"
-                         # Generic surfaces, apps and keyboards: their names would claim unrelated ports.
-                         r"|MIDI.Keyboard|Wireless DJ App|MPD24|nanoKONTROL|nanoPAD|Launchpad|QuNeo|Midi.for.light"
-                         r"|MidiControl|iControls|P1Nano|BCR2000|Tweaker|TEK2|joyMIDI|KeyLab|SMK|SMC|TrakProDJ", re.I)
+# recordbox already has its own profile for these, or reads them another way. compare_profiles.py
+# converts them anyway to list what the Mixxx mapping covers that the hand-made one does not.
+HANDMADE = re.compile(r"DDJ-200|DDJ-400|Inpulse.200|Mixtrack Pro FX|Kontrol X1|DJ Console RMX$", re.I)
+# Generic surfaces, apps and keyboards: their port names would claim devices people use for other
+# things, so they become templates that are applied by hand and never chosen automatically.
+GENERIC = re.compile(r"MIDI.Keyboard|Wireless DJ App|MPD24|nanoKONTROL|nanoPAD|Launchpad|QuNeo|Midi.for.light"
+                     r"|MidiControl|iControls|P1Nano|BCR2000|Tweaker|TEK2|joyMIDI|KeyLab|SMK|SMC|TrakProDJ", re.I)
+# Templates need fewer rows: a pad grid or knob box rarely has two full decks.
+TEMPLATE_MIN_ROWS = 6
 
 
 def port_labels(name: str, model: str) -> list[str]:
@@ -181,7 +185,7 @@ def deck_of(group: str) -> int | None:
     return int(m[1]) if m else None
 
 
-def convert(path: Path, commit: str) -> dict | None:
+def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
     try:
         tree = ET.parse(path)
     except ET.ParseError:
@@ -190,8 +194,9 @@ def convert(path: Path, commit: str) -> dict | None:
     info = root.find("info")
     name = text(info, "name") if info is not None else ""
     authors = text(info, "author") if info is not None else ""
-    if not name or SKIP_MODELS.search(name):
+    if not name or HANDMADE.search(name) and not handmade:
         return None
+    template = GENERIC.search(name) is not None
     rows: dict[str, Row] = {}
     skipped: dict[str, int] = {}
     inferred_count = [0]
@@ -268,7 +273,10 @@ def convert(path: Path, commit: str) -> dict | None:
         if row and deck in row.inputs and deck not in row.outputs:
             row.outputs[deck] = code(status, midino)
     decks_with = lambda f: len(rows[f].inputs) if f in rows else 0
-    if decks_with("PlayPause") < 2 or decks_with("Cue") < 2 or len(rows) < 8:
+    if template:
+        if len(rows) < TEMPLATE_MIN_ROWS:
+            return None
+    elif decks_with("PlayPause") < 2 or decks_with("Cue") < 2 or len(rows) < 8:
         return None
     model = name
     for vendor in sorted(VENDORS, key=len, reverse=True):
@@ -296,7 +304,8 @@ def convert(path: Path, commit: str) -> dict | None:
         cells[13] = options
         lines.append(",".join(cells))
     return {"model": model, "name": name, "source": path.name, "authors": authors,
-            "csv": "\r\n".join(lines) + "\r\n", "rows": len(rows), "script": skipped.get("script", 0)}
+            "csv": "\r\n".join(lines) + "\r\n", "rows": len(rows), "script": skipped.get("script", 0),
+            "template": template}
 
 
 def write_notices(mixxx: Path, commit: str, converted: list[dict]) -> None:
@@ -349,11 +358,17 @@ def main() -> int:
         taken.add(result["model"].lower())
         file = re.sub(r"[^A-Za-z0-9 ._-]", "_", result["model"]) + ".csv"
         (OUT / file).write_bytes(result["csv"].encode("utf-8"))
-        converted.append({"model": result["model"], "labels": port_labels(result["name"], result["model"]),
-                          "file": f"mixxx/{file}", "origin": "mixxx", "licence": "GPL-2.0-or-later",
-                          "source": f"Mixxx {result['source']} by {result['authors'] or 'the Mixxx contributors'}",
-                          "tip": f"Connect the {result['name']} by USB. Converted from Mixxx: buttons, faders and lamps are mapped; "
-                                 "jog wheels and controls Mixxx drives by script need MIDI Learn."})
+        entry = {"model": result["model"], "labels": port_labels(result["name"], result["model"]),
+                 "file": f"mixxx/{file}", "origin": "mixxx", "licence": "GPL-2.0-or-later",
+                 "source": f"Mixxx {result['source']} by {result['authors'] or 'the Mixxx contributors'}",
+                 "tip": f"Connect the {result['name']} by USB. Converted from Mixxx: buttons, faders and lamps are mapped; "
+                        "jog wheels and controls Mixxx drives by script need MIDI Learn."}
+        if result["template"]:
+            entry.update(labels=[], template=True,
+                         tip=f"Template from Mixxx's {result['name']} mapping. It is never chosen automatically: "
+                             "select the controller in the MIDI window and choose Template. Controls Mixxx drives "
+                             "by script need MIDI Learn.")
+        converted.append(entry)
         print(f"{result['model']}: {result['rows']} functions, {result['script']} script bindings not converted")
     write_notices(args.mixxx, args.commit, converted)
     manifest["profiles"] = kept + converted

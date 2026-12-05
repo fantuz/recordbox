@@ -19,8 +19,15 @@ control name, so these profiles cover the decks, jogs, mixer, browser and hot cu
 without guessing; map the remaining controls with MIDI Learn. Checked against the hand-made
 DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.
 
+**Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
+keyboards, phone apps). They are never chosen automatically, because their port names
+would also claim devices used for other things: select the controller in the MIDI window
+and choose **Template**.
+
 Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA`, then
-`python tools/controllers/build_library.py`.
+`python tools/controllers/build_library.py`. `tools/controllers/compare_profiles.py` compares the
+hand-made profiles with Mixxx's mappings for the same models
+([report](studies/HANDMADE-VS-MIXXX.md)).
 
 | Model | MIDI port names | Source | Licence |
 | --- | --- | --- | --- |
@@ -38,6 +45,7 @@ Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commi
 | DDJ-SX3 | DDJ-SX3, Pioneer DDJ-SX3, AlphaTheta DDJ-SX3 | recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages | MIT |
 | DDJ-SZ | DDJ-SZ, Pioneer DDJ-SZ, AlphaTheta DDJ-SZ | recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages | MIT |
 | DDJ-SZ2 | DDJ-SZ2, Pioneer DDJ-SZ2, AlphaTheta DDJ-SZ2 | recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages | MIT |
+| MPD24 | template (applied by hand) | Mixxx Akai MPD24.midi.xml by klico | GPL-2.0-or-later |
 | VMS2 | American Audio VMS2, VMS2 | Mixxx American Audio VMS2.midi.xml by Stefan Nuernberger | GPL-2.0-or-later |
 | VMS4/4.1 | American Audio VMS4, American Audio VMS4.1, VMS4, VMS4.1 | Mixxx American Audio VMS4.midi.xml by Anders Gunnarsson & Sean M. Pappalardo | GPL-2.0-or-later |
 | BCD2000 | BCD2000, Behringer BCD2000 | Mixxx Behringer BCD2000.midi.xml by Golzo | GPL-2.0-or-later |
@@ -50,6 +58,7 @@ Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commi
 | MC4000 | Denon MC4000, MC4000 | Mixxx Denon MC4000.midi.xml by Tim Rae | GPL-2.0-or-later |
 | MC6000MK2 | Denon MC6000MK2, MC6000MK2 | Mixxx Denon-MC6000MK2.midi.xml by Uwe Klotz a/k/a tapir | GPL-2.0-or-later |
 | MC7000 | Denon MC7000, MC7000 | Mixxx Denon-MC7000.midi.xml by OsZ, JL | GPL-2.0-or-later |
+| Electrix Tweaker | template (applied by hand) | Mixxx Electrix Tweaker.midi.xml by Be | GPL-2.0-or-later |
 | Evolution X-Session | Evolution X-Session | Mixxx Evolution_Xsession.midi.xml by Amias Channer | GPL-2.0-or-later |
 | FaderFox DJ2 | FaderFox DJ2 | Mixxx FaderFoxDJ2.midi.xml by Sacha Berger, Gosseyn | GPL-2.0-or-later |
 | FirstMix | FirstMix, Gemini FirstMix | Mixxx Gemini FirstMix.midi.xml by mcsquared88 | GPL-2.0-or-later |
@@ -68,9 +77,13 @@ Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commi
 | DJControl Jogvision | DJControl Jogvision, Hercules DJControl Jogvision | Mixxx Hercules_DJControl_Jogvision.midi.xml by DJ Phatso for Hercules Technical Support | GPL-2.0-or-later |
 | Discover DJ | Discover DJ, Ion Discover DJ | Mixxx Ion Discover DJ.midi.xml by Rick Prokup | GPL-2.0-or-later |
 | Discover DJ Pro | Discover DJ Pro, Ion Discover DJ Pro | Mixxx Ion-Discover-DJ-Pro.midi.xml by joachim,meltedpianoman | GPL-2.0-or-later |
+| Keith McMillen Instruments QuNeo | template (applied by hand) | Mixxx KANE_QuNeo.midi.xml by Daniel Leja | GPL-2.0-or-later |
 | Kontrol DJ KDJ500 | Kontrol DJ KDJ500 | Mixxx Kontrol Dj KDJ500.midi.xml by bonkhead and dnine | GPL-2.0-or-later |
+| nanoKONTROL | template (applied by hand) | Mixxx Korg nanoKONTROL.midi.xml by ePoxi | GPL-2.0-or-later |
 | KAOSS DJ | KAOSS DJ, Korg KAOSS DJ | Mixxx Korg-KAOSS-DJ.midi.xml by Seb Dooris, Fayaaz Ahmed, Lee Arromba, Raphael Quast | GPL-2.0-or-later |
 | X-Session Pro | M-Audio X-Session Pro, X-Session Pro | Mixxx M-Audio_Xsession_pro.midi.xml by Karli | GPL-2.0-or-later |
+| MIDI Keyboard | template (applied by hand) | Mixxx Midi-Keyboard.midi.xml by the Mixxx contributors | GPL-2.0-or-later |
+| MidiTech MidiControl | template (applied by hand) | Mixxx MidiTech-MidiControl.midi.xml by the Mixxx contributors | GPL-2.0-or-later |
 | U-Mix Control 2 | MixVibes U-Mix Control 2, U-Mix Control 2 | Mixxx MixVibes U-Mix Control 2.midi.xml by peper | GPL-2.0-or-later |
 | U-Mix Control Pro 2 | MixVibes U-Mix Control Pro 2, U-Mix Control Pro 2 | Mixxx MixVibes U-Mix Control Pro 2.midi.xml by tomtom (thomas-8) | GPL-2.0-or-later |
 | Mixman DM2 | Mixman DM2 | Mixxx Mixman DM2 (Linux).midi.xml by Jan Jockusch | GPL-2.0-or-later |
@@ -95,8 +108,11 @@ Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commi
 | Beatmix 2/4 MK2 | Beatmix 2 MK2, Beatmix 4 MK2, Reloop Beatmix 2 MK2, Reloop Beatmix 4 MK2 | Mixxx Reloop-Beatmix-2-4-MK2.midi.xml by Sébastien Blaisot <sebastien@blaisot.org> | GPL-2.0-or-later |
 | Digital Jockey 2 Interface Edition | Digital Jockey 2 Interface Edition, Reloop Digital Jockey 2 Interface Edition | Mixxx Reloop-Digital-Jockey-2-IE.midi.xml by DJ aK | GPL-2.0-or-later |
 | DJ-505 | DJ-505, Roland DJ-505 | Mixxx Roland_DJ-505.midi.xml by Jan Holthuis | GPL-2.0-or-later |
+| Soundless joyMIDI | template (applied by hand) | Mixxx Soundless_joyMIDI.midi.xml by Ozzy Chiu | GPL-2.0-or-later |
 | DJC.4 | DJC.4, Stanton DJC.4 | Mixxx Stanton-DJC-4.midi.xml by Martin Bruset Solberg, Christoph Zimmermann | GPL-2.0-or-later |
+| TrakProDJ iPad | template (applied by hand) | Mixxx TrakProDJ iPad.midi.xml by Ilkka Tuohela <hile@iki.fi> | GPL-2.0-or-later |
 | Typhoon | Typhoon, Vestax Typhoon | Mixxx Vestax Typhoon.midi.xml by bestdani | GPL-2.0-or-later |
 | VCI-100MKII | VCI-100MKII, Vestax VCI-100MKII | Mixxx Vestax VCI-100MKII.midi.xml by Takeshi Soejima | GPL-2.0-or-later |
 | VCI-400 | VCI-400, Vestax VCI-400 | Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider | GPL-2.0-or-later |
+| Wireless DJ App | template (applied by hand) | Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman | GPL-2.0-or-later |
 | Yaeltex MiniMixxx | Yaeltex MiniMixxx | Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams | GPL-2.0-or-later |

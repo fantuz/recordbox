@@ -109,7 +109,8 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                         Some((source, licence)) => format!("{}\n\nSource: {source}. Licence: {licence}.", profile.setup_tip()),
                         None => profile.setup_tip().to_owned(),
                     };
-                    ui.label(profile.model()).on_hover_text(tip);
+                    let name = if profile.is_template() { format!("{} · template", profile.model()) } else { profile.model().to_owned() };
+                    ui.label(name).on_hover_text(tip);
                 }
             });
             ui.separator();

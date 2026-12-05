@@ -3,12 +3,14 @@
 /// A built-in controller profile from the library (see library.json for its source).
 pub(crate) struct LibraryProfile {
     pub(crate) model: &'static str,
-    /// MIDI port names (case-insensitive) that select this profile.
+    /// MIDI port names (case-insensitive) that select this profile. Empty for a template.
     pub(crate) labels: &'static [&'static str],
     pub(crate) csv: &'static [u8],
     pub(crate) tip: &'static str,
     pub(crate) source: &'static str,
     pub(crate) licence: &'static str,
+    /// A template for a general-purpose controller: applied by hand, never automatically.
+    pub(crate) template: bool,
 }
 
 pub(crate) const LIBRARY: &[LibraryProfile] = &[
@@ -19,6 +21,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-FLX4 by USB and use its MIDI controller mode for DJ software. Choose the audio output in Preferences.",
         source: "recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-FLX6",
@@ -27,6 +30,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-FLX6 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. The DECK buttons switch each side between decks 1/3 and 2/4.",
         source: "recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-1000SRT",
@@ -35,6 +39,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-1000SRT by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-FLX10",
@@ -43,6 +48,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-FLX10 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-RR",
@@ -51,6 +57,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-RR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-RX",
@@ -59,6 +66,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-RX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-RX List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-RZ",
@@ -67,6 +75,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-RZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-RZ List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-RZX",
@@ -75,6 +84,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-RZX by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-RZX List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SR",
@@ -83,6 +93,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-SR by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-SR List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SR2",
@@ -91,6 +102,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-SR2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-SR2 List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SX2",
@@ -99,6 +111,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-SX2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-SX2 List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SX3",
@@ -107,6 +120,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-SX3 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SZ",
@@ -115,6 +129,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-SZ by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages",
         licence: "MIT",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SZ2",
@@ -123,6 +138,16 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DDJ-SZ2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn.",
         source: "recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages",
         licence: "MIT",
+        template: false,
+    },
+    LibraryProfile {
+        model: "MPD24",
+        labels: &[],
+        csv: include_bytes!("mixxx/MPD24.csv"),
+        tip: "Template from Mixxx's Akai MPD24 mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx Akai MPD24.midi.xml by klico",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "VMS2",
@@ -131,6 +156,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the American Audio VMS2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx American Audio VMS2.midi.xml by Stefan Nuernberger",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "VMS4/4.1",
@@ -139,6 +165,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the American Audio VMS4/4.1 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx American Audio VMS4.midi.xml by Anders Gunnarsson & Sean M. Pappalardo",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "BCD2000",
@@ -147,6 +174,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Behringer BCD2000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Behringer BCD2000.midi.xml by Golzo",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "BCD3000 Advanced",
@@ -155,6 +183,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Behringer BCD3000 Advanced by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Behringer BCD3000 Advanced.midi.xml by Joachim",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "BCD3000",
@@ -163,6 +192,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Behringer BCD3000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Behringer BCD3000.midi.xml by Aposto",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "CMD Micro",
@@ -171,6 +201,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Behringer CMD Micro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Behringer CMD Micro.midi.xml by tecywiz121",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "CMD STUDIO 4a",
@@ -179,6 +210,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Behringer CMD STUDIO 4a by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Behringer CMDStudio4a.midi.xml by Craig Easton",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "MIX-101",
@@ -187,6 +219,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DJ-Tech MIX-101 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx DJ-Tech Mix-101.midi.xml by rasda",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "i-Mix Reload",
@@ -195,6 +228,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the DJ-Tech i-Mix Reload by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx DJ-Tech i-Mix Reload.midi.xml by vininim",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "MC4000",
@@ -203,6 +237,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Denon MC4000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Denon MC4000.midi.xml by Tim Rae",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "MC6000MK2",
@@ -211,6 +246,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Denon MC6000MK2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Denon-MC6000MK2.midi.xml by Uwe Klotz a/k/a tapir",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "MC7000",
@@ -219,6 +255,16 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Denon MC7000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Denon-MC7000.midi.xml by OsZ, JL",
         licence: "GPL-2.0-or-later",
+        template: false,
+    },
+    LibraryProfile {
+        model: "Electrix Tweaker",
+        labels: &[],
+        csv: include_bytes!("mixxx/Electrix Tweaker.csv"),
+        tip: "Template from Mixxx's Electrix Tweaker mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx Electrix Tweaker.midi.xml by Be",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "Evolution X-Session",
@@ -227,6 +273,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Evolution X-Session by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Evolution_Xsession.midi.xml by Amias Channer",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "FaderFox DJ2",
@@ -235,6 +282,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the FaderFox DJ2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx FaderFoxDJ2.midi.xml by Sacha Berger, Gosseyn",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "FirstMix",
@@ -243,6 +291,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Gemini FirstMix by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Gemini FirstMix.midi.xml by mcsquared88",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ Console Mac Edition",
@@ -251,6 +300,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJ Console Mac Edition by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJ Console Mac Edition.midi.xml by Daniel Svensson",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ Console Mk2",
@@ -259,6 +309,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJ Console Mk2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJ Console Mk2.midi.xml by Garth Dahlstrom",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ Console MK4",
@@ -267,6 +318,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJ Console MK4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJ Console Mk4.midi.xml by Dj kork",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ Console RMX2",
@@ -275,6 +327,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJ Console RMX2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJ Console RMX 2.midi.xml by Circuitfry",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ Control AIR",
@@ -283,6 +336,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJ Control AIR by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJ Control AIR.midi.xml by rojaro",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ Control Instinct",
@@ -291,6 +345,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJ Control Instinct by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJ Control Instinct.midi.xml by Mich Wyser",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ Control MP3",
@@ -299,6 +354,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJ Control MP3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJ Control MP3.midi.xml by Vittorio Colao",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJControl Compact",
@@ -307,6 +363,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJControl Compact by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJControl Compact.midi.xml by Owen Williams",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJControl MIX",
@@ -315,6 +372,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJControl MIX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJControl MIX.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJControl Starlight",
@@ -323,6 +381,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJControl Starlight by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules DJControl Starlight.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJControl Inpulse 300",
@@ -331,6 +390,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJControl Inpulse 300 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules_DJControl_Inpulse_300.midi.xml by DJ Phatso for Hercules Technical Support",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJControl Inpulse 500",
@@ -339,6 +399,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJControl Inpulse 500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules_DJControl_Inpulse_500.midi.xml by DJ Phatso, Event1ne and Reset Reboot",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJControl Jogvision",
@@ -347,6 +408,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Hercules DJControl Jogvision by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Hercules_DJControl_Jogvision.midi.xml by DJ Phatso for Hercules Technical Support",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Discover DJ",
@@ -355,6 +417,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Ion Discover DJ by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Ion Discover DJ.midi.xml by Rick Prokup",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Discover DJ Pro",
@@ -363,6 +426,16 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Ion Discover DJ Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Ion-Discover-DJ-Pro.midi.xml by joachim,meltedpianoman",
         licence: "GPL-2.0-or-later",
+        template: false,
+    },
+    LibraryProfile {
+        model: "Keith McMillen Instruments QuNeo",
+        labels: &[],
+        csv: include_bytes!("mixxx/Keith McMillen Instruments QuNeo.csv"),
+        tip: "Template from Mixxx's Keith McMillen Instruments QuNeo mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx KANE_QuNeo.midi.xml by Daniel Leja",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "Kontrol DJ KDJ500",
@@ -371,6 +444,16 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Kontrol DJ KDJ500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Kontrol Dj KDJ500.midi.xml by bonkhead and dnine",
         licence: "GPL-2.0-or-later",
+        template: false,
+    },
+    LibraryProfile {
+        model: "nanoKONTROL",
+        labels: &[],
+        csv: include_bytes!("mixxx/nanoKONTROL.csv"),
+        tip: "Template from Mixxx's Korg nanoKONTROL mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx Korg nanoKONTROL.midi.xml by ePoxi",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "KAOSS DJ",
@@ -379,6 +462,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Korg KAOSS DJ by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Korg-KAOSS-DJ.midi.xml by Seb Dooris, Fayaaz Ahmed, Lee Arromba, Raphael Quast",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "X-Session Pro",
@@ -387,6 +471,25 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the M-Audio X-Session Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx M-Audio_Xsession_pro.midi.xml by Karli",
         licence: "GPL-2.0-or-later",
+        template: false,
+    },
+    LibraryProfile {
+        model: "MIDI Keyboard",
+        labels: &[],
+        csv: include_bytes!("mixxx/MIDI Keyboard.csv"),
+        tip: "Template from Mixxx's MIDI Keyboard mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx Midi-Keyboard.midi.xml by the Mixxx contributors",
+        licence: "GPL-2.0-or-later",
+        template: true,
+    },
+    LibraryProfile {
+        model: "MidiTech MidiControl",
+        labels: &[],
+        csv: include_bytes!("mixxx/MidiTech MidiControl.csv"),
+        tip: "Template from Mixxx's MidiTech MidiControl mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx MidiTech-MidiControl.midi.xml by the Mixxx contributors",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "U-Mix Control 2",
@@ -395,6 +498,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the MixVibes U-Mix Control 2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx MixVibes U-Mix Control 2.midi.xml by peper",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "U-Mix Control Pro 2",
@@ -403,6 +507,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the MixVibes U-Mix Control Pro 2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx MixVibes U-Mix Control Pro 2.midi.xml by tomtom (thomas-8)",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Mixman DM2",
@@ -411,6 +516,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Mixman DM2 (Linux) by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Mixman DM2 (Linux).midi.xml by Jan Jockusch",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ2Go",
@@ -419,6 +525,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark DJ2Go by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark DJ2Go.midi.xml by Alimantado, mod by Coval",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "MIXTRACK",
@@ -427,6 +534,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark MIXTRACK by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark MIXTRACK.midi.xml by Matteo (matteo@magm3.com), RAWRR, and uncleeugene",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "MixTrack (Pro) II",
@@ -435,6 +543,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark MixTrack (Pro) II by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark Mixtrack 2.midi.xml by SNOWY, Armen Rizal, ninomp, special thanks to Thomas Preston and Ricecows (rj@ricecows.net)",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Mixtrack Platinum FX",
@@ -443,6 +552,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark Mixtrack Platinum FX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark Mixtrack Platinum FX.midi.xml by Evoixmr mixxx 2.4 version updated from - QGazQ tweaks of Octopussy based on mapping from h67ma, bad1dea5, photoenix, Matthew Nicholson, Ending, Kaj Bostrom",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "MixTrack Pro",
@@ -451,6 +561,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark MixTrack Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark Mixtrack Pro.midi.xml by Matteo (matteo@magm3.com), James Ralston, and D. J. Freije (dario2004@gmail.com)",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "N4",
@@ -459,6 +570,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark N4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark N4.midi.xml by Swiftb0y",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Mixstream Pro",
@@ -467,6 +579,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark Mixstream Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark-Mixstream-Pro.midi.xml by danielkinahan and ptrex (aka audministrator)",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Mixtrack (Pro) 3",
@@ -475,6 +588,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark Mixtrack (Pro) 3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark-Mixtrack-3.midi.xml by Stéphane Morin",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Party Mix",
@@ -483,6 +597,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark Party Mix by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark-Party-Mix.midi.xml by olaf",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ2GO2 Touch",
@@ -491,6 +606,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Numark DJ2GO2 Touch by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Numark_DJ2GO2_Touch.midi.xml by tandy1000",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "CDJ-2000",
@@ -499,6 +615,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Pioneer CDJ-2000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Pioneer CDJ-2000.midi.xml by Ilkka Tuohela <hile@iki.fi>",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "CDJ-850",
@@ -507,6 +624,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Pioneer CDJ-850 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Pioneer CDJ-850.midi.xml by Ilkka Tuohela <hile@iki.fi>",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SX",
@@ -515,6 +633,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Pioneer DDJ-SX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Pioneer DDJ-SX.midi.xml by Maximilian Beiersdorfer, DJMaxergy",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SB",
@@ -523,6 +642,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Pioneer DDJ-SB by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Pioneer-DDJ-SB.midi.xml by Joan Ardiaca Jové",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SB2",
@@ -531,6 +651,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Pioneer DDJ-SB2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Pioneer-DDJ-SB2.midi.xml by Be, Michael Stahl (DG3NEC)",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DDJ-SB3",
@@ -539,6 +660,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Pioneer DDJ-SB3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Pioneer-DDJ-SB3.midi.xml by Dancephy.com",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Jockey 3 ME",
@@ -547,6 +669,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Reloop Jockey 3 ME by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Reloop Jockey 3 ME.midi.xml by Chris2000SP",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Terminal Mix 2/4",
@@ -555,6 +678,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Reloop Terminal Mix 2/4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Reloop Terminal Mix 2-4.midi.xml by Sean M. Pappalardo (1.11), ronso0 (2.1 update)",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Beatmix 2/4 MK2",
@@ -563,6 +687,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Reloop Beatmix 2/4 MK2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Reloop-Beatmix-2-4-MK2.midi.xml by Sébastien Blaisot <sebastien@blaisot.org>",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "Digital Jockey 2 Interface Edition",
@@ -571,6 +696,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Reloop Digital Jockey 2 Interface Edition by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Reloop-Digital-Jockey-2-IE.midi.xml by DJ aK",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "DJ-505",
@@ -579,6 +705,16 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Roland DJ-505 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Roland_DJ-505.midi.xml by Jan Holthuis",
         licence: "GPL-2.0-or-later",
+        template: false,
+    },
+    LibraryProfile {
+        model: "Soundless joyMIDI",
+        labels: &[],
+        csv: include_bytes!("mixxx/Soundless joyMIDI.csv"),
+        tip: "Template from Mixxx's Soundless joyMIDI mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx Soundless_joyMIDI.midi.xml by Ozzy Chiu",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "DJC.4",
@@ -587,6 +723,16 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Stanton DJC.4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Stanton-DJC-4.midi.xml by Martin Bruset Solberg, Christoph Zimmermann",
         licence: "GPL-2.0-or-later",
+        template: false,
+    },
+    LibraryProfile {
+        model: "TrakProDJ iPad",
+        labels: &[],
+        csv: include_bytes!("mixxx/TrakProDJ iPad.csv"),
+        tip: "Template from Mixxx's TrakProDJ iPad mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx TrakProDJ iPad.midi.xml by Ilkka Tuohela <hile@iki.fi>",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "Typhoon",
@@ -595,6 +741,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Vestax Typhoon by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Vestax Typhoon.midi.xml by bestdani",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "VCI-100MKII",
@@ -603,6 +750,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Vestax VCI-100MKII by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Vestax VCI-100MKII.midi.xml by Takeshi Soejima",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
     LibraryProfile {
         model: "VCI-400",
@@ -611,6 +759,16 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Vestax VCI-400 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider",
         licence: "GPL-2.0-or-later",
+        template: false,
+    },
+    LibraryProfile {
+        model: "Wireless DJ App",
+        labels: &[],
+        csv: include_bytes!("mixxx/Wireless DJ App.csv"),
+        tip: "Template from Mixxx's Wireless DJ App mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+        source: "Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
     LibraryProfile {
         model: "Yaeltex MiniMixxx",
@@ -619,5 +777,6 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         tip: "Connect the Yaeltex MiniMixxx by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
         source: "Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams",
         licence: "GPL-2.0-or-later",
+        template: false,
     },
 ];

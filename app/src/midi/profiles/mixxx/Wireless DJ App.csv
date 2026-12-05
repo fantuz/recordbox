@@ -1,0 +1,16 @@
+@file,1,Wireless DJ App
+# Converted by recordbox from the Mixxx mapping "Wireless DJ App.midi.xml" (Wireless DJ App).
+# Mixxx mapping authors: Evgen Bodunov / Ilya Birman. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 11 other script bindings (jog wheels, shift layers, LED scripts).
+
+PlayPause,Play / pause,Button,,9001,9101,,,,,,,,Fast;,
+Cue,Cue,Button,,9002,9102,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9003,9103,,,,,,,,,
+TempoSlider,Tempo,KnobSlider,,B014,B114,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B015,B115,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B017,B117,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B018,B118,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B019,B119,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B01A,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B01B,,,,,,,,,,,

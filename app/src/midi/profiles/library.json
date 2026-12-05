@@ -184,6 +184,16 @@
       "tip": "Connect the DDJ-SZ2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
+      "model": "MPD24",
+      "labels": [],
+      "file": "mixxx/MPD24.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Akai MPD24.midi.xml by klico",
+      "tip": "Template from Mixxx's Akai MPD24 mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
+    },
+    {
       "model": "VMS2",
       "labels": [
         "American Audio VMS2",
@@ -328,6 +338,16 @@
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Denon-MC7000.midi.xml by OsZ, JL",
       "tip": "Connect the Denon MC7000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Electrix Tweaker",
+      "labels": [],
+      "file": "mixxx/Electrix Tweaker.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Electrix Tweaker.midi.xml by Be",
+      "tip": "Template from Mixxx's Electrix Tweaker mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
     },
     {
       "model": "Evolution X-Session",
@@ -544,6 +564,16 @@
       "tip": "Connect the Ion Discover DJ Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
     },
     {
+      "model": "Keith McMillen Instruments QuNeo",
+      "labels": [],
+      "file": "mixxx/Keith McMillen Instruments QuNeo.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx KANE_QuNeo.midi.xml by Daniel Leja",
+      "tip": "Template from Mixxx's Keith McMillen Instruments QuNeo mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
+    },
+    {
       "model": "Kontrol DJ KDJ500",
       "labels": [
         "Kontrol DJ KDJ500"
@@ -553,6 +583,16 @@
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Kontrol Dj KDJ500.midi.xml by bonkhead and dnine",
       "tip": "Connect the Kontrol DJ KDJ500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "nanoKONTROL",
+      "labels": [],
+      "file": "mixxx/nanoKONTROL.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Korg nanoKONTROL.midi.xml by ePoxi",
+      "tip": "Template from Mixxx's Korg nanoKONTROL mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
     },
     {
       "model": "KAOSS DJ",
@@ -577,6 +617,26 @@
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx M-Audio_Xsession_pro.midi.xml by Karli",
       "tip": "Connect the M-Audio X-Session Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "MIDI Keyboard",
+      "labels": [],
+      "file": "mixxx/MIDI Keyboard.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Midi-Keyboard.midi.xml by the Mixxx contributors",
+      "tip": "Template from Mixxx's MIDI Keyboard mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
+    },
+    {
+      "model": "MidiTech MidiControl",
+      "labels": [],
+      "file": "mixxx/MidiTech MidiControl.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx MidiTech-MidiControl.midi.xml by the Mixxx contributors",
+      "tip": "Template from Mixxx's MidiTech MidiControl mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
     },
     {
       "model": "U-Mix Control 2",
@@ -873,6 +933,16 @@
       "tip": "Connect the Roland DJ-505 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
     },
     {
+      "model": "Soundless joyMIDI",
+      "labels": [],
+      "file": "mixxx/Soundless joyMIDI.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Soundless_joyMIDI.midi.xml by Ozzy Chiu",
+      "tip": "Template from Mixxx's Soundless joyMIDI mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
+    },
+    {
       "model": "DJC.4",
       "labels": [
         "DJC.4",
@@ -883,6 +953,16 @@
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Stanton-DJC-4.midi.xml by Martin Bruset Solberg, Christoph Zimmermann",
       "tip": "Connect the Stanton DJC.4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "TrakProDJ iPad",
+      "labels": [],
+      "file": "mixxx/TrakProDJ iPad.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx TrakProDJ iPad.midi.xml by Ilkka Tuohela <hile@iki.fi>",
+      "tip": "Template from Mixxx's TrakProDJ iPad mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
     },
     {
       "model": "Typhoon",
@@ -919,6 +999,16 @@
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider",
       "tip": "Connect the Vestax VCI-400 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "Wireless DJ App",
+      "labels": [],
+      "file": "mixxx/Wireless DJ App.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source": "Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman",
+      "tip": "Template from Mixxx's Wireless DJ App mapping. It is never chosen automatically: select the controller in the MIDI window and choose Template. Controls Mixxx drives by script need MIDI Learn.",
+      "template": true
     },
     {
       "model": "Yaeltex MiniMixxx",

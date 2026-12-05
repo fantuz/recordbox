@@ -1,0 +1,12 @@
+@file,1,Electrix Tweaker
+# Converted by recordbox from the Mixxx mapping "Electrix Tweaker.midi.xml" (Electrix Tweaker).
+# Mixxx mapping authors: Be. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 10. Not converted: 59 other script bindings (jog wheels, shift layers, LED scripts).
+
+Slip,Slip,Button,,9012,9016,,,,,,,,,
+Quantize,Quantize,Button,,901A,901E,,,,,,,,,
+Sync,Sync,Button,,901C,9020,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9022,9025,,,,,,,,,
+PlayPause,Play / pause,Button,,9023,9026,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B037,,,,,,,,,,Fast;,

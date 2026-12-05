@@ -14,6 +14,7 @@ tools/controllers/mixxx_import.py in the recordbox repository.
 
 | Profile | Mixxx mapping | Authors |
 | --- | --- | --- |
+| MPD24 | Akai MPD24.midi.xml | klico |
 | VMS2 | American Audio VMS2.midi.xml | Stefan Nuernberger |
 | VMS4/4.1 | American Audio VMS4.midi.xml | Anders Gunnarsson & Sean M. Pappalardo |
 | BCD2000 | Behringer BCD2000.midi.xml | Golzo |
@@ -26,6 +27,7 @@ tools/controllers/mixxx_import.py in the recordbox repository.
 | MC4000 | Denon MC4000.midi.xml | Tim Rae |
 | MC6000MK2 | Denon-MC6000MK2.midi.xml | Uwe Klotz a/k/a tapir |
 | MC7000 | Denon-MC7000.midi.xml | OsZ, JL |
+| Electrix Tweaker | Electrix Tweaker.midi.xml | Be |
 | Evolution X-Session | Evolution_Xsession.midi.xml | Amias Channer |
 | FaderFox DJ2 | FaderFoxDJ2.midi.xml | Sacha Berger, Gosseyn |
 | FirstMix | Gemini FirstMix.midi.xml | mcsquared88 |
@@ -44,9 +46,13 @@ tools/controllers/mixxx_import.py in the recordbox repository.
 | DJControl Jogvision | Hercules_DJControl_Jogvision.midi.xml | DJ Phatso for Hercules Technical Support |
 | Discover DJ | Ion Discover DJ.midi.xml | Rick Prokup |
 | Discover DJ Pro | Ion-Discover-DJ-Pro.midi.xml | joachim,meltedpianoman |
+| Keith McMillen Instruments QuNeo | KANE_QuNeo.midi.xml | Daniel Leja |
 | Kontrol DJ KDJ500 | Kontrol Dj KDJ500.midi.xml | bonkhead and dnine |
+| nanoKONTROL | Korg nanoKONTROL.midi.xml | ePoxi |
 | KAOSS DJ | Korg-KAOSS-DJ.midi.xml | Seb Dooris, Fayaaz Ahmed, Lee Arromba, Raphael Quast |
 | X-Session Pro | M-Audio_Xsession_pro.midi.xml | Karli |
+| MIDI Keyboard | Midi-Keyboard.midi.xml | the Mixxx contributors |
+| MidiTech MidiControl | MidiTech-MidiControl.midi.xml | the Mixxx contributors |
 | U-Mix Control 2 | MixVibes U-Mix Control 2.midi.xml | peper |
 | U-Mix Control Pro 2 | MixVibes U-Mix Control Pro 2.midi.xml | tomtom (thomas-8) |
 | Mixman DM2 | Mixman DM2 (Linux).midi.xml | Jan Jockusch |
@@ -71,8 +77,11 @@ tools/controllers/mixxx_import.py in the recordbox repository.
 | Beatmix 2/4 MK2 | Reloop-Beatmix-2-4-MK2.midi.xml | Sébastien Blaisot <sebastien@blaisot.org> |
 | Digital Jockey 2 Interface Edition | Reloop-Digital-Jockey-2-IE.midi.xml | DJ aK |
 | DJ-505 | Roland_DJ-505.midi.xml | Jan Holthuis |
+| Soundless joyMIDI | Soundless_joyMIDI.midi.xml | Ozzy Chiu |
 | DJC.4 | Stanton-DJC-4.midi.xml | Martin Bruset Solberg, Christoph Zimmermann |
+| TrakProDJ iPad | TrakProDJ iPad.midi.xml | Ilkka Tuohela <hile@iki.fi> |
 | Typhoon | Vestax Typhoon.midi.xml | bestdani |
 | VCI-100MKII | Vestax VCI-100MKII.midi.xml | Takeshi Soejima |
 | VCI-400 | Vestax VCI-400.midi.xml | Owen Williams, Tobias Rafreider |
+| Wireless DJ App | Wireless DJ App.midi.xml | Evgen Bodunov / Ilya Birman |
 | Yaeltex MiniMixxx | Yaeltex MiniMixxx.midi.xml | Owen Williams |

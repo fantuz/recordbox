@@ -1,0 +1,21 @@
+@file,1,MPD24
+# Converted by recordbox from the Mixxx mapping "Akai MPD24.midi.xml" (Akai MPD24).
+# Mixxx mapping authors: klico. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B017,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B004,,,,,,,,,,,
+PlayPause,Play / pause,Button,,9048,9050,,,,,,,,Fast;,
+SearchRev,Search back,Button,,9044,9046,,,,,,,,,
+SearchFwd,Search forward,Button,,9045,9047,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,9036,9038,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,9037,9039,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B001,B006,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B002,B005,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9041,9042,,,,,,,,,
+Cue,Cue,Button,,9049,9051,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B007,B008,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B009,B010,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B011,B012,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B013,B014,,,,,,,,Fast;,

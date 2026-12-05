@@ -20,17 +20,21 @@ def main():
         "/// A built-in controller profile from the library (see library.json for its source).",
         "pub(crate) struct LibraryProfile {",
         "    pub(crate) model: &'static str,",
-        "    /// MIDI port names (case-insensitive) that select this profile.",
+        "    /// MIDI port names (case-insensitive) that select this profile. Empty for a template.",
         "    pub(crate) labels: &'static [&'static str],",
         "    pub(crate) csv: &'static [u8],",
         "    pub(crate) tip: &'static str,",
         "    pub(crate) source: &'static str,",
         "    pub(crate) licence: &'static str,",
+        "    /// A template for a general-purpose controller: applied by hand, never automatically.",
+        "    pub(crate) template: bool,",
         "}",
         "",
         "pub(crate) const LIBRARY: &[LibraryProfile] = &[",
     ]
     for p in manifest["profiles"]:
+        if bool(p.get("template")) == bool(p["labels"]):
+            raise SystemExit(f"{p['model']}: a template has no port names and every other profile has some")
         if not (PROFILES / p["file"]).is_file():
             raise SystemExit(f"Missing profile file {p['file']}")
         labels = ", ".join(rust(label) for label in p["labels"])
@@ -42,6 +46,7 @@ def main():
             f"        tip: {rust(p['tip'])},",
             f"        source: {rust(p['source'])},",
             f"        licence: {rust(p['licence'])},",
+            f"        template: {'true' if p.get('template') else 'false'},",
             "    },",
         ]
     lines += ["];", ""]
@@ -63,11 +68,18 @@ def main():
            "control name, so these profiles cover the decks, jogs, mixer, browser and hot cue pads",
            "without guessing; map the remaining controls with MIDI Learn. Checked against the hand-made",
            "DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.", "",
+           "**Templates** are profiles for general-purpose controllers (pad grids, knob boxes,",
+           "keyboards, phone apps). They are never chosen automatically, because their port names",
+           "would also claim devices used for other things: select the controller in the MIDI window",
+           "and choose **Template**.", "",
            "Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA`, then",
-           "`python tools/controllers/build_library.py`.", "",
+           "`python tools/controllers/build_library.py`. `tools/controllers/compare_profiles.py` compares the",
+           "hand-made profiles with Mixxx's mappings for the same models",
+           "([report](studies/HANDMADE-VS-MIXXX.md)).", "",
            "| Model | MIDI port names | Source | Licence |", "| --- | --- | --- | --- |"]
     for p in manifest["profiles"]:
-        doc.append(f"| {p['model']} | {', '.join(p['labels'])} | {p['source']} | {p['licence']} |")
+        ports = ", ".join(p["labels"]) or "template (applied by hand)"
+        doc.append(f"| {p['model']} | {ports} | {p['source']} | {p['licence']} |")
     (ROOT / "docs/CONTROLLER-LIBRARY.md").write_text("\n".join(doc) + "\n", encoding="utf-8")
     print(f"library.rs: {len(manifest['profiles'])} profiles")
 

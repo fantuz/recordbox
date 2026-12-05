@@ -746,7 +746,39 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
             return;
         }
         p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, format!("{short} · this connection only"), jf(13.0), hex(0xAEB3B6));
-    } else if selected.as_ref().is_some_and(|d| d.needs_auth) {
+    } else if let Some(d) = selected.as_ref().filter(|d| !d.needs_auth || trial) {
+        // General-purpose controllers (pad grids, knob boxes, keyboards) are never matched by
+        // port name; a template is applied here, for this connection only.
+        let r = at(240.0, 40.0, 152.0, 24.0);
+        let label = if trial { "Stop template" } else { "Template…" };
+        let button = text_button(ui, r, "controller_template", label, trial, live, (false, false));
+        let button = tip(button, "Apply a built-in template for a general-purpose controller to this connection. Your own mapping comes back when you stop it or reconnect.");
+        if trial {
+            if button.clicked() {
+                if let Some(hub) = &app.midi.hub { hub.set_session_profile(d, None); }
+                rebuild_rows(&mut app.midi);
+                ui.ctx().request_repaint();
+                return;
+            }
+            p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, "Template · this connection only", jf(13.0), hex(0xAEB3B6));
+        } else {
+            let templates: Vec<_> = crate::midi_csv::TrialProfile::templates().collect();
+            let names: Vec<String> = templates.iter().map(|t| t.model().to_owned()).collect();
+            let mut at_map = std::mem::take(&mut app.midi.win.at);
+            let chosen = menu_popup(ui, &button, ui.id().with("template_pop"), 240.0, &names, &mut at_map);
+            app.midi.win.at = at_map;
+            if let Some(i) = chosen {
+                set_learn(&mut app.midi, false);
+                if let Some(hub) = &app.midi.hub { hub.set_session_profile(d, Some(templates[i])); }
+                app.midi.win.edit = None;
+                app.midi.win.ask = None;
+                rebuild_rows(&mut app.midi);
+                ui.ctx().request_repaint();
+                return;
+            }
+        }
+    }
+    if !trial && selected.as_ref().is_some_and(|d| d.needs_auth) {
         p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Native mode requires a hardware handshake. Check the controller's USB MIDI mode.", jf(13.0), hex(0xE04848));
     }
 

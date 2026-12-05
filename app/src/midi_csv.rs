@@ -567,6 +567,16 @@ impl TrialProfile {
         Self::ALL.into_iter().chain((0..library::LIBRARY.len() as u16).map(Self::Library))
     }
 
+    /// Templates for general-purpose controllers. They claim no port name; the MIDI window
+    /// applies one to a connection when asked.
+    pub(crate) fn templates() -> impl Iterator<Item = Self> {
+        Self::all().filter(|p| p.is_template())
+    }
+
+    pub(crate) fn is_template(self) -> bool {
+        self.library().is_some_and(|p| p.template)
+    }
+
     fn library(self) -> Option<&'static library::LibraryProfile> {
         match self {
             Self::Library(index) => library::LIBRARY.get(usize::from(index)),
@@ -650,6 +660,22 @@ impl TrialProfile {
             || self == Self::Grv6 && ["DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::ConsoleRmx && ["DJ Console Rmx MIDI", "Hercules DJ Console Rmx MIDI"].iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::MixtrackProFx && ["Mixtrack Pro FX MIDI 1", "Numark Mixtrack Pro FX MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn templates_claim_no_port_and_load() {
+    let templates: Vec<_> = TrialProfile::templates().collect();
+    assert!(!templates.is_empty());
+    for profile in templates {
+        let model = profile.model();
+        assert!(library_labels(profile).is_empty(), "{model}");
+        for name in [model.to_owned(), format!("MIDIIN ({model})"), format!("{model}:{model} MIDI 1 24:0")] {
+            assert_ne!(trial_profile(&name), Some(profile), "{name} selected a template automatically");
+        }
+        let map = crate::midi_map::MidiMap::load(model, Some(profile.csv()), None).unwrap_or_else(|()| panic!("{model}"));
+        assert!(map.rejected == 0 && map.live_inputs().count() >= 6, "{model}");
     }
 }
 

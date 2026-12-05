@@ -1,0 +1,14 @@
+@file,1,MIDI Keyboard
+# Converted by recordbox from the Mixxx mapping "Midi-Keyboard.midi.xml" (MIDI Keyboard).
+# Mixxx mapping authors: see the Mixxx file. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B001,,,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9024,903C,,,,,,,,Fast;,
+Reverse,Reverse,Button,,9026,903E,,,,,,,,,
+SearchRev,Search back,Button,,9028,9040,,,,,,,,,
+SearchFwd,Search forward,Button,,9029,9041,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,902D,9045,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,902E,9046,,,,,,,,,
+Cue,Cue,Button,,902F,9047,,,,,,,,Fast;,

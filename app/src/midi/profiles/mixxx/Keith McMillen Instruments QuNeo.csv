@@ -1,0 +1,14 @@
+@file,1,Keith McMillen Instruments QuNeo
+# Converted by recordbox from the Mixxx mapping "KANE_QuNeo.midi.xml" (Keith McMillen Instruments QuNeo).
+# Mixxx mapping authors: Daniel Leja. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 275 other script bindings (jog wheels, shift layers, LED scripts).
+
+LoopDouble,Loop x2,Button,,9108,9114,,,,,,,,Fast;,
+LoopHalf,Loop 1/2,Button,,9109,9115,,,,,,,,Fast;,
+Sync,Sync,Button,,910B,9117,,,,,,,,,
+Cue,Cue,Button,,910F,9113,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B300,,,,,,,,,,Fast;,
+Load,Load selected track,Button,,9703,9704,,,,,,,,,
+BrowseUp,Browse up,Button,970B,,,,,,,,,,,
+BrowseDown,Browse down,Button,970C,,,,,,,,,,,

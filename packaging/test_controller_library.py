@@ -21,13 +21,24 @@ class ControllerLibraryTests(unittest.TestCase):
                 data = (PROFILES / p["file"]).read_bytes().decode("utf-8")
                 self.assertTrue(data.startswith(f"@file,1,{p['model']}\r\n"))
                 self.assertIn(p["licence"], {"MIT", "GPL-2.0-or-later"})
-                self.assertTrue(p["labels"] and p["source"] and p["tip"])
+                self.assertTrue(p["source"] and p["tip"])
+                # A template claims no port name; every other profile claims at least one.
+                self.assertEqual(bool(p["labels"]), not p.get("template"))
                 if p["licence"].startswith("GPL"):
                     self.assertTrue(p["file"].startswith("mixxx/"))
                     self.assertIn("GNU General Public License", data)
                 for label in p["labels"]:
                     self.assertNotIn(label.lower(), seen_labels, f"{label} is claimed twice")
                     seen_labels[label.lower()] = p["model"]
+
+    def test_generic_surfaces_are_templates_only(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        import mixxx_import
+        templates = {p["model"] for p in self.manifest if p.get("template")}
+        self.assertTrue(templates)
+        for p in self.manifest:
+            if mixxx_import.GENERIC.search(p["source"]) or mixxx_import.GENERIC.search(p["model"]):
+                self.assertIn(p["model"], templates, "a generic surface would claim ports automatically")
 
     def test_gpl_profiles_carry_their_notice_and_licence_text(self):
         mixxx = PROFILES / "mixxx"

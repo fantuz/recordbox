@@ -1,0 +1,21 @@
+@file,1,nanoKONTROL
+# Converted by recordbox from the Mixxx mapping "Korg nanoKONTROL.midi.xml" (Korg nanoKONTROL).
+# Mixxx mapping authors: ePoxi. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+EQLow,Low EQ,KnobSlider,,B00E,B014,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B00F,B015,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B010,B016,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B012,,,,,,,,,,,
+Cue,Cue,Button,,B017,B01C,,,,,,,,Fast;,
+LoopIn,Loop in,Button,,B018,B01D,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,B019,B01E,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,B01A,B01F,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,B021,B026,,,,,,,,Fast;,
+SearchRev,Search back,Button,,B022,B027,,,,,,,,,
+SearchFwd,Search forward,Button,,B023,B028,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,B024,B029,,,,,,,,,
+TempoSlider,Tempo,KnobSlider,,B002,B00D,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B003,B00C,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B005,B008,,,,,,,,Fast;,
