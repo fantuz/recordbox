@@ -1,8 +1,8 @@
 # Radeon STEMS on Windows
 
-The Windows x64 DirectML ZIP contains the complete Recordbox application and the Microsoft runtime. It targets Radeon Vega 8 and other physical AMD GPUs with a Windows DirectX 12 driver. An integrated Vega uses system memory. Run the comparison below to measure whether it accelerates your machine.
+From 0.10.0 the Windows x64 ZIP contains the complete Recordbox application and the Microsoft runtime, and uses DirectML for AMD Radeon GPUs as one step of [Windows ML](WINML.md)'s device order. Before 0.10.0 this was a separate `-directml` ZIP. It targets Radeon Vega 8 and other physical AMD GPUs with a Windows DirectX 12 driver. An integrated Vega uses system memory. Run the comparison below to measure whether it accelerates your machine.
 
-1. Install your laptop manufacturer's or AMD's current graphics driver for your adapter. Extract the entire **Windows x64, Radeon DirectML STEMS preview** ZIP into its own directory.
+1. Install your laptop manufacturer's or AMD's current graphics driver for your adapter. Extract the entire **Windows x64** ZIP into its own directory.
 2. Open PowerShell in that directory and run `.\recordbox.exe --stems-device`. A successful check prints **DirectML**, the Radeon name and its DXGI adapter number after a small FP32 convolution and matrix multiplication. The full HTDemucs network uses more memory and additional operators. Recordbox searches the physical AMD adapters on multi-GPU laptops. If initialization fails, the output explains the CPU selection.
 3. In **Preferences → Extensions → STEMS**, choose **Prioritize speed** and download **HTDemucs**. The GPU and CPU paths share the same local checkpoint. The fine-tuned specialists also use the selected backend.
 4. Run the command below with one local track. It bypasses the stem cache and prints the time for each backend and the relative RMS difference for drums, bass, other and vocals. A ratio above 1 means the GPU finished faster. Both timings exclude model initialization.

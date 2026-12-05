@@ -2,11 +2,11 @@
 
 recordbox 0.9.22 can use the first Traktor Kontrol X1 directly over USB, without Traktor. This X1 (USB `17cc:2305`) is neither a MIDI nor a HID device: Native Instruments' driver talks to it over one vendor-specific interface with bulk endpoints. recordbox reads that interface itself, turns each control into a packet of the built-in map [`Traktor Kontrol X1.csv`](../../app/src/midi/profiles/Traktor%20Kontrol%20X1.csv) and lights the lamps from the map's output rows. Later X1 models speak a different protocol and are not covered here.
 
-The transport is experimental and opt-in, like the [Rmx direct HID pilot](HERCULES-MIDI.md#experimental-direct-hid-input). Its map is fixed: MIDI Learn, saved mappings and overrides do not apply, and **MIDI → Controller setup** shows it as "Direct USB · fixed mapping".
+The transport is opt-in, like the [Rmx direct HID input](HERCULES-MIDI.md#direct-hid-input). Its map is fixed: MIDI Learn, saved mappings and overrides do not apply, and **MIDI → Controller setup** shows it as "Direct USB · fixed mapping".
 
 ## What you need
 
-- A build with the `x1-usb` Cargo feature. The native Windows, macOS and Linux packages built by CI and the Homebrew formula include it. The CUDA previews do not.
+- A build with the `x1-usb` Cargo feature. Every package built by CI (from 0.10.0 including the CUDA 12 archives) and the Homebrew formula include it.
 - Access to the X1's USB interface (see [Driver setup](#driver-setup)). Traktor and Controller Editor cannot use the X1 while recordbox has it.
 - Start recordbox with `--x1-usb`, for example `.\recordbox.exe --x1-usb` on Windows. recordbox looks for the X1 every three seconds, so you can connect it later. If it cannot open the X1, the reason goes to the console and to the [app log](../../README.md#app-log).
 

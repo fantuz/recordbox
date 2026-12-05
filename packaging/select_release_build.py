@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlencode
 
-from build_archive import has_windows_arm64_and_asio, read_release_version
+from build_archive import consolidated, has_windows_arm64_and_asio, read_release_version
 from prepare_release import TARGETS
 from publish_release import GitHub, ReleaseError
 
@@ -28,7 +28,10 @@ def select_build(read, repository, commit, tag, source_version, now=None):
     query = urlencode({"event": "push", "branch": "main", "head_sha": commit, "per_page": 20})
     runs = read(f"{base}/actions/workflows/build.yml/runs?{query}")["workflow_runs"]
     packages = [f"recordbox-{platform}-{arch}-{commit}" for platform, arch in TARGETS]
-    if has_windows_arm64_and_asio(source_version):
+    if consolidated(source_version):
+        # From 0.10.0 ASIO is in every Windows x64 archive; Windows on Arm keeps its own job.
+        packages += [f"recordbox-windows-arm64-{commit}"]
+    elif has_windows_arm64_and_asio(source_version):
         # Their own job packages these two, without screenshot smoke evidence.
         packages += [f"recordbox-windows-arm64-{commit}", f"recordbox-windows-x86_64-asio-{commit}"]
     smoke = [f"smoke-{platform}-{arch}-{commit}" for platform, arch in TARGETS]

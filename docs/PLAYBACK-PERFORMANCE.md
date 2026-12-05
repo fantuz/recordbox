@@ -421,3 +421,7 @@ exclude GPU/driver work and cannot establish idle CPU usage. Whole-process tests
 on a virtual display with software graphics also do not reproduce an older
 physical GPU or its driver. Collection and zero-gain reports measure specific
 components, not a promised reduction in total process CPU.
+
+## Direct3D 12 on Windows (#97)
+
+From 0.10.0, **Preferences → View → Graphics** can draw the window with Direct3D 12 instead of OpenGL, from the next start. The choice is saved in `renderer.txt` in the data folder because it is needed before the library opens. A new choice starts as a trial (`d3d12-trial`, then `d3d12-starting`); after three frames it becomes `d3d12`. If a start does not get that far, the next one uses OpenGL and shows a notice. `--renderer opengl` or `--renderer d3d12` (or `RECORDBOX_RENDERER`) overrides the choice for one session without saving it. The app log names the renderer: `renderer: OpenGL …` or `renderer: Direct3D 12 | Dx12 | <adapter> | driver …`, which `packaging/memory_growth.py` reports beside its measurement. To compare, run the playback memory measurement once with each renderer on the same NVIDIA PC.

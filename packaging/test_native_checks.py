@@ -13,7 +13,8 @@ import native_checks
 
 
 class NativeChecksTests(unittest.TestCase):
-    def test_uses_only_the_requested_workspace_targets_and_requires_a_distinct_pair(self):
+    @patch.object(native_checks, "platform_features", return_value=set())
+    def test_uses_only_the_requested_workspace_targets_and_requires_a_distinct_pair(self, _):
         with TemporaryDirectory() as root:
             base = Path(root).resolve()
             manifest = base / "Cargo.toml"
@@ -32,6 +33,14 @@ class NativeChecksTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     native_checks.targets(bad, manifest, "directml")
 
+    def test_each_platform_adds_its_package_features(self):
+        self.assertEqual(native_checks.variant_features("standard", "Windows", "AMD64"),
+                         {"rmx-hid", "x1-usb", "asio", "directml", "winml"})
+        self.assertEqual(native_checks.variant_features("directml", "Windows", "AMD64"), {"rmx-hid", "x1-usb", "asio", "directml"})
+        self.assertEqual(native_checks.variant_features("standard", "Windows", "ARM64"), {"rmx-hid", "x1-usb"})
+        self.assertEqual(native_checks.variant_features("standard", "Linux", "x86_64"), {"rmx-hid", "x1-usb", "vulkan"})
+        self.assertEqual(native_checks.variant_features("standard", "Darwin", "arm64"), {"rmx-hid", "x1-usb"})
+
     @unittest.skipUnless(shutil.which("cargo"), "Cargo required for the native packaging pair")
     def test_real_cargo_build_produces_distinct_feature_specific_programs_and_harnesses(self):
         with TemporaryDirectory() as root:
@@ -45,7 +54,8 @@ class NativeChecksTests(unittest.TestCase):
             env_file = app / "environment"
             environment = {"CARGO_NET_OFFLINE": "true", "CARGO_TARGET_DIR": str(app / "target"),
                            "GITHUB_ENV": str(env_file), "RUNNER_TEMP": str(app / "runner")}
-            with patch.dict(os.environ, environment), patch.object(native_checks, "APP", app):
+            with patch.dict(os.environ, environment), patch.object(native_checks, "APP", app), \
+                 patch.object(native_checks, "platform_features", return_value=set()):
                 subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=app, check=True)
                 for variant in native_checks.VARIANTS:
                     with patch("sys.argv", ["native_checks", "build", "--variant", variant]):

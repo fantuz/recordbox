@@ -17,9 +17,9 @@ You need one local audio file of 3 to 6 minutes, WAV or FLAC, with drums, bass a
 
 Close other GPU-heavy programs, plug in the laptop, and use its high-performance power mode.
 
-### Linux: Vulkan preview
+### Linux: Vulkan
 
-Use the `vulkan-preview-linux-x86_64-<commit>` artifact from a recent CI run, or a release `-vulkan.tar.gz`. Extract it, then run each of these:
+Use the release `Recordbox-<version>-linux-x86_64.tar.gz` (0.10.0 or later), or the `recordbox-linux-x86_64-<commit>` artifact from a recent CI run. Extract it, then run each of these:
 
 ```sh
 ./recordbox --stems-status
@@ -43,11 +43,11 @@ RECORDBOX_VULKAN_CONV=0 ./recordbox --compare-stems "/path/to/track.wav"
 
 The last two runs force convolutions onto the GPU or the CPU. They answer the open question: on **integrated** GPUs (Radeon Vega, Intel Iris Xe), is moving convolutions to the GPU worth it? By default only dedicated GPUs do it.
 
-### Windows: Windows ML preview
+### Windows: Windows ML
 
-Use the `winml-preview-windows-x86_64-<commit>` artifact from a recent CI run.
-1. Check its `.sha256` file.
-2. Extract the ZIP and read `PREVIEW.txt`.
+Use the release `Recordbox-<version>-windows-x86_64.zip` (0.10.0 or later), or the `recordbox-windows-x86_64-<commit>` artifact from a recent CI run.
+1. Check it against `SHA256SUMS` (or its `.sha256` file).
+2. Extract the ZIP and read `WINML.md`.
 3. In PowerShell, in the extracted folder, run each of these:
 
 ```powershell

@@ -29,7 +29,7 @@ impl GpuCapability {
 const PACKAGE: &str = if cfg!(all(windows, feature = "winml")) { "Windows ML" }
     else if cfg!(all(windows, feature = "directml")) { "Windows DirectML" }
     else if cfg!(target_os = "macos") { "Apple Metal" }
-    else if cfg!(all(target_os = "linux", feature = "vulkan")) { "experimental Linux Vulkan + CPU" }
+    else if cfg!(all(target_os = "linux", feature = "vulkan")) { "Linux Vulkan + CPU" }
     else if cfg!(feature = "cuda12") { "CUDA 12" }
     else { "standard CPU" };
 
@@ -106,7 +106,7 @@ fn inspect() -> Inventory {
                 Some("1") => "convolutions on the GPU (RECORDBOX_VULKAN_CONV=1)",
                 _ => "convolutions on dedicated GPUs",
             };
-            Inventory::detected(names.join(", "), &format!("experimental Vulkan + CPU · transformer layers, {convolutions}, checked on first use"))
+            Inventory::detected(names.join(", "), &format!("Vulkan + CPU · transformer layers, {convolutions}, checked on first use"))
         }
         Err(error) => Inventory::message(GpuState::Unavailable, format!("CPU · Vulkan adapter detection failed: {error:#}")),
     }
@@ -137,6 +137,9 @@ fn inspect() -> Inventory {
     // ordinals, UUIDs or partitions. The driver resolves those on first use.
     if std::env::var("CUDA_VISIBLE_DEVICES").is_ok_and(|s| matches!(s.trim(), "" | "-1")) {
         return Inventory::message(GpuState::Unavailable, "CPU · CUDA_VISIBLE_DEVICES hides all devices");
+    }
+    if let Err(reason) = crate::package_advice::cuda_ready() {
+        return Inventory::message(GpuState::Unavailable, format!("CPU · {reason}"));
     }
     match cuda_inventory() {
         Ok(names) if !names.is_empty() => Inventory::detected(names.join(", "),

@@ -12,9 +12,15 @@ import subprocess
 import sys
 import tempfile
 
+from native_checks import FEATURES as NATIVE_FEATURES
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "app" / "Cargo.toml"
+# The CUDA packages are full applications: they carry the standard controller transports (Rmx
+# direct HID, Traktor Kontrol X1 over USB), ASIO on Windows x64 and the CUDA STEMS backend. They
+# leave out the other STEMS backends (DirectML, Vulkan), which would take precedence over CUDA.
+FEATURES = ",".join(sorted(NATIVE_FEATURES["standard"] | {"cuda12"} | ({"asio"} if sys.platform == "win32" else set())))
 KERNEL_BUILD_SHA = "aab4cf3bf981980e3a907692138122d9a5e50c293de7e4813443f23132efb49e"
 
 
@@ -32,6 +38,20 @@ def pascal_kernel_copy(source, destination):
     if os.name == "nt":
         # rustc resolves -lmoe as moe.lib for the MSVC target.
         script = script.replace(b'out_dir.join("libmoe.a")', b'out_dir.join("moe.lib")')
+        # nvcc's static kernels register their fat binaries with the CUDA runtime when the
+        # program starts. With cudart64_12.dll that is a DLL call before main, which a
+        # delay-loaded DLL cannot survive on a PC without the CUDA runtime. The static runtime
+        # registers in-process and loads NVIDIA's driver only when CUDA is first used.
+        dynamic = b'println!("cargo:rustc-link-lib=dylib=cudart");'
+        if script.count(dynamic) != 1:
+            raise ValueError("Missing Candle's CUDA runtime link line")
+        # rustc looks for a bundled static library itself and does not read the linker's LIB
+        # variable, so name the toolkit's library folder and leave the file to the final link.
+        static = (b'if let Ok(cuda) = std::env::var("CUDA_PATH") {\n'
+                  b'        println!("cargo:rustc-link-search=native={}", std::path::Path::new(&cuda).join("lib").join("x64").display());\n'
+                  b'    }\n'
+                  b'    println!("cargo:rustc-link-lib=static:-bundle=cudart_static");')
+        script = script.replace(dynamic, static)
     (destination / "build.rs").write_bytes(script)
     # A scalar half-precision atomic add first appeared on SM 7.0. HTDemucs
     # uses FP32 reductions. Keep all its ordinary SM 6.1 reduction kernels.
@@ -92,7 +112,7 @@ def main():
         parser.error(f"Unsupported build host {host}")
     args.target_dir = args.target_dir.resolve()
     args.target_dir.mkdir(parents=True, exist_ok=True)
-    flags = ["--manifest-path", str(MANIFEST), "--locked", "--features", "cuda12"]
+    flags = ["--manifest-path", str(MANIFEST), "--locked", "--features", FEATURES]
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", *flags, "--format-version", "1", "--filter-platform", host,
     ]))

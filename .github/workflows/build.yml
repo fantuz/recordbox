@@ -303,11 +303,60 @@ jobs:
             ${{ runner.temp }}/recordbox-vcpkg/installed
             ${{ runner.temp }}/recordbox-vcpkg/downloads
           key: vcpkg-windows-2022-x64-windows-${{ env.VCPKG_COMMIT }}
+      - name: Fetch Steinberg's ASIO SDK under its GPLv3 option
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # From 0.10.0 every Windows x64 package includes ASIO outputs (#61), so each one links
+          # the ASIO SDK under its GPLv3 option and is distributed as a whole under the GPLv3.
+          $root = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'recordbox-asio')
+          $zip = Join-Path $root 'ASIO-SDK-source.zip'
+          Invoke-WebRequest -Uri 'https://www.steinberg.net/asiosdk' -OutFile $zip
+          Write-Host "ASIO SDK SHA-256: $((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant())"
+          $sdk = Join-Path $root 'sdk'
+          Expand-Archive -LiteralPath $zip -DestinationPath $sdk
+          $header = Get-ChildItem -Recurse -File $sdk -Filter 'asio.h' | Where-Object { $_.Directory.Name -eq 'common' } | Select-Object -First 1
+          if (-not $header) { throw 'The ASIO SDK has no common/asio.h' }
+          # Build and redistribute only an SDK that this download itself offers under the GPLv3.
+          $licence = Get-ChildItem -Recurse -File $sdk | Where-Object { $_.Name -match '^(licen[cs]e|copying)' -and (Get-Content -Raw $_.FullName) -match 'General Public License|GPLv3|GPL-3' } | Select-Object -First 1
+          if (-not $licence) { throw 'The downloaded ASIO SDK carries no GPLv3 licence, so the ASIO build cannot be redistributed' }
+          Copy-Item $licence.FullName (Join-Path $root 'ASIO-SDK-LICENSE.txt')
+          $gpl = Join-Path $root 'COPYING-GPL-3.0.txt'
+          # gnu.org does not always answer hosted runners; any copy with the published checksum will do.
+          $found = $false
+          foreach ($url in 'https://www.gnu.org/licenses/gpl-3.0.txt', 'https://raw.githubusercontent.com/coreutils/coreutils/master/COPYING') {
+            try { Invoke-WebRequest -Uri $url -OutFile $gpl -TimeoutSec 60 } catch { Write-Host "Could not fetch $url"; continue }
+            if ((Get-FileHash $gpl -Algorithm SHA256).Hash -eq '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986') { $found = $true; break }
+          }
+          if (-not $found) { throw 'Could not fetch the GPLv3 text with its published checksum' }
+          $version = (Get-Content VERSION -Raw).Trim()
+          @(
+            "recordbox $version for Windows x64 ($env:GITHUB_SHA)"
+            ''
+            'Preferences > Audio also lists ASIO outputs, named "ASIO: <driver>".'
+            '.\recordbox.exe --audio-devices prints every output this build can open.'
+            ''
+            "This build links Steinberg's ASIO SDK under its GPLv3 licence option, so this ZIP as a whole is"
+            'distributed under the GNU General Public License version 3 (runtime-notices/*-COPYING-GPL-3.0.txt).'
+            "recordbox's own source code stays under the MIT licence (LICENSE.txt)."
+            "Corresponding source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA"
+            'with the Rust crates pinned by its app/Cargo.lock, and the ASIO SDK in'
+            'runtime-notices/*-ASIO-SDK-source.zip (its licence: runtime-notices/*-ASIO-SDK-LICENSE.txt).'
+            'ASIO is a trademark of Steinberg Media Technologies GmbH.'
+          ) | Set-Content -Encoding utf8 (Join-Path $root 'ASIO-README.txt')
+          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          # asio-sys generates its bindings with bindgen, which needs libclang.
+          $clang = @("$env:ProgramFiles/LLVM/bin", "$vs/VC/Tools/Llvm/x64/bin") | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
+          if (-not $clang) { throw 'libclang.dll is missing' }
+          "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app -> target
           shared-key: package-${{ github.run_attempt == '2' && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
-          env-vars: ${{ runner.os == 'Windows' && 'VCPKG_COMMIT OPENSSL_' || '' }}
+          env-vars: ${{ runner.os == 'Windows' && 'VCPKG_COMMIT OPENSSL_ CPAL_' || '' }}
           cache-on-failure: true
       - name: Compile the release application and its native test executable
         run: python packaging/native_checks.py build
@@ -462,19 +511,25 @@ jobs:
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
-          python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP"
+          python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" --vulkan
           --platform linux --arch x86_64 --source-commit ${{ github.sha }} --output dist
           --runtime-notice /usr/share/doc/libssl3/copyright
           --runtime-notice /usr/share/doc/libasound2/copyright
       - name: Create Windows portable ZIP
         if: runner.os == 'Windows'
         shell: pwsh
-        run: >-
-          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP"
-          --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist
-          --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin"
-          --runtime-dir "$env:RECORDBOX_VC_CRT"
-          --runtime-notice "$env:RECORDBOX_VCPKG/installed/x64-windows/share/openssl/copyright"
+        run: |
+          # The Windows x64 ZIP: Windows ML (with the classic Radeon DirectML path), ASIO outputs
+          # and the controller transports, in one package.
+          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
+          python packaging/winml_runtime.py "$runtime"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $options = @('--runtime-notice', "$env:RECORDBOX_VCPKG/installed/x64-windows/share/openssl/copyright")
+          foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
+            $options += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
+          }
+          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP" --winml-runtime "$runtime" --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Prepare software OpenGL for the Windows CI display
         if: runner.os == 'Windows'
         shell: pwsh
@@ -507,6 +562,40 @@ jobs:
           if ($archives.Count -ne 1) { throw 'Expected exactly one Windows archive' }
           python packaging/smoke_app.py --archive $archives[0].FullName --output smoke --timeout 240 --windows-opengl-dir "$env:RECORDBOX_TEST_OPENGL_DIR"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check the Windows x64 ZIP on Windows before 11 24H2, without a GPU or sound card
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # windows-2022 is build 20348: older than Windows 11 24H2, so Windows ML has no
+          # execution-provider catalog here and must fall back to DirectML or the CPU.
+          $zip = Get-Item -Path 'dist/Recordbox-*-windows-x86_64.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'recordbox-main-zip'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+          $bundle = Join-Path $dest $zip.BaseName
+          foreach ($required in 'recordbox.exe', 'onnxruntime.dll', 'microsoft.windows.ai.machinelearning.dll', 'directml.dll', 'WINML.md', 'runtime-notices/LAME/LGPL-3.0.txt') {
+            if (-not (Test-Path (Join-Path $bundle $required))) { throw "The Windows x64 ZIP is missing $required" }
+          }
+          if (-not (Get-ChildItem (Join-Path $bundle 'runtime-notices') -Filter '*-COPYING-GPL-3.0.txt')) { throw 'The Windows x64 ZIP is missing its GPLv3 text' }
+          Write-Host "Windows build $((Get-CimInstance Win32_OperatingSystem).BuildNumber)"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-main-zip-data'
+          $exe = Join-Path $bundle 'recordbox.exe'
+          $status = & $exe --stems-status
+          Write-Host ($status -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML build' -or "$status" -notmatch 'Windows ML runtime files: present') { throw "Windows x64 ZIP diagnostics failed: $status" }
+          $device = & $exe --stems-device
+          Write-Host ($device -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "The device check did not complete: $device" }
+          $cpu = & $exe --stems-cpu --stems-device
+          if ($LASTEXITCODE -ne 0 -or "$cpu" -notmatch 'CPU .*selected for this session') { throw "CPU selection failed: $cpu" }
+          $advice = & $exe --package-check
+          Write-Host ($advice -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$advice" -notmatch 'Download: Recordbox .* for Windows x64') { throw "The package check failed: $advice" }
+          $devices = & $exe --audio-devices
+          Write-Host ($devices -join "`n")
+          # 1 means no output answered in time (hosted runners have no sound card), not a crash.
+          if ($LASTEXITCODE -notin 0, 1) { throw "Listing the audio outputs failed with exit code $LASTEXITCODE" }
+          exit 0
       - name: Smoke-test the extracted Linux archive
         if: runner.os == 'Linux'
         shell: bash
@@ -525,7 +614,7 @@ jobs:
       - name: Compile the Radeon DirectML application and its native test executable
         if: runner.os == 'Windows'
         run: python packaging/native_checks.py build --variant directml
-      - name: Verify Radeon DirectML inference and package the Windows application
+      - name: Verify the classic Radeon DirectML inference path
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -560,34 +649,17 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/native_checks.py test --variant directml driver_failure_on_second_segment
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python packaging/build_archive.py --binary "$env:RECORDBOX_DIRECTML_APP" --directml-runtime "$runtime" --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" --runtime-notice "$env:RECORDBOX_VCPKG/installed/x64-windows/share/openssl/copyright"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Check the extracted Radeon ZIP and CPU selection
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $zip = Get-Item -Path 'dist/*-windows-x86_64-directml.zip'
-          $dest = Join-Path $env:RUNNER_TEMP 'recordbox-directml-smoke'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
-          $exe = Join-Path $dest "$($zip.BaseName)/recordbox.exe"
-          $status = & $exe --stems-status
-          if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows DirectML build' -or "$status" -notmatch 'DirectML runtime files: present') { throw "Radeon archive diagnostics failed: $status" }
-          $cpu = & $exe --stems-cpu --stems-device
-          if ($LASTEXITCODE -ne 0 -or "$cpu" -notmatch 'CPU .*selected for this session') { throw "CPU selection failed: $cpu" }
-          $device = & $exe --stems-device
-          Write-Host "$device"
-          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'DirectML .*DXGI adapter|no hardware AMD Radeon adapter') { throw "Radeon archive failed its device check: $device" }
-      - name: Compile the Windows ML preview and its native test executable
+      - name: Compile the Windows ML application and its native test executable
         if: runner.os == 'Windows'
         # Its own step: native_checks writes RECORDBOX_WINML_APP/TEST to GITHUB_ENV, which
         # only later steps see.
         run: python packaging/native_checks.py build --variant winml
-      - name: Test the Windows ML preview and its DirectML fallback on WARP
+      - name: Test Windows ML and its DirectML fallback on WARP
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           # Windows ML (#86, #87): the DirectML code with the Windows App SDK ONNX Runtime and
-          # vendor execution providers. No package is published yet.
+          # vendor execution providers. From 0.10.0 it is the Windows x64 package.
           $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
           python packaging/winml_runtime.py "$runtime"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -606,7 +678,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/native_checks.py test --variant winml --include-ignored --nocapture stems::directml::tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Report what Windows ML offers on the hosted runner (informational)
+      - name: Report what Windows ML offers on the hosted runner
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -625,75 +697,6 @@ jobs:
           $device = & $exe --stems-device
           Write-Host ($device -join "`n")
           if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "Windows ML device check did not complete: $device" }
-      - name: Bundle the Windows ML preview for hardware testers
-        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          # Not a release asset: an unsigned preview ZIP so people with Radeon, Intel Arc or RTX
-          # hardware can run docs/STEMS-BENCHMARKS.md without building it (#86, #87). It lives
-          # outside dist/ so release verification is unchanged.
-          $version = (Get-Content VERSION -Raw).Trim()
-          $name = "recordbox-$version-windows-x86_64-winml-preview"
-          $root = Join-Path $env:RUNNER_TEMP 'recordbox-winml-preview'
-          $dir = New-Item -ItemType Directory -Force (Join-Path $root $name)
-          $runtime = Join-Path $env:RUNNER_TEMP 'recordbox-winml'
-          Copy-Item $env:RECORDBOX_WINML_APP -Destination (Join-Path $dir 'recordbox.exe')
-          Copy-Item (Join-Path $runtime '*.dll') -Destination $dir
-          Copy-Item (Join-Path $env:RECORDBOX_VCPKG 'installed/x64-windows/bin/*.dll') -Destination $dir
-          Copy-Item (Join-Path $env:RECORDBOX_VC_CRT '*.dll') -Destination $dir
-          $notices = New-Item -ItemType Directory -Force (Join-Path $dir 'runtime-notices')
-          Copy-Item (Join-Path $runtime '*.txt') -Destination $notices
-          Copy-Item LICENSE -Destination (Join-Path $notices 'recordbox-LICENSE.txt')
-          Copy-Item (Join-Path $env:RECORDBOX_VCPKG 'installed/x64-windows/share/openssl/copyright') -Destination (Join-Path $notices 'openssl-copyright.txt')
-          # The same notices every recordbox archive carries (packaging/build_archive.py): the
-          # statically linked LAME encoder's LGPL sources and relinking notes, and the Inter font.
-          python -c "import sys; sys.path.insert(0, 'packaging'); from pathlib import Path; import build_archive as b; b.bundle_mp3_sources(Path('.'), Path(sys.argv[1]), sys.argv[2])" (Join-Path $notices 'LAME') ($env:GITHUB_SHA.ToLowerInvariant())
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item app/assets/fonts/README.txt -Destination (Join-Path $dir 'Inter-NOTICE.txt')
-          Copy-Item packaging/Inter-OFL.txt -Destination (Join-Path $dir 'Inter-OFL.txt')
-          @(
-            "recordbox $version Windows ML STEMS preview ($env:GITHUB_SHA)"
-            ''
-            'Unsigned preview for hardware testing, not a release. Windows ML accelerators need Windows 11 24H2 or later.'
-            'It includes the Microsoft Windows ML runtime under runtime-notices/WindowsML-LICENSE.txt;'
-            'that runtime may send usage data to Microsoft (see its licence).'
-            ''
-            'Check:      .\recordbox.exe --stems-status'
-            '            .\recordbox.exe --stems-device'
-            'Benchmark:  .\recordbox.exe --compare-stems "C:\Music\track.wav"'
-            'Steps and what to report: docs/STEMS-BENCHMARKS.md in the recordbox repository.'
-            'Execution-provider downloads always ask first. RECORDBOX_WINML_NPU=1 also tries NPUs.'
-          ) | Set-Content -Encoding utf8 (Join-Path $dir 'PREVIEW.txt')
-          $zip = Join-Path $root "$name.zip"
-          Compress-Archive -Path $dir -DestinationPath $zip -Force
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $name.zip" | Set-Content -Encoding ascii -NoNewline "$zip.sha256"
-          # The ZIP must run on its own. The job's PATH already reaches vcpkg's OpenSSL, so check
-          # the bundled DLLs are there and start it with only Windows' own folders on PATH.
-          $check = Join-Path $env:RUNNER_TEMP 'recordbox-winml-preview-check'
-          Expand-Archive -LiteralPath $zip -DestinationPath $check -Force
-          $bundle = Join-Path $check $name
-          foreach ($required in 'libssl-3-x64.dll', 'libcrypto-3-x64.dll', 'vcruntime140.dll', 'onnxruntime.dll', 'Microsoft.Windows.AI.MachineLearning.dll', 'DirectML.dll', 'runtime-notices/LAME/LGPL-3.0.txt', 'Inter-OFL.txt') {
-            if (-not (Test-Path (Join-Path $bundle $required))) { throw "The Windows ML preview ZIP is missing $required" }
-          }
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $status = & (Join-Path $bundle 'recordbox.exe') --stems-status
-          Write-Host ($status -join "`n")
-          if ($LASTEXITCODE -ne 0 -or "$status" -notmatch 'Windows ML runtime files: present') { throw "The Windows ML preview ZIP does not start on its own: $status" }
-          $device = & (Join-Path $bundle 'recordbox.exe') --stems-device
-          Write-Host ($device -join "`n")
-          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'STEMS backend:') { throw "The Windows ML preview ZIP's device check did not complete: $device" }
-      - name: Upload the Windows ML preview
-        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: winml-preview-windows-x86_64-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/recordbox-winml-preview/*.zip
-            ${{ runner.temp }}/recordbox-winml-preview/*.zip.sha256
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
       - name: Install CUDA 12.9 build components
         if: runner.os != 'macOS'
         uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
@@ -702,7 +705,7 @@ jobs:
           method: network
           sub-packages: ${{ runner.os == 'Windows' && '["nvcc","cudart","nvrtc","nvrtc_dev","cublas","cublas_dev","curand","curand_dev"]' || '["nvcc","cudart-dev","nvrtc-dev","driver-dev","cccl"]' }}
           non-cuda-sub-packages: ${{ runner.os == 'Linux' && '["libcublas-dev","libcurand-dev"]' || '[]' }}
-      - name: Build and package Linux CUDA STEMS preview
+      - name: Build and package the Linux CUDA 12 archive
         if: runner.os == 'Linux'
         run: |
           export LIBRARY_PATH="$CUDA_PATH/lib64/stubs:$CUDA_PATH/lib64"
@@ -710,22 +713,45 @@ jobs:
           python packaging/build_archive.py --binary cuda-bin/recordbox-cuda12 --cuda12 \
             --platform linux --arch x86_64 --source-commit "$GITHUB_SHA" --output dist \
             --runtime-notice /usr/share/doc/libssl3/copyright --runtime-notice /usr/share/doc/libasound2/copyright
-      - name: Build Windows CUDA STEMS preview with MSVC
+      - name: Build the Windows CUDA 12 application with MSVC
         if: runner.os == 'Windows'
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%V\VC\Auxiliary\Build\vcvars64.bat"
           python packaging/build_cuda12.py --target-dir app/target --output cuda-bin
-      - name: Package Windows CUDA STEMS preview
+      - name: Package and check the Windows CUDA 12 ZIP
         if: runner.os == 'Windows'
         shell: pwsh
-        run: >-
-          python packaging/build_archive.py --binary cuda-bin/recordbox-cuda12.exe --cuda12
-          --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist
-          --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin"
-          --runtime-dir "$env:RECORDBOX_VC_CRT"
-          --runtime-notice "$env:RECORDBOX_VCPKG/installed/x64-windows/share/openssl/copyright"
-      - name: Validate and package the experimental Linux Vulkan build
+        run: |
+          $options = @('--runtime-notice', "$env:RECORDBOX_VCPKG/installed/x64-windows/share/openssl/copyright")
+          foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
+            $options += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
+          }
+          python packaging/build_archive.py --binary cuda-bin/recordbox-cuda12.exe --cuda12 --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The hosted runner has no NVIDIA driver. The CUDA ZIP delay-loads NVIDIA's libraries,
+          # so it must still start, choose the CPU and point to the Windows x64 download.
+          $zip = Get-Item -Path 'dist/*-windows-x86_64-cuda12.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'recordbox-cuda-zip'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+          $exe = Join-Path (Join-Path $dest $zip.BaseName) 'recordbox.exe'
+          dumpbin /nologo /dependents $exe | Write-Host
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-cuda-zip-data'
+          # Report how the process ends, so a loader failure (0xC0000135) or a delay-load
+          # exception (0xC06D007E) is named instead of an empty reply.
+          $out = Join-Path $env:RUNNER_TEMP 'cuda-device.out'
+          $err = Join-Path $env:RUNNER_TEMP 'cuda-device.err'
+          $run = Start-Process -FilePath $exe -ArgumentList '--stems-device' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+          Write-Host ("--stems-device exit code 0x{0:X8}" -f $run.ExitCode)
+          Get-Content $out, $err | Write-Host
+          $device = & $exe --stems-device
+          Write-Host ($device -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$device" -notmatch 'CPU' -or "$device" -notmatch 'nvcuda.dll') { throw "The CUDA ZIP did not fall back to the CPU without NVIDIA's driver: $device" }
+          $advice = & $exe --package-check
+          Write-Host ($advice -join "`n")
+          if ($LASTEXITCODE -ne 0 -or "$advice" -notmatch 'windows-x86_64.zip') { throw "The CUDA ZIP did not recommend the Windows x64 download: $advice" }
+      - name: Validate Vulkan STEMS in the Linux x64 archive
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -736,31 +762,22 @@ jobs:
           export VK_ICD_FILENAMES="${icds[0]}"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/vulkan-runtime"
           install -d -m 700 "$XDG_RUNTIME_DIR"
-
-          cargo_args=(--manifest-path app/Cargo.toml --release --locked --features vulkan,rmx-hid)
-          for test_name in stems::vulkan::tests::projection_limits_bound_every_submission_and_buffer \
-                           stems::vulkan::tests::convolutions_default_to_dedicated_gpus_and_follow_the_switch \
-                           stems::vulkan::tests::initialization_deadline_pauses_vulkan \
-                           stems::vulkan::tests::nonfinite_readback_pauses_vulkan \
-                           app::prefs_tests::vulkan_dispatch_failure_offers_cpu_retry_with_the_same_model \
-                           app::prefs_tests::legacy_preferences_require_opt_in_for_automatic_cpu_separation \
-                           stems::vulkan::tests::software_vulkan_linear_matches_reference \
-                           stems::htdemucs::vulkan_transformer_projections_match_cpu \
-                           stems::htdemucs::vulkan_convolutions_match_cpu \
-                           stems::htdemucs::vulkan_convolution_strips_and_stop \
-                           stems::backend::vulkan_tests::passive_vulkan_detection_and_cpu_override \
-                           stems::backend::vulkan_tests::vulkan_loss_stops_gpu_requests_and_keeps_explicit_cpu_available; do
-            cargo test "${cargo_args[@]}" "$test_name" -- --exact --include-ignored | tee "$RUNNER_TEMP/vulkan-test.log"
-            grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/vulkan-test.log"
-          done
-
-          cargo build "${cargo_args[@]}"
-          python packaging/build_archive.py --binary app/target/release/recordbox --vulkan \
-            --platform linux --arch x86_64 --source-commit "$GITHUB_SHA" --output dist \
-            --runtime-notice /usr/share/doc/libssl3/copyright --runtime-notice /usr/share/doc/libasound2/copyright
-          (cd dist && sha256sum --check *-linux-x86_64-vulkan.tar.gz.sha256)
-          archive=(dist/*-linux-x86_64-vulkan.tar.gz)
-          dest="$RUNNER_TEMP/vulkan-smoke"
+          python packaging/native_checks.py test --exact --include-ignored \
+            stems::vulkan::tests::projection_limits_bound_every_submission_and_buffer \
+            stems::vulkan::tests::convolutions_default_to_dedicated_gpus_and_follow_the_switch \
+            stems::vulkan::tests::initialization_deadline_pauses_vulkan \
+            stems::vulkan::tests::nonfinite_readback_pauses_vulkan \
+            app::prefs_tests::vulkan_dispatch_failure_offers_cpu_retry_with_the_same_model \
+            app::prefs_tests::legacy_preferences_require_opt_in_for_automatic_cpu_separation \
+            stems::vulkan::tests::software_vulkan_linear_matches_reference \
+            stems::htdemucs::vulkan_transformer_projections_match_cpu \
+            stems::htdemucs::vulkan_convolutions_match_cpu \
+            stems::htdemucs::vulkan_convolution_strips_and_stop \
+            stems::backend::vulkan_tests::passive_vulkan_detection_and_cpu_override \
+            stems::backend::vulkan_tests::vulkan_loss_stops_gpu_requests_and_keeps_explicit_cpu_available
+          archive=(dist/Recordbox-*-linux-x86_64.tar.gz)
+          test "${#archive[@]}" -eq 1
+          dest="$RUNNER_TEMP/linux-archive-check"
           mkdir "$dest"
           tar -xzf "${archive[0]}" -C "$dest"
           launcher=("$dest"/*/recordbox)
@@ -769,6 +786,8 @@ jobs:
           grep -F 'no physical Vulkan compute adapter detected' "$RUNNER_TEMP/vulkan-status.log"
           "${launcher[0]}" --stems-device | grep -F 'STEMS backend: CPU ·'
           "${launcher[0]}" --stems-cpu --stems-device | grep -F 'CPU · selected for this session'
+          "${launcher[0]}" --package-check | tee "$RUNNER_TEMP/package-check.log"
+          grep -F 'Download: Recordbox' "$RUNNER_TEMP/package-check.log"
       - name: Upload archives and checksums
         if: ${{ !cancelled() && hashFiles('dist/*.sha256') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -791,17 +810,6 @@ jobs:
             smoke/*.log
             smoke/*.json
           if-no-files-found: warn
-          overwrite: true
-          retention-days: 14
-      - name: Upload the Linux Vulkan preview
-        if: runner.os == 'Linux' && !startsWith(github.ref, 'refs/tags/')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vulkan-preview-linux-x86_64-${{ github.sha }}
-          path: |
-            dist/*-vulkan.tar.gz
-            dist/*-vulkan.tar.gz.sha256
-          if-no-files-found: error
           overwrite: true
           retention-days: 14
 
@@ -846,10 +854,9 @@ jobs:
           retention-days: 14
 
   windows_targets:
-    # Release archives from 0.9.21 without screenshot smoke evidence: a native Windows on Arm build
-    # (#86) and an x86_64 build with ASIO outputs (#61). The ASIO build links Steinberg's ASIO SDK
-    # under its GPLv3 option, so that ZIP as a whole is GPLv3 and carries its sources. A tag that
-    # reuses a main build takes both archives from it, like the four standard packages.
+    # The native Windows on Arm archive (#86), without screenshot smoke evidence. From 0.10.0 ASIO
+    # is part of every Windows x64 archive, so this matrix no longer builds a separate ASIO ZIP.
+    # A tag that reuses a main build takes the archive from it, like the four standard packages.
     name: Package (windows-${{ matrix.label }})
     needs: version
     if: needs.version.outputs.reuse_run_id == ''
@@ -858,7 +865,6 @@ jobs:
       matrix:
         include:
           - {label: arm64, os: windows-11-arm, arch: arm64, rust_target: aarch64-pc-windows-msvc, triplet: arm64-windows, vc_host: Hostarm64, vc_target: arm64, vc_component: Microsoft.VisualStudio.Component.VC.Tools.ARM64, features: 'rmx-hid,x1-usb', audio: '', artifact: recordbox-windows-arm64}
-          - {label: x86_64-asio, os: windows-2022, arch: x86_64, rust_target: x86_64-pc-windows-msvc, triplet: x64-windows, vc_host: Hostx64, vc_target: x64, vc_component: Microsoft.VisualStudio.Component.VC.Tools.x86.x64, features: 'rmx-hid,x1-usb,asio', audio: asio, artifact: recordbox-windows-x86_64-asio}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     env:

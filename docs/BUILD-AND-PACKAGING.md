@@ -8,10 +8,10 @@ not change Rust code, install dependencies, import a library, or download models
 | --- | --- | --- |
 | macOS ARM64 `.app` + ZIP | Rust, Xcode SDK/Clang, `lipo`, `otool` | Primary platform |
 | macOS x86_64 `.app` + ZIP | Same, on a native x86_64 runner | Primary platform |
-| Windows x86_64 portable ZIP | Rust MSVC, Visual Studio tools including `dumpbin`, OpenSSL runtime | Supported |
+| Windows x86_64 portable ZIP | Rust MSVC, Visual Studio tools including `dumpbin`, OpenSSL runtime, Steinberg's ASIO SDK and libclang, the pinned Windows ML runtime | Supported; from 0.10.0 Windows ML, DirectML and ASIO, under GPLv3 |
+| Windows x86_64 CUDA 12 ZIP | As Windows x86_64, plus CUDA Toolkit 12.9 | Supported; ASIO from 0.10.0, under GPLv3 |
 | Windows ARM64 portable ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Supported from 0.9.21, CPU STEMS |
-| Windows x86_64 ASIO portable ZIP | As Windows x86_64, plus Steinberg's ASIO SDK and libclang | Supported from 0.9.21, under GPLv3 |
-| Linux x86_64 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd` | Experimental |
+| Linux x86_64 TAR.GZ (Vulkan from 0.10.0) and CUDA 12 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd`; CUDA Toolkit 12.9 for the CUDA archive | Supported |
 
 The root `rust-toolchain.toml` pins Rust **1.100.0**, rustfmt and Clippy, matching
 CI. The project has no independently validated minimum Rust version. Build each
@@ -119,7 +119,7 @@ automatically create a tag or publish a release.
 The tag starts the same **Build and package** workflow for that exact revision.
 Before heavy builds, its version gate requires the tag, `VERSION`, Cargo manifest
 and lockfile to agree. It can reuse every native package (from 0.9.21 including
-the Windows on Arm and ASIO archives) and the matching smoke artifacts from
+the Windows on Arm archive, and the ASIO archive from 0.9.21 to 0.9.23) and the matching smoke artifacts from
 **one completed, successful `main` push** of this workflow in the
 same repository, for the exact tag SHA and embedded `VERSION`. PR/fork runs,
 other branches/revisions, incomplete or expired sets, and mixed runs are refused.
@@ -130,38 +130,46 @@ The complete application suite and a **fresh dependency-advisory audit** still
 run on the tag.
 Publication requires those gates plus fresh verification of the four standard
 archives and their matching smoke evidence. From v0.5.5, the Windows and Linux
-package jobs also supply CUDA 12 previews. The verifier checks their native
+package jobs also supply CUDA 12 archives. The verifier checks their native
 executables, CUDA imports, Pascal FP32 kernels, setup guide and checksums.
 The one-song comparison runs on a physical GPU. [CUDA setup and test](CUDA12.md)
 
 Apple Silicon packaging requests the free native macOS 26 image. On the first retry the workflow requests macOS 15 and uses the matching build cache. Both images build the ARM64 archive and launch the extracted app.
 
-From v0.5.6 the same Windows runner also builds the Radeon DirectML preview.
-Release verification checks its executable, Microsoft runtime DLLs, distribution
-notices and setup guide. [DirectML build and test](DIRECTML.md)
+**Packages from 0.10.0.** Each platform has one main archive with every feature
+it can use, plus CUDA 12 archives for NVIDIA GPUs:
 
-From v0.6.0 the Linux package job also supplies the experimental Vulkan + CPU
-archive. It runs the projection tests with Mesa's software Vulkan driver and
-checks the extracted launcher's diagnostics and CPU selection. Release
-verification checks the embedded shader against the tagged source, the setup
-guide and the archive checksum. Testing acceleration on a physical GPU requires
-a Linux machine with a compatible driver. [Vulkan setup and test](VULKAN.md)
+| Archive | Features | Built by |
+| --- | --- | --- |
+| `Recordbox-<version>-windows-x86_64.zip` | Windows ML (with the classic Radeon DirectML path), ASIO outputs, Rmx HID, Traktor Kontrol X1 USB. GPLv3 as a whole. | `packages` job, Windows: `native_checks.py build` (the `standard` variant on Windows x64 is the Windows ML build) and `build_archive.py --winml-runtime DIR --asio` |
+| `Recordbox-<version>-windows-x86_64-cuda12.zip` | CUDA 12 STEMS, ASIO, Rmx HID, X1 USB. GPLv3 as a whole. NVIDIA's libraries are delay-loaded, so it starts without them. | `packages` job, Windows: `build_cuda12.py`, `build_archive.py --cuda12 --asio` |
+| `Recordbox-<version>-windows-arm64.zip` | Rmx HID, X1 USB, CPU STEMS | `windows_targets` job |
+| `Recordbox-<version>-linux-x86_64.tar.gz` | Vulkan + CPU STEMS, Rmx HID, X1 USB | `packages` job, Linux: `build_archive.py --vulkan` |
+| `Recordbox-<version>-linux-x86_64-cuda12.tar.gz` | CUDA 12 STEMS, Rmx HID, X1 USB; the launcher lists missing NVIDIA libraries | `packages` job, Linux |
+| macOS arm64 and x86_64 ZIPs | Metal STEMS, Rmx HID, X1 USB | `packages` job, macOS |
 
-From v0.9.21 a separate `windows_targets` job adds two Windows release archives.
-`Recordbox-<version>-windows-arm64.zip` is a native Windows on Arm build from
-the `windows-11-arm` runner. `Recordbox-<version>-windows-x86_64-asio.zip` adds
-ASIO outputs, listed as `ASIO: <driver>` in **Preferences → Audio**. It links
-Steinberg's ASIO SDK under its GPLv3 option, so that ZIP as a whole is
-distributed under GPLv3. It carries the GPL text, the SDK with its licence, and
-`ASIO-README.txt`, which points to the recordbox source at that commit. The job
-refuses to build it when the downloaded SDK carries no GPLv3 terms. The standard
-Windows ZIP stays MIT and has no ASIO. Both run STEMS on the CPU. Each runs
-focused tests natively, is packaged with `build_archive.py` (`--asio` for the
-second), and must start from the extracted ZIP with only Windows' own folders
-on `PATH`. Neither has screenshot smoke evidence. Release verification checks
-the ARM64 executable, the ASIO manifest entry and the GPL text's published
-checksum. Their run artifacts are `recordbox-windows-arm64-<commit>` and
-`recordbox-windows-x86_64-asio-<commit>`.
+`packaging/native_checks.py` adds the platform features (`asio` on Windows x64,
+`vulkan` on Linux x64) to every variant it builds; `build_cuda12.py` adds
+`asio` on Windows. The Windows job fetches Steinberg's ASIO SDK and refuses to
+build when the download carries no GPLv3 terms. Each Windows x64 ZIP carries the
+GPL text, the SDK with its licence, and `ASIO-README.txt`, which points to the
+recordbox source at that commit. CI starts the extracted Windows x64 ZIP on
+Windows Server 2022 (build 20348, before Windows 11 24H2) and checks
+`--stems-status`, `--stems-device`, CPU selection and `--package-check`; it
+starts the extracted CUDA ZIP without an NVIDIA driver and checks that it
+chooses the CPU and recommends the Windows x64 ZIP. The Linux job runs the
+Vulkan projection tests on Mesa's software driver against the main archive's
+test harness. Release verification checks the Windows ML runtime files, the
+GPL text, the Vulkan shader, the CUDA kernels and imports (and on Windows the
+delay-loaded NVIDIA libraries), the guides and the checksums.
+[Windows ML](WINML.md) · [CUDA](CUDA12.md) · [Vulkan](VULKAN.md) · [DirectML](DIRECTML.md)
+
+From v0.5.6 to 0.9.23 the Windows runner also built a separate Radeon DirectML
+archive, from v0.6.0 to 0.9.23 the Linux job a separate Vulkan + CPU archive,
+and from v0.9.21 to 0.9.23 the `windows_targets` job a separate ASIO archive
+(`-asio.zip`, GPLv3) beside Windows on Arm. The packager still accepts
+`--directml-runtime`, `--vulkan` and `--asio` for those versions and names their
+archives with the old suffixes.
 
 Only the native compilation/smoke
 jobs are skipped when that complete trusted set was explicitly selected.
@@ -324,10 +332,12 @@ For Windows on Arm, build with `--target aarch64-pc-windows-msvc` and pass
 `--arch arm64` with the `arm64-windows` vcpkg directory and the `arm64`
 redistributable directory; the binary is then under
 `app/target/aarch64-pc-windows-msvc/release/`. `--asio` packages a Windows
-x86_64 build made with the `asio` feature. The archive and folder names end in
-`-asio`, `runtime-manifest.json` records `target.audio` as `asio`, and the
-GPLv3 text must be passed as the runtime notice `COPYING-GPL-3.0.txt`. CUDA,
-DirectML and Vulkan builds cannot use `--asio`.
+x86_64 build made with the `asio` feature: `runtime-manifest.json` records
+`target.audio` as `asio`, and the GPLv3 text must be passed as the runtime
+notice `COPYING-GPL-3.0.txt`. From 0.10.0 every Windows x86_64 archive needs
+`--asio`, and the main one `--winml-runtime DIR` (fetched with
+`packaging/winml_runtime.py DIR`). Before 0.10.0 `--asio` named a separate
+`-asio` archive of the standard build.
 
 For Linux:
 
@@ -418,7 +428,7 @@ diagnostics, not substitutes for the required PNG. In the current application,
 graphics initialization precedes profile creation; a zero exit with neither
 profile nor PNG therefore does not count as a successful smoke test.
 
-Windows x64 has a supported portable ZIP. Linux x64 is experimental.
+Windows x64, Windows on Arm and Linux x64 have supported archives.
 Finder, Apple Music, Audio MIDI Setup, Metal and the `diskutil` eject action use
 macOS integrations. USB auto-discovery scans `/Volumes`. Native menus attach on
 macOS and the menu state can suppress some shortcuts on other platforms.

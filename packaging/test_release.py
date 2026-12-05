@@ -75,6 +75,22 @@ class DownloadNotesTests(unittest.TestCase):
                             ("Windows x64, ASIO outputs (GPLv3)", "Recordbox-0.9.21-windows-x86_64-asio.zip")):
             self.assertIn(f"| {label} | [`{name}`]({base}/{name}) |", body)
 
+    def test_consolidated_downloads_start_with_0_10_0(self):
+        self.assertEqual(len(list(package.release_archives("0.9.23"))), 10)
+        archives = list(package.release_archives("0.10.0"))
+        self.assertEqual(len(archives), 7)
+        self.assertFalse(any(variant in {"directml", "asio", "vulkan"} for _, _, variant, _ in archives))
+        body = release.render_release_downloads(self.notes, "test/recordbox", "v0.10.0")
+        base = "https://github.com/test/recordbox/releases/download/v0.10.0"
+        for label, name in (("Windows x64 (Windows ML, DirectML, ASIO; GPLv3)", "Recordbox-0.10.0-windows-x86_64.zip"),
+                            ("Windows x64, NVIDIA CUDA 12 (ASIO; GPLv3)", "Recordbox-0.10.0-windows-x86_64-cuda12.zip"),
+                            ("Linux x64 (Vulkan)", "Recordbox-0.10.0-linux-x86_64.tar.gz"),
+                            ("Windows on Arm", "Recordbox-0.10.0-windows-arm64.zip")):
+            self.assertIn(f"| {label} | [`{name}`]({base}/{name}) |", body)
+        self.assertIn("--package-check", body)
+        block = body[body.index("<!-- recordbox-downloads:start -->"):body.index("<!-- recordbox-downloads:end -->")].lower()
+        self.assertNotIn("preview", block); self.assertNotIn("experimental", block)
+
     def test_radeon_runtime_verification_rejects_a_missing_or_modified_file(self):
         from unittest.mock import patch
         from hashlib import sha256

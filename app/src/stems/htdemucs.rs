@@ -5,7 +5,7 @@
 //! at 44.1 kHz, sources drums/bass/other/vocals, 343,980-frame segments with 25 % overlap and
 //! a triangular transition (power 1), no shifts. Research tracing/comparison code is removed.
 //!
-//! `Graph::forward` is the reference used by the CPU. The experimental Linux Vulkan
+//! `Graph::forward` is the reference used by the CPU. The Linux Vulkan
 //! backend runs its transformer projections on the GPU and the remaining operations on the CPU. On
 //! Metal, `separate` uses the fused kernels in `metal_fast.rs` instead (about 7× faster on
 //! an M5 Pro; outputs agree with the reference to better than 100 dB, which the test

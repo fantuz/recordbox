@@ -305,6 +305,56 @@ build_archive.main()
         self.assertFalse(any(variant == "asio" or platform == "windows" and architecture == "arm64"
                              for platform, architecture, variant, _ in package.release_archives("0.9.20")))
 
+    def set_version(self, version):
+        (self.source / "VERSION").write_text(f"{version}\n")
+        (self.source / "app/Cargo.toml").write_text(f'[package]\nname="recordbox"\nversion="{version}"\n', encoding="utf-8")
+        (self.source / "app/Cargo.lock").write_text(f'version = 4\n[[package]]\nname="recordbox"\nversion="{version}"\n')
+
+    def test_consolidated_archives_carry_every_feature_without_variant_suffixes(self):
+        self.set_version("0.10.0")
+        self.assertEqual([name for *_, name in package.release_archives("0.10.0")], [
+            "Recordbox-0.10.0-macos-arm64.zip", "Recordbox-0.10.0-macos-x86_64.zip", "Recordbox-0.10.0-windows-x86_64.zip",
+            "Recordbox-0.10.0-linux-x86_64.tar.gz", "Recordbox-0.10.0-windows-x86_64-cuda12.zip",
+            "Recordbox-0.10.0-linux-x86_64-cuda12.tar.gz", "Recordbox-0.10.0-windows-arm64.zip"])
+        windows = lambda *_: package.BinaryInfo("x86_64", {"kernel32.dll": None})
+        gpl = self.root / "COPYING-GPL-3.0.txt"; gpl.write_text("GPLv3 fixture\n")
+        with self.assertRaisesRegex(package.PackageError, "every Windows x64 archive includes ASIO"):
+            self.build("windows", "x86_64", windows)
+        with self.assertRaisesRegex(package.PackageError, "includes the Windows ML runtime"):
+            self.build("windows", "x86_64", windows, runtime_notices=[gpl], asio=True)
+        runtime = self.root / "winml"; runtime.mkdir()
+        with patch.object(package.winml_runtime, "verify", return_value=None), \
+             patch.dict(package.winml_runtime.FILES, {}, clear=True), patch.object(package.winml_runtime, "LIBRARIES", ()):
+            (self.source / "docs").mkdir(exist_ok=True)
+            for guide in ("WINML.md", "DIRECTML.md"): (self.source / "docs" / guide).write_text("guide fixture\n")
+            self.binary.write_bytes(self.binary.read_bytes() + b"recordbox_htdemucs")
+            result = self.build("windows", "x86_64", windows, runtime_notices=[gpl], asio=True, winml=runtime)
+        self.assertEqual(Path(result["archive"]).name, "Recordbox-0.10.0-windows-x86_64.zip")
+        self.assertEqual((result["manifest"]["target"]["stems"], result["manifest"]["target"]["audio"]), ("windows-ml", "asio"))
+        self.assertTrue((Path(result["bundle"]) / "WINML.md").is_file())
+        # The CUDA archive includes ASIO too and must delay-load NVIDIA's libraries.
+        cuda = lambda *_: package.BinaryInfo("x86_64", {"kernel32.dll": None, "nvcuda.dll": None, "cublas64_12.dll": None})
+        self.binary.write_bytes(self.binary.read_bytes() + b".target sm_61 .entry conv1d_f32( .entry softmax_f32(")
+        eager = "  Image has the following dependencies:\n\n    nvcuda.dll\n    cublas64_12.dll\n"
+        delayed = "  Image has the following dependencies:\n\n    kernel32.dll\n\n  Image has the following delay load dependencies:\n\n    nvcuda.dll\n    cublas64_12.dll\n"
+        with patch.object(package, "run_tool", return_value=eager + delayed[delayed.index("\n  Image has the following delay"):]), \
+             self.assertRaisesRegex(package.PackageError, "no NVIDIA library at startup"):
+            self.build("windows", "x86_64", cuda, runtime_notices=[gpl], asio=True, cuda12=True)
+        (self.source / "docs/CUDA12.md").write_text("CUDA fixture\n")
+        with patch.object(package, "run_tool", return_value=eager), self.assertRaisesRegex(package.PackageError, "delay-load"):
+            self.build("windows", "x86_64", cuda, runtime_notices=[gpl], asio=True, cuda12=True)
+        with patch.object(package, "run_tool", return_value=delayed):
+            result = self.build("windows", "x86_64", cuda, runtime_notices=[gpl], asio=True, cuda12=True)
+        self.assertEqual(Path(result["archive"]).name, "Recordbox-0.10.0-windows-x86_64-cuda12.zip")
+        # Linux x64 carries Vulkan without a suffix.
+        with self.assertRaisesRegex(package.PackageError, "includes Vulkan STEMS"):
+            self.build("linux", "x86_64")
+        shader = self.source / "app/src/stems/vulkan/linear.wgsl"; shader.parent.mkdir(parents=True)
+        shader.write_bytes(b"@compute fn fixture_projection() {}"); (self.source / "docs/VULKAN.md").write_text("Vulkan fixture\n")
+        self.binary.write_bytes(self.binary.read_bytes() + shader.read_bytes())
+        result = self.build("linux", "x86_64", vulkan=True)
+        self.assertEqual(Path(result["archive"]).name, "Recordbox-0.10.0-linux-x86_64.tar.gz")
+
     def test_linux_tar_launcher_modes_runtime_and_abi(self):
         library = self.root / "libcustom.so.1"; library.write_bytes(b"custom native library")
         def inspect(path, _):

@@ -127,7 +127,7 @@ fn select() -> Backend {
     match super::vulkan::Engine::new() {
         Ok(engine) => Backend {
             device: Device::Cpu,
-            label: format!("Experimental Vulkan + CPU · {} · Vulkan transformer linear layers · {}", engine.label(), engine.convolutions().1),
+            label: format!("Vulkan + CPU · {} · Vulkan transformer linear layers · {}", engine.label(), engine.convolutions().1),
             vulkan: Some(engine),
         },
         Err(error) => Backend::cpu(&format!("Vulkan initialization failed: {error:#}")),
@@ -170,6 +170,10 @@ fn select() -> Backend {
 #[cfg(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan")))))]
 fn select() -> Backend {
     use candle_core::cuda_backend::cudarc::driver::CudaContext;
+    // Windows delay-loads the CUDA libraries: never call into them before this check.
+    if let Err(reason) = crate::package_advice::cuda_ready() {
+        return Backend::cpu(&reason);
+    }
     let count = match CudaContext::device_count() {
         Ok(0) => return Backend::cpu("CUDA 12 found no visible NVIDIA devices"),
         Ok(count) => count,

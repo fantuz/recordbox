@@ -1,4 +1,4 @@
-# Experimental OPUS-QUAD MIDI profile
+# OPUS-QUAD MIDI profile
 
 Use an OPUS-QUAD to control up to four recordbox decks in PERFORMANCE. The profile is an independently written mapping based on AlphaTheta’s published MIDI addresses. Software replay covers all four decks. Physical response, jog sensitivity, LED appearance and audio routing still need a check on an OPUS-QUAD. [AlphaTheta MIDI message list, E1, pp. 2–3](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/OPUS-QUAD/OPUS-QUAD_MIDI_Message_List_E1.pdf#page=2) · [Profile CSV](../../app/src/midi/profiles/OPUS-QUAD.csv)
 

@@ -29,6 +29,8 @@ fn a_parked_deck_keeps_receiving_stems_as_modes_and_library_windows_change() -> 
             pending_docked_size: None,
             shutdown: Default::default(),
             frame_stats: Default::default(),
+            renderer: crate::renderer::Renderer::OpenGl,
+            renderer_frames: 3,
         };
         let app = &mut gui.app;
         app.prefs.stems_auto_download = false;
