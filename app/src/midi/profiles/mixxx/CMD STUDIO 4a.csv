@@ -1,0 +1,30 @@
+@file,1,CMD STUDIO 4a
+# Converted by recordbox from the Mixxx mapping "Behringer CMDStudio4a.midi.xml" (Behringer CMD STUDIO 4a).
+# Mixxx mapping authors: Craig Easton. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 16. Not converted: 122 other script bindings (jog wheels, shift layers, LED scripts).
+
+Gain,Gain,KnobSlider,,B010,B130,B210,B330,,,,,,Fast;,
+Slip,Slip,Button,,9010,9130,9210,9330,,9010,9130,9210,9330,,
+Quantize,Quantize,Button,,9013,9133,9213,9333,,9013,9133,9213,9333,,
+CFXParameterCH1,Deck 1 color knob,KnobSlider,B013,,,,,,,,,,,
+CFXParameterCH2,Deck 2 color knob,KnobSlider,B133,,,,,,,,,,,
+CFXParameterCH3,Deck 3 color knob,KnobSlider,B213,,,,,,,,,,,
+CFXParameterCH4,Deck 4 color knob,KnobSlider,B333,,,,,,,,,,,
+LoopIn,Loop in,Button,,9017,9138,9217,9338,,,,,,Fast;,
+LoopOut,Loop out,Button,,9018,9137,9218,9337,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9019,9139,9219,9339,,,,,,Fast;,
+MasterTempo,Key lock,Button,,901B,913B,921B,933B,,901B,913B,921B,933B,,
+Cue,Cue,Button,,902B,914B,922B,934B,,902B,914B,922B,934B,Fast;,
+PlayPause,Play / pause,Button,,902C,914C,922C,934C,,902C,914C,922C,934C,Fast;,
+Sync,Sync,Button,,902D,914D,922D,934D,,902D,914D,922D,934D,,
+Load,Load selected track,Button,,9050,9151,9250,9351,,,,,,,
+EQHigh,High EQ,KnobSlider,,B060,B163,B260,B363,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B061,B164,B261,B364,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B062,B165,B262,B365,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,906A,916B,926A,936B,,906A,916B,926A,936B,,
+ChannelFader,Channel fader,KnobSlider,,B070,B171,B270,B371,,,,,,Fast;,
+MasterLevel,Master level,KnobSlider,B02F,,,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,B072,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B07A,,,,,,,,,,,
+HeadphonesVolume,Headphones volume,KnobSlider,B07B,,,,,,,,,,,

@@ -1,0 +1,28 @@
+@file,1,VMS4/4.1
+# Converted by recordbox from the Mixxx mapping "American Audio VMS4.midi.xml" (American Audio VMS4/4.1).
+# Mixxx mapping authors: Anders Gunnarsson & Sean M. Pappalardo. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 4. Not converted: 78 other script bindings (jog wheels, shift layers, LED scripts).
+
+PitchBendDown,Pitch bend down,Button,,900F,9031,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,9010,9032,,,,,,,,,
+Sync,Sync,Button,,9011,9033,,,,9016,9038,,,,
+Cue,Cue,Button,,900C,902E,,,,900C,902E,,,Fast;,
+PlayPause,Play / pause,Button,,900D,902F,,,,900D,902F,,,Fast;,
+DeckStop,Stop,Button,,900E,9030,,,,,,,,,
+LoopIn,Loop in,Button,,901F,9041,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,9020,9042,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9021,9043,,,,,,,,Fast;,
+Quantize,Quantize,Button,,9026,9048,,,,9026,9048,,,,
+SearchRev,Search back,Button,,9028,904A,,,,,,,,,
+SearchFwd,Search forward,Button,,9029,904B,,,,,,,,,
+LoopHalf,Loop 1/2,Button,,9128,914A,,,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,9129,914B,,,,,,,,Fast;,
+MasterTempo,Key lock,Button,,9127,9149,,,,9027,9049,,,,
+Load,Load selected track,Button,,9065,9066,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,B022,,,,,,,,,,,
+Gain,Gain,KnobSlider,,B005,B00A,B000,B00F,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B006,B00B,B001,B010,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B007,B00C,B002,B011,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B008,B00D,B003,B012,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,902B,902C,902A,902D,,902B,902C,902A,902D,,

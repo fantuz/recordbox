@@ -1,0 +1,34 @@
+@file,1,U-Mix Control 2
+# Converted by recordbox from the Mixxx mapping "MixVibes U-Mix Control 2.midi.xml" (MixVibes U-Mix Control 2).
+# Mixxx mapping authors: peper. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+ChannelFader,Channel fader,KnobSlider,,B015,B115,,,,,,,,Fast;,
+Cue,Cue,Button,,9001,9101,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9002,9102,,,,,,,,Fast;,
+Sync,Sync,Button,,9003,9103,,,,,,,,,
+SearchRev,Search back,Button,,9004,9104,,,,,,,,,
+SearchFwd,Search forward,Button,,9005,9105,,,,,,,,,
+PAD6_HotCue+Shift,Delete hot cue 6,Pad,,937F,947F,,,,,,,,Fast;,
+MasterTempo,Key lock,Button,,9008,9108,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9010,9110,,,,,,,,,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,930A,940A,,,,,,,,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,930B,940B,,,,,,,,Fast;,
+PAD3_HotCue+Shift,Delete hot cue 3,Pad,,930C,940C,,,,,,,,Fast;,
+Load,Load selected track,Button,,9205,9206,,,,,,,,,
+PAD4_HotCue+Shift,Delete hot cue 4,Pad,,9318,9418,,,,,,,,Fast;,
+PAD5_HotCue+Shift,Delete hot cue 5,Pad,,9319,9419,,,,,,,,Fast;,
+PAD1_HotCue,Hot cue 1,Pad,,900A,910A,,,,,,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,900B,910B,,,,,,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,900C,910C,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,B00D,910D,,,,,,,,Fast;,
+PAD4_HotCue,Hot cue 4,Pad,,9018,9118,,,,,,,,Fast;,
+PAD5_HotCue,Hot cue 5,Pad,,9019,9119,,,,,,,,Fast;,
+PAD6_HotCue,Hot cue 6,Pad,,901A,911A,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B201,,,,,,,,,,Fast;,
+Browse,Browse,Rotary,B204,,,,,,,,,,Value=0;,
+Gain,Gain,KnobSlider,,B011,B111,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B012,B112,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B013,B113,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B014,B114,,,,,,,,Fast;,

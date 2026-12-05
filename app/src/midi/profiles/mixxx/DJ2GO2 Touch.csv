@@ -1,0 +1,17 @@
+@file,1,DJ2GO2 Touch
+# Converted by recordbox from the Mixxx mapping "Numark_DJ2GO2_Touch.midi.xml" (Numark DJ2GO2 Touch).
+# Mixxx mapping authors: tandy1000. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 30. Not converted: 83 other script bindings (jog wheels, shift layers, LED scripts).
+
+Load,Load selected track,Button,,9F02,9F03,,,,,,,,,
+Cue,Cue,Button,,9001,9101,,,,,,,,Fast;,
+LoopIn,Loop in,Button,,9421,9521,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,9422,9522,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,901B,911B,,,,,,,,,
+PlayPause,Play / pause,Button,,9000,9100,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B009,B109,,,,,,,,Fast;,
+Sync,Sync,Button,,9002,9102,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,BF08,,,,,,,,,,Fast;,
+MasterLevel,Master level,KnobSlider,BF0A,,,,,,,,,,,
+HeadphonesVolume,Headphones volume,KnobSlider,BF0C,,,,,,,,,,,

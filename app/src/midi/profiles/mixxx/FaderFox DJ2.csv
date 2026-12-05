@@ -1,0 +1,26 @@
+@file,1,FaderFox DJ2
+# Converted by recordbox from the Mixxx mapping "FaderFoxDJ2.midi.xml" (FaderFox DJ2).
+# Mixxx mapping authors: Sacha Berger, Gosseyn. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B003,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B00C,,,,,,,,,,,
+Gain,Gain,KnobSlider,,B007,B00A,,,,,,,,Fast;,
+Sync,Sync,Button,,9009,900A,,,,,,,,,
+TempoSlider,Tempo,KnobSlider,,B01B,B01C,,,,,,,,Fast;,
+Load,Load selected track,Button,,900F,9010,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,901D,903B,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,901C,903A,,,,,,,,,
+PlayPause,Play / pause,Button,,901A,9038,,,,,,,,Fast;,
+MasterTempo,Key lock,Button,,9021,903F,,,,,,,,,
+Cue,Cue,Button,,9019,9037,,,,,,,,Fast;,
+Quantize,Quantize,Button,,9027,9045,,,,,,,,,
+Reverse,Reverse,Button,,9030,904E,,,,,,,,,
+EQLow,Low EQ,KnobSlider,,B001,B00B,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B002,B008,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B005,B009,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B000,B00D,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9011,9013,,,,,,,,,
+BrowseDown,Browse down,Button,900B,,,,,,,,,,,
+BrowseUp,Browse up,Button,900C,,,,,,,,,,,

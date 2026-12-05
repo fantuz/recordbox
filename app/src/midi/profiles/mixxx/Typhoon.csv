@@ -1,0 +1,24 @@
+@file,1,Typhoon
+# Converted by recordbox from the Mixxx mapping "Vestax Typhoon.midi.xml" (Vestax Typhoon).
+# Mixxx mapping authors: bestdani. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 14 other script bindings (jog wheels, shift layers, LED scripts).
+
+PlayPause,Play / pause,Button,,9032,9132,,,,,,,,Fast;,
+Cue,Cue,Button,,9035,9135,,,,,,,,Fast;,
+SearchRev,Search back,Button,,9037,9137,,,,,,,,,
+SearchFwd,Search forward,Button,,9038,9138,,,,,,,,,
+PitchBendDown,Pitch bend down,Button,,9022,9122,,,,,,,,,
+PitchBendUp,Pitch bend up,Button,,9023,9123,,,,,,,,,
+LoopHalf,Loop 1/2,Button,,9021,9121,,,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,9042,9142,,,,,,,,Fast;,
+Load,Load selected track,Button,,9260,9261,,,,,,,,,
+EQLow,Low EQ,KnobSlider,,B017,B117,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B016,B116,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B015,B115,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B014,B114,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9025,9125,,,,9025,9125,,,,
+ChannelFader,Channel fader,KnobSlider,,B00C,B10C,,,,,,,,Fast;,
+BrowseUp,Browse up,Button,925C,,,,,,,,,,,
+BrowseDown,Browse down,Button,925D,,,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,B208,,,,,,,,,,Fast;,

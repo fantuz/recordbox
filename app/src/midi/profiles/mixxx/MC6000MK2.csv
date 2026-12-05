@@ -1,0 +1,18 @@
+@file,1,MC6000MK2
+# Converted by recordbox from the Mixxx mapping "Denon-MC6000MK2.midi.xml" (Denon MC6000MK2).
+# Mixxx mapping authors: Uwe Klotz a/k/a tapir. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 32. Not converted: 223 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B016,,,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B004,B00A,B00F,B014,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9043,9243,9143,9343,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B002,B008,B00D,B012,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B005,B00B,B010,B015,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B003,B009,B00E,B013,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B001,B007,B00C,B011,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B043,,,,,,,,,,,
+Load,Load selected track,Button,,9062,9263,9162,9363,,,,,,,
+Cue,Cue,Button,,9042,9242,9142,9342,,,,,,Fast;,
+HeadphonesVolume,Headphones volume,KnobSlider,B044,,,,,,,,,,,
+Sync,Sync,Button,,906B,926B,916B,936B,,,,,,,

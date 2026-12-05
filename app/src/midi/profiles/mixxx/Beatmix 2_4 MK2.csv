@@ -1,0 +1,32 @@
+@file,1,Beatmix 2/4 MK2
+# Converted by recordbox from the Mixxx mapping "Reloop-Beatmix-2-4-MK2.midi.xml" (Reloop Beatmix 2/4 MK2).
+# Mixxx mapping authors: Sébastien Blaisot <sebastien@blaisot.org>. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 4. Not converted: 142 other script bindings (jog wheels, shift layers, LED scripts).
+
+Sync,Sync,Button,,9121,9221,9321,9421,,9120,9220,9320,9420,,
+Cue,Cue,Button,,9123,9223,9323,9423,,9122,9222,9322,9422,Fast;,
+PlayPause,Play / pause,Button,,9124,9224,9324,9424,,9123,9223,9323,9423,Fast;,
+PAD1_HotCue,Hot cue 1,Pad,,9100,9200,9300,9400,,9100,9200,9300,9400,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,9108,9208,9308,9408,,,,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,9101,9201,9301,9401,,9101,9201,9301,9401,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,9109,9209,9309,9409,,,,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,9102,9202,9302,9402,,9102,9202,9302,9402,Fast;,
+PAD3_HotCue+Shift,Delete hot cue 3,Pad,,910A,920A,930A,940A,,,,,,Fast;,
+PAD4_HotCue,Hot cue 4,Pad,,9103,9203,9303,9403,,9103,9203,9303,9403,Fast;,
+PAD4_HotCue+Shift,Delete hot cue 4,Pad,,910B,920B,930B,940B,,,,,,Fast;,
+LoopHalf,Loop 1/2,Button,,910D,920D,930D,940D,,,,,,Fast;,
+4BeatLoop,4-beat loop,Button,,9106,9206,9306,9406,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,910E,920E,930E,940E,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,910F,920F,930F,940F,,,,,,Fast;,
+PitchBendDown,Pitch bend down,Button,,9126,9226,9326,9426,,,,,,,
+PitchBendUp,Pitch bend up,Button,,9127,9227,9327,9427,,,,,,,
+Load,Load selected track,Button,,9150,9250,9350,9450,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9152,9252,9352,9452,,9152,9252,9352,9452,,
+Gain,Gain,KnobSlider,,B110,B210,B310,B410,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B111,B211,B311,B411,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B112,B212,B312,B412,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B113,B213,B313,B413,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B114,B214,B314,B414,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B52F,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B502,,,,,,,,,,,

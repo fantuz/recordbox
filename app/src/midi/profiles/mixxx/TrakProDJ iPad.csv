@@ -1,0 +1,13 @@
+@file,1,TrakProDJ iPad
+# Converted by recordbox from the Mixxx mapping "TrakProDJ iPad.midi.xml" (TrakProDJ iPad).
+# Mixxx mapping authors: Ilkka Tuohela <hile@iki.fi>. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 30 other script bindings (jog wheels, shift layers, LED scripts).
+
+Gain,Gain,KnobSlider,,B010,B110,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B006,B106,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B00B,B10B,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B009,B109,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B00A,B10A,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B007,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B01B,,,,,,,,,,,

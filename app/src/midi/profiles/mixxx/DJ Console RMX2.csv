@@ -1,0 +1,33 @@
+@file,1,DJ Console RMX2
+# Converted by recordbox from the Mixxx mapping "Hercules DJ Console RMX 2.midi.xml" (Hercules DJ Console RMX2).
+# Mixxx mapping authors: Circuitfry. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 9 other script bindings (jog wheels, shift layers, LED scripts).
+
+HeadphonesMix,Headphones mix,KnobSliderHiRes,B046,,,,,,,,,,,
+CrossFader,Crossfader,KnobSliderHiRes,B048,,,,,,,,,,Fast;,
+BrowseUp,Browse up,Button,9045,,,,,,,,,,,
+BrowseDown,Browse down,Button,9046,,,,,,,,,,,
+Load,Load selected track,Button,,9024,9035,,,,,,,,,
+PlayPause,Play / pause,Button,,9021,9032,,,,9021,9032,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,902E,903F,,,,902E,903F,,,,
+Cue,Cue,Button,,9022,9033,,,,9022,9033,,,Fast;,
+Sync,Sync,Button,,9023,9034,,,,9023,9034,,,,
+TempoSlider,Tempo,KnobSliderHiRes,,B036,B038,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSliderHiRes,,B03A,B04A,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B042,B052,,,,,,,,Fast;,
+SearchRev,Search back,Button,,9026,9037,,,,,,,,,
+JumpToTrackStart,Jump to track start,Button,,9052,9056,,,,,,,,,
+SearchFwd,Search forward,Button,,9027,9038,,,,,,,,,
+EQHigh,High EQ,KnobSlider,,B03C,B04C,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B03E,B04E,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B040,B050,,,,,,,,Fast;,
+PAD1_HotCue,Hot cue 1,Pad,,9009,9019,,,,9009,9019,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,900A,901A,,,,900A,901A,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,900B,901B,,,,900B,901B,,,Fast;,
+PAD4_HotCue,Hot cue 4,Pad,,900C,901C,,,,900C,901C,,,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,B009,B019,,,,,,,,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,B00A,B01A,,,,,,,,Fast;,
+PAD3_HotCue+Shift,Delete hot cue 3,Pad,,B00B,B01B,,,,,,,,Fast;,
+PAD4_HotCue+Shift,Delete hot cue 4,Pad,,B00C,B01C,,,,,,,,Fast;,
+4BeatLoop,4-beat loop,Button,,900D,901D,,,,,,,,Fast;,

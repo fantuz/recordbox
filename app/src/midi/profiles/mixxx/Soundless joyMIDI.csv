@@ -1,0 +1,13 @@
+@file,1,Soundless joyMIDI
+# Converted by recordbox from the Mixxx mapping "Soundless_joyMIDI.midi.xml" (Soundless joyMIDI).
+# Mixxx mapping authors: Ozzy Chiu. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 28. Not converted: 103 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B001,,,,,,,,,,Fast;,
+Sync,Sync,Button,,9025,9029,,,,,,,,,
+Cue,Cue,Button,,9026,902A,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9027,902B,,,,,,,,Fast;,
+LoopIn,Loop in,Button,,9046,904A,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,9047,904B,,,,,,,,Fast;,
+Load,Load selected track,Button,,9055,9059,,,,,,,,,

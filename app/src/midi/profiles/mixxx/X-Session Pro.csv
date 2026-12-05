@@ -1,0 +1,19 @@
+@file,1,X-Session Pro
+# Converted by recordbox from the Mixxx mapping "M-Audio_Xsession_pro.midi.xml" (M-Audio X-Session Pro).
+# Mixxx mapping authors: Karli. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B011,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B019,,,,,,,,,,,
+PlayPause,Play / pause,Button,,9046,9045,,,,,,,,Fast;,
+SearchRev,Search back,Button,,902E,9038,,,,,,,,,
+SearchFwd,Search forward,Button,,902B,9039,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B00B,B00E,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B00C,B00F,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,902C,902D,,,,,,,,,
+Cue,Cue,Button,,903A,903B,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B01D,B024,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B01C,B023,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B01B,B022,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B018,B01F,,,,,,,,Fast;,

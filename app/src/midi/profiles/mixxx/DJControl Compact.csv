@@ -1,0 +1,24 @@
+@file,1,DJControl Compact
+# Converted by recordbox from the Mixxx mapping "Hercules DJControl Compact.midi.xml" (Hercules DJControl Compact).
+# Mixxx mapping authors: Owen Williams. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 11 other script bindings (jog wheels, shift layers, LED scripts).
+
+EQMid,Mid EQ,KnobSlider,,B03B,B03F,,,,,,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,9003,9033,,,,9003,9033,,,Fast;,
+Cue,Cue,Button,,9022,9052,,,,9022,9052,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9019,9049,,,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,901C,904C,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B03C,B040,,,,,,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,9002,9032,,,,9002,9032,,,Fast;,
+PlayPause,Play / pause,Button,,9021,9051,,,,9021,9051,,,Fast;,
+Sync,Sync,Button,,9023,9053,,,,9023,9053,,,,
+LoopHalf,Loop 1/2,Button,,901B,904B,,,,,,,,Fast;,
+PAD1_HotCue,Hot cue 1,Pad,,9001,9031,,,,9001,9031,,,Fast;,
+Gain,Gain,KnobSlider,,B039,B03D,,,,,,,,Fast;,
+PAD4_HotCue,Hot cue 4,Pad,,9004,9034,,,,9004,9034,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B036,,,,,,,,,,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,9005,9035,,,,,,,,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,9006,9036,,,,,,,,Fast;,
+PAD3_HotCue+Shift,Delete hot cue 3,Pad,,9007,9037,,,,,,,,Fast;,
+PAD4_HotCue+Shift,Delete hot cue 4,Pad,,9008,9038,,,,,,,,Fast;,

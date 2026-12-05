@@ -4783,6 +4783,28 @@ mod tests {
     }
 
     #[test]
+    fn a_template_applies_to_one_connection_and_restores_the_mapping() {
+        let temp = tempfile::tempdir().unwrap();
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _) = Hub::new(decks, temp.path().join("owned"), true);
+        let name = "nanoKONTROL2 SLIDER/KNOB";
+        let (map, source) = hub.load_map_source(name);
+        assert!(source.builtin.is_none(), "a generic surface is never matched by name");
+        let dev = Device::mapped(name, name.into(), map, false, Some(source));
+        hub.devices.lock().push(dev.clone());
+        let before = dev.map.lock().live_inputs().count();
+        let template = crate::midi_csv::TrialProfile::templates().next().expect("a template");
+        hub.set_session_profile(&dev, Some(template));
+        assert!(dev.profile_trial_active());
+        assert!(dev.map.lock().live_inputs().count() >= 6);
+        assert!(hub.save_map(&dev).is_err(), "a template is read-only");
+        hub.set_session_profile(&dev, None);
+        assert!(!dev.profile_trial_active());
+        assert_eq!(dev.map.lock().live_inputs().count(), before);
+        assert!(!temp.path().join("owned").exists());
+    }
+
+    #[test]
     fn first_connection_reads_native_mappings_without_writing_and_local_edits_take_precedence() {
         let temp = tempfile::tempdir().unwrap();
         let native = temp.path().join("native");

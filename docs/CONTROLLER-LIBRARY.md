@@ -1,0 +1,118 @@
+# Built-in controller library
+
+recordbox loads one of these profiles when a controller with a matching MIDI port name connects
+and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
+Use a built-in test profile**). MIDI Learn changes are saved on top, as for any mapping.
+
+Profiles converted from Mixxx cover buttons, faders, knobs, browsing and the lamps Mixxx drives
+directly. Jog wheels and controls that Mixxx drives from JavaScript are not converted; map them
+with MIDI Learn. They are GPL-2.0-or-later: see
+[the notice](../app/src/midi/profiles/mixxx/NOTICE.md). Hand-made profiles (DDJ-200, DDJ-400,
+DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in
+[Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).
+
+Pioneer DJ profiles marked "generated" come from AlphaTheta's published *List of MIDI
+messages* for each model (on pioneerdj.com, and collected at
+[pestrela/ddj](https://github.com/pestrela/ddj)). `tools/controllers/pioneer_profile.py`
+keeps a row only when the model's list confirms its MIDI channels, number, SHIFT state and
+control name, so these profiles cover the decks, jogs, mixer, browser and hot cue pads
+without guessing; map the remaining controls with MIDI Learn. Checked against the hand-made
+DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.
+
+**Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
+keyboards, phone apps). They are never chosen automatically, because their port names
+would also claim devices used for other things: select the controller in the MIDI window
+and choose **Template**.
+
+Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA`, then
+`python tools/controllers/build_library.py`. `tools/controllers/compare_profiles.py` compares the
+hand-made profiles with Mixxx's mappings for the same models
+([report](studies/HANDMADE-VS-MIXXX.md)).
+
+| Model | MIDI port names | Source | Licence |
+| --- | --- | --- | --- |
+| DDJ-FLX4 | DDJ-FLX4, Pioneer DDJ-FLX4, AlphaTheta DDJ-FLX4 | recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0 | MIT |
+| DDJ-FLX6 | DDJ-FLX6, DDJ-FLX6-GT, Pioneer DDJ-FLX6, AlphaTheta DDJ-FLX6 | recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages | MIT |
+| DDJ-1000SRT | DDJ-1000SRT, Pioneer DDJ-1000SRT, AlphaTheta DDJ-1000SRT | recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages | MIT |
+| DDJ-FLX10 | DDJ-FLX10, Pioneer DDJ-FLX10, AlphaTheta DDJ-FLX10 | recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages | MIT |
+| DDJ-RR | DDJ-RR, Pioneer DDJ-RR, AlphaTheta DDJ-RR | recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages | MIT |
+| DDJ-RX | DDJ-RX, Pioneer DDJ-RX, AlphaTheta DDJ-RX | recordbox, generated from AlphaTheta's DDJ-RX List of MIDI messages | MIT |
+| DDJ-RZ | DDJ-RZ, Pioneer DDJ-RZ, AlphaTheta DDJ-RZ | recordbox, generated from AlphaTheta's DDJ-RZ List of MIDI messages | MIT |
+| DDJ-RZX | DDJ-RZX, Pioneer DDJ-RZX, AlphaTheta DDJ-RZX | recordbox, generated from AlphaTheta's DDJ-RZX List of MIDI messages | MIT |
+| DDJ-SR | DDJ-SR, Pioneer DDJ-SR, AlphaTheta DDJ-SR | recordbox, generated from AlphaTheta's DDJ-SR List of MIDI messages | MIT |
+| DDJ-SR2 | DDJ-SR2, Pioneer DDJ-SR2, AlphaTheta DDJ-SR2 | recordbox, generated from AlphaTheta's DDJ-SR2 List of MIDI messages | MIT |
+| DDJ-SX2 | DDJ-SX2, Pioneer DDJ-SX2, AlphaTheta DDJ-SX2 | recordbox, generated from AlphaTheta's DDJ-SX2 List of MIDI messages | MIT |
+| DDJ-SX3 | DDJ-SX3, Pioneer DDJ-SX3, AlphaTheta DDJ-SX3 | recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages | MIT |
+| DDJ-SZ | DDJ-SZ, Pioneer DDJ-SZ, AlphaTheta DDJ-SZ | recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages | MIT |
+| DDJ-SZ2 | DDJ-SZ2, Pioneer DDJ-SZ2, AlphaTheta DDJ-SZ2 | recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages | MIT |
+| MPD24 | template (applied by hand) | Mixxx Akai MPD24.midi.xml by klico | GPL-2.0-or-later |
+| VMS2 | American Audio VMS2, VMS2 | Mixxx American Audio VMS2.midi.xml by Stefan Nuernberger | GPL-2.0-or-later |
+| VMS4/4.1 | American Audio VMS4, American Audio VMS4.1, VMS4, VMS4.1 | Mixxx American Audio VMS4.midi.xml by Anders Gunnarsson & Sean M. Pappalardo | GPL-2.0-or-later |
+| BCD2000 | BCD2000, Behringer BCD2000 | Mixxx Behringer BCD2000.midi.xml by Golzo | GPL-2.0-or-later |
+| BCD3000 Advanced | BCD3000 Advanced, Behringer BCD3000 Advanced | Mixxx Behringer BCD3000 Advanced.midi.xml by Joachim | GPL-2.0-or-later |
+| BCD3000 | BCD3000, Behringer BCD3000 | Mixxx Behringer BCD3000.midi.xml by Aposto | GPL-2.0-or-later |
+| CMD Micro | Behringer CMD Micro, CMD Micro | Mixxx Behringer CMD Micro.midi.xml by tecywiz121 | GPL-2.0-or-later |
+| CMD STUDIO 4a | Behringer CMD STUDIO 4a, CMD STUDIO 4a | Mixxx Behringer CMDStudio4a.midi.xml by Craig Easton | GPL-2.0-or-later |
+| MIX-101 | DJ-Tech MIX-101, MIX-101 | Mixxx DJ-Tech Mix-101.midi.xml by rasda | GPL-2.0-or-later |
+| i-Mix Reload | DJ-Tech i-Mix Reload, i-Mix Reload | Mixxx DJ-Tech i-Mix Reload.midi.xml by vininim | GPL-2.0-or-later |
+| MC4000 | Denon MC4000, MC4000 | Mixxx Denon MC4000.midi.xml by Tim Rae | GPL-2.0-or-later |
+| MC6000MK2 | Denon MC6000MK2, MC6000MK2 | Mixxx Denon-MC6000MK2.midi.xml by Uwe Klotz a/k/a tapir | GPL-2.0-or-later |
+| MC7000 | Denon MC7000, MC7000 | Mixxx Denon-MC7000.midi.xml by OsZ, JL | GPL-2.0-or-later |
+| Electrix Tweaker | template (applied by hand) | Mixxx Electrix Tweaker.midi.xml by Be | GPL-2.0-or-later |
+| Evolution X-Session | Evolution X-Session | Mixxx Evolution_Xsession.midi.xml by Amias Channer | GPL-2.0-or-later |
+| FaderFox DJ2 | FaderFox DJ2 | Mixxx FaderFoxDJ2.midi.xml by Sacha Berger, Gosseyn | GPL-2.0-or-later |
+| FirstMix | FirstMix, Gemini FirstMix | Mixxx Gemini FirstMix.midi.xml by mcsquared88 | GPL-2.0-or-later |
+| DJ Console Mac Edition | DJ Console Mac Edition, Hercules DJ Console Mac Edition | Mixxx Hercules DJ Console Mac Edition.midi.xml by Daniel Svensson | GPL-2.0-or-later |
+| DJ Console Mk2 | DJ Console Mk2, Hercules DJ Console Mk2 | Mixxx Hercules DJ Console Mk2.midi.xml by Garth Dahlstrom | GPL-2.0-or-later |
+| DJ Console MK4 | DJ Console MK4, Hercules DJ Console MK4 | Mixxx Hercules DJ Console Mk4.midi.xml by Dj kork | GPL-2.0-or-later |
+| DJ Console RMX2 | DJ Console RMX2, Hercules DJ Console RMX2 | Mixxx Hercules DJ Console RMX 2.midi.xml by Circuitfry | GPL-2.0-or-later |
+| DJ Control AIR | DJ Control AIR, Hercules DJ Control AIR | Mixxx Hercules DJ Control AIR.midi.xml by rojaro | GPL-2.0-or-later |
+| DJ Control Instinct | DJ Control Instinct, Hercules DJ Control Instinct | Mixxx Hercules DJ Control Instinct.midi.xml by Mich Wyser | GPL-2.0-or-later |
+| DJ Control MP3 | DJ Control MP3, Hercules DJ Control MP3 | Mixxx Hercules DJ Control MP3.midi.xml by Vittorio Colao | GPL-2.0-or-later |
+| DJControl Compact | DJControl Compact, Hercules DJControl Compact | Mixxx Hercules DJControl Compact.midi.xml by Owen Williams | GPL-2.0-or-later |
+| DJControl MIX | DJControl MIX, Hercules DJControl MIX | Mixxx Hercules DJControl MIX.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley | GPL-2.0-or-later |
+| DJControl Starlight | DJControl Starlight, Hercules DJControl Starlight | Mixxx Hercules DJControl Starlight.midi.xml by DJ Phatso for Hercules Technical Support, contributions by Kerrick Staley | GPL-2.0-or-later |
+| DJControl Inpulse 300 | DJControl Inpulse 300, Hercules DJControl Inpulse 300 | Mixxx Hercules_DJControl_Inpulse_300.midi.xml by DJ Phatso for Hercules Technical Support | GPL-2.0-or-later |
+| DJControl Inpulse 500 | DJControl Inpulse 500, Hercules DJControl Inpulse 500 | Mixxx Hercules_DJControl_Inpulse_500.midi.xml by DJ Phatso, Event1ne and Reset Reboot | GPL-2.0-or-later |
+| DJControl Jogvision | DJControl Jogvision, Hercules DJControl Jogvision | Mixxx Hercules_DJControl_Jogvision.midi.xml by DJ Phatso for Hercules Technical Support | GPL-2.0-or-later |
+| Discover DJ | Discover DJ, Ion Discover DJ | Mixxx Ion Discover DJ.midi.xml by Rick Prokup | GPL-2.0-or-later |
+| Discover DJ Pro | Discover DJ Pro, Ion Discover DJ Pro | Mixxx Ion-Discover-DJ-Pro.midi.xml by joachim,meltedpianoman | GPL-2.0-or-later |
+| Keith McMillen Instruments QuNeo | template (applied by hand) | Mixxx KANE_QuNeo.midi.xml by Daniel Leja | GPL-2.0-or-later |
+| Kontrol DJ KDJ500 | Kontrol DJ KDJ500 | Mixxx Kontrol Dj KDJ500.midi.xml by bonkhead and dnine | GPL-2.0-or-later |
+| nanoKONTROL | template (applied by hand) | Mixxx Korg nanoKONTROL.midi.xml by ePoxi | GPL-2.0-or-later |
+| KAOSS DJ | KAOSS DJ, Korg KAOSS DJ | Mixxx Korg-KAOSS-DJ.midi.xml by Seb Dooris, Fayaaz Ahmed, Lee Arromba, Raphael Quast | GPL-2.0-or-later |
+| X-Session Pro | M-Audio X-Session Pro, X-Session Pro | Mixxx M-Audio_Xsession_pro.midi.xml by Karli | GPL-2.0-or-later |
+| MIDI Keyboard | template (applied by hand) | Mixxx Midi-Keyboard.midi.xml by the Mixxx contributors | GPL-2.0-or-later |
+| MidiTech MidiControl | template (applied by hand) | Mixxx MidiTech-MidiControl.midi.xml by the Mixxx contributors | GPL-2.0-or-later |
+| U-Mix Control 2 | MixVibes U-Mix Control 2, U-Mix Control 2 | Mixxx MixVibes U-Mix Control 2.midi.xml by peper | GPL-2.0-or-later |
+| U-Mix Control Pro 2 | MixVibes U-Mix Control Pro 2, U-Mix Control Pro 2 | Mixxx MixVibes U-Mix Control Pro 2.midi.xml by tomtom (thomas-8) | GPL-2.0-or-later |
+| Mixman DM2 | Mixman DM2 | Mixxx Mixman DM2 (Linux).midi.xml by Jan Jockusch | GPL-2.0-or-later |
+| DJ2Go | DJ2Go, Numark DJ2Go | Mixxx Numark DJ2Go.midi.xml by Alimantado, mod by Coval | GPL-2.0-or-later |
+| MIXTRACK | MIXTRACK, Numark MIXTRACK | Mixxx Numark MIXTRACK.midi.xml by Matteo (matteo@magm3.com), RAWRR, and uncleeugene | GPL-2.0-or-later |
+| MixTrack (Pro) II | MixTrack II, MixTrack Pro II, Numark MixTrack II, Numark MixTrack Pro II | Mixxx Numark Mixtrack 2.midi.xml by SNOWY, Armen Rizal, ninomp, special thanks to Thomas Preston and Ricecows (rj@ricecows.net) | GPL-2.0-or-later |
+| Mixtrack Platinum FX | Mixtrack Platinum FX, Numark Mixtrack Platinum FX | Mixxx Numark Mixtrack Platinum FX.midi.xml by Evoixmr mixxx 2.4 version updated from - QGazQ tweaks of Octopussy based on mapping from h67ma, bad1dea5, photoenix, Matthew Nicholson, Ending, Kaj Bostrom | GPL-2.0-or-later |
+| MixTrack Pro | MixTrack Pro, Numark MixTrack Pro | Mixxx Numark Mixtrack Pro.midi.xml by Matteo (matteo@magm3.com), James Ralston, and D. J. Freije (dario2004@gmail.com) | GPL-2.0-or-later |
+| N4 | Numark N4 | Mixxx Numark N4.midi.xml by Swiftb0y | GPL-2.0-or-later |
+| Mixstream Pro | Mixstream Pro, Numark Mixstream Pro | Mixxx Numark-Mixstream-Pro.midi.xml by danielkinahan and ptrex (aka audministrator) | GPL-2.0-or-later |
+| Mixtrack (Pro) 3 | Mixtrack 3, Mixtrack Pro 3, Numark Mixtrack 3, Numark Mixtrack Pro 3 | Mixxx Numark-Mixtrack-3.midi.xml by Stéphane Morin | GPL-2.0-or-later |
+| Party Mix | Numark Party Mix, Party Mix | Mixxx Numark-Party-Mix.midi.xml by olaf | GPL-2.0-or-later |
+| DJ2GO2 Touch | DJ2GO2 Touch, Numark DJ2GO2 Touch | Mixxx Numark_DJ2GO2_Touch.midi.xml by tandy1000 | GPL-2.0-or-later |
+| CDJ-2000 | CDJ-2000, Pioneer CDJ-2000 | Mixxx Pioneer CDJ-2000.midi.xml by Ilkka Tuohela <hile@iki.fi> | GPL-2.0-or-later |
+| CDJ-850 | CDJ-850, Pioneer CDJ-850 | Mixxx Pioneer CDJ-850.midi.xml by Ilkka Tuohela <hile@iki.fi> | GPL-2.0-or-later |
+| DDJ-SX | DDJ-SX, Pioneer DDJ-SX | Mixxx Pioneer DDJ-SX.midi.xml by Maximilian Beiersdorfer, DJMaxergy | GPL-2.0-or-later |
+| DDJ-SB | DDJ-SB, Pioneer DDJ-SB | Mixxx Pioneer-DDJ-SB.midi.xml by Joan Ardiaca Jové | GPL-2.0-or-later |
+| DDJ-SB2 | DDJ-SB2, Pioneer DDJ-SB2 | Mixxx Pioneer-DDJ-SB2.midi.xml by Be, Michael Stahl (DG3NEC) | GPL-2.0-or-later |
+| DDJ-SB3 | DDJ-SB3, Pioneer DDJ-SB3 | Mixxx Pioneer-DDJ-SB3.midi.xml by Dancephy.com | GPL-2.0-or-later |
+| Jockey 3 ME | Jockey 3 ME, Reloop Jockey 3 ME | Mixxx Reloop Jockey 3 ME.midi.xml by Chris2000SP | GPL-2.0-or-later |
+| Terminal Mix 2/4 | Reloop Terminal Mix 2, Reloop Terminal Mix 4, Terminal Mix 2, Terminal Mix 4 | Mixxx Reloop Terminal Mix 2-4.midi.xml by Sean M. Pappalardo (1.11), ronso0 (2.1 update) | GPL-2.0-or-later |
+| Beatmix 2/4 MK2 | Beatmix 2 MK2, Beatmix 4 MK2, Reloop Beatmix 2 MK2, Reloop Beatmix 4 MK2 | Mixxx Reloop-Beatmix-2-4-MK2.midi.xml by Sébastien Blaisot <sebastien@blaisot.org> | GPL-2.0-or-later |
+| Digital Jockey 2 Interface Edition | Digital Jockey 2 Interface Edition, Reloop Digital Jockey 2 Interface Edition | Mixxx Reloop-Digital-Jockey-2-IE.midi.xml by DJ aK | GPL-2.0-or-later |
+| DJ-505 | DJ-505, Roland DJ-505 | Mixxx Roland_DJ-505.midi.xml by Jan Holthuis | GPL-2.0-or-later |
+| Soundless joyMIDI | template (applied by hand) | Mixxx Soundless_joyMIDI.midi.xml by Ozzy Chiu | GPL-2.0-or-later |
+| DJC.4 | DJC.4, Stanton DJC.4 | Mixxx Stanton-DJC-4.midi.xml by Martin Bruset Solberg, Christoph Zimmermann | GPL-2.0-or-later |
+| TrakProDJ iPad | template (applied by hand) | Mixxx TrakProDJ iPad.midi.xml by Ilkka Tuohela <hile@iki.fi> | GPL-2.0-or-later |
+| Typhoon | Typhoon, Vestax Typhoon | Mixxx Vestax Typhoon.midi.xml by bestdani | GPL-2.0-or-later |
+| VCI-100MKII | VCI-100MKII, Vestax VCI-100MKII | Mixxx Vestax VCI-100MKII.midi.xml by Takeshi Soejima | GPL-2.0-or-later |
+| VCI-400 | VCI-400, Vestax VCI-400 | Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider | GPL-2.0-or-later |
+| Wireless DJ App | template (applied by hand) | Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman | GPL-2.0-or-later |
+| Yaeltex MiniMixxx | Yaeltex MiniMixxx | Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams | GPL-2.0-or-later |

@@ -130,6 +130,30 @@ mod tests {
     }
 
     #[test]
+    fn every_library_profile_loads_for_each_of_its_port_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let hub = isolated_hub(&temp.path().join("owned"));
+        hub.set_auto_setup(&MidiPrefs::default());
+        let mut count = 0;
+        for profile in midi_csv::TrialProfile::all().filter(|p| matches!(p, midi_csv::TrialProfile::Library(_))) {
+            count += 1;
+            let model = profile.model();
+            assert!(profile.provenance().is_some_and(|(source, licence)| !source.is_empty() && !licence.is_empty()), "{model}");
+            for port in midi_csv::library_labels(profile) {
+                assert_eq!(midi_csv::trial_profile(port), Some(profile), "{model}: {port} selects another profile");
+                let wrapped = format!("MIDIIN ({port})");
+                midi_csv::validate_import(&wrapped, profile.csv()).unwrap_or_else(|e| panic!("{model}: {e}"));
+                let (map, source) = hub.load_map_source(&wrapped);
+                assert_eq!(source.builtin, Some(profile), "{model}");
+                assert!(map.rejected == 0 && map.live_inputs().count() >= 8, "{model} · {} rejected, {} inputs",
+                    map.rejected, map.live_inputs().count());
+            }
+        }
+        assert!(count >= 50, "only {count} library profiles");
+        assert!(!hub.user_dir.exists());
+    }
+
+    #[test]
     fn folder_wins_over_installed_factory_and_local_learn_wins_over_both() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("pack");

@@ -104,7 +104,14 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
             ui.separator();
             changed |= ui.checkbox(&mut prefs.auto_profile, "Use a built-in test profile when a factory mapping is unavailable").changed();
             ui.collapsing("Available built-in profiles", |ui| {
-                for profile in TrialProfile::ALL { ui.label(profile.model()).on_hover_text(profile.setup_tip()); }
+                for profile in TrialProfile::all() {
+                    let tip = match profile.provenance() {
+                        Some((source, licence)) => format!("{}\n\nSource: {source}. Licence: {licence}.", profile.setup_tip()),
+                        None => profile.setup_tip().to_owned(),
+                    };
+                    let name = if profile.is_template() { format!("{} · template", profile.model()) } else { profile.model().to_owned() };
+                    ui.label(name).on_hover_text(tip);
+                }
             });
             ui.separator();
             ui.strong("Connected inputs");

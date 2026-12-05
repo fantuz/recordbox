@@ -1,0 +1,28 @@
+@file,1,DJ Control Instinct
+# Converted by recordbox from the Mixxx mapping "Hercules DJ Control Instinct.midi.xml" (Hercules DJ Control Instinct).
+# Mixxx mapping authors: Mich Wyser. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 11 other script bindings (jog wheels, shift layers, LED scripts).
+
+LoopIn,Loop in,Button,,9009,9023,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,900A,9024,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,900B,9025,,,,,,,,Fast;,
+LoopHalf,Loop 1/2,Button,,900C,9026,,,,,,,,Fast;,
+PAD1_HotCue,Hot cue 1,Pad,,900D,9027,,,,9005,9019,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,900E,9028,,,,9006,901A,,,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,900F,9029,,,,,,,,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,9010,902A,,,,,,,,Fast;,
+SearchFwd,Search forward,Button,,9014,902E,,,,,,,,,
+Cue,Cue,Button,,9015,902F,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9016,9030,,,,900F,9023,,,Fast;,
+Sync,Sync,Button,,9017,9031,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9018,9032,,,,9010,9024,,,,
+Load,Load selected track,Button,,9019,9033,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B036,B03B,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B037,B03C,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B038,B03D,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B039,B03E,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B03A,,,,,,,,,,Fast;,
+SearchRev,Search back,Button,,9013,902D,,,,,,,,,
+BrowseUp,Browse up,Button,9036,,,,,,,,,,,
+BrowseDown,Browse down,Button,9037,,,,,,,,,,,

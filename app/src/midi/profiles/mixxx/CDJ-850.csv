@@ -1,0 +1,20 @@
+@file,1,CDJ-850
+# Converted by recordbox from the Mixxx mapping "Pioneer CDJ-850.midi.xml" (Pioneer CDJ-850).
+# Mixxx mapping authors: Ilkka Tuohela <hile@iki.fi>. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 26 other script bindings (jog wheels, shift layers, LED scripts).
+
+SearchRev,Search back,Button,,9003,9103,,,,,,,,,
+Sync,Sync,Button,,900A,910A,,,,,,,,,
+Cue,Cue,Button,,9001,9101,,,,,,,,Fast;,
+SearchFwd,Search forward,Button,,9002,9102,,,,,,,,,
+MasterTempo,Key lock,Button,,9011,9111,,,,,,,,,
+LoopDouble,Loop x2,Button,,900B,910B,,,,,,,,Fast;,
+LoopHalf,Loop 1/2,Button,,900C,910C,,,,,,,,Fast;,
+LoopIn,Loop in,Button,,9006,9106,,,,,,,,Fast;,
+LoopOut,Loop out,Button,,9007,9107,,,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9000,9100,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B01E,B11E,,,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9008,9108,,,,,,,,Fast;,
+BrowseDown,Browse down,Button,9004,,,,,,,,,,,
+BrowseUp,Browse up,Button,9005,,,,,,,,,,,

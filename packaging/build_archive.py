@@ -559,6 +559,12 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         write_file(resources / "Inter-NOTICE.txt", (source_root / "app/assets/fonts/README.txt").read_bytes())
         write_file(resources / "Inter-OFL.txt", (source_root / "packaging/Inter-OFL.txt").read_bytes())
         bundle_mp3_sources(source_root, resources / "runtime-notices/LAME", source_commit.lower())
+        # Controller profiles converted from Mixxx are compiled into the executable, so every
+        # archive carries their GPL text and attributions.
+        mixxx = source_root / "app/src/midi/profiles/mixxx"
+        for name in ("NOTICE.md", "GPL-2.0.txt"):
+            if (mixxx / name).is_file():
+                write_file(resources / "runtime-notices/Mixxx-controller-profiles" / name, (mixxx / name).read_bytes())
         for index, notice in enumerate(runtime_notices or [], 1):
             if not notice.is_file() or not re.fullmatch(r"[A-Za-z0-9_.+-]+", notice.name):
                 raise PackageError(f"Invalid runtime notice: {notice}")

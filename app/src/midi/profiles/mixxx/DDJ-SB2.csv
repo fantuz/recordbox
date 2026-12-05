@@ -1,0 +1,21 @@
+@file,1,DDJ-SB2
+# Converted by recordbox from the Mixxx mapping "Pioneer-DDJ-SB2.midi.xml" (Pioneer DDJ-SB2).
+# Mixxx mapping authors: Be, Michael Stahl (DG3NEC). Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 72. Not converted: 280 other script bindings (jog wheels, shift layers, LED scripts).
+
+PlayPause,Play / pause,Button,,900B,910B,920B,930B,,,,,,Fast;,
+Cue,Cue,Button,,900C,910C,920C,930C,,,,,,Fast;,
+Sync,Sync,Button,,9058,9158,9258,9358,,,,,,,
+TempoSlider,Tempo,KnobSlider,,B000,B100,B200,B300,,,,,,Fast;,
+Slip,Slip,Button,,904E,914E,924E,934E,,,,,,,
+MasterTempo,Key lock,Button,,901A,911A,921A,931A,,,,,,,
+CrossFader,Crossfader,KnobSliderHiRes,B61F,,,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9054,9154,9254,9354,,,,,,,
+HeadphonesMix,Headphones mix,KnobSliderHiRes,B605,,,,,,,,,,,
+Load,Load selected track,Button,,9646,9647,9648,9649,,,,,,,
+LoopIn,Loop in,Button,,9720,9820,9920,9A20,,,,,,Fast;,
+LoopOut,Loop out,Button,,9721,9821,9921,9A21,,,,,,Fast;,
+ReloopExit,Reloop / exit,Button,,9713,9813,9913,9A13,,,,,,Fast;,
+LoopHalf,Loop 1/2,Button,,9723,9823,9923,9A23,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,972B,982B,992B,9A2B,,,,,,Fast;,

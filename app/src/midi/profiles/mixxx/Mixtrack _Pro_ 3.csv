@@ -1,0 +1,17 @@
+@file,1,Mixtrack (Pro) 3
+# Converted by recordbox from the Mixxx mapping "Numark-Mixtrack-3.midi.xml" (Numark Mixtrack (Pro) 3).
+# Mixxx mapping authors: Stéphane Morin. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 14. Not converted: 74 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B007,,,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B105,B205,,,,,,,,Fast;,
+MasterLevel,Master level,KnobSlider,B00A,,,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,B009,,,,,,,,,,,
+HeadphonesVolume,Headphones volume,KnobSlider,B008,,,,,,,,,,,
+Load,Load selected track,Button,,9010,9011,,,,,,,,,
+HeadphoneCue,Headphones cue,Button,,900E,900F,,,,,,,,,
+PlayPause,Play / pause,Button,,9101,9201,,,,,,,,Fast;,
+Cue,Cue,Button,,9103,9203,,,,,,,,Fast;,
+Sync,Sync,Button,,9102,9202,,,,,,,,,
+LoopHalf,Loop 1/2,Button,,9116,9216,,,,,,,,Fast;,

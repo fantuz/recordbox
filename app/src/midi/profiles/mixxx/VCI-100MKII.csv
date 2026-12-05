@@ -1,0 +1,29 @@
+@file,1,VCI-100MKII
+# Converted by recordbox from the Mixxx mapping "Vestax VCI-100MKII.midi.xml" (Vestax VCI-100MKII).
+# Mixxx mapping authors: Takeshi Soejima. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 4. Not converted: 88 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSliderHiRes,B410,,,,,,,,,,Fast;,
+HeadphonesVolume,Headphones volume,KnobSlider,B412,,,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,B413,,,,,,,,,,,
+MasterLevel,Master level,KnobSlider,B414,,,,,,,,,,,
+Forward,Open / enter,Button,9436,,,,,,,,,,,
+ChannelFader,Channel fader,KnobSliderHiRes,,B01C,B116,B21C,B316,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B011,B114,B211,B314,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B012,B11C,B212,B31C,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B013,B113,B213,B313,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B015,B115,B215,B315,,,,,,Fast;,
+PlayPause,Play / pause,Button,,9022,9122,9222,9322,,9022,9122,9222,9322,Fast;,
+Reverse,Reverse,Button,,9042,9142,9242,9342,,,,,,,
+Cue,Cue,Button,,9023,9123,9223,9323,,9023,9123,9223,9323,Fast;,
+PAD1_HotCue,Hot cue 1,Pad,,902A,912A,922A,932A,,902A,912A,922A,932A,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,904A,914A,924A,934A,,,,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,902B,912B,922B,932B,,902B,912B,922B,932B,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,904B,914B,924B,934B,,,,,,Fast;,
+Sync,Sync,Button,,9024,9124,9224,9324,,9024,9124,9224,9324,,
+MasterTempo,Key lock,Button,,902D,912D,922D,932D,,,,,,,
+Quantize,Quantize,Button,,904D,914D,924D,934D,,,,,,,
+ReloopExit,Reloop / exit,Button,,9046,9153,9246,9353,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,9036,9136,9236,9336,,9036,9136,9236,9336,,
+Slip,Slip,Button,,9039,9139,9239,9339,,9039,9139,9239,9339,,

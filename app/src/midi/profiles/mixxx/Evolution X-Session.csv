@@ -1,0 +1,19 @@
+@file,1,Evolution X-Session
+# Converted by recordbox from the Mixxx mapping "Evolution_Xsession.midi.xml" (Evolution X-Session).
+# Mixxx mapping authors: Amias Channer. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 0. Not converted: 0 other script bindings (jog wheels, shift layers, LED scripts).
+
+CrossFader,Crossfader,KnobSlider,B00A,,,,,,,,,,Fast;,
+HeadphonesMix,Headphones mix,KnobSlider,B017,,,,,,,,,,,
+PlayPause,Play / pause,Button,,9046,9045,,,,,,,,Fast;,
+SearchRev,Search back,Button,,902E,9038,,,,,,,,,
+SearchFwd,Search forward,Button,,902B,9039,,,,,,,,,
+ChannelFader,Channel fader,KnobSlider,,B018,B010,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSlider,,B019,B011,,,,,,,,Fast;,
+HeadphoneCue,Headphones cue,Button,,902C,902D,,,,,,,,,
+Cue,Cue,Button,,903A,903B,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B01D,B015,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B01C,B014,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B01B,B013,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B01A,B012,,,,,,,,Fast;,

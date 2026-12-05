@@ -1,0 +1,64 @@
+"""The controller library manifest, its generated table and its files agree."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILES = ROOT / "app/src/midi/profiles"
+
+
+class ControllerLibraryTests(unittest.TestCase):
+    def setUp(self):
+        self.manifest = json.loads((PROFILES / "library.json").read_text(encoding="utf-8"))["profiles"]
+
+    def test_entries_have_files_headers_labels_and_licences(self):
+        seen_labels = {}
+        for p in self.manifest:
+            with self.subTest(model=p["model"]):
+                data = (PROFILES / p["file"]).read_bytes().decode("utf-8")
+                self.assertTrue(data.startswith(f"@file,1,{p['model']}\r\n"))
+                self.assertIn(p["licence"], {"MIT", "GPL-2.0-or-later"})
+                self.assertTrue(p["source"] and p["tip"])
+                # A template claims no port name; every other profile claims at least one.
+                self.assertEqual(bool(p["labels"]), not p.get("template"))
+                if p["licence"].startswith("GPL"):
+                    self.assertTrue(p["file"].startswith("mixxx/"))
+                    self.assertIn("GNU General Public License", data)
+                for label in p["labels"]:
+                    self.assertNotIn(label.lower(), seen_labels, f"{label} is claimed twice")
+                    seen_labels[label.lower()] = p["model"]
+
+    def test_generic_surfaces_are_templates_only(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        import mixxx_import
+        templates = {p["model"] for p in self.manifest if p.get("template")}
+        self.assertTrue(templates)
+        for p in self.manifest:
+            if mixxx_import.GENERIC.search(p["source"]) or mixxx_import.GENERIC.search(p["model"]):
+                self.assertIn(p["model"], templates, "a generic surface would claim ports automatically")
+
+    def test_gpl_profiles_carry_their_notice_and_licence_text(self):
+        mixxx = PROFILES / "mixxx"
+        notice = (mixxx / "NOTICE.md").read_text(encoding="utf-8")
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", (mixxx / "GPL-2.0.txt").read_text(encoding="utf-8"))
+        for p in self.manifest:
+            if p["licence"].startswith("GPL"):
+                self.assertIn(f"| {p['model']} |", notice)
+        listed = {p["file"] for p in self.manifest}
+        for csv in mixxx.glob("*.csv"):
+            self.assertIn(f"mixxx/{csv.name}", listed, f"{csv.name} is not in library.json")
+
+    def test_generated_table_is_current(self):
+        before = (PROFILES / "library.rs").read_text(encoding="utf-8")
+        doc = (ROOT / "docs/CONTROLLER-LIBRARY.md").read_text(encoding="utf-8")
+        subprocess.run([sys.executable, str(ROOT / "tools/controllers/build_library.py")], check=True, capture_output=True)
+        self.assertEqual((PROFILES / "library.rs").read_text(encoding="utf-8"), before, "Run tools/controllers/build_library.py")
+        self.assertEqual((ROOT / "docs/CONTROLLER-LIBRARY.md").read_text(encoding="utf-8"), doc)
+        self.assertEqual(len(re.findall(r"LibraryProfile \{", before)) - 1, len(self.manifest))
+
+
+if __name__ == "__main__":
+    unittest.main()

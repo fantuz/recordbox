@@ -1,0 +1,35 @@
+@file,1,DJControl Jogvision
+# Converted by recordbox from the Mixxx mapping "Hercules_DJControl_Jogvision.midi.xml" (Hercules DJControl Jogvision).
+# Mixxx mapping authors: DJ Phatso for Hercules Technical Support. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 2. Not converted: 31 other script bindings (jog wheels, shift layers, LED scripts).
+
+PlayPause,Play / pause,Button,,9032,9132,,,,9032,9132,,,Fast;,
+Cue,Cue,Button,,9031,9131,,,,9031,9131,,,Fast;,
+Sync,Sync,Button,,9030,9130,,,,9030,9130,,,,
+HeadphoneCue,Headphones cue,Button,,9033,9133,,,,9033,9133,,,,
+MasterTempo,Key lock,Button,,9034,9134,,,,9034,9134,,,,
+Slip,Slip,Button,,9039,9139,,,,9039,9139,,,,
+PAD1_HotCue,Hot cue 1,Pad,,9010,9110,,,,9010,9110,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,9011,9111,,,,9011,9111,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,9012,9112,,,,9012,9112,,,Fast;,
+PAD4_HotCue,Hot cue 4,Pad,,9013,9113,,,,9013,9113,,,Fast;,
+PAD5_HotCue,Hot cue 5,Pad,,9014,9114,,,,9014,9114,,,Fast;,
+PAD6_HotCue,Hot cue 6,Pad,,9015,9115,,,,9015,9115,,,Fast;,
+PAD7_HotCue,Hot cue 7,Pad,,9016,9116,,,,9016,9116,,,Fast;,
+PAD8_HotCue,Hot cue 8,Pad,,9017,9117,,,,9017,9117,,,Fast;,
+PAD1_HotCue+Shift,Delete hot cue 1,Pad,,9018,9118,,,,,,,,Fast;,
+PAD2_HotCue+Shift,Delete hot cue 2,Pad,,9019,9119,,,,,,,,Fast;,
+PAD3_HotCue+Shift,Delete hot cue 3,Pad,,901A,911A,,,,,,,,Fast;,
+PAD4_HotCue+Shift,Delete hot cue 4,Pad,,901B,911B,,,,,,,,Fast;,
+PAD5_HotCue+Shift,Delete hot cue 5,Pad,,901C,911C,,,,,,,,Fast;,
+PAD6_HotCue+Shift,Delete hot cue 6,Pad,,901D,911D,,,,,,,,Fast;,
+PAD7_HotCue+Shift,Delete hot cue 7,Pad,,901E,911E,,,,,,,,Fast;,
+PAD8_HotCue+Shift,Delete hot cue 8,Pad,,901F,911F,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,B000,,,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B001,B101,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B005,B105,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B004,B104,,,,,,,,Fast;,
+EQHigh,High EQ,KnobSlider,,B003,B103,,,,,,,,Fast;,
+Gain,Gain,KnobSlider,,B04F,B14F,,,,,,,,Fast;,
+TempoSlider,Tempo,KnobSliderHiRes,,B002,B102,,,,,,,,Fast;,

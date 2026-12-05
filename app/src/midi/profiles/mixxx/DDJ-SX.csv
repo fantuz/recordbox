@@ -1,0 +1,18 @@
+@file,1,DDJ-SX
+# Converted by recordbox from the Mixxx mapping "Pioneer DDJ-SX.midi.xml" (Pioneer DDJ-SX).
+# Mixxx mapping authors: Maximilian Beiersdorfer, DJMaxergy. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
+# GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
+# Script bindings mapped by their component name: 48. Not converted: 597 other script bindings (jog wheels, shift layers, LED scripts).
+
+Load,Load selected track,Button,,9646,9647,9648,9649,,,,,,,
+HeadphoneCue,Headphones cue,Button,,9054,9154,9254,9354,,,,,,,
+PlayPause,Play / pause,Button,,900B,910B,920B,930B,,,,,,Fast;,
+Cue,Cue,Button,,900C,910C,920C,930C,,,,,,Fast;,
+MasterTempo,Key lock,Button,,901A,911A,921A,931A,,,,,,,
+LoopHalf,Loop 1/2,Button,,9012,9112,9212,9312,,,,,,Fast;,
+LoopDouble,Loop x2,Button,,9013,9113,9213,9313,,,,,,Fast;,
+LoopIn,Loop in,Button,,9010,9110,9210,9310,,,,,,Fast;,
+LoopOut,Loop out,Button,,9011,9111,9211,9311,,,,,,Fast;,
+Quantize,Quantize,Button,,905C,915C,925C,935C,,,,,,,
+Sync,Sync,Button,,9058,9158,9258,9358,,,,,,,
+Slip,Slip,Button,,9040,9140,9240,9340,,,,,,,

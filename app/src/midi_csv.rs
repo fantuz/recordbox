@@ -534,10 +534,17 @@ pub(crate) fn alsa_endpoint(name: &str) -> Option<(&str, &str, u16, u16)> {
     Some((client, port, client_id.parse().ok()?, port_id.parse().ok()?))
 }
 
+/// The profile library: Mixxx conversions and profiles authored from vendor MIDI documents,
+/// generated from `midi/profiles/library.json` by `tools/controllers/build_library.py`.
+#[path = "midi/profiles/library.rs"]
+mod library;
+
 /// The built-in, connection-only profiles. Only a positively identified primary input
 /// can be used to try a profile or resolve a model-level Windows mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrialProfile {
+    /// An entry of the profile library, by index.
+    Library(u16),
     Ddj200,
     Ddj400,
     Ddj800,
@@ -552,10 +559,40 @@ pub enum TrialProfile {
 }
 
 impl TrialProfile {
+    /// The hand-made profiles, which have their own tests and controller-specific code.
     pub(crate) const ALL: [Self; 11] = [Self::Ddj200, Self::Ddj400, Self::Ddj800, Self::Ddj1000, Self::Rx3, Self::OpusQuad, Self::Grv6, Self::ConsoleRmx, Self::InstinctP8, Self::Inpulse200, Self::MixtrackProFx];
 
-    pub fn model(self) -> &'static str {
+    /// Every built-in profile: the hand-made ones first, then the library.
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().chain((0..library::LIBRARY.len() as u16).map(Self::Library))
+    }
+
+    /// Templates for general-purpose controllers. They claim no port name; the MIDI window
+    /// applies one to a connection when asked.
+    pub(crate) fn templates() -> impl Iterator<Item = Self> {
+        Self::all().filter(|p| p.is_template())
+    }
+
+    pub(crate) fn is_template(self) -> bool {
+        self.library().is_some_and(|p| p.template)
+    }
+
+    fn library(self) -> Option<&'static library::LibraryProfile> {
         match self {
+            Self::Library(index) => library::LIBRARY.get(usize::from(index)),
+            _ => None,
+        }
+    }
+
+    /// Where a library profile comes from and its licence, for Controller setup and reports.
+    pub fn provenance(self) -> Option<(&'static str, &'static str)> {
+        self.library().map(|p| (p.source, p.licence))
+    }
+
+    pub fn model(self) -> &'static str {
+        if let Some(profile) = self.library() { return profile.model; }
+        match self {
+            Self::Library(_) => "",
             Self::Ddj200 => "DDJ-200",
             Self::Ddj400 => "DDJ-400",
             Self::Ddj800 => "DDJ-800",
@@ -572,6 +609,7 @@ impl TrialProfile {
 
     pub(crate) fn csv(self) -> &'static [u8] {
         match self {
+            Self::Library(_) => self.library().map_or(&[][..], |p| p.csv),
             Self::Ddj200 => include_bytes!("midi/profiles/DDJ-200.csv"),
             Self::Ddj400 => include_bytes!("midi/profiles/DDJ-400.csv"),
             Self::Ddj800 => include_bytes!("midi/profiles/DDJ-800.csv"),
@@ -588,6 +626,7 @@ impl TrialProfile {
 
     pub(crate) fn setup_tip(self) -> &'static str {
         match self {
+            Self::Library(_) => self.library().map_or("", |p| p.tip),
             Self::Ddj200 => "Connect the DDJ-200 by USB for two-deck MIDI control. Choose the audio output in Preferences.",
             Self::Ddj400 => "Connect the DDJ-400 by USB and use its MIDI controller mode for DJ software.",
             Self::Ddj800 | Self::Ddj1000 => "Close AlphaTheta rekordbox to enter general MIDI mode. Utilities can force this mode with SLIP REVERSE lit. Select the connected USB input and a four-deck PERFORMANCE layout for all layers.",
@@ -612,6 +651,9 @@ impl TrialProfile {
     }
 
     fn primary_label(self, name: &str) -> bool {
+        if let Some(profile) = self.library() {
+            return profile.labels.iter().any(|label| name.eq_ignore_ascii_case(label));
+        }
         name.eq_ignore_ascii_case(self.model())
             || self.branded_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
             || self == Self::OpusQuad && name.eq_ignore_ascii_case("OPUS-QUAD MIDI")
@@ -619,6 +661,27 @@ impl TrialProfile {
             || self == Self::ConsoleRmx && ["DJ Console Rmx MIDI", "Hercules DJ Console Rmx MIDI"].iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::MixtrackProFx && ["Mixtrack Pro FX MIDI 1", "Numark Mixtrack Pro FX MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn templates_claim_no_port_and_load() {
+    let templates: Vec<_> = TrialProfile::templates().collect();
+    assert!(!templates.is_empty());
+    for profile in templates {
+        let model = profile.model();
+        assert!(library_labels(profile).is_empty(), "{model}");
+        for name in [model.to_owned(), format!("MIDIIN ({model})"), format!("{model}:{model} MIDI 1 24:0")] {
+            assert_ne!(trial_profile(&name), Some(profile), "{name} selected a template automatically");
+        }
+        let map = crate::midi_map::MidiMap::load(model, Some(profile.csv()), None).unwrap_or_else(|()| panic!("{model}"));
+        assert!(map.rejected == 0 && map.live_inputs().count() >= 6, "{model}");
+    }
+}
+
+/// The MIDI port names a library profile claims (empty for the hand-made profiles).
+pub(crate) fn library_labels(profile: TrialProfile) -> &'static [&'static str] {
+    profile.library().map_or(&[], |p| p.labels)
 }
 
 fn win_primary_label(name: &str) -> Option<&str> {
@@ -658,7 +721,8 @@ fn hercules_primary_model_headers_and_output_claims_stay_with_their_endpoint() {
         }
     }
     for sibling in ["DJ Control Instinct", "DJControl Instinct", "DJControl Inpulse 300", "DJControl Inpulse 200 MK2"] {
-        assert!(trial_profile(sibling).is_none(), "{sibling}");
+        // A sibling may have its own library profile, never a hand-made one of another model.
+        assert!(!trial_profile(sibling).is_some_and(|p| TrialProfile::ALL.contains(&p)), "{sibling}");
     }
 }
 
@@ -681,7 +745,7 @@ fn original_rmx_matches_the_named_primary_endpoint_only() {
         "Hercules:Hercules DJ Console Rmx 24:0", "DJ Console Rmx:DJ Console Rmx MIDI 1 24:1",
         "DJ Console Rmx:MIDI 2 24:0",
     ] {
-        assert_eq!(trial_profile(name), None, "{name}");
+        assert_ne!(trial_profile(name), Some(profile), "{name}");
         assert!(!factory_matches(name, model), "{name}");
         assert!(!factory_matches(name, "Hercules DJ Console Rmx"), "{name}");
     }
@@ -722,14 +786,14 @@ fn mixtrack_pro_fx_matches_only_its_primary_input() {
         "Mixtrack:Mixtrack Pro FX 24:0",
         "Numark:Numark Mixtrack Pro FX 24:0",
     ] {
-        assert_eq!(trial_profile(name), None, "{name}");
+        assert_ne!(trial_profile(name), Some(profile), "{name}");
         assert!(!factory_matches(name, model), "{name}");
         assert!(!factory_matches(name, brand), "{name}");
     }
 }
 
 pub fn trial_profile(name: &str) -> Option<TrialProfile> {
-    TrialProfile::ALL.into_iter().find(|profile| {
+    TrialProfile::all().find(|profile| {
         let wrapper = win_primary_label(name).is_some_and(|label| profile.primary_label(label));
         profile.primary_label(name) || wrapper || alsa_endpoint(name).is_some_and(|(client, port, _, id)| {
             let suffix = port.len().saturating_sub(" MIDI 1".len());
@@ -874,7 +938,7 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
     // A secondary ALSA endpoint can have an exact, port-specific file. It must
     // never inherit a primary-port factory map, including for built-in families.
     if let Some((client, _, _, _)) = alsa_endpoint(port) {
-        let known = import_family(client).is_some() || TrialProfile::ALL.iter().any(|profile| profile.primary_label(client));
+        let known = import_family(client).is_some() || TrialProfile::all().any(|profile| profile.primary_label(client));
         if known && trial_profile(port).is_none() { return names; }
     }
     if let Some(profile) = trial_profile(port) {
