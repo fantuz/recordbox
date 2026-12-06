@@ -20,14 +20,8 @@
 use crate::fx_lfo::Sf;
 
 const EPS: f32 = 1.1920929e-7;
-/// The highest rate the lines are made for (as `crate::fx`).
-const MAX_RATE: usize = 48000;
-/// `ReverseEchoCore` / `PitchReverseEchoCore`'s longest delay (`AbstractEchoCore` 4000 ms).
+/// Longest reverse and forward echo delay in milliseconds.
 pub const MAX_MS: f32 = 4000.0;
-/// `ReverseDelayModule`'s ring (mono frames): `RingBuffer(4 x frames(max) + 10000)` keeps half.
-const REV_CAP: usize = 2 * 4 * MAX_RATE + 5000;
-/// `DelayModule`'s ring: `RingBuffer(2 x frames(max) + 5000)`, half of it.
-const DM_CAP: usize = 4 * MAX_RATE + 2500;
 /// The longest block (the audio buffers are at most this long).
 const BLOCK_CAP: usize = 8192;
 /// The most restarts one call can hold (a delay is at least 6.6 ms).
@@ -39,10 +33,9 @@ fn frames_of(ms: f32, rate: f32) -> i32 {
     ((ms * 0.001) * rate) as i32
 }
 
-/// The fixed-size delay lines hold four seconds at 48 kHz. At higher output rates
-/// keep the requested delay inside the ring so a long tap cannot wrap onto a newer one.
-pub(crate) fn max_line_ms(rate: f32) -> f32 {
-    MAX_MS * (MAX_RATE as f32 / rate).min(1.0)
+/// Convert usable frames to milliseconds without letting a tap wrap to newer input.
+pub(crate) fn max_line_ms(rate: f32, usable_frames: usize) -> f32 {
+    MAX_MS.min(usable_frames as f32 * 1000.0 / rate.max(1.0))
 }
 
 /// `SignalGate` states (`getState` 0x102979664) on its `SmoothFloat` (0 closed, 1 open).
@@ -100,14 +93,18 @@ pub struct RevLine {
 }
 
 impl RevLine {
-    fn new() -> RevLine {
-        RevLine { buf: vec![0.0; REV_CAP], valid: 0, size: REV_CAP as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, jump: false, gate: new_gate(48000.0), ready: false, full: false, written: 0, count: 0 }
+    #[cfg(test)]
+    fn new() -> RevLine { Self::try_new_at(48_000).expect("FX storage") }
+
+    fn try_new_at(rate: usize) -> Option<RevLine> {
+        let capacity = 8 * rate + 5000;
+        Some(RevLine { buf: crate::fx::try_fx_buffer(capacity)?, valid: 0, size: capacity as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, jump: false, gate: new_gate(48000.0), ready: false, full: false, written: 0, count: 0 })
     }
 
     /// The constructor's state at `rate` (`ReverseDelayModule(rate, block, 4000)`), then `reset`.
     fn setup(&mut self, rate: f32) {
         self.rate = rate;
-        self.size = ((2 * frames_of(MAX_MS, rate) + 5000) as i64).clamp(16, REV_CAP as i64);
+        self.size = ((2 * frames_of(MAX_MS, rate) + 5000) as i64).clamp(16, self.buf.len() as i64);
         self.ms = 50.0;
         self.frames = (rate * 0.05) as i32;
         self.p_ms = self.ms;
@@ -149,7 +146,7 @@ impl RevLine {
         if lo >= ms {
             return;
         }
-        let v = ms.max(lo).min(max_line_ms(self.rate));
+        let v = ms.max(lo).min(max_line_ms(self.rate, (self.size as usize).saturating_sub(5000) / 2));
         if smooth {
             let cur = if self.pend { self.p_ms } else { self.ms };
             if (v - cur).abs() >= EPS {
@@ -201,7 +198,7 @@ impl RevLine {
     /// `read` 0x102991e78: `out.len()` frames backwards through the gate; `block` is the
     /// audio buffer's length (`processSampleNum`).
     fn read(&mut self, out: &mut [f32], block: i32) {
-        let full_frames = frames_of(max_line_ms(self.rate), self.rate);
+        let full_frames = frames_of(max_line_ms(self.rate, (self.size as usize).saturating_sub(5000) / 2), self.rate);
         let mut o = 0usize;
         let mut left = out.len() as i32;
         while left > 0 {
@@ -278,13 +275,17 @@ pub struct DLine {
 }
 
 impl DLine {
-    pub(crate) fn new() -> DLine {
-        DLine { buf: vec![0.0; DM_CAP], valid: 0, size: DM_CAP as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, gate: new_gate(48000.0), ready: false, full: false, written: 0 }
+    #[cfg(test)]
+    pub(crate) fn new() -> DLine { Self::try_new_at(48_000).expect("FX storage") }
+
+    pub(crate) fn try_new_at(rate: usize) -> Option<DLine> {
+        let capacity = 4 * rate + 2500;
+        Some(DLine { buf: crate::fx::try_fx_buffer(capacity)?, valid: 0, size: capacity as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, gate: new_gate(48000.0), ready: false, full: false, written: 0 })
     }
 
     pub(crate) fn setup(&mut self, rate: f32) {
         self.rate = rate;
-        self.size = ((frames_of(MAX_MS, rate) + 2500) as i64).clamp(16, DM_CAP as i64);
+        self.size = ((frames_of(MAX_MS, rate) + 2500) as i64).clamp(16, self.buf.len() as i64);
         self.ms = 50.0;
         self.frames = (rate * 0.05) as i32;
         self.p_ms = self.ms;
@@ -323,7 +324,7 @@ impl DLine {
         if !(ms > 0.0 && (ms < MAX_MS || (ms - MAX_MS).abs() < EPS)) {
             return;
         }
-        let v = ms.max(0.0).min(max_line_ms(self.rate));
+        let v = ms.max(0.0).min(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)));
         if smooth {
             let cur = if self.pend { self.p_ms } else { self.ms };
             if (v - cur).abs() >= EPS {
@@ -352,7 +353,7 @@ impl DLine {
     /// `read` 0x10298ff44: `out.len()` frames through the gate.
     pub(crate) fn read(&mut self, out: &mut [f32]) {
         let a3 = out.len() as i32;
-        let full_frames = frames_of(max_line_ms(self.rate), self.rate);
+        let full_frames = frames_of(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)), self.rate);
         let mut left = a3;
         let mut o = 0usize;
         while left > 0 {
@@ -458,12 +459,15 @@ pub struct RevFx {
 }
 
 impl RevFx {
-    pub fn new() -> Box<RevFx> {
+    #[cfg(test)]
+    pub fn new() -> Box<RevFx> { Self::try_new_at(48_000).expect("FX storage") }
+
+    pub fn try_new_at(rate: usize) -> Option<Box<RevFx>> {
         let mut f = Box::new(RevFx {
             mode: RevMode::Plain,
             rate: 48000.0,
-            rev: [RevLine::new(), RevLine::new()],
-            echo: [DLine::new(), DLine::new()],
+            rev: [RevLine::try_new_at(rate)?, RevLine::try_new_at(rate)?],
+            echo: [DLine::try_new_at(rate)?, DLine::try_new_at(rate)?],
             fb: [Sf::new(48000.0); 2],
             ps: crate::fx_core::PitchShifter::new(48000.0),
             play: [false; 2],
@@ -480,7 +484,7 @@ impl RevFx {
             len: [0; 2],
         });
         f.setup(RevMode::Plain, 48000.0);
-        f
+        Some(f)
     }
 
     /// Made as `mode` at `rate` (the constructor), then `reset` (`onCalledMakeSelected`).
@@ -891,6 +895,20 @@ mod tests {
             assert_eq!(reverse.frames, 192000);
             assert!(i64::from(forward.frames) < forward.size);
             assert!(2 * i64::from(reverse.frames) < reverse.size);
+        }
+    }
+
+    #[test]
+    fn allocated_forward_and_reverse_lines_retain_full_time() {
+        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            let mut forward = DLine::try_new_at(rate).unwrap();
+            let mut reverse = RevLine::try_new_at(rate).unwrap();
+            forward.setup(rate as f32);
+            reverse.setup(rate as f32);
+            forward.set_delay(4000.0, false);
+            reverse.set_delay(4000.0, false);
+            assert_eq!(forward.frames, 4 * rate as i32);
+            assert_eq!(reverse.frames, 4 * rate as i32);
         }
     }
 

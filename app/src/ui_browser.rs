@@ -490,7 +490,7 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, "Reading the AlphaTheta Rekordbox library…", rb(11.5), TEXT.c());
     } else if mid.width() > 0.0 {
         let path = app.db.active_library_path();
-        p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, format!("Active recordbox library · {path}"), rb(11.5), DIM.c());
+        p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, "Active recordbox library", rb(11.5), DIM.c());
         if app.prefs.tooltips {
             ui.interact(mid, ui.id().with("active_library_path"), Sense::hover()).on_hover_text(format!("Active recordbox collection\n{path}\nUse the sync arrows to review the AlphaTheta source."));
         }
@@ -1889,6 +1889,29 @@ pub fn col_width(app: &App, c: Col) -> f32 {
     app.prefs.widths.get(c.key_str()).copied().unwrap_or(c.width())
 }
 
+/// Fit the default layout without mutating preferences or stealing space from pinned columns.
+fn fit_track_widths(preferred: &[f32], minimum: &[f32], available: f32) -> Vec<f32> {
+    let min_total = minimum.iter().sum::<f32>();
+    let preferred_total = preferred.iter().sum::<f32>();
+    let scale = ((available - min_total) / (preferred_total - min_total).max(1.0)).clamp(0.0, 1.0);
+    preferred.iter().zip(minimum).map(|(&want, &min)| min + (want - min) * scale).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn stock_track_widths_fit_laptop_and_preserve_manual_widths() {
+    let preferred = [90.0, 141.0, 80.0, 128.0, 128.0, 128.0, 128.0, 80.0, 90.0, 80.0, 128.0, 82.0];
+    let min = [90.0, 68.0, 36.0, 120.0, 80.0, 58.0, 58.0, 55.0, 90.0, 55.0, 46.0, 82.0];
+    for room in [870.0, 1040.0, 1600.0] {
+        let fitted = fit_track_widths(&preferred, &min, room);
+        assert!(fitted.iter().sum::<f32>() <= room + 0.01);
+        assert_eq!(fitted[0], 90.0);
+        assert!(fitted.iter().zip(min).all(|(&width, bound)| width >= bound));
+    }
+    assert_eq!(fit_track_widths(&preferred, &min, 680.0), min);
+    assert_eq!(fit_track_widths(&[90.0, 400.0], &[90.0, 400.0], 300.0), [90.0, 400.0]);
+}
+
 pub fn view_title(app: &App) -> String {
     match &app.view {
         View::Collection => "Collection".into(),
@@ -2107,9 +2130,21 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
     let cols = app.prefs.columns.clone();
     let mut all_cols = vec![Col::Status];
     all_cols.extend(cols.iter().copied().filter(|c| *c != Col::Status));
-    let total_w: f32 = all_cols.iter().map(|c| col_width(app, *c)).sum::<f32>() + 12.0;
+    let preferred: Vec<f32> = all_cols.iter().map(|c| col_width(app, *c)).collect();
+    // A manually sized column remains the user's size. Only stock widths participate.
+    let minimum: Vec<f32> = all_cols.iter().zip(&preferred).map(|(c, &w)| {
+        if app.prefs.widths.contains_key(c.key_str()) { return w; }
+        w.min(match c {
+            Col::Preview => 68.0, Col::Artwork => 36.0, Col::Title => 120.0,
+            Col::Artist => 80.0, Col::Album | Col::Genre => 58.0,
+            Col::Bpm | Col::Time => 55.0, Col::Key => 46.0, _ => w,
+        })
+    }).collect();
+    let effective = fit_track_widths(&preferred, &minimum, (area.width() - 12.0).max(0.0));
+    let col_width = |_: &App, c: Col| all_cols.iter().position(|&col| col == c).map_or_else(|| c.width(), |i| effective[i]);
+    let total_w: f32 = effective.iter().sum::<f32>() + 12.0;
     let manual = app.is_manual_playlist();
-    egui::ScrollArea::horizontal().id_salt("hscroll").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(&mut aui, |ui| {
+    egui::ScrollArea::horizontal().id_salt("hscroll").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(&mut aui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let w = total_w.max(ui.available_width());
         // header: 13.5 pt, #1E1E1E, white 11 pt labels, sort column in blue with an arrow
@@ -2214,7 +2249,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             if h.dragged() {
-                let nw = (cw + h.drag_delta().x).clamp(24.0, 800.0);
+                let nw = (cw + ui.input(|i| i.pointer.delta().x)).clamp(24.0, 800.0);
                 app.prefs.widths.insert(c.key(), nw);
             }
             crate::ui_feel::column_guide(ui, cr.max.x - 0.5, cr.min.y, area.max.y, crate::ui_feel::hot(&h));
@@ -2692,7 +2727,18 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
     let col = if t.missing { CAUTION_TX } else { TEXT.c() };
     let txt = |s: String| {
         let right = c.right_aligned();
-        p.text(text_pos(right), if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, s, font.clone(), col);
+        let wrap = egui::text::TextWrapping {
+            max_width: (r.width() - 10.0).max(1.0), max_rows: 1, break_anywhere: true, ..Default::default()
+        };
+        let mut job = egui::text::LayoutJob::simple(s.clone(), font.clone(), col, wrap.max_width);
+        job.wrap = wrap;
+        let galley = p.layout_job(job);
+        if galley.elided && app.prefs.tooltips && ui.rect_contains_pointer(r) {
+            ui.interact(r, ui.id().with(("elided_track", t.id, c, row)), Sense::hover()).on_hover_text(s);
+        }
+        let anchor = if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+        let origin = anchor.anchor_size(text_pos(right), galley.size()).min;
+        p.galley(origin, galley, col);
     };
     match c {
         Col::Num => {
@@ -2812,10 +2858,6 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
             }
         }
         Col::Artwork => {
-            if t.artwork.is_empty() {
-                // No artwork: the top of the original's dim 49 pt disc.
-                ui.painter().with_clip_rect(Rect::from_min_max(r.min, pos2(r.max.x - 1.0, r.max.y))).circle_filled(pos2(r.center().x - 0.5, r.min.y + 26.5), 24.5, if row % 2 == 0 { gy(0x1E1E1E) } else { gy(0x242424) });
-            }
             if let Some(tex) = crate::ui_feel::list_artwork(app, &t.artwork) {
                 let tint = crate::ui_feel::art_tint(&t.artwork);
                 let cell = r.shrink2(vec2(0.0, 0.5));

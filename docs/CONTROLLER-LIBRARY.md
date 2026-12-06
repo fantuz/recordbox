@@ -1,5 +1,7 @@
 # Built-in controller library
 
+This library lists 87 profiles and templates, separate from the hand-made profiles below.
+
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
 Use a built-in test profile**). MIDI Learn changes are saved on top, as for any mapping.

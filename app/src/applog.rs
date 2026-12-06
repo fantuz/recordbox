@@ -34,6 +34,7 @@ struct Log {
     size: u64,
     synced: Instant,
     dirty: bool,
+    dropped: u64,
 }
 
 impl Log {
@@ -41,7 +42,7 @@ impl Log {
         std::fs::create_dir_all(dir)?;
         let file = OpenOptions::new().create(true).append(true).open(dir.join(FILE))?;
         let size = file.metadata()?.len();
-        Ok(Self { dir: dir.to_path_buf(), file, size, synced: Instant::now(), dirty: false })
+        Ok(Self { dir: dir.to_path_buf(), file, size, synced: Instant::now(), dirty: false, dropped: 0 })
     }
 
     fn write(&mut self, level: &str, message: &str) {
@@ -53,29 +54,46 @@ impl Log {
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
             &message[..end],
         );
-        if self.size.saturating_add(line.len() as u64) > MAX_BYTES {
+        let recovery = (self.dropped != 0).then(|| format!(
+            "{} WARN App log recovered after dropping {} entr{}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"), self.dropped,
+            if self.dropped == 1 { "y" } else { "ies" },
+        ));
+        let needed = line.len() + recovery.as_ref().map_or(0, String::len);
+        if self.size.saturating_add(needed as u64) > MAX_BYTES {
             if let Err(error) = self.rotate() {
-                eprintln!("Could not rotate the app log: {error}");
+                if self.dropped == 0 { eprintln!("Could not rotate the app log: {error}"); }
+                self.dropped = self.dropped.saturating_add(1);
                 return;
             }
-            // Another writer or an interrupted rotation can leave a nonempty replacement.
-            if self.size.saturating_add(line.len() as u64) > MAX_BYTES {
+            if self.size.saturating_add(needed as u64) > MAX_BYTES {
+                self.dropped = self.dropped.saturating_add(1);
                 return;
             }
         }
-        self.dirty = true;
-        match self.file.write_all(line.as_bytes()) {
-            Ok(()) => self.size += line.len() as u64,
-            // write_all can have written a prefix before erroring (e.g. disk full).
-            Err(error) => {
-                if let Ok(metadata) = self.file.metadata() {
-                    self.size = metadata.len();
-                }
-                eprintln!("Could not write the app log: {error}");
+        if let Some(summary) = recovery.as_ref() {
+            if !self.append(summary) {
+                self.dropped = self.dropped.saturating_add(1);
+                return;
             }
+            self.dropped = 0;
         }
+        if !self.append(&line) { self.dropped = self.dropped.saturating_add(1); }
         if level != "INFO" || self.synced.elapsed() >= SYNC_INTERVAL {
             let _ = self.sync();
+        }
+    }
+
+    fn append(&mut self, line: &str) -> bool {
+        self.dirty = true;
+        match self.file.write_all(line.as_bytes()) {
+            Ok(()) => { self.size += line.len() as u64; true }
+            Err(error) => {
+                // write_all can have written only a prefix (e.g. disk full).
+                if let Ok(metadata) = self.file.metadata() { self.size = metadata.len(); }
+                if self.dropped == 0 { eprintln!("Could not write the app log: {error}"); }
+                false
+            }
         }
     }
 
@@ -476,6 +494,8 @@ mod tests {
         std::fs::create_dir(&conflict).unwrap();
         assert!(log.rotate().is_err());
         log.write("WARN", "held while rotation is blocked");
+        log.write("INFO", "also dropped");
+        assert_eq!(log.dropped, 2);
         assert_eq!(log.size, MAX_BYTES);
         assert!(std::fs::read_to_string(dir.path().join(FILE))
             .unwrap()
@@ -483,9 +503,10 @@ mod tests {
 
         std::fs::remove_dir(conflict).unwrap();
         log.write("WARN", "second");
-        assert!(std::fs::read_to_string(dir.path().join(FILE))
-            .unwrap()
-            .ends_with(" WARN second\n"));
+        assert_eq!(log.dropped, 0);
+        let current = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(current.contains("WARN App log recovered after dropping 2 entries\n"));
+        assert!(current.ends_with(" WARN second\n"));
         assert!(std::fs::read_to_string(dir.path().join(Log::name(1)))
             .unwrap()
             .ends_with(" INFO first\n"));

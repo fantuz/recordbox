@@ -174,6 +174,16 @@ pub(crate) fn decode_for_analysis(path: &str, bytes: u64, cancelled: impl Fn() -
     decode_with_budget(path, mp3_timeline(), cancelled, DecodeLimit::Analysis(bytes))
 }
 
+#[test]
+fn oversized_track_packet_is_rejected_before_reserving_pcm() {
+    let mut samples = Vec::new();
+    let max = DecodeLimit::Whole.frames(192_000, 0);
+    assert_eq!(max, 134_217_728);
+    let error = DecodeLimit::Whole.packet(&mut samples, 192_000, 0, max + 1).unwrap_err();
+    assert!(error.to_string().contains("1 GiB decoded PCM limit"));
+    assert_eq!(samples.capacity(), 0);
+}
+
 #[derive(Clone, Copy)]
 enum DecodeLimit {
     Whole,
@@ -182,10 +192,13 @@ enum DecodeLimit {
     Analysis(u64),
 }
 
+/// One whole-track load may retain at most 1 GiB of interleaved stereo f32 PCM.
+const WHOLE_PCM_BYTES: usize = 1024 * 1024 * 1024;
+
 impl DecodeLimit {
     fn frames(self, sr: u32, trim: usize) -> usize {
         match self {
-            Self::Whole => isize::MAX as usize / 8,
+            Self::Whole => WHOLE_PCM_BYTES / (2 * std::mem::size_of::<f32>()),
             Self::Prefix(seconds) | Self::Optional(seconds) => {
                 // 256 MiB stereo PCM, even for unusually high source sample rates.
                 seconds.saturating_mul(sr as usize).min(32 * 1024 * 1024) + trim
@@ -205,7 +218,8 @@ impl DecodeLimit {
             match self {
                 Self::Analysis(_) => return Err(crate::analysis::AnalysisMemoryLimit.into()),
                 Self::Prefix(_) => {}
-                _ => anyhow::bail!("audio exceeds the optional decode limit"),
+                Self::Whole => anyhow::bail!("Track exceeds the 1 GiB decoded PCM limit; split it into shorter files before loading"),
+                Self::Optional(_) => anyhow::bail!("audio exceeds the optional decode limit"),
             }
         }
         let frames = frames.min(room);
@@ -347,9 +361,7 @@ fn append_decoded(
 ) -> Result<()> {
     let spec = *decoded.spec();
     let ch = spec.channels.count();
-    if !matches!(limit, DecodeLimit::Whole) {
-        anyhow::ensure!(ch != 0 && decoded.capacity().saturating_mul(ch) <= 8 * 1024 * 1024, "audio packet exceeds the decode limit");
-    }
+    anyhow::ensure!(ch != 0 && decoded.capacity().saturating_mul(ch) <= 8 * 1024 * 1024, "audio packet exceeds the decode limit");
     let frames = limit.packet(out, spec.rate, trim, decoded.frames().min(audio_remaining))?;
     if sbuf.as_ref().map(|b| b.capacity() < decoded.capacity() * ch).unwrap_or(true) {
         *sbuf = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));

@@ -61,11 +61,14 @@ fn gate(rate: f32, open: bool) -> Sf {
 }
 
 impl NoiseFx {
-    pub fn new(rate: f32) -> NoiseFx {
+    #[cfg(test)]
+    pub fn new(rate: f32) -> NoiseFx { Self::try_new(rate).expect("FX storage") }
+
+    pub fn try_new(rate: f32) -> Option<NoiseFx> {
         let mut n = NoiseFx::empty();
-        n.echo = Some(EchoCore::new());
+        n.echo = Some(EchoCore::try_new_at(rate as usize)?);
         n.setup(rate);
-        n
+        Some(n)
     }
 
     /// Without its echo line, for a slot that never runs.

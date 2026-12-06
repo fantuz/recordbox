@@ -274,7 +274,10 @@ pub struct Rmx4 {
 }
 
 impl Rmx4 {
-    pub fn new(four: bool) -> Rmx4 {
+    #[cfg(test)]
+    pub fn new(four: bool) -> Rmx4 { Self::try_new_at(four, 48_000).expect("FX storage") }
+
+    fn try_new_at(four: bool, rate: usize) -> Option<Rmx4> {
         let n = if four { 4 } else { 1 };
         let mut m = Rmx4 {
             four,
@@ -289,12 +292,12 @@ impl Rmx4 {
             g_in: new_gate(48000.0),
             g_fwd: new_gate(48000.0),
             g_rev: new_gate(48000.0),
-            fwd: (0..n).map(|_| EchoCore::new()).collect(),
-            rev_c: (0..if four { 4 } else { 0 }).map(|_| RevFx::new()).collect(),
+            fwd: (0..n).map(|_| EchoCore::try_new_at(rate)).collect::<Option<_>>()?,
+            rev_c: (0..if four { 4 } else { 0 }).map(|_| RevFx::try_new_at(rate)).collect::<Option<_>>()?,
             w: [0.0; 4],
         };
         m.setup(48000);
-        m
+        Some(m)
     }
 
     /// Each core's time (`fmaxf(fminf(beat x k, 4000), 10)`).
@@ -537,7 +540,10 @@ pub struct FxPlusEcho {
 
 impl FxPlusEcho {
     /// Made for single mode (`single`: the LFO and all eight cores) or multi mode.
-    pub fn new(single: bool) -> Box<FxPlusEcho> {
+    #[cfg(test)]
+    pub fn new(single: bool) -> Box<FxPlusEcho> { Self::try_new_at(single, 48_000).expect("FX storage") }
+
+    pub fn try_new_at(single: bool, rate: usize) -> Option<Box<FxPlusEcho>> {
         let mut f = Box::new(FxPlusEcho {
             kind: PlusKind::Bpf,
             single,
@@ -552,13 +558,13 @@ impl FxPlusEcho {
             piece: 15,
             dry: 1.0,
             wet: 0.0,
-            rmx: Rmx4::new(single),
+            rmx: Rmx4::try_new_at(single, rate)?,
             left: 0,
             pos: 0,
             plen: 0,
         });
         f.setup(PlusKind::Bpf, 48000.0);
-        f
+        Some(f)
     }
 
     pub fn kind(&self) -> PlusKind {

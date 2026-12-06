@@ -28,6 +28,9 @@ use crate::fx::{reverb_in_gain, reverb_rt60_ms, reverb_size, REVERB_AP_MS, REVER
 /// Line length (frames): rekordbox's rings are 0.2 s; reads reach at most 100 ms (and a few
 /// frames of the interval reads' lag) behind, so 5120 frames give the same reads up to 48 kHz.
 const LEN: usize = 5120;
+fn line_frames(rate: f32) -> usize {
+    (LEN * crate::fx::allocation_rate(rate as u32)).div_ceil(48_000)
+}
 const EPS: f32 = 1.1920929e-7;
 /// `ReverbCore`'s stand-by time (ms), set in its constructor (0x4300a000).
 const STANDBY_MS: f32 = 128.625;
@@ -124,16 +127,17 @@ fn first(c: &[f32; 3], z: &mut [f32; 2], x: f32) -> f32 {
 }
 
 #[inline]
-fn wrap(p: f64) -> f64 {
-    let n = LEN as f64;
+fn wrap(p: f64, frames: usize) -> f64 {
+    let n = frames as f64;
     if p < 0.0 { p + n } else if p >= n { p - n } else { p }
 }
 
 #[inline]
 fn read(line: &[f32], p: f64, lerp: bool) -> f32 {
-    let i = p as usize % LEN;
+    let len = line.len();
+    let i = p as usize % len;
     if lerp {
-        let j = if i + 1 == LEN { 0 } else { i + 1 };
+        let j = if i + 1 == len { 0 } else { i + 1 };
         line[i] + (line[j] - line[i]) * (p - i as f64) as f32
     } else {
         line[i]
@@ -163,8 +167,8 @@ struct Comb {
 }
 
 impl Comb {
-    fn new(rate: f32, alloc: bool) -> Comb {
-        Comb { line: if alloc { vec![0.0; 2 * LEN] } else { Vec::new() }, w: 0, rp: [0.0; 2], dly: [Sm::new(0.0, rate); 2], gain: [Sm::new(0.0, rate); 2], arr: [Sm::new(0.0, rate); 2], standby: false, sb_count: 0, lp: [[0.0; 2]; 2], smooth: false, piece: 0, call_left: 0, piece_left: 0, piece_sb: false }
+    fn try_new(rate: f32, alloc: bool) -> Option<Comb> {
+        Some(Comb { line: if alloc { crate::fx::try_fx_buffer(2 * line_frames(rate))? } else { Vec::new() }, w: 0, rp: [0.0; 2], dly: [Sm::new(0.0, rate); 2], gain: [Sm::new(0.0, rate); 2], arr: [Sm::new(0.0, rate); 2], standby: false, sb_count: 0, lp: [[0.0; 2]; 2], smooth: false, piece: 0, call_left: 0, piece_left: 0, piece_sb: false })
     }
 
     fn begin_call(&mut self, m: i32) {
@@ -180,23 +184,24 @@ impl Comb {
 
     #[inline]
     fn frame(&mut self, x: [f32; 2], loop_c: &[f32; 3], lerp: bool, sb_frames: i32) -> [f32; 2] {
-        if self.piece < 1 {
+        let len = self.line.len() / 2;
+        if self.piece < 1 || len == 0 {
             return [0.0; 2];
         }
         if self.piece_left == 0 {
-            let len = self.piece.min(self.call_left);
-            self.piece_left = len;
+            let piece_len = self.piece.min(self.call_left);
+            self.piece_left = piece_len;
             self.piece_sb = self.standby;
             if self.standby {
-                self.sb_count += len;
+                self.sb_count += piece_len;
                 if self.sb_count >= sb_frames {
                     self.standby = false;
                 }
                 // (`getFeedbackSignal` reads the delays' smoothers once more on stand-by.)
-                self.dly.iter_mut().for_each(|d| d.advance(len));
+                self.dly.iter_mut().for_each(|d| d.advance(piece_len));
             } else if !self.smooth {
                 for c in 0..2 {
-                    self.rp[c] = wrap(self.w as f64 - self.arr[c].at(0) as f64);
+                    self.rp[c] = wrap(self.w as f64 - self.arr[c].at(0) as f64, len);
                 }
             }
         }
@@ -205,17 +210,17 @@ impl Comb {
         for c in 0..2 {
             let d = self.arr[c].take();
             if !self.piece_sb {
-                fb[c] = read(&self.line[c * LEN..(c + 1) * LEN], self.rp[c], lerp);
+                fb[c] = read(&self.line[c * len..(c + 1) * len], self.rp[c], lerp);
                 let step = if !self.smooth { 1.0 } else if last { 0.0 } else { 1.0 + d as f64 - self.arr[c].at(0) as f64 };
-                self.rp[c] = wrap(self.rp[c] + step);
+                self.rp[c] = wrap(self.rp[c] + step, len);
             }
             fb[c] *= self.gain[c].take();
         }
         let f0 = first(loop_c, &mut self.lp[0], fb[0]);
         let f1 = first(loop_c, &mut self.lp[1], fb[1]);
         self.line[self.w] = x[0] + f1;
-        self.line[LEN + self.w] = x[1] + f0;
-        self.w = (self.w + 1) % LEN;
+        self.line[len + self.w] = x[1] + f0;
+        self.w = (self.w + 1) % len;
         self.piece_left -= 1;
         self.call_left -= 1;
         fb
@@ -238,17 +243,20 @@ struct AllPass {
 }
 
 impl AllPass {
-    fn new(alloc: bool) -> AllPass {
-        AllPass { line: if alloc { vec![0.0; 2 * LEN] } else { Vec::new() }, w: 0, rp: [0.0; 2], d: [1.0; 2], g: 0.7, standby: false, sb_count: 0, call_left: 0, piece_left: 0, piece_sb: false }
+    fn try_new(rate: f32, alloc: bool) -> Option<AllPass> {
+        Some(AllPass { line: if alloc { crate::fx::try_fx_buffer(2 * line_frames(rate))? } else { Vec::new() }, w: 0, rp: [0.0; 2], d: [1.0; 2], g: 0.7, standby: false, sb_count: 0, call_left: 0, piece_left: 0, piece_sb: false })
     }
 
     fn set_delay(&mut self, c: usize, frames: f32) {
-        self.d[c] = frames.clamp(1.0, (LEN - 4) as f32);
-        self.rp[c] = wrap(self.w as f64 - self.d[c] as f64);
+        let len = (self.line.len() / 2).max(5);
+        self.d[c] = frames.clamp(1.0, (len - 4) as f32);
+        self.rp[c] = wrap(self.w as f64 - self.d[c] as f64, len);
     }
 
     #[inline]
     fn frame(&mut self, x: [f32; 2], lerp: bool, sb_frames: i32) -> [f32; 2] {
+        let len = self.line.len() / 2;
+        if len == 0 { return x; }
         if self.piece_left == 0 {
             let len = (self.d[0] as i32).min(self.d[1] as i32).max(1).min(self.call_left.max(1));
             self.piece_left = len;
@@ -262,12 +270,12 @@ impl AllPass {
         }
         let mut y = [0.0f32; 2];
         for c in 0..2 {
-            let d = if self.piece_sb { 0.0 } else { read(&self.line[c * LEN..(c + 1) * LEN], self.rp[c], lerp) };
-            self.rp[c] = wrap(self.rp[c] + 1.0);
+            let d = if self.piece_sb { 0.0 } else { read(&self.line[c * len..(c + 1) * len], self.rp[c], lerp) };
+            self.rp[c] = wrap(self.rp[c] + 1.0, len);
             y[c] = d - self.g * x[c];
-            self.line[c * LEN + self.w] = x[c] + self.g * y[c];
+            self.line[c * len + self.w] = x[c] + self.g * y[c];
         }
-        self.w = (self.w + 1) % LEN;
+        self.w = (self.w + 1) % len;
         self.piece_left -= 1;
         self.call_left -= 1;
         y
@@ -408,19 +416,20 @@ pub struct VerbCore {
 }
 
 impl VerbCore {
-    pub fn new(rate: f32) -> VerbCore {
-        Self::make(rate, true)
-    }
+    #[cfg(test)]
+    pub fn new(rate: f32) -> VerbCore { Self::try_new(rate).expect("FX storage") }
+
+    pub fn try_new(rate: f32) -> Option<VerbCore> { Self::make(rate, true) }
 
     /// Without lines, for a slot that is never switched on.
     pub fn empty() -> VerbCore {
-        Self::make(48000.0, false)
+        Self::make(48000.0, false).expect("empty reverb has no lines")
     }
 
-    fn make(rate: f32, alloc: bool) -> VerbCore {
-        let mut v = VerbCore { rate, combs: (0..5).map(|_| Comb::new(rate, alloc)).collect(), aps: [AllPass::new(alloc), AllPass::new(alloc)], in_lp: [[0.0; 2]; 2], in_hp: [[0.0; 2]; 2], c_lp: [0.0; 3], c_hp: [0.0; 3], c_loop: [0.0; 3], lerp: false, fxplus: false, gin: 0.0, out: 0.70794576, cur: 50, target: 50, t_ms: 40.0, left: 0, done: true, law: VerbLaw::Multi, sb_frames: 0, ap_sb_frames: 0, pct: 50, piece: i32::MAX, buf_left: 0, call_left: 0, sub_left: 0, boundary: false, selected: true, armed: false, made: alloc };
+    fn make(rate: f32, alloc: bool) -> Option<VerbCore> {
+        let mut v = VerbCore { rate, combs: (0..5).map(|_| Comb::try_new(rate, alloc)).collect::<Option<_>>()?, aps: [AllPass::try_new(rate, alloc)?, AllPass::try_new(rate, alloc)?], in_lp: [[0.0; 2]; 2], in_hp: [[0.0; 2]; 2], c_lp: [0.0; 3], c_hp: [0.0; 3], c_loop: [0.0; 3], lerp: false, fxplus: false, gin: 0.0, out: 0.70794576, cur: 50, target: 50, t_ms: 40.0, left: 0, done: true, law: VerbLaw::Multi, sb_frames: 0, ap_sb_frames: 0, pct: 50, piece: i32::MAX, buf_left: 0, call_left: 0, sub_left: 0, boundary: false, selected: true, armed: false, made: alloc };
         v.set_static(rate, false);
-        v
+        Some(v)
     }
 
     /// The effect was chosen for the slot (`onCalledMakeSelected`).
@@ -455,7 +464,7 @@ impl VerbCore {
         for (k, cb) in self.combs.iter_mut().enumerate() {
             for c in 0..2 {
                 let ms = d[2 * k + c].clamp(0.0, 100.0);
-                cb.dly[c].set((ms * (0.001 * r)).min((LEN - 4) as f32));
+                cb.dly[c].set((ms * (0.001 * r)).min((cb.line.len() / 2).saturating_sub(4) as f32));
                 cb.gain[c].set(g[2 * k + c].clamp(0.0, 1.0));
             }
         }
@@ -488,7 +497,7 @@ impl VerbCore {
             ap.standby = true;
             ap.sb_count = 0;
             for c in 0..2 {
-                ap.rp[c] = wrap(ap.w as f64 - ap.d[c] as f64);
+                ap.rp[c] = wrap(ap.w as f64 - ap.d[c] as f64, (ap.line.len() / 2).max(5));
             }
         }
         self.cur = p;
@@ -796,5 +805,18 @@ mod tests {
         assert_eq!(d[6], 100.0);
         assert!((g[6] - 10f32.powf(-0.003 * 100.0 / 2.0)).abs() < 1e-6);
         assert!((single_decay_percent(0.0) - 1.0).abs() < 1e-6 && single_decay_percent(0.5) == 50.0 && (single_decay_percent(1.0) - 100.0).abs() < 1e-4);
+    }
+}
+
+
+#[test]
+fn reverb_lines_retain_100_ms_range_for_high_rate_output() {
+    for rate in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        let mut verb = VerbCore::new(rate);
+        verb.combs[0].line[0] = 1.0;
+        let len = verb.combs[0].line.len() / 2;
+        assert!(len - 4 >= (rate / 10.0) as usize);
+        assert_eq!(read(&verb.combs[0].line[..len], 0.0, true), 1.0);
+        assert_eq!(verb.aps[0].line.len() / 2, len);
     }
 }

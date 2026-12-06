@@ -567,7 +567,7 @@ pub fn sync(app: &mut App) {
     }
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
-        let mut rack = fx::lock_prepared(&fx::RACK, settings, pad_wanted, pad_sets, panel && master_release || release.is_some(), merge);
+        let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, panel && master_release || release.is_some(), merge, app.player.device_rate);
         rack.performance = perf;
         rack.enabled = on;
         rack.master_cfx_set = master_cfx;

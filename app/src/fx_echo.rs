@@ -34,10 +34,13 @@ pub struct EchoCore {
 
 impl EchoCore {
     /// The constructor (`EchoCore(rate, block, 1, 4000)`), at 48 kHz until `setup`.
-    pub fn new() -> Box<EchoCore> {
+    #[cfg(test)]
+    pub fn new() -> Box<EchoCore> { Self::try_new_at(48_000).expect("FX storage") }
+
+    pub fn try_new_at(rate: usize) -> Option<Box<EchoCore>> {
         let mut e = Box::new(EchoCore {
             rate: 0.0,
-            line: [DLine::new(), DLine::new()],
+            line: [DLine::try_new_at(rate)?, DLine::try_new_at(rate)?],
             fb: [Sf::new(48000.0); 2],
             out: [Sf::new(48000.0); 2],
             piece: [vec![0.0; PIECE_CAP], vec![0.0; PIECE_CAP]],
@@ -46,7 +49,7 @@ impl EchoCore {
             left: [0; 2],
         });
         e.setup(48000.0);
-        e
+        Some(e)
     }
 
     pub fn rate(&self) -> f32 {
@@ -151,10 +154,13 @@ pub struct PitchEchoCore {
 }
 
 impl PitchEchoCore {
-    pub fn new() -> Box<PitchEchoCore> {
+    #[cfg(test)]
+    pub fn new() -> Box<PitchEchoCore> { Self::try_new_at(48_000).expect("FX storage") }
+
+    pub fn try_new_at(rate: usize) -> Option<Box<PitchEchoCore>> {
         let mut e = Box::new(PitchEchoCore {
             rate: 0.0,
-            line: [DLine::new(), DLine::new()],
+            line: [DLine::try_new_at(rate)?, DLine::try_new_at(rate)?],
             fb: Sf::new(48000.0),
             ps: crate::fx_core::PitchShifter::new(48000.0),
             piece: [vec![0.0; PIECE_CAP], vec![0.0; PIECE_CAP]],
@@ -163,7 +169,7 @@ impl PitchEchoCore {
             left: 0,
         });
         e.setup(48000.0);
-        e
+        Some(e)
     }
 
     pub fn rate(&self) -> f32 {
@@ -275,15 +281,16 @@ pub struct MtCore {
     d: [[usize; 8]; 2],
 }
 
-const MT_CAP: usize = 4 * 48000 + 8192;
-
 impl MtCore {
-    pub fn new() -> Box<MtCore> {
+    #[cfg(test)]
+    pub fn new() -> Box<MtCore> { Self::try_new_at(48_000).expect("FX storage") }
+
+    pub fn try_new_at(rate: usize) -> Option<Box<MtCore>> {
         let mut m = Box::new(MtCore {
             rate: 0.0,
-            ring: [vec![0.0; MT_CAP], vec![0.0; MT_CAP]],
+            ring: [crate::fx::try_fx_buffer(4 * rate + 8192)?, crate::fx::try_fx_buffer(4 * rate + 8192)?],
             valid: 0,
-            size: MT_CAP,
+            size: 4 * rate + 8192,
             w: 0,
             taps: [GainSm::new(0.0); 8],
             out: GainSm::new(1.0),
@@ -298,7 +305,7 @@ impl MtCore {
             d: [[1; 8]; 2],
         });
         m.setup(48000.0);
-        m
+        Some(m)
     }
 
     pub fn rate(&self) -> f32 {
@@ -306,13 +313,13 @@ impl MtCore {
     }
 
     fn side_ms(&self, c: usize) -> i32 {
-        (self.base + (((self.base as f32 + self.base as f32) * self.swing[c]) as i32)).clamp(10, crate::fx_rev::max_line_ms(self.rate) as i32)
+        (self.base + (((self.base as f32 + self.base as f32) * self.swing[c]) as i32)).clamp(10, crate::fx_rev::max_line_ms(self.rate, self.size - 4096) as i32)
     }
 
     /// Made at `rate` (the rings cleared, the taps at 0, the output at 1).
     pub fn setup(&mut self, rate: f32) {
         self.rate = rate;
-        self.size = ((4.0 * rate) as usize + 4096).min(MT_CAP);
+        self.size = ((4.0 * rate) as usize + 4096).min(self.ring[0].len());
         self.valid = 0;
         self.w = 0;
         self.taps = [GainSm::new(0.0); 8];
