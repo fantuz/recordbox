@@ -5873,6 +5873,74 @@ mod tests {
     }
 
     #[test]
+    fn four_second_roll_actually_replays_the_end_of_its_capture_at_high_rates() {
+        let shared = Mutex::new(None);
+        let mut p = unit(Kind::Roll, 4.0, 1.0);
+        p.bpm = [60.0; CHANNELS];
+        p.quantize = [false; CHANNELS];
+        for rate in [48_000u32, 96_000, 192_000] {
+            let mut rack = lock_prepared_at(&shared, [p, UnitParams::new()], [false; 4], [PadSet::NONE; 4], false, false, rate);
+            rack.enabled = true;
+            rack.units[0].params = p;
+            let sec = rate as usize;
+            // Insert two unmistakable blocks near opposite ends of the full four-second
+            // record. A one- or two-second line cannot replay the second one four seconds later.
+            let signal = |t| {
+                if (sec / 2..sec * 3 / 4).contains(&t) { 0.25 }
+                else if (sec * 7 / 2..sec * 15 / 4).contains(&t) { 0.75 }
+                else { 0.0 }
+            };
+            let mut buf = [0.0; 514];
+            let mut at = 0;
+            for (t, expected) in [(5 * sec / 8, 0.25), (29 * sec / 8, 0.75), (37 * sec / 8, 0.25), (49 * sec / 8, 0.0), (61 * sec / 8, 0.75)] {
+                while at <= t {
+                    for (k, lr) in buf.chunks_exact_mut(2).enumerate() {
+                        let v = signal(at + k);
+                        lr.copy_from_slice(&[v, -v]);
+                    }
+                    rack.process(0, &mut buf, rate);
+                    at += 257;
+                }
+                let i = (t + 257 - at) * 2;
+                assert_eq!((buf[i], buf[i + 1]), (expected, -expected), "ROLL at {rate} Hz, frame {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn master_release_echo_keeps_its_four_second_repeat_at_high_rates() {
+        let shared = Mutex::new(None);
+        let settings = [UnitParams::new(), UnitParams::new()];
+        for rate in [48_000u32, 96_000, 192_000] {
+            let mut rack = lock_prepared_at(&shared, settings, [false; 4], [PadSet::NONE; 4], true, false, rate);
+            rack.master_release = Some((1, 4.0));
+            rack.master_bpm = 60.0;
+            let sec = rate as usize;
+            let marker = 3 * sec + sec / 2;
+            let mut buf = [0.0; 514];
+            let mut repeats = Vec::new();
+            for at in (0..marker + 8 * sec + 1).step_by(257) {
+                buf.fill(0.0);
+                if (at..at + 257).contains(&marker) {
+                    let i = (marker - at) * 2;
+                    buf[i] = 0.5;
+                    buf[i + 1] = -0.25;
+                }
+                rack.process(MASTER, &mut buf, rate);
+                for (i, lr) in buf.chunks_exact(2).enumerate() {
+                    if lr[0].abs() > 0.1 { repeats.push((at + i, lr[0], lr[1])); }
+                }
+            }
+            assert_eq!(repeats.len(), 3, "master RELEASE ECHO at {rate} Hz");
+            for (turn, (when, l, r)) in repeats.into_iter().enumerate() {
+                assert_eq!(when, marker + turn * 4 * sec, "repeat {turn} at {rate} Hz");
+                let gain = 0.7f32.powi(turn as i32);
+                assert!((l - 0.5 * gain).abs() < 1e-6 && (r + 0.25 * gain).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn prepared_rack_keeps_delay_and_release_history_at_each_output_rate() {
         let shared = Mutex::new(None);
         let settings = [unit(Kind::Delay, 1.0, 1.0), UnitParams::new()];

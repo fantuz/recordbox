@@ -330,14 +330,19 @@ pub struct NxsFilter {
     hp: crate::fx_core::Filter2,
     /// Gains in use: low-pass, dry, high-pass.
     g: [f32; 3],
+    /// Exact coefficient targets for the live filter's short between-step ramp.
+    target: [[f64; 5]; 2],
+    delta: [[f64; 5]; 2],
+    ramp_left: u32,
     rate: u32,
 }
 
 impl NxsFilter {
     pub fn new() -> NxsFilter {
         let s = crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0);
-        let mut f = NxsFilter { c: s, p: s, lp: Default::default(), hp: Default::default(), g: [0.0, 1.0, 0.0], rate: 0 };
-        f.coef();
+        let mut f = NxsFilter { c: s, p: s, lp: Default::default(), hp: Default::default(), g: [0.0, 1.0, 0.0],
+            target: [[0.0; 5]; 2], delta: [[0.0; 5]; 2], ramp_left: 0, rate: 0 };
+        f.coef(false);
         f
     }
 
@@ -350,14 +355,42 @@ impl NxsFilter {
         self.g = [l, d, h];
         self.lp.clear();
         self.hp.clear();
-        self.coef();
+        self.coef(false);
     }
 
-    fn coef(&mut self) {
+    fn coef(&mut self, live: bool) {
         let rate = if self.rate == 0 { 48000.0 } else { self.rate as f64 };
         let (lfc, hfc, d, g) = filter_coef(self.c.cur, self.p.cur);
-        self.hp.c = crate::fx_core::make_hpf2(hfc as f64, d as f64, g as f64, rate);
-        self.lp.c = crate::fx_core::make_lpf2(lfc as f64, d as f64, g as f64, rate);
+        self.target = [
+            crate::fx_core::make_lpf2(lfc as f64, d as f64, g as f64, rate),
+            crate::fx_core::make_hpf2(hfc as f64, d as f64, g as f64, rate),
+        ];
+        if !live {
+            [self.lp.c, self.hp.c] = self.target;
+            self.ramp_left = 0;
+            return;
+        }
+        // Interpolate over one 8-bit controller step, not a whole callback buffer.
+        // The second-order denominator stability region is convex. Filter2's
+        // input/output history also remains valid as its coefficients move.
+        self.ramp_left = (rate * 0.00033333).max(1.0) as u32;
+        let n = f64::from(self.ramp_left);
+        for (d, (from, to)) in self.delta.iter_mut().zip([self.lp.c, self.hp.c].into_iter().zip(self.target)) {
+            for (d, (a, b)) in d.iter_mut().zip(from.into_iter().zip(to)) { *d = (b - a) / n; }
+        }
+    }
+
+    #[inline]
+    fn advance_coefficients(&mut self) {
+        if self.ramp_left == 0 { return; }
+        self.ramp_left -= 1;
+        if self.ramp_left == 0 {
+            [self.lp.c, self.hp.c] = self.target;
+        } else {
+            for (coef, delta) in self.lp.c.iter_mut().chain(&mut self.hp.c).zip(self.delta.iter().flatten()) {
+                *coef += delta;
+            }
+        }
     }
 
     /// The dry sound passes untouched (the knob rests in the centre and the gains are there).
@@ -365,14 +398,22 @@ impl NxsFilter {
         !self.c.moving() && (126..131).contains(&self.c.cur) && self.g == [0.0, 1.0, 0.0]
     }
 
-    pub fn process(&mut self, buf: &mut [f32], c: i32, p: i32, rate: u32) {
+    #[cfg(test)]
+    fn process(&mut self, buf: &mut [f32], c: i32, p: i32, rate: u32) {
+        self.process_inner(buf, c, p, rate, false);
+    }
+
+    fn process_inner(&mut self, buf: &mut [f32], c: i32, p: i32, rate: u32, live: bool) {
         if rate != self.rate {
             self.rate = rate;
             self.c.set_rate(rate as f32);
             self.p.set_rate(rate as f32);
             self.lp.clear();
             self.hp.clear();
-            self.coef();
+            self.coef(false);
+        } else if !live && self.ramp_left > 0 {
+            [self.lp.c, self.hp.c] = self.target;
+            self.ramp_left = 0;
         }
         self.c.set(c);
         self.p.set(p);
@@ -398,6 +439,7 @@ impl NxsFilter {
                 *g
             };
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
+                self.advance_coefficients();
                 let gd = ramp(&mut self.g[1], td);
                 let gl = ramp(&mut self.g[0], tl) as f64;
                 let gh = ramp(&mut self.g[2], th) as f64;
@@ -411,7 +453,7 @@ impl NxsFilter {
             self.c.advance(len as i32);
             self.p.advance(len as i32);
             if self.c.cur != cv || self.p.cur != pv {
-                self.coef();
+                self.coef(live);
             }
             n += len;
         }
@@ -1243,11 +1285,15 @@ impl Cfx {
     /// cutoff and filter-gain ramps still follow the mapped value, sample by sample.
     pub fn process_live(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
         let color = if kind == 0 { live_filter_color(color) } else { color };
-        self.process(kind, color, param, buf, rate);
+        self.process_inner(kind, color, param, buf, rate, true);
     }
 
     /// Process `buf` (stereo interleaved) in place. `color` and `param`: the knobs, 0..1.
     pub fn process(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
+        self.process_inner(kind, color, param, buf, rate, false);
+    }
+
+    fn process_inner(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32, live: bool) {
         if rate == 0 || buf.len() < 2 { return; }
         let ci = (color.clamp(0.0, 1.0) * 255.0).round() as i32;
         let pi = (param.clamp(0.0, 1.0) * 255.0).round() as i32;
@@ -1332,7 +1378,7 @@ impl Cfx {
             // FILTER runs all the time (its filters keep their state); in the centre with
             // the blend settled it gives the dry sound exactly.
             self.color = color;
-            self.flt.process(buf, ci, pi, rate);
+            self.flt.process_inner(buf, ci, pi, rate, live);
             return;
         }
         if kind == 5 || kind == 8 {
@@ -1456,6 +1502,64 @@ mod tests {
             }
         }
         assert!(largest < 0.02, "largest filter step {largest}");
+    }
+
+    #[test]
+    fn live_filter_ramps_coefficients_without_changing_the_settled_response() {
+        let mut filter = NxsFilter::new();
+        filter.rate = 48_000;
+        filter.reset(50, 250);
+        let before = filter.lp.c;
+        filter.c.reset(51);
+        filter.coef(true);
+        assert_eq!(filter.lp.c, before);
+        let target = filter.target[0];
+        assert_ne!(target, before);
+        filter.advance_coefficients();
+        for i in 0..5 {
+            let lo = before[i].min(target[i]);
+            let hi = before[i].max(target[i]);
+            assert!((lo..=hi).contains(&filter.lp.c[i]));
+        }
+        assert_ne!(filter.lp.c, target);
+        while filter.ramp_left > 0 { filter.advance_coefficients(); }
+        assert_eq!(filter.lp.c, target);
+    }
+
+    #[test]
+    fn live_filter_rapid_reversals_are_bounded_and_callback_size_independent() {
+        for rate in [44_100_u32, 48_000, 96_000, 192_000] {
+            let mut batched = Cfx::new();
+            let mut single = Cfx::new();
+            let span = rate as usize * 3 / 1000;
+            let (mut t, mut prev, mut max_jump, mut peak) = (0, 0.0_f32, 0.0_f32, 0.0_f32);
+            let steps = [(64, 64), (0, 127), (127, 0), (63, 97), (1, 0), (125, 127), (64, 64)];
+            for (knob, param) in steps.into_iter().cycle().take(70) {
+                let mut x = Vec::with_capacity(span * 2);
+                for _ in 0..span {
+                    let sin = |hz: f32| (t as f32 * hz / rate as f32 * std::f32::consts::TAU).sin();
+                    x.extend([0.13 * sin(750.0) + 0.03 * sin(1430.0), 0.1 * sin(520.0)]);
+                    t += 1;
+                }
+                let mut one = x.clone();
+                let (c, p) = (knob as f32 / 127.0, param as f32 / 127.0);
+                batched.process_live(0, c, p, &mut x, rate);
+                for frame in one.chunks_exact_mut(2) {
+                    single.process_live(0, c, p, frame, rate);
+                }
+                assert_eq!(x, one, "live filter must not depend on callback boundaries at {rate}");
+                for frame in x.chunks_exact(2) {
+                    assert!(frame.iter().all(|v| v.is_finite()));
+                    max_jump = max_jump.max((frame[0] - prev).abs());
+                    peak = peak.max(frame[0].abs());
+                    prev = frame[0];
+                }
+            }
+            assert!(max_jump < 0.09 && peak < 0.45, "{rate} Hz: jump {max_jump}, peak {peak}");
+            let mut settle = vec![0.1; rate as usize / 2];
+            single.process_live(0, 0.5, 0.5, &mut settle, rate);
+            assert_eq!(&settle[settle.len() - 16 ..], &[0.1; 16], "centre must be bit-exact dry");
+        }
     }
 
     #[test]
