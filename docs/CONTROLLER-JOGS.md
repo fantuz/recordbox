@@ -1,0 +1,65 @@
+# Controller jog wheels
+
+A jog wheel usually has two independent controls: **rotation** and **platter
+touch**. Rotation without a touch can bend the pitch momentarily. On a
+touch-sensitive platter, the contact and release let Vinyl mode scratch
+instead. Wheels that send movement but no touch message can still bend.
+
+## MIDI Learn
+
+1. In Performance mode, open **MIDI**, choose the controller input, then
+   **DECK → ADD → Jog Wheel**. If you are trying a temporary built-in profile
+   and want a custom mapping, stop the trial before editing.
+2. Add an unassigned rotation row for the intended deck. Choose **Rotation
+   (40h centre)** for small clockwise/counter-clockwise values such as
+   `41/3F`, or **Rotation (signed 7-bit)** for `01/7F`. Use the manufacturer's
+   chart or confirm both directions with `recordbox --midi-probe "port name" 10`; don't assume
+   a format from the vendor. Arm **LEARN** and turn the rim without touching
+   the top. Use another row if a distinct rim or platter CC is also needed.
+3. If the controller sends contact, add **Platter touch** on that deck. Arm
+   Learn and touch the top without turning it. Release it and turn Learn off.
+   A positive Note On or CC is down; a zero value (or Note Off) is up.
+4. Play a test track. Check the rim in both directions and that speed returns
+   to normal. In Vinyl mode, touch, turn, and release the top; the deck
+   should not stay in scratch after release or disconnect. Repeat on the
+   other deck and after restarting Recordbox.
+
+Learn does not overwrite occupied MIDI codes or unprotect factory rows.
+These are input-only commands. They do not configure jog displays, motor
+control, absolute encoders, vendor handshakes or shifted functions. The
+learned rows and their options are Recordbox extensions, not a portable
+AlphaTheta rekordbox MIDI Learn preset. Untuned models use Recordbox's
+existing jog calibration defaults; rotation distance should be checked
+with a real platter before claiming parity.
+
+[AlphaTheta's MIDI Learn guide](https://cdn.rekordbox.com/files/20241203210623/rekordbox7.0.5_midi_learn_operation_guide_EN.pdf)
+describes assigning messages to eligible functions. Whether a function is
+listed in Learn is separate from what a model's factory mapping can read.
+Recordbox already understands dedicated factory rows such as `JogTouch`,
+`JogRotate`, and, for some devices, absolute positions with timestamps.
+The new Learn path uses the same deck jog engine without requiring an
+AlphaTheta installation or any proprietary binary.
+
+## Presets and transports
+
+| Backend | Scope | Evidence and remaining check |
+| --- | --- | --- |
+| MIDI, AlphaTheta/Pioneer | DDJ-SB2 normal platter, rim, and touch added to its built-in profile. Existing factory and hand-authored mappings (including OPUS-QUAD) remain separate. | Replay tests for the added rows; check both sides and vinyl modes on hardware. |
+| MIDI, other vendors | Denon MC4000 (2 decks), Roland DJ-505 and Numark Mixtrack Platinum FX (up to 4) get normal jog rotation and touch rows. Other controllers can use Learn if they expose suitable MIDI. | Replay tests; physical speed, deck switches, and Shift behavior still need device testing. |
+| USB HID | Existing original Hercules DJ Console Rmx direct input supports jog bend via the same deck engine, without a MIDI port. Its fixed layout has no platter-touch binding. | Synthetic reports check both wheel counters, wraparound and idle release. Other HID models require their own report layouts and hardware validation. |
+| Direct USB / WinUSB | The existing first-generation Traktor Kontrol X1 backend illustrates the driver path, not a platter: the X1 has encoders but no jog wheels. | [X1 driver instructions](studies/TRAKTOR-KONTROL-X1.md). No generic WinUSB jog decoder is provided. |
+
+[Zadig](https://zadig.akeo.ie/) installs a Windows USB driver; it does not
+translate reports into MIDI or discover where a jog field is. Leave a
+working MIDI or HID interface on its current driver. Only change the
+specific USB interface when Recordbox documents a direct-USB backend for
+that exact hardware. For a new controller, capture the model and firmware,
+the MIDI port or USB interface, and separate short traces for touch, let go,
+slow clockwise and counter-clockwise movement, each side and each relevant
+mode. Validate unplug/reconnect before adding the model to the supported list.
+
+The added profile rows use the existing attributed Mixxx XML mappings and
+their matching scripts at [the pinned source revision](https://github.com/mixxxdj/mixxx/tree/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers).
+See the [profile notice and license](../app/src/midi/profiles/mixxx/NOTICE.md).
+Counts per turn start with the matching reference calibrations, not the
+number of steps in a single packet.

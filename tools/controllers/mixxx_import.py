@@ -6,9 +6,8 @@ derivative of a Mixxx file and is distributed under the same licence. Each outpu
 its source file, authors and the Mixxx commit, and the profiles folder carries the GPL text.
 
 Only plain MIDI bindings convert: a Mixxx control bound to a ``[ChannelN] play`` key becomes a
-recordbox ``PlayPause`` row for deck N, and so on. Bindings handled by Mixxx's JavaScript
-(``<script-binding/>``: most jog wheels, shift layers and complex LEDs) have no recordbox
-equivalent and are listed in the profile's comments as not converted.
+recordbox ``PlayPause`` row for deck N, and so on. Selected jog bindings have an explicit, source-checked translation. Other
+JavaScript bindings are not generally portable and are listed as not converted.
 
 Usage:
     python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA
@@ -185,6 +184,44 @@ def deck_of(group: str) -> int | None:
     return int(m[1]) if m else None
 
 
+# Source XML supplies addresses and deck assignments. These exact source/key
+# allowlists reflect the matching Mixxx scripts at the source commit in NOTICE.
+# Do not infer jog MIDI encoding from a callback name, a brand, or a USB driver.
+# The second group is the separate ring/off-platter rotation on the SB2.
+JOG_PROFILES = {
+    "Denon MC4000.midi.xml": (
+        (".jogWheel", 0x06, "JogScratch", "J", "JogSigned;"),
+        (".platterTouch", 0x06, "JogTouch", "T", "JogTouchAny;"),
+    ),
+    "Numark Mixtrack Platinum FX.midi.xml": (
+        (".wheelTurn", 0x06, "JogScratch", "J", "JogSigned;"),
+        (".wheelTouch", 0x06, "JogTouch", "T", ""),
+    ),
+    "Roland_DJ-505.midi.xml": (
+        (".wheelTurn", 0x06, "JogScratch", "J", ""),
+        (".wheelTouch", 0x06, "JogTouch", "T", ""),
+    ),
+    "Pioneer-DDJ-SB2.midi.xml": (
+        (".jogPlatterTick", 0x22, "JogScratch", "J", ""),
+        (".jogRingTick", 0x21, "JogPitchBend", "J", ""),
+        (".jogTouch", 0x36, "JogTouch", "T", "JogTouchAny;"),
+    ),
+}
+
+JOG_LABELS = {"JogScratch": "Jog platter", "JogPitchBend": "Jog ring", "JogTouch": "Platter touch"}
+
+
+def jog_binding(source, key, status, midino, deck, names):
+    if deck is None or "script-binding" not in names:
+        return None
+    for suffix, number, function, kind, options in JOG_PROFILES.get(source, ()):
+        if key.endswith(suffix) and int(midino, 16) == number and (
+            int(status, 16) & 0xF0
+        ) == (0x90 if kind == "T" else 0xB0):
+            return function, JOG_LABELS[function], kind, options
+    return None
+
+
 def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
     try:
         tree = ET.parse(path)
@@ -214,8 +251,9 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
         names = {o.tag.lower() for o in opts} if opts is not None else set()
         if not status or not midino:
             continue
-        inferred = False
-        if "script-binding" in names or "." in key:
+        deck = deck_of(group)
+        jog = jog_binding(path.name, key, status, midino, deck, names)
+        if jog is None and ("script-binding" in names or "." in key):
             # A script binding still names its MIDI message and, in Components-style mappings,
             # the deck component it drives ("deck[0].playButton.input"). Unambiguous component
             # names are mapped; everything else stays with the script.
@@ -223,14 +261,16 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
             if guess is None:
                 skipped["script"] = skipped.get("script", 0) + 1
                 continue
-            key, inferred = guess, True
+            key = guess
             inferred_count[0] += 1
         if "invert" in names or "fourteen-bit-lsb" in names:
             continue
         hi = int(status, 16) & 0xF0
-        deck = deck_of(group)
         target = None
-        if deck and key in DECK:
+        options = ""
+        if jog is not None:
+            target, options = jog[:3], jog[3]
+        elif deck and key in DECK:
             target = DECK[key]
         elif (m := re.fullmatch(r"\[EqualizerRack1_\[Channel([1-4])\]_Effect1\]", group)) and key in EQ:
             deck = int(m[1]); target = (*EQ[key], "K")
@@ -260,7 +300,7 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
         if message in used:  # One message drives one function; the first binding wins.
             continue
         used.add(message)
-        row = rows.setdefault(function, Row(function, label, kind))
+        row = rows.setdefault(function, Row(function, label, kind, options=options))
         row.inputs[deck] = message
         if kind == "K" and "fourteen-bit-msb" in names and (group, key) in hires_lsb:
             row.kind = "H"
@@ -284,7 +324,8 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
             model = model[len(vendor) + 1:].strip()
             break
     model = re.sub(r"\s*\((?:Linux|OS X|Windows|macOS)\)", "", model.replace("_", " ")).strip()
-    kinds = {"B": "Button", "P": "Pad", "K": "KnobSlider", "H": "KnobSliderHiRes", "R": "Rotary"}
+    kinds = {"B": "Button", "P": "Pad", "K": "KnobSlider", "H": "KnobSliderHiRes", "R": "Rotary",
+             "J": "JogRotate", "T": "JogTouch"}
     lines = [f"@file,1,{model}",
              f"# Converted by recordbox from the Mixxx mapping \"{path.name}\" ({name}).",
              f"# Mixxx mapping authors: {authors or 'see the Mixxx file'}. Mixxx commit {commit}.",
@@ -299,13 +340,14 @@ def convert(path: Path, commit: str, handmade: bool = False) -> dict | None:
         for d, c in row.outputs.items():
             cells[8 + d] = f"{c:04X}"
         options = "Fast;" if row.name in FAST or row.name.startswith("PAD") else ""
+        options += row.options
         if row.kind == "R":
             options += "Value=0;"
         cells[13] = options
         lines.append(",".join(cells))
     return {"model": model, "name": name, "source": path.name, "authors": authors,
             "csv": "\r\n".join(lines) + "\r\n", "rows": len(rows), "script": skipped.get("script", 0),
-            "template": template}
+            "template": template, "jog": "JogScratch" in rows}
 
 
 def write_notices(mixxx: Path, commit: str, converted: list[dict]) -> None:
@@ -362,7 +404,8 @@ def main() -> int:
                  "file": f"mixxx/{file}", "origin": "mixxx", "licence": "GPL-2.0-or-later",
                  "source": f"Mixxx {result['source']} by {result['authors'] or 'the Mixxx contributors'}",
                  "tip": f"Connect the {result['name']} by USB. Converted from Mixxx: buttons, faders and lamps are mapped; "
-                        "jog wheels and controls Mixxx drives by script need MIDI Learn."}
+                        + ("jog and platter touch are mapped; not all Shift/mode layers are included."
+                           if result["jog"] else "jog wheels and controls Mixxx drives by script need MIDI Learn.")}
         if result["template"]:
             entry.update(labels=[], template=True,
                          tip=f"Template from Mixxx's {result['name']} mapping. It is never chosen automatically: "

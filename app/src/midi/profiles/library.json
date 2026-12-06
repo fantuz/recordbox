@@ -333,7 +333,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Denon MC4000.midi.xml by Tim Rae",
-      "tip": "Connect the Denon MC4000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Connect the Denon MC4000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
     },
     {
       "model": "MC6000MK2",
@@ -741,7 +741,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark Mixtrack Platinum FX.midi.xml by Evoixmr mixxx 2.4 version updated from - QGazQ tweaks of Octopussy based on mapping from h67ma, bad1dea5, photoenix, Matthew Nicholson, Ending, Kaj Bostrom",
-      "tip": "Connect the Numark Mixtrack Platinum FX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Connect the Numark Mixtrack Platinum FX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
     },
     {
       "model": "MixTrack Pro",
@@ -874,7 +874,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Pioneer-DDJ-SB2.midi.xml by Be, Michael Stahl (DG3NEC)",
-      "tip": "Connect the Pioneer DDJ-SB2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Connect the Pioneer DDJ-SB2 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
     },
     {
       "model": "DDJ-SB3",
@@ -950,7 +950,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Roland_DJ-505.midi.xml by Jan Holthuis",
-      "tip": "Connect the Roland DJ-505 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Connect the Roland DJ-505 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
     },
     {
       "model": "Soundless joyMIDI",

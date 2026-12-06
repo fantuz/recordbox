@@ -544,7 +544,10 @@ impl MidiMap {
                     Val::On(b != 0, b)
                 }
             },
-            Kind::JogTouch => Val::On(b == 127, b),
+            Kind::JogTouch => {
+                if b >= 128 { return None; }
+                Val::On(if o.jog_touch_any { b != 0 } else { b == 127 }, b)
+            }
             Kind::KnobSlider | Kind::Value => {
                 let (lo, hi, half) = bounds(kind, &o);
                 let b = self.hercules.map_or(b, |model| model.absolute(inp.e.code, b));
@@ -565,7 +568,15 @@ impl MidiMap {
                 let v = if inverted_tempo { 16383 - raw } else { raw };
                 Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }
             }
-            Kind::Difference | Kind::JogRotate => Val::Jog { delta: signed_steps().unwrap_or(i32::from(b) - 64), t_ms },
+            Kind::Difference | Kind::JogRotate => {
+                if b >= 128 { return None; }
+                let delta = if o.jog_signed {
+                    i32::from(b & 0x3f) - i32::from(b & 0x40)
+                } else {
+                    signed_steps().unwrap_or(i32::from(b) - 64)
+                };
+                Val::Jog { delta, t_ms }
+            }
             Kind::Rotary => Val::Rel(rotary_accel(signed_steps().unwrap_or_else(|| rotary_steps(b)), o.value)),
             Kind::RotaryAsKnob => {
                 let limit = if o.value >= 1 { o.value.min(0x3FFF) } else { 127 };
@@ -688,6 +699,12 @@ impl MidiMap {
             return Err(Reject::Revert);
         }
         if let Some(c) = new {
+            let [status, data] = c.to_be_bytes();
+            if (row.kind == Kind::JogRotate && !valid_jog_code(status, data, false))
+                || (row.kind == Kind::JogTouch && !valid_jog_code(status, data, true))
+            {
+                return Err(Reject::Revert);
+            }
             for o in self.outputs_at(c) {
                 if o.opts.ro || (o.name != NO_FUNCTION && !learnable(&o.name)) {
                     return Err(Reject::Taken(o));
@@ -865,6 +882,8 @@ pub fn learn_opts(name: &str) -> Opts {
         }
         "JumpToTrackStart" => o.priority = 50,
         "NeedleSearch" => o.max = 16383,
+        "LearnJogSigned" => o.jog_signed = true,
+        "LearnJogTouch" => o.jog_touch_any = true,
         "Sync" => o.blink = 600,
         "Reverse" | "SequencerRec" => o.blink = 500,
         "ReTrigger" | "LoopHalfDouble" => o.fast = true,
@@ -878,6 +897,23 @@ pub fn learn_opts(name: &str) -> Opts {
 /// `PAD1_...` to `PAD16_...`.
 pub fn is_pad_name(n: &str) -> bool {
     n.strip_prefix("PAD").and_then(|r| r.split_once('_')).map(|(d, _)| d.parse::<u8>().map(|v| (1..=16).contains(&v)).unwrap_or(false)).unwrap_or(false)
+}
+
+fn valid_jog_code(status: u8, data: u8, touch: bool) -> bool {
+    data < 128 && ((status & 0xf0) == 0xb0 || touch && (status & 0xf0) == 0x90)
+}
+
+/// Learn only non-neutral CC motion or a positive touch (note or CC).
+/// The selected encoding is explicit; never guess it from one message.
+pub fn learn_jog_code(name: &str, [status, data, value]: [u8; 3]) -> Option<u16> {
+    let touch = name == "LearnJogTouch";
+    let neutral = match name {
+        "LearnJogSigned" | "LearnJogTouch" => 0,
+        "LearnJogCentered" => 0x40,
+        _ => return None,
+    };
+    (valid_jog_code(status, data, touch) && value < 128 && value != neutral)
+        .then(|| u16::from_be_bytes([status, data]))
 }
 
 /// What MIDI Learn does with the messages it is shown (`eventPropertyChangedDelegate`
@@ -1118,7 +1154,14 @@ pub fn jog_counts(device: &str) -> f64 {
     }
     let d = device.to_ascii_uppercase();
     let has = |names: &[&str]| names.iter().any(|n| d.contains(n));
-    if has(&["DDJ-200", "DDJ-FLX2", "DDJ-WEGO3", "DDJ-WEGO4"]) {
+    // Initial calibrations from the attributed Mixxx profiles; see the controller library.
+    if has(&["MC4000"]) {
+        605.0
+    } else if has(&["MIXTRACK PLATINUM FX"]) {
+        1024.0
+    } else if has(&["DJ-505"]) {
+        512.0
+    } else if has(&["DDJ-200", "DDJ-FLX2", "DDJ-WEGO3", "DDJ-WEGO4"]) {
         420.0
     } else if has(&["DDJ-WEGO"]) {
         450.0
@@ -1973,6 +2016,69 @@ mod tests {
 
     fn row(name: &str, deck: u8, kind: Kind) -> LearnEntry {
         LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() }
+    }
+
+    #[test]
+    fn learned_jog_formats_reject_unrelated_packets_and_survive_reload() {
+        assert_eq!(learn_jog_code("LearnJogCentered", [0x90, 6, 127]), None);
+        assert_eq!(learn_jog_code("LearnJogCentered", [0xb0, 6, 64]), None);
+        assert_eq!(learn_jog_code("LearnJogSigned", [0xb0, 6, 0]), None);
+        assert_eq!(learn_jog_code("LearnJogSigned", [0xb0, 6, 128]), None);
+        assert_eq!(learn_jog_code("LearnJogTouch", [0x80, 6, 127]), None);
+        assert_eq!(learn_jog_code("LearnJogTouch", [0x90, 6, 0]), None);
+
+        let mut map = MidiMap::new("Generic Jog Test");
+        for (name, kind, message, deck) in [
+            ("LearnJogCentered", Kind::JogRotate, [0xb0, 6, 65], 1),
+            ("LearnJogSigned", Kind::JogRotate, [0xb1, 6, 127], 2),
+            ("LearnJogTouch", Kind::JogTouch, [0x91, 6, 29], 2),
+        ] {
+            let row = LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() };
+            let code = learn_jog_code(name, message).expect("valid jog input");
+            map.change_input(&row, None, Some(code), &|_| true).unwrap();
+        }
+        let text = map.save_text();
+        assert!(text.contains("JogSigned;") && text.contains("JogTouchAny;"));
+        let mut map = MidiMap::load("Generic Jog Test", None, Some(text.as_bytes())).unwrap();
+        for (msg, deck, delta) in [
+            ([0xb0, 6, 65], 1, 1), ([0xb0, 6, 63], 1, -1),
+            ([0xb1, 6, 1], 2, 1), ([0xb1, 6, 127], 2, -1),
+            ([0xb1, 6, 64], 2, -64), ([0xb1, 6, 0], 2, 0),
+        ] {
+            let ev = map.handle(&msg, 10.0).unwrap();
+            assert_eq!((ev.deck, ev.val, ev.fast), (deck, Val::Jog { delta, t_ms: 10.0 }, true));
+        }
+        assert_eq!(map.handle(&[0x91, 6, 29], 0.0).unwrap().val, Val::On(true, 29));
+        assert_eq!(map.handle(&[0x81, 6, 64], 0.0).unwrap().val, Val::On(false, 0));
+        assert!(map.handle(&[0xb1, 6, 255], 0.0).is_none());
+    }
+
+    #[test]
+    fn curated_jog_profiles_decode_both_directions_on_each_mapped_deck() {
+        for (port, decks, jog, touch, positive, negative, counts) in [
+            ("DDJ-SB2", 4, 0x22, 0x36, 65, 63, 720.0),
+            ("Denon MC4000", 2, 6, 6, 1, 127, 605.0),
+            ("Numark Mixtrack Platinum FX", 4, 6, 6, 1, 127, 1024.0),
+            ("Roland DJ-505", 4, 6, 6, 65, 63, 512.0),
+        ] {
+            let profile = crate::midi_csv::trial_profile(port).expect(port);
+            let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+            assert_eq!(jog_counts(port), counts, "{port}");
+            for n in 0..decks {
+                for (value, delta) in [(positive, 1), (negative, -1)] {
+                    let ev = map.handle(&[0xb0 + n, jog, value], 12.0).expect(port);
+                    assert_eq!((ev.deck, ev.val), (n + 1, Val::Jog { delta, t_ms: 12.0 }), "{port}");
+                    assert_eq!(map.input_at(u16::from_be_bytes([0xb0 + n, jog])).unwrap().name, "JogScratch");
+                }
+                let down = map.handle(&[0x90 + n, touch, 127], 11.0).expect(port);
+                assert_eq!((down.deck, down.val), (n + 1, Val::On(true, 127)), "{port}");
+                let up = map.handle(&[0x80 + n, touch, 64], 13.0).expect(port);
+                assert_eq!((up.deck, up.val), (n + 1, Val::On(false, 0)), "{port}");
+                if port == "DDJ-SB2" {
+                    assert_eq!(map.handle(&[0xb0 + n, 0x21, 65], 14.0).unwrap().deck, n + 1);
+                }
+            }
+        }
     }
 
     #[test]

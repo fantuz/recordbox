@@ -113,13 +113,13 @@ pub enum Tab {
     Video,
     Lighting,
     MixPointLink,
-    /// Not offered by MIDI Learn (jog wheels, Shift): used by factory mappings only.
+    /// Not offered by MIDI Learn; includes the original factory jog and Shift actions.
     None,
 }
 
 pub const TABS: [(Tab, &str); 10] = [(Tab::Deck, "DECK"), (Tab::Pad, "PAD"), (Tab::Fx, "FX"), (Tab::Sampler, "SAMPLER"), (Tab::Mixer, "MIXER"), (Tab::Browse, "BROWSE"), (Tab::Other, "OTHER"), (Tab::Video, "VIDEO"), (Tab::Lighting, "LIGHTING"), (Tab::MixPointLink, "MIXPOINTLINK")];
 
-/// The Learn window's control types (rekordbox's numbers).
+/// The Learn window’s control types; 9 and 10 are Recordbox extensions.
 pub const T_BUTTON: u8 = 1;
 pub const T_ROTARY: u8 = 2;
 pub const T_KNOB7: u8 = 3;
@@ -128,6 +128,8 @@ pub const T_INDICATOR: u8 = 5;
 pub const T_PAD: u8 = 6;
 pub const T_VALUE: u8 = 7;
 pub const T_BUTTON_PAD: u8 = 8;
+pub const T_JOG_ROTATE: u8 = 9;
+pub const T_JOG_TOUCH: u8 = 10;
 
 pub fn type_text(t: u8) -> &'static str {
     match t {
@@ -139,6 +141,8 @@ pub fn type_text(t: u8) -> &'static str {
         T_PAD => "Pad",
         T_VALUE => "Value",
         T_BUTTON_PAD => "Button(for Pad)",
+        T_JOG_ROTATE => "Jog rotation",
+        T_JOG_TOUCH => "Platter touch",
         _ => "",
     }
 }
@@ -152,6 +156,8 @@ pub fn type_choices(t: u8) -> &'static [u8] {
         T_INDICATOR => &[T_INDICATOR],
         T_PAD => &[T_PAD],
         T_VALUE => &[T_VALUE],
+        T_JOG_ROTATE => &[T_JOG_ROTATE],
+        T_JOG_TOUCH => &[T_JOG_TOUCH],
         _ => &[],
     }
 }
@@ -165,6 +171,8 @@ pub fn kind_of_type(t: u8) -> Kind {
         T_INDICATOR => Kind::Indicator,
         T_PAD => Kind::Pad(crate::midi_csv::PadType::ByDevice),
         T_VALUE => Kind::Value,
+        T_JOG_ROTATE => Kind::JogRotate,
+        T_JOG_TOUCH => Kind::JogTouch,
         _ => Kind::Button,
     }
 }
@@ -177,6 +185,8 @@ pub fn type_of_entry(e: &Entry) -> u8 {
         Kind::KnobSliderHiRes | Kind::Slider | Kind::Knob => T_KNOB14,
         Kind::Rotary => T_ROTARY,
         Kind::Value => T_VALUE,
+        Kind::JogRotate | Kind::Difference | Kind::JogRotateAbsPos => T_JOG_ROTATE,
+        Kind::JogTouch => T_JOG_TOUCH,
         Kind::Indicator | Kind::IndicatorHiRes | Kind::JogIndicator | Kind::JogIndicatorHiRes => T_INDICATOR,
         Kind::Pad(_) => T_PAD,
         _ => T_BUTTON,
@@ -589,6 +599,9 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "Direction Reverse", "DirectionFwdRev", b, true, A::Stub(Stub::Direction(false)));
     add(t, "", "Direction Slip Reverse", "DirectionSlipRev", b, true, A::Stub(Stub::Direction(true)));
     add(t, "", "Vinyl", "Vinyl", b, true, A::Stub(Stub::Vinyl));
+    add(t, "Jog Wheel", "Rotation (40h centre)", "LearnJogCentered", T_JOG_ROTATE, true, A::Jog(true));
+    add(t, "Jog Wheel", "Rotation (signed 7-bit)", "LearnJogSigned", T_JOG_ROTATE, true, A::Jog(true));
+    add(t, "Jog Wheel", "Platter touch", "LearnJogTouch", T_JOG_TOUCH, true, A::JogTouch);
     add(t, "", "Instinct P8 Scratch", "HerculesScratch", b, false, A::HerculesScratch);
     add(t, "", "VinylBrakeSpeed LeftDeck", "VinylAdjustBrake.Left", k7, false, A::Stub(Stub::VinylBrake(0)));
     add(t, "", "VinylBrakeSpeed RightDeck", "VinylAdjustBrake.Right", k7, false, A::Stub(Stub::VinylBrake(1)));
@@ -4634,7 +4647,7 @@ mod tests {
             assert!(seen.insert(f.name.clone()), "{} twice", f.name);
             if f.tab != Tab::None {
                 assert!(!f.display.is_empty(), "{}", f.name);
-                assert!((1..=8).contains(&f.ty));
+                assert!((T_BUTTON..=T_JOG_TOUCH).contains(&f.ty));
                 // Pad rows are pads; pads of the catalogue are named PAD<n>_ or are stem parts.
                 if is_pad_name(&f.name) {
                     assert_eq!(f.ty, T_PAD, "{}", f.name);
@@ -4648,9 +4661,10 @@ mod tests {
         assert_eq!(r.by_name("FX2-3SelectBack").unwrap().display, "FX2-3 Select Back");
         assert_eq!(r.by_name("CrossfaderAssign.Thru").unwrap().act, Act::XfAssign(0));
         assert!(r.by_name("TempoSlider").unwrap().per_deck && !r.by_name("CrossFader").unwrap().per_deck);
-        // Jog wheels and Shift are not offered by MIDI Learn.
+        // Factory jog and shift rows stay protected; the explicit Recordbox jog rows are separate.
         assert!(!r.learnable("JogScratch") && !r.learnable("Shift") && !r.learnable("Nonsense"));
         assert!(r.learnable("PlayPause") && r.learnable("MixPointLink"));
+        assert!(["LearnJogCentered", "LearnJogSigned", "LearnJogTouch"].into_iter().all(|n| r.learnable(n)));
         // The tabs that have commands.
         for (tab, name) in TABS {
             let n = r.of_tab(tab).count();

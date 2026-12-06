@@ -115,6 +115,10 @@ pub struct Opts {
     pub ro: bool,
     pub fast: bool,
     pub dual: bool,
+    /// Recordbox extension: signed 7-bit two’s-complement jog increments.
+    pub jog_signed: bool,
+    /// Recordbox extension: any nonzero touch velocity means down.
+    pub jog_touch_any: bool,
     pub blink: i32,
     pub value: i32,
     pub min: i32,
@@ -124,7 +128,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { ro: false, fast: false, dual: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
+        Opts { ro: false, fast: false, dual: false, jog_signed: false, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
     }
 }
 
@@ -148,6 +152,8 @@ impl Opts {
                 "ro" => o.ro = n != 0,
                 "fast" => o.fast = n != 0,
                 "dual" => o.dual = n != 0,
+                "jogsigned" => o.jog_signed = n != 0,
+                "jogtouchany" => o.jog_touch_any = n != 0,
                 "blink" => o.blink = n,
                 "value" => o.value = n,
                 "min" => o.min = n,
@@ -186,6 +192,12 @@ impl Opts {
         }
         if self.dual {
             s.push_str("Dual;");
+        }
+        if self.jog_signed {
+            s.push_str("JogSigned;");
+        }
+        if self.jog_touch_any {
+            s.push_str("JogTouchAny;");
         }
         s
     }
@@ -1295,7 +1307,7 @@ mod tests {
     #[test]
     fn options_parse_and_are_written_in_rekordboxs_order() {
         let o = Opts::parse("Dual;Priority=100;Max=16383;Min=1;Value=130;Blink=500;fast;RO");
-        assert_eq!(o, Opts { ro: true, fast: true, dual: true, blink: 500, value: 130, min: 1, max: 16383, priority: 100 });
+        assert_eq!(o, Opts { ro: true, fast: true, dual: true, blink: 500, value: 130, min: 1, max: 16383, priority: 100, ..Opts::default() });
         assert_eq!(o.text(), "RO;Fast;Blink=500;Value=130;Min=1;Max=16383;Priority=100;Dual;");
         assert_eq!(Opts::parse(""), Opts::default());
         assert_eq!(Opts::default().text(), "");

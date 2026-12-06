@@ -393,11 +393,21 @@ fn commit_row(app: &mut App, r: usize) {
 pub fn learn_message(app: &mut App, dev_name: &str, msg: [u8; 3]) {
     let w = &mut app.midi.win;
     if w.device != dev_name { return; }
-    let Some((_, r)) = w.learn_target() else { return };
-    let Some(code) = w.filter.feed(&msg) else { return };
+    let Some((tab, r)) = w.learn_target() else { return };
+    let Some(row) = w.rows.get(tab).and_then(|rows| rows.get(r)) else { return };
+    let jog = matches!(row.ty, T_JOG_ROTATE | T_JOG_TOUCH);
+    let code = if jog {
+        // Keep the first matching control. A touch can be followed by another
+        // CC, and turn bursts can include multiple messages on the same port.
+        if row.input.is_some() { return; }
+        crate::midi_map::learn_jog_code(&row.name, msg)
+    } else {
+        w.filter.feed(&msg)
+    };
+    let Some(code) = code else { return };
     w.clash = (None, None);
     let a = commit_in(app, r, Some(code));
-    let b = commit_out(app, r, Some(code));
+    let b = !jog && commit_out(app, r, Some(code));
     if a || b {
         app.midi.win.learned += 1;
         save(app);

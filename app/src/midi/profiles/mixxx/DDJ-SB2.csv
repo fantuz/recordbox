@@ -2,11 +2,14 @@
 # Converted by recordbox from the Mixxx mapping "Pioneer-DDJ-SB2.midi.xml" (Pioneer DDJ-SB2).
 # Mixxx mapping authors: Be, Michael Stahl (DG3NEC). Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
 # GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
-# Script bindings mapped by their component name: 72. Not converted: 280 other script bindings (jog wheels, shift layers, LED scripts).
+# Script bindings mapped by their component name: 72. Not converted: 268 other script bindings (jog wheels, shift layers, LED scripts).
 
 PlayPause,Play / pause,Button,,900B,910B,920B,930B,,,,,,Fast;,
 Cue,Cue,Button,,900C,910C,920C,930C,,,,,,Fast;,
 Sync,Sync,Button,,9058,9158,9258,9358,,,,,,,
+JogScratch,Jog platter,JogRotate,,B022,B122,B222,B322,,,,,,,
+JogTouch,Platter touch,JogTouch,,9036,9136,9236,9336,,,,,,JogTouchAny;,
+JogPitchBend,Jog ring,JogRotate,,B021,B121,B221,B321,,,,,,,
 TempoSlider,Tempo,KnobSlider,,B000,B100,B200,B300,,,,,,Fast;,
 Slip,Slip,Button,,904E,914E,924E,934E,,,,,,,
 MasterTempo,Key lock,Button,,901A,911A,921A,931A,,,,,,,

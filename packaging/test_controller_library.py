@@ -40,6 +40,23 @@ class ControllerLibraryTests(unittest.TestCase):
             if mixxx_import.GENERIC.search(p["source"]) or mixxx_import.GENERIC.search(p["model"]):
                 self.assertIn(p["model"], templates, "a generic surface would claim ports automatically")
 
+    def test_jog_import_requires_the_reviewed_device_key_address_and_type(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from mixxx_import import jog_binding
+        match = jog_binding("Denon MC4000.midi.xml", "MC4000.leftDeck.jogWheel",
+                            "0xB0", "0x06", 1, {"script-binding"})
+        self.assertEqual(match, ("JogScratch", "Jog platter", "J", "JogSigned;"))
+        for filename, key, status, data, deck, options in [
+            ("Different.midi.xml", "MC4000.leftDeck.jogWheel", "0xB0", "0x06", 1, {"script-binding"}),
+            ("Denon MC4000.midi.xml", "MC4000.leftDeck.jogWheelShift", "0xB0", "0x06", 1, {"script-binding"}),
+            ("Denon MC4000.midi.xml", "MC4000.leftDeck.jogWheel", "0x90", "0x06", 1, {"script-binding"}),
+            ("Denon MC4000.midi.xml", "MC4000.leftDeck.jogWheel", "0xB0", "0x07", 1, {"script-binding"}),
+            ("Denon MC4000.midi.xml", "MC4000.leftDeck.jogWheel", "0xB0", "0x06", None, {"script-binding"}),
+            ("Denon MC4000.midi.xml", "MC4000.leftDeck.jogWheel", "0xB0", "0x06", 1, set()),
+        ]:
+            with self.subTest(filename=filename, key=key, status=status, data=data, deck=deck, options=options):
+                self.assertIsNone(jog_binding(filename, key, status, data, deck, options))
+
     def test_gpl_profiles_carry_their_notice_and_licence_text(self):
         mixxx = PROFILES / "mixxx"
         notice = (mixxx / "NOTICE.md").read_text(encoding="utf-8")
