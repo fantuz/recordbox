@@ -110,7 +110,7 @@ impl Kind {
 }
 
 /// The `Option` column. Defaults: Blink 0, Value / Min / Max -1, Priority 0.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Hash)]
 pub struct Opts {
     pub ro: bool,
     pub fast: bool,
@@ -392,17 +392,20 @@ pub fn entries(row: &Row, user: bool) -> (Vec<Entry>, Vec<Entry>) {
     (ins, outs)
 }
 
-fn key(e: &Entry) -> String {
-    let o = &e.opts;
-    format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", e.name, e.kind.switch_type(), if o.ro { "ro" } else { "normal" }, if o.fast { "fast" } else { "normal" }, if o.dual { "dual" } else { "normal" }, o.blink, o.value, o.min, o.max, o.priority)
+// A nonempty base cell changes the meaning of the other cells to decimal
+// offsets. Never group a global full code with per-deck full codes.
+type EntryKey = (String, u8, Opts, String, String, bool);
+
+fn key(e: &Entry) -> EntryKey {
+    (e.name.clone(), e.kind.switch_type(), e.opts, e.function.clone(), e.comment.clone(), e.deck == 0)
 }
 
 type Holder = [Option<Entry>; 5];
 
 /// rekordbox's `pushInfo`: entries with the same name, type and options share a line, one
 /// code per deck; a second code for the same deck starts another line.
-fn hold(list: &[Entry]) -> BTreeMap<String, Vec<Holder>> {
-    let mut map: BTreeMap<String, Vec<Holder>> = BTreeMap::new();
+fn hold(list: &[Entry]) -> BTreeMap<EntryKey, Vec<Holder>> {
+    let mut map: BTreeMap<EntryKey, Vec<Holder>> = BTreeMap::new();
     for e in list {
         let v = map.entry(key(e)).or_default();
         let d = (e.deck as usize).min(4);
@@ -1161,16 +1164,37 @@ pub(crate) fn unnamed_control(raw: &str) -> bool {
 pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
     use std::io::{Error, ErrorKind::InvalidData};
     let file = CsvFile::parse(bytes).map_err(|_| Error::new(InvalidData, "Expected a version 1 MIDI mapping CSV."))?;
-    let mut headers = 0;
-    for (index, line) in file.lines.iter().enumerate() {
-        if line.raw.split(',').next().is_some_and(|k| k.eq_ignore_ascii_case("@file")) {
-            headers += 1;
-        } else if line.row.is_none() && !line.raw.trim_start().starts_with('#') && line.raw.chars().any(|c| c != ',' && !c.is_whitespace()) && !reserved_indicator(&line.raw) && !unnamed_control(&line.raw) {
+    let bad_header = || Error::new(InvalidData, "Expected one MIDI mapping header: @file,1,<device name>.");
+    let mut header_seen = false;
+    // Inspect the original header bytes as well as the parsed rows. A broken
+    // UTF-8 device label must not be silently replaced and routed to another port.
+    let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let raw_lines = body.split(|&byte| byte == b'\n');
+    for (index, (line, raw)) in file.lines.iter().zip(raw_lines).enumerate() {
+        if line.raw.trim_start().starts_with('#') || line.raw.chars().all(|c| c == ',' || c.is_whitespace()) {
+            continue;
+        }
+        let mut fields = line.raw.split(',');
+        if fields.next().is_some_and(|k| k.eq_ignore_ascii_case("@file")) {
+            let version = fields.next();
+            let label = fields.next().unwrap_or_default();
+            // Some factory files pad the header to the row width. A nonempty
+            // fourth field is not padding and cannot be part of a device label.
+            if header_seen || version.map(str::trim) != Some("1") || label.trim().is_empty()
+                || label.chars().any(char::is_control) || fields.any(|f| !f.trim().is_empty())
+                || std::str::from_utf8(raw).is_err()
+            {
+                return Err(bad_header());
+            }
+            header_seen = true;
+        } else if !header_seen {
+            return Err(bad_header());
+        } else if line.row.is_none() && !reserved_indicator(&line.raw) && !unnamed_control(&line.raw) {
             return Err(Error::new(InvalidData, format!("Invalid MIDI mapping row on line {}.", index + 1)));
         }
     }
-    if headers != 1 || file.device.trim().is_empty() {
-        return Err(Error::new(InvalidData, "Expected one MIDI mapping header with a device name."));
+    if !header_seen {
+        return Err(bad_header());
     }
     Ok(file)
 }
@@ -1181,6 +1205,15 @@ pub fn validate_import(port: &str, bytes: &[u8]) -> std::io::Result<CsvFile> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "The mapping belongs to a different MIDI device."));
     }
     Ok(file)
+}
+
+/// User exports use the selected port's spelling, with the original version-1
+/// three-field header and Windows CRLF. Don't write a file we cannot re-import.
+pub fn validate_export(port: &str, bytes: &[u8]) -> std::io::Result<()> {
+    if !bytes.starts_with(empty_user_file(port).as_bytes()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid MIDI export header for the selected device."));
+    }
+    validate_import(port, bytes).map(|_| ())
 }
 
 /// Old recordbox versions wrote a bare header automatically at first connect.
@@ -1326,6 +1359,92 @@ mod tests {
         assert_eq!(f.to_bytes(), src.to_vec());
         assert_eq!(CsvFile::parse(b"PlayPause,PlayPause,Button,900B,,,,,,,,,,,\r\n"), Err(CsvError::NotSupported));
         assert_eq!(CsvFile::parse(b"@file,2,X\r\n"), Err(CsvError::NotSupported));
+    }
+
+    /// Minimal synthetic cases built from the four observed Windows export shapes.
+    /// The supplied private maps are not embedded in the repository.
+    #[test]
+    fn windows_rekordbox_map_headers_import_export_and_import_again() {
+        use crate::midi_map::MidiMap;
+        let cases = [
+            ("loopMIDI Port", vec![("FX1-1", "", Kind::KnobSlider, 0, Some(0xbd40), None, "")]),
+            ("FAD.9", vec![
+                ("ChannelFader", "", Kind::KnobSlider, 1, Some(0xb010), None, "Fast;"),
+                ("ChannelFader", "", Kind::KnobSlider, 4, Some(0xb011), None, "Fast;"),
+                ("NoFunction", "", Kind::Button, 4, Some(0xb012), Some(0xb012), ""),
+                ("NoFunction", "", Kind::Button, 0, Some(0xb013), Some(0xb013), ""),
+            ]),
+            ("2- Hercules DJ Console Rmx MIDI", vec![
+                ("PlayPause", "", Kind::Button, 1, Some(0xb021), Some(0xb021), "Fast;Blink=1000;Priority=50;"),
+                ("LoopHalf", "", Kind::Button, 2, Some(0xb031), Some(0xb030), "Fast;"),
+            ]),
+            ("Hercules DJ Console Rmx MIDI", vec![
+                ("LoopHalf", "", Kind::Button, 1, Some(0xb022), None, "Fast;"),
+                ("LoopHalf", "", Kind::Button, 1, None, Some(0xb024), "Fast;"),
+                ("NoFunction", "SlipReverse", Kind::Button, 2, Some(0xb025), Some(0xb025), "Fast;"),
+                ("NoFunction", "", Kind::Button, 1, Some(0xb026), None, "Fast;"),
+            ]),
+        ];
+        let live = |map: &MidiMap| {
+            let mut input: Vec<_> = map.live_inputs().map(|i| i.e.clone()).collect();
+            let mut output = map.outputs.clone();
+            input.sort_by_key(|e| e.code);
+            output.sort_by_key(|e| (e.code, e.deck));
+            (input, output)
+        };
+        for (port, rows) in cases {
+            // Build the input header independently of the exporter.
+            let expected_header = format!("@file,1,{port}\r\n");
+            let mut source = expected_header.clone();
+            for (action, function, kind, deck, i, o, options) in rows {
+                let mut input = [None; 5];
+                let mut output = [None; 5];
+                input[deck] = i;
+                output[deck] = o;
+                source.push_str(&Row::new(action, function, kind, input, output, Opts::parse(options), "").line());
+                source.push_str("\r\n");
+            }
+            let imported = validate_import(port, source.as_bytes()).unwrap();
+            assert_eq!(imported.to_bytes(), source.as_bytes());
+            let map = MidiMap::load(port, None, Some(source.as_bytes())).unwrap();
+            let export = map.save_text();
+            assert_eq!(export.split_once("\r\n").unwrap().0, expected_header.trim_end());
+            assert!(!export.replace("\r\n", "").contains('\n'));
+            assert!(validate_export(port, export.as_bytes()).is_ok());
+            assert_eq!(live(&map), live(&MidiMap::load(port, None, Some(export.as_bytes())).unwrap()));
+            assert!(validate_import("Unrelated port", export.as_bytes()).is_err());
+        }
+        assert!(validate_import("Hercules DJ Console Rmx MIDI", b"@file,1,2- Hercules DJ Console Rmx MIDI\r\n").is_err());
+        assert!(validate_import("2- Hercules DJ Console Rmx MIDI", b"@file,1,Hercules DJ Console Rmx MIDI\r\n").is_err());
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_headers_do_not_import_or_export() {
+        for data in [
+            b"@file,1,FAD.9,unexpected\r\n".as_slice(),
+            b"@file,2,FAD.9\r\n",
+            b"@file,1,\r\n",
+            b"@file,1,FAD.9\r\n@file,1,FAD.9\r\n",
+            b"PlayPause,,Button,900B,,,,,,,,,,,\r\n@file,1,FAD.9\r\n",
+            b"@file,1,FAD.9\0\r\n",
+            b"@file,1,FAD.9\xff\r\n",
+        ] {
+            assert!(parse_mapping(data).is_err(), "{data:?}");
+            assert!(validate_export("FAD.9", data).is_err(), "{data:?}");
+        }
+        assert!(validate_import("FAD.9", b"\xef\xbb\xbf# comment\n@FILE,1,FAD.9,,,\n").is_ok());
+        assert!(validate_export("FAD.9", b"@file,1,FAD.9\n").is_err());
+    }
+
+    #[test]
+    fn mixed_jog_wire_formats_are_not_grouped_into_the_wrong_csv_row() {
+        let mixed = b"@file,1,FAD.9\r\nJogScratch,,JogRotate,,B023,,,,,,,,,,\r\nJogScratch,,JogRotate,,,B123,,,,,,,,JogSigned;,\r\n";
+        let map = crate::midi_map::MidiMap::load("FAD.9", None, Some(mixed)).unwrap();
+        let exported = map.save_text();
+        let mut restored = crate::midi_map::MidiMap::load("FAD.9", None, Some(exported.as_bytes())).unwrap();
+        use crate::midi_map::Val;
+        assert_eq!(restored.handle(&[0xb0, 0x23, 65], 1.0).unwrap().val, Val::Jog { delta: 1, t_ms: 1.0 });
+        assert_eq!(restored.handle(&[0xb1, 0x23, 127], 1.0).unwrap().val, Val::Jog { delta: -1, t_ms: 1.0 });
     }
 
     #[test]

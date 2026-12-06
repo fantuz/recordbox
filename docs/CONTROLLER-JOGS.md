@@ -40,6 +40,18 @@ Recordbox already understands dedicated factory rows such as `JogTouch`,
 The new Learn path uses the same deck jog engine without requiring an
 AlphaTheta installation or any proprietary binary.
 
+## Import and export
+
+Recordbox writes the same three-field header shape as the Windows
+rekordbox MIDI exports: `@file,1,<device name>` followed by CRLF, then the
+15-field mapping rows. Use the matching MIDI port when importing. A
+numbered Windows port label stays numbered rather than silently matching
+another instance of the controller. The importer still accepts a UTF-8 BOM,
+LF line endings, and legacy headers padded with empty columns, but rejects
+missing, duplicate, malformed, and wrong-device headers. Recordbox-specific
+jog commands and options remain extensions even though the header is
+compatible.
+
 ## Presets and transports
 
 | Backend | Scope | Evidence and remaining check |

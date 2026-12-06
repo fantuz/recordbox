@@ -476,7 +476,7 @@ pub fn export(app: &mut App) -> Option<bool> {
     let (hub, dev) = editable_device(&app.midi)?;
     let path = pick_file(Some(&crate::midi_csv::export_name(&dev.name)))?;
     let text = dev.map.lock().save_text();
-    match hub.export_file(&path, text.as_bytes()) {
+    match hub.export_file(&dev.name, &path, text.as_bytes()) {
         Ok(()) => Some(true),
         Err(e) => {
             app.midi.win.alert = Some(("Export failed".into(), e.to_string()));

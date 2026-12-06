@@ -1786,7 +1786,8 @@ impl Hub {
         (MidiMap::load(device, base, None).unwrap_or_else(|_| MidiMap::new(device)), source)
     }
 
-    pub fn export_file(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    pub fn export_file(&self, device: &str, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        crate::midi_csv::validate_export(device, bytes)?;
         let folder = self.setup.lock().folder.clone();
         crate::midi_csv::atomic_write(path, bytes, false, folder.iter().chain(&self.factory_dirs).chain(&self.native_user_dirs))
     }
@@ -4858,11 +4859,14 @@ mod tests {
         assert!(h.write_override(port, b"@file,1,Wrong").is_err());
         assert!(h.write_override(port, b"@file,1,Deck\nbroken row").is_err());
         assert_eq!(std::fs::read(local.join(name)).unwrap(), edited.as_bytes());
-        assert!(h.export_file(&native.join(name), b"bad").is_err());
-        assert!(h.export_file(&factory.join(name), b"bad").is_err());
+        let expected_export = h.load_map(port).0.save_text();
+        assert!(h.export_file(port, &native.join(name), expected_export.as_bytes()).is_err());
+        assert!(h.export_file(port, &factory.join(name), expected_export.as_bytes()).is_err());
         let exported = temp.path().join("export.csv");
-        h.export_file(&exported, edited.as_bytes()).unwrap();
-        assert_eq!(std::fs::read(exported).unwrap(), edited.as_bytes());
+        h.export_file(port, &exported, expected_export.as_bytes()).unwrap();
+        assert!(h.export_file("Wrong", &exported, expected_export.as_bytes()).is_err());
+        assert!(h.export_file(port, &exported, b"@file,1,Deck,Extra\r\n").is_err());
+        assert_eq!(std::fs::read(exported).unwrap(), expected_export.as_bytes());
         h.write_override(port, crate::midi_csv::empty_user_file(port).as_bytes()).unwrap();
         assert_eq!(inputs(), [0x9001], "explicit reset keeps only factory bindings across reconnects");
         assert_eq!(std::fs::read(native.join(name)).unwrap(), original.as_bytes());

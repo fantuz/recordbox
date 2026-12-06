@@ -172,7 +172,8 @@ mod tests {
         };
         hub.set_auto_setup(&prefs);
         assert_eq!(hub.load_map_source(model).1.factory, Some(folder.join(&name)));
-        assert!(hub.export_file(&folder.join(&name), b"changed").is_err());
+        let exported = hub.load_map(model).0.save_text();
+        assert!(hub.export_file(model, &folder.join(&name), exported.as_bytes()).is_err());
         let learned = format!("@file,1,{model}\nCue,Cue,Button,,9046,,,,,,,,,Fast;,\n");
         hub.write_override(model, learned.as_bytes()).unwrap();
         let (map, source) = hub.load_map_source(model);
