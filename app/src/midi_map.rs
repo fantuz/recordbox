@@ -579,8 +579,9 @@ impl MidiMap {
                 }
                 // A fine adjustment can arrive without repeating the coarse byte.
                 let inverted_tempo = self.mixtrack_pro_fx && matches!(inp.e.code, 0xb009 | 0xb109);
-                // The Mixtrack can reconnect before sending a complete fader position.
-                let coarse = if inverted_tempo { inp.coarse? } else { inp.coarse.unwrap_or_default() };
+                // A new connection or mapping has no coarse position yet. Never turn
+                // an orphan LSB into a jump to the bottom of a fader.
+                let coarse = inp.coarse?;
                 let raw = i32::from(coarse | u16::from(b));
                 let v = if inverted_tempo { 16383 - raw } else { raw };
                 Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }
@@ -1316,7 +1317,11 @@ impl Jog {
 
     /// Counts per millisecond to speed: 1.0 when the platter turns at its nominal rpm.
     pub fn k(&self) -> f64 {
-        1000.0 / (self.cpr * self.rpm / 60.0)
+        self.k_at(self.rpm)
+    }
+
+    pub(crate) fn k_at(&self, rpm: f64) -> f64 {
+        1000.0 / (self.cpr * rpm / 60.0)
     }
 
     /// The bend for a platter speed: nothing up to half speed, then `speed x ratio / 0.5`
@@ -1957,8 +1962,8 @@ mod tests {
         for (status, fine, expected) in [(0xB1, 0, 16256), (0xB0, 63, 8255), (0xB0, 1, 8193), (0xB1, 4, 16260)] {
             assert_eq!(m.handle(&[status, 0x20, fine], 0.0).unwrap().val, Val::Abs { v: expected, lo: 0, mid: 8192, hi: 16383 });
         }
-        // Preserve the initial fine-only behavior on a separate, untouched control.
-        assert_eq!(m.handle(&[0xB6, 0x3F, 7], 0.0).unwrap().val, Val::Abs { v: 7, lo: 0, mid: 8192, hi: 16383 });
+        // A separate control cannot inherit coarse bytes from another row.
+        assert!(m.handle(&[0xB6, 0x3F, 7], 0.0).is_none());
         m.handle(&[0xB6, 0x1F, 0x01], 0.0);
         assert_eq!(m.handle(&[0xB6, 0x3F, 0x01], 0.0).unwrap().val, Val::Abs { v: 129, lo: 0, mid: 8192, hi: 16383 });
         assert_eq!(m.handle(&[0xB6, 0x3F, 0x02], 0.0).unwrap().val, Val::Abs { v: 130, lo: 0, mid: 8192, hi: 16383 });
@@ -2003,6 +2008,21 @@ mod tests {
             abs(&mut m, 0x42, 64);
         }
         assert_eq!(abs(&mut m, 0x42, 64), 0);
+    }
+
+    #[test]
+    fn hires_input_ignores_orphan_lsb_until_this_rows_msb_arrives() {
+        let entries = ["TempoSlider,Tempo,Slider,B009,,,,,,,,,,,",
+                       "ChannelFader,Fader,KnobSliderHiRes,B10A,,,,,,,,,,,"];
+        let mut m = map(&entries);
+        let packet = |status, cc, value| [status, cc, value];
+        assert!(m.handle(&packet(0xB0, 0x29, 127), 0.0).is_none());
+        assert!(m.handle(&packet(0xB0, 0x09, 64), 1.0).is_none());
+        assert!(m.handle(&packet(0xB1, 0x2a, 127), 2.0).is_none(), "another row cannot borrow the MSB");
+        assert_eq!(m.handle(&packet(0xB0, 0x29, 3), 3.0).unwrap().val.position14(), Some(8195));
+        assert_eq!(m.handle(&packet(0xB0, 0x29, 9), 4.0).unwrap().val.position14(), Some(8201));
+        let mut new_map = map(&entries);
+        assert!(new_map.handle(&packet(0xB0, 0x29, 9), 5.0).is_none());
     }
 
     #[test]

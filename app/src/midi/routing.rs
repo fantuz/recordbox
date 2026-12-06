@@ -1074,11 +1074,7 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
         for tick in 0..8 {
             let timestamp = 123_000.0 + f64::from(tick * 8);
             hub.input_message(&dev, [0xB0, 0x23, 0x50], timestamp, 0, 0);
-            let UiEvent::Control { tag, deck, val, fast_done, .. } = rx.try_recv().expect("mapped wheel tick") else {
-                panic!("expected a jog control event");
-            };
-            assert_eq!(registry().get(tag).unwrap().act, Act::Jog(false));
-            assert_eq!((deck, val, fast_done), (1, Val::Jog { delta: 16, t_ms: timestamp }, true));
+            assert!(rx.try_recv().is_err(), "fast jog must not queue a UI no-op");
         }
         let bend = hub.decks[0].lock().bend;
         assert!(bend > 0.0, "the mapped clockwise jog burst must bend deck 1");

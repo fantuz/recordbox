@@ -369,6 +369,14 @@ impl App {
         }
     }
 
+    /// Finish the partial file on its writer; poll_rec collects the result normally.
+    pub(crate) fn rec_output_lost(&mut self) {
+        self.rec.armed = false;
+        if let Some(session) = self.rec.session.as_ref() {
+            session.request_stop(rec::engine());
+        }
+    }
+
     /// Stop the recording and send the file on its way through the steps after it.
     pub fn rec_stop(&mut self) {
         let Some(s) = self.rec.session.take() else { return };

@@ -22,9 +22,13 @@
 
 use crate::fx_core::{bq, iir_1st, iir_hpf2, iir_lpf2};
 
-/// Largest sample rate the delay lines are sized for when they are made (longer delays at
-/// higher rates are shortened to fit).
-const MAX_RATE: f32 = 96000.0;
+/// SPACE preallocates the exact six line capacities through the supported 192 kHz
+/// FX ceiling. Constructors run off the callback; higher rates are bounded by the
+/// same line limit instead of allocating at render time.
+const MAX_RATE: f32 = 192_000.0;
+const AP_DARK_MS: [f32; 4] = [27.732430, 42.539680, 73.605438, 38.072559];
+const AP_BRIGHT_MS: [f32; 4] = [24.916660, 38.229160, 66.114578, 34.1875];
+const COMB_MS: [f32; 2] = [197.79160, 314.79169];
 
 /// rekordbox's `SmoothShiftInteger`: an 8-bit value moving one step every 0.66667 ms.
 #[derive(Clone, Copy)]
@@ -111,8 +115,8 @@ pub fn space_params(c: i32, p: i32, rate: u32) -> SpaceParams {
         gain: shape * if left { 0.5 } else { 0.7 },
         lpf: if left { 1000.0 } else { 7000.0 },
         hpf: if left { 200.0 } else { 3000.0 },
-        ap_ms: if left { [27.732430, 42.539680, 73.605438, 38.072559] } else { [24.916660, 38.229160, 66.114578, 34.1875] },
-        comb_ms: [197.79160, 314.79169],
+        ap_ms: if left { AP_DARK_MS } else { AP_BRIGHT_MS },
+        comb_ms: COMB_MS,
         fb: [fb_l, fb_r],
         lp: [side; 2],
     }
@@ -192,8 +196,8 @@ impl Space {
             made: (0.0, 0.0, 0.0, 0.0, 0),
             zl: [0.0; 2],
             zh: [0.0; 2],
-            ap: [Line::new(80.0), Line::new(80.0), Line::new(80.0), Line::new(80.0)],
-            comb: [Line::new(200.0), Line::new(316.0)],
+            ap: std::array::from_fn(|i| Line::new(AP_DARK_MS[i].max(AP_BRIGHT_MS[i]))),
+            comb: COMB_MS.map(Line::new),
             lp: [[0.0; 3]; 2],
             lpz: [0.0; 2],
             tail: 0.0,
@@ -665,6 +669,46 @@ mod tests {
         assert_eq!(f(128, 200), [0.25505, 0.11365]);
         let mid = f(58, 128);
         assert!((mid[0] - (0.66310 * (1.0 - (58.0f32 / 116.0).powi(2)) + 0.25505)).abs() < 1e-4, "{mid:?}");
+    }
+
+    #[test]
+    fn space_uses_the_same_physical_delays_through_192_khz() {
+        for rate in [48_000, 96_000, 176_400, 192_000] {
+            for color in [0, 255] {
+                let mut space = Space::new();
+                space.reset(color);
+                // Let every read head and gain settle before the input impulse.
+                let mut silence = [0.0; 1024];
+                space.process(&mut silence, color, 255, rate);
+                let params = space_params(color, 255, rate);
+                for (line, ms) in space.ap.iter().zip(params.ap_ms)
+                    .chain(space.comb.iter().zip(params.comb_ms))
+                {
+                    let physical_frames = (f64::from(ms) * f64::from(rate) / 1_000.0).floor();
+                    assert!((line.d as f64 - physical_frames).abs() <= 1.0,
+                        "{rate} Hz: {ms} ms was shortened to {} frames", line.d);
+                    assert_eq!(line.d, line.want);
+                    assert_eq!(line.gate, 1.0);
+                }
+
+                // Inject a sample into the right comb while rendering silent stereo.
+                // It must emerge in the rendered output after its full 314.79 ms.
+                // Model a single previously written sample rather than editing the
+                // slot the next sample will overwrite.
+                space.comb[1].write(1.0);
+                let repeat = space.comb[1].d;
+                let delay = (f64::from(COMB_MS[1]) * f64::from(rate) / 1_000.0).floor() as usize;
+                let mut tail = vec![0.0; (2 * delay + rate as usize / 100) * 2];
+                for block in tail.chunks_mut(514) {
+                    space.process(block, color, 255, rate);
+                }
+                let first = tail.chunks_exact(2).position(|f| f[1] != 0.0).unwrap();
+                assert!((first + 1).abs_diff(delay) <= 1, "{rate} Hz: right comb returned after {} frames", first + 1);
+                assert!(tail[(first + repeat) * 2 + 1].abs() > 0.001, "{rate} Hz: no second repeat");
+                assert!(tail.iter().all(|v| v.is_finite() && v.abs() < 2.0));
+                assert!(tail.chunks_exact(2).all(|f| f[0] == 0.0));
+            }
+        }
     }
 
     #[test]

@@ -57,20 +57,9 @@ pub fn dropdown(ui: &mut Ui, resp: &egui::Response, id: &str, add: impl FnOnce(&
     });
 }
 
+/// Small artwork shown by the player, related-track panel and playlist menu.
 pub fn artwork_texture(app: &mut App, path: &str) -> Option<egui::TextureHandle> {
-    if path.is_empty() {
-        return None;
-    }
-    if let Some(t) = app.textures.get(path) {
-        return t.clone();
-    }
-    let tex = image::open(path).ok().map(|img| {
-        let small = img.thumbnail(96, 96).to_rgba8();
-        let ci = egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], &small);
-        app.ctx.load_texture(path, ci, egui::TextureOptions::LINEAR)
-    });
-    app.textures.insert(path.to_string(), tex.clone());
-    tex
+    crate::artwork_thumbs::get(app, path)
 }
 
 // ------------------------------------------------------------------------------------ header

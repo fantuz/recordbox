@@ -201,23 +201,115 @@ pub struct XmlLibrary {
     pub warnings: Vec<String>,
 }
 
-pub fn decode_location(loc: &str) -> String {
-    let s = loc.strip_prefix("file://localhost").or_else(|| loc.strip_prefix("file://")).unwrap_or(loc);
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
-                i += 3;
+/// Windows drive-absolute paths are recognized even when importing on a Unix host.
+pub(crate) fn is_drive_absolute(path: &str) -> bool {
+    matches!(path.as_bytes(), [c, b':', b'/' | b'\\', ..] if c.is_ascii_alphabetic())
+}
+
+/// Match a complete ASCII prefix, without slicing inside a Unicode character.
+fn strip_ascii_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value.get(..prefix.len()).filter(|head| head.eq_ignore_ascii_case(prefix))?;
+    value.get(prefix.len()..)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn unescape_file_path(path: &str) -> String {
+    let mut rest = path.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    while let [first, ..] = rest {
+        if let [b'%', a, b, tail @ ..] = rest {
+            if let Some(byte) = hex_nibble(*a).zip(hex_nibble(*b)).map(|(hi, lo)| hi * 16 + lo).filter(|v| *v != 0) {
+                out.push(byte);
+                rest = tail;
                 continue;
             }
         }
-        out.push(bytes[i]);
-        i += 1;
+        out.push(*first);
+        rest = &rest[1..];
     }
-    String::from_utf8_lossy(&out).to_string()
+    // The library stores UTF-8 paths. Keep an unrepresentable escape as written
+    // instead of silently introducing a replacement character into a filename.
+    String::from_utf8(out).unwrap_or_else(|_| path.to_owned())
+}
+
+pub(crate) fn uri_file_host(host: &str) -> bool {
+    !host.is_empty() && host != "." && host != ".."
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+}
+
+fn interoperable_file_path(path: String, windows: bool) -> String {
+    // In a local file URI, slash + drive prefix is syntax, not a leading
+    // directory. Leave ordinary Unix path spellings (including Unicode) alone.
+    let path = if path.strip_prefix('/').is_some_and(is_drive_absolute) {
+        path[1..].to_owned()
+    } else {
+        path
+    };
+    if is_drive_absolute(&path) || path.starts_with("//") || path.starts_with(r"\\") {
+        if windows { path.replace('/', r"\") } else { path.replace('\\', "/") }
+    } else {
+        path
+    }
+}
+
+fn legacy_local_path(reference: &str) -> Option<String> {
+    let suffix = strip_ascii_prefix(reference, "localhost")?;
+    if !suffix.as_bytes().first()?.is_ascii_alphabetic() {
+        return None;
+    }
+    let drive_encoded = suffix.get(1..4).is_some_and(|s| s.eq_ignore_ascii_case("%3a"));
+    if !drive_encoded { return None; }
+    let decoded = unescape_file_path(suffix);
+    is_drive_absolute(&decoded).then_some(decoded)
+}
+
+pub(crate) fn legacy_local_file_location(location: &str) -> bool {
+    strip_ascii_prefix(location, "file://").and_then(legacy_local_path).is_some()
+}
+
+fn decode_file_location(loc: &str, windows: bool) -> String {
+    let Some(reference) = strip_ascii_prefix(loc, "file:") else {
+        // A raw path is not a URI: a literal %20 in its name is not a space.
+        return loc.to_owned();
+    };
+    let path = if let Some(rest) = reference.strip_prefix("//") {
+        if rest.starts_with('/') {
+            unescape_file_path(rest)
+        } else if let Some(path) = legacy_local_path(rest) {
+            // Older Recordbox exports escaped the drive colon and omitted
+            // the separator between the localhost authority and the drive.
+            path
+        } else if let Some((host, tail)) = rest.split_once('/') {
+            if host.eq_ignore_ascii_case("localhost") {
+                unescape_file_path(&rest[host.len()..])
+            } else if is_drive_absolute(rest) {
+                unescape_file_path(rest)
+            } else if uri_file_host(host) && !tail.is_empty() {
+                // Keep the authority and its share intact; never turn a UNC
+                // reference into a local relative filename.
+                format!("//{host}/{}", unescape_file_path(tail))
+            } else {
+                return loc.to_owned();
+            }
+        } else {
+            return loc.to_owned();
+        }
+    } else {
+        unescape_file_path(reference)
+    };
+    interoperable_file_path(path, windows)
+}
+
+pub fn decode_location(loc: &str) -> String {
+    decode_file_location(loc, cfg!(windows))
 }
 
 pub fn parse_rekordbox_xml(text: &str) -> anyhow::Result<XmlLibrary> {
@@ -516,6 +608,44 @@ pub fn nearest_hot_color(rgb: [u8; 3]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn percent_decoding_is_byte_safe_and_preserves_bare_paths() {
+        for (input, expected) in [
+            ("file://localhost/x/%1é/%D0%96%20", "/x/%1é/Ж "),
+            ("file:///x/bad%4", "/x/bad%4"),
+            ("file:///x/%00", "/x/%00"),
+            ("file:///x/%FF", "/x/%FF"),
+            ("file:///x/%2520", "/x/%20"),
+            ("/x/%20.mp3", "/x/%20.mp3"),
+            ("https://example.test/a%20b", "https://example.test/a%20b"),
+        ] {
+            assert_eq!(decode_file_location(input, false), expected);
+        }
+    }
+
+    #[test]
+    fn file_location_authorities_and_windows_spelling() {
+        for input in [
+            "file://localhost/C:/Music/A%20B.mp3",
+            "FILE:///C:/Music/A%20B.mp3",
+            "file://C:/Music/A%20B.mp3",
+            "file://localhostC%3A/Music/A%20B.mp3",
+            "file://localhostC%3A%5CMusic%5CA%20B.mp3",
+        ] {
+            assert_eq!(decode_file_location(input, false), "C:/Music/A B.mp3");
+            assert_eq!(decode_file_location(input, true), r"C:\Music\A B.mp3");
+        }
+        for (input, expected) in [
+            ("file://localhost.evil.test/share/a.mp3", "//localhost.evil.test/share/a.mp3"),
+            ("file://NAS/share/a%20b.mp3", "//NAS/share/a b.mp3"),
+            ("file:////NAS/share/a%20b.mp3", "//NAS/share/a b.mp3"),
+        ] {
+            assert_eq!(decode_file_location(input, false), expected);
+            assert_eq!(decode_file_location(input, true), expected.replace('/', r"\"));
+        }
+        assert_eq!(decode_file_location("file:///Volumes/Cafe%CC%81/a.mp3", false), "/Volumes/Cafe\u{301}/a.mp3");
+    }
+
     #[test]
     fn parses_xml() {
         let x = r#"<?xml version="1.0" encoding="UTF-8"?>

@@ -480,6 +480,11 @@ fn write_line(level: &str, message: impl std::fmt::Display) {
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if crate::audio::in_output_callback() {
+            // fill_guarded counts and silences this buffer. No formatting, log
+            // lock, symbolization, I/O or default hook on the output thread.
+            return;
+        }
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed");
         error(format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
