@@ -1,6 +1,7 @@
 //! The persistent app log (#94): logs/recordbox.log in the data folder, kept as five files of up
-//! to 5 MB. Each line is written at once and reaches the disk within a second, warnings and
-//! errors at once, so a system crash or a power cut leaves a record of what recordbox was doing.
+//! to 5 MB. The writer attempts to sync ordinary entries about once a second and warnings and
+//! errors promptly when storage is healthy. Failed syncs are retried and reported after recovery;
+//! what survives a crash or power loss still depends on the OS, filesystem and hardware.
 //! Routine deck events use track IDs rather than paths or titles. Review diagnostics before sharing.
 use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
@@ -79,9 +80,15 @@ struct Log {
     dir: PathBuf,
     file: File,
     size: u64,
-    synced: Instant,
+    last_sync_attempt: Instant,
     dirty: bool,
+    sync_failure: Option<SyncFailure>,
     dropped: u64,
+}
+
+struct SyncFailure {
+    attempts: u64,
+    first_error: std::io::ErrorKind,
 }
 
 impl Log {
@@ -89,7 +96,10 @@ impl Log {
         std::fs::create_dir_all(dir)?;
         let file = OpenOptions::new().create(true).append(true).open(dir.join(FILE))?;
         let size = file.metadata()?.len();
-        Ok(Self { dir: dir.to_path_buf(), file, size, synced: Instant::now(), dirty: false, dropped: 0 })
+        Ok(Self {
+            dir: dir.to_path_buf(), file, size, last_sync_attempt: Instant::now(),
+            dirty: false, sync_failure: None, dropped: 0,
+        })
     }
 
     fn write(&mut self, level: &str, message: &str) -> bool {
@@ -127,8 +137,9 @@ impl Log {
         }
         let written = self.append(&line);
         if !written { self.dropped = self.dropped.saturating_add(1); }
-        if level != "INFO" || self.synced.elapsed() >= SYNC_INTERVAL {
-            let _ = self.sync();
+        let now = Instant::now();
+        if level != "INFO" || now.saturating_duration_since(self.last_sync_attempt) >= SYNC_INTERVAL {
+            self.sync_with(now, File::sync_data);
         }
         written
     }
@@ -146,14 +157,56 @@ impl Log {
         }
     }
 
-    /// Hand what was written to the disk, not only to the system's cache.
-    fn sync(&mut self) -> std::io::Result<()> {
-        self.synced = Instant::now();
-        if self.dirty {
-            self.file.sync_data()?;
-            self.dirty = false;
+    /// Retain dirty state through a failed flush. While storage is failing, even a burst
+    /// of warnings or rotation attempts may retry at most once per interval.
+    fn sync_with(
+        &mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> bool {
+        if !self.dirty {
+            return true;
         }
-        Ok(())
+        if self.sync_failure.is_some() && now.saturating_duration_since(self.last_sync_attempt) < SYNC_INTERVAL {
+            return false;
+        }
+        self.last_sync_attempt = now;
+        match sync_file(&self.file) {
+            Ok(()) => {
+                self.dirty = false;
+                true
+            }
+            Err(error) => {
+                if let Some(failure) = self.sync_failure.as_mut() {
+                    failure.attempts = failure.attempts.saturating_add(1);
+                } else {
+                    eprintln!("Could not sync the app log; retrying in the background: {error}");
+                    self.sync_failure = Some(SyncFailure { attempts: 1, first_error: error.kind() });
+                }
+                false
+            }
+        }
+    }
+
+    /// The existing log worker also runs this when idle, so retries and recovery notices
+    /// do not need another entry or a new GUI call. Do not use write() for the notice:
+    /// it would cause another immediate sync and could recursively interact with rotation.
+    fn maintain(
+        &mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>,
+    ) {
+        if !self.sync_with(now, sync_file) {
+            return;
+        }
+        let Some(failure) = &self.sync_failure else { return };
+        let summary = format!(
+            "{} WARN App log sync recovered after {} failed sync attempt{} (first error: {:?}); earlier entries may not have reached storage before recovery\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
+            failure.attempts, if failure.attempts == 1 { "" } else { "s" }, failure.first_error,
+        );
+        if self.size.saturating_add(summary.len() as u64) > MAX_BYTES && self.rotate().is_err() {
+            return;
+        }
+        if self.size.saturating_add(summary.len() as u64) <= MAX_BYTES && self.append(&summary) {
+            self.sync_failure = None;
+        }
     }
 
     fn name(index: usize) -> String {
@@ -173,7 +226,9 @@ impl Log {
             })
         }
 
-        self.sync()?;
+        if !self.sync_with(Instant::now(), File::sync_data) {
+            return Err(std::io::Error::other("the app log has not yet synced"));
+        }
         let current = self.dir.join(FILE);
         // If the previous rotation renamed the file but opening its replacement failed,
         // retry opening the current file without moving the archives again.
@@ -226,7 +281,7 @@ pub fn init(data: &Path) {
                 check_system_commit(&mut commit, &mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
                     if let Some(pending) = PENDING_INFO.get() { pending.report(&mut log); }
-                    let _ = log.sync();
+                    log.maintain(Instant::now(), File::sync_data);
                 }
                 next_sync = Instant::now() + SYNC_INTERVAL;
             }
@@ -560,6 +615,86 @@ mod tests {
         assert!(std::fs::read_to_string(dir.path().join(Log::name(1)))
             .unwrap()
             .ends_with(" INFO first\n"));
+    }
+
+    fn fail_sync(_: &File) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+
+    #[test]
+    fn idle_worker_retries_failed_sync_and_records_one_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        assert!(log.write("INFO", "before storage trouble"));
+        let now = Instant::now();
+        log.maintain(now, fail_sync);
+        assert!(log.dirty);
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
+        log.maintain(now + SYNC_INTERVAL / 2, |_| panic!("sync retried before its next interval"));
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
+
+        log.maintain(now + SYNC_INTERVAL, fail_sync);
+        assert!(log.dirty);
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 2);
+
+        log.maintain(now + SYNC_INTERVAL * 2, File::sync_data);
+        assert!(log.sync_failure.is_none());
+        assert!(log.dirty, "the newly appended notice is flushed on the next worker tick");
+        log.maintain(now + SYNC_INTERVAL * 3, File::sync_data);
+        assert!(!log.dirty);
+        log.maintain(now + SYNC_INTERVAL * 4, |_| panic!("a clean log must not sync"));
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(contents.contains("INFO before storage trouble"));
+        assert_eq!(contents.matches("App log sync recovered after 2 failed sync attempts (first error: PermissionDenied)").count(), 1);
+    }
+
+    #[test]
+    fn failed_sync_throttles_warnings_and_blocks_rotation_until_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        assert!(log.write("INFO", "original entry"));
+        // Hold a simulated time on the failure interval even on a slow CI runner.
+        let now = Instant::now() + Duration::from_secs(60);
+        log.maintain(now, fail_sync);
+        assert!(log.write("WARN", "first warning during outage"));
+        assert!(log.write("ERROR", "second warning during outage"));
+        assert!(log.dirty);
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
+        assert!(log.rotate().is_err());
+        assert!(!dir.path().join(Log::name(1)).exists());
+
+        log.maintain(now + SYNC_INTERVAL, File::sync_data);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(contents.contains("original entry"));
+        assert!(contents.contains("second warning during outage"));
+        assert_eq!(contents.matches("App log sync recovered after 1 failed sync attempt (").count(), 1);
+    }
+
+    #[test]
+    fn recovery_notice_waits_for_room_without_overrunning_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        assert!(log.write("INFO", "in the old file"));
+        log.file.set_len(MAX_BYTES).unwrap();
+        log.size = MAX_BYTES;
+        let conflict = dir.path().join(Log::name(KEEP - 1));
+        std::fs::create_dir(&conflict).unwrap();
+
+        let now = Instant::now();
+        log.maintain(now, fail_sync);
+        log.maintain(now + SYNC_INTERVAL, File::sync_data);
+        assert!(!log.dirty);
+        assert!(log.sync_failure.is_some(), "a failed rotation must not lose the pending notice");
+        assert_eq!(std::fs::metadata(dir.path().join(FILE)).unwrap().len(), MAX_BYTES);
+
+        std::fs::remove_dir(conflict).unwrap();
+        log.maintain(now + SYNC_INTERVAL * 2, File::sync_data);
+        log.maintain(now + SYNC_INTERVAL * 3, File::sync_data);
+        assert!(log.sync_failure.is_none());
+        assert!(!log.dirty);
+        assert_eq!(std::fs::metadata(dir.path().join(Log::name(1))).unwrap().len(), MAX_BYTES);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(contents.matches("App log sync recovered after 1 failed sync attempt (").count(), 1);
     }
 
     #[test]

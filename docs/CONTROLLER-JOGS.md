@@ -69,6 +69,25 @@ MIDI path; its Scratch button is a mode switch, not a platter sensor.
 This fix does not implement the Rmx Scratch-button mode or create a
 touch-to-scratch signal.
 
+### How the wheel behaves in transport
+
+The original Rmx (MIDI or direct HID) and the two explicit Rotation Learn
+mappings use a responsive profile: while paused, a turn moves the cueing
+position without starting playback or writing a cue marker. While playing,
+a turn temporarily nudges the playback speed in the same direction, even
+from a single slow tick. Faster turns give more correction, up to about
+8% in either direction, and the correction returns to zero after about
+60 ms without movement. The set BPM, tempo fader, and sync selection do
+not change. The waveform uses the rendered playback position during a nudge.
+A separate platter touch still uses the existing touch/scratch behavior;
+the original Rmx does not send this touch signal.
+
+Test with Learn off. Start midway through a track and try small turns in
+both directions while paused, then while playing. Repeat on both decks.
+Set the Rmx sensitivity in its control panel to the default before judging
+feel; the 1/2 and 1/4 settings send fewer counts. Switching between rim bend,
+seek, and touch depends on the controller's actual signals and mapping.
+
 ## Import and export
 
 Recordbox writes the same three-field header shape as the Windows

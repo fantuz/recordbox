@@ -1107,6 +1107,7 @@ pub struct Device {
     out: Mutex<OutState>,
     out_cv: Condvar,
     interval_ms: AtomicU64,
+    rmx_jog: bool,
     jog: Mutex<[Platter; 4]>,
     scan: Mutex<[Scan; 4]>,
     /// Last Load press per deck (the DDJ-400 family's double press = Instant Doubles).
@@ -1171,6 +1172,7 @@ impl Device {
             out: Mutex::new(OutState { queue: OutQueue::default(), blink: Blinker::default(), blinking: HashMap::new(), clear_on_close: Default::default(), link: ports::FeedbackLink::Idle }),
             out_cv: Condvar::new(),
             interval_ms: AtomicU64::new(1),
+            rmx_jog: crate::midi_csv::trial_profile(name) == Some(crate::midi_csv::TrialProfile::ConsoleRmx),
             jog: Mutex::new(std::array::from_fn(|_| Platter::new(cpr))),
             scan: Mutex::new(Default::default()),
             load_at: Mutex::new([None; 4]),
@@ -2481,10 +2483,43 @@ impl Hub {
             }
             Act::Jog(scratch_row) => {
                 let Val::Jog { delta, t_ms } = val else { return true };
+                if !self.playback_enabled { return true; }
+                let responsive = dev.rmx_jog || matches!(f.name.as_str(), "LearnJogCentered" | "LearnJogSigned");
+                if responsive && delta == 0 { return true; }
+                if responsive {
+                    let (touched, distance_ms) = {
+                        let jog = &dev.jog.lock()[n].jog;
+                        (jog.touched(), jog.k() * f64::from(delta))
+                    };
+                    if !touched {
+                        let paused = {
+                            let mut deck = self.decks[n].lock();
+                            if deck.playing {
+                                false
+                            } else {
+                                // This is cue positioning, not PLAY/CUE, a scratch,
+                                // or a permanent tempo change. Respect existing
+                                // platter and SEARCH ownership.
+                                if deck.dk.jog == crate::deck::Jog::None && deck.search == 0.0 {
+                                    if let Some(a) = &deck.audio {
+                                        let target = deck.pos + distance_ms * f64::from(a.sr) / 1000.0;
+                                        deck.pos = target.clamp(0.0, a.frames() as f64);
+                                    }
+                                }
+                                true
+                            }
+                        };
+                        if paused {
+                            dev.jog.lock()[n].clear_motion();
+                            self.routed_jog(route, dev, n, JogOut::Bend(0.0), JogInput::Idle);
+                            return true;
+                        }
+                    }
+                }
                 let (out, distance_ms) = {
                     let mut platters = dev.jog.lock();
                     let p = &mut platters[n];
-                    (p.rotate(delta, t_ms, scratch_row, Instant::now()), p.jog.k() * f64::from(delta))
+                    (p.rotate_with_nudge(delta, t_ms, scratch_row, Instant::now(), responsive), p.jog.k() * f64::from(delta))
                 };
                 self.routed_jog(route, dev, n, out, JogInput::Rotation(distance_ms));
                 true

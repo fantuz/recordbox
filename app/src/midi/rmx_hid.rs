@@ -418,6 +418,9 @@ mod tests {
             snap.decks[0].loaded = true;
             snap.decks[1].loaded = true;
         }
+        for d in &hub.decks[..2] {
+            d.lock().playing = true;
+        }
         let mut decoder = Decoder::default();
         let mut report = [0; REPORT_SIZE];
         report[0] = 1;

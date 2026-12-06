@@ -58,6 +58,7 @@ fn tabs_of(page: u8, mode: Mode) -> &'static [&'static str] {
 
 /// Every setting by name, for the search field: (page, tab, name).
 const SETTINGS: &[(u8, &str, &str)] = &[
+    (7, "Effect", "Beat FX intensity limit"),
     (7, "Effect", "Apply CFX to Sampler using MIC COLOR control knob."),
     (7, "Sampler", "SLOT"),
     (7, "Sampler", "Do not overwrite the loaded Slot."),

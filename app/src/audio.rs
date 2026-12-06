@@ -2,6 +2,7 @@
 
 pub(crate) mod aiff;
 mod flac_tail;
+mod wav_bounds;
 
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
@@ -194,11 +195,13 @@ enum DecodeLimit {
 
 /// One whole-track load may retain at most 1 GiB of interleaved stereo f32 PCM.
 const WHOLE_PCM_BYTES: usize = 1024 * 1024 * 1024;
+const WHOLE_PCM_FRAMES: usize = WHOLE_PCM_BYTES / (2 * std::mem::size_of::<f32>());
+const WHOLE_PCM_LIMIT_ERROR: &str = "Track exceeds the 1 GiB decoded PCM limit; split it into shorter files before loading";
 
 impl DecodeLimit {
     fn frames(self, sr: u32, trim: usize) -> usize {
         match self {
-            Self::Whole => WHOLE_PCM_BYTES / (2 * std::mem::size_of::<f32>()),
+            Self::Whole => WHOLE_PCM_FRAMES,
             Self::Prefix(seconds) | Self::Optional(seconds) => {
                 // 256 MiB stereo PCM, even for unusually high source sample rates.
                 seconds.saturating_mul(sr as usize).min(32 * 1024 * 1024) + trim
@@ -218,7 +221,7 @@ impl DecodeLimit {
             match self {
                 Self::Analysis(_) => return Err(crate::analysis::AnalysisMemoryLimit.into()),
                 Self::Prefix(_) => {}
-                Self::Whole => anyhow::bail!("Track exceeds the 1 GiB decoded PCM limit; split it into shorter files before loading"),
+                Self::Whole => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
                 Self::Optional(_) => anyhow::bail!("audio exceeds the optional decode limit"),
             }
         }
@@ -238,6 +241,18 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     if cancelled() { anyhow::bail!("stopped"); }
     let mut file = std::fs::File::open(path)?;
     let aiff = aiff::frame_bounds(&mut file)?;
+    // Save the background worker from decoding up to the cap for fixed-width
+    // files whose payload is already known to exceed it. Tags and container
+    // duration estimates are deliberately not used to reject a deck load.
+    if matches!(limit, DecodeLimit::Whole) {
+        let exact_frames = match aiff {
+            Some(bounds) => Some(bounds.frames as u64),
+            None => wav_bounds::frame_count(&mut file)?,
+        };
+        if exact_frames.is_some_and(|frames| frames > WHOLE_PCM_FRAMES as u64) {
+            anyhow::bail!(WHOLE_PCM_LIMIT_ERROR);
+        }
+    }
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
@@ -730,6 +745,7 @@ struct DeckPosition {
     seconds: f64,
     follows_playback: bool,
     can_take_over: bool,
+    midi_nudge: bool,
 }
 
 /// Controller feedback for one deck as an output callback last rendered it (#60). The MIDI
@@ -829,6 +845,7 @@ fn activity_clock_us() -> u64 {
 impl DeckActivity {
     const FOLLOW: u8 = 1;
     const HANDOVER: u8 = 2;
+    const MIDI_NUDGE: u8 = 4;
 
     fn publish(&self, deck: usize, s: &PlayState) {
         use std::sync::atomic::{fence, Ordering::{Relaxed, Release}};
@@ -838,6 +855,7 @@ impl DeckActivity {
         let follows = s.playing && s.search == 0.0 && s.dk.jog == crate::deck::Jog::None;
         let mut flags = if follows { Self::FOLLOW } else { 0 };
         if follows && !s.dk.reverse { flags |= Self::HANDOVER; }
+        if s.midi_jog_bend != 0.0 { flags |= Self::MIDI_NUDGE; }
         let now = activity_clock_us();
         // Only this stream's callback writes. The independent sequence (not the clock)
         // lets readers reject a concurrent publication even if timestamps are equal.
@@ -874,6 +892,7 @@ impl DeckActivity {
         Some(DeckPosition {
             seconds, follows_playback: flags & Self::FOLLOW != 0,
             can_take_over: flags & Self::HANDOVER != 0,
+            midi_nudge: flags & Self::MIDI_NUDGE != 0,
         })
     }
 
@@ -1089,13 +1108,15 @@ impl Player {
             if let Some(pos) = self.buffer_load.decks.position(deck, std::time::Duration::from_millis(25))
                 .filter(|pos| pos.follows_playback)
             {
-                return (pos.seconds, true);
+                // Use the rendered transport position rather than extrapolating
+                // the old speed across a live jog nudge.
+                return (pos.seconds, !pos.midi_nudge);
             }
         }
         let state = self.decks[deck].lock();
         (
             state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr.max(1))),
-            state.playing && state.dk.jog == crate::deck::Jog::None && state.search == 0.0,
+            state.playing && state.dk.jog == crate::deck::Jog::None && state.search == 0.0 && state.midi_jog_bend == 0.0,
         )
     }
 
@@ -4034,15 +4055,19 @@ mod deck_activity_tests {
         assert_eq!(activity.position(1, recent), None, "never rendered");
         let mut deck = PlayState::default();
         activity.publish(1, &deck);
-        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 0.0, follows_playback: false, can_take_over: false }), "no audio: position 0");
+        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 0.0, follows_playback: false, can_take_over: false, midi_nudge: false }), "no audio: position 0");
         deck.audio = Some(Arc::new(Decoded { sr: 48_000, samples: Vec::new(), raw_frames: 0, damaged: 0, truncated: false }));
         deck.pos = 96_000.0;
         deck.playing = true;
         activity.publish(1, &deck);
-        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 2.0, follows_playback: true, can_take_over: true }));
+        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 2.0, follows_playback: true, can_take_over: true, midi_nudge: false }));
         deck.dk.reverse = true;
         activity.publish(1, &deck);
-        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 2.0, follows_playback: true, can_take_over: false }), "reverse can't take over");
+        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 2.0, follows_playback: true, can_take_over: false, midi_nudge: false }), "reverse can't take over");
+        deck.midi_jog_bend = -0.02;
+        activity.publish(1, &deck);
+        let nudge = activity.position(1, recent).unwrap();
+        assert!(nudge.midi_nudge && nudge.follows_playback && !nudge.can_take_over);
         assert_eq!(activity.position(0, recent), None, "other decks keep their own record");
     }
 

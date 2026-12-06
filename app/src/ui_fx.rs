@@ -11,7 +11,7 @@
 //! holding what rekordbox keeps in its FxUnitSettings file.
 
 use crate::app::*;
-use crate::fx::{self, Kind, UnitParams};
+use crate::fx::{self, Kind, LiveDepthLimit, UnitParams};
 use crate::theme::*;
 use crate::ui_player::{lighten, tip};
 use eframe::egui;
@@ -118,9 +118,9 @@ impl FxUi {
 
     /// Settings sent to the audio graph. Hidden GUI-only slots and their
     /// channel assignments must stay bypassed when another unit is armed.
-    fn routed(&self, panel: bool, master_release: bool) -> UnitParams {
+    fn routed(&self, panel: bool, master_release: bool, depth_limit: LiveDepthLimit) -> UnitParams {
         let mut p = self.params;
-        p.live_depth = true;
+        p.live_depth = Some(depth_limit);
         if panel {
             p.release = self.hardware_release.or(p.release);
         } else {
@@ -254,17 +254,18 @@ pub struct FxSaved {
 }
 
 /// Preferences > Controller > Effect > RELEASE FX (rekordbox's `ReleaseFxUnitNum`, default 2,
-/// and `ReleaseFxOnCfx`, default off).
+/// and `ReleaseFxOnCfx`, default off), plus recordbox's Beat FX intensity limit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EffectPrefs {
     pub release_units: u8,
     pub release_on_cfx: bool,
+    pub live_depth_limit: LiveDepthLimit,
 }
 
 impl Default for EffectPrefs {
     fn default() -> Self {
-        EffectPrefs { release_units: 2, release_on_cfx: false }
+        EffectPrefs { release_units: 2, release_on_cfx: false, live_depth_limit: LiveDepthLimit::Full }
     }
 }
 
@@ -499,7 +500,8 @@ pub fn sync(app: &mut App) {
     let release = if master_release && perf {
         app.px.fx[0].hardware_release.or(if panel { app.px.fx[0].params.release } else { None })
     } else { None };
-    let settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release));
+    let depth_limit = app.prefs.fx.effect.live_depth_limit;
+    let settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
     // This uses the same routed settings as the audio rack. Sending a
     // changed snapshot is best-effort and does not wait for disk or the rack.
     beat_fx_changes(&mut app.px.fxx.logged_beat_fx, &settings, |unit, state| {
@@ -1300,6 +1302,15 @@ fn mfx_sample_button(app: &mut App, ui: &mut Ui, i: usize, slot: usize, enabled:
 pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
     use crate::ui_kit as kit;
     let mut changed = false;
+    kit::card(ui, "Beat FX intensity limit", |ui| {
+        let limit = &mut app.prefs.fx.effect.live_depth_limit;
+        ui.horizontal_wrapped(|ui| {
+            for (value, label) in LiveDepthLimit::OPTIONS {
+                changed |= ui.selectable_value(limit, value, label).changed();
+            }
+        });
+        kit::note(ui, "Caps each effect in FX1 and FX2, including controller input. 100% keeps the current response. Pad, Merge, Release and Color FX are unchanged.");
+    });
     kit::card(ui, "RELEASE FX", |ui| {
         kit::sub_help(ui, "Unit Number", Some("1: one RELEASE FX, applied to the master output (MASTER RELEASE FX).\n2: a RELEASE FX in each of FX1 and FX2, applied to the channels the unit is assigned to."));
         for n in [1u8, 2] {
@@ -1471,11 +1482,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn beat_fx_limit_is_persisted_and_reaches_visible_and_hidden_hardware_routes() {
+        let mut saved: FxSaved = serde_json::from_str(r#"{"effect":{"release_units":1}}"#).unwrap();
+        assert_eq!(saved.effect.release_units, 1);
+        assert_eq!(saved.effect.live_depth_limit, LiveDepthLimit::Full);
+        saved.effect.live_depth_limit = LiveDepthLimit::Quarter;
+        let saved: FxSaved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(saved.effect.live_depth_limit, LiveDepthLimit::Quarter);
+
+        let mut unit = FxUi::new();
+        unit.params.assign[0] = true;
+        unit.params.slots[0].on = true;
+        unit.params.slots[0].level = 95.0 / 127.0;
+        let visible = unit.routed(true, false, saved.effect.live_depth_limit);
+        assert_eq!(visible.live_depth, Some(LiveDepthLimit::Quarter));
+        assert_eq!(visible.slots[0].level, 95.0 / 127.0);
+        assert!(visible.slots[0].on && visible.assign[0]);
+
+        assert!(!unit.routed(false, false, saved.effect.live_depth_limit).assign[0]);
+        unit.hardware_slots[0] = true;
+        let hardware = unit.routed(false, false, saved.effect.live_depth_limit);
+        assert_eq!(hardware.live_depth, visible.live_depth);
+        assert_eq!(hardware.slots[0].level, visible.slots[0].level);
+        assert!(hardware.slots[0].on && hardware.assign[0]);
+
+        unit.params.single = true;
+        unit.params.one.on = true;
+        unit.hardware_slots[3] = true;
+        let single = unit.routed(false, false, saved.effect.live_depth_limit);
+        assert!(single.single && single.one.on && single.assign[0]);
+        assert_eq!(single.live_depth, visible.live_depth);
+    }
+
+    #[test]
     fn beat_fx_log_only_reports_meaningful_routed_transitions() {
         let mut fx = [FxUi::new(), FxUi::new()];
         let mut prior = [None; 2];
         let memo = |prior: &mut [Option<BeatFxLogState>; 2], fx: &[FxUi; 2], panel| {
-            let routed = fx.each_ref().map(|unit| unit.routed(panel, false));
+            let routed = fx.each_ref().map(|unit| unit.routed(panel, false, LiveDepthLimit::Full));
             let mut lines = Vec::new();
             beat_fx_changes(prior, &routed, |unit, state| lines.push(state.message(unit)));
             lines

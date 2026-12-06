@@ -255,6 +255,36 @@ impl SlotParams {
     }
 }
 
+/// Maximum contribution of each performance Beat FX slot. The panel and
+/// hardware use the same live path; authored pad and merge presets opt out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveDepthLimit {
+    Quarter,
+    Half,
+    ThreeQuarters,
+    #[default]
+    Full,
+}
+
+impl LiveDepthLimit {
+    pub const OPTIONS: [(Self, &'static str); 4] = [
+        (Self::Quarter, "25%"),
+        (Self::Half, "50%"),
+        (Self::ThreeQuarters, "75%"),
+        (Self::Full, "100%"),
+    ];
+
+    fn factor(self) -> f32 {
+        match self {
+            Self::Quarter => 0.25,
+            Self::Half => 0.5,
+            Self::ThreeQuarters => 0.75,
+            Self::Full => 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct UnitParams {
     /// Decks 1 to 4, the master, the sampler.
@@ -262,9 +292,8 @@ pub struct UnitParams {
     pub slots: [SlotParams; 3],
     /// Single mode: `one` is the unit's effect and `slots` are out.
     pub single: bool,
-    /// Performance units use the gentler live curve; pads, scene presets and core measurements
-    /// keep their authored levels.
-    pub live_depth: bool,
+    /// The gentler performance curve and its ceiling, or the unmodified authored levels.
+    pub live_depth: Option<LiveDepthLimit>,
     pub one: SlotParams,
     /// RELEASE FX held: which one and its beats.
     pub release: Option<(u8, f32)>,
@@ -277,7 +306,7 @@ pub struct UnitParams {
 impl UnitParams {
     pub fn new() -> UnitParams {
         // rekordbox's default slots: DELAY, ECHO, SPIRAL; single mode starts on DELAY.
-        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: false, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS] }
+        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: None, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS] }
     }
 }
 
@@ -1888,11 +1917,12 @@ impl Slot {
     }
 
     pub(crate) fn process(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool) {
-        self.process_with_depth(p, bpm, buf, rate, ring, beat, multi, false);
+        self.process_with_depth(p, bpm, buf, rate, ring, beat, multi, None);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn process_with_depth(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool, live: bool) {
+    fn process_with_depth(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool, depth_limit: Option<LiveDepthLimit>) {
+        let live = depth_limit.is_some();
         if p.kind != self.kind {
             self.kind = p.kind;
             self.clear();
@@ -1953,7 +1983,7 @@ impl Slot {
         let down = !percent && p.value < 0.0;
         let gate_k = 1.0 / (SMOOTH_SECS * r);
         let level = if live && !p.level.is_finite() { 0.0 } else { p.level.clamp(0.0, 1.0) };
-        let depth = if live { live_strength(level) } else { 1.0 };
+        let depth = depth_limit.map_or(1.0, |limit| live_strength(level) * limit.factor());
         let (k1, k2) = (p.knob[0].clamp(0.0, 1.0), p.knob[1].clamp(0.0, 1.0));
         let (b1, b2) = (p.btn[0], p.btn[1]);
         let frames = buf.len() / 2;
@@ -3515,11 +3545,7 @@ impl Channel {
                 if (i < 3) == p.single {
                     sp.on = false;
                 }
-                if p.live_depth {
-                    s.process_with_depth(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3, true);
-                } else {
-                    s.process(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3);
-                }
+                s.process_with_depth(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3, p.live_depth);
             }
         }
         // RELEASE FX: press and hold. The time is the beat value (rekordbox: VINYL BRAKE
@@ -4224,8 +4250,8 @@ mod tests {
             (rms(&delta), delta.iter().map(|v| v.abs()).fold(0.0, f32::max))
         };
         for level in [0.25f32, 0.5, 1.0] {
-            let old = measure(level, false);
-            let live = measure(level, true);
+            let old = measure(level, None);
+            let live = measure(level, Some(LiveDepthLimit::Full));
             assert!(old.0 > 0.01 && old.1 > 0.01);
             assert!((live.0 / old.0 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
             assert!((live.1 / old.1 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
@@ -4253,11 +4279,12 @@ mod tests {
                 let at = (impulse + n * 1_200) * 2;
                 audio[at - 12..at + 14].iter().map(|v| v.abs()).fold(0.0, f32::max)
             };
-            assert!(repeat(1) > 0.1);
+            assert!(repeat(1) > 0.03);
             repeat(2) / repeat(1)
         };
-        assert!((decay(false) - 0.7).abs() < 0.01);
-        assert!((decay(true) - 0.175).abs() < 0.01);
+        assert!((decay(None) - 0.7).abs() < 0.01);
+        assert!((decay(Some(LiveDepthLimit::Full)) - 0.175).abs() < 0.01);
+        assert!((decay(Some(LiveDepthLimit::Quarter)) - 0.04375).abs() < 0.003);
     }
 
     #[test]
@@ -4266,7 +4293,7 @@ mod tests {
         rack.enabled = true;
         let mut p = unit(Kind::Delay, 1.0, 0.0);
         p.slots[0].time_ms = Some(25.0);
-        p.live_depth = true;
+        p.live_depth = Some(LiveDepthLimit::Full);
         rack.units[0].params = p;
         rack.units[0].prepare(&p.assign);
         rack.prepare_rev();
@@ -4282,6 +4309,64 @@ mod tests {
         assert!(output[1022] > 0.35);
         assert!(output.chunks_exact(2).map(|lr| lr[0]).collect::<Vec<_>>().windows(2)
             .all(|pair| (pair[1] - pair[0]).abs() < 0.005));
+    }
+
+    #[test]
+    fn live_beat_fx_limits_attenuate_the_output_delta_across_effects() {
+        let dry = tone(24_000, 431.0);
+        let measure = |kind, beat, limit| {
+            let mut rack = Rack::new();
+            rack.enabled = true;
+            let mut p = unit(kind, beat, 1.0);
+            if kind == Kind::Delay { p.slots[0].time_ms = Some(25.0); }
+            p.live_depth = Some(limit);
+            rack.units[0].params = p;
+            rack.units[0].prepare(&p.assign);
+            rack.prepare_rev();
+            let mut wet = dry.clone();
+            for chunk in wet.chunks_mut(258) {
+                rack.process(0, chunk, 48_000);
+            }
+            let tail: Vec<_> = wet.iter().zip(&dry).skip(12_000).map(|(w, d)| w - d).collect();
+            (rms(&tail), tail.iter().map(|v| v.abs()).fold(0.0, f32::max))
+        };
+        for (kind, beat) in [(Kind::Delay, 1.0), (Kind::Reverb, 25.0), (Kind::Trans, 0.5)] {
+            let full = measure(kind, beat, LiveDepthLimit::Full);
+            assert!(full.0 > 0.01 && full.1 > 0.01);
+            assert_eq!(measure(kind, beat, LiveDepthLimit::default()), full);
+            for limit in [LiveDepthLimit::Quarter, LiveDepthLimit::Half, LiveDepthLimit::ThreeQuarters] {
+                let (rms, peak) = measure(kind, beat, limit);
+                assert!((rms / full.0 - limit.factor()).abs() < 0.001, "{kind:?} {limit:?}");
+                assert!((peak / full.1 - limit.factor()).abs() < 0.001, "{kind:?} {limit:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn changing_the_live_ceiling_during_playback_does_not_step_at_the_buffer_boundary() {
+        let mut rack = Rack::new();
+        rack.enabled = true;
+        let mut p = unit(Kind::Delay, 1.0, 0.75);
+        p.slots[0].time_ms = Some(25.0);
+        p.live_depth = Some(LiveDepthLimit::Full);
+        rack.units[0].params = p;
+        rack.units[0].prepare(&p.assign);
+        rack.prepare_rev();
+        let dry = 0.25f32;
+        let mut audio = vec![dry; 12_800];
+        for chunk in audio.chunks_mut(256) {
+            rack.process(0, chunk, 48_000);
+        }
+        let prior = audio[audio.len() - 2];
+        assert!(prior > 0.35);
+        rack.units[0].params.live_depth = Some(LiveDepthLimit::Quarter);
+        let mut output = [dry; 1024];
+        rack.process(0, &mut output, 48_000);
+        assert!((output[0] - prior).abs() < 0.003);
+        let expected = dry + (prior - dry) * 0.25;
+        assert!((output[1022] - expected).abs() < 0.001);
+        assert!(output.iter().step_by(2).zip(output.iter().skip(2).step_by(2))
+            .all(|(a, b)| (a - b).abs() < 0.003));
     }
 
     #[test]

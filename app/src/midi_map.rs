@@ -1370,7 +1370,19 @@ impl Jog {
     /// rekordbox binds every JogRotate row of a deck to the one scratch processor,
     /// `setMidiInputMap` 0x101ece624) at `t_ms`. While the platter top is held (scratch) the
     /// record follows the counts; otherwise they bend. (`_row`: which row, kept for the log.)
-    pub fn rotate(&mut self, delta: i32, t_ms: f64, _row: bool) -> JogOut {
+    pub fn rotate(&mut self, delta: i32, t_ms: f64, row: bool) -> JogOut {
+        self.rotate_with_nudge(delta, t_ms, row, false)
+    }
+
+    pub(crate) fn touched(&self) -> bool {
+        self.touched
+    }
+
+    pub(crate) fn rotate_with_nudge(&mut self, delta: i32, t_ms: f64, _row: bool, responsive: bool) -> JogOut {
+        if responsive && delta == 0 {
+            // Neutral packets should not renew the idle deadline.
+            return JogOut::Nothing;
+        }
         // WinMM can give several packets one timestamp. They share the last interval.
         // If the clock goes backwards, restart with the first-message interval and
         // discard movement carried from the old clock.
@@ -1417,11 +1429,24 @@ impl Jog {
         while self.window.front().map(|(t, _)| t_ms - *t > 60.0).unwrap_or(false) {
             self.window.pop_front();
         }
+        if responsive {
+            // A reversal should nudge immediately, not fight the old direction
+            // in the moving window. Bound the retained events on dense bursts.
+            if self.window.back().is_some_and(|&(_, previous)| previous.signum() != delta.signum()) {
+                self.window.clear();
+            }
+            if self.window.len() >= 64 {
+                self.window.pop_front();
+            }
+        }
         self.window.push_back((t_ms, delta));
         let sum: i32 = self.window.iter().map(|x| x.1).sum();
         let speed = self.k() * sum as f64 / 60.0;
         self.state = 4;
-        JogOut::Bend(self.bend_for(speed))
+        // A soft response for compact relative encoders: no dead zone, with
+        // a symmetric limit. Leave the existing factory feel for other wheels.
+        let bend = if responsive { 0.08 * speed / (3.0 + speed.abs()) } else { self.bend_for(speed) };
+        JogOut::Bend(bend)
     }
 
     fn idle_scratch(&mut self, now_ms: f64) -> JogOut {
@@ -2080,6 +2105,19 @@ mod tests {
 
     fn row(name: &str, deck: u8, kind: Kind) -> LearnEntry {
         LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() }
+    }
+
+    #[test]
+    fn responsive_nudges_reverse_immediately_stay_bounded_and_release() {
+        let mut j = Jog::new(128.0);
+        assert!(matches!(j.rotate_with_nudge(1, 0.0, false, true), JogOut::Bend(x) if x > 0.0 && x < 0.01));
+        assert!(matches!(j.rotate_with_nudge(-1, 1.0, false, true), JogOut::Bend(x) if x < 0.0 && x > -0.01));
+        for _ in 0..256 {
+            assert!(matches!(j.rotate_with_nudge(-63, 2.0, false, true), JogOut::Bend(x) if (-0.08..0.0).contains(&x)));
+        }
+        assert!(j.window.len() <= 64);
+        assert_eq!(j.rotate_with_nudge(0, 61.0, false, true), JogOut::Nothing);
+        assert_eq!(j.idle(62.0), JogOut::Bend(0.0));
     }
 
     #[test]
