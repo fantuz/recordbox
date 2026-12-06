@@ -180,6 +180,7 @@ const SETTINGS: &[(u8, &str, &str)] = &[
     (2, "Others", "Supported devices"),
     (0, "Display Type", "Tooltips"),
     (0, "Display Type", "Waveform Drawing Rate"),
+    (0, "Display Type", "Scrolling waveform detail"),
     (0, "Display Type", "Display key information on the database"),
     (0, "Display Type", "Deck track information display"),
     (0, "Display Type", "Click on the waveform for PLAY and CUE"),

@@ -460,6 +460,8 @@ pub struct Prefs {
     pub cue_markers_on_preview: bool,
     /// View > Color: Half Waveform (upper half only) instead of Full Waveform (mirrored).
     pub wave_half: bool,
+    /// View > Waveform: drawing density only, independent of the audio and beatgrid.
+    pub wave_render_detail: crate::ui_player::WaveRenderDetail,
     /// View > Color > Customize Color Comments: names of the 8 track colours (Pink..Purple).
     pub color_names: [String; 8],
     /// Select the earlier recordbox estimator for both Normal and Dynamic analysis.
@@ -1216,6 +1218,7 @@ impl Default for Prefs {
             mytag_to_comments: false,
             cue_markers_on_preview: true,
             wave_half: false,
+            wave_render_detail: Default::default(),
             color_names: crate::prefs_ext::default_color_names(),
             use_recordbox_estimator: false,
             refine_beatgrid_transients: false,

@@ -1385,10 +1385,11 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
         let detail = crate::ui_player::DetailWave::new(w, native, app.prefs.wave_color, dur);
         let half = (xr - xl) / 2.0;
         let layers = if app.prefs.wave_color < 2 { 1 } else { 3 };
-        let screen_rows = lane.height().ceil().max(0.0) as usize;
+        let stride = app.prefs.wave_render_detail.points();
+        let screen_rows = (lane.height() / f32::from(stride)).ceil().max(0.0) as usize;
         let source_windows = (((tb - tt).abs() * crate::model::WAVE_FPS).ceil().max(0.0) as usize).saturating_add(2);
-        let mut rows = crate::ui_kit::Bars::with_capacity(screen_rows.min(source_windows).saturating_mul(layers));
-        detail.runs(lane.min.y, lane.max.y, |y| (t_of(y), t_of(y + 1.0)), |top, bottom, bars| {
+        let mut rows = crate::ui_kit::Bars::with_capacity(screen_rows.saturating_add(2).min(source_windows).saturating_mul(layers));
+        detail.display_runs(lane.min.y, lane.max.y, stride, pps, t_of, |top, bottom, bars| {
             for (h, color) in bars {
                 let hh = h * half;
                 let (left, right) = if app.prefs.wave_half { (xr - 2.0 * hh, xr) } else { (xc - hh, xc + hh) };

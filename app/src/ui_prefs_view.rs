@@ -115,7 +115,7 @@ fn display_type(app: &mut App, ui: &mut Ui, mode: Mode) {
             dirty = true;
         }
     });
-    item(ui, "ViewWaveform", 286.0, |it| {
+    item(ui, "ViewWaveform", 372.0, |it| {
         it.title("Waveform");
         let p = &mut app.prefs;
         it.child(20.0, 56.0, |it| {
@@ -137,6 +137,20 @@ fn display_type(app: &mut App, ui: &mut Ui, mode: Mode) {
         });
         it.sep(174.0);
         it.child(20.0, 190.0, |it| {
+            it.sub(32.0, 0.0, "Scrolling waveform detail");
+            it.hint("Balanced and Fast draw fewer, wider bars while keeping the strongest peaks. Only the scrolling display changes; audio, beat grids, and exports are unaffected.");
+            it.combo(64.0, 34.0, 180.0, p.wave_render_detail.label(), |ui| {
+                for (mode, label) in crate::ui_player::WaveRenderDetail::CHOICES {
+                    if ui.selectable_label(p.wave_render_detail == mode, label).clicked() {
+                        p.wave_render_detail = mode;
+                        dirty = true;
+                    }
+                }
+            });
+            it.no_hint();
+        });
+        it.sep(260.0);
+        it.child(20.0, 276.0, |it| {
             it.sub(32.0, 0.0, "Full/Preview Waveform");
             if it.radio(64.0, 34.0, p.wave_half, "Half Waveform") {
                 p.wave_half = true;

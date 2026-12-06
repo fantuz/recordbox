@@ -529,15 +529,22 @@ fn lane_wave(app: &App, p: &Painter, lr: Rect, d: usize, v0: f64, pps: f64) {
     let mid = lr.center().y;
     let half = lr.height() / 2.0;
     let mut cols = kit::Bars::new();
-    detail.runs(lr.min.x, lr.max.x, |x| {
-        let t0 = v0 + (x - lr.min.x) as f64 / pps;
-        (t0, t0 + 1.0 / pps)
-    }, |left, right, bars| {
+    let time = |x| v0 + (x - lr.min.x) as f64 / pps;
+    let emit = |left, right, bars: crate::ui_player::WaveBars| {
         for (h, color) in bars {
             let hh = (h * half).max(0.5);
             cols.rect(Rect::from_min_max(pos2(left, mid - hh), pos2(right, mid + hh)), color);
         }
-    });
+    };
+    let stride = app.prefs.wave_render_detail.points();
+    if stride == 1 {
+        detail.runs(lr.min.x, lr.max.x, |x| {
+            let t0 = time(x);
+            (t0, t0 + 1.0 / pps)
+        }, emit);
+    } else {
+        detail.display_runs(lr.min.x, lr.max.x, stride, pps, time, emit);
+    }
     cols.paint(p);
 }
 

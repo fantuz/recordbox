@@ -328,6 +328,35 @@ pub(crate) fn draw_note_icon(p: &egui::Painter, r: Rect) {
     p.line_segment([c + vec2(0.5, -12.0), c + vec2(9.0, -8.0)], Stroke::new(2.0_f32, OFF));
 }
 
+/// Target geometry density for the scrolling waveform in logical screen points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WaveRenderDetail {
+    #[default]
+    Detailed,
+    Balanced,
+    Fast,
+}
+
+impl WaveRenderDetail {
+    pub(crate) const CHOICES: [(Self, &'static str); 3] = [
+        (Self::Detailed, "Detailed"),
+        (Self::Balanced, "Balanced"),
+        (Self::Fast, "Fast"),
+    ];
+
+    pub(crate) fn points(self) -> u8 {
+        match self {
+            Self::Detailed => 1,
+            Self::Balanced => 2,
+            Self::Fast => 4,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        Self::CHOICES.iter().find(|(mode, _)| *mode == self).unwrap().1
+    }
+}
+
 /// Colour + height for one waveform column according to the chosen display style.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaveBars {
@@ -988,10 +1017,12 @@ pub(crate) fn draw_detail_at(app: &mut App, ui: &mut Ui, r: Rect, pos: f64, cx_o
         let native = app.deck.rb_wave.as_ref().filter(|_| !stem_view).map(|rw| rw.0.as_slice());
         let detail = DetailWave::new(w, native, app.prefs.wave_color, dur);
         let layers = if app.prefs.wave_color < 2 { 1 } else { 3 };
-        let screen_columns = r.width().ceil().max(0.0) as usize;
+        // Fine grid edits keep the original pixel sampling regardless of graphics setting.
+        let stride = if grid_edit { 1 } else { app.prefs.wave_render_detail.points() };
+        let screen_columns = (r.width() / f32::from(stride)).ceil().max(0.0) as usize;
         let source_windows = ((span * WAVE_FPS).ceil().max(0.0) as usize).saturating_add(2);
-        let mut cols = crate::ui_kit::Bars::with_capacity(screen_columns.min(source_windows).saturating_mul(layers));
-        detail.runs(r.min.x, r.max.x, |x| (t_of(x), t_of(x + 1.0)), |left, right, bars| {
+        let mut cols = crate::ui_kit::Bars::with_capacity(screen_columns.saturating_add(2).min(source_windows).saturating_mul(layers));
+        detail.display_runs(r.min.x, r.max.x, stride, px_per_s, t_of, |left, right, bars| {
             let half = r.height() / 2.0;
             for (h, color) in bars {
                 let hh = h * half;
