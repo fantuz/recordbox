@@ -838,8 +838,11 @@ pub(crate) fn overview(app: &mut App, ui: &mut Ui, o: Pos2, w: f32, g: &DeckGeo,
     let full_h = g.ov_h;
     let x_of = |t: f64| x0 + (t / dur) as f32 * width;
     let area = Rect::from_min_max(pos2(x0, base - full_h), pos2(x1, base));
-    if !crate::ui_player::paint_deck_overview(app, &p, area, dur, pos) && app.deck.track.is_some() {
-        p.text(pos2((x0 + x1) / 2.0, base - full_h / 2.0), Align2::CENTER_CENTER, "Analyzing…", FontId::proportional(11.0), DIM.c());
+    if !crate::ui_player::paint_deck_overview(app, &p, area, dur, pos) && area.width() >= 112.0 {
+        let hint = if app.deck.track.is_none() { "Drag a track here" }
+            else if app.deck.loading.is_some() { "Loading…" }
+            else { "Analyzing…" };
+        p.with_clip_rect(area).text(area.center(), Align2::CENTER_CENTER, hint, FontId::proportional(11.0), DIM.c());
     }
     // The same track can be on two decks using different models (e.g. Retry CPU).
     // Show measured segment progress only for the requested track and model.

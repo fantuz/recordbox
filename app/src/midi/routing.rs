@@ -329,7 +329,15 @@ impl Hub {
     /// to the mapping it had before. MIDI Learn stays off while one is applied.
     pub(crate) fn set_session_profile(&self, dev: &Arc<Device>, profile: Option<crate::midi_csv::TrialProfile>) {
         if dev.uses_direct_hid() { return; }
-        let on = profile.is_some();
+        // Opening a separate profile file and parsing its rows must happen before
+        // taking routing or device-map locks. Leave the current mapping untouched
+        // when the optional profile is missing or invalid.
+        let pilot = if let Some(profile) = profile {
+            if !profile.has_data() { return; }
+            let Ok(map) = MidiMap::load(&dev.name, Some(profile.csv()), None) else { return };
+            Some(map)
+        } else { None };
+        let on = pilot.is_some();
         let mut route = self.routing.lock();
         let mut original = dev.profile_original.lock();
         if !dev.alive.load(Relaxed) || original.is_some() == on {
@@ -346,8 +354,7 @@ impl Hub {
         if let Some(previous) = original.take() {
             *map = previous;
         } else {
-            let Some(profile) = profile else { return };
-            let pilot = MidiMap::load(&dev.name, Some(profile.csv()), None).expect("built-in MIDI profile");
+            let Some(pilot) = pilot else { return };
             *original = Some(std::mem::replace(&mut *map, pilot));
         }
         dev.reindex_map(&mut map, &offs);

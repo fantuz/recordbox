@@ -1,6 +1,6 @@
 # Built-in controller library
 
-This library lists 87 profiles and templates, separate from the hand-made profiles below.
+The source manifest lists 87 entries (76 device profiles and 11 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -10,7 +10,16 @@ Profiles converted from Mixxx cover buttons, faders, knobs, browsing and the lam
 directly. Five profiles also include source-checked jog bindings. Other script-only controls
 are not translated automatically. See [Jog wheels](CONTROLLER-JOGS.md) for the supported
 MIDI Learn formats and how to test HID and direct USB separately. These profiles are GPL-2.0-or-later: see
-[the notice](../app/src/midi/profiles/mixxx/NOTICE.md). Hand-made profiles (DDJ-200, DDJ-400,
+[the notice](../app/src/midi/profiles/mixxx/NOTICE.md). These CSVs are separate runtime data
+under `controller-profiles/mixxx` in the package (under `Contents/Resources` on macOS).
+They are not compiled into the executable or fetched automatically. Remove that folder
+from an unsigned application layout to disable those presets, or omit the optional
+files when building from source. Do not change a sealed macOS application bundle:
+editing its resources invalidates its signature. For a standalone source build,
+set `RECORDBOX_MIXXX_PROFILES` to the absolute path of the Mixxx CSV folder before launch.
+MIDI Learn, imported maps, and Recordbox-authored presets work without the Mixxx data.
+
+Hand-made profiles (DDJ-200, DDJ-400,
 DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in
 [Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).
 

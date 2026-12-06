@@ -815,7 +815,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
         let r = at(240.0, 40.0, 405.0, 24.0);
         p.text(r.left_center(), Align2::LEFT_CENTER, label, jf(13.0), hex(0xAEB3B6));
         ui.interact(r, ui.id().with("builtin_profile_info"), Sense::hover()).on_hover_text(profile.setup_tip());
-    } else if let Some((d, profile)) = selected.as_ref().and_then(|d| Some((d, crate::midi_csv::trial_profile(&d.name)?))) {
+    } else if let Some((d, profile)) = selected.as_ref().and_then(|d| Some((d, crate::midi_csv::trial_profile(&d.name).filter(|p| p.has_data())?))) {
         let short = profile.model();
         let setup = profile.setup_tip();
         let label = if trial { "Stop trial".to_owned() } else { "Try profile".to_owned() };

@@ -1763,7 +1763,7 @@ impl Hub {
     fn load_map_source(&self, device: &str) -> (MidiMap, MappingSource) {
         let (factory_path, factory) = self.factory_mapping(device).unzip();
         let builtin = if factory.is_none() && self.setup.lock().use_builtin {
-            crate::midi_csv::trial_profile(device)
+            crate::midi_csv::trial_profile(device).filter(|p| p.has_data())
         } else { None };
         let base = factory.as_deref().or_else(|| builtin.map(|p| p.csv()));
         let mut source = MappingSource { builtin, factory: factory_path, user: None };

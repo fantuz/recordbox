@@ -957,8 +957,22 @@ fn extra_core_bytes(bits: u8, single: bool, rate: usize) -> usize {
     extra_bytes(rate, linear, 0)
 }
 
-fn budgeted_rate(used: usize, desired: usize, extra: usize) -> usize {
-    if extra <= EXTRA_FX_BYTES.saturating_sub(used) { desired } else { BASE_RATE }
+/// Leave the largest supported capacity that fits after the already-prepared paths.
+fn budgeted_rate(used: usize, desired: usize, extra_for: impl Fn(usize) -> usize) -> usize {
+    let available = EXTRA_FX_BYTES.saturating_sub(used);
+    [desired, 176_400, 96_000, 88_200, BASE_RATE]
+        .into_iter()
+        .find(|&rate| rate <= desired && extra_for(rate) <= available)
+        .unwrap_or(BASE_RATE)
+}
+
+fn log_reduced_capacity(path: &str, desired: usize, chosen: usize) {
+    if chosen < desired {
+        // Only called from preparation, never from the audio callback or on every UI refresh.
+        crate::applog::try_info(format!(
+            "FX {path}: buffer capacity reduced from {desired} Hz to {chosen} Hz to stay within memory limits; some effect times may be shorter"
+        ));
+    }
 }
 
 /// A large line is always prepared off the audio thread. A failed reservation
@@ -2303,13 +2317,17 @@ impl Slot {
         };
         let ec_fb = [e.fb; 2];
         let mut ec_ms = fwd_ms(t_ms);
-        if use_ec && made {
-            // (`onCalledMakeSelected`: the core made at the rate, then `EchoCore::reset`.)
+        if use_ec {
             if let Some(c) = self.ec.as_deref_mut() {
-                if (c.rate() - r).abs() > 0.5 {
+                // A device rate change can keep the same rack (e.g. 44.1 and 48 kHz).
+                // Refit the existing lines, even when the effect is already selected.
+                let rate_changed = (c.rate() - r).abs() > 0.5;
+                if rate_changed {
                     c.setup(r);
                 }
-                c.reset(ec_ms, ec_fb);
+                if made || rate_changed {
+                    c.reset(ec_ms, ec_fb);
+                }
             }
         }
         let mut ei = 0usize;
@@ -2334,12 +2352,15 @@ impl Slot {
         let use_pe = matches!(kind, PitchEcho | UpEcho | DownEcho) && self.pe.is_some();
         let pe_ms = |t: f32| t.clamp(1.0, 4000.0);
         let mut pe_t = pe_ms(t_ms);
-        if use_pe && made {
+        if use_pe {
             if let Some(c) = self.pe.as_deref_mut() {
-                if (c.rate() - r).abs() > 0.5 {
+                let rate_changed = (c.rate() - r).abs() > 0.5;
+                if rate_changed {
                     c.setup(r);
                 }
-                c.reset(pe_t, e.fb, pe_pct);
+                if made || rate_changed {
+                    c.reset(pe_t, e.fb, pe_pct);
+                }
             }
         }
         // The band split in front of the effect: single DELAY / REV DELAY (`BeatFxDelay` made
@@ -3889,8 +3910,7 @@ fn prepare_box<T>(
     make: impl Fn(usize) -> Option<T>,
 ) -> Option<()> {
     if slot(rack(guard)).is_some() { return Some(()); }
-    let desired_extra = extra_bytes(desired_rate, linear, slots);
-    let chosen = budgeted_rate(rack(guard).expanded_bytes, desired_rate, desired_extra);
+    let chosen = budgeted_rate(rack(guard).expanded_bytes, desired_rate, |rate| extra_bytes(rate, linear, slots));
     let (made, chosen) = MutexGuard::unlocked(guard, || {
         if let Some(made) = make(chosen) {
             Some((Box::new(made), chosen))
@@ -3903,6 +3923,9 @@ fn prepare_box<T>(
     if slot(live).is_none() && charge <= EXTRA_FX_BYTES.saturating_sub(live.expanded_bytes) {
         *slot(live) = Some(made);
         live.expanded_bytes += charge;
+        if chosen < desired_rate {
+            MutexGuard::unlocked(guard, || log_reduced_capacity("channel", desired_rate, chosen));
+        }
     } else {
         MutexGuard::unlocked(guard, || drop(made));
     }
@@ -3919,7 +3942,7 @@ fn prepare_slot(
     let slot_ref = slot(rack(guard));
     let (bits, rate) = (slot_ref.rev_needs(kind, single), slot_ref.capacity_rate());
     if bits != 0 {
-        let chosen = budgeted_rate(rack(guard).expanded_bytes, rate, extra_core_bytes(bits, single, rate));
+        let chosen = budgeted_rate(rack(guard).expanded_bytes, rate, |r| extra_core_bytes(bits, single, r));
         let (made, chosen) = MutexGuard::unlocked(guard, || {
             if let Some(made) = NewCores::try_make_at(bits, single, chosen) {
                 Some((made, chosen))
@@ -3932,7 +3955,10 @@ fn prepare_slot(
         if charge <= EXTRA_FX_BYTES.saturating_sub(live.expanded_bytes) {
             let old = slot(live).rev_install(kind, single, made);
             live.expanded_bytes += charge;
-            MutexGuard::unlocked(guard, || drop(old));
+            MutexGuard::unlocked(guard, || {
+                drop(old);
+                log_reduced_capacity("effect core", rate, chosen);
+            });
         } else {
             MutexGuard::unlocked(guard, || drop(made));
         }
@@ -3982,7 +4008,9 @@ pub fn lock_prepared_at(
         let live = guard.get_or_insert_with(|| Box::new(Rack::new()));
         live.rejected_rate = Some(rate);
         // Use the current rack and do not repeatedly attempt the same high-rate rebuild.
-        eprintln!("Could not reserve FX buffers for {rate} Hz; using the existing rack");
+        MutexGuard::unlocked(&mut guard, || crate::applog::try_info(format!(
+            "Could not reserve FX buffers for {rate} Hz; using the existing rack"
+        )));
     }
     let current = rack(&mut guard).rate_capacity;
     let _ = populate_rack(&mut guard, settings, pads, pad_sets, master_release, merge, current);
@@ -5671,19 +5699,92 @@ mod tests {
     #[test]
     fn high_rate_growth_is_bounded_across_both_units() {
         let rate = 192_000;
-        let each_channel = extra_bytes(rate, 70, 4);
-        assert_eq!(extra_bytes(48_000, 70, 4), 0);
+        let channel = |r| extra_bytes(r, 70, 4);
+        assert_eq!(channel(48_000), 0);
         let mut used = 0;
         let mut expanded = 0;
         for _ in 0..2 * CHANNELS {
-            let chosen = budgeted_rate(used, rate, each_channel);
-            used += extra_bytes(chosen, 70, 4);
+            let chosen = budgeted_rate(used, rate, channel);
+            used += channel(chosen);
             expanded += usize::from(chosen == rate);
         }
         assert!(expanded > 0 && expanded < 2 * CHANNELS);
         assert!(used <= EXTRA_FX_BYTES);
-        assert_eq!(budgeted_rate(used, rate, extra_core_bytes(16, true, rate)), BASE_RATE);
+        assert_eq!(budgeted_rate(EXTRA_FX_BYTES, rate, channel), BASE_RATE);
         assert!(try_fx_buffer(usize::MAX).is_none());
+    }
+
+    #[test]
+    fn memory_pressure_retains_the_largest_fitting_capacity_tier() {
+        let channel = |r| extra_bytes(r, 70, 4);
+        for expected in [192_000, 176_400, 96_000, 88_200, BASE_RATE] {
+            let available = channel(expected);
+            let used = EXTRA_FX_BYTES - available;
+            assert_eq!(budgeted_rate(used, 192_000, channel), expected);
+            if available > 0 {
+                assert!(budgeted_rate(used + 1, 192_000, channel) < expected);
+            }
+        }
+        // An intermediate capacity must never enlarge a modest device's original request.
+        assert_eq!(budgeted_rate(0, 50_000, channel), 50_000);
+        assert_eq!(budgeted_rate(EXTRA_FX_BYTES, 50_000, channel), BASE_RATE);
+    }
+
+    #[test]
+    fn rendered_four_second_delay_survives_output_rate_changes() {
+        let shared = Mutex::new(None);
+        let mut p = unit(Kind::Delay, 4.0, 0.75);
+        p.bpm = [60.0; CHANNELS];
+        p.quantize = [false; CHANNELS];
+        for rate in [44_100u32, 48_000, 88_200, 96_000, 176_400, 192_000, 48_000] {
+            let mut rack = lock_prepared_at(&shared, [p, UnitParams::new()], [false; 4], [PadSet::NONE; 4], false, false, rate);
+            rack.enabled = true;
+            rack.units[0].params = p;
+            let second = rate as usize;
+            let burst = second / 10;
+            let delayed = 4 * second + burst;
+            let mut wet = None;
+            let mut buf = [0.0; 514]; // deliberately does not divide a second at these rates
+            for start in (0..delayed + 257).step_by(257) {
+                buf.fill(0.0);
+                if (start..start + 257).contains(&burst) {
+                    buf[(burst - start) * 2] = 0.5;
+                    buf[(burst - start) * 2 + 1] = -0.25;
+                }
+                rack.process(0, &mut buf, rate);
+                for (i, lr) in buf.chunks_exact(2).enumerate() {
+                    let at = start + i;
+                    if at > burst && lr[0].abs() > 0.1 {
+                        assert!(wet.is_none(), "unexpected second wet impulse at {rate} Hz, frame {at}");
+                        wet = Some((at, lr[0], lr[1]));
+                    }
+                }
+            }
+            assert_eq!(wet, Some((delayed, 0.5, -0.25)), "four-second stereo repeat at {rate} Hz");
+        }
+    }
+
+    #[test]
+    fn pitch_echo_refits_the_existing_core_to_the_new_rate() {
+        let shared = Mutex::new(None);
+        let p = unit(Kind::UpEcho, 1.0, 0.75);
+        let settings = [p, UnitParams::new()];
+        let mut prior = None;
+        for rate in [44_100u32, 48_000, 44_100] {
+            let mut rack = lock_prepared_at(&shared, settings, [false; 4], [PadSet::NONE; 4], false, false, rate);
+            rack.enabled = true;
+            rack.units[0].params = p;
+            let mut audio = [0.125; 514];
+            rack.process(0, &mut audio, rate);
+            let pe = rack.units[0].channels[0].as_ref().unwrap().slots[0].pe.as_deref().unwrap();
+            assert_eq!(pe.rate(), rate as f32);
+            let address = std::ptr::from_ref(pe);
+            if let Some(prior) = prior {
+                assert_eq!(address, prior, "same-capacity reconfiguration must keep the existing core");
+            }
+            prior = Some(address);
+            assert!(audio.iter().all(|v| v.is_finite()));
+        }
     }
 
     #[test]

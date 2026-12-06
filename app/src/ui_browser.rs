@@ -1897,19 +1897,72 @@ fn fit_track_widths(preferred: &[f32], minimum: &[f32], available: f32) -> Vec<f
     preferred.iter().zip(minimum).map(|(&want, &min)| min + (want - min) * scale).collect()
 }
 
-#[cfg(test)]
-#[test]
-fn stock_track_widths_fit_laptop_and_preserve_manual_widths() {
-    let preferred = [90.0, 141.0, 80.0, 128.0, 128.0, 128.0, 128.0, 80.0, 90.0, 80.0, 128.0, 82.0];
-    let min = [90.0, 68.0, 36.0, 120.0, 80.0, 58.0, 58.0, 55.0, 90.0, 55.0, 46.0, 82.0];
-    for room in [870.0, 1040.0, 1600.0] {
-        let fitted = fit_track_widths(&preferred, &min, room);
-        assert!(fitted.iter().sum::<f32>() <= room + 0.01);
-        assert_eq!(fitted[0], 90.0);
-        assert!(fitted.iter().zip(min).all(|(&width, bound)| width >= bound));
+/// Stock widths can shrink on a laptop, but do not move or hide any columns.
+fn track_column_minimum(col: Col, preferred: f32, pinned: bool) -> f32 {
+    if pinned {
+        return preferred;
     }
-    assert_eq!(fit_track_widths(&preferred, &min, 680.0), min);
-    assert_eq!(fit_track_widths(&[90.0, 400.0], &[90.0, 400.0], 300.0), [90.0, 400.0]);
+    preferred.min(match col {
+        Col::Preview => 68.0,
+        Col::Artwork => 49.0,
+        Col::Title => 120.0,
+        Col::Artist => 74.0,
+        Col::Album | Col::Genre => 56.0,
+        Col::Bpm | Col::Time => 52.0,
+        Col::Key => 46.0,
+        _ => preferred,
+    })
+}
+
+fn header_label_bounds(cell: Rect, sorted: bool) -> Rect {
+    // Reserve space for the sort indicator and keep the label clear of resize handles.
+    let left = cell.min.x + 5.0;
+    let right = cell.max.x - if sorted { 20.0 } else { 4.0 };
+    Rect::from_min_max(pos2(left, cell.min.y), pos2(right.max(left), cell.max.y))
+}
+
+fn one_line_job(text: String, font: FontId, color: Color32, max_width: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(text, font, color, max_width);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job
+}
+
+#[cfg(test)]
+mod track_list_layout_tests {
+    use super::*;
+
+    #[test]
+    fn stock_track_widths_fit_laptop_and_preserve_manual_widths() {
+        let cols = crate::app::Prefs::default().columns;
+        let preferred: Vec<_> = cols.iter().map(|c| c.width()).collect();
+        let min: Vec<_> = cols.iter().map(|&c| track_column_minimum(c, c.width(), false)).collect();
+        for room in [840.0, 1040.0, 1600.0] {
+            let fitted = fit_track_widths(&preferred, &min, room);
+            assert!(fitted.iter().sum::<f32>() <= room + 0.01);
+            assert_eq!(fitted[0], 90.0);
+            assert!(fitted.iter().zip(&min).all(|(&width, &bound)| width >= bound));
+        }
+        assert_eq!(fit_track_widths(&preferred, &min, 680.0), min);
+        assert_eq!(track_column_minimum(Col::Title, 400.0, true), 400.0);
+        assert_eq!(fit_track_widths(&[90.0, 400.0], &[90.0, 400.0], 300.0), [90.0, 400.0]);
+    }
+
+    #[test]
+    fn narrow_sorted_header_ellipsizes_left_of_arrow() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            let cell = Rect::from_min_size(pos2(17.0, 10.0), vec2(49.0, 14.0));
+            let label = header_label_bounds(cell, true);
+            let arrow_left = cell.max.x - 10.0 - 4.2;
+            assert!(label.max.x < arrow_left);
+            let galley = ctx.fonts(|f| f.layout_job(one_line_job(
+                "Date Added".to_owned(), FontId::proportional(11.0), Color32::WHITE, label.width(),
+            )));
+            assert!(galley.elided);
+            assert!(galley.size().x <= label.width());
+        });
+    }
 }
 
 pub fn view_title(app: &App) -> String {
@@ -2132,17 +2185,14 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
     all_cols.extend(cols.iter().copied().filter(|c| *c != Col::Status));
     let preferred: Vec<f32> = all_cols.iter().map(|c| col_width(app, *c)).collect();
     // A manually sized column remains the user's size. Only stock widths participate.
-    let minimum: Vec<f32> = all_cols.iter().zip(&preferred).map(|(c, &w)| {
-        if app.prefs.widths.contains_key(c.key_str()) { return w; }
-        w.min(match c {
-            Col::Preview => 68.0, Col::Artwork => 36.0, Col::Title => 120.0,
-            Col::Artist => 80.0, Col::Album | Col::Genre => 58.0,
-            Col::Bpm | Col::Time => 55.0, Col::Key => 46.0, _ => w,
-        })
+    let minimum: Vec<f32> = all_cols.iter().zip(&preferred).map(|(&c, &w)| {
+        track_column_minimum(c, w, app.prefs.widths.contains_key(c.key_str()))
     }).collect();
-    let effective = fit_track_widths(&preferred, &minimum, (area.width() - 12.0).max(0.0));
+    // The scrollbar gutter is already outside `area`. Fit to its inner width instead
+    // of reserving a second gutter that unnecessarily compresses the date/title columns.
+    let effective = fit_track_widths(&preferred, &minimum, (area.width() - 1.0).max(0.0));
     let col_width = |_: &App, c: Col| all_cols.iter().position(|&col| col == c).map_or_else(|| c.width(), |i| effective[i]);
-    let total_w: f32 = effective.iter().sum::<f32>() + 12.0;
+    let total_w = effective.iter().sum::<f32>();
     let manual = app.is_manual_playlist();
     egui::ScrollArea::horizontal().id_salt("hscroll").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(&mut aui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -2194,11 +2244,20 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                 ui.painter().rect_filled(Rect::from_min_max(pos2(cr.min.x + 29.0, cr.min.y), pos2(cr.min.x + 30.0, cr.max.y)), 0.0, BG);
                 ui.painter().rect_filled(Rect::from_min_max(pos2(cr.min.x + 59.0, cr.min.y), pos2(cr.min.x + 60.0, cr.max.y)), 0.0, BG);
             }
-            let label = if *c == Col::Status { "" } else { c.label() };
-            ui.painter().with_clip_rect(cr).text(pos2(cr.min.x + 7.0, cr.center().y), Align2::LEFT_CENTER, label, rb(TITLE_FONT), if sorted { TILE_ON.c() } else { WHITE.c() });
+            let label = c.label();
+            if !label.is_empty() {
+                let text = header_label_bounds(cr, sorted);
+                let color = if sorted { TILE_ON.c() } else { WHITE.c() };
+                let painter = ui.painter().with_clip_rect(text);
+                let galley = painter.layout_job(one_line_job(label.to_owned(), rb(TITLE_FONT), color, text.width()));
+                if galley.elided && app.prefs.tooltips {
+                    // The interactive header remains the hover target; no overlapping widget.
+                    resp.clone().on_hover_text(label);
+                }
+                painter.galley(text.left_center() - vec2(0.0, galley.size().y * 0.5), galley, color);
+            }
             if sorted {
-                // Skins sortUp / sortDown: the arrow sits 14 pt from the column's right edge.
-                let ac = if label.is_empty() { pos2(cr.min.x + 74.0, cr.center().y) } else { pos2(cr.max.x - 14.0, cr.center().y) };
+                let ac = if label.is_empty() { pos2(cr.min.x + 74.0, cr.center().y) } else { pos2(cr.max.x - 10.0, cr.center().y) };
                 crate::icons_src::sort_arrow(&ui.painter().with_clip_rect(cr), ac, app.prefs.sort_asc, TILE_ON.c());
             }
             ui.painter().rect_filled(Rect::from_min_max(pos2(cr.max.x - 1.0, cr.min.y), cr.max), 0.0, BG);
@@ -2350,9 +2409,13 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                 // Quick preview button in the Artwork cell ("Preview : Play/Stop"), shown while the
                 // pointer is over the cell or this track is previewing.
                 let previewing = app.preview_status().map(|s| s.0) == Some(id);
-                let art_btn = cell_of(app, Col::Artwork).filter(|cr| previewing || ui.rect_contains_pointer(*cr)).map(|cr| Rect::from_center_size(pos2(cr.min.x + 10.0, cr.center().y), vec2(13.0, 13.0)));
-                if let Some(b) = art_btn {
-                    let pp = ui.painter();
+                let art_btn = cell_of(app, Col::Artwork).filter(|cr| previewing || ui.rect_contains_pointer(*cr)).map(|cr| {
+                    let button = Rect::from_center_size(pos2(cr.min.x + 10.0, cr.center().y), vec2(13.0, 13.0));
+                    (button, cr)
+                });
+                if let Some((b, cell)) = art_btn {
+                    // The play/stop disc can be taller than a compact row.
+                    let pp = ui.painter().with_clip_rect(cell);
                     pp.circle_filled(b.center(), 6.5, Color32::from_black_alpha(190));
                     pp.circle_stroke(b.center(), 5.8, Stroke::new(1.0, ON_ACCENT));
                     if previewing {
@@ -2361,7 +2424,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                         pp.add(egui::Shape::convex_polygon(vec![b.center() + vec2(-1.8, -3.0), b.center() + vec2(3.2, 0.0), b.center() + vec2(-1.8, 3.0)], ON_ACCENT, Stroke::NONE));
                     }
                     if app.prefs.tooltips && ui.rect_contains_pointer(b) {
-                        ui.interact(b, ui.id().with(("pv_tip", i)), Sense::hover()).on_hover_text("Preview : Play/Stop");
+                        ui.interact(b.intersect(cell), ui.id().with(("pv_tip", i)), Sense::hover()).on_hover_text("Preview : Play/Stop");
                     }
                 }
                 // In-place editor of this row's cell.
@@ -2395,7 +2458,7 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                                 app.preview_play(id, frac);
                                 keep_preview = true;
                             }
-                            Col::Artwork if art_btn.map(|b| b.expand(2.0).contains(pp)).unwrap_or(false) => {
+                            Col::Artwork if art_btn.map(|(b, cell)| b.expand(2.0).intersect(cell).contains(pp)).unwrap_or(false) => {
                                 keep_preview = true;
                                 if previewing {
                                     app.preview_stop();
@@ -2484,6 +2547,21 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                 });
             }
         });
+        if n == 0 {
+            let hint = if !app.search.trim().is_empty() || app.filter_open {
+                "No matching tracks. Try clearing the search or filters."
+            } else if matches!(app.view, View::Collection) && app.tracks.is_empty() {
+                "No tracks yet. Drag music files here to import them."
+            } else {
+                "No tracks in this view."
+            };
+            let hint_rect = vout.inner_rect.intersect(ui.clip_rect()).shrink2(vec2(10.0, 0.0));
+            if hint_rect.is_positive() {
+                let painter = ui.painter().with_clip_rect(hint_rect);
+                let galley = painter.layout_job(one_line_job(hint.to_owned(), rb(11.5), DIM.c(), hint_rect.width()));
+                painter.galley(hint_rect.left_top() + vec2(0.0, 9.0), galley, DIM.c());
+            }
+        }
         vstate = Some((vout.inner_rect, vout.state.offset.y, vout.content_size.y));
         if !app.ext.in_sub {
             crate::feel_selftest::list_offset_seen(vout.state.offset.y);
@@ -2727,12 +2805,7 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
     let col = if t.missing { CAUTION_TX } else { TEXT.c() };
     let txt = |s: String| {
         let right = c.right_aligned();
-        let wrap = egui::text::TextWrapping {
-            max_width: (r.width() - 10.0).max(1.0), max_rows: 1, break_anywhere: true, ..Default::default()
-        };
-        let mut job = egui::text::LayoutJob::simple(s.clone(), font.clone(), col, wrap.max_width);
-        job.wrap = wrap;
-        let galley = p.layout_job(job);
+        let galley = p.layout_job(one_line_job(s.clone(), font.clone(), col, (r.width() - 10.0).max(1.0)));
         if galley.elided && app.prefs.tooltips && ui.rect_contains_pointer(r) {
             ui.interact(r, ui.id().with(("elided_track", t.id, c, row)), Sense::hover()).on_hover_text(s);
         }

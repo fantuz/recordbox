@@ -91,10 +91,34 @@ class ControllerLibraryTests(unittest.TestCase):
     def test_generated_table_is_current(self):
         before = (PROFILES / "library.rs").read_text(encoding="utf-8")
         doc = (ROOT / "docs/CONTROLLER-LIBRARY.md").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
         subprocess.run([sys.executable, str(ROOT / "tools/controllers/build_library.py")], check=True, capture_output=True)
         self.assertEqual((PROFILES / "library.rs").read_text(encoding="utf-8"), before, "Run tools/controllers/build_library.py")
         self.assertEqual((ROOT / "docs/CONTROLLER-LIBRARY.md").read_text(encoding="utf-8"), doc)
+        self.assertEqual((ROOT / "README.md").read_text(encoding="utf-8"), readme, "Run tools/controllers/build_library.py")
         self.assertEqual(len(re.findall(r"LibraryProfile \{", before)) - 1, len(self.manifest))
+
+
+    def test_inventory_counts_profiles_and_templates_separately(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from build_library import inventory_count
+        self.assertEqual(inventory_count([]), "0 entries (0 device profiles and 0 templates)")
+        self.assertEqual(inventory_count([{}]), "1 entry (1 device profile and 0 templates)")
+        samples = [{"template": True}, {"template": False}, {}]
+        self.assertEqual(inventory_count(samples), "3 entries (2 device profiles and 1 template)")
+        self.assertEqual(inventory_count(samples[:-1]), "2 entries (1 device profile and 1 template)")
+
+    def test_readme_update_is_local_and_refuses_invalid_markers(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from build_library import INVENTORY_START as start, INVENTORY_END as end, render_readme_inventory
+        base = f"keep this {start}old count{end}, and this.\n"
+        changed = f"keep this {start}new count{end}, and this.\n"
+        self.assertEqual(render_readme_inventory(base, "new count"), changed)
+        self.assertEqual(render_readme_inventory(changed, "new count"), changed)
+        for invalid in ["no markers", start, end + start, start + start + end, start + end + end]:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    render_readme_inventory(invalid, "new count")
 
 
 if __name__ == "__main__":

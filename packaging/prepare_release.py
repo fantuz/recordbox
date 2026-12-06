@@ -180,6 +180,17 @@ def verify_package(archive, destination, source, version, commit, platform, arch
         require(sha256(resource / "CUDA12.md") in source_hashes(source / "docs/CUDA12.md", platform), "Wrong CUDA setup guide")
     for packaged, original in (("LICENSE.txt", "LICENSE"), ("Inter-OFL.txt", "packaging/Inter-OFL.txt"), ("Inter-NOTICE.txt", "app/assets/fonts/README.txt")):
         require(sha256(resource / packaged) in source_hashes(source / original, platform), f"Missing/mismatched license notice: {packaged}")
+    mixxx_source = source / "app/src/midi/profiles/mixxx"
+    mappings = sorted(mixxx_source.glob("*.csv"))
+    if mappings:
+        mixxx_package = resource / "controller-profiles/mixxx"
+        required = [*mappings, mixxx_source / "NOTICE.md", mixxx_source / "GPL-2.0.txt"]
+        require(mixxx_package.is_dir(), "Missing external Mixxx mapping folder")
+        require({p.name for p in mixxx_package.iterdir()} == {p.name for p in required},
+                "Missing or unexpected files in external Mixxx mapping folder")
+        for original in required:
+            require(sha256(mixxx_package / original.name) in source_hashes(original, platform),
+                    f"Wrong external Mixxx mapping or notice: {original.name}")
     if platform == "macos":
         plist = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
         numeric = version.split("-", 1)[0].split("+", 1)[0]

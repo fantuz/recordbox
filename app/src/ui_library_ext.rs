@@ -87,14 +87,18 @@ fn ring(p: &egui::Painter, c: egui::Pos2, rad: f32, from: f32, sweep: f32, s: St
 }
 
 /// The "CUE" mark of tracks with hot cues or memory cues.
-fn icon_cue(p: &egui::Painter, left_center: egui::Pos2, col: Color32) {
-    let r = Rect::from_min_size(left_center + vec2(0.0, -4.5), vec2(16.5, 9.0));
+fn icon_cue(p: &egui::Painter, r: Rect, col: Color32) {
     p.rect_stroke(r, 1.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
     p.text(r.center() + vec2(0.0, 0.2), Align2::CENTER_CENTER, "CUE", bold(6.5), col);
 }
 
-/// Attribute column (60 pt, two 30 pt halves as in the original): left half now playing,
-/// missing file and Tag List marks plus the colour; right half the analysis state and CUE.
+fn analysis_badge_positions(cell: Rect, cued: bool) -> (egui::Pos2, Rect) {
+    let center = pos2(cell.min.x + if cued { 6.5 } else { 14.5 }, cell.center().y);
+    let cue = Rect::from_min_size(pos2(cell.max.x - 17.0, cell.center().y - 4.5), vec2(16.5, 9.0));
+    (center, cue)
+}
+
+/// Three 30 pt lanes: playback/file status, attributes, and analysis/CUE.
 pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
     let p = ui.painter().with_clip_rect(r);
     let a = Rect::from_min_size(r.min, vec2(30.0, r.height()));
@@ -125,39 +129,44 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
     }
     // Right half.
     let cued = app.cue_counts.get(&t.id).map(|(h, m)| h + m > 0).unwrap_or(false);
-    let ic = pos2(b.min.x + 8.0, cy);
-    match t.analyzed {
-        3 => {
-            // Analysing: a ring that fills with the progress of the analysis run. Results wake
-            // the UI as they arrive, so a fixed origin shows exact progress without keeping an
-            // otherwise idle library (and GPU) awake just to rotate the arc.
-            let total = app.analysis_total.max(1) as f32;
-            let frac = (app.analysis_done as f32 / total).clamp(0.0, 1.0);
-            ring(&p, ic, 4.6, 0.0, std::f32::consts::TAU, Stroke::new(1.4, gy(0x4A4A4A)));
-            ring(&p, ic, 4.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6, BLUE));
-            p.text(pos2(b.min.x + 15.0, cy), Align2::LEFT_CENTER, format!("{}%", (frac * 100.0) as i32), FontId::proportional(8.0), DIM2.c());
-            tips.push("Now Analyzing");
+    let (ic, cue_rect) = analysis_badge_positions(b, cued || t.analyzed == 3);
+    // Clip each lane to its actual row and column, even at a short row height.
+    {
+        let analysis_painter = p.with_clip_rect(b);
+        let p = &analysis_painter;
+        match t.analyzed {
+            3 => {
+                // Analysing: a ring that fills with the progress of the analysis run. Results wake
+                // the UI as they arrive, so a fixed origin shows exact progress without keeping an
+                // otherwise idle library (and GPU) awake just to rotate the arc.
+                let total = app.analysis_total.max(1) as f32;
+                let frac = (app.analysis_done as f32 / total).clamp(0.0, 1.0);
+                ring(p, ic, 4.6, 0.0, std::f32::consts::TAU, Stroke::new(1.4, gy(0x4A4A4A)));
+                ring(p, ic, 4.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6, BLUE));
+                // The progress ring has its own left slot; the text is right-aligned inside the cell.
+                p.text(pos2(b.max.x - 1.0, cy), Align2::RIGHT_CENTER, format!("{}%", (frac * 100.0) as i32), FontId::proportional(7.0), DIM2.c());
+                tips.push("Now Analyzing");
+            }
+            2 => {
+                icon_unsupported(p, ic);
+                tips.push("Track analysis failed");
+            }
+            0 => {
+                // Not analysed: an empty ring.
+                p.circle_stroke(ic, 4.6, Stroke::new(1.3, gy(0x787878)));
+                p.circle_filled(ic, 1.2, gy(0x787878));
+                tips.push("Track is not analyzed");
+            }
+            _ => {}
         }
-        2 => {
-            icon_unsupported(&p, ic);
-            tips.push("Track analysis failed");
+        // Keep the star/state glyph and compact CUE badge in independent lanes.
+        if cued && t.analyzed != 3 {
+            icon_cue(p, cue_rect, if t.analyzed == 1 { DIM.c() } else { OFF.c() });
+            tips.push("Track has Hot Cue/Memory Cue");
         }
-        0 => {
-            // Not analysed: an empty ring.
-            p.circle_stroke(ic, 4.6, Stroke::new(1.3, gy(0x787878)));
-            p.circle_filled(ic, 1.2, gy(0x787878));
-            tips.push("Track is not analyzed");
+        if t.analyzed == 1 {
+            crate::icons_src::star(p, ic - vec2(0.0, 0.5), true, WHITE.c());
         }
-        _ => {}
-    }
-    // Keep the star/state glyph and compact CUE badge in independent lanes.
-    if cued && t.analyzed != 3 {
-        icon_cue(&p, pos2(b.min.x + 13.0, cy), if t.analyzed == 1 { DIM.c() } else { OFF.c() });
-        tips.push("Track has Hot Cue/Memory Cue");
-    }
-    if t.analyzed == 1 {
-        let sc = pos2(b.min.x + if cued { 6.0 } else { 14.5 }, cy - 0.5);
-        crate::icons_src::star(&p, sc + vec2(0.0, 0.0), true, WHITE.c());
     }
     // The middle cell: EDIT and Track Type attributes (ui_edit.rs).
     crate::ui_edit::attribute_icons(app, &p, Rect::from_min_max(pos2(a.max.x, r.min.y), pos2(b.min.x, r.max.y)), t.id, &mut tips);
@@ -165,6 +174,18 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
         let resp = ui.interact(r, ui.id().with(("attr_tip", t.id, r.min.y as i32)), Sense::hover());
         resp.on_hover_text(tips.join("\n"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn analysis_state_and_cue_badge_stay_in_separate_lanes() {
+    let cell = Rect::from_min_size(pos2(60.0, 30.0), vec2(30.0, 14.0));
+    let (icon, cue) = analysis_badge_positions(cell, true);
+    // Radius 5.83 for the star, 5.75 including the unsupported icon's stroke.
+    assert!(icon.x + 5.83 < cue.min.x);
+    assert!(icon.x - 5.83 > cell.min.x);
+    assert!(cell.contains_rect(cue));
+    assert_eq!(analysis_badge_positions(cell, false).0.x, 74.5);
 }
 
 // ------------------------------------------------------------------------------------ cells

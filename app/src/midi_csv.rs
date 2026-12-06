@@ -554,6 +554,84 @@ pub(crate) fn alsa_endpoint(name: &str) -> Option<(&str, &str, u16, u16)> {
 #[path = "midi/profiles/library.rs"]
 mod library;
 
+/// Use executable-relative resources, never current-directory or installation-search probing.
+fn packaged_mixxx_dir(exe: &Path, os: &str) -> Option<PathBuf> {
+    let parent = exe.parent()?;
+    let resources = match os {
+        "macos" if parent.file_name()? == "MacOS" => parent.parent()?.join("Resources"),
+        "linux" if parent.file_name()? == "bin" => parent.parent()?.to_owned(),
+        "windows" => parent.to_owned(),
+        _ => return None,
+    };
+    Some(resources.join("controller-profiles").join("mixxx"))
+}
+
+fn mixxx_profile_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/midi/profiles/mixxx"))
+    }
+    #[cfg(not(test))]
+    {
+        if let Some(path) = std::env::var_os("RECORDBOX_MIXXX_PROFILES") {
+            let path = PathBuf::from(path);
+            return path.is_absolute().then_some(path);
+        }
+        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+        packaged_mixxx_dir(&exe, std::env::consts::OS)
+    }
+}
+
+fn read_mixxx_profile(dir: &Path, name: &str, model: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 64 * 1024;
+    let path = dir.join(name); // name is a generated, checked basename, not a MIDI port
+    if !std::fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let csv = parse_mapping(&bytes).ok()?;
+    (csv.device == model && csv.rows().next().is_some()).then_some(bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn separate_mixxx_profiles_are_valid_and_missing_or_invalid_data_is_ignored() {
+    assert_eq!(packaged_mixxx_dir(Path::new("Recordbox.app/Contents/MacOS/recordbox"), "macos").unwrap(),
+        Path::new("Recordbox.app/Contents/Resources/controller-profiles/mixxx"));
+    assert_eq!(packaged_mixxx_dir(Path::new("extracted/bin/recordbox"), "linux").unwrap(),
+        Path::new("extracted/controller-profiles/mixxx"));
+    assert_eq!(packaged_mixxx_dir(Path::new("extracted/recordbox.exe"), "windows").unwrap(),
+        Path::new("extracted/controller-profiles/mixxx"));
+    assert!(packaged_mixxx_dir(Path::new("target/debug/recordbox"), "linux").is_none());
+    let dir = mixxx_profile_dir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    for profile in library::LIBRARY {
+        if let library::ProfileData::External(name) = profile.data {
+            let bytes = read_mixxx_profile(&dir, name, profile.model).unwrap_or_else(|| panic!("{name} did not load"));
+            assert!(read_mixxx_profile(tmp.path(), name, profile.model).is_none());
+            assert!(read_mixxx_profile(&dir, name, "wrong model").is_none());
+            assert_eq!(bytes, std::fs::read(dir.join(name)).unwrap());
+        }
+    }
+    for invalid in [b"@file,1,Example\r\n# no controls\r\n".as_slice(), b"not a map", &[b'x'; 64 * 1024 + 1]] {
+        std::fs::write(tmp.path().join("Example.csv"), invalid).unwrap();
+        assert!(read_mixxx_profile(tmp.path(), "Example.csv", "Example").is_none());
+    }
+}
+
+fn external_mixxx_data(index: usize, name: &str, model: &str) -> Option<&'static [u8]> {
+    use std::sync::OnceLock;
+    type CachedProfiles = Box<[OnceLock<Option<Vec<u8>>>]>;
+    static PROFILES: OnceLock<CachedProfiles> = OnceLock::new();
+    let cells = PROFILES.get_or_init(|| (0..library::LIBRARY.len()).map(|_| OnceLock::new()).collect());
+    cells.get(index)?.get_or_init(|| read_mixxx_profile(&mixxx_profile_dir()?, name, model)).as_deref()
+}
+
 /// The built-in, connection-only profiles. Only a positively identified primary input
 /// can be used to try a profile or resolve a model-level Windows mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -585,7 +663,7 @@ impl TrialProfile {
     /// Templates for general-purpose controllers. They claim no port name; the MIDI window
     /// applies one to a connection when asked.
     pub(crate) fn templates() -> impl Iterator<Item = Self> {
-        Self::all().filter(|p| p.is_template())
+        Self::all().filter(|p| p.is_template() && p.has_data())
     }
 
     pub(crate) fn template_menu_label(self) -> String {
@@ -633,9 +711,19 @@ impl TrialProfile {
         }
     }
 
+    pub(crate) fn has_data(self) -> bool {
+        !self.csv().is_empty()
+    }
+
     pub(crate) fn csv(self) -> &'static [u8] {
         match self {
-            Self::Library(_) => self.library().map_or(&[][..], |p| p.csv),
+            Self::Library(index) => {
+                let Some(profile) = self.library() else { return &[] };
+                match profile.data {
+                    library::ProfileData::Authored(bytes) => bytes,
+                    library::ProfileData::External(name) => external_mixxx_data(usize::from(index), name, profile.model).unwrap_or(&[]),
+                }
+            },
             Self::Ddj200 => include_bytes!("midi/profiles/DDJ-200.csv"),
             Self::Ddj400 => include_bytes!("midi/profiles/DDJ-400.csv"),
             Self::Ddj800 => include_bytes!("midi/profiles/DDJ-800.csv"),

@@ -49,13 +49,15 @@ licence or expand rights granted by any third-party licence.
   profiles are GPL-2.0-or-later per the [pinned Mixxx licence](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/LICENSE).
   The [profile notice](https://github.com/fantuz/recordbox/blob/main/app/src/midi/profiles/mixxx/NOTICE.md)
   links each original mapping and retains the authors named by upstream.
-  The GPL text and attributions are in the archive. The converter and the
-  profile sources are available at the source revision recorded in the manifest. The current
-  builds embed these profiles in the executable. An MIT notice for application
-  source is not an MIT-only licence for an executable containing those profiles.
-  **The distribution treatment of the combined non-ASIO builds remains open**:
-  [issue #111](https://github.com/fantuz/recordbox/issues/111). Do not mark those
-  binaries as MIT-only or treat shipping notices as a resolution of #111.
+  Current packages keep these plain CSV files under `controller-profiles/mixxx`
+  (under `Contents/Resources` on macOS), alongside their GPL text and attributions,
+  rather than compiling the rows into the executable. Recordbox runs without
+  those files and uses the same mapping format for users' own CSVs. It neither
+  downloads the optional data nor runs scripts from it. The converter and the
+  profile sources are available at the source revision recorded in the manifest.
+  This separation addresses the embedding problem in
+  [issue #111](https://github.com/fantuz/recordbox/issues/111); it is not a
+  legal certification for any archive or a change to older binaries.
 - **Steinberg Media Technologies GmbH** supplies the ASIO SDK. Current Windows
   x64 builds that link ASIO use Steinberg's
   [GPLv3 option](https://www.steinberg.net/press/2025/obs-collaboration/).
