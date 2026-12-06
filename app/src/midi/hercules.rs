@@ -19,11 +19,17 @@ impl Model {
         }
     }
 
+    /// Hercules documents the original Rmx wheels as Bx 2F / Bx 30.
+    /// The control panel can change x; it does not change the value format.
+    pub(crate) fn rmx_wheel(self, code: u16) -> bool {
+        self == Self::ConsoleRmx && matches!(code.to_be_bytes(), [0xb0..=0xbf, 0x2f | 0x30])
+    }
+
     /// The manufacturer charts specify 01..3F clockwise and 7F..40 counterclockwise.
     /// Unlisted CCs retain the encoding chosen by the mapping row.
     pub(crate) fn relative(self, code: u16, byte: u8) -> Option<i32> {
         let encoder = match (self, code.to_be_bytes()) {
-            (Self::ConsoleRmx, [0xb1, 0x2f | 0x30]) => true,
+            (Self::ConsoleRmx, _) => self.rmx_wheel(code),
             (Self::InstinctP8, [0xb0, 0x30..=0x39 | 0x57..=0x59 | 0x60..=0x6c]) => true,
             (Self::Inpulse200, [0xb1 | 0xb2 | 0xb4 | 0xb5, 0x09 | 0x0a]) => true,
             (Self::Inpulse200, [0xb0, 0x01 | 0x02] | [0xb3, 0x01]) => true,

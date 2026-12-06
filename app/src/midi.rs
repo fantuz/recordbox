@@ -601,6 +601,8 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "Vinyl", "Vinyl", b, true, A::Stub(Stub::Vinyl));
     add(t, "Jog Wheel", "Rotation (40h centre)", "LearnJogCentered", T_JOG_ROTATE, true, A::Jog(true));
     add(t, "Jog Wheel", "Rotation (signed 7-bit)", "LearnJogSigned", T_JOG_ROTATE, true, A::Jog(true));
+    add(t, "Jog Wheel", "Seek (40h centre)", "LearnJogSeekCentered", T_JOG_ROTATE, true, A::JogSearch);
+    add(t, "Jog Wheel", "Seek (signed 7-bit)", "LearnJogSeekSigned", T_JOG_ROTATE, true, A::JogSearch);
     add(t, "Jog Wheel", "Platter touch", "LearnJogTouch", T_JOG_TOUCH, true, A::JogTouch);
     add(t, "", "Instinct P8 Scratch", "HerculesScratch", b, false, A::HerculesScratch);
     add(t, "", "VinylBrakeSpeed LeftDeck", "VinylAdjustBrake.Left", k7, false, A::Stub(Stub::VinylBrake(0)));
@@ -4665,7 +4667,10 @@ mod tests {
         // Factory jog and shift rows stay protected; the explicit Recordbox jog rows are separate.
         assert!(!r.learnable("JogScratch") && !r.learnable("Shift") && !r.learnable("Nonsense"));
         assert!(r.learnable("PlayPause") && r.learnable("MixPointLink"));
-        assert!(["LearnJogCentered", "LearnJogSigned", "LearnJogTouch"].into_iter().all(|n| r.learnable(n)));
+        assert!(["LearnJogCentered", "LearnJogSigned", "LearnJogSeekCentered", "LearnJogSeekSigned", "LearnJogTouch"].into_iter().all(|n| r.learnable(n)));
+        for name in ["LearnJogSeekCentered", "LearnJogSeekSigned"] {
+            assert!(matches!(r.by_name(name).unwrap().act, Act::JogSearch));
+        }
         // The tabs that have commands.
         for (tab, name) in TABS {
             let n = r.of_tab(tab).count();

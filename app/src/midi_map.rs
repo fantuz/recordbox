@@ -504,9 +504,23 @@ impl MidiMap {
         }
         self.note_host(&m);
         let k = key_of(&m)?;
+        let rmx_wheel = self.hercules.is_some_and(|model| model.rmx_wheel(k as u16));
         let (i, lsb) = match self.table[k] {
             Slot::Whole(i) => (i as usize, false),
             Slot::Lsb(i) => (i as usize, true),
+            Slot::Empty if rmx_wheel => {
+                // The factory chart uses Bx. Our bundled row is stored at the
+                // historical B1 address, but an Rmx can send on another channel.
+                // Only the stock wheel row can serve as a fallback. Exact
+                // custom bindings (including NoFunction) have priority.
+                let factory_addr = 0xb100 | (k & 0x7f);
+                let Slot::Whole(index) = self.table[factory_addr] else { return None };
+                let wheel = &self.inputs[index as usize].as_ref()?.e;
+                if wheel.user || !wheel.opts.ro || wheel.kind != Kind::JogRotate || wheel.name != "JogPitchBend" {
+                    return None;
+                }
+                (index as usize, false)
+            }
             Slot::Empty => return None,
         };
         let family = self.family;
@@ -573,7 +587,11 @@ impl MidiMap {
             }
             Kind::Difference | Kind::JogRotate => {
                 if b >= 128 { return None; }
-                let delta = if o.jog_signed {
+                let delta = if rmx_wheel {
+                    // Known physical wheel, even if an older user row was
+                    // labelled "40h centre" on a different MIDI channel.
+                    signed_steps()?
+                } else if o.jog_signed {
                     i32::from(b & 0x3f) - i32::from(b & 0x40)
                 } else {
                     signed_steps().unwrap_or(i32::from(b) - 64)
@@ -890,7 +908,7 @@ pub fn learn_opts(name: &str) -> Opts {
         }
         "JumpToTrackStart" => o.priority = 50,
         "NeedleSearch" => o.max = 16383,
-        "LearnJogSigned" => o.jog_signed = true,
+        "LearnJogSigned" | "LearnJogSeekSigned" => o.jog_signed = true,
         "LearnJogTouch" => o.jog_touch_any = true,
         "Sync" => o.blink = 600,
         "Reverse" | "SequencerRec" => o.blink = 500,
@@ -916,12 +934,22 @@ fn valid_jog_code(status: u8, data: u8, touch: bool) -> bool {
 pub fn learn_jog_code(name: &str, [status, data, value]: [u8; 3]) -> Option<u16> {
     let touch = name == "LearnJogTouch";
     let neutral = match name {
-        "LearnJogSigned" | "LearnJogTouch" => 0,
-        "LearnJogCentered" => 0x40,
+        "LearnJogSigned" | "LearnJogSeekSigned" | "LearnJogTouch" => 0,
+        "LearnJogCentered" | "LearnJogSeekCentered" => 0x40,
         _ => return None,
     };
     (valid_jog_code(status, data, touch) && value < 128 && value != neutral)
         .then(|| u16::from_be_bytes([status, data]))
+}
+
+/// For a hardware-identified original Rmx wheel the protocol is known,
+/// including when a user previously tried the generic centred rotation row.
+pub(crate) fn learn_jog_code_for_port(port: &str, name: &str, msg: [u8; 3]) -> Option<u16> {
+    use crate::midi::hercules::Model;
+    let code = u16::from_be_bytes([msg[0], msg[1]]);
+    let rmx = matches!(name, "LearnJogCentered" | "LearnJogSigned" | "LearnJogSeekCentered" | "LearnJogSeekSigned")
+        && Model::from_profile(crate::midi_csv::trial_profile(port)).is_some_and(|m| m.rmx_wheel(code));
+    learn_jog_code(if rmx { "LearnJogSigned" } else { name }, msg)
 }
 
 /// What MIDI Learn does with the messages it is shown (`eventPropertyChangedDelegate`
@@ -2055,6 +2083,63 @@ mod tests {
     }
 
     #[test]
+    fn rmx_stock_wheels_follow_the_port_channel_and_existing_overrides_win() {
+        use crate::midi_csv::TrialProfile::ConsoleRmx;
+        let port = "2- Hercules DJ Console Rmx MIDI";
+        let base = ConsoleRmx.csv();
+        let mut stock = MidiMap::load(port, Some(base), None).unwrap();
+        for status in 0xb0..=0xbf {
+            for (cc, deck) in [(0x2f, 1), (0x30, 2)] {
+                for (value, delta) in [(0, 0), (1, 1), (0x3f, 63), (0x40, -64), (0x7f, -1)] {
+                    let ev = stock.handle(&[status, cc, value], 18.0).unwrap();
+                    assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta, t_ms: 18.0 }));
+                }
+            }
+        }
+        assert!(stock.input_at(0xb02f).is_none(), "channel fallback is not a stored map row");
+        assert!(stock.handle(&[0xb0, 0x0b, 127], 0.0).is_none(), "buttons do not gain aliases");
+        assert!(stock.handle(&[0x90, 0x2f, 127], 0.0).is_none(), "no fake platter touch");
+        assert!(stock.handle(&[0xb0, 0x2f, 128], 0.0).is_none());
+        let mut unrelated = MidiMap::load("Generic Jog Test", Some(base), None).unwrap();
+        assert!(unrelated.handle(&[0xb0, 0x2f, 1], 0.0).is_none());
+
+        let centre = row("LearnJogCentered", 1, Kind::JogRotate);
+        let mut own = MidiMap::new(port);
+        own.change_input(&centre, None, Some(0xb02f), &|_| true).unwrap();
+        own.change_input(&row(NO_FUNCTION, 2, Kind::Button), None, Some(0xb030), &|_| true).unwrap();
+        let saved = own.save_text();
+        let mut map = MidiMap::load(port, Some(base), Some(saved.as_bytes())).unwrap();
+        assert_eq!(map.save_text(), saved, "do not rewrite existing user calibration");
+        for (value, expected_sign) in [(1, 1.0), (0x7f, -1.0)] {
+            let mut jog = Jog::new(jog_counts(port));
+            for step in 0..4 {
+                let ev = map.handle(&[0xb0, 0x2f, value], f64::from(step * 10)).unwrap();
+                let Val::Jog { delta, t_ms } = ev.val else { panic!("not a jog") };
+                assert_eq!(f64::from(delta), expected_sign);
+                if step == 3 {
+                    assert!(matches!(jog.rotate(delta, t_ms, false), JogOut::Bend(v) if v.signum() == expected_sign));
+                } else {
+                    let _ = jog.rotate(delta, t_ms, false);
+                }
+            }
+            assert_eq!(jog.idle(95.0), JogOut::Bend(0.0));
+        }
+        let suppressed = map.handle(&[0xb0, 0x30, 1], 0.0).unwrap();
+        assert_eq!(suppressed.val, Val::On(true, 1), "an exact NoFunction is not replaced by the stock jog");
+    }
+
+    #[test]
+    fn rmx_learn_accepts_negative_motion_and_ignores_neutral_on_nondefault_channels() {
+        let port = "MIDIIN (Hercules DJ Console Rmx MIDI)";
+        for command in ["LearnJogCentered", "LearnJogSigned", "LearnJogSeekCentered", "LearnJogSeekSigned"] {
+            assert_eq!(learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0]), None);
+            assert_eq!(learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0x40]), Some(0xb02f));
+            assert_eq!(learn_jog_code_for_port(port, command, [0xbf, 0x30, 0x7f]), Some(0xbf30));
+        }
+        assert_eq!(learn_jog_code_for_port("DJ Console Rmx2", "LearnJogCentered", [0xb0, 0x2f, 0x40]), None);
+    }
+
+    #[test]
     fn inpulse_500_emits_separate_signed_rim_and_platter_motion() {
         let port = "Hercules DJControl Inpulse 500";
         let profile = crate::midi_csv::trial_profile(port).unwrap();
@@ -2088,6 +2173,8 @@ mod tests {
             ("LearnJogCentered", Kind::JogRotate, [0xb0, 6, 65], 1),
             ("LearnJogSigned", Kind::JogRotate, [0xb1, 6, 127], 2),
             ("LearnJogTouch", Kind::JogTouch, [0x91, 6, 29], 2),
+            ("LearnJogSeekCentered", Kind::JogRotate, [0xb0, 7, 65], 3),
+            ("LearnJogSeekSigned", Kind::JogRotate, [0xb0, 8, 127], 4),
         ] {
             let row = LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() };
             let code = learn_jog_code(name, message).expect("valid jog input");
@@ -2100,6 +2187,8 @@ mod tests {
             ([0xb0, 6, 65], 1, 1), ([0xb0, 6, 63], 1, -1),
             ([0xb1, 6, 1], 2, 1), ([0xb1, 6, 127], 2, -1),
             ([0xb1, 6, 64], 2, -64), ([0xb1, 6, 0], 2, 0),
+            ([0xb0, 7, 65], 3, 1), ([0xb0, 7, 63], 3, -1),
+            ([0xb0, 8, 1], 4, 1), ([0xb0, 8, 127], 4, -1),
         ] {
             let ev = map.handle(&msg, 10.0).unwrap();
             assert_eq!((ev.deck, ev.val, ev.fast), (deck, Val::Jog { delta, t_ms: 10.0 }, true));

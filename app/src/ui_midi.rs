@@ -401,7 +401,7 @@ pub fn learn_message(app: &mut App, dev_name: &str, msg: [u8; 3]) {
         // Keep the first matching control. A touch can be followed by another
         // CC, and turn bursts can include multiple messages on the same port.
         if row.input.is_some() { return; }
-        crate::midi_map::learn_jog_code(&row.name, msg)
+        crate::midi_map::learn_jog_code_for_port(dev_name, &row.name, msg)
     } else {
         w.filter.feed(&msg)
     };
@@ -1045,6 +1045,9 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
         xs[i] = x;
         let hr = Rect::from_min_size(pos2(x, head.min.y), vec2(*w, HEAD));
         let resp = ui.interact(hr, ui.id().with(("head", i)), if live { Sense::click() } else { Sense::hover() });
+        let resp = if i == 2 && app.prefs.tooltips {
+            resp.on_hover_text("MIDI IN shows the address, not the value. A jog usually uses one address; different values tell Recordbox which way it turned.")
+        } else { resp };
         p.rect_filled(Rect::from_min_size(pos2(x + w - 1.0, head.max.y - 18.0), vec2(1.0, 18.0)), 0.0, gy(0x404042));
         p.with_clip_rect(hr).text(pos2(x + 4.0, head.center().y), Align2::LEFT_CENTER, *name, jf(13.0), gy(0xC0C0C0));
         if let Some(&(c, asc)) = app.midi.win.sort.get(&app.midi.win.tab) {

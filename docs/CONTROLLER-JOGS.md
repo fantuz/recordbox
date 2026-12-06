@@ -40,6 +40,35 @@ Recordbox already understands dedicated factory rows such as `JogTouch`,
 The new Learn path uses the same deck jog engine without requiring an
 AlphaTheta installation or any proprietary binary.
 
+To move the play position rather than bend the tempo, choose **Seek (40h
+centre)** or **Seek (signed 7-bit)** in the same Jog Wheel menu on an
+unassigned control. That uses Recordbox's jog-search action. It is an
+alternative mapping for the wheel, not a second simultaneous assignment.
+
+### Original Hercules DJ Console Rmx
+
+The [Hercules MIDI chart](https://ts.hercules.com/download/sound/manuals/Rmx/01_DJ%20Console%20Rmx_eng.pdf#page=25)
+specifies one CC address per wheel: `Bx 2F` (left) and `Bx 30` (right),
+where `x` is the configured channel. For example, `B0 2F 01` and
+`B0 2F 7F` are opposite movements on the same channel-1 left wheel. The
+MIDI IN column shows `B02F` for both; it does not show the third byte.
+Hercules uses signed 7-bit movement, not the generic `40h centre` format.
+On the positively identified original Rmx endpoint, Recordbox uses signed
+decoding on those two controls on any channel, including for existing
+centred user rows. Exact user bindings still take precedence over the
+bundled wheel rows, and no CSV is rewritten. Other knob/button rows keep
+their existing channel assignments.
+
+Test each wheel in both directions while its deck is playing; the bend
+should stop after turning stops. If needed, use a MIDI monitor, or close
+Recordbox before opening a separate `--midi-probe` on Windows. Capture a
+few **complete** messages for each direction. If all bytes are truly
+identical in both directions, this stream alone cannot identify direction.
+The original Rmx does not supply a separate platter-contact message on this
+MIDI path; its Scratch button is a mode switch, not a platter sensor.
+This fix does not implement the Rmx Scratch-button mode or create a
+touch-to-scratch signal.
+
 ## Import and export
 
 Recordbox writes the same three-field header shape as the Windows
