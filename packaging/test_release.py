@@ -225,6 +225,11 @@ class ReleaseTests(unittest.TestCase):
         (self.source / "app/Cargo.toml").write_text('[package]\nname="recordbox"\nversion="0.5.0"\n')
         (self.source / "app/Cargo.lock").write_text('version=4\n[[package]]\nname="recordbox"\nversion="0.5.0"\n')
         (self.source / "LICENSE").write_text("MIT fixture license\n")
+        profiles = self.source / "app/src/midi/profiles/mixxx"
+        profiles.mkdir(parents=True)
+        (profiles / "BCD3000 Advanced.csv").write_bytes(b"@file,1,Public test profile\n")
+        (profiles / "NOTICE.md").write_text("Fixture data notice\n")
+        (profiles / "GPL-2.0.txt").write_text("Fixture license notice\n")
         (self.source / "app/assets/fonts/README.txt").write_text("Inter font notice\n")
         shutil.copyfile(Path(package.__file__).parent / "Inter-OFL.txt", self.source / "packaging/Inter-OFL.txt")
         (self.source / "docs/releases/0.5.0.md").write_text("# Recordbox 0.5.0\n\nTested native archives.\n")
@@ -501,6 +506,36 @@ class ReleaseTests(unittest.TestCase):
         plist = {"CFBundleVersion": "0.4.0", "CFBundleShortVersionString": "0.4.0", "CFBundleExecutable": "recordbox"}
         self.replace_product_file("/Contents/Info.plist", plistlib.dumps(plist))
         with self.assertRaisesRegex(package.PackageError, "plist version"): self.stage()
+
+    def test_spaced_profiles_are_source_pinned_regular_files_only(self):
+        path = self.packages / self.names["macos", "arm64"]
+        original = path.read_bytes()
+        prefix = "Recordbox.app/Contents/Resources/controller-profiles/mixxx/"
+        known = prefix + "BCD3000 Advanced.csv"
+        release.preflight_archive(path, "Recordbox.app", {known})
+        for name, mode, allow_this_name in (
+            (prefix + "New Profile.csv", stat.S_IFREG | 0o644, False),
+            ("Recordbox.app/Contents/Other Folder/BCD3000 Advanced.csv", stat.S_IFREG | 0o644, True),
+            (prefix + "BCD3000 Advanced.csv/", stat.S_IFDIR | 0o755, True),
+            (prefix + "BCD3000 Advanced.csv", stat.S_IFREG | 0o755, True),
+            (prefix + "CON .csv", stat.S_IFREG | 0o644, True),
+            (prefix + "BCD3000 Advanced.csv ", stat.S_IFREG | 0o644, True),
+        ):
+            with self.subTest(name=name, mode=mode):
+                path.write_bytes(original); self.refresh_checksum()
+                member = zipfile.ZipInfo(name); member.create_system = 3; member.external_attr = mode << 16
+                def replace(entries):
+                    entries[:] = [entry for entry in entries if entry[0].filename != known]
+                    entries.append((member, b"" if stat.S_ISDIR(mode) else b"test data"))
+                self.change_zip(replace)
+                allowed = {known, name.removesuffix("/")} if allow_this_name else {known}
+                with self.assertRaisesRegex(package.PackageError, "Unsafe artifact path"):
+                    release.preflight_archive(path, "Recordbox.app", allowed)
+
+    def test_modified_spaced_profile_fails_even_with_matching_manifest_hash(self):
+        self.replace_product_file("/controller-profiles/mixxx/BCD3000 Advanced.csv", b"not the tracked mapping")
+        with self.assertRaisesRegex(package.PackageError, "Wrong external Mixxx mapping"):
+            self.stage()
 
     def test_traversal_and_special_file_members_fail_before_extraction(self):
         path = self.packages / self.names["macos", "arm64"]; original = path.read_bytes()
