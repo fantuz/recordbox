@@ -879,7 +879,7 @@ mod tests {
         // = 24000 frames at 48 kHz.
         let mut m = Rmx4::new(true);
         m.setup(48000);
-        Some(m).beat_ms = 500.0;
+        m.beat_ms = 500.0;
         m.mix = 0.3;
         m.reset();
         m.turn_on();
@@ -905,7 +905,7 @@ mod tests {
         // shut, feedback 1, so a repeat keeps its level.
         let mut m = Rmx4::new(false);
         m.setup(48000);
-        Some(m).beat_ms = 500.0;
+        m.beat_ms = 500.0;
         m.reset();
         m.turn_on();
         m.freeze = true;
