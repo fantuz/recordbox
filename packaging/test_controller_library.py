@@ -57,6 +57,20 @@ class ControllerLibraryTests(unittest.TestCase):
             with self.subTest(filename=filename, key=key, status=status, data=data, deck=deck, options=options):
                 self.assertIsNone(jog_binding(filename, key, status, data, deck, options))
 
+    def test_inpulse_500_adds_only_the_unshifted_jog_channels(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from mixxx_import import jog_binding
+        source = "Hercules_DJControl_Inpulse_500.midi.xml"
+        wheel = "DJCi500.deckA.jogWheel.inputWheel"
+        touch = "DJCi500.deckA.jogWheel.inputTouch"
+        opts = {"script-binding"}
+        self.assertEqual(jog_binding(source, wheel, "B1", "09", 1, opts)[0], "JogPitchBend")
+        self.assertEqual(jog_binding(source, wheel, "B1", "0A", 1, opts)[0], "JogScratch")
+        self.assertEqual(jog_binding(source, touch, "91", "08", 1, opts)[0], "JogTouch")
+        self.assertIsNone(jog_binding(source, touch, "94", "08", 1, opts))
+        self.assertIsNone(jog_binding(source, touch, "B1", "08", 1, opts))
+        self.assertIsNone(jog_binding(source, wheel, "B4", "09", 1, opts))
+
     def test_gpl_profiles_carry_their_notice_and_licence_text(self):
         mixxx = PROFILES / "mixxx"
         notice = (mixxx / "NOTICE.md").read_text(encoding="utf-8")

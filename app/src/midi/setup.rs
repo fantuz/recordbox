@@ -154,6 +154,33 @@ mod tests {
     }
 
     #[test]
+    fn csv_import_export_survives_reconnect_without_overwriting_a_different_rmx_instance() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = isolated_hub(&root.path().join("owned"));
+        let second = isolated_hub(&root.path().join("reimport"));
+        let plain = "Hercules DJ Console Rmx MIDI";
+        let numbered = "2- Hercules DJ Console Rmx MIDI";
+        let plain_map = play_map(plain, "900a");
+        let numbered_map = play_map(numbered, "900b");
+        hub.write_override(plain, plain_map.as_bytes()).unwrap();
+        hub.write_override(numbered, numbered_map.as_bytes()).unwrap();
+
+        let saved = root.path().join("renamed-map.csv");
+        let export = hub.load_map(numbered).0.save_text();
+        hub.export_file(numbered, &saved, export.as_bytes()).unwrap();
+        let disk = midi_csv::read_file(&saved).unwrap();
+        assert!(disk.starts_with(b"@file,1,2- Hercules DJ Console Rmx MIDI\r\n"));
+        second.write_override(numbered, &disk).unwrap();
+        assert_eq!(second.load_map(numbered).0.save_text(), export);
+
+        assert!(hub.write_override(plain, &disk).is_err());
+        assert!(hub.export_file(plain, &saved, &disk).is_err());
+        assert_eq!(fs::read(&saved).unwrap(), disk);
+        assert_eq!(fs::read(hub.user_file(plain)).unwrap(), plain_map.as_bytes());
+        assert_eq!(fs::read(hub.user_file(numbered)).unwrap(), numbered_map.as_bytes());
+    }
+
+    #[test]
     fn folder_wins_over_installed_factory_and_local_learn_wins_over_both() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("pack");

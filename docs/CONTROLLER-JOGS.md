@@ -46,7 +46,8 @@ Recordbox writes the same three-field header shape as the Windows
 rekordbox MIDI exports: `@file,1,<device name>` followed by CRLF, then the
 15-field mapping rows. Use the matching MIDI port when importing. A
 numbered Windows port label stays numbered rather than silently matching
-another instance of the controller. The importer still accepts a UTF-8 BOM,
+another instance of the controller. A numbered original Hercules Rmx can
+still use the original Rmx built-in preset and calibration. The importer still accepts a UTF-8 BOM,
 LF line endings, and legacy headers padded with empty columns, but rejects
 missing, duplicate, malformed, and wrong-device headers. Recordbox-specific
 jog commands and options remain extensions even though the header is
@@ -57,7 +58,7 @@ compatible.
 | Backend | Scope | Evidence and remaining check |
 | --- | --- | --- |
 | MIDI, AlphaTheta/Pioneer | DDJ-SB2 normal platter, rim, and touch added to its built-in profile. Existing factory and hand-authored mappings (including OPUS-QUAD) remain separate. | Replay tests for the added rows; check both sides and vinyl modes on hardware. |
-| MIDI, other vendors | Denon MC4000 (2 decks), Roland DJ-505 and Numark Mixtrack Platinum FX (up to 4) get normal jog rotation and touch rows. Other controllers can use Learn if they expose suitable MIDI. | Replay tests; physical speed, deck switches, and Shift behavior still need device testing. |
+| MIDI, other vendors | Denon MC4000, Hercules DJControl Inpulse 500, Roland DJ-505 and Numark Mixtrack Platinum FX get normal jog rotation and touch rows. The Inpulse 500 maps its separate rim/platter rotation and the Note touch from the pinned Mixxx map; alternate CC touch and Shift modes are not enabled. Other controllers can use Learn if they expose suitable MIDI. | Replay tests; physical speed, deck switches, and Shift behavior still need device testing. |
 | USB HID | Existing original Hercules DJ Console Rmx direct input supports jog bend via the same deck engine, without a MIDI port. Its fixed layout has no platter-touch binding. | Synthetic reports check both wheel counters, wraparound and idle release. Other HID models require their own report layouts and hardware validation. |
 | Direct USB / WinUSB | The existing first-generation Traktor Kontrol X1 backend illustrates the driver path, not a platter: the X1 has encoders but no jog wheels. | [X1 driver instructions](studies/TRAKTOR-KONTROL-X1.md). No generic WinUSB jog decoder is provided. |
 

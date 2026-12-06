@@ -588,6 +588,17 @@ impl TrialProfile {
         Self::all().filter(|p| p.is_template())
     }
 
+    pub(crate) fn template_menu_label(self) -> String {
+        if !self.is_template() {
+            return self.model().to_owned();
+        }
+        let origin = match self.provenance() {
+            Some((source, _)) if source.starts_with("Mixxx ") => "Mixxx",
+            _ => "Recordbox",
+        };
+        format!("{} · {origin}", self.model())
+    }
+
     pub(crate) fn is_template(self) -> bool {
         self.library().is_some_and(|p| p.template)
     }
@@ -880,7 +891,21 @@ fn mixtrack_pro_fx_matches_only_its_primary_input() {
     }
 }
 
+// WinMM can prepend an instance number to the original Rmx primary
+// port. That establishes its hardware profile, not its saved map identity.
+fn numbered_rmx_primary(port: &str) -> Option<&str> {
+    let label = win_primary_label(port).unwrap_or(port);
+    let (number, model) = label.split_once("- ")?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) || !number.parse::<u8>().is_ok_and(|n| n >= 2) {
+        return None;
+    }
+    TrialProfile::ConsoleRmx.primary_label(model).then_some(label)
+}
+
 pub fn trial_profile(name: &str) -> Option<TrialProfile> {
+    if numbered_rmx_primary(name).is_some() {
+        return Some(TrialProfile::ConsoleRmx);
+    }
     TrialProfile::all().find(|profile| {
         let wrapper = win_primary_label(name).is_some_and(|label| profile.primary_label(label));
         profile.primary_label(name) || wrapper || alsa_endpoint(name).is_some_and(|(client, port, _, id)| {
@@ -1017,6 +1042,12 @@ pub(crate) fn imported_model(port: &str) -> Option<&'static str> {
 
 fn names_for_mapping(port: &str) -> Vec<&str> {
     let mut names = vec![port];
+    if let Some(label) = numbered_rmx_primary(port) {
+        // Same numbered primary port, with or without the WinMM wrapper.
+        // Never inherit the unnumbered label or another numbered instance.
+        if label != port { names.push(label); }
+        return names;
+    }
     if let Some((label, family)) = primary_import(port) {
         for candidate in std::iter::once(label).chain(family.iter().copied()) {
             if !names.iter().any(|s| s.eq_ignore_ascii_case(candidate)) { names.push(candidate); }
@@ -1416,6 +1447,34 @@ mod tests {
         }
         assert!(validate_import("Hercules DJ Console Rmx MIDI", b"@file,1,2- Hercules DJ Console Rmx MIDI\r\n").is_err());
         assert!(validate_import("2- Hercules DJ Console Rmx MIDI", b"@file,1,Hercules DJ Console Rmx MIDI\r\n").is_err());
+    }
+
+    #[test]
+    fn numbered_windows_rmx_finds_its_profile_but_never_claims_another_ports_map() {
+        let plain = "Hercules DJ Console Rmx MIDI";
+        let numbered = "2- Hercules DJ Console Rmx MIDI";
+        let wrapped = "MIDIIN (2- Hercules DJ Console Rmx MIDI)";
+        for port in [numbered, wrapped] {
+            assert_eq!(trial_profile(port), Some(TrialProfile::ConsoleRmx));
+            assert_eq!(crate::midi_map::jog_counts(port), 128.0);
+            assert!(device_matches(port, numbered));
+            assert!(!device_matches(port, plain));
+            assert!(!device_matches(port, "3- Hercules DJ Console Rmx MIDI"));
+            assert_ne!(local_file(Path::new("mappings"), port), local_file(Path::new("mappings"), plain));
+        }
+        assert!(!device_matches(plain, numbered));
+        assert!(trial_profile("MIDIIN2 (2- Hercules DJ Console Rmx MIDI)").is_none());
+        assert!(trial_profile("2- Hercules DJ Console Rmx2 MIDI").is_none());
+    }
+
+    #[test]
+    fn template_labels_distinguish_the_two_korg_mappings_without_claiming_ports() {
+        let labels: Vec<_> = TrialProfile::templates().map(TrialProfile::template_menu_label).collect();
+        assert!(labels.iter().any(|label| label == "Korg nanoKONTROL2 · Recordbox"));
+        assert!(labels.iter().any(|label| label == "nanoKONTROL · Mixxx"));
+        assert!(trial_profile("Korg nanoKONTROL2").is_none());
+        assert!(trial_profile("nanoKONTROL").is_none());
+        assert_eq!(labels.iter().collect::<std::collections::BTreeSet<_>>().len(), labels.len());
     }
 
     #[test]

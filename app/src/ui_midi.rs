@@ -773,7 +773,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
             p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, "Template · this connection only", jf(13.0), hex(0xAEB3B6));
         } else {
             let templates: Vec<_> = crate::midi_csv::TrialProfile::templates().collect();
-            let names: Vec<String> = templates.iter().map(|t| t.model().to_owned()).collect();
+            let names: Vec<String> = templates.iter().map(|t| t.template_menu_label()).collect();
             let mut at_map = std::mem::take(&mut app.midi.win.at);
             let chosen = menu_popup(ui, &button, ui.id().with("template_pop"), 240.0, &names, &mut at_map);
             app.midi.win.at = at_map;

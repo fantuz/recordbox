@@ -7,7 +7,7 @@ and no AlphaTheta factory mapping or user mapping is available (**MIDI → Contr
 Use a built-in test profile**). MIDI Learn changes are saved on top, as for any mapping.
 
 Profiles converted from Mixxx cover buttons, faders, knobs, browsing and the lamps Mixxx drives
-directly. Four profiles also include source-checked jog bindings. Other script-only controls
+directly. Five profiles also include source-checked jog bindings. Other script-only controls
 are not translated automatically. See [Jog wheels](CONTROLLER-JOGS.md) for the supported
 MIDI Learn formats and how to test HID and direct USB separately. These profiles are GPL-2.0-or-later: see
 [the notice](../app/src/midi/profiles/mixxx/NOTICE.md). Hand-made profiles (DDJ-200, DDJ-400,
@@ -33,7 +33,7 @@ Use **CC mode**, not a DAW mode. In KORG KONTROL Editor, confirm channel 1 and t
 assignments below. Buttons must send 127 on press and 0 on release (Momentary mode).
 Keep your existing scene backed up if you change it. This layout sends no LED messages.
 See the [Korg parameter guide](https://cdn.korg.com/us/support/download/files/c8d0cd6808e12d3672845cadcdbbfe9b.pdf)
-for the mode and editor settings. Apply **Korg nanoKONTROL2** only to its selected MIDI connection.
+for the mode and editor settings. Apply **Korg nanoKONTROL2 · Recordbox** only to its selected MIDI connection. The separate **nanoKONTROL · Mixxx** template targets the older model.
 
 | Surface | MIDI CC (decimal) | Recordbox function |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ on a deck implicitly. Use Stop template before using MIDI Learn to make your own
 Use the **MIDI** interface, not its DAW port. On the surface, hold **Session** to open
 Setup, then press the bottom Scene Launch button for **Programmer mode**. See the
 [Novation programmer's guide](https://downloads.novationmusic.com/novation/launchpad-mk3/launchpad-mini-mk3-0).
-Choose **Novation Launchpad Mini MK3** in the template menu for that connection.
+Choose **Novation Launchpad Mini MK3 · Recordbox** in the template menu for that connection.
 
 | 8×8 grid rows from the top | Recordbox function, left to right |
 | --- | --- |

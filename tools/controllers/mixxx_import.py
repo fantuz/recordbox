@@ -201,6 +201,11 @@ JOG_PROFILES = {
         (".wheelTurn", 0x06, "JogScratch", "J", ""),
         (".wheelTouch", 0x06, "JogTouch", "T", ""),
     ),
+    "Hercules_DJControl_Inpulse_500.midi.xml": (
+        (".jogWheel.inputWheel", 0x0A, "JogScratch", "J", "JogSigned;"),
+        (".jogWheel.inputWheel", 0x09, "JogPitchBend", "J", "JogSigned;"),
+        (".jogWheel.inputTouch", 0x08, "JogTouch", "T", ""),
+    ),
     "Pioneer-DDJ-SB2.midi.xml": (
         (".jogPlatterTick", 0x22, "JogScratch", "J", ""),
         (".jogRingTick", 0x21, "JogPitchBend", "J", ""),
@@ -214,9 +219,12 @@ JOG_LABELS = {"JogScratch": "Jog platter", "JogPitchBend": "Jog ring", "JogTouch
 def jog_binding(source, key, status, midino, deck, names):
     if deck is None or "script-binding" not in names:
         return None
+    wire = int(status, 16)
+    if source == "Hercules_DJControl_Inpulse_500.midi.xml" and (wire & 0x0f) != deck:
+        return None  # The unshifted left/right ports use channels 1/2 on the wire.
     for suffix, number, function, kind, options in JOG_PROFILES.get(source, ()):
         if key.endswith(suffix) and int(midino, 16) == number and (
-            int(status, 16) & 0xF0
+            wire & 0xF0
         ) == (0x90 if kind == "T" else 0xB0):
             return function, JOG_LABELS[function], kind, options
     return None

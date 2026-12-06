@@ -545,7 +545,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Hercules_DJControl_Inpulse_500.midi.xml by DJ Phatso, Event1ne and Reset Reboot",
-      "tip": "Connect the Hercules DJControl Inpulse 500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Connect the Hercules DJControl Inpulse 500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
     },
     {
       "model": "DJControl Jogvision",

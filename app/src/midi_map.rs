@@ -1157,6 +1157,8 @@ pub fn jog_counts(device: &str) -> f64 {
     // Initial calibrations from the attributed Mixxx profiles; see the controller library.
     if has(&["MC4000"]) {
         605.0
+    } else if has(&["DJCONTROL INPULSE 500"]) {
+        720.0
     } else if has(&["MIXTRACK PLATINUM FX"]) {
         1024.0
     } else if has(&["DJ-505"]) {
@@ -2016,6 +2018,26 @@ mod tests {
 
     fn row(name: &str, deck: u8, kind: Kind) -> LearnEntry {
         LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() }
+    }
+
+    #[test]
+    fn inpulse_500_emits_separate_signed_rim_and_platter_motion() {
+        let port = "Hercules DJControl Inpulse 500";
+        let profile = crate::midi_csv::trial_profile(port).unwrap();
+        let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+        assert_eq!(jog_counts(port), 720.0);
+        for deck in 1..=2 {
+            assert_eq!(map.handle(&[0x90 + deck, 8, 127], 0.0).unwrap().val, Val::On(true, 127));
+            for (cc, name) in [(9, "JogPitchBend"), (10, "JogScratch")] {
+                assert_eq!(map.input_at(u16::from_be_bytes([0xb0 + deck, cc])).unwrap().name, name);
+                let ev = map.handle(&[0xb0 + deck, cc, 127], 1.0).unwrap();
+                assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta: -1, t_ms: 1.0 }));
+                let ev = map.handle(&[0xb0 + deck, cc, 1], 2.0).unwrap();
+                assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta: 1, t_ms: 2.0 }));
+                assert!(map.handle(&[0xb3 + deck, cc, 1], 2.0).is_none());
+            }
+            assert_eq!(map.handle(&[0x80 + deck, 8, 64], 3.0).unwrap().val, Val::On(false, 0));
+        }
     }
 
     #[test]

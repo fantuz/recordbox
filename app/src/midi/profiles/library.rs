@@ -414,7 +414,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         model: "DJControl Inpulse 500",
         labels: &["DJControl Inpulse 500", "Hercules DJControl Inpulse 500"],
         csv: include_bytes!("mixxx/DJControl Inpulse 500.csv"),
-        tip: "Connect the Hercules DJControl Inpulse 500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
+        tip: "Connect the Hercules DJControl Inpulse 500 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included.",
         source: "Mixxx Hercules_DJControl_Inpulse_500.midi.xml by DJ Phatso, Event1ne and Reset Reboot",
         licence: "GPL-2.0-or-later",
         template: false,
