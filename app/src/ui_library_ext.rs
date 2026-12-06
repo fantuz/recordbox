@@ -150,15 +150,13 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
         }
         _ => {}
     }
-    // Reference 01/04: the skin's 21 x 9 pt "CUE" mark (#969696) starts 12 pt into the half and
-    // runs under the column line; the analysed star (12 x 11 pt, white) sits over its first
-    // letter, or in the middle of the half when there is no cue.
+    // Keep the star/state glyph and compact CUE badge in independent lanes.
     if cued && t.analyzed != 3 {
-        p.with_clip_rect(Rect::from_min_max(b.min, pos2(b.max.x - 1.0, b.max.y))).text(pos2(b.min.x + 12.2, cy + 0.6), Align2::LEFT_CENTER, "CUE", rb(10.2), if t.analyzed == 1 { DIM.c() } else { OFF.c() });
+        icon_cue(&p, pos2(b.min.x + 13.0, cy), if t.analyzed == 1 { DIM.c() } else { OFF.c() });
         tips.push("Track has Hot Cue/Memory Cue");
     }
     if t.analyzed == 1 {
-        let sc = pos2(b.min.x + if cued { 7.5 } else { 14.5 }, cy - 0.5);
+        let sc = pos2(b.min.x + if cued { 6.0 } else { 14.5 }, cy - 0.5);
         crate::icons_src::star(&p, sc + vec2(0.0, 0.0), true, WHITE.c());
     }
     // The middle cell: EDIT and Track Type attributes (ui_edit.rs).

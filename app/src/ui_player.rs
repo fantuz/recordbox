@@ -809,8 +809,9 @@ pub(crate) fn draw_overview(app: &mut App, ui: &mut Ui, r: Rect, pos: f64) {
     // The overview always shows the whole mix, as in rekordbox: only the enlarged waveform
     // follows the parts that sound.
     let area = Rect::from_min_max(pos2(r.min.x, base - 24.0), pos2(r.max.x, base));
-    if !paint_deck_overview(app, &p, area, dur, pos) && app.deck.track.is_some() {
-        p.text(r.center(), Align2::CENTER_CENTER, "Analyzing…", FontId::proportional(11.0), DIM.c());
+    if !paint_deck_overview(app, &p, area, dur, pos) {
+        let hint = if app.deck.track.is_some() { "Analyzing…" } else { "Drag a track here or press Enter on a selected track" };
+        p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, hint, FontId::proportional(11.0), DIM.c());
     }
     // Show overall separation progress underneath the overview. The parts become playable
     // together once the completed separation has been loaded.

@@ -451,21 +451,19 @@ struct UnitEng {
 }
 
 impl UnitEng {
-    fn new() -> UnitEng {
-        let mut e = UnitEng { slots: [Slot::new(), Slot::new(), Slot::new()], cfx: [Cfx::new(), Cfx::new()], cfx_last: [(0, 0.5); 2], ring: Ring::new(), phase: Phase::Idle, t: 0, rel_len: 0, comps: [NONE; 4], cancel: 0, knob: 0.0, rel_start: 0, gate: 0.0, brake: (1.0, 0.0), build: Voice::default(), hit: [Voice::default(); 2], osc: [0.0; 6], sweep: 0.0, seed: 0x1357_9BDF, nz: [0.0; 2], clock: 0.0, dry: 1.0, npb: 0, grid0: 0.0, att: crate::mfx_att::Attenuator::new(48000.0, 1.0), att_rate: 48000.0, pitch: Cfx::new(), sbuf: vec![0.0; SBUF * 2], pe_line: vec![0.0; PE_LEN * 2], pe_w: 0, pe_ps: crate::fx_core::PitchShifter::new(48000.0) };
+    fn try_new_at(rate: usize) -> Option<UnitEng> {
+        let mut e = UnitEng { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], cfx: [Cfx::new(), Cfx::new()], cfx_last: [(0, 0.5); 2], ring: Ring::try_new_at(rate)?, phase: Phase::Idle, t: 0, rel_len: 0, comps: [NONE; 4], cancel: 0, knob: 0.0, rel_start: 0, gate: 0.0, brake: (1.0, 0.0), build: Voice::default(), hit: [Voice::default(); 2], osc: [0.0; 6], sweep: 0.0, seed: 0x1357_9BDF, nz: [0.0; 2], clock: 0.0, dry: 1.0, npb: 0, grid0: 0.0, att: crate::mfx_att::Attenuator::new(48000.0, 1.0), att_rate: 48000.0, pitch: Cfx::new(), sbuf: vec![0.0; SBUF * 2], pe_line: crate::fx::try_fx_buffer((4 * rate + 1024) * 2)?, pe_w: 0, pe_ps: crate::fx_core::PitchShifter::new(48000.0) };
         // (Made by the interface: the echo cores of the slots, so that MERGE FX runs rekordbox's
         // echo and not the old shared line.)
         for s in e.slots.iter_mut() {
-            s.ensure_merge_cores();
+            s.try_ensure_merge_cores()?;
         }
-        e
+        Some(e)
     }
 }
 
 /// Frames the build sample is made in at a time (longer buffers go in pieces).
 const SBUF: usize = 2048;
-/// UP / DOWN ECHO OUT's line: 4 s at 48 kHz and a block.
-const PE_LEN: usize = 4 * 48000 + 1024;
 
 /// The MERGE FX engine (about 25 MB; made when MERGE FX is first enabled).
 pub struct Engine {
@@ -481,9 +479,12 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new() -> Engine {
+    #[cfg(test)]
+    pub fn new() -> Engine { Self::try_new_at(48_000).expect("FX storage") }
+
+    pub fn try_new_at(rate: usize) -> Option<Engine> {
         let cmd = Cmd { on: false, cancel: 0, knob: 0.0, comps: [NONE; 4], deck: 0, bpm: 120.0, gain: 1.0, playing: false };
-        Engine { cmd: [cmd, Cmd { deck: 1, ..cmd }], units: [UnitEng::new(), UnitEng::new()], samples: Default::default(), user: Default::default(), dropped: [0; 2], off: SlotParams::new(Kind::Delay) }
+        Some(Engine { cmd: [cmd, Cmd { deck: 1, ..cmd }], units: [UnitEng::try_new_at(rate)?, UnitEng::try_new_at(rate)?], samples: Default::default(), user: Default::default(), dropped: [0; 2], off: SlotParams::new(Kind::Delay) })
     }
 
     /// Hand over (or take back) the file of a unit's column (0 BUILD SAMPLE, 1 DROP SAMPLE).
@@ -601,23 +602,24 @@ impl Engine {
                         // / -8.8 %, by the shifter's percent law), feedback 0.8.
                         let pct = if rel == 25 { 0.529f32 * 200.0 - 100.0 } else { 0.456f32 * 200.0 - 100.0 };
                         e.pe_ps.set_percent(pct);
-                        let d = len.min(PE_LEN - 1);
+                        let history = e.pe_line.len() / 2;
+                        let d = len.min(history - 1);
                         if e.pe_ps.block_left() == 0 {
                             let (line, w) = (&e.pe_line, e.pe_w);
                             let k = (frames - n).min(crate::fx_core::PitchShifter::BLOCK);
                             e.pe_ps.begin_block((0..k).map(|j| {
-                                let at = ((w + PE_LEN + j - d) % PE_LEN) * 2;
+                                let at = ((w + history + j - d) % history) * 2;
                                 (line[at], line[at + 1])
                             }));
                         }
-                        let at = ((e.pe_w + PE_LEN - d) % PE_LEN) * 2;
+                        let at = ((e.pe_w + history - d) % history) * 2;
                         let (sl, sr) = e.pe_ps.process(e.pe_line[at], e.pe_line[at + 1]);
                         let rec = i < len;
                         let (xl, xr) = if rec { (buf[n * 2], buf[n * 2 + 1]) } else { (0.0, 0.0) };
                         let k = e.pe_w * 2;
                         e.pe_line[k] = (xl + sl * 0.8).clamp(-64.0, 64.0);
                         e.pe_line[k + 1] = (xr + sr * 0.8).clamp(-64.0, 64.0);
-                        e.pe_w = (e.pe_w + 1) % PE_LEN;
+                        e.pe_w = (e.pe_w + 1) % history;
                         let g = e.gate;
                         let (wl, wr) = if rec { (buf[n * 2] + sl * 0.7, buf[n * 2 + 1] + sr * 0.7) } else { (sl * 0.7, sr * 0.7) };
                         buf[n * 2] = buf[n * 2] * (1.0 - g) + wl * g;

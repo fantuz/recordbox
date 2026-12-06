@@ -1,6 +1,6 @@
 [package]
 name = "recordbox"
-version = "0.10.1"
+version = "0.10.2"
 edition = "2021"
 description = "Local DJ library, track analysis, set preparation and Pioneer-compatible USB export"
 
@@ -16,13 +16,13 @@ directml = ["dep:ort", "dep:onnx-rs", "dep:bumpalo", "dep:windows"]
 winml = ["directml"]
 cuda12 = ["candle-core/cuda", "candle-nn/cuda", "dep:windows"]
 vulkan = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
-# Experimental direct input for the original Hercules DJ Console Rmx.
+# Direct input for the original Hercules DJ Console Rmx.
 rmx-hid = ["dep:hidapi"]
-# Experimental direct USB input and lamps for the first Traktor Kontrol X1 (17cc:2305).
+# Direct USB input and lamps for the first Traktor Kontrol X1 (17cc:2305).
 x1-usb = ["dep:nusb"]
 # Optional ASIO output on Windows (#61). It links Steinberg's ASIO SDK, which is available under
 # GPLv3 (or Steinberg's proprietary licence), so builds with this feature are distributed under
-# GPLv3 as separate preview packages. The default packages never enable it.
+# GPLv3. The published Windows x64 packages enable it; Windows on Arm does not.
 asio = ["cpal/asio"]
 
 [dependencies]
