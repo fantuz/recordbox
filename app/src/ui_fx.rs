@@ -120,6 +120,7 @@ impl FxUi {
     /// channel assignments must stay bypassed when another unit is armed.
     fn routed(&self, panel: bool, master_release: bool) -> UnitParams {
         let mut p = self.params;
+        p.live_depth = true;
         if panel {
             p.release = self.hardware_release.or(p.release);
         } else {

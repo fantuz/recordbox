@@ -1158,11 +1158,8 @@ pub(crate) fn read_meters(app: &mut App, ui: &Ui) -> Option<f32> {
     if elapsed >= next {
         ui.ctx().data_mut(|d| d.insert_temp(key, now));
         if app.performance() {
-            for (n, deck) in app.player.decks.iter().enumerate() {
-                let peaks = match deck.try_lock() {
-                    Some(mut state) => std::mem::take(&mut state.peak),
-                    None => continue,
-                };
+            for n in 0..app.player.decks.len() {
+                let peaks = app.player.take_deck_peak(n);
                 for (db, peak) in app.px.mix[n].shown_db.iter_mut().zip(peaks) {
                     *db = crate::mixer::meter_fall(*db, peak, elapsed);
                 }

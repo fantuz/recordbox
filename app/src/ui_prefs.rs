@@ -1762,7 +1762,8 @@ fn backup_windows(app: &mut App, ctx: &Context) {
                 let name = format!("recordbox-backup-{}.zip", chrono::Local::now().format("%Y%m%d"));
                 if let Some(f) = rfd::FileDialog::new().set_title("Backup file").set_file_name(name).add_filter("recordbox library backup", &["zip"]).save_file() {
                     app.save_prefs();
-                    let _ = app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+                    // The backup worker snapshots committed WAL frames itself. Do not
+                    // synchronously checkpoint on the UI thread before starting it.
                     app.dialogs.ext.backup_job = Some(crate::backup::start_backup(ctx.clone(), f, music));
                 }
             }

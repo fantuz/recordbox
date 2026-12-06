@@ -1073,6 +1073,11 @@ pub struct Cfx {
 }
 
 
+fn live_filter_color(color: f32) -> f32 {
+    let offset = if color.is_finite() { color.clamp(0.0, 1.0) - 0.5 } else { 0.0 };
+    0.5 + 0.5 * offset.signum() * crate::fx::live_strength(2.0 * offset.abs())
+}
+
 impl Cfx {
     pub fn new() -> Cfx {
         warm_tables();
@@ -1232,6 +1237,13 @@ impl Cfx {
             n += len;
         }
         self.dub_peak = peak;
+    }
+
+    /// Live deck Sound Color FILTER has a gentler bipolar knob. Its existing internal
+    /// cutoff and filter-gain ramps still follow the mapped value, sample by sample.
+    pub fn process_live(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
+        let color = if kind == 0 { live_filter_color(color) } else { color };
+        self.process(kind, color, param, buf, rate);
     }
 
     /// Process `buf` (stereo interleaved) in place. `color` and `param`: the knobs, 0..1.
@@ -1423,6 +1435,27 @@ mod tests {
         fx.process(kind, color, param, &mut x, 48000);
         let tail = &x[48000..];
         20.0 * ((tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt() / (0.5 * std::f32::consts::FRAC_1_SQRT_2)).log10()
+    }
+
+    #[test]
+    fn live_filter_is_gentler_on_both_sides_of_center() {
+        for (input, expected) in [(0.0, 0.0), (0.25, 0.375), (0.5, 0.5), (0.75, 0.625), (1.0, 1.0)] {
+            assert_eq!(live_filter_color(input), expected);
+        }
+        assert_eq!(live_filter_color(f32::NAN), 0.5);
+        let mut c = Cfx::new();
+        let mut previous = 0.1f32;
+        let mut largest = 0.0f32;
+        for step in (0..=127).chain((0..=127).rev()) {
+            let mut block = [0.1_f32; 128];
+            c.process_live(0, step as f32 / 127.0, 0.5, &mut block, 48_000);
+            for frame in block.chunks_exact(2) {
+                assert!(frame[0].is_finite());
+                largest = largest.max((frame[0] - previous).abs());
+                previous = frame[0];
+            }
+        }
+        assert!(largest < 0.02, "largest filter step {largest}");
     }
 
     #[test]

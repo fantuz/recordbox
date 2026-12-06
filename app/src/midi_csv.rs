@@ -679,6 +679,79 @@ fn templates_claim_no_port_and_load() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn nanokontrol2_template_routes_configured_ccs_without_claiming_a_connection() {
+    use crate::midi_map::{MidiMap, Val};
+
+    let model = "Korg nanoKONTROL2";
+    let profile = TrialProfile::templates().find(|p| p.model() == model).unwrap();
+    for port in [model, "nanoKONTROL2", "MIDIIN (nanoKONTROL2)"] {
+        assert_eq!(trial_profile(port), None);
+    }
+    let csv = CsvFile::parse(profile.csv()).unwrap();
+    for row in csv.rows() {
+        assert!(crate::midi::mapped_input_acts(model, row), "unknown action {}", row.name);
+    }
+    let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
+    assert_eq!(map.rejected, 0);
+    assert_eq!(map.live_inputs().count(), 27);
+    assert!(map.outputs.is_empty());
+
+    for (cc, name, deck) in [
+        (0, "ChannelFader", 1),
+        (1, "ChannelFader", 2),
+        (2, "CrossFader", 0),
+        (21, "EQHigh", 2),
+        (23, "CFXParameterCH2", 0),
+    ] {
+        let e = map.input_at(0xb000 | u16::from(cc)).unwrap();
+        assert_eq!((e.name.as_str(), e.deck), (name, deck));
+        assert_eq!(map.handle(&[0xb0, cc, 0], 0.0).unwrap().val.unit(), Some(0.0));
+        assert_eq!(map.handle(&[0xb0, cc, 127], 1.0).unwrap().val.unit(), Some(1.0));
+    }
+    for (cc, name, deck) in [(32, "PlayPause", 1), (49, "Cue", 2), (71, "PAD4_HotCue", 2)] {
+        let e = map.input_at(0xb000 | u16::from(cc)).unwrap();
+        assert_eq!((e.name.as_str(), e.deck), (name, deck));
+        assert_eq!(map.handle(&[0xb0, cc, 127], 2.0).unwrap().val, Val::On(true, 127));
+        assert_eq!(map.handle(&[0xb0, cc, 0], 3.0).unwrap().val, Val::On(false, 0));
+    }
+    assert!(map.handle(&[0xb1, 32, 127], 4.0).is_none());
+    assert!(map.handle(&[0xb0, 41, 127], 4.0).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn launchpad_mini_mk3_template_routes_programmer_grid_only() {
+    use crate::midi_map::{MidiMap, Val};
+
+    let model = "Novation Launchpad Mini MK3";
+    let profile = TrialProfile::templates().find(|p| p.model() == model).unwrap();
+    for port in [model, "LPMiniMK3 MIDI", "LPMiniMK3 DAW", "MIDIIN2 (LPMiniMK3)"] {
+        assert_eq!(trial_profile(port), None);
+    }
+    let csv = CsvFile::parse(profile.csv()).unwrap();
+    for row in csv.rows() {
+        assert!(crate::midi::mapped_input_acts(model, row), "unknown action {}", row.name);
+    }
+    let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
+    assert_eq!(map.rejected, 0);
+    assert_eq!(map.live_inputs().count(), 24);
+    assert!(map.outputs.is_empty());
+    for (note, name, deck) in [
+        (81, "PAD1_HotCue", 1), (78, "PAD8_HotCue", 2),
+        (61, "PlayPause", 1), (68, "4BeatLoop", 2),
+    ] {
+        let e = map.input_at(0x9000 | u16::from(note)).unwrap();
+        assert_eq!((e.name.as_str(), e.deck), (name, deck));
+        assert_eq!(map.handle(&[0x90, note, 127], 0.0).unwrap().val, Val::On(true, 127));
+        assert_eq!(map.handle(&[0x90, note, 0], 1.0).unwrap().val, Val::On(false, 0));
+    }
+    assert!(map.handle(&[0xb0, 89, 127], 2.0).is_none());
+    assert!(map.handle(&[0x90, 11, 127], 2.0).is_none());
+    assert!(map.handle(&[0x91, 81, 127], 2.0).is_none());
+}
+
 /// The MIDI port names a library profile claims (empty for the hand-made profiles).
 pub(crate) fn library_labels(profile: TrialProfile) -> &'static [&'static str] {
     profile.library().map_or(&[], |p| p.labels)

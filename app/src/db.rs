@@ -519,7 +519,7 @@ impl Db {
         Ok(rows)
     }
     pub fn set_setting(&self, key: &str, value: &str) {
-        let _ = self.set_setting_checked(key, value);
+        logged(self.set_setting_checked(key, value), "set_setting");
     }
     pub fn set_setting_checked(&self, key: &str, value: &str) -> rusqlite::Result<usize> {
         self.conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)", params![key, value])
@@ -583,7 +583,11 @@ impl Db {
     }
 
     pub fn track_by_path(&self, path: &str) -> Option<i64> {
-        self.conn.query_row("SELECT id FROM tracks WHERE path=?1", [path], |r| r.get(0)).optional().ok().flatten()
+        self.track_by_path_checked(path).ok().flatten()
+    }
+
+    pub fn track_by_path_checked(&self, path: &str) -> rusqlite::Result<Option<i64>> {
+        self.conn.query_row("SELECT id FROM tracks WHERE path=?1", [path], |r| r.get(0)).optional()
     }
 
     pub fn track_at_path(&self, path: &str) -> rusqlite::Result<Option<Track>> {
@@ -674,13 +678,32 @@ impl Db {
 /// Move a track to the trash: its row, cues, grid, waveform, tags and playlist positions are
     /// kept so it can be restored with [`Db::restore_trash`].
     pub fn trash_track(&self, id: i64) -> Result<()> {
-        let Some(track) = self.track(id) else { return Ok(()) };
+        let Some(track) = self.conn.query_row(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"), [id], Self::row_to_track).optional()? else { return Ok(()) };
         // Position in each playlist (rows before it), not the raw sequence number with its gaps.
         let mut st = self.conn.prepare("SELECT p.playlist_id, (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id = p.playlist_id AND q.seq < p.seq) FROM playlist_tracks p WHERE p.track_id=?1")?;
         let playlists = st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut st = self.conn.prepare("SELECT tag_id FROM track_tags WHERE track_id=?1")?;
         let tags = st.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let entry = TrashEntry { cues: self.cues(id)?, grid: self.grid(id), playlists, tags, xml_extra: self.xml_extra(id), vocal: self.vocal(id), peak: self.peak(id), stamp: self.media_stamps().get(&id).copied(), track: track.clone() };
+        // Only fetch this track's stamp. Loading the whole stamp table for every
+        // selected row made multi-track removal scale with the entire library.
+        let stamp = self.conn.query_row(
+            "SELECT size, mtime FROM media_stamps WHERE track_id=?1", [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let vocal = self.conn.query_row(
+            "SELECT data FROM vocals WHERE track_id=?1", [id], |row| row.get(0),
+        ).optional()?;
+        let peak = self.conn.query_row(
+            "SELECT peak FROM peaks WHERE track_id=?1", [id], |row| row.get::<_, f64>(0),
+        ).optional()?.map(|value| value as f32);
+        let extra: Option<String> = self.conn.query_row(
+            "SELECT json FROM xml_extra WHERE track_id=?1", [id], |row| row.get(0),
+        ).optional()?;
+        let xml_extra = extra.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+        let entry = TrashEntry {
+            cues: self.cues(id)?, grid: self.grid_checked(id)?, playlists, tags,
+            xml_extra, vocal, peak, stamp, track: track.clone(),
+        };
         let wave: Option<(Vec<u8>, Vec<u8>)> = self.conn.query_row("SELECT data, preview FROM waves WHERE track_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         self.conn.execute(

@@ -135,3 +135,88 @@ fn rejected_playlist_tree_order_keeps_the_folder_and_children_unchanged() -> any
         },
     )
 }
+
+#[test]
+fn xml_import_rolls_back_a_late_playlist_failure_and_can_be_retried() -> anyhow::Result<()> {
+    isolated(
+        concat!(module_path!(), "::xml_import_rolls_back_a_late_playlist_failure_and_can_be_retried"),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            app.prefs.auto_analysis = false;
+            let path = dir.join("collection.xml");
+            std::fs::write(&path, r#"<?xml version="1.0" encoding="UTF-8"?>
+<DJ_PLAYLISTS Version="1.0.0">
+<COLLECTION Entries="1"><TRACK TrackID="7" Name="Imported" Location="file://localhost/music/fault-injection-fixture.wav"/></COLLECTION>
+<PLAYLISTS><NODE Type="0" Name="ROOT" Count="1"><NODE Name="Set" Type="1" KeyType="0" Entries="1"><TRACK Key="7"/></NODE></NODE></PLAYLISTS>
+</DJ_PLAYLISTS>"#)?;
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_xml_entry BEFORE INSERT ON playlist_tracks
+                 BEGIN SELECT RAISE(ABORT, 'test XML playlist rejection'); END;",
+            )?;
+            let track_count = app.tracks.len();
+            let node_count = app.nodes.len();
+            app.import_xml(&path);
+            assert_eq!(app.tracks.len(), track_count);
+            assert_eq!(app.db.playlists()?.len(), node_count);
+            assert_eq!(app.db.track_by_path_checked("/music/fault-injection-fixture.wav")?, None);
+            assert!(app.db.conn.is_autocommit());
+            assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("test XML playlist rejection")));
+
+            app.db.conn.execute_batch("DROP TRIGGER reject_xml_entry")?;
+            app.import_xml(&path);
+            let track = app.db.track_by_path_checked("/music/fault-injection-fixture.wav")?.unwrap();
+            let playlists = app.db.playlists()?;
+            let root = playlists.iter().find(|node| node.name == "Imported collection").unwrap();
+            let set = playlists.iter().find(|node| node.parent == root.id && node.name == "Set").unwrap();
+            assert_eq!(app.db.playlist_tracks(set.id)?, [track]);
+            assert!(app.db.conn.is_autocommit());
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn collection_removal_keeps_the_library_and_sync_exclusions_atomic() -> anyhow::Result<()> {
+    isolated(
+        concat!(module_path!(), "::collection_removal_keeps_the_library_and_sync_exclusions_atomic"),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            let first = app.db.insert_track(&Track {
+                path: dir.join("first.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            let second = app.db.insert_track(&Track {
+                path: dir.join("second.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            assert!(app.reload_all());
+            app.db.conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER reject_remove BEFORE DELETE ON tracks
+                 WHEN OLD.id={second} BEGIN SELECT RAISE(ABORT, 'test second track rejection'); END;",
+            ))?;
+            app.remove_from_collection(&[first, second]);
+            assert!(app.db.conn.is_autocommit());
+            assert_eq!(app.db.setting_checked("rb_removed_paths")?, None);
+            assert!(app.db.trash_list()?.is_empty());
+            assert!(app.db.track(first).is_some() && app.db.track(second).is_some());
+            assert!(app.track(first).is_some() && app.track(second).is_some());
+            assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("test second track rejection")));
+
+            app.db.conn.execute_batch("DROP TRIGGER reject_remove")?;
+            app.remove_from_collection(&[first, second]);
+            assert!(app.db.conn.is_autocommit());
+            assert_eq!(app.db.trash_list()?.len(), 2);
+            assert!(app.db.track(first).is_none() && app.db.track(second).is_none());
+            assert!(app.db.setting_checked("rb_removed_paths")?.is_some());
+            Ok(())
+        },
+    )
+}

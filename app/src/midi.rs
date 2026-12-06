@@ -4793,10 +4793,18 @@ mod tests {
         let dev = Device::mapped(name, name.into(), map, false, Some(source));
         hub.devices.lock().push(dev.clone());
         let before = dev.map.lock().live_inputs().count();
-        let template = crate::midi_csv::TrialProfile::templates().next().expect("a template");
+        let other_name = "MIDI Keyboard";
+        let (other_map, other_source) = hub.load_map_source(other_name);
+        let other = Device::mapped(other_name, other_name.into(), other_map, false, Some(other_source));
+        hub.devices.lock().push(other.clone());
+        let other_before = other.map.lock().live_inputs().count();
+        let template = crate::midi_csv::TrialProfile::templates()
+            .find(|p| p.model() == "Korg nanoKONTROL2").expect("nanoKONTROL2 template");
         hub.set_session_profile(&dev, Some(template));
         assert!(dev.profile_trial_active());
-        assert!(dev.map.lock().live_inputs().count() >= 6);
+        assert_eq!(dev.map.lock().live_inputs().count(), 27);
+        assert!(!other.profile_trial_active());
+        assert_eq!(other.map.lock().live_inputs().count(), other_before);
         assert!(hub.save_map(&dev).is_err(), "a template is read-only");
         hub.set_session_profile(&dev, None);
         assert!(!dev.profile_trial_active());

@@ -709,11 +709,7 @@ pub fn shown_pos(app: &App) -> f64 {
         POS.with(|p| p.borrow_mut().retain(|(k, _)| *k != key));
         return drag.position;
     }
-    let (real, playing) = {
-        let player = app.player.state.lock();
-        let real = player.audio.as_ref().map_or(0.0, |audio| player.pos / f64::from(audio.sr));
-        (real, player.playing && matches!(player.dk.jog, crate::deck::Jog::None) && player.search == 0.0)
-    };
+    let (real, playing) = app.player.waveform_position(app.px.active as usize);
     if !motion::moves() || !playing {
         POS.with(|p| p.borrow_mut().retain(|(k, _)| *k != key));
         return real;

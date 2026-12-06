@@ -5,7 +5,7 @@ mod flac_tail;
 
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8};
 use std::sync::{Arc, OnceLock};
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -555,7 +555,7 @@ pub struct PlayState {
     pub trim: f32,
     pub(crate) trim_headroom: f32,
     pub ch_fader: f32,
-    /// Highest level since the meter last read it, after the EQ and before the fader (L, R).
+    /// This rendered block's peak, after EQ and before the fader (L, R).
     pub peak: [f32; 2],
     /// Fade in and out over a few milliseconds at play and pause, and cross-fade over a jump
     /// of the position (a cue, a hot cue, a beat jump, a click on the overview), so that none
@@ -705,9 +705,19 @@ struct DeckActivity {
     /// Each deck's position in seconds (f64 bits) and whether it could take over as the
     /// automatic sync master, as rendered; read by `push_deck_controls` instead of a lock.
     pos_bits: [AtomicU64; 4],
-    handover: [std::sync::atomic::AtomicBool; 4],
+    position_flags: [AtomicU8; 4],
+    position_version: [AtomicU64; 4],
     /// When each deck was last published (a deck whose lock timed out is skipped).
     published_at_us: [AtomicU64; 4],
+    /// Audio-thread samples are accumulated here, not in the shared deck state.
+    peaks: [[AtomicU32; 2]; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DeckPosition {
+    seconds: f64,
+    follows_playback: bool,
+    can_take_over: bool,
 }
 
 /// Controller feedback for one deck as an output callback last rendered it (#60). The MIDI
@@ -805,27 +815,61 @@ fn activity_clock_us() -> u64 {
 }
 
 impl DeckActivity {
+    const FOLLOW: u8 = 1;
+    const HANDOVER: u8 = 2;
+
     fn publish(&self, deck: usize, s: &PlayState) {
-        use std::sync::atomic::Ordering::{Relaxed, Release};
+        use std::sync::atomic::{fence, Ordering::{Relaxed, Release}};
         let Some(flag) = self.running.get(deck) else { return };
         flag.store(deck_running(s), Relaxed);
-        let pos = s.audio.as_ref().map_or(0.0, |audio| s.pos / f64::from(audio.sr));
-        self.pos_bits[deck].store(pos.to_bits(), Relaxed);
-        self.handover[deck].store(s.playing && s.search == 0.0 && s.dk.jog == crate::deck::Jog::None && !s.dk.reverse, Relaxed);
+        let pos = s.audio.as_ref().map_or(0.0, |audio| s.pos / f64::from(audio.sr.max(1)));
+        let follows = s.playing && s.search == 0.0 && s.dk.jog == crate::deck::Jog::None;
+        let mut flags = if follows { Self::FOLLOW } else { 0 };
+        if follows && !s.dk.reverse { flags |= Self::HANDOVER; }
         let now = activity_clock_us();
+        // Only this stream's callback writes. The independent sequence (not the clock)
+        // lets readers reject a concurrent publication even if timestamps are equal.
+        let version = &self.position_version[deck];
+        let before = version.load(Relaxed);
+        version.store(before.wrapping_add(1), Relaxed);
+        fence(Release);
+        self.pos_bits[deck].store(pos.to_bits(), Relaxed);
+        self.position_flags[deck].store(flags, Relaxed);
+        self.published_at_us[deck].store(now, Relaxed);
+        version.store(before.wrapping_add(2), Release);
+        for (meter, peak) in self.peaks[deck].iter().zip(s.peak) {
+            if peak > 0.0 && peak.is_finite() {
+                meter.fetch_max(peak.to_bits(), Relaxed);
+            }
+        }
         DECK_FEEDBACK[deck].publish(s, now);
-        self.published_at_us[deck].store(now, Release);
     }
 
-    /// A deck's published position (seconds) and handover eligibility, when the callback
-    /// rendered it within `within`.
-    fn reading(&self, deck: usize, within: std::time::Duration) -> Option<(f64, bool)> {
-        use std::sync::atomic::Ordering::{Acquire, Relaxed};
-        let at = self.published_at_us.get(deck)?.load(Acquire);
-        if at == 0 || activity_clock_us().saturating_sub(at) > within.as_micros() as u64 {
+    /// A recent, coherent display sample. Never retries or takes the deck lock.
+    fn position(&self, deck: usize, within: std::time::Duration) -> Option<DeckPosition> {
+        use std::sync::atomic::{fence, Ordering::{Acquire, Relaxed}};
+        let version = self.position_version.get(deck)?;
+        let before = version.load(Acquire);
+        if before & 1 != 0 { return None; }
+        let at = self.published_at_us[deck].load(Relaxed);
+        let seconds = f64::from_bits(self.pos_bits[deck].load(Relaxed));
+        let flags = self.position_flags[deck].load(Relaxed);
+        fence(Acquire);
+        if version.load(Relaxed) != before || at == 0
+            || activity_clock_us().saturating_sub(at) > within.as_micros() as u64 {
             return None;
         }
-        Some((f64::from_bits(self.pos_bits[deck].load(Relaxed)), self.handover[deck].load(Relaxed)))
+        Some(DeckPosition {
+            seconds, follows_playback: flags & Self::FOLLOW != 0,
+            can_take_over: flags & Self::HANDOVER != 0,
+        })
+    }
+
+    fn take_peaks(&self, deck: usize) -> [f32; 2] {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.peaks.get(deck).map_or([0.0; 2], |peaks| {
+            std::array::from_fn(|i| f32::from_bits(peaks[i].swap(0, Relaxed)))
+        })
     }
 
     fn rendered(&self) {
@@ -1022,7 +1066,30 @@ impl Player {
     /// stream renders or the deck wasn't rendered in the last 100 ms: lock the deck instead.
     pub fn deck_reading(&self, deck: usize) -> Option<(f64, bool)> {
         self.stream.as_ref()?;
-        self.buffer_load.decks.reading(deck, std::time::Duration::from_millis(100))
+        self.buffer_load.decks.position(deck, std::time::Duration::from_millis(100))
+            .map(|pos| (pos.seconds, pos.can_take_over))
+    }
+
+    /// For paint only: use the last audio block while playing normally. Paused,
+    /// jogged and searching decks keep the live read so UI edits/snaps show immediately.
+    pub(crate) fn waveform_position(&self, deck: usize) -> (f64, bool) {
+        if self.stream.is_some() {
+            if let Some(pos) = self.buffer_load.decks.position(deck, std::time::Duration::from_millis(25))
+                .filter(|pos| pos.follows_playback)
+            {
+                return (pos.seconds, true);
+            }
+        }
+        let state = self.decks[deck].lock();
+        (
+            state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr.max(1))),
+            state.playing && state.dk.jog == crate::deck::Jog::None && state.search == 0.0,
+        )
+    }
+
+    /// Drain a deck's stereo meter without contending with the audio callback.
+    pub(crate) fn take_deck_peak(&self, deck: usize) -> [f32; 2] {
+        self.buffer_load.decks.take_peaks(deck)
     }
 
     pub fn transport_running(&self) -> bool {
@@ -2183,6 +2250,7 @@ fn deck_at_rest(s: &PlayState) -> bool {
 /// `out` in frames; empty when there is no headphones output).
 pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
     use crate::deck::{fade_curve, Jog, BEND_LIMIT, FADE_N};
+    s.peak = [0.0; 2];
     let searching = s.search != 0.0;
     let smooth = s.smooth;
     let jog = s.dk.jog;
@@ -2273,7 +2341,7 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
     }
     let iso_of = |strip: u8, pos: [f32; 3], gain: [f32; 3]| if strip == 2 { [stem_iso_gain(pos[0]), stem_iso_gain(pos[1]), stem_iso_gain(pos[2])] } else { gain };
     let mut iso_gain = iso_of(strip, s.eq_pos, s.eq_gain);
-    let mut peak = s.peak;
+    let mut peak = [0.0f32; 2];
     let cfx_on = strip != 0;
     if !stretch {
         s.dsp.st.active = false;
@@ -2588,7 +2656,7 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
             // Sound Color FX: after the EQ, before the meter, the CUE feed and the faders.
             if cfx_on {
                 let mut fr = [l, r];
-                d.cfx.process(s.cfx_kind, s.cfx_color, s.cfx_param, &mut fr, rate);
+                d.cfx.process_live(s.cfx_kind, s.cfx_color, s.cfx_param, &mut fr, rate);
                 l = fr[0];
                 r = fr[1];
             }
@@ -3944,26 +4012,73 @@ mod deck_activity_tests {
         assert_eq!(activity.running_recently(recent), Some(true), "searching keeps the transport running");
         // A deck index outside the four is ignored rather than written out of bounds.
         activity.publish(7, &deck);
-        assert_eq!(activity.reading(7, recent), None);
+        assert_eq!(activity.position(7, recent), None);
     }
 
     #[test]
     fn the_callbacks_deck_reading_follows_position_and_handover() {
         let activity = DeckActivity::default();
         let recent = std::time::Duration::from_millis(100);
-        assert_eq!(activity.reading(1, recent), None, "never rendered");
+        assert_eq!(activity.position(1, recent), None, "never rendered");
         let mut deck = PlayState::default();
         activity.publish(1, &deck);
-        assert_eq!(activity.reading(1, recent), Some((0.0, false)), "no audio: position 0");
+        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 0.0, follows_playback: false, can_take_over: false }), "no audio: position 0");
         deck.audio = Some(Arc::new(Decoded { sr: 48_000, samples: Vec::new(), raw_frames: 0, damaged: 0, truncated: false }));
         deck.pos = 96_000.0;
         deck.playing = true;
         activity.publish(1, &deck);
-        assert_eq!(activity.reading(1, recent), Some((2.0, true)));
+        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 2.0, follows_playback: true, can_take_over: true }));
         deck.dk.reverse = true;
         activity.publish(1, &deck);
-        assert_eq!(activity.reading(1, recent), Some((2.0, false)), "reverse can't take over");
-        assert_eq!(activity.reading(0, recent), None, "other decks keep their own record");
+        assert_eq!(activity.position(1, recent), Some(DeckPosition { seconds: 2.0, follows_playback: true, can_take_over: false }), "reverse can't take over");
+        assert_eq!(activity.position(0, recent), None, "other decks keep their own record");
+    }
+
+    #[test]
+    fn waveform_observations_reject_in_progress_and_stale_positions() {
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::time::Duration;
+        let activity = DeckActivity::default();
+        let mut deck = PlayState::default();
+        deck.playing = true;
+        deck.search = 1.0;
+        activity.publish(1, &deck);
+        assert!(!activity.position(1, Duration::from_secs(1)).unwrap().follows_playback);
+        deck.search = 0.0;
+        deck.dk.jog = crate::deck::Jog::Touch;
+        activity.publish(1, &deck);
+        assert!(!activity.position(1, Duration::from_secs(1)).unwrap().follows_playback);
+        let even = activity.position_version[1].load(Relaxed);
+        activity.position_version[1].store(even + 1, Relaxed);
+        assert_eq!(activity.position(1, Duration::from_secs(1)), None);
+        activity.position_version[1].store(even + 2, Relaxed);
+        activity.published_at_us[1].store(0, Relaxed);
+        assert_eq!(activity.position(1, Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn stereo_deck_meter_accumulates_blocks_and_drains_while_the_deck_is_locked() {
+        let activity = DeckActivity::default();
+        let deck = Mutex::new(PlayState::default());
+        let mut held = deck.lock();
+        held.peak = [0.5, 0.125];
+        activity.publish(2, &held);
+        held.peak = [0.25, 0.75];
+        activity.publish(2, &held);
+        assert_eq!(activity.take_peaks(2), [0.5, 0.75]);
+        assert_eq!(activity.take_peaks(2), [0.0; 2]);
+        assert_eq!(activity.take_peaks(1), [0.0; 2]);
+        held.peak = [f32::NAN, f32::INFINITY];
+        activity.publish(2, &held);
+        assert_eq!(activity.take_peaks(2), [0.0; 2]);
+
+        // render_deck_cue clears the last block even on a silent early return.
+        let mut out = [0.0; 32];
+        render_deck_cue(&mut held, &mut out, &mut [], 2, 48_000);
+        assert_eq!(held.peak, [0.0; 2]);
+        held.peak = [0.2, 0.3];
+        activity.publish(2, &held);
+        assert_eq!(activity.take_peaks(2), [0.2, 0.3]);
     }
 
     #[test]

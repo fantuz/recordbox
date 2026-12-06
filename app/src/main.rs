@@ -457,8 +457,14 @@ impl eframe::App for Gui {
         }
         let app = &mut self.app;
         #[cfg(windows)]
-        if applog::take_commit_warning() {
-            app.toast_err("Windows is close to its system commit limit. Save your work and free memory.");
+        {
+            let commit_warning = applog::take_commit_warning();
+            let growth_warning = applog::take_growth_warning();
+            if commit_warning {
+                app.toast_err("Windows is close to its system commit limit. Save your work and free memory.");
+            } else if growth_warning {
+                app.toast_err("Recordbox memory is growing quickly. Pause playback and save your work.");
+            }
         }
         if let Some(msg) = self.frame_stats.begin(ctx) {
             app.toast(msg);
