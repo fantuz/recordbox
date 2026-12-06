@@ -21,8 +21,8 @@ rmx-hid = ["dep:hidapi"]
 # Direct USB input and lamps for the first Traktor Kontrol X1 (17cc:2305).
 x1-usb = ["dep:nusb"]
 # Optional ASIO output on Windows (#61). It links Steinberg's ASIO SDK, which is available under
-# GPLv3 (or Steinberg's proprietary licence), so builds with this feature are distributed under
-# GPLv3. The published Windows x64 packages enable it; Windows on Arm does not.
+# GPLv3 (or Steinberg's proprietary licence). Our Windows x64 executables use the GPLv3
+# option; Windows on Arm does not link the SDK. Separate runtimes retain their own terms.
 asio = ["cpal/asio"]
 
 [dependencies]

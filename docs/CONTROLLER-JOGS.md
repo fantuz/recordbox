@@ -76,3 +76,13 @@ their matching scripts at [the pinned source revision](https://github.com/mixxxd
 See the [profile notice and license](../app/src/midi/profiles/mixxx/NOTICE.md).
 Counts per turn start with the matching reference calibrations, not the
 number of steps in a single packet.
+
+The normal-mode jog translations were checked against the matching pinned
+Mixxx scripts: [Pioneer DDJ-SB2](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer-DDJ-SB2-scripts.js),
+[Denon MC4000](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Denon-MC4000-scripts.js),
+[Numark Mixtrack Platinum FX](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Numark-Mixtrack-Platinum-FX-scripts.js),
+[Roland DJ-505](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Roland_DJ-505-scripts.js)
+and [Hercules Inpulse 500](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Hercules-DJControl-Inpulse-500-script.js).
+The [Hercules MIDI chart](https://ts.hercules.com/download/sound/manuals/DJC_Inpulse500/DJControlInpulse500_MIDI_Commands.pdf)
+also documents wheel directions. The pinned Mixxx Note touch path is mapped;
+alternate reports need hardware verification. See [licences and credits](LICENSING-AND-CREDITS.md).

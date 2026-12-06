@@ -1571,6 +1571,8 @@ pub(crate) fn stem_model_card(app: &mut App, ui: &mut Ui) {
             };
             note(ui, &format!("{}{} · {files}. {}", m.name, if cur == m.id { " (selected model)" } else { "" }, m.about));
         }
+        note(ui, "HTDemucs checkpoints are provided upstream for research and are not covered by the Demucs code’s MIT licence.");
+        ui.hyperlink_to("Upstream checkpoint terms", "https://github.com/facebookresearch/demucs/issues/508");
         toggle(ui, &mut app.prefs.stems_auto_download, "Download the model automatically at launch");
         if !app.stem.model_ready && app.stem.downloading.is_none() && kit::block(ui, |ui| ui.add(btn("Download now")).clicked()) {
             app.stems_download();

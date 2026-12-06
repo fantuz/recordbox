@@ -127,3 +127,12 @@ publisher receives narrowly scoped write permissions.
 Follow the [release process](docs/BUILD-AND-PACKAGING.md#fork-release-process) for
 version changes, notes, immutable tags and verified native packages. Disclose
 actual test/security/platform limitations and keep published releases intact.
+
+## Credit and verify new inputs
+
+When a change adds a profile, model, runtime, format reference or research
+fixture, name the author or rights holder and link the exact upstream source
+and revision. Distinguish a licence grant from a citation, and a real device
+test from a replay or simulation. Keep a user's private fixture out of the
+repository unless it is explicitly cleared for publication. See the
+[licence and provenance guide](docs/LICENSING-AND-CREDITS.md).

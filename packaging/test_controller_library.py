@@ -78,6 +78,12 @@ class ControllerLibraryTests(unittest.TestCase):
         for p in self.manifest:
             if p["licence"].startswith("GPL"):
                 self.assertIn(f"| {p['model']} |", notice)
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from mixxx_import import render_notice
+        converted = [p for p in self.manifest if p.get("origin") == "mixxx"]
+        pin = "9021282efb1b125dc7a34a4abea3dd0a08b1bdcc"
+        self.assertEqual(notice, render_notice(pin, converted))
+        self.assertEqual(notice.count(f"https://github.com/mixxxdj/mixxx/blob/{pin}/res/controllers/"), len(converted))
         listed = {p["file"] for p in self.manifest}
         for csv in mixxx.glob("*.csv"):
             self.assertIn(f"mixxx/{csv.name}", listed, f"{csv.name} is not in library.json")

@@ -4,7 +4,8 @@ class Recordbox < Formula
   url "https://github.com/fantuz/recordbox.git",
       tag:      "v0.10.1",
       revision: "f54cad940d452d9a4dc8c9c4ca8636402a474c6d"
-  license "MIT"
+  # Do not describe this mixed-licence build as MIT-only.
+  # See docs/LICENSING-AND-CREDITS.md and distribution issue #111.
 
   depends_on "python@3.13" => :build
   depends_on "rustup" => :build

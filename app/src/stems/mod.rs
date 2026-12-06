@@ -320,8 +320,8 @@ pub struct ModelSpec {
 
 pub const ROOT_URL: &str = "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/";
 
-/// Both are open HTDemucs models (MIT licence) from facebookresearch/demucs; `choose` picks
-/// the recommended one.
+/// Meta HTDemucs research checkpoints; the Demucs code licence does not cover
+/// the downloadable weights. See upstream issues #327 and #508.
 pub const CATALOG: [ModelSpec; 2] = [
     ModelSpec {
         id: "htdemucs_ft",
@@ -339,7 +339,7 @@ pub const CATALOG: [ModelSpec; 2] = [
             Some("ef3bcb9c8b40d14ae5d51b6db2587339cc12c6b77c0be151ce6d69002e087bf2"),
             Some("f3cf25b222c4eed7cd49dd8b2c9597d50c18bd154090f7b919cfa5f93cf22c49"),
         ],
-        licence: "MIT",
+        licence: "Research-use weights; not MIT",
         source: "facebookresearch/demucs (Hybrid Transformer Demucs, fine-tuned)",
     },
     ModelSpec {
@@ -352,7 +352,7 @@ pub const CATALOG: [ModelSpec; 2] = [
         needs_gpu: false,
         about: "One model for all four stems: recommended. Four times faster, and the parts add back up to the track more exactly.",
         sha256: &[Some("8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4")],
-        licence: "MIT",
+        licence: "Research-use weights; not MIT",
         source: "facebookresearch/demucs (Hybrid Transformer Demucs)",
     },
 ];

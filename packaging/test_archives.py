@@ -362,6 +362,15 @@ build_archive.main()
         self.assertEqual((bundle / "NOTICE.md").read_text(), "Mixxx attributions fixture\n")
         self.assertEqual((bundle / "GPL-2.0.txt").read_text(), "GPL fixture\n")
 
+    def test_archive_carries_project_and_third_party_licence_guide(self):
+        docs = self.source / "docs"; docs.mkdir()
+        guide = docs / "LICENSING-AND-CREDITS.md"
+        guide.write_text("Licence scope and credits fixture\n", encoding="utf-8")
+        result = self.build()
+        path = Path(result["bundle"]) / "Contents/Resources"
+        self.assertEqual((path / guide.name).read_bytes(), guide.read_bytes())
+        self.assertTrue((path / "LICENSE.txt").is_file())
+
     def test_linux_tar_launcher_modes_runtime_and_abi(self):
         library = self.root / "libcustom.so.1"; library.write_bytes(b"custom native library")
         def inspect(path, _):

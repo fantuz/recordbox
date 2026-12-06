@@ -21,6 +21,7 @@ import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ROOT / "app/src/midi/profiles"
@@ -370,23 +371,28 @@ def write_notices(mixxx: Path, commit: str, converted: list[dict]) -> None:
                 if re.fullmatch(r"=+", licence[i + 1].strip()) or "GNU LESSER GENERAL PUBLIC LICENSE" in licence[i]),
                len(licence))
     (OUT / "GPL-2.0.txt").write_text("\n".join(licence[start:end]).rstrip() + "\n", encoding="utf-8")
+    (OUT / "NOTICE.md").write_text(render_notice(commit, converted), encoding="utf-8")
+
+
+def render_notice(commit: str, converted: list[dict]) -> str:
+    base = f"https://github.com/mixxxdj/mixxx/blob/{commit}"
     lines = ["# Controller profiles converted from Mixxx", "",
-             "The profiles in this folder are converted from the controller mappings of Mixxx",
-             "(https://mixxx.org, https://github.com/mixxxdj/mixxx), which is Copyright (C) 2001-2026 the",
-             "Mixxx Development Team and its respective authors. Mixxx and its mappings are free software",
-             "under the GNU General Public License, version 2 or (at your option) any later version.",
-             "These converted profiles are distributed under the same licence. GPL-2.0.txt is the licence",
-             "text as it appears in Mixxx's LICENSE file, including the permission Mixxx adds there.",
-             "recordbox's own source code is MIT-licensed; the converted profiles are compiled into the",
-             "recordbox executable, which therefore carries this notice.", "",
-             f"Source: Mixxx commit {commit}, folder res/controllers. Converter:",
-             "tools/controllers/mixxx_import.py in the recordbox repository.", "",
-             "| Profile | Mixxx mapping | Authors |", "| --- | --- | --- |"]
+             "Copyright (C) 2001-2026 Mixxx Development Team and the mapping authors below.",
+             f"See the pinned upstream [LICENSE]({base}/LICENSE) and [COPYING]({base}/COPYING).",
+             "Mixxx's LICENSE offers GNU GPL version 2 or (at your option) any later version.",
+             "The converted profiles retain that licence. See the accompanying GPL-2.0.txt.",
+             "Recordbox embeds the converted profiles in the executable. The MIT notice for",
+             "Recordbox application source does not replace the licence of these mappings.",
+             "[Distribution notes and open review](https://github.com/fantuz/recordbox/blob/main/docs/LICENSING-AND-CREDITS.md).", "",
+             f"Source revision: `{commit}`. Conversion: [mixxx_import.py](https://github.com/fantuz/recordbox/blob/main/tools/controllers/mixxx_import.py).",
+             "Author credits below come from the upstream mapping metadata; collective credit is used when it names no author.", "",
+             "| Profile | Mixxx mapping (pinned source) | Authors |", "| --- | --- | --- |"]
     for p in converted:
         source = p["source"].removeprefix("Mixxx ")
         file, _, authors = source.partition(" by ")
-        lines.append(f"| {p['model']} | {file} | {authors} |")
-    (OUT / "NOTICE.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        shown = authors.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", r"\|")
+        lines.append(f"| {p['model']} | [{file}]({base}/res/controllers/{quote(file, safe='')}) | {shown} |")
+    return "\n".join(lines) + "\n"
 
 
 def main() -> int:
