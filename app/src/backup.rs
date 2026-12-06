@@ -516,6 +516,10 @@ mod tests {
         std::fs::write(&song, vec![7u8; 3000]).unwrap();
         let db_path = d.join("library.db");
         let mut db = crate::db::Db::open(&db_path).unwrap();
+        // Match the app's separate checkpoint connection. The committed track
+        // and settings changes below must make it into the backup directly from
+        // the WAL, without a checkpoint in the caller.
+        db.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0;").unwrap();
         let mut t = crate::importer::read_track(&song);
         t.title = "One".into();
         t.artwork = "/some/other/computer/artwork/aa.jpg".into();
@@ -528,6 +532,8 @@ mod tests {
         let pl = db.create_node(0, "Set", crate::model::NodeKind::Playlist, None).unwrap();
 
         let archive = d.join("backup.zip");
+        let wal = db_path.with_extension("db-wal");
+        assert!(std::fs::metadata(wal).unwrap().len() > 0);
         let never = AtomicBool::new(false);
         let seen = std::cell::Cell::new(0u64);
         let s = write_backup(&db_path, &art, &archive, true, &|done, _, _| seen.set(seen.get().max(done)), &never).unwrap();

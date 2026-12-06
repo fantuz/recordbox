@@ -1,7 +1,7 @@
 //! The persistent app log (#94): logs/recordbox.log in the data folder, kept as five files of up
 //! to 5 MB. Each line is written at once and reaches the disk within a second, warnings and
 //! errors at once, so a system crash or a power cut leaves a record of what recordbox was doing.
-//! Lines name versions, devices, track ids and settings, never file paths or track titles.
+//! Routine deck events use track IDs rather than paths or titles. Review diagnostics before sharing.
 use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const FILE: &str = "recordbox.log";
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 /// The current file and four older ones.
 const KEEP: usize = 5;
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
@@ -24,6 +25,8 @@ static PENDING_INFO: OnceLock<SyncSender<String>> = OnceLock::new();
 
 #[cfg(windows)]
 static COMMIT_WARNING: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static GROWTH_WARNING: AtomicBool = AtomicBool::new(false);
 
 struct Log {
     dir: PathBuf,
@@ -42,16 +45,34 @@ impl Log {
     }
 
     fn write(&mut self, level: &str, message: &str) {
-        if self.size >= MAX_BYTES {
+        let end = message.floor_char_boundary(MAX_MESSAGE_BYTES.min(message.len()));
+        // Preserve panic backtraces, but never let one unusually large message overrun a file.
+        let suffix = if end < message.len() { " [truncated]" } else { "" };
+        let line = format!(
+            "{} {level} {}{suffix}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
+            &message[..end],
+        );
+        if self.size.saturating_add(line.len() as u64) > MAX_BYTES {
             if let Err(error) = self.rotate() {
                 eprintln!("Could not rotate the app log: {error}");
                 return;
             }
+            // Another writer or an interrupted rotation can leave a nonempty replacement.
+            if self.size.saturating_add(line.len() as u64) > MAX_BYTES {
+                return;
+            }
         }
-        let line = format!("{} {level} {message}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"));
-        if self.file.write_all(line.as_bytes()).is_ok() {
-            self.size += line.len() as u64;
-            self.dirty = true;
+        self.dirty = true;
+        match self.file.write_all(line.as_bytes()) {
+            Ok(()) => self.size += line.len() as u64,
+            // write_all can have written a prefix before erroring (e.g. disk full).
+            Err(error) => {
+                if let Ok(metadata) = self.file.metadata() {
+                    self.size = metadata.len();
+                }
+                eprintln!("Could not write the app log: {error}");
+            }
         }
         if level != "INFO" || self.synced.elapsed() >= SYNC_INTERVAL {
             let _ = self.sync();
@@ -125,6 +146,8 @@ pub fn init(data: &Path) {
         let mut next_sync = next_sample;
         #[cfg(windows)]
         let mut commit = CommitPressure::default();
+        #[cfg(windows)]
+        let mut growth = AllocationGrowth::default();
         loop {
             let now = Instant::now();
             if now >= next_sample {
@@ -133,7 +156,7 @@ pub fn init(data: &Path) {
             }
             if now >= next_sync {
                 #[cfg(windows)]
-                check_system_commit(&mut commit);
+                check_system_commit(&mut commit, &mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
                     let _ = log.sync();
                 }
@@ -189,8 +212,59 @@ impl CommitPressure {
     }
 }
 
+/// Warn before global pressure if this process alone has been accumulating private memory
+/// fast enough to consume the remaining system commit soon. A single track or model load
+/// must not trip this: require three consecutive rising samples and use the slowest rate.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct AllocationGrowth {
+    last: Option<(Instant, usize)>,
+    steps: [usize; 3],
+    count: usize,
+    warned: bool,
+}
+
+#[cfg(any(windows, test))]
+impl AllocationGrowth {
+    fn observe(&mut self, now: Instant, private: usize, headroom: usize) -> bool {
+        const MIB: usize = 1 << 20;
+        let Some((previous_time, previous)) = self.last.replace((now, private)) else { return false };
+        let elapsed_ms = now.saturating_duration_since(previous_time).as_millis();
+        if !(750..=2500).contains(&elapsed_ms) || private <= previous {
+            self.count = 0;
+            // A genuine drop (e.g. after releasing a model) is a new episode.
+            if previous.saturating_sub(private) >= 128 * MIB {
+                self.warned = false;
+            }
+            return false;
+        }
+        let rate = usize::try_from((private - previous) as u128 * 1000 / elapsed_ms)
+            .unwrap_or(usize::MAX);
+        if rate < 16 * MIB {
+            self.count = 0;
+            return false;
+        }
+        self.steps[self.count % self.steps.len()] = rate;
+        self.count = (self.count + 1).min(self.steps.len());
+        // Once full, shift the two newest rates into the prior slots for the next sample.
+        let conservative_rate = *self.steps.iter().min().unwrap_or(&0);
+        let imminently_low = self.count == self.steps.len()
+            && headroom <= conservative_rate.saturating_mul(90);
+        if self.count == self.steps.len() {
+            self.steps.rotate_left(1);
+            self.count -= 1;
+        }
+        if imminently_low && !self.warned {
+            self.warned = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(windows)]
-fn check_system_commit(pressure: &mut CommitPressure) {
+fn check_system_commit(pressure: &mut CommitPressure, growth: &mut AllocationGrowth, now: Instant) {
     use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 
     // SAFETY: The API fills this plain-data structure of the supplied size.
@@ -198,6 +272,18 @@ fn check_system_commit(pressure: &mut CommitPressure) {
     let bytes = std::mem::size_of_val(&memory) as u32;
     if unsafe { K32GetPerformanceInfo(&mut memory, bytes) } == 0 {
         return;
+    }
+    let available_bytes = memory.CommitLimit.saturating_sub(memory.CommitTotal)
+        .saturating_mul(memory.PageSize);
+    if let Some(process) = process_memory() {
+        if growth.observe(now, process.PrivateUsage, available_bytes) {
+            GROWTH_WARNING.store(true, Ordering::Relaxed);
+            warn(format!(
+                "Recordbox private memory is growing quickly · {} MiB private · {} MiB system commit available",
+                process.PrivateUsage >> 20,
+                available_bytes >> 20,
+            ));
+        }
     }
     if pressure.observe(memory.CommitTotal, memory.CommitLimit) {
         let remaining = memory.CommitLimit.saturating_sub(memory.CommitTotal);
@@ -210,6 +296,11 @@ fn check_system_commit(pressure: &mut CommitPressure) {
 #[cfg(windows)]
 pub fn take_commit_warning() -> bool {
     COMMIT_WARNING.swap(false, Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+pub fn take_growth_warning() -> bool {
+    GROWTH_WARNING.swap(false, Ordering::Relaxed)
 }
 
 /// The first line of a session: version, system, build features and the options given.
@@ -275,10 +366,9 @@ fn install_panic_hook() {
 
 /// This process's memory, for the samples that show growth over a session (#97).
 #[cfg(windows)]
-fn memory() -> String {
+fn process_memory() -> Option<windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX> {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    const MB: usize = 1 << 20;
     // SAFETY: the counters are plain data sized by cb, and GetCurrentProcess returns this
     // process's pseudo handle, which needs no closing.
     let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
@@ -290,9 +380,13 @@ fn memory() -> String {
             counters.cb,
         )
     };
-    if read == 0 {
-        return "memory: unavailable".into();
-    }
+    (read != 0).then_some(counters)
+}
+
+#[cfg(windows)]
+fn memory() -> String {
+    const MB: usize = 1 << 20;
+    let Some(counters) = process_memory() else { return "memory: unavailable".into() };
     format!(
         "memory: private {} MB · working set {} MB · peak working set {} MB",
         counters.PrivateUsage / MB,
@@ -357,6 +451,22 @@ mod tests {
     }
 
     #[test]
+    fn writes_rotate_before_crossing_the_limit_and_bound_utf8_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        let prefill = MAX_BYTES - 1;
+        log.file.set_len(prefill).unwrap();
+        log.size = prefill;
+
+        log.write("INFO", &format!("test {}", "🎵".repeat(MAX_MESSAGE_BYTES)));
+        assert_eq!(std::fs::metadata(dir.path().join(Log::name(1))).unwrap().len(), prefill);
+        let line = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(line.ends_with(" [truncated]\n"));
+        assert_eq!(line.matches('🎵').count(), (MAX_MESSAGE_BYTES - "test ".len()) / '🎵'.len_utf8());
+        assert_eq!(log.size, line.len() as u64);
+    }
+
+    #[test]
     fn failed_rotation_keeps_the_current_log_and_retries() {
         let dir = tempfile::tempdir().unwrap();
         let mut log = Log::open(dir.path()).unwrap();
@@ -392,6 +502,27 @@ mod tests {
         assert!(!pressure.observe(94, 100));
         assert!(!pressure.observe(85, 100));
         assert!(pressure.observe(92, 100));
+    }
+
+    #[test]
+    fn detects_sustained_private_growth_but_not_a_load_spike_or_large_headroom() {
+        let mut growth = AllocationGrowth::default();
+        let start = Instant::now();
+        let sample = |state: &mut AllocationGrowth, seconds, private_mib: usize, free_mib: usize| {
+            state.observe(start + Duration::from_secs(seconds), private_mib << 20, free_mib << 20)
+        };
+        assert!(!sample(&mut growth, 0, 512, 2000));
+        assert!(!sample(&mut growth, 1, 1024, 2000));
+        assert!(!sample(&mut growth, 2, 1024, 2000));
+        assert!(!sample(&mut growth, 3, 1056, 9000));
+        assert!(!sample(&mut growth, 4, 1088, 9000));
+        assert!(!sample(&mut growth, 5, 1120, 9000));
+        assert!(sample(&mut growth, 6, 1152, 2000));
+        assert!(!sample(&mut growth, 7, 1184, 2000));
+        assert!(!sample(&mut growth, 8, 960, 2000));
+        assert!(!sample(&mut growth, 9, 992, 2000));
+        assert!(!sample(&mut growth, 10, 1024, 2000));
+        assert!(sample(&mut growth, 11, 1056, 2000));
     }
 
     #[test]

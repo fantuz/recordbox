@@ -1,0 +1,20 @@
+@file,1,Korg nanoKONTROL2
+# SPDX-License-Identifier: MIT
+# Original Recordbox layout for Korg nanoKONTROL2 in CC mode.
+# Channel 1, momentary switches, no MIDI output; see docs/CONTROLLER-LIBRARY.md.
+
+EQLow,Low EQ (knobs 1 and 4),KnobSlider,,B010,B013,,,,,,,,Fast;,
+EQMid,Mid EQ (knobs 2 and 5),KnobSlider,,B011,B014,,,,,,,,Fast;,
+EQHigh,High EQ (knobs 3 and 6),KnobSlider,,B012,B015,,,,,,,,Fast;,
+CFXParameterCH1,Colour FX (knob 7),KnobSlider,B016,,,,,,,,,,Fast;,
+CFXParameterCH2,Colour FX (knob 8),KnobSlider,B017,,,,,,,,,,Fast;,
+ChannelFader,Deck volume (faders 1 and 2),KnobSlider,,B000,B001,,,,,,,,Fast;,
+CrossFader,Crossfader (fader 3),KnobSlider,B002,,,,,,,,,,Fast;,
+PlayPause,Play/pause (Solo 1 and 2),Button,,B020,B021,,,,,,,,Fast;,
+Sync,Sync (Solo 3 and 4),Button,,B022,B023,,,,,,,,Fast;,
+Cue,Cue (Mute 1 and 2),Button,,B030,B031,,,,,,,,Fast;,
+HeadphoneCue,Headphones (Mute 3 and 4),Button,,B032,B033,,,,,,,,Fast;,
+PAD1_HotCue,Hot cue 1 (Rec 1 and 5),Pad,,B040,B044,,,,,,,,Fast;,
+PAD2_HotCue,Hot cue 2 (Rec 2 and 6),Pad,,B041,B045,,,,,,,,Fast;,
+PAD3_HotCue,Hot cue 3 (Rec 3 and 7),Pad,,B042,B046,,,,,,,,Fast;,
+PAD4_HotCue,Hot cue 4 (Rec 4 and 8),Pad,,B043,B047,,,,,,,,Fast;,

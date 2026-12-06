@@ -262,6 +262,9 @@ pub struct UnitParams {
     pub slots: [SlotParams; 3],
     /// Single mode: `one` is the unit's effect and `slots` are out.
     pub single: bool,
+    /// Performance units use the gentler live curve; pads, scene presets and core measurements
+    /// keep their authored levels.
+    pub live_depth: bool,
     pub one: SlotParams,
     /// RELEASE FX held: which one and its beats.
     pub release: Option<(u8, f32)>,
@@ -274,7 +277,7 @@ pub struct UnitParams {
 impl UnitParams {
     pub fn new() -> UnitParams {
         // rekordbox's default slots: DELAY, ECHO, SPIRAL; single mode starts on DELAY.
-        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS] }
+        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: false, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS] }
     }
 }
 
@@ -1050,8 +1053,18 @@ struct EchoCfg {
     dm: bool,
 }
 
+/// A normalized live knob retains its endpoints and full input precision. At the centre the
+/// effect delta is one quarter of the original, with the original range still available at 1.
+#[inline]
+pub(crate) fn live_strength(value: f32) -> f32 {
+    let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+    value * value
+}
+
 /// One effect's state for one channel.
 pub(crate) struct Slot {
+    /// Sample ramps for dry/wet gains, the live delta blend, and direct feedback loops.
+    live_gains: [crate::fx_lfo::Sf; 4],
     // fx7b
     /// SPIRAL / SPIRAL UP / SPIRAL DOWN: rekordbox's `SpiralCore` (`crate::fx_spiral`), and
     /// SPIRAL UP / DOWN's input gain (`RmxSpiral` 656, 0.66667 ms).
@@ -1363,6 +1376,7 @@ impl Slot {
     /// A slot without its lines, for a place that is never switched on.
     pub(crate) fn empty() -> Slot {
         Slot {
+            live_gains: [crate::fx_lfo::Sf::new(48000.0); 4],
             // fx7b
             spc: crate::fx_spiral::SpiralCore::new(48000.0, 0, false),
             rmx_ig: crate::fx_echo::GainSm::new(0.0),
@@ -1831,6 +1845,11 @@ impl Slot {
     }
 
     pub(crate) fn process(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool) {
+        self.process_with_depth(p, bpm, buf, rate, ring, beat, multi, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_with_depth(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool, live: bool) {
         if p.kind != self.kind {
             self.kind = p.kind;
             self.clear();
@@ -1885,7 +1904,8 @@ impl Slot {
         let beat = beat.filter(|_| p.time_ms.is_none());
         let down = !percent && p.value < 0.0;
         let gate_k = 1.0 / (SMOOTH_SECS * r);
-        let level = p.level.clamp(0.0, 1.0);
+        let level = if live && !p.level.is_finite() { 0.0 } else { p.level.clamp(0.0, 1.0) };
+        let depth = if live { live_strength(level) } else { 1.0 };
         let (k1, k2) = (p.knob[0].clamp(0.0, 1.0), p.knob[1].clamp(0.0, 1.0));
         let (b1, b2) = (p.btn[0], p.btn[1]);
         let frames = buf.len() / 2;
@@ -2152,6 +2172,14 @@ impl Slot {
             self.filled = false;
             self.fill_n = 0;
         }
+        // Scale ordinary echo and spiral feedback, not an explicit echo FREEZE (which
+        // needs unity feedback). Echo cores ramp their feedback internally; the direct
+        // loops use the sample ramp below.
+        if live && matches!(kind, Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong |
+            Spiral | SpiralUp | SpiralDown)
+        {
+            e.fb *= depth;
+        }
         let freeze_on = gated && e.freeze && p.on && self.filled;
         if gated {
             if freeze_on {
@@ -2359,7 +2387,6 @@ impl Slot {
         let rv_shift = e.ratio - 1.0;
         let mut si = 0usize;
         let mut dsi = 0usize;
-        let (dry, wet) = mix;
         let echo_type = matches!(kind, Delay | RevDelay | Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong | Spiral | SpiralUp | SpiralDown | MtDelay | Reverb | ReverbUp | ReverbDown);
         // Per-effect settings that do not change inside the block.
         let dir = if down != (b1 && matches!(kind, EnigmaJet | MobiusSaw | MobiusTri)) { -1.0f32 } else { 1.0 };
@@ -2400,7 +2427,21 @@ impl Slot {
             (rv_v, fxr_t, rv_fl) = self.rvk.values();
         }
         let rv_piece = crate::fx_verb::FxRevKnobs::piece(r);
-        let dry = if kind == ReverbDown { self.rvk.down_dry() } else { dry };
+        if kind == ReverbDown {
+            mix.0 = self.rvk.down_dry();
+        }
+        if live {
+            for (smoother, value) in self.live_gains.iter_mut().zip([mix.0, mix.1, depth, e.fb]) {
+                smoother.set_rate(r);
+                if starting || made {
+                    // The existing on/off gate handles startup; don't start the wet/dry
+                    // ramps from the previous effect's state or a different knob position.
+                    smoother.reset(value);
+                } else {
+                    smoother.set_target(value);
+                }
+            }
+        }
         let (up_fc, up_q, mut up_g, ..) = reverb_up_law(rv_v, fxr_t);
         let mut up_bp = crate::fx_core::iir_bpf2(up_fc as f64, up_q as f64, r as f64);
         let fxr_fc = |down: bool, fl: i32| if multi { None } else { Some(crate::fx_core::make_pass2_db(fxrev_filter(down, fl) as f64, -3.0, true, !down, r as f64)) };
@@ -2439,7 +2480,7 @@ impl Slot {
         let mut rgain = [1.0f32; LFO_PIECE];
         let cycle = if down { -beats } else { beats };
         // FLANGER / PHASER feedback: multi mode from LEVEL/DEPTH, single mode from FEEDBACK.
-        let fl_fb = if multi { mod_fb(level) } else { flanger_fb(k1, b1) };
+        let fl_fb = (if multi { mod_fb(level) } else { flanger_fb(k1, b1) }) * depth;
         // FLANGER's sweep per side (`MultiBeatFxFlanger` / `SingleBeatFxFlanger::updateParameter`):
         // from one frame to 2.6667 ms; single mode's LFO AMP widens the left side's top to
         // 2.6667 + 25 x (distance from the centre) ms on the left half, the right side's on the
@@ -2474,9 +2515,9 @@ impl Slot {
                 self.fgate.reset(1.0);
             }
         }
-        let ph_fb = if multi { mod_fb(level) } else { flanger_fb(k1, b1) };
+        let ph_fb = (if multi { mod_fb(level) } else { flanger_fb(k1, b1) }) * depth;
         // Beat FX FILTER: resonance gain, the LFO's reach and the type.
-        let reso = if multi { filter_reso(level) } else { filter_single_reso(k1) };
+        let reso = (if multi { filter_reso(level) } else { filter_single_reso(k1) }) * depth;
         // FILTER / PHASER (`crate::fx_sweep`): made (the constructor and `onCalledMakeSelected`)
         // when the effect is new; FILTER's parameters depend on its main LFO's period, so they
         // are worked out again for each stretch.
@@ -2700,6 +2741,11 @@ impl Slot {
                 }
             }
             let m = level * g;
+            let (dry, wet, amount, loop_fb) = if live {
+                (self.live_gains[0].take(), self.live_gains[1].take(), self.live_gains[2].take(), self.live_gains[3].take())
+            } else {
+                (mix.0, mix.1, 1.0, e.fb)
+            };
             let (il, ir) = (dl * target, dr * target);
             // The dry sound (whole for the echoes) and the wet sound, mixed by the effect's
             // law; the on/off gate moves both gains over 3.33 ms.
@@ -2750,7 +2796,7 @@ impl Slot {
                         }
                         c.next(il, ir)
                     } else {
-                        self.echo(il, ir, &e, r)
+                        self.echo(il, ir, &EchoCfg { fb: loop_fb, ..e }, r)
                     };
                     if let Some(f) = revc.as_deref_mut() {
                         while si < sync.n && sync.at[si] as usize == n {
@@ -2820,7 +2866,7 @@ impl Slot {
                     // low-pass and gain, then (single mode) the shifter and the band-pass.
                     let x = self.spc.pre([il, ir]);
                     let d = [self.tap(self.time, 0), self.tap(self.time, 1)];
-                    let w = self.spc.feed(d, x, e.fb);
+                    let w = self.spc.feed(d, x, loop_fb);
                     self.push(w[0], w[1]);
                     let mut o = self.spc.out(d);
                     if ps_on {
@@ -2839,7 +2885,7 @@ impl Slot {
                     let ig = self.rmx_ig.next();
                     let x = self.spc.pre([dl * ig, dr * ig]);
                     let d = [self.aux_tap(self.time, 0), self.aux_tap(self.time, 1)];
-                    let w = self.spc.feed(d, x, e.fb);
+                    let w = self.spc.feed(d, x, loop_fb);
                     self.aux_push(w[0], w[1]);
                     let mut o = self.spc.out(d);
                     if ps_on {
@@ -3278,8 +3324,13 @@ impl Slot {
                     mixed(y[0], y[1])
                 }
             };
-            buf[n * 2] = ol + tl;
-            buf[n * 2 + 1] = or + tr;
+            let blend = |original: f32, processed: f32| match amount {
+                0.0 => original,
+                1.0 => processed,
+                a => original + (processed - original) * a,
+            };
+            buf[n * 2] = blend(xl, ol + tl);
+            buf[n * 2 + 1] = blend(xr, or + tr);
         }
         // fx7b: `SpiralCore::checkOutputGain` at the block's end.
         if spiral_kind {
@@ -3395,7 +3446,11 @@ impl Channel {
                 if (i < 3) == p.single {
                     sp.on = false;
                 }
-                s.process(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3);
+                if p.live_depth {
+                    s.process_with_depth(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3, true);
+                } else {
+                    s.process(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3);
+                }
             }
         }
         // RELEASE FX: press and hold. The time is the beat value (rekordbox: VINYL BRAKE
@@ -3984,6 +4039,89 @@ mod tests {
         p.slots[0] = SlotParams { on: true, level, value, ..SlotParams::new(kind) };
         p.bpm = [120.0; CHANNELS];
         p
+    }
+
+    #[test]
+    fn live_depth_attenuates_then_preserves_the_delay_range() {
+        // No controller-specific re-quantization: all adjacent 14-bit values remain distinct.
+        assert!((1..=16_383).all(|n| live_strength((n - 1) as f32 / 16_383.0)
+            < live_strength(n as f32 / 16_383.0)));
+        let measure = |level, live_depth| {
+            let mut rack = Rack::new();
+            rack.enabled = true;
+            let mut p = unit(Kind::Delay, 1.0, level);
+            p.slots[0].time_ms = Some(25.0);
+            p.live_depth = live_depth;
+            rack.units[0].params = p;
+            rack.units[0].prepare(&p.assign);
+            rack.prepare_rev();
+            let dry = tone(9_600, 431.0);
+            let mut wet = dry.clone();
+            for chunk in wet.chunks_mut(128) {
+                rack.process(0, chunk, 48_000);
+            }
+            let delta: Vec<_> = wet[9_600..].iter().zip(&dry[9_600..]).map(|(wet, dry)| wet - dry).collect();
+            (rms(&delta), delta.iter().map(|v| v.abs()).fold(0.0, f32::max))
+        };
+        for level in [0.25f32, 0.5, 1.0] {
+            let old = measure(level, false);
+            let live = measure(level, true);
+            assert!(old.0 > 0.01 && old.1 > 0.01);
+            assert!((live.0 / old.0 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
+            assert!((live.1 / old.1 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
+        }
+    }
+
+    #[test]
+    fn live_echo_half_depth_tames_the_feedback_loop() {
+        let decay = |live_depth| {
+            let mut rack = Rack::new();
+            rack.enabled = true;
+            let mut p = unit(Kind::Echo, 1.0, 0.5);
+            p.slots[0].time_ms = Some(25.0);
+            p.live_depth = live_depth;
+            rack.units[0].params = p;
+            rack.units[0].prepare(&p.assign);
+            rack.prepare_rev();
+            let mut audio = vec![0.0f32; 16_384];
+            let impulse = 4_096usize;
+            audio[impulse * 2] = 1.0;
+            for chunk in audio.chunks_mut(128) {
+                rack.process(0, chunk, 48_000);
+            }
+            let repeat = |n: usize| {
+                let at = (impulse + n * 1_200) * 2;
+                audio[at - 12..at + 14].iter().map(|v| v.abs()).fold(0.0, f32::max)
+            };
+            assert!(repeat(1) > 0.1);
+            repeat(2) / repeat(1)
+        };
+        assert!((decay(false) - 0.7).abs() < 0.01);
+        assert!((decay(true) - 0.175).abs() < 0.01);
+    }
+
+    #[test]
+    fn live_delay_depth_step_ramps_without_a_buffer_boundary_jump() {
+        let mut rack = Rack::new();
+        rack.enabled = true;
+        let mut p = unit(Kind::Delay, 1.0, 0.0);
+        p.slots[0].time_ms = Some(25.0);
+        p.live_depth = true;
+        rack.units[0].params = p;
+        rack.units[0].prepare(&p.assign);
+        rack.prepare_rev();
+        // Constant stereo input isolates control changes from the underlying waveform.
+        let mut input = vec![0.25f32; 12_800];
+        for chunk in input.chunks_mut(256) {
+            rack.process(0, chunk, 48_000);
+        }
+        rack.units[0].params.slots[0].level = 95.0 / 127.0;
+        let mut output = [0.25f32; 1024];
+        rack.process(0, &mut output, 48_000);
+        assert_eq!(output[0], input[input.len() - 2]);
+        assert!(output[1022] > 0.35);
+        assert!(output.chunks_exact(2).map(|lr| lr[0]).collect::<Vec<_>>().windows(2)
+            .all(|pair| (pair[1] - pair[0]).abs() < 0.005));
     }
 
     #[test]

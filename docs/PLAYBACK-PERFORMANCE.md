@@ -357,6 +357,8 @@ Fewer frames keep less memory. During playback the drawing rate in **Preferences
 
 On an Optimus laptop, Intel graphics can draw the window while CUDA keeps using the NVIDIA GPU. The measurements chose the GPU by setting `SHIM_MCCOMPAT=0x800000000` (integrated) or `0x800000001` (NVIDIA) in recordbox's environment. The NVIDIA Control Panel's per-program **Preferred graphics processor** setting makes the same choice, but it was not measured.
 
+On Windows, recordbox also warns if its own private memory is rising steadily and could consume the remaining system commit in roughly 90 seconds. Brief allocation spikes such as loading a track do not trigger this check. The warning asks you to pause and save; it does not stop playback automatically or fix the driver. The separate system-wide low-commit warning still applies.
+
 To measure a build, run the check with the recordbox executable:
 
 ```sh

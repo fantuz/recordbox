@@ -4208,95 +4208,100 @@ impl App {
             Ok(l) => l,
             Err(e) => return self.toast_err(format!("This is not a readable collection file: {e}")),
         };
-        let mut idmap: HashMap<String, i64> = HashMap::new();
-        let mut added = 0;
-        // All or nothing: one transaction, rolled back on the first database error.
-        let _ = self.db.conn.execute_batch("BEGIN");
-        let mut failed: Option<String> = None;
-        let mut note = |r: anyhow::Result<()>| {
-            if let Err(e) = r {
-                failed.get_or_insert(e.to_string());
+        // All or nothing: any track, cue, grid or playlist failure rolls back
+        // the whole import. Never publish a success toast before commit.
+        let saved = (|| -> anyhow::Result<(usize, usize)> {
+            let tx = self.db.conn.unchecked_transaction()?;
+            let mut idmap = HashMap::new();
+            let mut added = 0;
+            for xt in lib.tracks {
+                let id = match self.db.track_by_path_checked(&xt.track.path)? {
+                    Some(id) => id,
+                    None => {
+                        let mut t = xt.track;
+                        let real = crate::importer::read_track(std::path::Path::new(&t.path));
+                        if real.sample_rate > 0 {
+                            t.sample_rate = real.sample_rate;
+                            t.bit_depth = real.bit_depth;
+                            t.artwork = real.artwork;
+                            if t.duration <= 0.0 {
+                                t.duration = real.duration;
+                            }
+                        }
+                        if t.date_added.is_empty() {
+                            t.date_added = real.date_added;
+                        }
+                        let id = self.db.insert_track(&t)?;
+                        added += 1;
+                        id
+                    }
+                };
+                if let Some(g) = &xt.grid {
+                    self.db.save_grid(id, g)?;
+                }
+                if !xt.cues.is_empty() {
+                    self.db.replace_cues(id, &xt.cues)?;
+                }
+                self.db.protect_imported_track(id)?;
+                // Remember what the imported TEMPO/POSITION_MARK elements became
+                // so an export can tell whether they have since been edited.
+                let mut extra = xt.extra;
+                extra.grid_fp = crate::importer::grid_fingerprint(&self.db.grid_checked(id)?);
+                extra.cues_fp = crate::importer::cues_fingerprint(&self.db.cues(id)?);
+                if xt.grid.is_none() {
+                    extra.tempo.clear();
+                }
+                if xt.cues.is_empty() {
+                    extra.marks.clear();
+                }
+                self.db.set_xml_extra(id, &extra)?;
+                idmap.insert(xt.xml_id, id);
             }
+
+            fn add_nodes(
+                db: &Db,
+                parent: i64,
+                nodes: &[crate::importer::XmlNode],
+                idmap: &HashMap<String, i64>,
+                missing: &mut usize,
+            ) -> anyhow::Result<()> {
+                for node in nodes {
+                    let kind = if node.folder { NodeKind::Folder } else { NodeKind::Playlist };
+                    let id = db.create_node(parent, &node.name, kind, None)?;
+                    if node.folder {
+                        add_nodes(db, id, &node.children, idmap, missing)?;
+                    } else {
+                        let mut tracks = Vec::with_capacity(node.track_keys.len());
+                        for key in &node.track_keys {
+                            let track = if node.by_location {
+                                db.track_by_path_checked(key)?
+                            } else {
+                                idmap.get(key).copied()
+                            };
+                            if let Some(track) = track {
+                                tracks.push(track);
+                            } else {
+                                *missing += 1;
+                            }
+                        }
+                        db.set_playlist_tracks(id, &tracks)?;
+                    }
+                }
+                Ok(())
+            }
+
+            let mut missing = 0;
+            if !lib.playlists.is_empty() {
+                let root = self.db.create_node(0, "Imported collection", NodeKind::Folder, None)?;
+                add_nodes(&self.db, root, &lib.playlists, &idmap, &mut missing)?;
+            }
+            tx.commit()?;
+            Ok((added, missing))
+        })();
+        let (added, missing_refs) = match saved {
+            Ok(saved) => saved,
+            Err(e) => return self.toast_err(format!("The collection could not be imported ({e}). Nothing was changed.")),
         };
-        for xt in lib.tracks {
-            let id = match self.db.track_by_path(&xt.track.path) {
-                Some(id) => id,
-                None => {
-                    let mut t = xt.track.clone();
-                    let real = crate::importer::read_track(std::path::Path::new(&t.path));
-                    if real.sample_rate > 0 {
-                        t.sample_rate = real.sample_rate;
-                        t.bit_depth = real.bit_depth;
-                        t.artwork = real.artwork;
-                        if t.duration <= 0.0 {
-                            t.duration = real.duration;
-                        }
-                    }
-                    if t.date_added.is_empty() {
-                        t.date_added = real.date_added;
-                    }
-                    match self.db.insert_track(&t) {
-                        Ok(id) => {
-                            added += 1;
-                            id
-                        }
-                        Err(e) => {
-                            note(Err(e));
-                            continue;
-                        }
-                    }
-                }
-            };
-            if let Some(g) = &xt.grid {
-                note(self.db.save_grid(id, g));
-            }
-            if !xt.cues.is_empty() {
-                note(self.db.replace_cues(id, &xt.cues));
-            }
-            note(self.db.protect_imported_track(id));
-            // What the imported TEMPO/POSITION_MARK elements became, to tell later whether they
-            // were edited.
-            let mut extra = xt.extra.clone();
-            extra.grid_fp = crate::importer::grid_fingerprint(&self.db.grid(id));
-            extra.cues_fp = crate::importer::cues_fingerprint(&self.db.cues(id).unwrap_or_default());
-            if xt.grid.is_none() {
-                extra.tempo.clear();
-            }
-            if xt.cues.is_empty() {
-                extra.marks.clear();
-            }
-            note(self.db.set_xml_extra(id, &extra));
-            idmap.insert(xt.xml_id.clone(), id);
-        }
-        if let Some(e) = failed {
-            let _ = self.db.conn.execute_batch("ROLLBACK");
-            self.reload_all();
-            return self.toast_err(format!("The collection could not be imported ({e}). Nothing was changed."));
-        }
-        fn add_nodes(app: &mut App, parent: i64, nodes: &[crate::importer::XmlNode], idmap: &HashMap<String, i64>, missing: &mut usize) {
-            for n in nodes {
-                if n.folder {
-                    let id = app.db.create_node(parent, &n.name, NodeKind::Folder, None).unwrap_or(0);
-                    add_nodes(app, id, &n.children, idmap, missing);
-                } else {
-                    let id = app.db.create_node(parent, &n.name, NodeKind::Playlist, None).unwrap_or(0);
-                    // KeyType="1" playlists refer to tracks by file location.
-                    let tr: Vec<i64> = n.track_keys.iter().filter_map(|k| if n.by_location { app.db.track_by_path(k) } else { idmap.get(k).copied() }).collect();
-                    *missing += n.track_keys.len() - tr.len();
-                    crate::db::logged(app.db.set_playlist_tracks(id, &tr), "set_playlist_tracks");
-                }
-            }
-        }
-        let mut missing_refs = 0usize;
-        if !lib.playlists.is_empty() {
-            let root = self.db.create_node(0, "Imported collection", NodeKind::Folder, None).unwrap_or(0);
-            add_nodes(self, root, &lib.playlists, &idmap, &mut missing_refs);
-        }
-        if let Err(e) = self.db.conn.execute_batch("COMMIT") {
-            let _ = self.db.conn.execute_batch("ROLLBACK");
-            self.reload_all();
-            return self.toast_err(format!("The collection could not be imported ({e}). Nothing was changed."));
-        }
         self.reload_all();
         let mut notes = lib.warnings.clone();
         if missing_refs > 0 {
@@ -5726,28 +5731,28 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        // Remember removed files so a rekordbox sync does not add them back.
-        let mut removed: HashSet<String> = self.db.setting("rb_removed_paths").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        for id in ids {
-            if let Some(t) = self.track(*id) {
-                removed.insert(t.path.clone());
+        let saved = (|| -> anyhow::Result<()> {
+            let tx = self.db.conn.unchecked_transaction()?;
+            // Remember removed files so a rekordbox sync does not add them back.
+            let mut removed: HashSet<String> = self.db.setting_checked("rb_removed_paths")?
+                .map(|saved| serde_json::from_str(&saved))
+                .transpose()?.unwrap_or_default();
+            for id in ids {
+                if let Some(t) = self.track(*id) {
+                    removed.insert(t.path.clone());
+                }
             }
-        }
-        let _ = self.db.conn.execute_batch("BEGIN");
-        self.db.set_setting("rb_removed_paths", &serde_json::to_string(&removed).unwrap_or_default());
-        let mut failed = None;
-        for id in ids {
-            if let Err(e) = self.db.trash_track(*id) {
-                failed = Some(e);
-                break;
+            self.db.set_setting_checked("rb_removed_paths", &serde_json::to_string(&removed)?)?;
+            for id in ids {
+                self.db.trash_track(*id)?;
             }
-        }
-        if let Some(e) = failed {
-            let _ = self.db.conn.execute_batch("ROLLBACK");
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(e) = saved {
             self.toast_err(format!("Could not remove the tracks ({e}). Nothing was changed."));
             return;
         }
-        crate::db::logged(self.db.conn.execute_batch("COMMIT"), "commit");
         for id in ids {
             if self.deck.track == Some(*id) {
                 self.unload_track();

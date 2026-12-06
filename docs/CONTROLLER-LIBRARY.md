@@ -22,7 +22,43 @@ DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagree
 **Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
 keyboards, phone apps). They are never chosen automatically, because their port names
 would also claim devices used for other things: select the controller in the MIDI window
-and choose **Template**.
+and choose **Template**. Stop the template to restore the previous map; it is never saved.
+
+### Korg nanoKONTROL2 template
+
+Use **CC mode**, not a DAW mode. In KORG KONTROL Editor, confirm channel 1 and the
+assignments below. Buttons must send 127 on press and 0 on release (Momentary mode).
+Keep your existing scene backed up if you change it. This layout sends no LED messages.
+See the [Korg parameter guide](https://cdn.korg.com/us/support/download/files/c8d0cd6808e12d3672845cadcdbbfe9b.pdf)
+for the mode and editor settings. Apply **Korg nanoKONTROL2** only to its selected MIDI connection.
+
+| Surface | MIDI CC (decimal) | Recordbox function |
+| --- | --- | --- |
+| Faders 1–3 | 0–2 | Decks 1/2 volume, crossfader |
+| Knobs 1–6 | 16–21 | Low, mid and high EQ (deck 1, then deck 2) |
+| Knobs 7–8 | 22–23 | Decks 1/2 Color FX amount |
+| Solo 1–4 | 32–35 | Decks 1/2 play/pause, then sync |
+| Mute 1–4 | 48–51 | Decks 1/2 cue, then headphone cue |
+| Rec 1–8 | 64–71 | Hot cues 1–4 (deck 1, then deck 2) |
+
+Other controls are unmapped. In particular, hardware transport buttons do not act
+on a deck implicitly. Use Stop template before using MIDI Learn to make your own map.
+
+### Novation Launchpad Mini MK3 template
+
+Use the **MIDI** interface, not its DAW port. On the surface, hold **Session** to open
+Setup, then press the bottom Scene Launch button for **Programmer mode**. See the
+[Novation programmer's guide](https://downloads.novationmusic.com/novation/launchpad-mk3/launchpad-mini-mk3-0).
+Choose **Novation Launchpad Mini MK3** in the template menu for that connection.
+
+| 8×8 grid rows from the top | Recordbox function, left to right |
+| --- | --- |
+| 1 | Deck 1 hot cues 1–8 |
+| 2 | Deck 2 hot cues 1–8 |
+| 3 | Play/pause, cue, sync and 4-beat loop, for deck 1 then deck 2 |
+
+The remaining pads and edge buttons are unbound in Recordbox. There is no lamp feedback
+or automatic device-mode switch. Stop the template and switch back to Live mode when done.
 
 Regenerate with `python tools/controllers/mixxx_import.py MIXXX_CHECKOUT --commit SHA`, then
 `python tools/controllers/build_library.py`. `tools/controllers/compare_profiles.py` compares the
@@ -45,6 +81,8 @@ hand-made profiles with Mixxx's mappings for the same models
 | DDJ-SX3 | DDJ-SX3, Pioneer DDJ-SX3, AlphaTheta DDJ-SX3 | recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages | MIT |
 | DDJ-SZ | DDJ-SZ, Pioneer DDJ-SZ, AlphaTheta DDJ-SZ | recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages | MIT |
 | DDJ-SZ2 | DDJ-SZ2, Pioneer DDJ-SZ2, AlphaTheta DDJ-SZ2 | recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages | MIT |
+| Korg nanoKONTROL2 | template (applied by hand) | Original recordbox layout for Korg nanoKONTROL2 CC mode | MIT |
+| Novation Launchpad Mini MK3 | template (applied by hand) | Original recordbox layout from Novation Programmer's Reference Manual p. 10 | MIT |
 | MPD24 | template (applied by hand) | Mixxx Akai MPD24.midi.xml by klico | GPL-2.0-or-later |
 | VMS2 | American Audio VMS2, VMS2 | Mixxx American Audio VMS2.midi.xml by Stefan Nuernberger | GPL-2.0-or-later |
 | VMS4/4.1 | American Audio VMS4, American Audio VMS4.1, VMS4, VMS4.1 | Mixxx American Audio VMS4.midi.xml by Anders Gunnarsson & Sean M. Pappalardo | GPL-2.0-or-later |

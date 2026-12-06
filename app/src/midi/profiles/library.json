@@ -184,6 +184,26 @@
       "tip": "Connect the DDJ-SZ2 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
     },
     {
+      "model": "Korg nanoKONTROL2",
+      "labels": [],
+      "file": "authored/Korg nanoKONTROL2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Original recordbox layout for Korg nanoKONTROL2 CC mode",
+      "tip": "Use CC mode and channel 1 (see Controller Library for assignments), then explicitly apply this template in the MIDI window. This template sends no LED feedback.",
+      "template": true
+    },
+    {
+      "model": "Novation Launchpad Mini MK3",
+      "labels": [],
+      "file": "authored/Novation Launchpad Mini MK3.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Original recordbox layout from Novation Programmer's Reference Manual p. 10",
+      "tip": "Select the MIDI (not DAW) port, switch the surface to Programmer mode, then choose this manual input-only template.",
+      "template": true
+    },
+    {
       "model": "MPD24",
       "labels": [],
       "file": "mixxx/MPD24.csv",

@@ -1,0 +1,17 @@
+@file,1,Novation Launchpad Mini MK3
+# SPDX-License-Identifier: MIT
+# Original Recordbox mapping from the Novation Programmer's Reference Manual p. 10.
+# Grid notes only; standalone Programmer mode, dedicated MIDI interface, no outputs.
+
+PAD1_HotCue,Hot cue 1,Pad,,9051,9047,,,,,,,,Fast;,
+PAD2_HotCue,Hot cue 2,Pad,,9052,9048,,,,,,,,Fast;,
+PAD3_HotCue,Hot cue 3,Pad,,9053,9049,,,,,,,,Fast;,
+PAD4_HotCue,Hot cue 4,Pad,,9054,904A,,,,,,,,Fast;,
+PAD5_HotCue,Hot cue 5,Pad,,9055,904B,,,,,,,,Fast;,
+PAD6_HotCue,Hot cue 6,Pad,,9056,904C,,,,,,,,Fast;,
+PAD7_HotCue,Hot cue 7,Pad,,9057,904D,,,,,,,,Fast;,
+PAD8_HotCue,Hot cue 8,Pad,,9058,904E,,,,,,,,Fast;,
+PlayPause,Play/pause,Button,,903D,9041,,,,,,,,Fast;,
+Cue,Cue,Button,,903E,9042,,,,,,,,Fast;,
+Sync,Sync,Button,,903F,9043,,,,,,,,Fast;,
+4BeatLoop,4-beat loop,Button,,9040,9044,,,,,,,,Fast;,
