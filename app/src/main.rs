@@ -48,6 +48,8 @@ mod fx_echo;
 mod fx_echo_plus;
 mod feel_selftest;
 mod frame_stats;
+#[cfg(windows)]
+mod win_pointer;
 #[cfg(test)]
 mod fx7b_tests;
 #[cfg(test)]
@@ -471,6 +473,11 @@ impl eframe::App for Gui {
         }
         let capture = self.frame_stats.is_recording();
         let mut analysis_saves = capture.then(frame_stats::AnalysisSaves::default);
+        let pointer = if capture {
+            ctx.input(|input| frame_stats::PointerActivity::count(&input.events))
+        } else {
+            Default::default()
+        };
         let benchmark = bench_on();
         let mut slowest_step: Option<(&'static str, f32)> = None;
         ui_feel::begin_frame(app, ctx);
@@ -680,6 +687,7 @@ impl eframe::App for Gui {
                 audio_sample_rate_hz: output.as_ref().map(|o| o.sample_rate_hz),
                 analysis_saves,
                 playback_redraw_fps,
+                pointer,
                 audio_callback_frame_bounds: output.as_ref().and_then(|o| o.callback_frame_bounds),
             });
         }
@@ -1419,6 +1427,8 @@ fn main() -> eframe::Result<()> {
         x11_fullscreen::install(cc);
         log_gl_driver(cc);
         log_wgpu_adapter(cc);
+        #[cfg(windows)]
+        win_pointer::configure();
         let mut app = App::new(cc, screenshot, deck_options);
         if let Some(note) = graphics_note {
             app.toast_err(note);
