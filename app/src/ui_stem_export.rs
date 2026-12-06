@@ -33,7 +33,7 @@ fn explanation(app: &mut App, ctx: &egui::Context) {
     let Some(mut ask) = app.stemx.ask.take() else { return };
     let dir = shown_dir(&sx::export_dir(&app.prefs.stemx));
     let mut answer = None;
-    kit::dialog(ctx, "Export Stems").id(egui::Id::new("stem_export_explain")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+    kit::dialog(ctx, "Export Stems").id(egui::Id::new("stem_export_explain")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(egui::Order::Foreground).show(ctx, |ui| {
         kit::apply_style(ui);
         ui.set_width(500.0);
         kit::message(ui, "Exported stem tracks are added to the library.");

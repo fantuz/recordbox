@@ -413,7 +413,7 @@ pub fn prefs_window(app: &mut App, ctx: &Context) {
         return;
     }
     let vid = egui::ViewportId::from_hash_of("recordbox_preferences");
-    let builder = egui::ViewportBuilder::default().with_title("Preferences").with_inner_size([WIN.x, WIN.y]).with_min_inner_size([WIN.x, 520.0]).with_max_inner_size([WIN.x, 4000.0]);
+    let builder = egui::ViewportBuilder::default().with_title("Preferences").with_inner_size([WIN.x, WIN.y]).with_min_inner_size([640.0, 480.0]);
     ctx.show_viewport_immediate(vid, builder, |vctx, class| {
         if class == egui::ViewportClass::Embedded {
             prefs_embedded(app, vctx);
@@ -426,8 +426,8 @@ pub fn prefs_window(app: &mut App, ctx: &Context) {
             crate::window_fullscreen(&app.prefs, vctx, None);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG.c())).show(vctx, |ui| {
-            let h = ui.available_height();
-            prefs_body(app, ui, h)
+            let size = ui.available_size();
+            prefs_body(app, ui, size)
         });
         if vctx.input(|i| i.viewport().close_requested()) {
             app.dialogs.prefs_open = false;
@@ -443,14 +443,19 @@ fn prefs_embedded(app: &mut App, ctx: &Context) {
             let r = Rect::from_min_size(pos2(0.0, 0.0), WIN);
             ui.set_min_size(WIN);
             ui.painter().rect_filled(r, 0.0, BG);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| prefs_body(app, ui, WIN.y));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| prefs_body(app, ui, WIN));
         });
         return;
     }
     let mut open = true;
     let frame = egui::Frame::window(&ctx.style()).fill(BG.c()).inner_margin(0.0);
-    let h = (ctx.screen_rect().height() - 90.0).clamp(480.0, WIN.y);
-    egui::Window::new("Preferences").open(&mut open).default_size(vec2(WIN.x, h)).collapsible(false).resizable(false).frame(frame).show(ctx, |ui| prefs_body(app, ui, h));
+    let max = (ctx.screen_rect().size() - vec2(24.0, 54.0)).max(vec2(1.0, 1.0));
+    egui::Window::new("Preferences").open(&mut open).default_size(WIN.min(max))
+        .min_size(vec2(640.0, 400.0).min(max)).max_size(max)
+        .collapsible(false).resizable(true).frame(frame).show(ctx, |ui| {
+            let size = ui.available_size();
+            prefs_body(app, ui, size);
+        });
     app.dialogs.prefs_open &= open;
 }
 
@@ -495,7 +500,8 @@ pub fn last_ctx() -> Option<Context> {
 
 static LAST_CTX: parking_lot::Mutex<Option<Context>> = parking_lot::Mutex::new(None);
 
-fn prefs_body(app: &mut App, ui: &mut Ui, height: f32) {
+fn prefs_body(app: &mut App, ui: &mut Ui, size: egui::Vec2) {
+    let (width, height) = (size.x, size.y);
     crate::ui_prefs_item::begin_window();
     shot_overrides(app);
     if crate::ui_prefs_item::TRACE.lock().on {
@@ -504,7 +510,7 @@ fn prefs_body(app: &mut App, ui: &mut Ui, height: f32) {
     kit::apply_style(ui);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let o = ui.cursor().min;
-    let (full, _) = ui.allocate_exact_size(vec2(WIN.x, height), egui::Sense::hover());
+    let (full, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let at = |x: f32, y: f32| pos2(o.x + x, o.y + y);
     ui.painter().rect_filled(full, 0.0, BG);
     // Sidebar 160 pt, #1E1E1E: search field, then the categories 33 pt apart.
@@ -566,7 +572,7 @@ fn prefs_body(app: &mut App, ui: &mut Ui, height: f32) {
         let sel = searching || sub_tab == i;
         let out = if searching { None } else { rb::tab_out_of_scope(page, t) };
         let w = crate::prefs_font::width(ui, t, 14.0, false).round() + 4.0;
-        if x + w > WIN.x - 2.0 {
+        if x + w > width - 2.0 {
             break;
         }
         let r = Rect::from_min_size(at(x, 4.0), vec2(w, 30.0));
@@ -588,7 +594,7 @@ fn prefs_body(app: &mut App, ui: &mut Ui, height: f32) {
     // The cards, from 38 pt down to 40 pt above the bottom edge. DJ System > General has no
     // "Reset to defaults" in the original: its cards run to 4 pt above the bottom edge.
     let no_reset = false;
-    let area = Rect::from_min_max(at(164.0, 38.0), at(WIN.x, height - if no_reset { 4.0 } else { 40.0 }));
+    let area = Rect::from_min_max(at(164.0, 38.0), at(width, height - if no_reset { 4.0 } else { 40.0 }));
     let mut content = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut scroll = egui::ScrollArea::vertical().id_salt(("prefs_scroll", page, sub_tab, searching)).max_height(area.height()).auto_shrink([false, false]);
     if let Some(y) = shot_scroll().filter(|_| app.screenshot.is_some()) {
@@ -627,7 +633,7 @@ fn prefs_body(app: &mut App, ui: &mut Ui, height: f32) {
     if format!("{:?}", app.prefs) != before {
         app.save_prefs();
     }
-    let foot = Rect::from_min_max(at(164.5, height - 35.75), at(WIN.x - 8.0, height - 4.75));
+    let foot = Rect::from_min_max(at(164.5, height - 35.75), at(width - 8.0, height - 4.75));
     if !no_reset || app.dialogs.ext.reset_ask.is_some() {
         let mut foot_ui = ui.new_child(egui::UiBuilder::new().max_rect(foot).layout(egui::Layout::left_to_right(egui::Align::Center)));
         reset_row(app, &mut foot_ui);
@@ -1742,7 +1748,7 @@ fn backup_windows(app: &mut App, ctx: &Context) {
     let center = egui::Align2::CENTER_CENTER;
     if app.dialogs.ext.backup_ask {
         let mut choice: Option<Option<bool>> = None;
-        kit::dialog(ctx, "Library Backup").resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Library Backup").resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(400.0);
             kit::message(ui, "Do you want to back up music files as well?");
@@ -1771,7 +1777,7 @@ fn backup_windows(app: &mut App, ctx: &Context) {
     }
     if let Some(path) = app.dialogs.ext.restore_ask.clone() {
         let mut choice = None;
-        kit::dialog(ctx, "Library Restoration").resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Library Restoration").resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(440.0);
             kit::message(ui, "Are you sure you want to overwrite the present library with a backup?");
@@ -1798,7 +1804,7 @@ fn backup_windows(app: &mut App, ctx: &Context) {
         let (done, total, what) = job.progress.lock().clone();
         let restore = job.restore;
         let mut cancel = false;
-        kit::dialog(ctx, if restore { "Library Restoration" } else { "Library Backup" }).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, if restore { "Library Restoration" } else { "Library Backup" }).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(380.0);
             ui.label(RichText::new(if total == 0 { if restore { "Preparing restore..." } else { "Preparing backup..." } } else if restore { "Restore Collection" } else { "Back up Collection" }).size(14.0).color(WHITE));
@@ -1817,7 +1823,7 @@ fn backup_windows(app: &mut App, ctx: &Context) {
     }
     if let Some((title, text)) = app.dialogs.ext.backup_done.clone() {
         let mut close = false;
-        kit::dialog(ctx, title).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, title).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_max_width(460.0);
             for (i, line) in text.lines().enumerate() {

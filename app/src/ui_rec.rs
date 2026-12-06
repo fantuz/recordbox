@@ -794,7 +794,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
         Stage::AskSplit => split_window(app, ctx, &mut post),
         Stage::Working => {
             if let Some(job) = &post.job {
-                kit::dialog(ctx, "recordbox").id(egui::Id::new("rec_progress")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+                kit::dialog(ctx, "recordbox").id(egui::Id::new("rec_progress")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
                     kit::apply_style(ui);
                     ui.set_width(360.0);
                     kit::message(ui, job.label);
@@ -862,7 +862,7 @@ fn quit_guard(app: &mut App, ctx: &egui::Context) {
     }
     let mut answer = None;
     let mut pts = None;
-    kit::dialog(ctx, " ").id(egui::Id::new("rec_quit")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+    kit::dialog(ctx, " ").id(egui::Id::new("rec_quit")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(egui::Order::Foreground).show(ctx, |ui| {
         kit::apply_style(ui);
         ui.set_width(360.0);
         kit::message(ui, MSG_QUIT);
@@ -947,7 +947,7 @@ fn split_window(app: &mut App, ctx: &egui::Context, post: &mut Post) {
     let lengths = rec::split_lengths(total, &post.splits);
     let mut answer: Option<bool> = None;
     let mut split_o = None;
-    kit::dialog(ctx, "recordbox").id(egui::Id::new("rec_split")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+    kit::dialog(ctx, "recordbox").id(egui::Id::new("rec_split")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         kit::apply_style(ui);
         let (r, _) = ui.allocate_exact_size(vec2(580.0 - 32.0, 400.0 - 32.0), Sense::hover());
         let o = r.min - vec2(16.0, 16.0);
@@ -1038,7 +1038,7 @@ fn tag_window(app: &mut App, ctx: &egui::Context, post: &mut Post) {
     }
     let (mut go, mut ok, mut delete) = (0i32, false, false);
     let mut pts = None;
-    kit::dialog(ctx, "recordbox").id(egui::Id::new("rec_tags")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+    kit::dialog(ctx, "recordbox").id(egui::Id::new("rec_tags")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         kit::apply_style(ui);
         let (r, _) = ui.allocate_exact_size(vec2(600.0 - 32.0, 400.0 - 32.0), Sense::hover());
         let o = r.min - vec2(16.0, 16.0);

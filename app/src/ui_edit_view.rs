@@ -1325,7 +1325,7 @@ fn modals(app: &mut App, ctx: &egui::Context) {
         ui.allocate_response(r.size(), Sense::click_and_drag());
         ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(110));
     });
-    let centre = |w: egui::Window<'static>| w.anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0)).order(egui::Order::Foreground).resizable(false);
+    let centre = |w: egui::Window<'static>| w.anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0)).order(egui::Order::Foreground).resizable(true).scroll([true, true]);
     let mut keep = Some(modal);
     match keep.take().unwrap() {
         Modal::SavePrompt(what) => {
@@ -1472,7 +1472,7 @@ fn render_dialog(app: &mut App, ctx: &egui::Context, mut dlg: RenderDlg) -> Opti
     let mut go = false;
     let mut close = false;
     let dir = render_dir(app);
-    kit::dialog(ctx, "Render Audio").anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0)).order(egui::Order::Foreground).resizable(false).show(ctx, |ui| {
+    kit::dialog(ctx, "Render Audio").anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0)).order(egui::Order::Foreground).resizable(true).scroll([true, true]).show(ctx, |ui| {
         kit::apply_style(ui);
         ui.set_min_width(520.0);
         ui.label(egui::RichText::new("Render Audio").font(kit::inter_bold(em(22.0))).color(WHITE));

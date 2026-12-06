@@ -389,7 +389,10 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
         review_style(ui);
         if write_back {
             let height = ui.available_height();
-            let max_details = (height - 185.0).min(height * 0.55).max(40.0);
+            // At narrow widths both the action bar and pager wrap. Keep
+            // enough space for those controls before giving height to paths.
+            let chrome = if ui.available_width() < 560.0 { 225.0 } else { 185.0 };
+            let max_details = (height - chrome).min(height * 0.55).max(40.0);
             egui::TopBottomPanel::top("writeback_library_details")
                 .frame(egui::Frame::NONE)
                 .resizable(true)
@@ -852,6 +855,50 @@ impl ReviewPage {
     }
 }
 
+fn preview_pager(ui: &mut Ui, selected: &mut BTreeSet<usize>, page: &mut ReviewPage) {
+    // Reserve pager space before laying out the scrolling table so the
+    // navigation and per-page controls stay reachable at small heights.
+    egui::TopBottomPanel::bottom("writeback_pager")
+        .resizable(false)
+        .frame(egui::Frame::NONE)
+        .default_height(ui.spacing().interact_size.y)
+        .show_inside(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.label("Items per page");
+                kit::combo_plain("writeback_page_size").width(54.0).selected_text(page.size.to_string()).show_ui(ui, |ui| {
+                    for size in [20, 50, 100] {
+                        if ui.selectable_label(page.size == size, size.to_string()).clicked() {
+                            page.set_size(size);
+                        }
+                    }
+                });
+                let pages = page.visible_count().div_ceil(page.size);
+                if pages > 0 {
+                    if ui.add_enabled(page.index > 0, btn("Previous")).clicked() {
+                        page.index -= 1;
+                    }
+                    ui.label(format!("Page {} of {pages}", page.index + 1));
+                    if ui.add_enabled(page.index + 1 < pages, btn("Next")).clicked() {
+                        page.index += 1;
+                    }
+                }
+                let has_eligible = page.rows().any(|i| page.links[i].is_some());
+                if ui.add_enabled(has_eligible, btn("Select eligible on this page"))
+                    .on_hover_text("Adds eligible changes on this page and their required BPM or beat-grid partners.")
+                    .clicked() {
+                    for index in page.rows() {
+                        select_row(selected, &page.links, index, true);
+                    }
+                }
+                if ui.add_enabled(!selected.is_empty(), btn("Clear selection"))
+                    .on_hover_text("Clears selected changes on every page.").clicked() {
+                    selected.clear();
+                }
+            });
+        });
+}
+
 fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: &mut ReviewPage) {
     let blocked = plan.rows.len() - page.eligible.len();
     ui.horizontal_wrapped(|ui| {
@@ -863,39 +910,7 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: 
             page.set_show_blocked(show);
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        ui.label("Items per page");
-        kit::combo_plain("writeback_page_size").width(54.0).selected_text(page.size.to_string()).show_ui(ui, |ui| {
-            for size in [20, 50, 100] {
-                if ui.selectable_label(page.size == size, size.to_string()).clicked() {
-                    page.set_size(size);
-                }
-            }
-        });
-        let pages = page.visible_count().div_ceil(page.size);
-        if pages > 0 {
-            if ui.add_enabled(page.index > 0, btn("Previous")).clicked() {
-                page.index -= 1;
-            }
-            ui.label(format!("Page {} of {pages}", page.index + 1));
-            if ui.add_enabled(page.index + 1 < pages, btn("Next")).clicked() {
-                page.index += 1;
-            }
-        }
-        let has_eligible = page.rows().any(|i| page.links[i].is_some());
-        if ui.add_enabled(has_eligible, btn("Select eligible on this page"))
-            .on_hover_text("Adds eligible changes on this page and their required BPM or beat-grid partners.")
-            .clicked() {
-            for index in page.rows() {
-                select_row(selected, &page.links, index, true);
-            }
-        }
-        if ui.add_enabled(!selected.is_empty(), btn("Clear selection"))
-            .on_hover_text("Clears selected changes on every page.").clicked() {
-            selected.clear();
-        }
-    });
+    preview_pager(ui, selected, page);
     if page.visible_count() == 0 {
         ui.label("All changes are blocked. Turn on Show blocked changes to review the reasons. Your edits stay in recordbox.");
         return;
@@ -990,6 +1005,38 @@ mod layout_tests;
 mod tests {
     use super::*;
     use egui::{Color32, Shape};
+
+    #[test]
+    fn writeback_pager_stays_visible_on_short_narrow_views() {
+        let ctx = Context::default();
+        crate::theme::apply(&ctx);
+        let mut page = ReviewPage::new(vec![Some(0); 73]);
+        page.index = 2;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 250.0));
+        let mut selected = BTreeSet::new();
+        // Repeat to include the measured height once narrow footer items wrap.
+        for frame in 0..3 {
+            let output = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    preview_pager(ui, &mut selected, &mut page);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for _ in 0..90 { ui.label("Review row"); }
+                    });
+                });
+            });
+            if frame == 2 {
+                for label in ["Items per page", "Previous", "Page 3 of 4", "Next"] {
+                    assert!(output.shapes.iter().any(|clipped| match &clipped.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                            screen.contains_rect(rect) && clipped.clip_rect.intersects(rect)
+                        }
+                        _ => false,
+                    }), "missing visible pager control: {label}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn manual_import_keeps_configured_analysis_root_and_cannot_enable_writeback_to_a_copy() {

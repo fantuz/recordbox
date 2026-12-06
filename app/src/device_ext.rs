@@ -852,7 +852,7 @@ fn import_progress(app: &mut App, ctx: &Context) {
         return;
     }
     let (done, total, device) = (job.done, job.total, job.device.clone());
-    egui::Window::new("Import To Collection").collapsible(false).resizable(false).show(ctx, |ui| {
+    egui::Window::new("Import To Collection").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
         ui.label(format!("Copying tracks from {device}"));
         ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(format!("{done} / {total}  ({} remaining)", total - done)));
     });
@@ -863,7 +863,7 @@ fn import_progress(app: &mut App, ctx: &Context) {
 
 fn confirm_windows(app: &mut App, ctx: &Context) {
     if let Some((root, ids)) = app.device_ui.confirm_delete.clone() {
-        egui::Window::new(if ids.len() == 1 { "Delete Track" } else { "Delete Tracks" }).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new(if ids.len() == 1 { "Delete Track" } else { "Delete Tracks" }).collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
             ui.label(format!("Delete {} track(s) from the device?", ids.len()));
             let mixed = app.devices.iter().find(|d| d.root == root).is_some_and(|d| d.layout == Some(usb::DeviceLayout::Mixed));
             let detail = if mixed {
@@ -884,7 +884,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
         });
     }
     if let Some(root) = app.device_ui.confirm_delete_settings.clone() {
-        egui::Window::new("Delete My Settings").collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Delete My Settings").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
             ui.label("Do you want to delete My Settings file in the device?");
             ui.horizontal(|ui| {
                 if ui.button("Yes").clicked() {
@@ -904,7 +904,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     }
     if let Some(root) = app.device_ui.auto_prompt.clone() {
         let name = app.devices.iter().find(|d| d.root == root).map(|d| d.name.clone()).unwrap_or_default();
-        egui::Window::new("Synchronization").collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Synchronization").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
             ui.label(RichText::new(name).strong());
             ui.label("The selected lists are synchronized automatically \nat each connection.");
             ui.label("Do you want to synchronize the modifications now?");

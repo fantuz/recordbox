@@ -2105,7 +2105,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     if let Some((pl, ids)) = app.ext.dup_confirm.clone() {
         let name = app.node(pl).map(|n| n.name.clone()).unwrap_or_default();
         let mut answer: Option<Option<bool>> = None;
-        kit::dialog(ctx, "Add To Playlist").id(egui::Id::new("dup_confirm")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Add To Playlist").id(egui::Id::new("dup_confirm")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(400.0);
             kit::message(ui, "There are duplicates being added to the playlist.\nWould you like to add the duplicates or skip them?");
@@ -2131,7 +2131,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     // After a manual relocate: look for the others next to it?
     if let Some(dir) = app.ext.reloc_offer.clone() {
         let mut answer = None;
-        kit::dialog(ctx, "Relocate").id(egui::Id::new("reloc_offer")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Relocate").id(egui::Id::new("reloc_offer")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(420.0);
             // The original's sentence, with this application's name.
@@ -2156,7 +2156,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     // Delete History / Clear History.
     if let Some(which) = app.ext.history_confirm {
         let mut answer = None;
-        kit::dialog(ctx, if which.is_some() { "Delete History" } else { "Clear History" }).id(egui::Id::new("history_confirm")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, if which.is_some() { "Delete History" } else { "Clear History" }).id(egui::Id::new("history_confirm")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(360.0);
             match which {
@@ -2206,17 +2206,27 @@ fn missing_file_manager(app: &mut App, ctx: &egui::Context) {
     let ids: HashSet<i64> = missing.iter().map(|t| t.id).collect();
     app.ext.missing_sel.retain(|t| ids.contains(t));
     let busy = app.relocate_rx.is_some();
-    kit::dialog(ctx, "Missing File Manager").open(&mut open).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).frame(egui::Frame::window(&ctx.style()).fill(BG2.c()).inner_margin(egui::Margin::ZERO)).show(ctx, |ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(602.0, 528.0), Sense::hover());
+    let max = (ctx.screen_rect().size() - vec2(24.0, 48.0)).max(egui::Vec2::splat(1.0));
+    let floor = vec2(300.0, 220.0);
+    kit::dialog(ctx, "Missing File Manager").open(&mut open)
+        .resizable(true).default_size(vec2(602.0, 528.0).min(max))
+        .min_size(floor.min(max)).max_size(max)
+        .scroll([max.x < floor.x, max.y < floor.y])
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .frame(egui::Frame::window(&ctx.style()).fill(BG2.c()).inner_margin(egui::Margin::ZERO)).show(ctx, |ui| {
+        let size = ui.available_size().max(floor);
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter().clone();
         p.rect_filled(r, 0.0, BG2.c());
-        let table = Rect::from_min_max(pos2(r.min.x + 4.0, r.min.y + 4.5), pos2(r.max.x - 4.0, r.min.y + 453.5));
+        let narrow = r.width() < 500.0;
+        let count_y = r.max.y - if narrow { 87.0 } else { 55.0 };
+        let table = Rect::from_min_max(pos2(r.min.x + 4.0, r.min.y + 4.5), pos2(r.max.x - 4.0, count_y - 19.5));
         p.rect_filled(table, 0.0, BG);
         let font = rb(MFM_FONT);
         let loc_w = missing.iter().map(|t| p.layout_no_wrap(t.path.clone(), font.clone(), WHITE.c()).size().x).fold(0.0, f32::max);
         let content_w = (360.0 + loc_w + 16.0).max(table.width());
         let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(table).id_salt("mfm_table"));
-        tui.set_clip_rect(table);
+        tui.set_clip_rect(table.intersect(ui.clip_rect()));
         crate::ui_browser_ext::bar_style(&mut tui);
         tui.spacing_mut().scroll.bar_width = 4.0;
         tui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -2292,16 +2302,21 @@ fn missing_file_manager(app: &mut App, ctx: &egui::Context) {
         bg.context_menu(|ui| search_folders_menu(app, ui));
         // Count, and what is going on.
         let n = missing.len();
-        p.text(pos2(r.max.x - 15.5, r.min.y + 473.0), Align2::RIGHT_CENTER, format!("{n} Track{}", if n == 1 { "" } else { "s" }), font.clone(), gy(0xDCDCDC));
+        p.text(pos2(r.max.x - 15.5, count_y), Align2::RIGHT_CENTER, format!("{n} Track{}", if n == 1 { "" } else { "s" }), font.clone(), gy(0xDCDCDC));
         if busy {
-            p.text(pos2(r.min.x + 15.0, r.min.y + 473.0), Align2::LEFT_CENTER, "Searching…", font.clone(), DIM.c());
+            p.text(pos2(r.min.x + 15.0, count_y), Align2::LEFT_CENTER, "Searching…", font.clone(), DIM.c());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
         let picked: Vec<i64> = missing.iter().map(|t| t.id).filter(|t| app.ext.missing_sel.contains(t)).collect();
         let all: Vec<i64> = missing.iter().map(|t| t.id).collect();
         let target = if picked.is_empty() { all } else { picked.clone() };
-        for (k, (label, x)) in [("Auto Relocate", 15.0), ("Relocate", 138.5), ("Review cleanup…", 262.5), ("OK", 474.5)].into_iter().enumerate() {
-            let br = Rect::from_min_size(pos2(r.min.x + x, r.min.y + 489.0), vec2(108.5, 28.0));
+        for (k, label) in ["Auto Relocate", "Relocate", "Review cleanup…", "OK"].into_iter().enumerate() {
+            let (x, y) = if narrow {
+                (r.min.x + 15.0 + (k % 2) as f32 * 123.5, count_y + 16.0 + (k / 2) as f32 * 32.0)
+            } else {
+                ([r.min.x + 15.0, r.min.x + 138.5, r.min.x + 262.5, r.max.x - 127.5][k], count_y + 16.0)
+            };
+            let br = Rect::from_min_size(pos2(x, y), vec2(108.5, 28.0));
             let enabled = match k {
                 0 => !target.is_empty() && !busy,
                 1 => picked.len() == 1,
