@@ -5,7 +5,7 @@
 //! MIDI port or the app: `midi.rs` does that.
 
 use crate::midi_csv::{entries, CsvFile, Entry, Kind, Opts, Row};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// The name rekordbox gives a code whose factory function was taken away (it stays switched
 /// off, and the code may be given to something else).
@@ -317,6 +317,8 @@ pub struct MidiMap {
     table: Vec<Slot>,
     /// `Parameter` rows by name (MidiOutInterval, JogIndicatorInterval ...): their `Value`.
     pub params: HashMap<String, i32>,
+    /// Keep the user layer separately: factory parameters are not part of an export.
+    user_params: BTreeMap<String, Row>,
     pub family: PadFamily,
     /// JogTimestamp counts waiting for their position message, by deck.
     stamp: [Option<JogTimestamp>; 4],
@@ -347,7 +349,7 @@ impl MidiMap {
         let hercules = crate::midi::hercules::Model::from_profile(profile);
         let mixtrack_pro_fx = profile == Some(crate::midi_csv::TrialProfile::MixtrackProFx);
         let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
-        MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
+        MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), user_params: BTreeMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
                   ddj_rx, rx3, hercules, mixtrack_pro_fx, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
     }
 
@@ -377,6 +379,7 @@ impl MidiMap {
     pub fn add_row(&mut self, row: &Row, user: bool, overlay: bool) {
         if row.kind == Kind::Parameter {
             self.params.insert(row.name.clone(), row.opts.value);
+            if user { self.user_params.insert(row.name.clone(), row.clone()); }
             return;
         }
         let (ins, outs) = entries(row, user);
@@ -824,7 +827,12 @@ impl MidiMap {
     /// The user's part of the mapping as rekordbox saves it.
     pub fn save_text(&self) -> String {
         let ins: Vec<Entry> = self.live_inputs().map(|i| i.e.clone()).collect();
-        crate::midi_csv::save_delta(&self.device, &ins, &self.outputs)
+        let mut csv = crate::midi_csv::save_delta(&self.device, &ins, &self.outputs);
+        for row in self.user_params.values() {
+            csv.push_str(&row.line());
+            csv.push_str("\r\n");
+        }
+        csv
     }
 }
 
@@ -1986,6 +1994,32 @@ mod tests {
             jog.rotate(delta, t_ms, false);
             assert!(jog.window.len() <= 8, "expired timestamps survived a clock rollover");
         }
+    }
+
+    #[test]
+    fn user_parameter_overrides_survive_export_without_copying_factory_settings() {
+        let make = |name, value, comment| Row::new(
+            name, "", Kind::Parameter, [None; 5], [None; 5], Opts { value, ..Opts::default() }, comment,
+        ).line();
+        let factory = format!("@file,1,Test Device\r\n{}\r\n{}\r\n",
+            make("MidiOutInterval", 2, "factory"),
+            make("FactoryOnly", 30, "not a user override"),
+        );
+        let user = format!("@file,1,Test Device\r\n{}\r\n{}\r\n{}\r\n",
+            make("MidiOutInterval", 4, "older setting"),
+            make("MidiOutInterval", 9, "USB timing"),
+            make("JogIndicatorInterval", 25, "calibrated refresh"),
+        );
+        let map = MidiMap::load("Test Device", Some(factory.as_bytes()), Some(user.as_bytes())).unwrap();
+        assert_eq!(map.out_interval_ms(), 9);
+        let exported = map.save_text();
+        crate::midi_csv::validate_export("Test Device", exported.as_bytes()).unwrap();
+        assert!(!exported.contains("FactoryOnly") && !exported.contains("older setting"));
+        assert_eq!(exported.matches("MidiOutInterval").count(), 1);
+        assert!(exported.contains("USB timing"));
+        let restored = MidiMap::load("Test Device", Some(factory.as_bytes()), Some(exported.as_bytes())).unwrap();
+        assert_eq!(restored.params, map.params);
+        assert_eq!(restored.save_text(), exported);
     }
 
     #[test]

@@ -6,9 +6,10 @@ use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,53 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const MEMORY_INTERVAL: Duration = Duration::from_secs(60);
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
-static PENDING_INFO: OnceLock<SyncSender<String>> = OnceLock::new();
+static PENDING_INFO: OnceLock<PendingInfo> = OnceLock::new();
+
+struct PendingInfo {
+    sender: SyncSender<String>,
+    lost: AtomicU64,
+}
+
+impl PendingInfo {
+    fn new(sender: SyncSender<String>) -> Self {
+        Self { sender, lost: AtomicU64::new(0) }
+    }
+
+    fn count_loss(&self, count: u64) {
+        let _ = self.lost.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
+            Some(lost.saturating_add(count))
+        });
+    }
+
+    fn send(&self, message: String) {
+        // Bound retained bytes as well as entry count without waiting on disk.
+        const TRUNCATED: &str = " [truncated]";
+        let message = if message.len() > MAX_MESSAGE_BYTES || message.capacity() > MAX_MESSAGE_BYTES {
+            if message.len() > MAX_MESSAGE_BYTES {
+                let end = message.floor_char_boundary(MAX_MESSAGE_BYTES - TRUNCATED.len());
+                format!("{}{TRUNCATED}", &message[..end])
+            } else {
+                message.as_str().to_owned()
+            }
+        } else {
+            message
+        };
+        if matches!(self.sender.try_send(message), Err(TrySendError::Full(_))) {
+            self.count_loss(1);
+        }
+    }
+
+    fn report(&self, log: &mut Log) {
+        let lost = self.lost.swap(0, Ordering::Relaxed);
+        if lost != 0 && !log.write("WARN", &format!(
+            "App log queue was full; dropped {lost} diagnostic {}",
+            if lost == 1 { "entry" } else { "entries" },
+        )) {
+            // Disk/rotation failure must not erase the queue-loss count.
+            self.count_loss(lost);
+        }
+    }
+}
 
 #[cfg(windows)]
 static COMMIT_WARNING: AtomicBool = AtomicBool::new(false);
@@ -45,7 +92,7 @@ impl Log {
         Ok(Self { dir: dir.to_path_buf(), file, size, synced: Instant::now(), dirty: false, dropped: 0 })
     }
 
-    fn write(&mut self, level: &str, message: &str) {
+    fn write(&mut self, level: &str, message: &str) -> bool {
         let end = message.floor_char_boundary(MAX_MESSAGE_BYTES.min(message.len()));
         // Preserve panic backtraces, but never let one unusually large message overrun a file.
         let suffix = if end < message.len() { " [truncated]" } else { "" };
@@ -64,24 +111,26 @@ impl Log {
             if let Err(error) = self.rotate() {
                 if self.dropped == 0 { eprintln!("Could not rotate the app log: {error}"); }
                 self.dropped = self.dropped.saturating_add(1);
-                return;
+                return false;
             }
             if self.size.saturating_add(needed as u64) > MAX_BYTES {
                 self.dropped = self.dropped.saturating_add(1);
-                return;
+                return false;
             }
         }
         if let Some(summary) = recovery.as_ref() {
             if !self.append(summary) {
                 self.dropped = self.dropped.saturating_add(1);
-                return;
+                return false;
             }
             self.dropped = 0;
         }
-        if !self.append(&line) { self.dropped = self.dropped.saturating_add(1); }
+        let written = self.append(&line);
+        if !written { self.dropped = self.dropped.saturating_add(1); }
         if level != "INFO" || self.synced.elapsed() >= SYNC_INTERVAL {
             let _ = self.sync();
         }
+        written
     }
 
     fn append(&mut self, line: &str) -> bool {
@@ -176,6 +225,7 @@ pub fn init(data: &Path) {
                 #[cfg(windows)]
                 check_system_commit(&mut commit, &mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
+                    if let Some(pending) = PENDING_INFO.get() { pending.report(&mut log); }
                     let _ = log.sync();
                 }
                 next_sync = Instant::now() + SYNC_INTERVAL;
@@ -190,7 +240,7 @@ pub fn init(data: &Path) {
     });
     match started {
         Ok(_) => {
-            let _ = PENDING_INFO.set(send);
+            let _ = PENDING_INFO.set(PendingInfo::new(send));
         }
         Err(error) => eprintln!("Could not start the app log: {error}"),
     }
@@ -198,8 +248,8 @@ pub fn init(data: &Path) {
 
 /// Record a UI transition through the log worker without waiting for disk or space in the queue.
 pub fn try_info(message: String) {
-    if let Some(send) = PENDING_INFO.get() {
-        let _ = send.try_send(message);
+    if let Some(pending) = PENDING_INFO.get() {
+        pending.send(message);
     }
 }
 
@@ -510,6 +560,49 @@ mod tests {
         assert!(std::fs::read_to_string(dir.path().join(Log::name(1)))
             .unwrap()
             .ends_with(" INFO first\n"));
+    }
+
+    #[test]
+    fn full_info_queue_is_counted_without_blocking_or_repeating_the_report() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let pending = PendingInfo::new(tx);
+        pending.send("first".to_owned());
+        pending.send("missed one".to_owned());
+        pending.send("missed two".to_owned());
+        assert_eq!(rx.try_recv().unwrap(), "first");
+        assert!(rx.try_recv().is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        pending.report(&mut log);
+        pending.report(&mut log);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(contents.matches("queue was full; dropped 2 diagnostic entries").count(), 1);
+        assert!(!log.dirty, "the overflow warning is synced");
+    }
+
+    #[test]
+    fn queue_loss_is_retried_after_rotation_unblocks_and_payloads_remain_bounded() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let pending = PendingInfo::new(tx);
+        pending.send("🎵".repeat(MAX_MESSAGE_BYTES));
+        pending.send("missed".into());
+        let message = rx.try_recv().unwrap();
+        assert!(message.len() <= MAX_MESSAGE_BYTES && message.ends_with(" [truncated]"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        log.size = MAX_BYTES;
+        let conflict = dir.path().join(Log::name(KEEP - 1));
+        std::fs::create_dir(&conflict).unwrap();
+        pending.report(&mut log);
+        assert_eq!(pending.lost.load(Ordering::Relaxed), 1);
+
+        std::fs::remove_dir(conflict).unwrap();
+        pending.report(&mut log);
+        assert_eq!(pending.lost.load(Ordering::Relaxed), 0);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(contents.contains("queue was full; dropped 1 diagnostic entry"));
     }
 
     #[test]

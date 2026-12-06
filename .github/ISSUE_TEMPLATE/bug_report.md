@@ -20,4 +20,4 @@ labels: bug
 
 **App log**
 
-Attach `recordbox.log` from **Help → Open the App Log Folder** (or the `logs` folder in recordbox's data folder: `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS, `~/.local/share/Recordbox` on Linux). It holds no file paths or track titles.
+Attach `recordbox.log` from **Help → Open the App Log Folder** (or the `logs` folder in recordbox's data folder: `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS, `~/.local/share/Recordbox` on Linux). Routine deck events use track IDs, but device details, file errors or panic messages can include personal information. Review and redact the log before sharing it, or attach just the relevant lines.
