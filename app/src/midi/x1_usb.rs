@@ -562,6 +562,16 @@ fn mapped_device() -> Result<Arc<Device>> {
     Ok(Device::mapped(NAME, INPUT_ID.into(), map, false, Some(MappingSource::default())))
 }
 
+fn run_lamp_output(device: &Device, lamps: &Mutex<Lamps>) {
+    device.run_output_with_pacing(
+        |packet| {
+            lamps.lock().apply(*packet);
+            Ok(())
+        },
+        |_| {},
+    );
+}
+
 fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
     usb.command(&AUTO_MSG)?;
     let device = mapped_device()?;
@@ -575,10 +585,9 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
         let lamps = lamps.clone();
         std::thread::Builder::new().name("x1-usb lamps".into()).spawn(move || {
             crate::live_env::raise_control_priority();
-            device.run_output(|packet| {
-                lamps.lock().apply(*packet);
-                Ok(())
-            });
+            // These are in-memory updates; the USB loop sends the latest changed
+            // frame. Wire-MIDI pacing here would delay lamps within that frame.
+            run_lamp_output(&device, &lamps);
             device.output_closed();
         })
     };
@@ -930,6 +939,45 @@ mod tests {
         let frame = lamps.take_frame().expect("the modes changed");
         assert_eq!(frame[1 + 23], DIM);
         assert_eq!(frame[1 + HOTCUE_LAMP], DIM);
+    }
+
+    #[test]
+    fn lamp_output_drains_through_the_production_frame_sink() {
+        let device = mapped_device().unwrap();
+        device.seed_output(ports::Endpoint { name: NAME.into(), id: INPUT_ID.into() });
+        let dark = [NORMAL, A_PLAY, 0];
+        {
+            let mut out = device.out.lock();
+            out.queue = Default::default();
+            out.queue.push([NORMAL, A_PLAY, 127], 0);
+        }
+        let lamps = Mutex::new(Lamps::default());
+        let worker_device = device.clone();
+        std::thread::scope(|scope| {
+            let lamps = &lamps;
+            scope.spawn(move || run_lamp_output(&worker_device, lamps));
+            let start = Instant::now();
+            loop {
+                if let Some(frame) = lamps.lock().take_frame() {
+                    if frame[1 + lamp(A_PLAY).unwrap()] == BRIGHT {
+                        break;
+                    }
+                }
+                if start.elapsed() >= Duration::from_secs(3) {
+                    device.alive.store(false, Relaxed);
+                    let _out = device.out.lock();
+                    device.out_cv.notify_all();
+                    panic!("lamp worker never processed the queued packet");
+                }
+                std::thread::yield_now();
+            }
+            let mut out = device.out.lock();
+            out.clear_on_close.clear();
+            out.clear_on_close.insert(0, (dark, None));
+            device.alive.store(false, Relaxed);
+            device.out_cv.notify_all();
+        });
+        assert_eq!(lamps.lock().take_frame().unwrap()[1 + lamp(A_PLAY).unwrap()], DIM);
     }
 
     #[test]

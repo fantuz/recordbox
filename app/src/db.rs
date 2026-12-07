@@ -621,11 +621,12 @@ impl Db {
     }
 
     pub fn track_by_path_checked(&self, path: &str) -> rusqlite::Result<Option<i64>> {
-        self.conn.query_row("SELECT id FROM tracks WHERE path=?1", [path], |r| r.get(0)).optional()
+        self.conn.prepare_cached("SELECT id FROM tracks WHERE path=?1")?.query_row([path], |r| r.get(0)).optional()
     }
 
     pub fn track_at_path(&self, path: &str) -> rusqlite::Result<Option<Track>> {
-        self.conn.query_row(&format!("SELECT {TRACK_COLS} FROM tracks WHERE path=?1"), [path], Self::row_to_track).optional()
+        self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE path=?1"))?
+            .query_row([path], Self::row_to_track).optional()
     }
 
     pub fn set_track_path(&self, id: i64, path: &str) -> Result<()> {
@@ -638,23 +639,20 @@ impl Db {
     pub fn insert_track(&self, t: &Track) -> Result<i64> {
         // Allocate inside the INSERT so concurrent importers cannot choose the same ID.
         // Only a legacy ID at SQLite's exact ceiling requires checking for a free gap.
-        self.conn.execute(
-            "WITH RECURSIVE ceiling(n) AS (SELECT max(coalesce((SELECT max(id) FROM tracks),0),
+        self.conn.prepare_cached("WITH RECURSIVE ceiling(n) AS (SELECT max(coalesce((SELECT max(id) FROM tracks),0),
                                                       coalesce((SELECT max(id) FROM retired_track_ids),0))),
              candidates(id) AS (SELECT CASE n WHEN 9223372036854775807 THEN 1+(random() & 0x3fffffffffffffff) ELSE n+1 END FROM ceiling
                                 UNION ALL SELECT CASE id WHEN 9223372036854775807 THEN 1 ELSE id+1 END FROM candidates)
              INSERT INTO tracks(path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text,id)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,
                     (SELECT id FROM candidates WHERE NOT EXISTS(SELECT 1 FROM tracks t WHERE t.id=candidates.id)
-                       AND NOT EXISTS(SELECT 1 FROM retired_track_ids r WHERE r.id=candidates.id) LIMIT 1))",
-            params![
+                       AND NOT EXISTS(SELECT 1 FROM retired_track_ids r WHERE r.id=candidates.id) LIMIT 1))")?.execute(params![
                 t.path, t.title, t.artist, t.album, t.album_artist, t.genre, t.label, t.remixer, t.original_artist, t.composer,
                 t.lyricist, t.mix_name, t.comment, t.grouping, t.message, t.year, t.track_no, t.disc_no, t.release_date,
                 t.duration, t.sample_rate, t.bitrate, t.bit_depth, t.file_size as i64, t.file_type, t.bpm, t.key, t.rating,
                 t.color, t.date_added, t.date_created, t.play_count, t.analyzed, t.grid_locked as i64,
                 t.autoload_hotcue as i64, t.gain_db, t.artwork, t.raw_samples as i64, t.key_manual as i64, t.key_text
-            ],
-        )?;
+            ])?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -674,21 +672,18 @@ impl Db {
     }
 
     pub fn protect_imported_track(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM direct_file_imports WHERE track_id=?1", [id])?;
+        self.conn.prepare_cached("DELETE FROM direct_file_imports WHERE track_id=?1")?.execute([id])?;
         Ok(())
     }
 
     pub fn update_track(&self, t: &Track) -> Result<()> {
-        self.conn.execute(
-            "UPDATE tracks SET title=?2,artist=?3,album=?4,album_artist=?5,genre=?6,label=?7,remixer=?8,original_artist=?9,composer=?10,lyricist=?11,mix_name=?12,comment=?13,grouping=?14,message=?15,year=?16,track_no=?17,disc_no=?18,release_date=?19,duration=?20,sample_rate=?21,bitrate=?22,bit_depth=?23,file_size=?24,file_type=?25,bpm=?26,key=?27,rating=?28,color=?29,date_added=?30,date_created=?31,play_count=?32,analyzed=?33,grid_locked=?34,autoload_hotcue=?35,gain_db=?36,artwork=?37,path=?38,raw_samples=?39,key_manual=?40,key_text=?41 WHERE id=?1",
-            params![
+        self.conn.prepare_cached("UPDATE tracks SET title=?2,artist=?3,album=?4,album_artist=?5,genre=?6,label=?7,remixer=?8,original_artist=?9,composer=?10,lyricist=?11,mix_name=?12,comment=?13,grouping=?14,message=?15,year=?16,track_no=?17,disc_no=?18,release_date=?19,duration=?20,sample_rate=?21,bitrate=?22,bit_depth=?23,file_size=?24,file_type=?25,bpm=?26,key=?27,rating=?28,color=?29,date_added=?30,date_created=?31,play_count=?32,analyzed=?33,grid_locked=?34,autoload_hotcue=?35,gain_db=?36,artwork=?37,path=?38,raw_samples=?39,key_manual=?40,key_text=?41 WHERE id=?1")?.execute(params![
                 t.id, t.title, t.artist, t.album, t.album_artist, t.genre, t.label, t.remixer, t.original_artist, t.composer,
                 t.lyricist, t.mix_name, t.comment, t.grouping, t.message, t.year, t.track_no, t.disc_no, t.release_date,
                 t.duration, t.sample_rate, t.bitrate, t.bit_depth, t.file_size as i64, t.file_type, t.bpm, t.key, t.rating,
                 t.color, t.date_added, t.date_created, t.play_count, t.analyzed, t.grid_locked as i64,
                 t.autoload_hotcue as i64, t.gain_db, t.artwork, t.path, t.raw_samples as i64, t.key_manual as i64, t.key_text
-            ],
-        )?;
+            ])?;
         Ok(())
     }
 
@@ -877,7 +872,7 @@ impl Db {
 
     // ---- cues
     pub fn cues(&self, track: i64) -> Result<Vec<Cue>> {
-        let mut st = self.conn.prepare("SELECT id,track_id,kind,slot,start,end_,color,comment,active_loop FROM cues WHERE track_id=?1 ORDER BY kind, slot, start")?;
+        let mut st = self.conn.prepare_cached("SELECT id,track_id,kind,slot,start,end_,color,comment,active_loop FROM cues WHERE track_id=?1 ORDER BY kind, slot, start")?;
         let v = st
             .query_map([track], |r| {
                 Ok(Cue {
@@ -917,17 +912,11 @@ impl Db {
     pub fn save_cue(&self, c: &Cue) -> Result<i64> {
         let kind = if c.kind == CueKind::Hot { 1 } else { 0 };
         if c.id > 0 {
-            let updated = self.conn.execute(
-                "UPDATE cues SET kind=?2,slot=?3,start=?4,end_=?5,color=?6,comment=?7,active_loop=?8 WHERE id=?1 AND track_id=?9",
-                params![c.id, kind, c.slot, c.start, c.end, c.color, c.comment, c.active_loop as i64, c.track_id],
-            )?;
+            let updated = self.conn.prepare_cached("UPDATE cues SET kind=?2,slot=?3,start=?4,end_=?5,color=?6,comment=?7,active_loop=?8 WHERE id=?1 AND track_id=?9")?.execute(params![c.id, kind, c.slot, c.start, c.end, c.color, c.comment, c.active_loop as i64, c.track_id])?;
             anyhow::ensure!(updated == 1, "The cue edit was not saved");
             Ok(c.id)
         } else {
-            let inserted = self.conn.execute(
-                "INSERT INTO cues(track_id,kind,slot,start,end_,color,comment,active_loop) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![c.track_id, kind, c.slot, c.start, c.end, c.color, c.comment, c.active_loop as i64],
-            )?;
+            let inserted = self.conn.prepare_cached("INSERT INTO cues(track_id,kind,slot,start,end_,color,comment,active_loop) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?.execute(params![c.track_id, kind, c.slot, c.start, c.end, c.color, c.comment, c.active_loop as i64])?;
             anyhow::ensure!(inserted == 1, "The cue was not added");
             Ok(self.conn.last_insert_rowid())
         }
@@ -957,7 +946,7 @@ impl Db {
     }
     pub fn replace_cues(&self, track: i64, cues: &[Cue]) -> Result<()> {
         atomic_edit(&self.conn, || {
-            self.conn.execute("DELETE FROM cues WHERE track_id=?1", [track])?;
+            self.conn.prepare_cached("DELETE FROM cues WHERE track_id=?1")?.execute([track])?;
             for c in cues {
                 let mut c = c.clone();
                 c.id = 0;
@@ -984,7 +973,7 @@ impl Db {
         self.grid_checked(track).ok().flatten()
     }
     pub fn grid_checked(&self, track: i64) -> Result<Option<BeatGrid>> {
-        let s: Option<String> = self.conn.query_row("SELECT json FROM grids WHERE track_id=?1", [track], |r| r.get(0)).optional()?;
+        let s: Option<String> = self.conn.prepare_cached("SELECT json FROM grids WHERE track_id=?1")?.query_row([track], |r| r.get(0)).optional()?;
         Ok(s.map(|s| serde_json::from_str(&s)).transpose()?)
     }
     /// Validate only the selected grids. A damaged or empty grid still needs analysis.
@@ -1036,7 +1025,7 @@ impl Db {
         Ok(missing)
     }
     pub fn save_grid(&self, track: i64, g: &BeatGrid) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO grids(track_id,json) VALUES(?1,?2)", params![track, serde_json::to_string(g)?])?;
+        self.conn.prepare_cached("INSERT OR REPLACE INTO grids(track_id,json) VALUES(?1,?2)")?.execute(params![track, serde_json::to_string(g)?])?;
         Ok(())
     }
     /// Check for earlier analysis without reading a track-sized waveform blob.
@@ -1238,9 +1227,9 @@ impl Db {
     }
     pub fn set_track_tag(&self, track: i64, tag: i64, on: bool) -> Result<()> {
         if on {
-            self.conn.execute("INSERT OR IGNORE INTO track_tags(track_id,tag_id) VALUES(?1,?2)", params![track, tag])?;
+            self.conn.prepare_cached("INSERT OR IGNORE INTO track_tags(track_id,tag_id) VALUES(?1,?2)")?.execute(params![track, tag])?;
         } else {
-            self.conn.execute("DELETE FROM track_tags WHERE track_id=?1 AND tag_id=?2", params![track, tag])?;
+            self.conn.prepare_cached("DELETE FROM track_tags WHERE track_id=?1 AND tag_id=?2")?.execute(params![track, tag])?;
         }
         Ok(())
     }
@@ -1280,6 +1269,35 @@ mod sqlcipher_tests;
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn cached_sync_statements_keep_each_tracks_bindings_separate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let tag = db.add_mytag(0, "Sync Test")?;
+        let cases = [("alpha.mp3", "Alpha", 1.25), ("beta.mp3", "Beta", 3.5)];
+        let mut ids = Vec::new();
+        for (path, title, cue_at) in cases {
+            let id = db.insert_track(&Track { path: path.into(), ..Default::default() })?;
+            let mut track = db.track_at_path(path)?.unwrap();
+            assert_eq!(id, track.id);
+            track.title = title.into();
+            db.update_track(&track)?;
+            db.set_track_tag(id, tag, true)?;
+            db.replace_cues(id, &[Cue { id: 0, track_id: id, kind: CueKind::Memory, slot: -1, start: cue_at,
+                end: None, color: 0, comment: String::new(), active_loop: false }])?;
+            ids.push(id);
+        }
+        db.set_track_tag(ids[0], tag, false)?;
+        for ((path, title, cue_at), id) in cases.into_iter().zip(ids.iter().copied()) {
+            assert_eq!(db.track_at_path(path)?.unwrap().title, title);
+            assert_eq!(db.cues(id)?[0].start, cue_at);
+        }
+        let tags = db.track_tags()?;
+        assert!(!tags.contains_key(&ids[0]));
+        assert!(tags[&ids[1]].contains(&tag));
+        Ok(())
+    }
 
     #[test]
     fn failed_playlist_commit_leaves_no_open_transaction() -> Result<()> {

@@ -1121,6 +1121,7 @@ pub struct Device {
     opus_layers: [AtomicU8; 2],
     in_conn: Mutex<Option<midir::MidiInputConnection<()>>>,
     pub received: AtomicU64,
+    panic_log_after_ms: AtomicU64,
     pub sent: AtomicU64,
 }
 
@@ -1184,6 +1185,7 @@ impl Device {
             opus_layers: [AtomicU8::new(1), AtomicU8::new(2)],
             in_conn: Mutex::new(None),
             received: AtomicU64::new(0),
+            panic_log_after_ms: AtomicU64::new(0),
             sent: AtomicU64::new(0),
         });
         dev.reindex();
@@ -1450,8 +1452,16 @@ impl Device {
         }
     }
 
-    /// The output thread: one message per `MidiOutInterval`, and the 50 ms blink tick.
-    fn run_output(&self, mut send: impl FnMut(&[u8; 3]) -> Result<(), midir::SendError>) {
+    /// Wire MIDI output: one message per `MidiOutInterval`, and the 50 ms blink tick.
+    fn run_output(&self, send: impl FnMut(&[u8; 3]) -> Result<(), midir::SendError>) {
+        self.run_output_with_pacing(send, std::thread::sleep);
+    }
+
+    fn run_output_with_pacing(
+        &self,
+        mut send: impl FnMut(&[u8; 3]) -> Result<(), midir::SendError>,
+        mut pace: impl FnMut(Duration),
+    ) {
         let tick = Duration::from_millis(50);
         let mut next_tick = Instant::now() + tick;
         loop {
@@ -1465,7 +1475,7 @@ impl Device {
                     for packet in std::iter::once(first).chain(second) {
                         if send(&packet).is_err() { return; }
                         self.sent.fetch_add(1, Relaxed);
-                        std::thread::sleep(Duration::from_millis(self.interval_ms.load(Relaxed).clamp(1, 16)));
+                        pace(Duration::from_millis(self.interval_ms.load(Relaxed).clamp(1, 16)));
                     }
                 }
                 return;
@@ -1496,7 +1506,7 @@ impl Device {
                         }
                         self.sent.fetch_add(1, Relaxed);
                         trace::record(|| format!("OUT [{}] {:02X} {:02X} {:02X}", self.name, msg[0], msg[1], msg[2]));
-                        std::thread::sleep(Duration::from_millis(self.interval_ms.load(Relaxed).clamp(1, 16)));
+                        pace(Duration::from_millis(self.interval_ms.load(Relaxed).clamp(1, 16)));
                     }
                 }
                 None if out.blinking.is_empty() => {
@@ -2011,9 +2021,12 @@ impl Hub {
     /// the message is dropped, the panic counted and logged, and the controller keeps
     /// working. parking_lot locks are released by the unwind and are not poisoned.
     pub(crate) fn contained(&self, dev: &Device, work: impl FnOnce()) {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        if crate::applog::catch_controller_panic(work) {
             CONTROLLER_PANICS.fetch_add(1, Relaxed);
-            crate::applog::error(format!("controller {}: a message caused an internal error and was dropped; the controller keeps working", dev.name));
+            let now = self.born.elapsed().as_millis().min((u64::MAX - 5_000) as u128) as u64;
+            if allow_controller_panic_log(&dev.panic_log_after_ms, now) {
+                crate::applog::try_info(format!("controller {}: dropped a message after an internal error; the controller keeps working", dev.name));
+            }
         }
     }
 
@@ -3045,6 +3058,13 @@ fn direct_requested() -> bool {
         return true;
     }
     false
+}
+
+// Count every fault, but log at most once every five seconds per device.
+fn allow_controller_panic_log(next: &AtomicU64, now: u64) -> bool {
+    next.fetch_update(Relaxed, Relaxed, |after| {
+        (now >= after).then(|| now.saturating_add(5_000))
+    }).is_ok()
 }
 
 /// Deliver controller events and refresh their feedback once per frame.
@@ -4940,6 +4960,16 @@ mod tests {
         assert_eq!(std::fs::read(local_path).unwrap(), saved_empty);
         assert_eq!(std::fs::read_to_string(factory_path).unwrap(), csv(0x9010));
         assert_eq!(std::fs::read_to_string(native_path).unwrap(), csv(0x9011));
+    }
+
+    #[test]
+    fn controller_panic_logging_is_bounded_per_device() {
+        let first = AtomicU64::new(0);
+        let second = AtomicU64::new(0);
+        assert!(allow_controller_panic_log(&first, 0));
+        assert!(!allow_controller_panic_log(&first, 4_999));
+        assert!(allow_controller_panic_log(&second, 4_999));
+        assert!(allow_controller_panic_log(&first, 5_000));
     }
 
     #[test]

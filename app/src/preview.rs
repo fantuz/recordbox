@@ -4,7 +4,10 @@
 
 use crate::audio::Decoded;
 use parking_lot::Mutex;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
+};
 
 #[derive(Default)]
 pub struct PvState {
@@ -46,6 +49,7 @@ impl OutputPairs {
 pub struct Preview {
     pub state: Arc<Mutex<PvState>>,
     stream: Option<cpal::Stream>,
+    signals: Option<Arc<StreamSignals>>,
     device: Option<String>,
     pairs: OutputPairs,
     pub error: Option<String>,
@@ -53,7 +57,7 @@ pub struct Preview {
 
 impl Default for Preview {
     fn default() -> Self {
-        Preview { state: Arc::new(Mutex::new(PvState { volume: 1.0, gain: 1.0, ..Default::default() })), stream: None, device: None, pairs: OutputPairs::default(), error: None }
+        Preview { state: Arc::new(Mutex::new(PvState { volume: 1.0, gain: 1.0, ..Default::default() })), stream: None, signals: None, device: None, pairs: OutputPairs::default(), error: None }
     }
 }
 
@@ -64,7 +68,7 @@ fn render(st: &mut PvState, out: &mut [f32], channels: usize, rate: u32, first: 
     if !st.playing || first >= channels || (channels > 1 && first + 1 >= channels) {
         return;
     }
-    let Some(a) = st.audio.clone() else { return };
+    let Some(a) = &st.audio else { return };
     let frames = a.frames();
     let step = a.sr as f64 / rate.max(1) as f64;
     let g = st.gain * st.volume;
@@ -88,6 +92,33 @@ fn render(st: &mut PvState, out: &mut [f32], channels: usize, rate: u32, first: 
     }
 }
 
+/// One stream owns these flags. An error from a retiring stream cannot stop its replacement.
+#[derive(Default)]
+struct StreamSignals {
+    failed: AtomicBool,
+    contention: AtomicU64,
+}
+
+static PREVIEW_PANICS: AtomicU64 = AtomicU64::new(0);
+
+fn render_output(state: &Mutex<PvState>, signals: &StreamSignals, out: &mut [f32], channels: usize, rate: u32, first: usize) {
+    if signals.failed.load(Acquire) {
+        out.fill(0.0);
+    } else if let Some(mut st) = state.try_lock() {
+        render(&mut st, out, channels, rate, first);
+    } else {
+        signals.contention.fetch_add(1, Relaxed);
+        out.fill(0.0); // Preserve position, and never wait for the preview UI/decoder.
+    }
+}
+
+fn report_output_error(signals: &StreamSignals, kind: cpal::ErrorKind) {
+    // Underruns, a followed default change, and denied priority leave the preview running.
+    if !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied) {
+        signals.failed.store(true, Release);
+    }
+}
+
 impl Preview {
     pub fn stop_if_output_changed(&mut self, device: Option<&str>, pairs: OutputPairs) {
         if self.stream.is_some() && (self.device.as_deref() != device || self.pairs != pairs) {
@@ -97,21 +128,24 @@ impl Preview {
 
     fn ensure_stream(&mut self, device: Option<&str>, pairs: OutputPairs) {
         self.stop_if_output_changed(device, pairs);
+        self.retire_failed_output();
         if self.stream.is_some() {
             return;
         }
         self.device = device.map(str::to_owned);
         self.pairs = pairs;
-        match Self::open(self.state.clone(), device, pairs) {
+        let signals = Arc::new(StreamSignals::default());
+        match Self::open(self.state.clone(), signals.clone(), device, pairs) {
             Ok(s) => {
                 self.stream = Some(s);
+                self.signals = Some(signals);
                 self.error = None;
             }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
 
-    fn open(state: Arc<Mutex<PvState>>, device: Option<&str>, pairs: OutputPairs) -> anyhow::Result<cpal::Stream> {
+    fn open(state: Arc<Mutex<PvState>>, signals: Arc<StreamSignals>, device: Option<&str>, pairs: OutputPairs) -> anyhow::Result<cpal::Stream> {
         use cpal::traits::{HostTrait, StreamTrait};
         let dev = match device {
             Some(name) => crate::audio::Player::find_device(name, std::time::Duration::from_secs(3))
@@ -122,34 +156,17 @@ impl Preview {
         let rate = config.sample_rate;
         let channels = usize::from(config.channels);
         let first = pairs.first(channels)?;
-        let error_state = state.clone();
+        let errors = signals.clone();
         let stream = crate::audio::build_output_stream(&dev, &config, cfg.sample_format(),
-            move |out| render(&mut state.lock(), out, channels, rate, first), |_, _| {},
-            move |error: cpal::Error| {
-                // Underruns, a followed change of the default output and a refused real-time
-                // priority leave the preview playing.
-                if matches!(error.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied) {
-                    return;
-                }
-                let mut st = error_state.lock();
-                st.error = Some(format!("Preview output failed: {error}"));
-                st.generation += 1;
-                st.track = None;
-                st.playing = false;
-                st.pending = None;
-            })?;
+            move |out| render_output(&state, &signals, out, channels, rate, first),
+            crate::audio::OutputFaults::preview(&PREVIEW_PANICS), |_, _| {},
+            move |error: cpal::Error| report_output_error(&errors, error.kind()))?;
         stream.play().map_err(crate::audio::output_failure)?;
         Ok(stream)
     }
 
-    /// Play `track` from `frac` (0–1) of its length. The file is decoded on its own thread the
-    /// first time; a click in the track already previewing only moves the position ("Skip").
-    pub fn play(&mut self, track: i64, path: &str, frac: f64, gain: f32, device: Option<&str>, pairs: OutputPairs, ctx: &eframe::egui::Context) {
-        self.ensure_stream(device, pairs);
-        if self.stream.is_none() {
-            self.stop();
-            return;
-        }
+    /// Make an output/seek request. Retire the previous audio after unlocking it.
+    fn begin_request(&self, track: i64, frac: f64, gain: f32) -> Option<u64> {
         let mut st = self.state.lock();
         st.error = None;
         st.gain = gain;
@@ -160,21 +177,34 @@ impl Preview {
             } else {
                 st.pending = Some(frac);
             }
-            return;
+            return None;
         }
         st.generation += 1;
         let gen = st.generation;
         st.track = Some(track);
-        st.audio = None;
+        let old_audio = st.audio.take();
         st.playing = false;
         st.pos = 0.0;
         st.pending = Some(frac);
         drop(st);
+        drop(old_audio);
+        Some(gen)
+    }
+
+    /// Play `track` from `frac` (0–1) of its length. The file is decoded on its own thread the
+    /// first time; a click in the track already previewing only moves the position ("Skip").
+    pub fn play(&mut self, track: i64, path: &str, frac: f64, gain: f32, device: Option<&str>, pairs: OutputPairs, ctx: &eframe::egui::Context) {
+        self.ensure_stream(device, pairs);
+        if self.stream.is_none() {
+            self.stop();
+            return;
+        }
+        let Some(gen) = self.begin_request(track, frac, gain) else { return };
         let state = self.state.clone();
         let path = path.to_string();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let r = crate::audio::decode_file(&path);
+            let r = crate::audio::decode_file(&path).map(Arc::new).map_err(|e| e.to_string());
             let mut st = state.lock();
             if st.generation != gen {
                 return;
@@ -183,12 +213,12 @@ impl Preview {
                 Ok(a) => {
                     let f = st.pending.take().unwrap_or(0.0);
                     st.pos = f.clamp(0.0, 1.0) * a.frames() as f64;
-                    st.audio = Some(Arc::new(a));
+                    st.audio = Some(a);
                     st.playing = true;
                 }
                 Err(e) => {
                     st.track = None;
-                    st.error = Some(e.to_string());
+                    st.error = Some(e);
                 }
             }
             drop(st);
@@ -201,15 +231,32 @@ impl Preview {
         st.generation += 1;
         st.playing = false;
         st.track = None;
-        st.audio = None;
+        let old_audio = st.audio.take();
         st.pending = None;
         // A CPAL stream may join its callback on drop. Release its state lock first.
         drop(st);
         self.stream = None;
+        drop(old_audio);
+        if let Some(signals) = self.signals.take() {
+            let misses = signals.contention.load(Relaxed);
+            if misses != 0 {
+                crate::applog::try_info(format!("Preview state busy: {misses} callback buffer(s) silenced."));
+            }
+        }
+    }
+
+    fn retire_failed_output(&mut self) -> bool {
+        if !self.signals.as_ref().is_some_and(|s| s.failed.load(Acquire)) {
+            return false;
+        }
+        self.stop();
+        self.error = Some("Preview audio output stopped. Select an available audio output and try again.".into());
+        true
     }
 
     /// Retire a finished/failed preview even if its track row is no longer visible.
     pub fn poll(&mut self) -> bool {
+        if self.retire_failed_output() { return false; }
         let st = self.state.lock();
         if st.track.is_some() && (st.playing || st.pending.is_some()) { return true; }
         let cleanup = st.track.is_some() || self.stream.is_some();
@@ -286,6 +333,74 @@ mod tests {
         assert!(!preview.poll());
         assert!(preview.state.lock().audio.is_none());
         assert!(preview.state.lock().track.is_none());
+    }
+
+    #[test]
+    fn callback_contention_silences_once_and_preserves_transport_across_a_new_request() {
+        use crate::rt_guard::forbid_alloc;
+        let preview = Preview::default();
+        let signals = StreamSignals::default();
+        let frames = 32;
+        let make = |sample| Arc::new(Decoded {
+            sr: 48_000, samples: vec![sample; 2 * frames], raw_frames: frames, damaged: 0, truncated: false,
+        });
+        assert_eq!(preview.begin_request(1, 0., 1.), Some(1));
+        let old_audio = make(0.25);
+        let old = Arc::downgrade(&old_audio);
+        {
+            let mut st = preview.state.lock();
+            st.audio = Some(old_audio);
+            st.playing = true;
+        }
+        let mut out = [0.9; 32];
+        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        assert_eq!(traffic, 0);
+        assert_eq!(&out[..4], &[0., 0., 0.25, 0.25]);
+
+        let locked = preview.state.lock();
+        let pos = locked.pos;
+        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        assert_eq!((out, traffic, signals.contention.load(Relaxed), locked.pos), ([0.; 32], 0, 1, pos));
+        drop(locked);
+
+        assert_eq!(preview.begin_request(2, 0., 1.), Some(2));
+        assert!(old.upgrade().is_none());
+        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        assert_eq!((out, traffic, signals.contention.load(Relaxed)), ([0.; 32], 0, 1));
+        {
+            let mut st = preview.state.lock();
+            st.audio = Some(make(0.75));
+            st.playing = true;
+        }
+        let ((), traffic) = forbid_alloc(|| render_output(&preview.state, &signals, &mut out, 4, 48_000, 2));
+        assert_eq!(traffic, 0);
+        assert_eq!(&out[..4], &[0., 0., 0.75, 0.75]);
+    }
+
+    #[test]
+    fn preview_device_error_is_lock_free_and_retires_only_its_stream() {
+        use crate::rt_guard::forbid_alloc;
+        let mut preview = Preview::default();
+        let _ = preview.begin_request(7, 0.5, 1.0);
+        let running = Arc::new(StreamSignals::default());
+        let retired = StreamSignals::default();
+        preview.signals = Some(running.clone());
+        let locked = preview.state.lock();
+        let mut out = [9.0; 8];
+        let ((), traffic) = forbid_alloc(|| {
+            report_output_error(&retired, cpal::ErrorKind::DeviceNotAvailable);
+            for kind in [cpal::ErrorKind::Xrun, cpal::ErrorKind::DeviceChanged, cpal::ErrorKind::RealtimeDenied] {
+                report_output_error(&running, kind);
+            }
+            assert!(!running.failed.load(Relaxed));
+            report_output_error(&running, cpal::ErrorKind::DeviceNotAvailable);
+            render_output(&preview.state, &running, &mut out, 2, 48_000, 0);
+        });
+        assert_eq!((out, traffic, running.contention.load(Relaxed), locked.track), ([0.; 8], 0, 0, Some(7)));
+        drop(locked);
+        assert!(!preview.poll());
+        assert!(preview.status().is_none());
+        assert!(preview.error.as_deref().unwrap().contains("output stopped"));
     }
 
     #[test]

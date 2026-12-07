@@ -1342,7 +1342,7 @@ impl Player {
             }
             _ => eprintln!("audio error: {e}"),
         };
-        let stream = build_output_stream(&dev, &config, cfg.sample_format(), fill, record_time, on_error)?;
+        let stream = build_output_stream(&dev, &config, cfg.sample_format(), fill, OutputFaults::master(), record_time, on_error)?;
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
         crate::applog::info(format!(
@@ -1429,10 +1429,30 @@ impl Drop for MmcssRegistration {
     }
 }
 
+/// Preview is a separate stream: never quarantine the performance rack for its faults.
+#[derive(Clone, Copy)]
+pub(crate) struct OutputFaults<'a> {
+    panics: &'a AtomicU64,
+    bypass: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+impl OutputFaults<'_> {
+    fn master() -> OutputFaults<'static> {
+        OutputFaults { panics: &AUDIO_PANICS, bypass: Some(&FX_BYPASSED) }
+    }
+}
+
+impl<'a> OutputFaults<'a> {
+    pub(crate) fn preview(panics: &'a AtomicU64) -> Self {
+        Self { panics, bypass: None }
+    }
+}
+
 /// Build a stream from a floating-point mix using the selected device's actual sample format.
 pub(crate) fn build_output_stream(
     dev: &cpal::Device, config: &cpal::StreamConfig, format: cpal::SampleFormat,
     mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    faults: OutputFaults<'static>,
     record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
@@ -1444,27 +1464,28 @@ pub(crate) fn build_output_stream(
             #[cfg(windows)]
             mmcss.register();
             let start = std::time::Instant::now();
-            fill_guarded(&mut fill, data, &AUDIO_PANICS, &FX_BYPASSED);
+            fill_guarded(&mut fill, data, faults);
             finish_float_output(data);
             record_time(start, data.len());
         }, on_error, None).map_err(output_failure)?,
-        cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::U8 => converted_output::<u8>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::I16 => converted_output::<i16>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::U16 => converted_output::<u16>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::I24 => converted_output::<cpal::I24>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::U24 => converted_output::<cpal::U24>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::I32 => converted_output::<i32>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::U32 => converted_output::<u32>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::I64 => converted_output::<i64>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::U64 => converted_output::<u64>(dev, config, fill, record_time, on_error)?,
-        cpal::SampleFormat::F64 => converted_output::<f64>(dev, config, fill, record_time, on_error)?,
+        cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U8 => converted_output::<u8>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I16 => converted_output::<i16>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U16 => converted_output::<u16>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I24 => converted_output::<cpal::I24>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U24 => converted_output::<cpal::U24>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I32 => converted_output::<i32>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U32 => converted_output::<u32>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I64 => converted_output::<i64>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U64 => converted_output::<u64>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::F64 => converted_output::<f64>(dev, config, fill, faults, record_time, on_error)?,
         other => anyhow::bail!("Unsupported output sample format: {other}"),
     })
 }
 
 fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device, config: &cpal::StreamConfig, mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    faults: OutputFaults<'static>,
     record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
@@ -1477,7 +1498,7 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         mmcss.register();
         let start = std::time::Instant::now();
         scratch.resize(data.len(), 0.0);
-        fill_guarded(&mut fill, &mut scratch, &AUDIO_PANICS, &FX_BYPASSED);
+        fill_guarded(&mut fill, &mut scratch, faults);
         convert_output(data, &scratch);
         record_time(start, data.len());
     }, on_error, None).map_err(output_failure)?)
@@ -1505,16 +1526,16 @@ impl Drop for OutputCallbackScope {
 }
 
 /// Run one output callback's `fill` and keep a panic inside it: the buffer is silenced, the
-/// panic counted and `bypass` set (the effects rack is skipped from the next buffer). The
+/// panic counted, and the effects rack bypassed only for faults in its own stream. The
 /// UI reports the counter later; the real-time panic hook does not print or capture a backtrace.
-fn fill_guarded(fill: &mut impl FnMut(&mut [f32]), data: &mut [f32], panics: &AtomicU64, bypass: &std::sync::atomic::AtomicBool) {
+fn fill_guarded(fill: &mut impl FnMut(&mut [f32]), data: &mut [f32], faults: OutputFaults<'_>) {
     let _callback = OutputCallbackScope::enter();
     // Decaying filter and feedback state must not fall into slow subnormal arithmetic (#121).
     let _fp = crate::rt_fp::DenormalsFlushed::enter();
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(data))).is_err() {
         data.fill(0.0);
-        panics.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        bypass.store(true, std::sync::atomic::Ordering::Relaxed);
+        faults.panics.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(bypass) = faults.bypass { bypass.store(true, std::sync::atomic::Ordering::Relaxed); }
     }
 }
 
@@ -4399,15 +4420,16 @@ mod live_pitch_routing_tests {
 
 #[cfg(test)]
 mod callback_guard_tests {
-    use super::fill_guarded;
+    use super::{fill_guarded, OutputFaults};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
     #[test]
     fn a_panicking_callback_is_silenced_counted_and_bypasses_effects() {
         let (panics, bypass) = (AtomicU64::new(0), AtomicBool::new(false));
+        let faults = OutputFaults { panics: &panics, bypass: Some(&bypass) };
         let mut ok = |out: &mut [f32]| out.fill(0.5);
         let mut data = [0.0f32; 8];
-        fill_guarded(&mut ok, &mut data, &panics, &bypass);
+        fill_guarded(&mut ok, &mut data, faults);
         assert_eq!((data, panics.load(Relaxed), bypass.load(Relaxed)), ([0.5; 8], 0, false));
 
         assert!(!super::in_output_callback());
@@ -4416,9 +4438,19 @@ mod callback_guard_tests {
             out.fill(0.9);
             panic!("effect failure inside the output callback");
         };
-        fill_guarded(&mut failing, &mut data, &panics, &bypass);
+        fill_guarded(&mut failing, &mut data, faults);
         assert_eq!((data, panics.load(Relaxed), bypass.load(Relaxed)), ([0.0; 8], 1, true));
         assert!(!super::in_output_callback());
+    }
+
+    #[test]
+    fn a_panicking_preview_never_touches_master_fault_state() {
+        let before = (super::AUDIO_PANICS.load(Relaxed), super::FX_BYPASSED.load(Relaxed));
+        let preview_panics = AtomicU64::new(0);
+        let mut data = [0.9; 8];
+        fill_guarded(&mut |_| panic!("preview failure"), &mut data, OutputFaults::preview(&preview_panics));
+        assert_eq!((data, preview_panics.load(Relaxed)), ([0.0; 8], 1));
+        assert_eq!((super::AUDIO_PANICS.load(Relaxed), super::FX_BYPASSED.load(Relaxed)), before);
     }
 
     #[test]

@@ -215,18 +215,48 @@ impl App {
     }
 
     pub fn set_track_type(&mut self, ids: &[i64], mode: u8) {
-        self.smplib_set_track_type(ids, mode);
-        let m = self.track_types();
-        for id in ids {
-            if mode == 0 {
-                m.remove(id);
-            } else {
-                m.insert(*id, mode);
-            }
-        }
-        let s = serde_json::to_string(&*m).unwrap_or_default();
-        self.db.set_setting("track_types", &s);
+        self.set_track_type_from_samples(ids, &[], mode);
     }
+
+    pub(crate) fn set_track_type_from_samples(&mut self, tracks: &[i64], samples: &[i64], mode: u8) {
+        if tracks.is_empty() && samples.is_empty() { return; }
+        self.smplib_ready();
+        let next = if tracks.is_empty() {
+            None
+        } else {
+            let mut next = self.track_types().clone();
+            for id in tracks {
+                if mode == 0 { next.remove(id); } else { next.insert(*id, mode); }
+            }
+            Some(next)
+        };
+        match persist_track_type(&self.db, tracks, samples, mode, next.as_ref()) {
+            Ok(()) => {
+                if next.is_some() { self.cue_tools.types = next; }
+                self.mixx.lib.rows_dirty = true;
+            }
+            Err(error) => self.toast_err(format!("Track type was not changed: {error}")),
+        }
+    }
+}
+
+/// Keep the sampler and fallback collection setting in a single database edit.
+fn persist_track_type(
+    db: &crate::db::Db,
+    tracks: &[i64],
+    samples: &[i64],
+    mode: u8,
+    next: Option<&HashMap<i64, u8>>,
+) -> anyhow::Result<()> {
+    let next = next.map(serde_json::to_string).transpose()?;
+    let mode = crate::sampler_lib::mode_of_type(mode);
+    crate::db::atomic_edit(&db.conn, || -> rusqlite::Result<()> {
+        if !samples.is_empty() { crate::sampler_lib::set_mode(&db.conn, samples, mode)?; }
+        if !tracks.is_empty() { crate::sampler_lib::set_track_mode(&db.conn, tracks, mode)?; }
+        if let Some(next) = next.as_deref() { db.set_setting_checked("track_types", next)?; }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// The question and the result boxes. Called every frame.
@@ -267,6 +297,32 @@ mod tests {
 
     fn cue(kind: CueKind, slot: i32, start: f64, end: Option<f64>, color: u8) -> Cue {
         Cue { id: 0, track_id: 1, kind, slot, start, end, color, comment: String::new(), active_loop: false }
+    }
+
+    #[test]
+    fn sampler_type_update_rolls_back_if_the_setting_cannot_be_saved() -> anyhow::Result<()> {
+        use crate::sampler_lib::{self, MODE_LOOP, MODE_ONESHOT};
+        let dir = tempfile::tempdir()?;
+        let db = crate::db::Db::open(&dir.path().join("library.db"))?;
+        sampler_lib::ensure(&db.conn)?;
+        let linked = sampler_lib::sample_for(&db.conn, "/test/a.wav", "linked", MODE_ONESHOT, 0, 1.0, 7)?;
+        let standalone = sampler_lib::sample_for(&db.conn, "/test/b.wav", "standalone", MODE_ONESHOT, 0, 1.0, 0)?;
+        let before = r#"{"7":1}"#;
+        db.set_setting_checked("track_types", before)?;
+        db.conn.execute_batch("CREATE TRIGGER reject_type BEFORE INSERT ON settings
+            WHEN NEW.key='track_types' BEGIN SELECT RAISE(ABORT, 'test write failure'); END;")?;
+        let next = HashMap::from([(7, 2)]);
+        let modes = || -> rusqlite::Result<Vec<i64>> {
+            Ok(sampler_lib::all_samples(&db.conn)?.into_iter().map(|row| row.mode).collect())
+        };
+        assert!(persist_track_type(&db, &[7], &[standalone, linked], 2, Some(&next)).is_err());
+        assert_eq!(modes()?, [MODE_ONESHOT, MODE_ONESHOT]);
+        assert_eq!(db.setting("track_types").as_deref(), Some(before));
+        db.conn.execute_batch("DROP TRIGGER reject_type")?;
+        persist_track_type(&db, &[7], &[standalone, linked], 2, Some(&next))?;
+        assert_eq!(modes()?, [MODE_LOOP, MODE_LOOP]);
+        assert_eq!(db.setting("track_types").as_deref(), Some(r#"{"7":2}"#));
+        Ok(())
     }
 
     #[test]

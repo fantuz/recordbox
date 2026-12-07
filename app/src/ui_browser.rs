@@ -1720,14 +1720,47 @@ fn explorer_list(app: &mut App, ui: &mut Ui, dir: &str) {
     body.ctx().data_mut(|d| d.insert_temp(sel_key, sel));
 }
 
+const DEVICE_COLUMNS: [&str; 9] = ["Track Title", "Artist", "Album", "Genre", "BPM", "Key", "Time", "Rating", "File"];
+const DEVICE_PREFERRED: [f32; 9] = [200.0, 150.0, 150.0, 100.0, 56.0, 46.0, 50.0, 60.0, 360.0];
+const DEVICE_MINIMUM: [f32; 9] = [112.0, 74.0, 74.0, 56.0, 44.0, 36.0, 43.0, 58.0, 80.0];
+
+fn device_track_widths(available: f32) -> Vec<f32> {
+    let available = available.max(0.0);
+    let minimum = DEVICE_MINIMUM.iter().sum::<f32>();
+    if available < minimum {
+        // Keep right-hand cells visible even in a narrow split pane.
+        return DEVICE_MINIMUM.iter().map(|width| width * available / minimum).collect();
+    }
+    fit_track_widths(&DEVICE_PREFERRED, &DEVICE_MINIMUM, available)
+}
+
+fn device_line(painter: &egui::Painter, cell: Rect, text: &str, font: FontId, color: Color32) -> bool {
+    if !cell.is_positive() || text.is_empty() {
+        return false;
+    }
+    let painter = painter.with_clip_rect(cell);
+    let galley = painter.layout_job(one_line_job(text.to_owned(), font, color, cell.width()));
+    let elided = galley.elided;
+    painter.galley(cell.left_center() - vec2(0.0, galley.size().y * 0.5), galley, color);
+    elided
+}
+
+fn device_empty_hint(ui: &Ui, area: Rect, hint: &str) {
+    let area = area.intersect(ui.clip_rect()).shrink2(vec2(10.0, 0.0));
+    if area.is_positive() {
+        let line = Rect::from_min_size(area.min + vec2(0.0, 8.0), vec2(area.width(), 20.0));
+        device_line(ui.painter(), line.intersect(area), hint, rb(11.5), DIM.c());
+    }
+}
+
 fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, history: Option<u32>) {
     if root.is_empty() {
-        // The "Devices" / "Histories" item itself: an empty list, as in the original.
+        // Guide users to the next step rather than drawing an inert list.
         // Reference 05: the usual title bar (title, divider, the view-mode icons greyed out).
         let r = ui.max_rect();
         // The bar is the first 26 pt; the four tiles keep their places with #2E2E2E borders
         // (the lit one a dim blue) and #616161 glyphs; the column-menu tile stays in the right
-        // strip; an idle horizontal scroll bar lies along the bottom.
+        // strip.
         let bar = Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + 26.0));
         let p = ui.painter().clone();
         p.rect_filled(bar, 0.0, BG2);
@@ -1749,7 +1782,12 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
         let cmr = Rect::from_center_size(pos2(ui.ctx().screen_rect().max.x - 12.5, bar.min.y + 14.0), vec2(18.0, 18.0));
         wide.rect_filled(cmr, 2.0, BTN);
         crate::icons_src::bullet_rows(&wide, cmr, WHITE.c());
-        p.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 10.0), pos2(r.min.x + 1121.0_f32.min(r.width() - 113.0), r.max.y - 2.0)), 0.0, SCROLL);
+        let hint = if app.devices.is_empty() {
+            "No devices connected. Connect a USB drive or SD card to view its library."
+        } else {
+            "Select a connected device in the sidebar to view its library."
+        };
+        device_empty_hint(ui, Rect::from_min_max(pos2(r.min.x, bar.max.y), r.max), hint);
         return;
     }
     let Some(dev) = app.devices.iter().find(|d| d.root == root) else {
@@ -1774,12 +1812,24 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
     let r = ui.max_rect();
     let bar = Rect::from_min_size(r.min, vec2(r.width(), 26.0));
     ui.painter().rect_filled(bar, 0.0, BG2);
-    ui.painter().text(pos2(bar.min.x + 10.0, bar.center().y), Align2::LEFT_CENTER, if dev.lib.is_some() { format!("{title} ({} Tracks)", tracks.len()) } else { title }, rb(TITLE_FONT), WHITE.c());
+    let title = if dev.lib.is_some() { format!("{title} ({} Tracks)", tracks.len()) } else { title };
     let space = match (dev.free, dev.total) {
         (Some(f), Some(t)) => format!("Available Space {:.1} GB / Total Space {:.1} GB", f as f64 / 1e9, t as f64 / 1e9),
         _ => String::new(),
     };
-    ui.painter().text(pos2(bar.max.x - 12.0, bar.center().y), Align2::RIGHT_CENTER, space, rb(11.0), DIM.c());
+    let right = bar.max.x - 12.0;
+    let space_galley = ui.painter().layout_no_wrap(space.clone(), rb(11.0), DIM.c());
+    let space_width = space_galley.size().x.min(bar.width() * 0.45);
+    let space_cell = Rect::from_min_max(pos2(right - space_width, bar.min.y), pos2(right, bar.max.y));
+    let title_cell = Rect::from_min_max(pos2(bar.min.x + 10.0, bar.min.y), pos2(space_cell.min.x - 8.0, bar.max.y));
+    for (id, cell, text, font, color) in [
+        ("device_title", title_cell, title, rb(TITLE_FONT), WHITE.c()),
+        ("device_space", space_cell, space, rb(11.0), DIM.c()),
+    ] {
+        if device_line(ui.painter(), cell, &text, font, color) && app.prefs.tooltips {
+            ui.interact(cell, ui.id().with(id), Sense::hover()).on_hover_text(text);
+        }
+    }
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.min.x, r.min.y + 27.0), r.max)));
     if dev.lib.is_none() {
         body.add_space(30.0);
@@ -1804,14 +1854,27 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
         });
         return;
     }
-    let cols = ["Track Title", "Artist", "Album", "Genre", "BPM", "Key", "Time", "Rating", "File"];
-    let widths = [200.0, 150.0, 150.0, 100.0, 56.0, 46.0, 50.0, 60.0, 360.0];
+    let widths = device_track_widths(body.available_width() - 8.0 - body.spacing().scroll.allocated_width());
     let hdr = body.allocate_exact_size(vec2(body.available_width(), 14.0), Sense::hover()).0;
     body.painter().rect_filled(hdr, 0.0, BG2);
     let mut x = hdr.min.x + 8.0;
-    for (c, w) in cols.iter().zip(widths) {
-        body.painter().text(pos2(x, hdr.center().y), Align2::LEFT_CENTER, *c, rb(TITLE_FONT), WHITE.c());
-        x += w;
+    for (label, width) in DEVICE_COLUMNS.iter().zip(&widths) {
+        let cell = Rect::from_min_size(pos2(x, hdr.min.y), vec2((width - 6.0).max(0.0), hdr.height()));
+        if device_line(body.painter(), cell, label, rb(TITLE_FONT), WHITE.c()) && app.prefs.tooltips {
+            body.interact(cell, body.id().with(("device_column", label)), Sense::hover()).on_hover_text(*label);
+        }
+        x += width;
+    }
+    if tracks.is_empty() {
+        let hint = if history.is_some() {
+            "No tracks in this device history. Select another history in the sidebar."
+        } else if node.is_some() {
+            "This device playlist is empty. Select another playlist or export tracks to this device."
+        } else {
+            "No tracks on this device yet. Export a playlist or track to add music."
+        };
+        device_empty_hint(&body, Rect::from_min_max(pos2(r.min.x, hdr.max.y), r.max), hint);
+        return;
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(&mut body, ROW_H, tracks.len(), |ui, range| {
         for i in range {
@@ -1854,10 +1917,13 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
                 t.file_path.clone(),
             ];
             let mut x = rr.min.x + 8.0;
-            for (v, w) in vals.iter().zip(widths) {
-                let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, rr.min.y), pos2(x + w - 6.0, rr.max.y)));
-                clip.text(pos2(x, rr.center().y), Align2::LEFT_CENTER, v, rb(10.5), TEXT.c());
-                x += w;
+            for (value, width) in vals.into_iter().zip(&widths) {
+                let cell = Rect::from_min_size(pos2(x, rr.min.y), vec2((width - 6.0).max(0.0), rr.height()));
+                if device_line(ui.painter(), cell, &value, rb(10.5), TEXT.c())
+                    && app.prefs.tooltips && ui.rect_contains_pointer(cell) {
+                    row.clone().on_hover_text(value);
+                }
+                x += width;
             }
             drop(_sel_dark);
             let r3 = root.to_string();
@@ -1935,6 +2001,24 @@ mod track_list_layout_tests {
         assert_eq!(fit_track_widths(&preferred, &min, 680.0), min);
         assert_eq!(track_column_minimum(Col::Title, 400.0, true), 400.0);
         assert_eq!(fit_track_widths(&[90.0, 400.0], &[90.0, 400.0], 300.0), [90.0, 400.0]);
+    }
+
+    #[test]
+    fn device_tracks_keep_the_file_column_visible_on_a_laptop_and_in_a_split_pane() {
+        let left = 8.0;
+        let gutter = 12.0;
+        for pane_width in [360.0, 720.0, 920.0, 1040.0, 1400.0] {
+            let widths = device_track_widths(pane_width - left - gutter);
+            assert_eq!(widths.len(), DEVICE_COLUMNS.len());
+            assert!(widths.iter().all(|width| *width > 6.0));
+            let file_x = left + widths[..widths.len() - 1].iter().sum::<f32>();
+            let file_right = file_x + widths[widths.len() - 1];
+            assert!(file_x < file_right && file_right <= pane_width - gutter + 0.01);
+            if pane_width >= 720.0 {
+                assert!(widths.iter().zip(DEVICE_MINIMUM).all(|(width, minimum)| *width >= minimum));
+            }
+        }
+        assert_eq!(device_track_widths(0.0), vec![0.0; DEVICE_COLUMNS.len()]);
     }
 
     #[test]
