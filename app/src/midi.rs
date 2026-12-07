@@ -1012,11 +1012,27 @@ struct PendingParam {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
-    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin> },
+    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
     /// A device came or went.
     Ports { removed: Vec<String>, paused: Vec<String> },
+}
+
+// A loop/jump press refers to the position the DJ was hearing when it was
+// made. Don't replay it after a long UI pause. Releases, continuous controls,
+// and controls already applied by the engine must still reach the UI.
+const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
+
+fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: impl FnOnce() -> Instant) -> Option<Instant> {
+    (!fast_done && matches!(value, Val::On(true, _)) && matches!(act,
+        Act::AutoLoop | Act::Loop4 | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
+        | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_)
+    )).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
+}
+
+fn deferred_transport_expired(expires: Option<Instant>, now: Instant) -> bool {
+    expires.is_some_and(|deadline| now >= deadline)
 }
 
 #[derive(Default)]
@@ -2144,7 +2160,8 @@ impl Hub {
         }
         let rx3 = func.filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
         let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
-        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3 }, priority);
+        let expires = func.and_then(|f| deferred_transport_deadline(f.act, ev.val, done, Instant::now));
+        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires }, priority);
     }
 
     fn acknowledge_overlay(&self, seq: u64) {
@@ -3164,7 +3181,10 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                     crate::ui_midi::learn_message(app, &d.name, msg);
                 }
             }
-            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3 } => {
+            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires } => {
+                if expires.is_some() && deferred_transport_expired(expires, Instant::now()) {
+                    continue;
+                }
                 if let Some(f) = registry().get(tag) {
                     app.midi.handled += 1;
                     apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), true);
@@ -4970,6 +4990,22 @@ mod tests {
         assert!(!allow_controller_panic_log(&first, 4_999));
         assert!(allow_controller_panic_log(&second, 4_999));
         assert!(allow_controller_panic_log(&first, 5_000));
+    }
+
+    #[test]
+    fn stale_deferred_transport_presses_expire_but_fast_actions_and_releases_do_not() {
+        let at = Instant::now();
+        for act in [Act::AutoLoop, Act::LoopIn, Act::LoopOut, Act::Reloop, Act::BeatLoop(4.0), Act::BeatJumpPad(0)] {
+            let press = Val::On(true, 127);
+            let release = Val::On(false, 0);
+            let deadline = deferred_transport_deadline(act, press, false, || at);
+            assert!(!deferred_transport_expired(deadline, at + Duration::from_millis(499)));
+            assert!(deferred_transport_expired(deadline, at + Duration::from_millis(500)));
+            assert_eq!(deferred_transport_deadline(act, release, false, || at), None);
+            assert_eq!(deferred_transport_deadline(act, press, true, || at), None);
+        }
+        assert_eq!(deferred_transport_deadline(Act::Cue, Val::On(true, 127), false, || at), None);
+        assert_eq!(deferred_transport_deadline(Act::Tempo, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
     }
 
     #[test]

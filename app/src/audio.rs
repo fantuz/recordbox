@@ -1312,8 +1312,9 @@ impl Player {
         };
         let phones = usize::try_from(HP_CHANNEL.load(std::sync::atomic::Ordering::Relaxed)).ok()
             .filter(|h| h + 1 < channels && h.abs_diff(first_ch) >= 2);
-        let mut pair = Vec::with_capacity(8192);
-        let mut cue = Vec::with_capacity(8192);
+        let stereo_samples = conversion_capacity(&config, cfg.buffer_size()) / channels.max(1) * 2;
+        let mut pair = vec![0.0; if channels == 2 { 0 } else { stereo_samples }];
+        let mut cue = vec![0.0; if phones.is_some() { stereo_samples } else { 0 }];
         let mut deck_recovery = [DeckRecovery::default(); 4];
         let mut master_gain = MasterGain::default();
         let mut master_delay = crate::live_delay::MasterDelay::for_stream(rate);
@@ -1323,9 +1324,11 @@ impl Player {
                 out.fill(0.0);
                 return;
             }
-            route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
+            if !route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
                 render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain, Some(&mut master_delay));
-            });
+            }) {
+                OVERSIZED_OUTPUT_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         };
         let on_error = move |e: cpal::Error| match e.kind() {
             // CPAL 0.18 reports every underrun; printing each one from the audio thread under
@@ -1357,28 +1360,59 @@ impl Player {
 
 /// The deck, effect, sampler and recorder buses are stereo on every physical interface.
 fn route_stereo_output(out: &mut [f32], channels: usize, first: usize, phones: Option<usize>,
-    pair: &mut Vec<f32>, cue: &mut Vec<f32>, mut mix: impl FnMut(&mut [f32], &mut [f32])) {
+    pair: &mut [f32], cue: &mut [f32], mix: impl FnOnce(&mut [f32], &mut [f32])) -> bool {
+    if channels == 0 || !out.len().is_multiple_of(channels) {
+        out.fill(0.0);
+        return false;
+    }
     if channels == 2 {
         mix(out, &mut []);
-    } else if phones.is_none() && channels > 2 {
-        crate::prefs_ext::render_pair(out, channels, first, pair, |master| mix(master, &mut []));
-    } else if channels == 1 {
-        pair.resize(out.len() * 2, 0.0);
-        mix(pair, &mut []);
-        for (sample, lr) in out.iter_mut().zip(pair.chunks_exact(2)) { *sample = 0.5 * (lr[0] + lr[1]); }
-    } else if let Some(hp) = phones {
-        let stereo = 2 * (out.len() / channels);
-        pair.resize(stereo, 0.0);
-        cue.resize(stereo, 0.0);
-        mix(pair, cue);
+        return true;
+    }
+    let Some(stereo) = (out.len() / channels).checked_mul(2) else {
         out.fill(0.0);
-        for ((frame, master), hp_mix) in out.chunks_exact_mut(channels).zip(pair.chunks_exact(2)).zip(cue.chunks_exact(2)) {
-            frame[first..first + 2].copy_from_slice(master);
-            // (The output's knee is applied once, to every channel, by the device stage.)
-            frame[hp] = finite_or_silence(hp_mix[0]);
-            frame[hp + 1] = finite_or_silence(hp_mix[1]);
+        return false;
+    };
+    let Some(master) = pair.get_mut(..stereo) else {
+        out.fill(0.0);
+        return false;
+    };
+    let hp = match phones {
+        Some(hp) if channels > 2 && hp.checked_add(1).is_some_and(|r| r < channels) && hp.abs_diff(first) >= 2 => {
+            let Some(samples) = cue.get_mut(..stereo) else {
+                out.fill(0.0);
+                return false;
+            };
+            Some((hp, samples))
+        }
+        Some(_) => {
+            out.fill(0.0);
+            return false;
+        }
+        None => None,
+    };
+    if channels == 1 {
+        mix(master, &mut []);
+        for (sample, lr) in out.iter_mut().zip(master.chunks_exact(2)) {
+            *sample = 0.5 * (lr[0] + lr[1]);
+        }
+        return true;
+    }
+    if !first.checked_add(1).is_some_and(|r| r < channels) {
+        out.fill(0.0);
+        return false;
+    }
+    let (hp_first, hp_mix) = hp.unwrap_or((0, &mut []));
+    mix(master, hp_mix);
+    for (i, (frame, lr)) in out.chunks_exact_mut(channels).zip(master.chunks_exact(2)).enumerate() {
+        frame.fill(0.0);
+        frame[first..first + 2].copy_from_slice(lr);
+        if phones.is_some() {
+            frame[hp_first] = finite_or_silence(hp_mix[i * 2]);
+            frame[hp_first + 1] = finite_or_silence(hp_mix[i * 2 + 1]);
         }
     }
+    true
 }
 
 #[cfg(windows)]
@@ -1500,7 +1534,7 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         mmcss.register();
         let start = std::time::Instant::now();
         if !render_converted(data, &mut scratch, |samples| fill_guarded(&mut fill, samples, faults)) {
-            OVERSIZED_CONVERTED_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            OVERSIZED_OUTPUT_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         record_time(start, data.len());
     }, on_error, None).map_err(output_failure)?)
@@ -1509,7 +1543,7 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
 // Keep working storage off the callback, even for a variable driver period.
 const DEFAULT_CONVERSION_SAMPLES: usize = 65_536;
 const MAX_CONVERSION_SAMPLES: usize = 1_048_576;
-pub(crate) static OVERSIZED_CONVERTED_BUFFERS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static OVERSIZED_OUTPUT_BUFFERS: AtomicU64 = AtomicU64::new(0);
 
 fn conversion_capacity(config: &cpal::StreamConfig, supported: &cpal::SupportedBufferSize) -> usize {
     let frames = match config.buffer_size {
@@ -2295,6 +2329,7 @@ struct MasterGain {
     step: f64,
     remaining: u32,
     rate: u32,
+    phones: Option<crate::deck::Ramp>,
 }
 
 impl MasterGain {
@@ -2331,6 +2366,27 @@ impl MasterGain {
         }
         self.current = Some(current);
     }
+
+    fn add_headphone_master(&mut self, mix: &[f32], cue: &mut [f32], channels: usize, rate: u32, target: f32) {
+        if channels != 2 || cue.is_empty() || cue.len() < mix.len() {
+            self.phones = None;
+            return;
+        }
+        let target = finite_or_silence(target).max(0.0);
+        let ramp = self.phones.get_or_insert_with(|| crate::deck::Ramp::at(target));
+        ramp.set(target, (rate.saturating_add(100) / 200).max(1) as f32);
+        if ramp.idle() {
+            if ramp.cur > 0.0 {
+                for (dst, src) in cue.iter_mut().zip(mix) { *dst += *src * ramp.cur; }
+            }
+            return;
+        }
+        for (dst, src) in cue.chunks_exact_mut(2).zip(mix.chunks_exact(2)) {
+            let gain = ramp.next();
+            dst[0] += src[0] * gain;
+            dst[1] += src[1] * gain;
+        }
+    }
 }
 
 fn tap_before_master(
@@ -2344,6 +2400,30 @@ fn tap_before_master(
 #[cfg(test)]
 mod master_gain_tests {
     use super::*;
+
+    #[test]
+    fn headphones_master_mix_ramps_over_five_ms_without_changing_the_master_or_cue() {
+        for rate in [44_100_u32, 96_000, 192_000] {
+            let frames = ((rate + 100) / 200) as usize;
+            let master = vec![0.5; frames * 2];
+            let mut levels = MasterGain::default();
+            let mut first = [0.125; 2];
+            levels.add_headphone_master(&master[..2], &mut first, 2, rate, 0.0);
+            assert_eq!(first, [0.125; 2]);
+            let mut cue = vec![0.125; frames * 2];
+            let ((), events) = crate::rt_guard::forbid_alloc(|| {
+                for (input, output) in master.chunks(34).zip(cue.chunks_mut(34)) {
+                    levels.add_headphone_master(input, output, 2, rate, 1.0);
+                }
+            });
+            assert_eq!(events, 0);
+            assert!(cue[0] > 0.125 && cue[0] < 0.13);
+            assert!(cue.chunks_exact(2).all(|pair| pair[0] == pair[1]));
+            assert!(cue.windows(2).all(|samples| samples[0] <= samples[1]));
+            assert_eq!(cue[cue.len() - 1], 0.625);
+            assert!(master.iter().all(|&sample| sample == 0.5));
+        }
+    }
 
     #[test]
     fn master_fade_is_partition_independent_and_preserves_the_recorder_tap() {
@@ -2545,11 +2625,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     }
     // Headphones: the master mix joins the cued decks.
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
-    if hp_master > 0.0 && channels == 2 && cue.len() >= out.len() {
-        for (c, o) in cue.iter_mut().zip(out.iter()) {
-            *c += *o * hp_master;
-        }
-    }
+    master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
 }
 
 static MASTER_LIMITER: Mutex<crate::mixer::Limiter> = Mutex::new(crate::mixer::Limiter::new());
@@ -3268,8 +3344,8 @@ mod deck_mix_tests {
 
     #[test]
     fn stereo_fx_bus_routes_default_alternate_and_headphone_pairs_and_mono() {
-        let mut pair = Vec::new();
-        let mut cue = Vec::new();
+        let mut pair = [0.0; 10];
+        let mut cue = [0.0; 10];
         for (channels, first, phones, frame) in [
             (2, 0, None, vec![0.25, 0.75]),
             (4, 0, None, vec![0.25, 0.75, 0.0, 0.0]),
@@ -3289,9 +3365,35 @@ mod deck_mix_tests {
     }
 
     #[test]
+    fn multichannel_route_does_not_allocate_or_render_past_its_buffers() {
+        let mut pair = [0.0; 16];
+        let mut cue = [0.0; 16];
+        let mut valid = [9.0; 32];
+        let mut too_long = [9.0; 36];
+        let ((ready, refused), heap) = crate::rt_guard::forbid_alloc(|| {
+            let ready = route_stereo_output(&mut valid, 4, 2, Some(0), &mut pair, &mut cue, |master, hp| {
+                master.fill(0.5);
+                hp.fill(0.25);
+            });
+            let refused = !route_stereo_output(&mut too_long, 4, 2, Some(0), &mut pair, &mut cue, |_, _| {
+                panic!("the mixer must not advance for an undeliverable callback");
+            });
+            (ready, refused)
+        });
+        assert_eq!((ready, refused, heap), (true, true, 0));
+        assert!(valid.chunks_exact(4).all(|frame| frame == [0.25, 0.25, 0.5, 0.5]));
+        assert_eq!(too_long, [0.0; 36]);
+        valid.fill(9.0);
+        assert!(!route_stereo_output(&mut valid, 4, 3, None, &mut pair, &mut [], |_, _| {
+            panic!("an invalid channel must not render");
+        }));
+        assert_eq!(valid, [0.0; 32]);
+    }
+
+    #[test]
     fn nonfinite_headphones_are_silent_before_their_existing_clip_stage() {
         let mut out = [0.0_f32; 4];
-        route_stereo_output(&mut out, 4, 0, Some(2), &mut Vec::new(), &mut Vec::new(), |master, hp| {
+        route_stereo_output(&mut out, 4, 0, Some(2), &mut [0.0; 2], &mut [0.0; 2], |master, hp| {
             master.copy_from_slice(&[0.5, 0.25]);
             hp.copy_from_slice(&[f32::INFINITY, f32::NAN]);
         });

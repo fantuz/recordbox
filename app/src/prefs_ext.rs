@@ -630,22 +630,6 @@ pub fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::SupportedStrea
     Ok((cfg, config, first))
 }
 
-/// Render stereo and place it on channels `first` and `first + 1` of a wider device; the
-/// other channels are silent.
-pub fn render_pair(out: &mut [f32], channels: usize, first: usize, tmp: &mut Vec<f32>, mut render: impl FnMut(&mut [f32])) {
-    let frames = out.len() / channels.max(1);
-    tmp.clear();
-    tmp.resize(frames * 2, 0.0);
-    render(tmp);
-    out.fill(0.0);
-    if first + 1 < channels {
-        for (f, s) in out.chunks_mut(channels).zip(tmp.chunks(2)) {
-            f[first] = s[0];
-            f[first + 1] = s[1];
-        }
-    }
-}
-
 /// What an output device offers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioCaps {
@@ -940,20 +924,6 @@ mod tests {
         assert_eq!(comment_with_tags("great intro /* House */", &[]), "great intro");
         assert_eq!(comment_with_tags("/* House */", &[]), "");
         assert_eq!(comment_with_tags("a /* b */ c", &tags(&["X"])), "a /* b */ c /* X */");
-    }
-
-    #[test]
-    fn output_pair_placement() {
-        let mut out = vec![9.0f32; 8];
-        let mut tmp = vec![];
-        render_pair(&mut out, 4, 2, &mut tmp, |b| {
-            assert_eq!(b.len(), 4);
-            b.copy_from_slice(&[0.1, 0.2, 0.3, 0.4]);
-        });
-        assert_eq!(out, vec![0.0, 0.0, 0.1, 0.2, 0.0, 0.0, 0.3, 0.4]);
-        // A pair the device does not have leaves silence rather than writing out of range.
-        render_pair(&mut out, 4, 3, &mut tmp, |b| b.fill(1.0));
-        assert!(out.iter().all(|x| *x == 0.0));
     }
 
     #[test]
