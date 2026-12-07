@@ -1,6 +1,6 @@
 # Built-in controller library
 
-The source manifest lists 89 entries (78 device profiles and 11 templates), separate from the hand-made profiles below.
+The source manifest lists 91 entries (80 device profiles and 11 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -23,6 +23,8 @@ Hand-made profiles (DDJ-200, DDJ-400,
 DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in
 [Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).
 
+For the DDJ-GRV6, see [Groove Circuit capture and MIDI mappings](GROOVE-CIRCUIT-CAPTURE.md).
+
 Pioneer DJ profiles marked "generated" come from AlphaTheta's published *List of MIDI
 messages* for each model (on pioneerdj.com, and collected at
 [pestrela/ddj](https://github.com/pestrela/ddj)). `tools/controllers/pioneer_profile.py`
@@ -32,6 +34,8 @@ without guessing; map the remaining controls with MIDI Learn. Checked against th
 DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.
 
 See [FLX2, XDJ-AZ and T10 qualification](studies/FLX2-XDJ-AZ-T10.md) for USB maps and hardware checks.
+
+See [CDJ USB MIDI profiles](CDJ-MIDI.md) for the separately authored player maps and limits.
 
 **Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
 keyboards, phone apps). They are never chosen automatically, because their port names
@@ -151,7 +155,9 @@ hand-made profiles with Mixxx's mappings for the same models
 | Mixtrack (Pro) 3 | Mixtrack 3, Mixtrack Pro 3, Numark Mixtrack 3, Numark Mixtrack Pro 3 | Mixxx Numark-Mixtrack-3.midi.xml by Stéphane Morin | GPL-2.0-or-later |
 | Party Mix | Numark Party Mix, Party Mix | Mixxx Numark-Party-Mix.midi.xml by olaf | GPL-2.0-or-later |
 | DJ2GO2 Touch | DJ2GO2 Touch, Numark DJ2GO2 Touch | Mixxx Numark_DJ2GO2_Touch.midi.xml by tandy1000 | GPL-2.0-or-later |
-| CDJ-2000 | CDJ-2000, Pioneer CDJ-2000 | Mixxx Pioneer CDJ-2000.midi.xml by Ilkka Tuohela <hile@iki.fi> | GPL-2.0-or-later |
+| CDJ-2000 | CDJ-2000, Pioneer CDJ-2000 | Recordbox, from AlphaTheta CDJ-2000 published MIDI input table | MIT |
+| CDJ-2000NXS | CDJ-2000NXS, Pioneer CDJ-2000NXS, CDJ-2000nexus, Pioneer CDJ-2000nexus | Recordbox, from AlphaTheta CDJ-2000NXS published MIDI input table | MIT |
+| CDJ-3000 | CDJ-3000, Pioneer CDJ-3000, AlphaTheta CDJ-3000 | Recordbox, from AlphaTheta CDJ-3000 published MIDI input table | MIT |
 | CDJ-850 | CDJ-850, Pioneer CDJ-850 | Mixxx Pioneer CDJ-850.midi.xml by Ilkka Tuohela <hile@iki.fi> | GPL-2.0-or-later |
 | DDJ-SX | DDJ-SX, Pioneer DDJ-SX | Mixxx Pioneer DDJ-SX.midi.xml by Maximilian Beiersdorfer, DJMaxergy | GPL-2.0-or-later |
 | DDJ-SB | DDJ-SB, Pioneer DDJ-SB | Mixxx Pioneer-DDJ-SB.midi.xml by Joan Ardiaca Jové | GPL-2.0-or-later |

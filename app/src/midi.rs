@@ -321,7 +321,7 @@ pub fn act_accepts(a: Act, c: InClass) -> bool {
         A::Rx3(action) => action.accepts(c),
         A::SamplerVolume | A::FxUnitBeatRot(_) => matches!(c, InClass::Abs | InClass::Rel),
         A::Needle | A::Tempo | A::FxLevel(..) | A::CfxColor(_) | A::SamplerGain | A::Trim | A::Eq(_) | A::StemIsoKnob(_) | A::ChFader | A::HpMix | A::HpLevel | A::CrossFader | A::MasterLevel => c == InClass::Abs,
-        A::LoopSize | A::FxReleaseType(_) | A::Browse | A::Zoom | A::LoopMoveRot => c == InClass::Rel,
+        A::LoopSize | A::FxReleaseType(_) | A::Browse | A::Zoom | A::LoopMoveRot | A::DrumCaptureLengthStep => c == InClass::Rel,
         A::FxSelect(..) => matches!(c, InClass::Press | InClass::Rel),
         A::VinylAdjust(_) | A::XfAssignKnob | A::DrumGain => c == InClass::Abs,
         A::Jog(_) | A::JogSearch | A::JogSeek => c == InClass::Jog,
@@ -419,6 +419,7 @@ pub enum Act {
     PitchBend(i32),
     AutoLoop,
     Loop4,
+    CdjFourBeatOrCut,
     LoopResize(f64),
     LoopSize,
     LoopIn,
@@ -438,6 +439,7 @@ pub enum Act {
     MemorySet,
     MemoryDelete,
     BeatJumpPad(u8),
+    BeatJumpFixed(f64),
     BeatJumpPage(i32),
     BeatLoopPad(u8),
     StemPart(u8),
@@ -448,6 +450,7 @@ pub enum Act {
     DrumBeat(crate::groove::DrumBeat),
     DrumCapture,
     DrumCaptureLength,
+    DrumCaptureLengthStep,
     DrumRelease,
     DrumReleaseSelect,
     DrumGain,
@@ -626,6 +629,7 @@ fn build_registry() -> Vec<Func> {
     add(t, "Tempo", "PitchBend Down", "PitchBendDown", b, true, A::PitchBend(-1));
     add(t, "Loop", "AutoLoop", "AutoLoop", b, true, A::AutoLoop);
     add(t, "Loop", "4BeatLoop", "4BeatLoop", b, true, A::Loop4);
+    add(t, "Loop", "CDJ four-beat loop / cut", "CdjFourBeatOrCut", b, true, A::CdjFourBeatOrCut);
     add(t, "Loop", "ActiveLoop", "ActiveLoop", b, true, A::Stub(Stub::ActiveLoop));
     add(t, "Loop", "Loop Half", "LoopHalf", b, true, A::LoopResize(0.5));
     add(t, "Loop", "Loop Double", "LoopDouble", b, true, A::LoopResize(2.0));
@@ -640,6 +644,15 @@ fn build_registry() -> Vec<Func> {
     for (i, beats) in crate::player_ext::LOOP_SIZES.iter().enumerate() {
         let label = ["1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64", "128", "256", "512"][i];
         add(t, "Loop", &format!("AutoBeatLoop {label}"), &format!("BeatLoop{}", label.replace('/', "_")), b, true, A::BeatLoop(*beats));
+    }
+    for (label, beats) in [("1/3", 1.0 / 3.0), ("3/4", 0.75), ("3/2", 1.5), ("3", 3.0), ("5", 5.0), ("6", 6.0), ("7", 7.0), ("9", 9.0)] {
+        add(t, "Loop", &format!("AutoBeatLoop {label}"), &format!("BeatLoop{}", label.replace('/', "_")), b, true, A::BeatLoop(beats));
+    }
+    for (label, beats) in [("1_2", 0.5), ("1", 1.0), ("2", 2.0), ("4", 4.0), ("8", 8.0), ("16", 16.0), ("32", 32.0), ("64", 64.0)] {
+        for (direction, sign) in [("Forward", 1.0), ("Back", -1.0)] {
+            add(t, "Beat Jump", &format!("Beat Jump {direction} {}", label.replace('_', "/")),
+                &format!("BeatJumpFixed{direction}{label}"), b, true, A::BeatJumpFixed(sign * beats));
+        }
     }
     add(t, "Grid", "GridAdjust Half", "GridAdjustHalf", b, true, A::GridHalfDouble(false));
     add(t, "Grid", "GridAdjust Double", "GridAdjustDouble", b, true, A::GridHalfDouble(true));
@@ -656,6 +669,7 @@ fn build_registry() -> Vec<Func> {
     }
     add(t, "STEMS", "Drum Capture On/Off", "DrumSwapCapture", b, true, A::DrumCapture);
     add(t, "STEMS", "Drum Capture Length", "DrumSwapCaptureLength", b, true, A::DrumCaptureLength);
+    add(t, "STEMS", "Drum Capture Length Step", "DrumSwapCaptureLengthStep", rot, true, A::DrumCaptureLengthStep);
     add(t, "STEMS", "Drum Swap Bank A", "DrumSwapBankA", b, true, A::DrumBank(0));
     add(t, "STEMS", "Drum Swap Bank B", "DrumSwapBankB", b, true, A::DrumBank(1));
     add(t, "STEMS", "Drum Swap Single", "DrumSwapSingle", b, true, A::DrumMulti(false));
@@ -1013,7 +1027,7 @@ struct PendingParam {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
-    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant> },
+    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, capture_at: Option<crate::groove::capture::Edge> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
     /// A device came or went.
@@ -1027,8 +1041,8 @@ const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
 
 fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: impl FnOnce() -> Instant) -> Option<Instant> {
     (!fast_done && matches!(value, Val::On(true, _)) && matches!(act,
-        Act::AutoLoop | Act::Loop4 | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
-        | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_)
+        Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
+        | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
     )).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
 }
 
@@ -2199,7 +2213,13 @@ impl Hub {
                 route.deferred_transport[n] = seq;
             }
         }
-        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires }, priority);
+        let capture_at = if matches!(ev.val, Val::On(true, _)) && func.is_some_and(|f| f.act == Act::DrumCapture) {
+            self.deck_ix(ev.deck).and_then(|deck| {
+                let player = self.decks[deck].try_lock()?;
+                crate::groove::capture::Edge::read(deck, &player)
+            })
+        } else { None };
+        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires, capture_at }, priority);
     }
 
     fn acknowledge_overlay(&self, seq: u64) {
@@ -2653,6 +2673,26 @@ impl Hub {
                 true
             }
             Act::Jog(scratch_row) => {
+                if let Val::JogSpeed { speed, t_ms } = val {
+                    if !self.playback_enabled { return true; }
+                    let (out, distance_ms) = dev.jog.lock()[n].report_speed(speed, t_ms, scratch_row, Instant::now());
+                    if !scratch_row && distance_ms != 0.0 {
+                        let mut deck = self.decks[n].lock();
+                        if !deck.playing {
+                            // Rim movement can position a stopped deck, but must not
+                            // take a scratch already owned by a pointer or platter.
+                            if deck.dk.jog == crate::deck::Jog::None && deck.search == 0.0 {
+                                if let Some(audio) = &deck.audio {
+                                    deck.pos = (deck.pos + distance_ms * f64::from(audio.sr) / 1000.0)
+                                        .clamp(0.0, audio.frames() as f64);
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                    self.routed_jog(route, dev, n, out, JogInput::Rotation(distance_ms));
+                    return true;
+                }
                 let Val::Jog { delta, t_ms } = val else { return true };
                 if !self.playback_enabled { return true; }
                 let responsive = dev.rmx_jog || matches!(f.name.as_str(), "LearnJogCentered" | "LearnJogSigned");
@@ -3251,11 +3291,11 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                     crate::ui_midi::learn_message(app, &d.name, msg);
                 }
             }
-            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires } => {
+            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, capture_at } => {
                 if !deferred_transport_expired(expires, Instant::now()) {
                     if let Some(f) = registry().get(tag) {
                         app.midi.handled += 1;
-                        apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), true);
+                        apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), capture_at.as_ref(), true);
                     }
                 }
                 hub.ui_transport_ack.fetch_max(seq, std::sync::atomic::Ordering::Release);
@@ -3444,11 +3484,11 @@ fn finish_double(app: &mut App) {
 #[allow(clippy::too_many_arguments)]
 pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64) {
     let origin = if matches!(f.act, Act::Rx3(_)) { hub.device(device).as_ref().map(rx3_controls::Origin::capture) } else { None };
-    apply_event(app, hub, device, f, deck, val, fast_done, seq, origin.as_ref(), false);
+    apply_event(app, hub, device, f, deck, val, fast_done, seq, origin.as_ref(), None, false);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<&rx3_controls::Origin>, from_midi: bool) {
+fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<&rx3_controls::Origin>, capture_at: Option<&crate::groove::capture::Edge>, from_midi: bool) {
     if let Act::Rx3(action) = f.act {
         if !matches!(val, Val::On(false, _)) && rx3.is_some_and(|source| !source.current()) { return; }
         if action.handle_report(app, rx3, deck, val) { return; }
@@ -3718,6 +3758,14 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                 });
             }
         }
+        Act::CdjFourBeatOrCut => {
+            if press {
+                app.with_deck(n, |a| {
+                    if a.loop_active().is_some() { a.resize_loop(0.5); }
+                    else { a.auto_loop(4.0); }
+                });
+            }
+        }
         Act::LoopResize(x) => {
             if press {
                 app.with_deck(n, |a| a.resize_loop(x));
@@ -3808,6 +3856,11 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                 app.with_deck(n, |a| a.memory_delete_current());
             }
         }
+        Act::BeatJumpFixed(beats) => {
+            if press {
+                app.with_deck(n, |a| a.beat_jump(beats));
+            }
+        }
         Act::BeatJumpPad(i) => {
             if press && !fast_done {
                 let id = crate::pads::jump_page_first(app.prefs.pads.beat_jump_page[ni]) + i;
@@ -3829,7 +3882,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             if press && app.groove_visible() && !app.deck_options.disable_play {
                 let bank = usize::from(app.gc.set.decks[ni].bank.min(1));
                 let slot = bank * crate::groove::ROWS + usize::from(row);
-                if app.gc.capture_on == Some(n) {
+                if crate::groove::capture::target(app.gc.capture_on, n, app.prefs.groove.midi_capture_across_decks) {
                     // This writes a capture. A refused capture must not toggle playback.
                     if !app.deck_options.disable_load {
                         app.groove_capture(ni, slot);
@@ -3842,7 +3895,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::DrumCapture => {
             if press && app.groove_visible() && !app.deck_options.disable_load && !app.deck_options.disable_play {
-                app.groove_capture_toggle(n);
+                let deck = capture_at.map_or(n, |edge| edge.deck);
+                app.groove_capture_toggle_at(deck, capture_at);
             }
         }
         Act::DrumBank(bank) => {
@@ -3864,6 +3918,11 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             if press && app.groove_visible() && !app.deck_options.disable_play && !app.deck_options.disable_load {
                 app.groove_capture_length_next();
                 app.gc.capture_length_held[ni] = true;
+            }
+        }
+        Act::DrumCaptureLengthStep => {
+            if rel != 0 && app.groove_visible() && !app.deck_options.disable_play && !app.deck_options.disable_load {
+                app.groove_capture_length_step(rel.signum());
             }
         }
         Act::DrumReleaseSelect => {
