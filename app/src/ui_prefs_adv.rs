@@ -517,11 +517,26 @@ pub fn dj_link_monitor(app: &mut App, ui: &mut Ui) {
     let before = app.prefs.rb.link_monitor;
     item(ui, "DJSystemLinkMonitor", 92.0, |it| {
         it.title("LINK MONITOR");
-        it.hint(format!("recordbox has no PRO DJ LINK connection to a mixer. {STORED}"));
+        it.hint(format!("LINK MONITOR audio is not supported. {STORED}"));
         it.pill(52.0, 56.0, &mut app.prefs.rb.link_monitor, "Use \"LINK MONITOR\" of DJ Mixers");
     });
     if app.prefs.rb.link_monitor != before {
         app.save_prefs();
+    }
+    if let Some(follower) = app.link_follow.as_mut() {
+        ui.separator();
+        ui.label("Experimental PRO DJ LINK tempo only. No deck starts or remote commands.");
+        let now = std::time::Instant::now();
+        let mut armed = follower.is_armed();
+        if ui.checkbox(&mut armed, format!("Follow LINK tempo on deck {}", follower.deck() + 1)).changed() {
+            follower.set_armed(armed, now);
+        }
+        let source = follower.source_label();
+        if let Some(bpm) = follower.observed_bpm(now) {
+            ui.label(format!("{source} · observed {bpm:.2} BPM"));
+        } else {
+            ui.label(format!("{source} · waiting for beats; local tempo is unchanged"));
+        }
     }
 }
 

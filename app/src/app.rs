@@ -1876,6 +1876,7 @@ struct AudioRecovery {
 
 pub struct App {
     pub deck_options: crate::DeckOptions,
+    pub(crate) link_follow: Option<crate::pro_link_follow::Follower>,
     pub db: Db,
     /// Checkpoints the library's write-ahead log off the UI thread (#65).
     pub(crate) db_checkpoint: Option<crate::db::WalCheckpointer>,
@@ -2209,6 +2210,7 @@ impl App {
         stem.update_cache_limit(&prefs);
         App {
             deck_options,
+            link_follow: None,
             db,
             db_checkpoint,
             prefs,

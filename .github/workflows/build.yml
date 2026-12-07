@@ -411,7 +411,7 @@ jobs:
           midi::rmx_hid::tests:: midi::x1_usb::tests::
           pads::tests::pad_templates_are_read_beside_the_installed_mappings
           pads::tests::pad_editor_assigns_saved_without_a_mode_list_get_the_defaults
-          midi::performance::tests:: groove::drum_beat_tests:: preview::tests::
+          midi::performance::tests:: groove::drum_beat_tests:: preview::tests:: pro_link_follow::tests::
       - name: Check native Linux MIDI loopback when the runner has an ALSA sequencer
         if: runner.os == 'Linux'
         shell: bash

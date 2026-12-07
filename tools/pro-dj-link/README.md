@@ -46,11 +46,13 @@ No hardware validation is claimed.
   itself does not imply playback. The basic mode still ignores this packet
   and emits the original columns.
 
-Connecting an Ethernet cable alone does not enable any PRO DJ LINK
-function in the Recordbox app. There is no automatic discovery, Link Export,
-LINK MONITOR, deck sync or remote playback. The [USB MIDI profiles](../../docs/CDJ-MIDI.md)
-and Mix Point Link are separate features. AlphaTheta's [product manual][vendor]
-describes its own USB Export and LINK Export, not functionality supplied here.
+Connecting Ethernet alone does not enable PRO DJ LINK in Recordbox. The
+app's [experimental tempo follower](../../docs/PRO-DJ-LINK-TEMPO.md) is separately
+opt-in and cannot control a CDJ, sync phase, or share files. There is no automatic
+discovery, LINK Export or LINK MONITOR. For the differences between USB Export
+and computer Link Export, see [library sharing](../../docs/PRO-DJ-LINK-LIBRARY.md)
+and AlphaTheta's [product manual][vendor]. The [USB MIDI profiles](../../docs/CDJ-MIDI.md)
+and Mix Point Link are separate features.
 
 
 ## Optional hardware check: capture, then replay
