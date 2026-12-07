@@ -641,6 +641,7 @@ jobs:
           extracted="$(mktemp -d)"
           tar -xf "${archives[0]}" -C "$extracted" "$companion"
           "$extracted/$companion/prolink" serve --help | grep -F -- --usb
+          python packaging/check_prolink_consume.py "$extracted/$companion/prolink"
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
           xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240

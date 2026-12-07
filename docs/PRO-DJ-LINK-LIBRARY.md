@@ -111,6 +111,39 @@ smoke test; Recordbox does not claim physical compatibility for it. Upstream
 reports a CDJ-2000NXS test on firmware 1.44. Keep other devices and firmware
 unqualified until tested individually.
 
+### First run: find the decks before sharing anything
+
+1. Plug the computer's Ethernet adapter and the CDJs into the same small
+   switch, with no uplink to the home, office or venue network. Use the
+   players' LINK Ethernet ports, not their USB controller ports. See the
+   manufacturer's [connection diagrams][connections].
+2. Power up the decks and let them boot. On a dedicated network without a
+   router assigning addresses, the decks normally choose IPv4 addresses
+   beginning with `169.254`. If the dedicated Linux Ethernet adapter does
+   not get an IPv4 address, select its **IPv4 link-local** mode; no address
+   needs to be typed, and no Internet connection is required.
+3. Run `prolink interfaces` to find that wired adapter, then run
+   `prolink devices --interface <wired-nic> --watch`. If the list stays
+   empty, check the cable, the adapter choice and whether the computer's
+   wired adapter has an IPv4 address on the same subnet. Repeat the passive
+   scan before attempting to serve. Do not change Wi-Fi, router, firewall
+   or system-wide port settings just to make discovery work.
+
+### Discovery and offline self-testing
+
+On an isolated DJ LAN, `prolink devices --interface <wired-nic> --watch`
+passively lists LINK peers and reports arrivals or departures. Without
+`--announce`, `prolink status --interface <wired-nic> --watch` sees broadcast
+tempo and beat phase. Track and master state may be unknown rather than absent.
+This is Ethernet discovery, not USB HID/MIDI detection or automatic deck assignment.
+Commands that announce or browse are not the passive scan.
+
+Without hardware, `prolink pcap <capture-file>` reads a capture offline. Release
+CI checks the packaged binary against a generated discovery keep-alive and
+separately checks that its client can browse and read an upstream synthetic
+share over loopback. Neither test validates a physical CDJ or starts a
+server on the LAN.
+
 ## What to adapt from upstream
 
 | Piece | Reference | Recordbox approach |
