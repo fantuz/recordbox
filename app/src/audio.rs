@@ -909,7 +909,7 @@ impl DeckActivity {
     fn publish(&self, deck: usize, s: &PlayState) {
         use std::sync::atomic::{fence, Ordering::{Relaxed, Release}};
         let Some(flag) = self.running.get(deck) else { return };
-        flag.store(deck_running(s), Relaxed);
+        flag.store(deck_running(deck, s), Relaxed);
         let pos = s.audio.as_ref().map_or(0.0, |audio| s.pos / f64::from(audio.sr.max(1)));
         let follows = s.playing && s.search == 0.0 && s.dk.jog == crate::deck::Jog::None;
         let mut flags = if follows { Self::FOLLOW } else { 0 };
@@ -978,8 +978,8 @@ impl DeckActivity {
 }
 
 /// A deck whose transport needs the display and the output to keep running.
-fn deck_running(s: &PlayState) -> bool {
-    s.playing || s.search != 0.0 || s.dk.scratch_active() || crate::groove::wants_render(s)
+fn deck_running(index: usize, s: &PlayState) -> bool {
+    s.playing || s.search != 0.0 || s.dk.scratch_active() || crate::groove::wants_render(index)
 }
 
 impl CallbackTiming {
@@ -1098,7 +1098,9 @@ impl Player {
 
     /// Open the named output device (None: the system's default output).
     pub fn with_device(device: Option<&str>, output_enabled: bool) -> Player {
-        let decks: [Arc<Mutex<PlayState>>; 4] = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let decks: [Arc<Mutex<PlayState>>; 4] = std::array::from_fn(|index| {
+            Arc::new(Mutex::new(PlayState { deck_no: index as u8, ..PlayState::default() }))
+        });
         let state = decks[0].clone();
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1245,7 +1247,7 @@ impl Player {
         if self.stream.is_some() && self.buffer_load.decks.running_recently(std::time::Duration::from_millis(250)) == Some(true) {
             return true;
         }
-        self.decks.iter().any(|deck| deck_running(&deck.lock()))
+        self.decks.iter().enumerate().any(|(index, deck)| deck_running(index, &deck.lock()))
     }
 
     /// Linux ALSA plugins can keep servicing a silent stream after the decks stop.
@@ -2176,6 +2178,7 @@ pub static AUDIO_DROPPED: AtomicU64 = AtomicU64::new(0);
 pub static SAMPLER_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub static DECK_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub static RACK_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GROOVE_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 /// Output callbacks that panicked. Each such buffer was silenced instead of unwinding into
 /// the driver's callback, which aborts the app on macOS and ends the WASAPI thread on Windows.
 pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
@@ -2189,7 +2192,7 @@ fn audio_wait_budget(frames: usize, rate: u32) -> std::time::Duration {
     std::time::Duration::from_nanos((frames as u64).saturating_mul(500_000_000) / u64::from(rate.max(1)))
 }
 
-fn lock_for_audio<'a, T>(m: &'a Mutex<T>, site_timeouts: &AtomicU64, remaining: &mut std::time::Duration) -> Option<parking_lot::MutexGuard<'a, T>> {
+pub(crate) fn lock_for_audio<'a, T>(m: &'a Mutex<T>, site_timeouts: &AtomicU64, remaining: &mut std::time::Duration) -> Option<parking_lot::MutexGuard<'a, T>> {
     use std::sync::atomic::Ordering::Relaxed;
     if let Some(g) = m.try_lock() { return Some(g); }
     AUDIO_CONTENDED.fetch_add(1, Relaxed);
@@ -2229,19 +2232,19 @@ impl DeckRecovery {
         self.remaining = crate::deck::FADE_N;
     }
 
-    fn render(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
+    fn render(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, render: &mut DeckRoute<'_>) {
         if self.remaining != 0 {
-            if channels == 2 && deck.audio.is_some() && !deck_at_rest(deck) {
-                self.render_recovery(deck, out, cue, rate);
+            if channels == 2 && deck.audio.is_some() && !deck_at_rest(render.index, deck) {
+                self.render_recovery(deck, out, cue, rate, render);
                 return;
             }
             self.remaining = 0;
         }
-        render_deck_cue(deck, out, cue, channels, rate);
+        render_deck_cue_on(deck, out, cue, channels, rate, render);
     }
 
     #[cold]
-    fn render_recovery(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], rate: u32) {
+    fn render_recovery(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], rate: u32, render: &mut DeckRoute<'_>) {
         use crate::deck::{fade_curve, FADE_N};
 
         // Keep the prefix already mixed by other decks. Render this deck once with its full
@@ -2255,7 +2258,7 @@ impl DeckRecovery {
         if has_cue {
             previous_cue[..samples].copy_from_slice(&cue[..samples]);
         }
-        render_deck_cue(deck, out, cue, 2, rate);
+        render_deck_cue_on(deck, out, cue, 2, rate, render);
 
         let start = FADE_N - self.remaining;
         for frame in 0..frames {
@@ -2557,22 +2560,24 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     }
     for (index, guard) in guards.into_iter().enumerate() {
         let Some(mut s) = guard else { continue };
+        let mut route = DeckRoute { index, wait: &mut wait };
         if let Some(rack) = active_rack.as_deref_mut() {
-            let i = (s.deck_no as usize).min(3);
+            // The fixed mixer slot owns the bus. UI metadata can lag or be unpublished
+            // on hidden decks, which must never advance another deck's FX history.
+            let i = index;
             let mut buf = std::mem::take(&mut rack.scratch[i]);
             if buf.len() < out.len() {
                 buf.resize(out.len(), 0.0);
             }
             buf[..out.len()].iter_mut().for_each(|v| *v = 0.0);
             // Beat FX quantize: where the deck is on its grid as this buffer starts.
-            // (More than one state can carry a deck number; only a playing one sets it.)
             if let (true, Some(g), Some(a)) = (s.playing && s.search == 0.0, &s.grid, &s.audio) {
                 rack.beat[i] = beat_pos(g, s.pos / a.sr as f64);
                 if i == MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize {
                     rack.beat[crate::fx::MASTER] = rack.beat[i];
                 }
             }
-            recovery[index].render(&mut s, &mut buf[..out.len()], cue, channels, rate);
+            recovery[index].render(&mut s, &mut buf[..out.len()], cue, channels, rate, &mut route);
             rec_lift.restore_deck(index, &mut s);
             if let Some(activity) = activity { activity.publish(index, &s); }
             drop(s);
@@ -2584,7 +2589,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
             }
             rack.scratch[i] = buf;
         } else {
-            recovery[index].render(&mut s, out, cue, channels, rate);
+            recovery[index].render(&mut s, out, cue, channels, rate, &mut route);
             rec_lift.restore_deck(index, &mut s);
             if let Some(activity) = activity { activity.publish(index, &s); }
         }
@@ -2678,21 +2683,34 @@ fn clear_zero_gain_tail(gain: &mut f32, target: f32) {
     }
 }
 
-/// Add one deck's audio to `out` (which the caller has cleared) and advance its position.
+/// One physical mixer slot and its slice of the shared callback lock budget.
+struct DeckRoute<'a> {
+    index: usize,
+    wait: &'a mut std::time::Duration,
+}
+
+/// Add one standalone deck's audio to `out` and advance its position (test harness).
+#[cfg(test)]
 pub fn render_deck(s: &mut PlayState, out: &mut [f32], channels: usize, rate: u32) {
     render_deck_cue(s, out, &mut [], channels, rate)
 }
 
 #[inline]
-fn deck_at_rest(s: &PlayState) -> bool {
+fn deck_at_rest(index: usize, s: &PlayState) -> bool {
     !s.playing && s.search == 0.0 && !s.dk.scratch_active()
         && (!s.smooth || (s.dsp.att == 0 && s.dsp.ramp == 0) || s.dk.jog_left == Some(0.0))
-        && !crate::groove::wants_render(s)
+        && !crate::groove::wants_render(index)
 }
 
-/// `render_deck`, also adding the deck's headphones CUE feed to `cue` (stereo, as long as
-/// `out` in frames; empty when there is no headphones output).
-pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
+#[cfg(test)]
+fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
+    let mut wait = audio_wait_budget(out.len() / channels.max(1), rate);
+    let mut route = DeckRoute { index: usize::from(s.deck_no).min(3), wait: &mut wait };
+    render_deck_cue_on(s, out, cue, channels, rate, &mut route);
+}
+
+/// Add deck audio and its pre-fader CUE feed using the caller's fixed slot (not UI metadata).
+fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
     use crate::deck::{fade_curve, Jog, BEND_LIMIT, FADE_N};
     s.peak = [0.0; 2];
     let searching = s.search != 0.0;
@@ -2700,7 +2718,7 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
     let jog = s.dk.jog;
     let top = (FADE_N - 1) as u8;
     // Nothing sounds and nothing moves: the deck rests where it is.
-    if deck_at_rest(s) {
+    if deck_at_rest(route.index, s) {
         if s.dsp.live_pitch_selected { s.reset_live_pitch(); }
         s.search_count = 0;
         s.dsp.st.active = false;
@@ -2896,7 +2914,7 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
     let mut lp_smooth = smooth && lp.map(|(a, b)| (b - a) / audio.sr as f64 > crate::deck::LOOP_SMOOTH_SECS).unwrap_or(false);
     let cue_gain = if cue.len() * channels.max(1) >= out.len() * 2 { s.cue_gain * s.gain } else { 0.0 };
     // Groove Circuit: this deck's DRUM SWAP slots (and its drums under DRUM RELEASE FX).
-    let gc = crate::groove::deck_block(s, &audio, speed, &mut stem_target, out.len() / channels.max(1), rate);
+    let gc = crate::groove::deck_block(route.index, s, &audio, speed, &mut stem_target, out.len() / channels.max(1), rate, route.wait);
     let counted = !searching && matches!(jog, Jog::Speed(_)) && s.dk.jog_left.is_some();
     for (fi, f) in out.chunks_mut(channels).enumerate() {
         let d = &mut s.dsp;
@@ -3522,7 +3540,7 @@ mod deck_mix_tests {
         let held = second.lock();
         let mut out = [0.0; FRAMES * 2];
         let mut deck = recovery[0].lock(&first, &mut wait, true).unwrap();
-        recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100);
+        recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { index: 0, wait: &mut Default::default() });
         assert!(recovery[1].lock(&second, &mut wait, true).is_none());
         assert_eq!(out, [0.25; FRAMES * 2]);
         assert_eq!(held.pos, 0.0);
@@ -3533,9 +3551,9 @@ mod deck_mix_tests {
         const RECOVERY_BLOCKS: usize = FADE_N.div_ceil(FRAMES);
         for block in 0..=RECOVERY_BLOCKS {
             out.fill(0.0);
-            recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100);
+            recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { index: 0, wait: &mut Default::default() });
             let mut recovered = recovery[1].lock(&second, &mut wait, true).unwrap();
-            recovery[1].render(&mut recovered, &mut out, &mut [], 2, 44100);
+            recovery[1].render(&mut recovered, &mut out, &mut [], 2, 44100, &mut DeckRoute { index: 1, wait: &mut Default::default() });
             for (frame, pair) in out.chunks_exact(2).enumerate() {
                 let gain = fade_curve(block * FRAMES + frame);
                 let expected = 0.25 + 0.5 * gain;
@@ -3563,7 +3581,7 @@ mod deck_mix_tests {
         let mut out = [0.25; SAMPLES];
         let mut cue = [0.125; SAMPLES];
         recovery.miss();
-        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100);
+        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { index: 0, wait: &mut Default::default() });
         for i in 0..SAMPLES {
             let gain = fade_curve(i / 2);
             assert_eq!(out[i], 0.25 + (plain[i] - 0.25) * gain);
@@ -3574,7 +3592,7 @@ mod deck_mix_tests {
 
         recovery.miss();
         deck.playing = false;
-        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100);
+        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { index: 0, wait: &mut Default::default() });
         assert_eq!(recovery.remaining, 0);
     }
 

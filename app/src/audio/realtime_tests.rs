@@ -242,3 +242,150 @@ fn preview_master_delay_uses_the_live_render_entry_without_heap_traffic() {
     assert!(wet[at].abs() > 0.0 && wet[at].abs() < dry[at].abs(), "wet mix attenuates dry impulse");
     assert!(wet[at + delay].abs() > 0.1 && dry[at + delay] == 0.0, "an audible repeat reached the master mix");
 }
+
+#[test]
+fn beat_fx_routes_by_mixer_deck_slot_even_with_stale_hidden_state() {
+    const CHILD: &str = "RECORDBOX_TEST_BEAT_FX_MIXER_ROUTE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // The production mixer takes process-global rack and health state.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "audio::realtime_tests::beat_fx_routes_by_mixer_deck_slot_even_with_stale_hidden_state", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child failed:\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    use crate::fx::{Kind, PadSet, SlotParams, UnitParams, MASTER, RACK, lock_prepared_at};
+    let source = music(2.0, RATE);
+    let capture = |deck: usize, assigned: Option<usize>, stale: bool| {
+        let player = Player::with_device(None, false);
+        let decks = &player.decks;
+        for (i, state) in decks.iter().enumerate() {
+            let mut s = state.lock();
+            // Model a two-deck session before hidden channels are published. Deliberately
+            // duplicate the audible deck's metadata, regardless of the real mixer slot.
+            s.deck_no = if stale && i >= 2 { deck } else { i } as u8;
+            s.volume = 1.0;
+            if i == deck {
+                s.audio = Some(source.clone());
+                s.playing = true;
+                s.tempo = 1.0;
+                s.gain = 1.0;
+                s.trim = 1.0;
+                s.ch_fader = 1.0;
+                s.fader = 1.0;
+            }
+        }
+        *RACK.lock() = None;
+        if let Some(bus) = assigned {
+            let mut settings = [UnitParams::new(), UnitParams::new()];
+            let unit = &mut settings[0];
+            unit.assign[bus] = true;
+            unit.single = true;
+            unit.one = SlotParams { on: true, level: 0.75, time_ms: Some(94.0), ..SlotParams::new(Kind::Echo) };
+            let params = unit.clone();
+            let mut rack = lock_prepared_at(&RACK, settings, [false; 4], [PadSet::NONE; 4], false, false, RATE);
+            rack.units[0].params = params;
+            rack.performance = true;
+            rack.enabled = true;
+            assert!(rack.active());
+        }
+        let mut rec = [DeckRecovery::default(); 4];
+        let mut gain = MasterGain::default();
+        let mut out = vec![0.0; FRAMES * 2 * 192];
+        for block in out.chunks_exact_mut(FRAMES * 2) {
+            render_cue(decks, block, &mut [], 2, RATE, &mut rec, None, &mut gain, None);
+        }
+        assert!(out.iter().all(|v| v.is_finite()));
+        out
+    };
+
+    for deck in [0, 1] {
+        let dry = capture(deck, None, true);
+        assert!(dry.iter().any(|v| v.abs() > 0.05));
+        for bus in [deck, MASTER] {
+            let reference = capture(deck, Some(bus), false);
+            let stale = capture(deck, Some(bus), true);
+            let wet_deviation = dry.iter().zip(&reference).map(|(a, b)| (a - b).abs()).sum::<f32>();
+            assert!(wet_deviation > 1.0, "deck {deck} bus {bus} was not audible");
+            let bleed = reference.iter().zip(&stale).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert_eq!(bleed, 0.0, "deck {deck} bus {bus} changed when hidden state carried stale deck numbers");
+        }
+    }
+    let player = Player::with_device(None, false);
+    for (index, state) in player.decks.iter().enumerate() {
+        assert_eq!(usize::from(state.lock().deck_no), index);
+    }
+}
+
+#[test]
+fn groove_audio_uses_fixed_slots_and_respects_exhausted_callback_budget() {
+    const CHILD: &str = "RECORDBOX_TEST_GROOVE_MIXER_ROUTE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "audio::realtime_tests::groove_audio_uses_fixed_slots_and_respects_exhausted_callback_budget", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child failed:\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    use crate::groove::{ACTIVE, ENGINES, Engine, GcClip, WANTS};
+    use std::sync::atomic::Ordering::Relaxed;
+    let source = music(2.0, RATE);
+    let capture = |stale: bool| {
+        let player = Player::with_device(None, false);
+        for (index, state) in player.decks.iter().enumerate() {
+            let mut s = state.lock();
+            // Hidden deck C also has a loaded track, but stands still. It may not
+            // advance the first deck's launched Groove slot.
+            s.deck_no = if stale && index == 2 { 0 } else { index as u8 };
+            if index == 0 || index == 2 {
+                s.audio = Some(source.clone());
+                s.volume = 1.0;
+            }
+        }
+        let mut engine = Engine::new(0);
+        engine.set_clip(0, 0, Some(GcClip { audio: source.clone(), bpm: 0.0, gain: 1.0, first_beat: 0.0 }));
+        assert!(engine.launch(0, 0));
+        *ENGINES[0].lock() = Some(Box::new(engine));
+        ACTIVE[0].store(true, Relaxed);
+        let mut rec = [DeckRecovery::default(); 4];
+        let mut gain = MasterGain::default();
+        let activity = DeckActivity::default();
+        let mut out = vec![0.0; FRAMES * 2 * 8];
+        for block in out.chunks_exact_mut(FRAMES * 2) {
+            render_cue(&player.decks, block, &mut [], 2, RATE, &mut rec, Some(&activity), &mut gain, None);
+        }
+        assert!(activity.running[0].load(Relaxed), "Groove keeps its standing deck active");
+        assert!(!activity.running[2].load(Relaxed), "the hidden deck must stay idle");
+        assert!(out.iter().any(|s| s.abs() > 0.03));
+        out
+    };
+    assert_eq!(capture(false), capture(true));
+
+    // Budget may already be exhausted by the rack/other deck locks. The Groove
+    // engine still gets one try-lock, but may not block audio behind its UI owner.
+    let guard = ENGINES[0].lock();
+    let mut wait = std::time::Duration::ZERO;
+    let before = GROOVE_LOCK_TIMEOUTS.load(Relaxed);
+    let player = Player::with_device(None, false);
+    let state = player.decks[0].lock();
+    let mut target = [1.0; 5];
+    let (had_block, traffic) = forbid_alloc(|| {
+        crate::groove::deck_block(0, &state, &source, 1.0, &mut target, FRAMES, RATE, &mut wait).is_some()
+    });
+    assert_eq!((had_block, traffic, target, wait), (false, 0, [1.0; 5], std::time::Duration::ZERO));
+    assert_eq!(GROOVE_LOCK_TIMEOUTS.load(Relaxed), before + 1);
+    drop(guard);
+    *ENGINES[0].lock() = None;
+    ACTIVE[0].store(false, Relaxed);
+    WANTS[0].store(false, Relaxed);
+}

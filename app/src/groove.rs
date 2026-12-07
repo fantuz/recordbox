@@ -788,9 +788,8 @@ pub static WANTS: [AtomicBool; DECKS] = [AtomicBool::new(false), AtomicBool::new
 
 /// The audio callback asks whether a standing deck still has Groove Circuit sound to make.
 #[inline]
-pub fn wants_render(s: &crate::audio::PlayState) -> bool {
-    let d = (s.deck_no as usize).min(DECKS - 1);
-    ACTIVE[d].load(Relaxed) && WANTS[d].load(Relaxed)
+pub fn wants_render(deck: usize) -> bool {
+    ACTIVE.get(deck).is_some_and(|flag| flag.load(Relaxed) && WANTS[deck].load(Relaxed))
 }
 
 /// One buffer of a deck's Groove Circuit, held by the audio callback while it mixes it in.
@@ -812,27 +811,13 @@ impl Block {
 /// about to render at `speed`, and take the DRUMS part out of `stem_target` (the gains of the
 /// original and the four parts the deck is heading for) while a swap or the release FX
 /// replaces it. `None`: nothing to add.
-pub fn deck_block(s: &crate::audio::PlayState, audio: &Decoded, speed: f64, stem_target: &mut [f32; 5], n: usize, rate: u32) -> Option<Block> {
-    let deck = (s.deck_no as usize).min(DECKS - 1);
-    if !ACTIVE[deck].load(Relaxed) {
+pub fn deck_block(deck: usize, s: &crate::audio::PlayState, audio: &Decoded, speed: f64, stem_target: &mut [f32; 5], n: usize, rate: u32, wait: &mut std::time::Duration) -> Option<Block> {
+    if !ACTIVE.get(deck)?.load(Relaxed) {
         return None;
     }
-    // (The interface holds an engine only to read or set a few values: waited for briefly,
-    // as the decks' own state is.)
-    let mut g = ENGINES[deck].try_lock().or_else(|| {
-        let t = std::time::Instant::now();
-        loop {
-            for _ in 0..64 {
-                std::hint::spin_loop();
-            }
-            if let Some(g) = ENGINES[deck].try_lock() {
-                return Some(g);
-            }
-            if t.elapsed() > std::time::Duration::from_micros(250) {
-                return None;
-            }
-        }
-    })?;
+    // As with the deck states and sampler, a busy Groove engine must use only
+    // the budget left by work already performed in this callback.
+    let mut g = crate::audio::lock_for_audio(&ENGINES[deck], &crate::audio::GROOVE_LOCK_TIMEOUTS, wait)?;
     let e = g.as_deref_mut()?;
     let step = audio.sr as f64 / rate.max(1) as f64 * speed;
     let stems = s.stems.as_deref().filter(|st| st.len > 2).map(DrumSource::Complete).or_else(|| {

@@ -17,6 +17,31 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 - MIDI tests should replay raw packets, including first messages, reversals and missing messages where relevant. Check paused and playing states, both decks, and the hidden window. A saved mapping round trip and an on-device timing test prove different things.
 - For an app-wide design change, identify which thread owns each state, which channel carries it, and what happens if the producer or consumer stops. Treat engine/window lifetime separation and full UI-independent control as open work ([#130](https://github.com/fantuz/recordbox/issues/130), [#117](https://github.com/fantuz/recordbox/issues/117)), not as current guarantees.
 
+## Deck identity and work budgets
+
+A deck's mixer slot is its identity even when a layout hides it. A UI layout
+decides which controls to show, not which audio slot owns an effect's state.
+The audio callback must use the slot it is visiting for routing, effect
+scratch space and activity reporting. A lock miss must not renumber the
+remaining slots. Keep global output controls separate from per-deck decisions:
+for example, a per-deck silence gate must still hold when its controller is
+temporarily busy, even when master gain is bypassed for recording.
+
+For changes to these paths, compare a clean two-deck startup, four visible
+decks and a four-to-two layout change. Check each deck and Master separately
+at the same level with a single source. Exercise empty slots and active
+effect tails, unavailable locks, and playing versus paused transports.
+Keep any callback wait budget shared across decks and subsystems, rather
+than giving each feature its own full allowance.
+
+For UI changes, compare idle and mouse-motion frame captures with playback,
+using both small and large libraries. Include sampler banks with saved
+sequences and both horizontal and vertical cue dragging. Measure frame gaps,
+UI CPU, audio overruns and lock misses independently. In particular, a menu
+redraw should not rehash an unchanged library, and painting sampler controls
+should not copy the samples' settings and saved sequence events. Keep display
+snapshots small and do not hold an audio lock while painting or handling input.
+
 ## Reproducing and recording results
 
 Use the repository's [build and packaging guide](BUILD-AND-PACKAGING.md) and [playback performance guide](PLAYBACK-PERFORMANCE.md). Record the exact commit or ZIP, OS, output backend, device rate and buffer, graphics renderer, and controller/driver where applicable. Use synthetic audio and a disposable library for portable regressions. For loud-signal tests, use a synthetic render or a low hardware monitoring level. When sharing frame statistics or logs, exclude library paths and other personal data. Distinguish a failed local check, a failing CI job, missing hardware coverage, and a verified regression.

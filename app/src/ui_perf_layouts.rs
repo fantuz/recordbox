@@ -1546,7 +1546,7 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
             crate::wave_drag::start(app, resp.id, pp.map_or(cy, |p| p.y));
         }
     }
-    if let Some((id, _, grab)) = app.deck.cue_drag.clone() {
+    if let Some((id, grab)) = app.deck.cue_drag.as_ref().map(|(id, _, grab)| (*id, *grab)) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             app.commit_cue_drag(true);

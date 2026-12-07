@@ -136,7 +136,42 @@ impl Default for SamplerPrefs {
     }
 }
 
-type Loaded = Result<Arc<crate::audio::Decoded>, String>;
+// The strip edits only scalar controls. In particular, never clone slot paths, color
+// entries or saved sequence events for a display frame, or replace them on a strip edit.
+#[derive(PartialEq)]
+struct StripControls {
+    gain: f32,
+    volume: f32,
+    bpm: f32,
+    bank: u8,
+    quantize: bool,
+    sync: bool,
+    cue: bool,
+    output: u8,
+    metronome: bool,
+    metronome_vol: u8,
+}
+
+impl StripControls {
+    fn read(p: &SamplerPrefs) -> Self {
+        Self { gain: p.gain, volume: p.volume, bpm: p.bpm, bank: p.bank,
+            quantize: p.quantize, sync: p.sync, cue: p.cue, output: p.output,
+            metronome: p.seq.metronome, metronome_vol: p.seq.metronome_vol }
+    }
+
+    fn apply(self, p: &mut SamplerPrefs) {
+        (p.gain, p.volume, p.bpm, p.bank, p.quantize, p.sync, p.cue, p.output) =
+            (self.gain, self.volume, self.bpm, self.bank, self.quantize, self.sync, self.cue, self.output);
+        (p.seq.metronome, p.seq.metronome_vol) = (self.metronome, self.metronome_vol);
+    }
+}
+
+struct LoadedSlot {
+    audio: Arc<crate::audio::Decoded>,
+    wave: Vec<u8>,
+}
+
+type Loaded = Result<LoadedSlot, String>;
 
 /// What the panel keeps while the app runs.
 pub struct SamplerUi {
@@ -217,7 +252,8 @@ impl SamplerUi {
 const WAVE_COLS: usize = 150;
 
 fn mini_wave(a: &crate::audio::Decoded) -> Vec<u8> {
-    let frames = a.frames().max(1);
+    let frames = a.frames();
+    if frames == 0 { return vec![0; WAVE_COLS]; }
     (0..WAVE_COLS)
         .map(|c| {
             let (s, e) = (c * frames / WAVE_COLS, ((c + 1) * frames / WAVE_COLS).max(c * frames / WAVE_COLS + 1).min(frames));
@@ -231,7 +267,10 @@ fn mini_wave(a: &crate::audio::Decoded) -> Vec<u8> {
 fn decode_in_background(ui: &mut SamplerUi, idx: usize, path: String, ctx: egui::Context) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::audio::decode_file(&path).map(Arc::new).map_err(|e| e.to_string()));
+        let _ = tx.send(crate::audio::decode_file(&path).map(|audio| {
+            let wave = mini_wave(&audio);
+            LoadedSlot { audio: Arc::new(audio), wave }
+        }).map_err(|e| e.to_string()));
         // Loading has no animated UI. Wake once when there is a result instead of making the
         // PERFORMANCE window poll the receiver at the monitor's refresh rate.
         ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -362,9 +401,9 @@ impl App {
         for (i, r) in done {
             let Some(s) = self.prefs.sampler.slots[i].clone() else { continue };
             match r {
-                Ok(a) => {
-                    self.px.sampler.wave[i] = Some(mini_wave(&a));
-                    let clip = Clip { audio: a, mode: s.mode(), gain: (s.gain / 50.0).clamp(0.0, 2.0), sync: s.sync, mt: s.mt, bpm: s.bpm, offset_ms: s.offset_ms, mute: self.px.sampler.mute[i] };
+                Ok(LoadedSlot { audio, wave }) => {
+                    self.px.sampler.wave[i] = Some(wave);
+                    let clip = Clip { audio, mode: s.mode(), gain: (s.gain / 50.0).clamp(0.0, 2.0), sync: s.sync, mt: s.mt, bpm: s.bpm, offset_ms: s.offset_ms, mute: self.px.sampler.mute[i] };
                     drop(sampler::replace_live_clip(i % PADS, i / PADS, Some(clip)));
                 }
                 Err(e) => {
@@ -777,7 +816,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
 
     // ---- the sampler deck's strip between the two groups of slots
     let c = ((w - 80.0) / 2.0).floor();
-    let mut sp = app.prefs.sampler.clone();
+    let mut sp = StripControls::read(&app.prefs.sampler);
     let mut changed = false;
     if let Some(v) = crate::ui_perf::knob(ui, pos2(x0 + c + 22.0, y0 + 24.0), "smp_gain", sp.gain / 100.0, 0.5, BLUE.c()) {
         sp.gain = (v * 100.0).round();
@@ -936,12 +975,10 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
     // ---- the sequencer strip (590 x 30 from the centre + 40)
     sequencer_strip(app, ui, pos2(x0 + (w / 2.0).floor() + 40.0, y0 + h - 30.0), &sv, &mut sp, &mut changed);
 
-    if changed {
-        // (Only what this strip edits: slots, colours, names and patterns are written where
-        // they change.)
-        let d = &mut app.prefs.sampler;
-        (d.gain, d.volume, d.bpm, d.bank, d.quantize, d.sync, d.cue, d.output) = (sp.gain, sp.volume, sp.bpm, sp.bank, sp.quantize, sp.sync, sp.cue, sp.output);
-        (d.seq.metronome, d.seq.metronome_vol) = (sp.seq.metronome, sp.seq.metronome_vol);
+    if changed && sp != StripControls::read(&app.prefs.sampler) {
+        // A rounded knob/fader value can be reported again while a pointer is held.
+        // Save only a real change, and leave slots and patterns to their own editors.
+        sp.apply(&mut app.prefs.sampler);
         app.save_prefs();
     }
 
@@ -980,7 +1017,7 @@ fn seq_box(p: &egui::Painter, r: Rect, fill: Color32) -> Pos2 {
 
 /// The sequencer strip: REC, PLAY, SAVE, the pattern with its arrows, the length, the beat
 /// counter, MUTE, ERASE, the metronome and its volume. `so`: its top left corner.
-fn sequencer_strip(app: &mut App, ui: &mut Ui, so: Pos2, sv: &SeqView, sp: &mut SamplerPrefs, changed: &mut bool) {
+fn sequencer_strip(app: &mut App, ui: &mut Ui, so: Pos2, sv: &SeqView, sp: &mut StripControls, changed: &mut bool) {
     let p = ui.painter().clone();
     let q_at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(so + vec2(x, y), vec2(w, h));
     let with_engine = |f: &mut dyn FnMut(&mut sampler::Engine)| {
@@ -1188,7 +1225,7 @@ fn sequencer_strip(app: &mut App, ui: &mut Ui, so: Pos2, sv: &SeqView, sp: &mut 
     // Metronome (`metronome_off/on.svg`, 19 x 18) and its volume (`metronome_vol1..3.svg`).
     let mr = q_at(545.0, 4.0, 19.0, 18.0);
     let resp = ui.interact(mr, ui.id().with("seq_metro"), Sense::click());
-    p.rect_filled(Rect::from_min_size(mr.min + vec2(0.5, 0.0), vec2(18.0, 18.0)), 2.0, if sp.seq.metronome { BLUE } else { BTN });
+    p.rect_filled(Rect::from_min_size(mr.min + vec2(0.5, 0.0), vec2(18.0, 18.0)), 2.0, if sp.metronome { BLUE } else { BTN });
     let m = |x: f32, y: f32| mr.min + vec2(x, y);
     let poly = |pts: Vec<Pos2>| {
         p.add(egui::Shape::convex_polygon(pts, WHITE, Stroke::NONE));
@@ -1201,17 +1238,17 @@ fn sequencer_strip(app: &mut App, ui: &mut Ui, so: Pos2, sv: &SeqView, sp: &mut 
     p.rect_filled(Rect::from_min_size(m(8.5, 6.0), vec2(2.0, 1.0)), 0.0, WHITE);
     p.rect_filled(Rect::from_min_size(m(8.5, 8.0), vec2(2.0, 1.0)), 0.0, WHITE);
     if tip(resp, app, "Metronome On/Off").clicked() {
-        sp.seq.metronome = !sp.seq.metronome;
+        sp.metronome = !sp.metronome;
         *changed = true;
     }
     let vr = q_at(570.0, 4.0, 19.0, 18.0);
     let resp = ui.interact(vr, ui.id().with("seq_metro_vol"), Sense::click());
-    let vol = sp.seq.metronome_vol.min(2);
+    let vol = sp.metronome_vol.min(2);
     for (k, (x, y0, y1)) in [(3.0f32, 5.0f32, 13.0f32), (8.0, 3.0, 15.0), (13.0, 1.0, 17.0)].into_iter().enumerate() {
         p.rect_filled(Rect::from_min_max(vr.min + vec2(x, y0), vr.min + vec2(x + 3.0, y1)), 0.0, if k as u8 <= vol { BLUE.c() } else { OFF.c() });
     }
     if tip(resp, app, "Metronome Volume").clicked() {
-        sp.seq.metronome_vol = (vol + 1) % 3;
+        sp.metronome_vol = (vol + 1) % 3;
         *changed = true;
     }
 }
@@ -1355,6 +1392,39 @@ mod tests {
         assert_eq!(d.sr, 44100);
         assert!(d.frames() > 1000 && d.frames() < 44100, "{}", d.frames());
         assert!(d.samples.iter().any(|v| v.abs() > 0.1));
+    }
+
+    #[test]
+    fn sampler_preview_is_fixed_size_for_empty_and_single_frame_audio() {
+        let mut audio = crate::audio::Decoded { sr: 44100, samples: vec![], raw_frames: 0, damaged: 0, truncated: false };
+        assert_eq!(mini_wave(&audio), vec![0; WAVE_COLS]);
+        audio.samples.extend([0.0, -0.5]);
+        audio.raw_frames = 1;
+        assert_eq!(mini_wave(&audio), vec![127; WAVE_COLS]);
+    }
+
+    #[test]
+    fn sampler_strip_edits_leave_large_saved_state_in_place() {
+        let mut p = SamplerPrefs::default();
+        p.slots[0] = Some(SlotPrefs { name: "Set opener".into(), ..Default::default() });
+        p.seq.patterns[0] = Some(Pattern { bars: 4, events: Vec::with_capacity(1024) });
+        p.colors.insert("Set opener".into(), 4);
+        let slot_buffer = p.slots.as_ptr();
+        let event_buffer = p.seq.patterns[0].as_ref().unwrap().events.as_ptr();
+        let color_key = p.colors.keys().next().unwrap().as_ptr();
+
+        let mut controls = StripControls::read(&p);
+        assert_eq!(controls.bpm, 120.0);
+        controls.bpm = 128.5;
+        controls.bank = 2;
+        controls.metronome = true;
+        controls.metronome_vol = 2;
+        controls.apply(&mut p);
+        assert_eq!((p.bpm, p.bank, p.seq.metronome, p.seq.metronome_vol), (128.5, 2, true, 2));
+        assert_eq!(slot_buffer, p.slots.as_ptr());
+        assert_eq!(event_buffer, p.seq.patterns[0].as_ref().unwrap().events.as_ptr());
+        assert_eq!(color_key, p.colors.keys().next().unwrap().as_ptr());
+        assert_eq!(p.slots[0].as_ref().unwrap().name, "Set opener");
     }
 
     #[test]
