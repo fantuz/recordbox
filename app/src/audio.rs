@@ -3120,6 +3120,10 @@ mod interp_tests {
 mod fx_latency_bench;
 
 #[cfg(test)]
+#[path = "audio/realtime_tests.rs"]
+mod realtime_tests;
+
+#[cfg(test)]
 mod deck_mix_tests {
     use super::*;
 

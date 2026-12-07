@@ -10,6 +10,12 @@ mod package_advice;
 mod ui_package;
 mod instance;
 mod audio;
+// Test builds count allocations on threads marked real-time (docs/ENGINEERING.md).
+#[cfg(test)]
+mod rt_guard;
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOCATOR: rt_guard::CountingAlloc = rt_guard::CountingAlloc;
 mod automix;
 mod backup;
 mod brand;

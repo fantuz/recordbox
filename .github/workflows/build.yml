@@ -980,7 +980,7 @@ jobs:
         run: |
           rustc -vV
           $cargo = @('--manifest-path', 'app/Cargo.toml', '--locked', '--release', '--target', '${{ matrix.rust_target }}', '--features', '${{ matrix.features }}')
-          cargo test @cargo -- audio::output_error_tests:: midi::browser_transport_tests:: stems::provider_downloads::tests:: --test-threads=1
+          cargo test @cargo -- audio::output_error_tests:: audio::realtime_tests:: rt_guard:: midi::browser_transport_tests:: stems::provider_downloads::tests:: --test-threads=1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build @cargo --bin recordbox
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

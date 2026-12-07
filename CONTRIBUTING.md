@@ -18,6 +18,14 @@ Run normal Cargo commands with `--locked`. Commit `app/Cargo.lock`; do not run
 changes separately, including the complete manifest/lockfile diff and native
 compatibility. GitHub Actions must remain pinned to reviewed commit SHAs.
 
+## Real-time code
+
+Changes that touch the audio callback, MIDI/HID input, the interface frame or the
+library database follow [Engineering rules for real-time code](docs/ENGINEERING.md).
+Use its checklist when reviewing them. Code reachable from the audio callback must not
+allocate or free memory: test builds count heap calls on threads marked real-time
+(`app/src/rt_guard.rs`), and `audio::realtime_tests` must keep reporting zero.
+
 ## Local checks
 
 From the repository root:
