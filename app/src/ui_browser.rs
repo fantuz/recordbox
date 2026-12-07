@@ -1753,6 +1753,18 @@ fn device_empty_hint(ui: &Ui, area: Rect, hint: &str) {
     }
 }
 
+/// Snapshot only the row keys and selection IDs, not the device's track metadata.
+fn device_track_rows(lib: &crate::export::usb::DeviceLibrary, node: Option<u32>, history: Option<u32>) -> Vec<(u32, u32)> {
+    let entries = match (node, history) {
+        (_, Some(id)) => lib.histories.iter().find(|h| h.id == id).map(|h| h.entries.as_slice()),
+        (Some(id), None) => lib.nodes.iter().find(|n| n.id == id).map(|n| n.entries.as_slice()),
+        (None, None) => return lib.tracks.iter().map(|(&key, track)| (key, track.id)).collect(),
+    };
+    entries.unwrap_or_default().iter().filter_map(|&key| {
+        lib.tracks.get(&key).map(|track| (key, track.id))
+    }).collect()
+}
+
 fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, history: Option<u32>) {
     if root.is_empty() {
         // Guide users to the next step rather than drawing an inert list.
@@ -1790,10 +1802,11 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
         device_empty_hint(ui, Rect::from_min_max(pos2(r.min.x, bar.max.y), r.max), hint);
         return;
     }
-    let Some(dev) = app.devices.iter().find(|d| d.root == root) else {
+    let Some(dev_index) = app.devices.iter().position(|d| d.root == root) else {
         ui.label("The device is no longer connected.");
         return;
     };
+    let dev = &app.devices[dev_index];
     let title = match (node, history, &dev.lib) {
         (_, Some(h), Some(l)) => l.histories.iter().find(|x| x.id == h).map(|x| x.name.clone()).unwrap_or_default(),
         (Some(n), _, Some(l)) => l.nodes.iter().find(|x| x.id == n).map(|x| x.name.clone()).unwrap_or_default(),
@@ -1801,14 +1814,7 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
         _ if dev.lib.is_some() => format!("{} — All Tracks", dev.name),
         _ => dev.name.clone(),
     };
-    let tracks: Vec<crate::export::usb::DevTrack> = match &dev.lib {
-        None => vec![],
-        Some(l) => match (node, history) {
-            (_, Some(h)) => l.histories.iter().find(|x| x.id == h).map(|x| x.entries.iter().filter_map(|t| l.tracks.get(t).cloned()).collect()).unwrap_or_default(),
-            (None, None) => l.tracks.values().cloned().collect(),
-            (Some(n), None) => l.nodes.iter().find(|x| x.id == n).map(|x| x.entries.iter().filter_map(|t| l.tracks.get(t).cloned()).collect()).unwrap_or_default(),
-        },
-    };
+    let tracks = dev.lib.as_ref().map(|lib| device_track_rows(lib, node, history)).unwrap_or_default();
     let r = ui.max_rect();
     let bar = Rect::from_min_size(r.min, vec2(r.width(), 26.0));
     ui.painter().rect_filled(bar, 0.0, BG2);
@@ -1878,8 +1884,14 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
     }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(&mut body, ROW_H, tracks.len(), |ui, range| {
         for i in range {
-            let t = &tracks[i];
+            let (key, id) = tracks[i];
             let (rr, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+            // Borrow just the visible track. End this borrow before a context-menu action
+            // can mutate App; the snapshot stores no references into the device library.
+            let Some(t) = app.devices.get(dev_index).filter(|d| d.root == root)
+                .and_then(|d| d.lib.as_ref()).and_then(|lib| lib.tracks.get(&key))
+                .filter(|track| track.id == id) else { continue };
+
             if app.device_ui.sel_root != root {
                 app.device_ui.sel_root = root.to_string();
                 app.device_ui.sel.clear();
@@ -1890,7 +1902,7 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
                 let m = ui.input(|i| i.modifiers);
                 if m.shift && app.device_ui.anchor.is_some() && !row.secondary_clicked() {
                     let a = app.device_ui.anchor.unwrap().min(tracks.len() - 1);
-                    app.device_ui.sel = tracks[a.min(i)..=a.max(i)].iter().map(|x| x.id).collect();
+                    app.device_ui.sel = tracks[a.min(i)..=a.max(i)].iter().map(|&(_, id)| id).collect();
                 } else if m.command && !row.secondary_clicked() {
                     if !app.device_ui.sel.remove(&t.id) {
                         app.device_ui.sel.insert(t.id);
@@ -1926,10 +1938,9 @@ fn device_list(app: &mut App, ui: &mut Ui, root: &str, node: Option<u32>, histor
                 x += width;
             }
             drop(_sel_dark);
-            let r3 = root.to_string();
             row.context_menu(|ui| {
                 let ids: Vec<u32> = app.device_ui.sel.iter().copied().collect();
-                crate::device_ext::device_track_menu(app, ui, &r3, &ids);
+                crate::device_ext::device_track_menu(app, ui, root, &ids);
             });
         }
     });
@@ -3085,6 +3096,22 @@ pub fn track_menu_items(app: &mut App, ui: &mut Ui, sel: &[i64]) {
 #[cfg(test)]
 mod collection_render_tests {
     use super::*;
+
+    #[test]
+    fn device_track_rows_preserve_device_order_duplicates_and_selection_ids() {
+        use crate::export::usb::{DevHistory, DevNode, DevTrack, DeviceLibrary};
+        let lib = DeviceLibrary {
+            tracks: [(2, DevTrack { id: 2, ..Default::default() }),
+                     (5, DevTrack { id: 50, ..Default::default() })].into(),
+            nodes: vec![DevNode { id: 1, entries: vec![5, 99, 2, 5], ..Default::default() }],
+            histories: vec![DevHistory { id: 1, entries: vec![2, 5, 2], ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(device_track_rows(&lib, None, None), [(2, 2), (5, 50)]);
+        assert_eq!(device_track_rows(&lib, Some(1), None), [(5, 50), (2, 2), (5, 50)]);
+        assert_eq!(device_track_rows(&lib, Some(1), Some(1)), [(2, 2), (5, 50), (2, 2)]);
+        assert!(device_track_rows(&lib, Some(1), Some(99)).is_empty());
+    }
 
     fn context() -> egui::Context {
         let ctx = egui::Context::default();
