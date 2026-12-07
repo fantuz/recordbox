@@ -54,6 +54,38 @@ the live library directory. Document any compatibility limits where the peer
 protocol cannot authenticate clients; never assume an IP address authenticates
 a player. Do not enable discovery or a share on the operator's normal network.
 
+## Comparable implementations and model evidence
+
+These are upstream reports, not Recordbox test results.
+
+| Model | Evidence for a computer-hosted library |
+| --- | --- |
+| CDJ-2000 | Cyanbox reports a firmware-emulated 4.33 player mounting, browsing and loading. Physical confirmation still needed. |
+| CDJ-2000NXS | The Rust `usr-ein/prolink` project reports browsing, loading and playback from its server on two physical players running 1.44. Treat this reference as the legacy player-source case; do not assume the computer-source entry looks identical. |
+| CDJ-2000NXS2 | Cyanbox reports firmware-emulated 1.87 browse and playback tests. Physical confirmation still needed. |
+| CDJ-3000 | Cyanbox reports physical playback on 3.22 and a 1.5-hour set on a real system. rbxport separately reports physical Link Export tests on a CDJ-3000. |
+| CDJ-3000X | Cyanbox reports firmware-emulated 1.41 browse and load. This is not physical 3000X qualification. |
+
+[Cyanbox LINK architecture and evidence][cyanbox] is the first reference to review
+for the computer-source role. Its [BSD 2-Clause licence][cyanbox-license]
+makes it a useful permissive reference, subject to checking the relevant
+files and dependencies. [usr-ein/prolink][rust-prolink] is a Rust interoperability
+reference for real 2000NXS hardware, not a drop-in dependency for a
+permissively licensed component: it is GPL-3.0-only. [rbxport][rbxport] is
+independent CDJ-3000 evidence and is GPL-2.0-or-later.
+[Vynull][vynull] is a Linux source application that can also serve a prepared
+USB export; its GPLv3 implementation is useful for comparing source roles,
+not a Recordbox dependency. [DeckVolve][emulators] can supplement physical
+testing where its model actually supports LINK; booting or playing from USB
+in an emulator does not establish Link Export support.
+
+The first Recordbox compatibility target should be one physical CDJ-3000
+with a read-only approved playlist, then one physical CDJ-2000NXS with the
+legacy source role distinguished. Add emulated model cases where available,
+but list a model as supported only after a physical browse, load, audible
+play and seek on recorded firmware. Follow the test gates below rather than
+transplanting another application's broad compatibility claims.
+
 ## Validation gates
 
 | Gate | What counts as passing |
@@ -74,3 +106,10 @@ the sharing feature experimental and unpublished.
 [rekordbox]: https://cdn.rekordbox.com/files/20261125175011/rekordbox7.3.0_manual_EN.pdf#page=86
 [exports]: https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/exports.html
 [metadata]: https://djl-analysis.deepsymmetry.org/djl-analysis/track_metadata.html
+
+[cyanbox]: https://github.com/cyanreg/cyanbox/blob/main/docs/LINK.md
+[cyanbox-license]: https://github.com/cyanreg/cyanbox/blob/main/LICENSE.md
+[rust-prolink]: https://github.com/usr-ein/prolink#readme
+[rbxport]: https://rbxport.com/#link-export
+[vynull]: https://github.com/vynulldev/vynull#readme
+[emulators]: https://github.com/DeckVolve/emulators#readme
