@@ -436,12 +436,28 @@ def linux_launcher(cuda12=False):
     return head + LINUX_CUDA_CHECK + b"exec " + tail
 
 
+PROLINK_FILES = {"prolink": 0o755, "README.txt": 0o644, "COPYING": 0o644, "prolink-source.tar.gz": 0o644}
+
+
+def copy_prolink_companion(source: Path, target: Path) -> None:
+    if source.is_symlink() or not source.is_dir() or {entry.name for entry in source.iterdir()} != set(PROLINK_FILES):
+        raise PackageError("Incomplete or unexpected prolink companion files")
+    for name, mode in PROLINK_FILES.items():
+        path = source / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise PackageError(f"Invalid prolink companion file: {name}")
+    for name, mode in PROLINK_FILES.items():
+        write_file(target / name, (source / name).read_bytes(), mode)
+
+
 def build_archive(binary: Path, source_root: Path, output: Path, platform: str, architecture: str, source_commit: str,
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
                   runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
-                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False, winml=None) -> dict:
+                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False, winml=None, prolink_companion: Path | None = None) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
+    if prolink_companion is not None and (platform, architecture) != ("linux", "x86_64"):
+        raise PackageError("The prolink companion is supported only on Linux x86_64 archives")
     if macos_ad_hoc_sign and platform != "macos":
         raise PackageError("Ad-hoc bundle signing is only supported on macOS")
     if macos_minimum is not None and (platform != "macos" or not re.fullmatch(r"\d+(?:\.\d+){0,2}", macos_minimum)):
@@ -539,6 +555,8 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         if platform == "linux":
             write_file(bundle / "recordbox", linux_launcher(cuda12 and consolidated(version)), 0o755)
             (bundle / "lib").mkdir()
+        if prolink_companion is not None:
+            copy_prolink_companion(prolink_companion, bundle / "extras/prolink")
         for name, path in sorted(bundled.items()):
             write_file(bundle / ("lib" if platform == "linux" else "") / name, path.read_bytes(), 0o644)
         write_file(resources / "LICENSE.txt", (source_root / "LICENSE").read_bytes())
@@ -644,10 +662,11 @@ def main() -> None:
     parser.add_argument("--tag", help="With --check-version, require the exact v<VERSION> release tag")
     parser.add_argument("--runtime-library", action="append", default=[], type=Path); parser.add_argument("--runtime-dir", action="append", default=[], type=Path)
     parser.add_argument("--runtime-notice", action="append", default=[], type=Path, help="License/notice accompanying a bundled runtime or embedded asset")
+    parser.add_argument("--prolink-companion", type=Path, help="Linux-only standalone prolink directory, with GPL and corresponding source")
     args = parser.parse_args()
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio):
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio or args.prolink_companion):
         parser.error("--check-version cannot be combined with packaging arguments")
     if not args.check_version and any(value is None for value in packaging):
         parser.error("packaging requires --binary, --output, --platform, --arch and --source-commit")
@@ -658,7 +677,7 @@ def main() -> None:
                 raise PackageError(f"Release tag must be v{version}, received {args.tag!r}")
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime)
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime, prolink_companion=args.prolink_companion)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))

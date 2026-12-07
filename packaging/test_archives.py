@@ -49,6 +49,39 @@ class Archives(unittest.TestCase):
              patch.object(package, "encode_macos_plist", side_effect=plistlib.dumps):
             return package.build_archive(self.binary, self.source, self.output, platform, architecture, self.commit, **kwargs)
 
+    def test_linux_prolink_companion_is_standalone_and_manifested(self):
+        companion = self.root / "prolink-build"
+        companion.mkdir()
+        for name in package.PROLINK_FILES:
+            (companion / name).write_bytes(name.encode())
+        result = self.build(platform="linux", architecture="x86_64", prolink_companion=companion)
+        files = {entry["path"]: entry for entry in result["manifest"]["files"]}
+        with tarfile.open(result["archive"], "r:gz") as archive:
+            for name, mode in package.PROLINK_FILES.items():
+                relative = f"extras/prolink/{name}"
+                member = archive.getmember(f"{Path(result['bundle']).name}/{relative}")
+                self.assertEqual(member.mode, mode)
+                self.assertEqual(archive.extractfile(member).read(), name.encode())
+                self.assertEqual(files[relative]["mode"], f"{mode:04o}")
+
+    def test_prolink_companion_rejects_missing_source_and_unexpected_or_linked_files(self):
+        companion = self.root / "prolink-build"
+        companion.mkdir()
+        for name in package.PROLINK_FILES.keys() - {"prolink-source.tar.gz"}:
+            (companion / name).write_text(name)
+        with self.assertRaisesRegex(package.PackageError, "Incomplete"):
+            package.copy_prolink_companion(companion, self.root / "staged")
+        (companion / "prolink-source.tar.gz").symlink_to(self.binary)
+        with self.assertRaisesRegex(package.PackageError, "Invalid prolink companion file"):
+            package.copy_prolink_companion(companion, self.root / "staged")
+        (companion / "prolink-source.tar.gz").unlink()
+        (companion / "prolink-source.tar.gz").write_bytes(b"source")
+        (companion / "other.txt").write_bytes(b"unrelated")
+        with self.assertRaisesRegex(package.PackageError, "unexpected"):
+            package.copy_prolink_companion(companion, self.root / "staged")
+        with self.assertRaisesRegex(package.PackageError, "only on Linux"):
+            self.build(prolink_companion=companion)
+
     def test_macos_bundle_zip_manifest_permissions_and_exclusions(self):
         result = self.build(); bundle = Path(result["bundle"])
         plist = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())

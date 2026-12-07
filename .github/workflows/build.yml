@@ -206,6 +206,13 @@ jobs:
           set -e
           echo "$status" > reports/cargo-audit.exit-code
           python packaging/check_advisories.py --audit reports/cargo-audit.json --audit-exit-code "$status" --report reports/advisories.md
+      - name: Audit the standalone prolink lockfile
+        shell: bash
+        run: |
+          revision="$(bash packaging/build_prolink_companion.sh --print-revision)"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/usr-ein/prolink/$revision/Cargo.lock" -o reports/prolink.Cargo.lock
+          cargo audit --file reports/prolink.Cargo.lock | tee reports/prolink-audit.txt
       - name: Publish the full advisory report
         if: always()
         shell: bash
@@ -528,11 +535,16 @@ jobs:
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP"
           --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }}
           --macos-ad-hoc-sign --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist
+      - name: Build and test the standalone Linux prolink companion
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash packaging/build_prolink_companion.sh "$RUNNER_TEMP/prolink-companion"
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" --vulkan
           --platform linux --arch x86_64 --source-commit ${{ github.sha }} --output dist
+          --prolink-companion "${{ runner.temp }}/prolink-companion"
           --runtime-notice /usr/share/doc/libssl3/copyright
           --runtime-notice /usr/share/doc/libasound2/copyright
       - name: Create Windows portable ZIP
@@ -624,6 +636,13 @@ jobs:
         run: |
           archives=(dist/*.tar.gz)
           test "${#archives[@]}" -eq 1
+          companion="${archives[0]##*/}"
+          companion="${companion%.tar.gz}/extras/prolink"
+          extracted="$(mktemp -d)"
+          tar -xf "${archives[0]}" -C "$extracted" "$companion"
+          "$extracted/$companion/prolink" serve --help | grep -F -- --usb
+          cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
+          cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
           xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
       - name: Cache the public HTDemucs validation checkpoints
         if: runner.os == 'Windows'
@@ -732,6 +751,7 @@ jobs:
           python packaging/build_cuda12.py --target-dir app/target --output cuda-bin
           python packaging/build_archive.py --binary cuda-bin/recordbox-cuda12 --cuda12 \
             --platform linux --arch x86_64 --source-commit "$GITHUB_SHA" --output dist \
+            --prolink-companion "$RUNNER_TEMP/prolink-companion" \
             --runtime-notice /usr/share/doc/libssl3/copyright --runtime-notice /usr/share/doc/libasound2/copyright
       - name: Build the Windows CUDA 12 application with MSVC
         if: runner.os == 'Windows'

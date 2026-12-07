@@ -122,3 +122,11 @@ Resolve #111's distribution decision before asserting an overall licence for
 those binaries. Do not bundle or mirror model weights on the strength of a
 source-code licence. Obtain applicable rights for the particular files and
 intended use before changing the model distribution policy.
+
+### Standalone Linux prolink companion
+
+Linux x86_64 download archives may include the unmodified [prolink CLI](https://github.com/usr-ein/prolink)
+by usr-ein and contributors, licensed GPL-3.0-only. It is a separate executable in
+`extras/prolink/`, never linked to or started by Recordbox. The directory includes
+`COPYING`, the exact upstream revision, rebuild instructions and
+`prolink-source.tar.gz` with corresponding source and vendored dependencies and notices.

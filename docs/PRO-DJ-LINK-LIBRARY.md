@@ -1,6 +1,8 @@
 # PRO DJ LINK library sharing: scope and qualification
 
-**Status: design only.** Recordbox does not advertise a shared library over Ethernet.
+**Native computer source: design only.** Recordbox does not advertise a shared
+library over Ethernet. The optional Linux companion below is a separate
+player-source tool, not a native Recordbox sharing service.
 The [offline replay tool](../tools/pro-dj-link/README.md), USB MIDI and Mix Point Link
 do not let a hardware player browse or load tracks from the computer. No tests in this
 guide certify network playback on a physical player.
@@ -86,6 +88,29 @@ but list a model as supported only after a physical browse, load, audible
 play and seek on recorded firmware. Follow the test gates below rather than
 transplanting another application's broad compatibility claims.
 
+## Optional Linux x86_64 player-source companion
+
+The standard and CUDA Linux x86_64 download archives carry the unmodified
+[prolink CLI][rust-prolink] under `extras/prolink/`, not linked to or started by the app.
+The directory includes its GPLv3 text and the exact buildable corresponding
+source (including vendored crate sources and notices). Windows, macOS and Homebrew
+builds do not include this companion. There is no GUI or background service.
+
+Start with `extras/prolink/prolink serve --help`. For a hardware trial, prepare a
+disposable classic Device Library export containing only the tracks you intend to
+expose. Connect only approved equipment on a physically isolated wired DJ network,
+and select the wired interface explicitly with `--interface`. Legacy `serve` needs UDP 111 and
+normally elevated privileges; do not change host-wide port policy, run Recordbox
+with elevation or use the house/work network to work around that requirement.
+Stop serving before reconnecting to another network. Never select a home folder,
+main music library or USB with unrelated files.
+
+The deck sees a virtual **player's USB/SD**, not a **computer LINK Export** source.
+The bundled build is checked with a synthetic loopback fixture and a package
+smoke test; Recordbox does not claim physical compatibility for it. Upstream
+reports a CDJ-2000NXS test on firmware 1.44. Keep other devices and firmware
+unqualified until tested individually.
+
 ## What to adapt from upstream
 
 | Piece | Reference | Recordbox approach |
@@ -99,9 +124,8 @@ The pinned Cyanbox C files above carry BSD-2-Clause headers. Do not import
 the whole LINK library: its build also depends on Cyanbox's export and analysis
 stack. If any BSD code is adapted, record upstream author, file and revision,
 and retain the copyright notice, conditions and disclaimer in source and
-binary distributions. Use the GPL projects as behavior and test references,
-not as sources of copied code or fixtures. This plan adds no dependency,
-server or release compatibility claim.
+binary distributions. Use the GPL projects as behavior and test references for any native code. The standalone
+prolink distribution above does not change the native plan or its compatibility claims.
 
 ## Validation gates
 
@@ -113,7 +137,7 @@ server or release compatibility claim.
 | Physical reliability | Check reconnects, missing media, interrupted delivery and ending the sharing session. Verify the second deck cannot browse unselected material and that a disconnected source does not silently send the deck to another track. Observe any behavior of buffered playback separately from new requests. |
 | Compatibility claims | Begin with a CDJ-3000 and record its exact firmware. Qualify CDJ-2000, CDJ-2000NXS, CDJ-2000NXS2 and CDJ-3000X separately before listing support. Do not assume support for both classic USB and OneLibrary just because one network source works. |
 
-**Current workaround:** use [USB export](USB-COMPATIBILITY.md) to prepare media
+**Without the Linux companion:** use [USB export](USB-COMPATIBILITY.md) to prepare media
 appropriate for the players, then use their documented player-to-player LINK
 workflow. With no physical player available to qualify a computer source, keep
 the sharing feature experimental and unpublished.
