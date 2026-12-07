@@ -1297,6 +1297,7 @@ impl Player {
         let mut pair = Vec::with_capacity(8192);
         let mut cue = Vec::with_capacity(8192);
         let mut deck_recovery = [DeckRecovery::default(); 4];
+        let mut master_gain = MasterGain::default();
         let stream_lost = Arc::clone(&lost);
         let fill = move |out: &mut [f32]| {
             if stream_lost.load(std::sync::atomic::Ordering::Acquire) {
@@ -1304,7 +1305,7 @@ impl Player {
                 return;
             }
             route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
-                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks));
+                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain);
             });
         };
         let on_error = move |e: cpal::Error| match e.kind() {
@@ -2152,7 +2153,7 @@ impl DeckRecovery {
 /// The audio callback mix without headphones, used by the offline playback tests.
 #[cfg(test)]
 fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, rate: u32) {
-    render_cue(states, out, &mut [], channels, rate, &mut [DeckRecovery::default(); 4], None)
+    render_cue(states, out, &mut [], channels, rate, &mut [DeckRecovery::default(); 4], None, &mut MasterGain::default())
 }
 
 /// The deck BEAT SYNC followers hold their phase to (0 = deck 1).
@@ -2197,9 +2198,116 @@ fn sync_hold(f: &mut PlayState, master: &[f64], t_m: f64, rate: u32) {
     f.pos = (f.pos + jump + lead).clamp(0.0, af.frames().saturating_sub(2) as f64);
 }
 
+/// The audible master gain belongs to the stream, not to whichever deck lock was acquired.
+/// Retain the last target if no deck supplied a fresh value in this callback.
+#[derive(Default)]
+struct MasterGain {
+    current: Option<f64>,
+    target: f64,
+    step: f64,
+    remaining: u32,
+    rate: u32,
+}
+
+impl MasterGain {
+    fn apply(&mut self, out: &mut [f32], channels: usize, rate: u32, gain: Option<f32>) {
+        let gain = gain.filter(|v| v.is_finite()).map(f64::from);
+        if let Some(target) = gain.or(self.current.map(|_| self.target)) {
+            if let Some(current) = self.current {
+                if target != self.target || (rate != self.rate && self.remaining > 0) {
+                    // Five milliseconds rounded to whole output frames; independent of block size.
+                    self.remaining = (rate.saturating_add(100) / 200).max(1);
+                    self.step = (target - current) / f64::from(self.remaining);
+                }
+            } else {
+                // The first known level already applies. Do not fade from an arbitrary gain.
+                self.current = Some(target);
+            }
+            self.target = target;
+            self.rate = rate;
+        }
+        let Some(mut current) = self.current else { return };
+        if self.remaining == 0 {
+            if current != 1.0 {
+                for sample in out { *sample *= current as f32; }
+            }
+            return;
+        }
+        for frame in out.chunks_mut(channels.max(1)) {
+            if self.remaining != 0 {
+                self.remaining -= 1;
+                current = if self.remaining == 0 { self.target } else { current + self.step };
+            }
+            let gain = current as f32;
+            for sample in frame { *sample *= gain; }
+        }
+        self.current = Some(current);
+    }
+}
+
+fn tap_before_master(
+    out: &mut [f32], channels: usize, rate: u32, target: Option<f32>, gain: &mut MasterGain,
+    tap: impl FnOnce(&mut [f32]),
+) {
+    tap(out);
+    gain.apply(out, channels, rate, target);
+}
+
+#[cfg(test)]
+mod master_gain_tests {
+    use super::*;
+
+    #[test]
+    fn master_fade_is_partition_independent_and_preserves_the_recorder_tap() {
+        for rate in [44_100_u32, 48_000, 96_000, 192_000] {
+            let n = ((rate + 100) / 200) as usize;
+            let mut once = MasterGain::default();
+            let mut split = MasterGain::default();
+            for gain in [&mut once, &mut split] {
+                let mut first = [1.0, -1.0];
+                gain.apply(&mut first, 2, rate, Some(0.75));
+                assert_eq!(first, [0.75, -0.75], "honor the first known level immediately");
+            }
+            let mut whole = vec![0.5; 2 * (n + 11)];
+            let mut parts = whole.clone();
+            tap_before_master(&mut whole, 2, rate, Some(0.0), &mut once, |mix| {
+                assert!(mix.iter().all(|&sample| sample == 0.5), "REC remains pre-master");
+            });
+            for (i, block) in parts.chunks_mut(74).enumerate() {
+                // Some callbacks have no deck lock: they must not retarget to unity.
+                let target = if i % 2 == 0 { Some(0.0) } else { None };
+                split.apply(block, 2, rate, target);
+            }
+            assert_eq!(parts, whole);
+            assert!(whole[0] < 0.375 && whole[0] > 0.37);
+            assert!(whole.chunks_exact(2).all(|fr| fr[0] == fr[1]));
+            assert!(whole[2 * (n - 2)] > 0.0 && whole[2 * (n - 1)..].iter().all(|&sample| sample == 0.0));
+
+            let mut unmuted = vec![1.0; n];
+            once.apply(&mut unmuted, 1, rate, Some(0.4));
+            assert!(unmuted[0] > 0.0 && unmuted[0] < 0.01);
+            assert_eq!(unmuted[n - 1], 0.4);
+        }
+    }
+
+    #[test]
+    fn master_fade_retargets_from_the_last_audible_level() {
+        let mut gain = MasterGain::default();
+        gain.apply(&mut [1.0], 1, 48_000, Some(1.0));
+        let mut down = [1.0; 60];
+        gain.apply(&mut down, 1, 48_000, Some(0.0));
+        assert_eq!(down[59], 0.75);
+        let mut reverse = [1.0; 240];
+        gain.apply(&mut reverse, 1, 48_000, Some(0.9));
+        assert!(reverse[0] > down[59] && reverse[0] - down[59] < 0.001);
+        assert_eq!(reverse[239], 0.9);
+    }
+
+}
+
 /// Fill the master and optional stereo headphone buses. The headphone bus combines cued
 /// decks before their faders with the master mix, as the MIX knob balances them.
-fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>) {
+fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>, master_gain: &mut MasterGain) {
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -2215,7 +2323,10 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     }
     // Lift the common master control before Mix Point Link applies its per-deck
     // SILENT region. The muted part of a linked deck must also be silent on REC.
-    let rec_lift = crate::recorder::lift_master(&mut guards);
+    let master_target = guards.iter().flatten().find_map(|deck| {
+        if deck.muted { Some(0.0) } else { deck.volume.is_finite().then_some(deck.volume) }
+    });
+    let mut rec_lift = crate::recorder::lift_master(&mut guards);
     // MIX POINT LINK: a linked deck starts here, on the block its start position falls in.
     crate::mpl::pre_render(&mut guards);
     let master = MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize;
@@ -2317,7 +2428,12 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     for v in out.iter_mut() { *v = finite_or_silence(*v); }
     // The master section (Performance mixer): measure the pre-limiter level so overload is visible.
     use std::sync::atomic::Ordering::Relaxed;
-    crate::recorder::tap(out, channels, rate, rec_lift);
+    // The recorder still gets the unmodified mix. Its old final multiply is
+    // disabled here, because the stream applies the smoothed master gain next.
+    rec_lift.gain = 1.0;
+    tap_before_master(out, channels, rate, master_target, master_gain, |mix| {
+        crate::recorder::tap(mix, channels, rate, rec_lift);
+    });
     for (c, m) in MASTER_PEAK.iter().enumerate().take(channels.min(2)) {
         let p = out.iter().skip(c).step_by(channels.max(1)).fold(0.0f32, |a, v| a.max(v.abs()));
         if p > f32::from_bits(m.load(Relaxed)) {

@@ -29,6 +29,46 @@ pub struct ImportList {
     pub tracks: Vec<u32>,
 }
 
+/// Apply the already-planned hierarchy separately from committed track imports.
+fn save_import_lists(db: &Db, lists: &[ImportList], track_ids: &HashMap<u32, i64>) -> anyhow::Result<usize> {
+    if lists.is_empty() {
+        return Ok(0);
+    }
+    crate::db::atomic_edit(&db.conn, || {
+        let mut sibling_names: HashMap<i64, HashSet<String>> = HashMap::new();
+        for node in db.playlists()? {
+            sibling_names.entry(node.parent).or_default().insert(node.name);
+        }
+        let mut made = Vec::with_capacity(lists.len());
+        let mut playlists = 0;
+        for list in lists {
+            let parent = match list.parent {
+                Some(index) => {
+                    anyhow::ensure!(lists.get(index).is_some_and(|p| p.folder), "Device playlist parent is not a folder");
+                    *made.get(index).ok_or_else(|| anyhow::anyhow!("Device playlist parent is missing or out of order"))?
+                }
+                None => 0,
+            };
+            let siblings = sibling_names.entry(parent).or_default();
+            let mut name = list.name.clone();
+            let mut suffix = 2;
+            while !siblings.insert(name.clone()) {
+                name = format!("{} ({suffix})", list.name);
+                suffix += 1;
+            }
+            let kind = if list.folder { NodeKind::Folder } else { NodeKind::Playlist };
+            let id = db.create_node(parent, &name, kind, None)?;
+            if !list.folder {
+                let tracks: Vec<_> = list.tracks.iter().filter_map(|t| track_ids.get(t).copied()).collect();
+                db.set_playlist_tracks(id, &tracks)?;
+                playlists += 1;
+            }
+            made.push(id);
+        }
+        Ok(playlists)
+    })
+}
+
 pub enum ImportMsg {
     Track(Box<ImportedTrack>),
     Skipped(String),
@@ -364,23 +404,8 @@ impl App {
         };
         self.reload_tracks();
         self.reload_tags();
-        // Playlists, in plan order (parents before children).
-        let mut made: Vec<i64> = vec![];
-        for l in &job.lists {
-            let parent = l.parent.and_then(|p| made.get(p).copied()).unwrap_or(0);
-            let existing: Vec<String> = self.nodes.iter().filter(|n| n.parent == parent).map(|n| n.name.clone()).collect();
-            let mut name = l.name.clone();
-            let mut k = 2;
-            while existing.contains(&name) {
-                name = format!("{} ({k})", l.name);
-                k += 1;
-            }
-            let id = self.db.create_node(parent, &name, if l.folder { NodeKind::Folder } else { NodeKind::Playlist }, None).unwrap_or(0);
-            if !l.folder && id != 0 {
-                let tracks: Vec<i64> = l.tracks.iter().filter_map(|t| job.map.get(t).copied()).collect();
-                crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
-            }
-            made.push(id);
+        let lists = crate::db::logged(save_import_lists(&self.db, &job.lists, &job.map), "save_device_import_playlists");
+        if lists.is_some() && !job.lists.is_empty() {
             self.reload_playlists();
         }
         if self.prefs.auto_analysis {
@@ -388,14 +413,15 @@ impl App {
             self.analyze(&todo, false);
         }
         self.list_dirty = true;
-        let lists = job.lists.iter().filter(|l| !l.folder).count();
         let mut msg = format!("{} track(s) added to the collection from {}", job.added.len(), job.device);
         let already = job.map.len().saturating_sub(job.added.len());
         if already > 0 {
             msg.push_str(&format!("; {already} were already in it"));
         }
-        if lists > 0 {
-            msg.push_str(&format!("; {lists} playlist(s) created"));
+        match lists {
+            Some(n) if n > 0 => msg.push_str(&format!("; {n} playlist(s) created")),
+            None => msg.push_str(". No imported playlists or folders were saved; imported tracks were kept"),
+            _ => {}
         }
         if !job.skipped.is_empty() {
             msg.push_str(&format!(". {} could not be imported: {}", job.skipped.len(), job.skipped.iter().take(4).cloned().collect::<Vec<_>>().join("; ")));
@@ -403,7 +429,7 @@ impl App {
         if interrupted {
             msg.push_str(". The device import stopped unexpectedly");
         }
-        if job.skipped.is_empty() && !interrupted {
+        if job.skipped.is_empty() && !interrupted && lists.is_some() {
             self.toast(msg);
         } else {
             self.toast_err(msg);
@@ -1124,6 +1150,63 @@ fn sync_window(app: &mut App, ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nested_device_lists() -> Vec<ImportList> {
+        vec![
+            ImportList { name: "Sets".into(), folder: true, parent: None, tracks: vec![] },
+            ImportList { name: "Friday".into(), folder: true, parent: Some(0), tracks: vec![] },
+            ImportList { name: "Warm Up".into(), folder: false, parent: Some(1), tracks: vec![21, 99, 20, 21] },
+        ]
+    }
+
+    #[test]
+    fn device_playlist_import_keeps_nesting_and_order_and_disambiguates_names() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        db.create_node(0, "Sets", NodeKind::Folder, None)?;
+        let a = db.insert_track(&Track { path: "/a.wav".into(), ..Default::default() })?;
+        let b = db.insert_track(&Track { path: "/b.wav".into(), ..Default::default() })?;
+        let mut lists = nested_device_lists();
+        lists.push(lists[2].clone());
+        assert_eq!(save_import_lists(&db, &lists, &HashMap::from([(20, a), (21, b)]))?, 2);
+        let nodes = db.playlists()?;
+        let node = |name: &str| nodes.iter().find(|node| node.name == name).unwrap();
+        assert_eq!(node("Sets (2)").parent, 0);
+        assert_eq!(node("Friday").parent, node("Sets (2)").id);
+        for name in ["Warm Up", "Warm Up (2)"] {
+            assert_eq!(node(name).parent, node("Friday").id);
+            assert_eq!(db.playlist_tracks(node(name).id)?, [b, a, b]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn device_playlist_import_rolls_back_on_folder_or_membership_failure() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let existing = db.create_node(0, "Existing", NodeKind::Playlist, None)?;
+        let track = db.insert_track(&Track { path: "/a.wav".into(), ..Default::default() })?;
+        db.set_playlist_tracks(existing, &[track])?;
+        let mut lists = nested_device_lists();
+        for sql in [
+            "CREATE TEMP TRIGGER fail_import BEFORE INSERT ON playlists WHEN NEW.name='Friday'
+             BEGIN SELECT RAISE(ABORT, 'folder failure'); END;",
+            "CREATE TEMP TRIGGER fail_import BEFORE INSERT ON playlist_tracks
+             BEGIN SELECT RAISE(ABORT, 'membership failure'); END;",
+        ] {
+            db.conn.execute_batch(sql)?;
+            assert!(save_import_lists(&db, &lists, &HashMap::from([(21, track)])).is_err());
+            assert_eq!(db.playlists()?.iter().map(|node| node.id).collect::<Vec<_>>(), [existing]);
+            assert_eq!(db.playlist_tracks(existing)?, [track]);
+            assert_eq!(db.track_by_path("/a.wav"), Some(track));
+            assert!(db.conn.is_autocommit());
+            db.conn.execute_batch("DROP TRIGGER fail_import;")?;
+        }
+        lists[2].parent = Some(99);
+        assert!(save_import_lists(&db, &lists, &HashMap::new()).is_err());
+        assert_eq!(db.playlists()?.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn a_device_import_burst_yields_before_its_final_message() -> anyhow::Result<()> {

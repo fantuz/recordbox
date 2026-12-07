@@ -1,0 +1,20 @@
+# A safe delay core for Beat FX
+
+The current rack guard contains a non-finite result after it leaves an effect. It prevents a bad deck bus from corrupting a sum and allows restarting the rack, but cannot repair invalid values already in an individual delay buffer. A replacement delay should enforce finite values at its own boundaries.
+
+## Independently authored option
+
+Start with one stereo feedback echo, not a replacement for the full rack. Use a bounded ring allocated before opening the stream. Verify delay time, rate and feedback targets before using them, and substitute silence for a non-finite input or stored tap. Check the feedback result before storing it. Keep the dry signal and channel positions independent. At steady settings, a clean impulse must produce repeats with the expected delay and decay. For time changes, crossfade old and new reads instead of sliding directly through the buffer. Reset or replace the history outside the callback on an output-rate change. Keep the rack guard as a second line of defense.
+
+A standalone integer-tap prototype verified exact four-second repeats and stereo gain through three turns at 44.1, 48, 96 and 192 kHz. A second test verified that invalid history in one channel does not spoil the other channel and a fresh impulse can produce clean repeats. This is feasibility evidence only: the prototype does not implement fractional taps, tempo changes or the FX rack, and is not shipped.
+
+## Licensed options examined
+
+- [FunDSP at 5595840](https://github.com/SamiPerttu/fundsp/tree/559584043aa3369e92d5aad12a5e3b003cfacfd5) is Rust and dual-licensed MIT or Apache-2.0. Its [tap implementations](https://github.com/SamiPerttu/fundsp/blob/559584043aa3369e92d5aad12a5e3b003cfacfd5/src/delay.rs) provide interpolated reads. Their sample-rate setup resizes/clears the ring, and their sample loop writes inputs directly. A Recordbox adapter would need to configure and allocate off-thread and validate both audio and delay modulation before calling into it.
+- [DaisySP's MIT-licensed DelayLine](https://github.com/daisyaudio/DaisySP/blob/master/Source/Utility/delayline.h) is a small fixed-capacity C++ line with interpolated reads. It also stores samples directly and does not provide feedback validation by itself. Consider it only if a C++ dependency or an attributed port is already warranted; the bound and sanitization still belong to the host.
+
+Prefer the standalone Rust design for the first evaluation. These libraries are candidates for delay storage/interpolation, not drop-in substitutes for Beat FX's routing, tempo quantization or sonic behavior. No third-party code was added.
+
+## Acceptance before selecting a replacement
+
+Keep tests for a bad input, a bad stored tap, non-finite delay/feedback controls, recovery of the next clean impulse, and unaffected stereo channels. Also verify fractional and four-second taps, rate changes, quick tempo reversals, disable/re-enable, long tails and bounded feedback. Compare four busy decks at 48 and 192 kHz with the same settings, reporting allocated memory, p95/p99 callback time and missed deadlines. Four seconds of stereo f32 at 192 kHz alone needs about 5.9 MiB per line before padding. Do not add a runtime dependency or replace the current echo until it meets those checks.
