@@ -1,9 +1,10 @@
 # Groove Circuit: drum capture and MIDI
 
 This is a Recordbox prototype for the DDJ-GRV6 and for user-defined MIDI maps. It
-uses its own decoded audio, stem separation, WAV writer, and slot storage. It
-does not use AlphaTheta binaries, extracts, assets, or the restricted `.rbsc`
-capture format. It does not record the live master or post-FX mix.
+uses its own decoded audio, stem separation, WAV writer, and slot storage. This change
+adds no AlphaTheta binaries or extracted assets and does not implement the
+restricted `.rbsc` capture format. It does not record the live master or
+post-FX mix.
 
 ## Try it on a DDJ-GRV6
 

@@ -407,7 +407,7 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
 
     // A different controller can learn a relative encoder without changing GRV6 factory bytes.
     let ctl = Replay::with_map(app.player.decks.clone(),
-        b"@file,1,GRV6\nDrumSwapCaptureLengthStep,,Rotary,B015,0,1,2,3,,,,,,,\n");
+        b"@file,1,DDJ-GRV6\nDrumSwapCaptureLengthStep,,Rotary,B015,0,1,2,3,,,,,,,\n");
     app.midi.rx = Some(ctl.events.clone());
     ctl.send([0xb0, 0x15, 127]);
     ctl.feedback(app);
