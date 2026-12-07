@@ -61,11 +61,15 @@ jobs:
           args=(--check-version)
           if [ -n "$RELEASE_TAG" ]; then args+=(--tag "$RELEASE_TAG"); fi
           python packaging/build_archive.py "${args[@]}"
-          python - <<'PY'
+          PYTHONPATH=packaging python - <<'PY'
+          import os
           from pathlib import Path
+          from prepare_release import validate_release_notes_template
+
           version = Path('VERSION').read_text().strip()
           notes = Path('docs/releases') / (version + '.md')
           if not notes.is_file(): raise SystemExit(f'Missing release notes: {notes}')
+          validate_release_notes_template(notes.read_text(encoding='utf-8'), os.environ['GITHUB_REPOSITORY'], 'v' + version)
           PY
           if [ -n "$RELEASE_TAG" ]; then
             git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_DEFAULT_BRANCH"

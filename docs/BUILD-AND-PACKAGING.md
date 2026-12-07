@@ -203,11 +203,26 @@ Afterwards, run **Pin Homebrew to the published release**, or let the next
 and each archive's manifest, source revision, runtime/file hashes and target,
 together with the native smoke evidence.
 Its required `--repository owner/repo` argument sets the download destinations;
-CI passes `--repository "$GITHUB_REPOSITORY"`. Before adding the complete commit
-history, it regenerates the notes' `recordbox-downloads:start` / `:end` block
-with links for that repository and version tag. Future release notes can copy
-this block: archive, checksum, history and packaging-guide links are refreshed
-for each release.
+CI passes `--repository "$GITHUB_REPOSITORY"`. The checked-in
+`docs/releases/<version>.md` contains a short introduction, then an empty
+Downloads placeholder before the first section:
+
+```markdown
+# Recordbox <version>
+
+One or two sentences summarizing the release.
+
+<!-- recordbox-downloads:start -->
+<!-- recordbox-downloads:end -->
+
+## Changes
+```
+
+Do not paste a table or a second Downloads heading into the notes. CI checks the
+placeholder before native builds. The publisher fills it with the platform
+archives, checksums and commit log for the exact repository and tag, so readers
+can find them near the top of the published description. Historical notes still
+use the renderer's previous fallback when recovering an older release.
 
 `packaging/publish_release.py` creates a draft GitHub Release, uploads the
 platform archives, `COMMIT-LOG.txt` and `SHA256SUMS`, and verifies the uploads
