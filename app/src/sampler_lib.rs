@@ -126,10 +126,12 @@ pub fn track_mode(conn: &Connection, track_id: i64) -> Option<i64> {
 }
 
 /// Set the mode of the sample rows made from these collection tracks.
-pub fn set_track_mode(conn: &Connection, track_ids: &[i64], mode: i64) {
-    for t in track_ids {
-        let _ = conn.execute("UPDATE sampler_samples SET mode=?1 WHERE track_id=?2", params![mode, t]);
+pub fn set_track_mode(conn: &Connection, track_ids: &[i64], mode: i64) -> rusqlite::Result<()> {
+    let mut update = conn.prepare_cached("UPDATE sampler_samples SET mode=?1 WHERE track_id=?2")?;
+    for id in track_ids {
+        update.execute(params![mode, id])?;
     }
+    Ok(())
 }
 
 /// A loop's BPM: the analysed tempo when the loop is long enough to have one, else the BPM
@@ -278,8 +280,9 @@ pub fn all_samples(conn: &Connection) -> rusqlite::Result<Vec<Sample>> {
 }
 
 pub fn set_mode(conn: &Connection, samples: &[i64], mode: i64) -> rusqlite::Result<()> {
+    let mut update = conn.prepare_cached("UPDATE sampler_samples SET mode=?1 WHERE id=?2")?;
     for s in samples {
-        conn.execute("UPDATE sampler_samples SET mode=?1 WHERE id=?2", params![mode, s])?;
+        update.execute(params![mode, s])?;
     }
     Ok(())
 }
@@ -560,7 +563,13 @@ impl App {
     pub fn smplib_create(&mut self, parent: i64) -> i64 {
         self.smplib_ready();
         let name = free_name(&self.db.conn, parent, "Untitled Sampler List");
-        let id = create_list(&self.db.conn, parent, &name, ATTR_LIST).unwrap_or(0);
+        let id = match create_list(&self.db.conn, parent, &name, ATTR_LIST) {
+            Ok(id) => id,
+            Err(error) => {
+                self.toast_err(format!("The sampler list was not created: {error}"));
+                return 0;
+            }
+        };
         if parent > 0 {
             self.mixx.lib.open.insert(parent);
         }
@@ -704,12 +713,6 @@ impl App {
     pub fn smplib_track_type(&mut self, track_id: i64) -> Option<u8> {
         self.smplib_ready();
         track_mode(&self.db.conn, track_id).map(type_of_mode)
-    }
-
-    pub fn smplib_set_track_type(&mut self, track_ids: &[i64], t: u8) {
-        self.smplib_ready();
-        set_track_mode(&self.db.conn, track_ids, mode_of_type(t));
-        self.mixx.lib.rows_dirty = true;
     }
 
     /// A collection track went into a sampler slot: its Track Type decides whether the slot

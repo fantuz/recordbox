@@ -280,6 +280,10 @@ pub fn init(data: &Path) {
                 #[cfg(windows)]
                 check_system_commit(&mut commit, &mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
+                    let oversized = crate::audio::OVERSIZED_OUTPUT_BUFFERS.swap(0, Ordering::Relaxed);
+                    if oversized != 0 {
+                        log.write("WARN", &format!("Silenced {oversized} output buffer(s) that exceeded the reserved workspace or did not match the configured channel layout."));
+                    }
                     if let Some(pending) = PENDING_INFO.get() { pending.report(&mut log); }
                     log.maintain(Instant::now(), File::sync_data);
                 }
@@ -477,12 +481,28 @@ fn write_line(level: &str, message: impl std::fmt::Display) {
     log.write(level, &message.to_string());
 }
 
+// Controller errors must unwind routing/deck locks before any diagnostic I/O.
+thread_local! {
+    static CONTROLLER_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn catch_controller_panic(work: impl FnOnce()) -> bool {
+    let previous = CONTROLLER_PANIC.replace(true);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err();
+    CONTROLLER_PANIC.set(previous);
+    failed
+}
+
+fn in_controller_handler() -> bool {
+    CONTROLLER_PANIC.try_with(std::cell::Cell::get).unwrap_or(false)
+}
+
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if crate::audio::in_output_callback() {
-            // fill_guarded counts and silences this buffer. No formatting, log
-            // lock, symbolization, I/O or default hook on the output thread.
+        if crate::audio::in_output_callback() || in_controller_handler() {
+            // The containing handler reports this after unwind. Do not format,
+            // symbolize, lock the log, perform I/O or call the default hook here.
             return;
         }
         let thread = std::thread::current();
@@ -554,6 +574,18 @@ fn memory() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_hook_path_is_light_only_inside_the_containing_scope() {
+        assert!(!in_controller_handler());
+        assert!(catch_controller_panic(|| {
+            assert!(in_controller_handler());
+            assert!(!catch_controller_panic(|| assert!(in_controller_handler())));
+            assert!(in_controller_handler());
+            panic!("injected fault");
+        }));
+        assert!(!in_controller_handler());
+    }
 
     #[test]
     fn the_log_rotates_into_five_files_and_keeps_writing() {

@@ -46,3 +46,45 @@ class OneLibraryReaderTests(unittest.TestCase):
                     self.assertEqual(reader.read(folder, 1, 1)["comparison"], result)
                     with self.assertRaisesRegex(ValueError, "regular playlist"):
                         reader.read(folder, 99, None)
+
+
+    def test_conflict_preview_matches_full_folder_names_not_local_ids(self):
+        def node(id_, parent_id, name, kind=0):
+            return dict(id=id_, parent_id=parent_id, name=name, kind=kind)
+
+        one = [node(1, 0, "Set", 1), node(7, 1, "Warmup")]
+        classic = [node(5, 0, "Set", 1), node(9, 5, "Warmup")]
+        for classic_tracks, expected, first, count in [
+            (["/A", "/B", "/A"], "order_only", 2, 2),
+            (["/A", "/A"], "membership_or_repeats", 3, 1),
+            (["/A", "/B"], "membership_or_repeats", 2, 2),
+            (["/A", "/A", "/B"], "no_resolved_difference", None, 0),
+            (["/A", "", "/B"], "indeterminate", None, 0),
+        ]:
+            with self.subTest(classic_tracks=classic_tracks):
+                result = reader.preview(one, 7, classic, 9, ["/A", "/A", "/B"], classic_tracks)
+                self.assertEqual(result, dict(
+                    relation="same_playlist_path", difference=expected,
+                    first_differing_position=first, differing_positions=count,
+                    recommendation="keep_both" if count else None,
+                ))
+
+    def test_ambiguous_or_different_playlist_paths_never_recommend_reconciliation(self):
+        def node(id_, parent_id, name, kind=0):
+            return dict(id=id_, parent_id=parent_id, name=name, kind=kind)
+
+        one = [node(1, 0, "Set", 1), node(7, 1, "Warmup")]
+        for classic, expected in [
+            ([node(9, 0, "Warmup")], "different_playlist_path"),
+            ([node(5, 0, "set", 1), node(9, 5, "Warmup")], "different_playlist_path"),
+            ([node(5, 0, "Set", 1), node(9, 5, "warmup")], "different_playlist_path"),
+            ([node(5, 0, "Set", 1), node(9, 5, "Warmup"), node(10, 5, "Warmup")], "unresolved_playlist_path"),
+            ([node(5, 0, "Set", 1), node(6, 0, "Set", 1), node(9, 5, "Warmup")], "unresolved_playlist_path"),
+            ([node(9, 11, "Warmup")], "unresolved_playlist_path"),
+            ([node(5, 5, "Set", 1), node(9, 5, "Warmup")], "unresolved_playlist_path"),
+        ]:
+            with self.subTest(classic=classic):
+                result = reader.preview(one, 7, classic, 9, ["/A"], ["/B"])
+                self.assertEqual(result["relation"], expected)
+                self.assertEqual(result["difference"], "membership_or_repeats")
+                self.assertIsNone(result["recommendation"])

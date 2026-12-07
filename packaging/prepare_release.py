@@ -24,6 +24,8 @@ from smoke_app import extract_archive, png_dimensions
 # The standard targets with native screenshot smoke evidence.
 TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"))
 MACOS_FIRST_LAUNCH = "docs/MACOS-FIRST-LAUNCH.md"
+DOWNLOADS_START = "<!-- recordbox-downloads:start -->"
+DOWNLOADS_END = "<!-- recordbox-downloads:end -->"
 
 
 def require(condition, message):
@@ -261,7 +263,7 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
     version = tag[1:]; prerelease = version.split("+", 1)[0].partition("-")[2]
     require(not any(part.isdigit() and len(part) > 1 and part.startswith("0") for part in prerelease.split(".")),
             "Require a safe v<version> release tag")
-    start, end = "<!-- recordbox-downloads:start -->", "<!-- recordbox-downloads:end -->"
+    start, end = DOWNLOADS_START, DOWNLOADS_END
     counts = notes.count(start), notes.count(end)
     require(notes.count("recordbox-downloads:") == sum(counts) and counts in {(0, 0), (1, 1)},
             "Malformed or duplicate release download markers")
@@ -324,6 +326,32 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
         return notes[:section.start()] + block + ("\n\n" if following else "\n") + notes[boundary:]
     separator = "" if not notes or notes.endswith("\n\n") else "\n" if notes.endswith("\n") else "\n\n"
     return notes + separator + block + "\n"
+
+
+def validate_release_notes_template(notes, repository, tag):
+    """Preflight current source notes. The renderer still accepts historical notes."""
+    lines = notes.splitlines()
+    require(notes.count("recordbox-downloads:") == 2 and lines.count(DOWNLOADS_START) == 1
+            and lines.count(DOWNLOADS_END) == 1,
+            "Use exactly one pair of standalone release download markers")
+    start, end = lines.index(DOWNLOADS_START), lines.index(DOWNLOADS_END)
+    require(1 <= start < end and not any(line.strip() for line in lines[start + 1:end]),
+            "Leave the release download block empty for the publisher")
+    require(not lines[start - 1].strip() and (end + 1 == len(lines) or not lines[end + 1].strip()),
+            "Separate the release download block with blank lines")
+    intro = "\n".join(lines[:start])
+    require(not re.search(r"(?m)^[ ]{0,3}(?:#{2,6}[ \t]|`{3,}|~{3,})|<!--", intro),
+            "Place release download markers after the introduction, before the first section")
+    require(not re.search(r"(?mi)^[ ]{0,3}#{1,6}[ \t]+downloads(?:[ \t]+#*)?[ \t]*$", notes),
+            "Remove the hand-written Downloads heading; the publisher adds it")
+    body = render_release_downloads(notes, repository, tag)
+    expected = [name for *_, name in build_archive.release_archives(tag[1:])] + ["SHA256SUMS", "COMMIT-LOG.txt"]
+    base = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}"
+    generated = body.split(DOWNLOADS_START, 1)[1].split(DOWNLOADS_END, 1)[0]
+    require(generated.count("\n## Downloads\n") == 1
+            and all(generated.count(f"]({base}/{quote(name, safe='')})") == 1 for name in expected),
+            "Release downloads must link to every expected archive, checksum and commit-log asset once")
+    return body
 
 
 def prepare_release(input_root, output, source, commit, tag, repository, *, require_macos_ad_hoc_signature=False):

@@ -581,6 +581,9 @@ impl App {
                 }
             }
         }
+        if let Some(error) = self.ext.preview.error.take() {
+            self.toast_err(format!("Audio output unavailable: {error}"));
+        }
         let err = self.ext.preview.state.lock().error.take();
         if let Some(e) = err {
             self.toast_err(format!("This file cannot be played: {e}"));
@@ -665,7 +668,7 @@ impl App {
         let ctx = self.ctx.clone();
         let pairs = self.preview_output_pairs();
         self.ext.preview.play(track, &t.path, frac, gain, dev.as_deref(), pairs, &ctx);
-        if let Some(e) = self.ext.preview.error.clone() {
+        if let Some(e) = self.ext.preview.error.take() {
             self.toast_err(format!("Audio output unavailable: {e}"));
         }
     }

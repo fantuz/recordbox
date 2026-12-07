@@ -177,6 +177,32 @@ class DownloadNotesTests(unittest.TestCase):
         historical = release.render_release_downloads(body, "fantuz/recordbox", "v0.5.0")
         self.assertEqual(historical, release.render_release_downloads(self.notes, "fantuz/recordbox", "v0.5.0"))
 
+    def test_current_release_template_places_all_links_before_change_notes(self):
+        root = Path(release.__file__).resolve().parents[1]
+        version = (root / "VERSION").read_text().strip()
+        notes = (root / "docs" / "releases" / f"{version}.md").read_text()
+        repo, tag = "phantom/recordbox", f"v{version}"
+        body = release.validate_release_notes_template(notes, repo, tag)
+        self.assertEqual(body.count("\n## Downloads\n"), 1)
+        first_section = next(line for line in body.splitlines() if line.startswith("## "))
+        self.assertEqual(first_section, "## Downloads")
+        assets = [name for *_, name in package.release_archives(version)] + ["SHA256SUMS", "COMMIT-LOG.txt"]
+        for name in assets:
+            self.assertEqual(body.count(f"](https://github.com/{repo}/releases/download/{tag}/{name})"), 1)
+
+    def test_current_template_rejects_hidden_late_missing_or_manual_downloads(self):
+        start, end = release.DOWNLOADS_START, release.DOWNLOADS_END
+        intro = "# Release\n\nSummary.\n\n"
+        for notes in (
+            intro, intro + end + "\n" + start,
+            intro + "## Changes\n\n" + start + "\n" + end,
+            intro + "```markdown\n\n" + start + "\n" + end + "\n```",
+            intro + start + "\nold URLs\n" + end,
+            intro + start + "\n" + end + "\n\n## Downloads\n",
+        ):
+            with self.subTest(notes=notes), self.assertRaises(package.PackageError):
+                release.validate_release_notes_template(notes, "fantuz/recordbox", "v0.10.5")
+
     def test_missing_downloads_section_is_appended_and_other_notes_are_unchanged(self):
         notes = "# Next release\n\n## Changes\n\nKeep these changes.\n<!-- recordbox-release-source: source -->\n"
         body = release.render_release_downloads(notes, "fantuz/recordbox", "v0.6.0")

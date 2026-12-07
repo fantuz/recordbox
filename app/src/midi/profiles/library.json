@@ -1,6 +1,32 @@
 {
   "profiles": [
     {
+      "model": "XDJ-AZ",
+      "labels": [
+        "XDJ-AZ",
+        "Pioneer XDJ-AZ",
+        "AlphaTheta XDJ-AZ"
+      ],
+      "file": "authored/XDJ-AZ.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from AlphaTheta XDJ-AZ List of MIDI Messages E1",
+      "tip": "Select SOFTWARE CONTROL and the applicable software mixer mode. Use four-deck Performance for all layers. The source table does not qualify hardware audio or the display."
+    },
+    {
+      "model": "DDJ-FLX2",
+      "labels": [
+        "DDJ-FLX2",
+        "Pioneer DDJ-FLX2",
+        "AlphaTheta DDJ-FLX2"
+      ],
+      "file": "authored/DDJ-FLX2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from AlphaTheta DDJ-FLX2 List of MIDI Messages E1",
+      "tip": "Connect by USB and choose the built-in test profile. Mode 1 addresses hot cues; Bluetooth and Smart Fader are not qualified."
+    },
+    {
       "model": "DDJ-FLX4",
       "labels": [
         "DDJ-FLX4",

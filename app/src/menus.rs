@@ -13,7 +13,7 @@ use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 enum Entry {
     Plain(MenuItem),
@@ -31,7 +31,7 @@ struct Handles {
     /// What each submenu was last set to.
     subs_shown: HashMap<&'static str, bool>,
     /// The keymap the accelerators were last built from.
-    keys: String,
+    keys: Option<BTreeMap<String, String>>,
     /// The mode the menus were last laid out for (`MODE_NONE` before the first time).
     mode: u8,
     /// Signatures of what the filled-in submenus were last built from.
@@ -428,6 +428,14 @@ fn menu_signature<T: std::hash::Hash>(items: impl ExactSizeIterator<Item = T>) -
     state.finish() | 1
 }
 
+pub(crate) fn playlist_signature(nodes: &[PlaylistNode]) -> u64 {
+    menu_signature(nodes.iter().map(|n| (n.id, n.parent, &n.name, n.kind == NodeKind::Folder, n.kind == NodeKind::Smart)))
+}
+
+pub(crate) fn device_signature(devices: &[crate::app::DeviceInfo]) -> u64 {
+    menu_signature(devices.iter().map(|d| (&d.root, &d.name)))
+}
+
 pub fn poll(app: &mut App) {
     while let Ok(ev) = menu_channel().1.try_recv() {
         let id: &str = ev.id().as_ref();
@@ -482,18 +490,30 @@ fn copyable_list(app: &App) -> bool {
     matches!(app.view, View::History(_) | View::TagList | View::Related | View::Matching | View::Suggest(_) | View::Category { .. }) && !app.list.is_empty()
 }
 
+// The Selection hash can also contain rows from another view. Derive menu state
+// from the visible list without allocating or materializing it as a second selection.
+fn selection_summary(app: &App) -> (bool, bool, bool, bool) {
+    if app.selected.is_empty() { return (false, false, false, false); }
+    let mut count = 0usize;
+    let (mut locked, mut unlocked) = (true, true);
+    for id in app.list.iter().filter(|id| app.selected.contains(*id)) {
+        count += 1;
+        let grid = app.track(*id).map(|track| track.grid_locked);
+        locked &= grid == Some(true);
+        unlocked &= grid == Some(false);
+        if count > 1 && !locked && !unlocked { break; }
+    }
+    (count != 0, count == 1, count != 0 && locked, count != 0 && unlocked)
+}
+
 /// (enabled, ticked) of every command for the app's present state.
 pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
-    let sel = selected(app);
-    let has_sel = !sel.is_empty();
-    let one = sel.len() == 1;
+    let (has_sel, one, locked, unlocked) = selection_summary(app);
     let node = current_node(app);
     let manual = app.is_manual_playlist().is_some();
     let busy = app.dialogs.ext.backup_job.is_some();
     let layout = app.player_layout();
-    let locked = has_sel && sel.iter().all(|id| app.track(*id).map(|t| t.grid_locked).unwrap_or(false));
-    let unlocked = has_sel && sel.iter().all(|id| app.track(*id).map(|t| !t.grid_locked).unwrap_or(false));
-    let any_missing = app.tracks.iter().any(|t| t.missing);
+    let any_missing = app.any_missing_tracks();
     let panel = crate::ui_browser_ext::right_panel(app);
     let perf = app.performance();
     let device_sel = matches!(app.view, View::Device { .. }) && !app.device_ui.sel.is_empty();
@@ -568,8 +588,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
 }
 
 /// Whether a submenu can be opened in the app's present state.
-fn sub_state(app: &App) -> [(&'static str, bool); 4] {
-    let has_sel = !app.selected.is_empty() && app.list.iter().any(|t| app.selected.contains(t));
+fn sub_state(app: &App, has_sel: bool) -> [(&'static str, bool); 4] {
     let node = current_node(app).map(|n| n.kind != NodeKind::Folder).unwrap_or(false);
     let playlists = app.nodes.iter().any(|n| n.kind == NodeKind::Playlist);
     [("analysis_lock", has_sel), ("add_to_playlist", has_sel && playlists), ("export_track", has_sel && !app.devices.is_empty()), ("export_playlist", node && !app.devices.is_empty())]
@@ -582,7 +601,7 @@ pub fn sync(app: &App) {
         return;
     }
     let want = state(app);
-    let keys = format!("{:?}", app.prefs.keymap);
+    let keys = &app.prefs.keymap;
     HANDLES.with(|h| {
         let mut h = h.borrow_mut();
         let h = &mut *h;
@@ -595,17 +614,17 @@ pub fn sync(app: &App) {
             crate::ui_edit::refill_menu(app, mode == 2);
             h.mode = mode;
         }
-        let ps = menu_signature(app.nodes.iter().map(|n| (n.id, n.parent, &n.name, n.kind == NodeKind::Folder, n.kind == NodeKind::Smart)));
+        let ps = app.menu_playlists_signature;
         if h.playlists_sig != ps {
             fill_playlists(h, app);
             h.playlists_sig = ps;
         }
-        let ds = menu_signature(app.devices.iter().map(|d| (&d.root, &d.name)));
+        let ds = app.menu_devices_signature;
         if h.devices_sig != ds {
             fill_devices(h, app);
             h.devices_sig = ds;
         }
-        for (key, en) in sub_state(app) {
+        for (key, en) in sub_state(app, want.get("analysis_lock").is_some_and(|state| state.0)) {
             if h.subs_shown.get(key) != Some(&en) {
                 if let Some(s) = h.subs.get(key) {
                     s.set_enabled(en);
@@ -643,7 +662,7 @@ pub fn sync(app: &App) {
                 }
             }
         }
-        if h.keys != keys || h.keys.is_empty() {
+        if h.keys.as_ref() != Some(keys) {
             for (action, item) in crate::prefs_ext::MENU_ACTIONS {
                 let acc = app.prefs.shortcut_for(action).and_then(|s| crate::prefs_ext::accelerator(&s));
                 match h.items.get(item) {
@@ -656,7 +675,7 @@ pub fn sync(app: &App) {
                     None => {}
                 }
             }
-            h.keys = if keys.is_empty() { " ".into() } else { keys };
+            h.keys = Some(keys.clone());
         }
     });
 }

@@ -186,8 +186,10 @@ fn list_rows(app: &mut App, ui: &mut Ui, parent: i64, depth: usize, map: &mut Ve
             if done {
                 let name = text.trim();
                 if !name.is_empty() && name != l.name && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    let _ = rename_list(&app.db.conn, l.id, name);
-                    app.smplib_reload();
+                    match rename_list(&app.db.conn, l.id, name) {
+                        Ok(()) => app.smplib_reload(),
+                        Err(error) => app.toast_err(format!("The sampler list was not renamed: {error}")),
+                    }
                 }
                 app.mixx.lib.rename = None;
             } else {
@@ -475,18 +477,17 @@ pub fn list(app: &mut App, ui: &mut Ui, id: i64) {
     let picked: Vec<&Sample> = app.mixx.lib.selected.iter().filter_map(|i| rows.get(*i)).collect();
     if let Some(m) = set_type {
         let ids: Vec<i64> = picked.iter().map(|s| s.id).filter(|i| *i > 0).collect();
-        let _ = set_mode(&app.db.conn, &ids, m);
-        // A sample made from a collection track: the track menu's Track Type is the same one.
         let tracks: Vec<i64> = picked.iter().map(|s| s.track_id).filter(|t| *t > 0).collect();
-        if !tracks.is_empty() {
-            app.set_track_type(&tracks, crate::sampler_lib::type_of_mode(m));
-        }
-        app.smplib_reload();
+        app.set_track_type_from_samples(&tracks, &ids, crate::sampler_lib::type_of_mode(m));
     } else if remove {
         let members: Vec<i64> = picked.iter().map(|s| s.member).filter(|m| *m > 0).collect();
-        let _ = remove_members(&app.db.conn, id, &members);
-        app.mixx.lib.selected.clear();
-        app.smplib_reload();
+        match remove_members(&app.db.conn, id, &members) {
+            Ok(()) => {
+                app.mixx.lib.selected.clear();
+                app.smplib_reload();
+            }
+            Err(error) => app.toast_err(format!("The samples were not removed: {error}")),
+        }
     }
 }
 

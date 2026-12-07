@@ -18,3 +18,6 @@ Prefer the standalone Rust design for the first evaluation. These libraries are 
 ## Acceptance before selecting a replacement
 
 Keep tests for a bad input, a bad stored tap, non-finite delay/feedback controls, recovery of the next clean impulse, and unaffected stereo channels. Also verify fractional and four-second taps, rate changes, quick tempo reversals, disable/re-enable, long tails and bounded feedback. Compare four busy decks at 48 and 192 kHz with the same settings, reporting allocated memory, p95/p99 callback time and missed deadlines. Four seconds of stereo f32 at 192 kHz alone needs about 5.9 MiB per line before padding. Do not add a runtime dependency or replace the current echo until it meets those checks.
+
+See the [independent FX roadmap](FX-INTEROPERABILITY-ROADMAP.md) for the opt-in
+app adapter and its performance, listening and interoperability gates.

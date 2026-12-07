@@ -1890,6 +1890,7 @@ pub struct App {
     pub cue_counts: HashMap<i64, (usize, usize)>,
     pub hot_positions: HashMap<i64, Vec<(f64, i32, u8)>>,
     pub nodes: Vec<PlaylistNode>,
+    pub(crate) menu_playlists_signature: u64,
     pub node_counts: HashMap<i64, usize>,
     pub mytags: Vec<MyTag>,
     pub track_tags: HashMap<i64, HashSet<i64>>,
@@ -1899,6 +1900,7 @@ pub struct App {
     pub list: Vec<i64>,
     pub(crate) list_totals: Option<(u64, String)>,
     pub(crate) track_metadata_revision: u64,
+    menu_missing_tracks: std::cell::Cell<Option<(u64, bool)>>,
     row_snapshots: HashMap<i64, Arc<Track>>,
     /// Folded search text per track for the current search scope and key notation (#82).
     /// Evicted with the row snapshots; rebuilt lazily by `rebuild_list`.
@@ -1988,6 +1990,7 @@ pub struct App {
     pub rb_job: Option<DesktopImport>,
     pub(crate) rb_import_report: Option<String>,
     pub devices: Vec<DeviceInfo>,
+    pub(crate) menu_devices_signature: u64,
     pub devices_scanned: Option<Instant>,
     /// Drives already checked for player cue edits while connected.
     pub edits_checked: HashSet<String>,
@@ -2217,6 +2220,7 @@ impl App {
             cue_counts: HashMap::new(),
             hot_positions: HashMap::new(),
             nodes: vec![],
+            menu_playlists_signature: crate::menus::playlist_signature(&[]),
             node_counts: HashMap::new(),
             mytags: vec![],
             track_tags: HashMap::new(),
@@ -2226,6 +2230,7 @@ impl App {
             list: vec![],
             list_totals: None,
             track_metadata_revision: 0,
+            menu_missing_tracks: Default::default(),
             row_snapshots: HashMap::new(),
             search_hay: HashMap::new(),
             search_hay_ctx: (0, false, false),
@@ -2285,6 +2290,7 @@ impl App {
             rb_job: None,
             rb_import_report: None,
             devices: vec![],
+            menu_devices_signature: crate::menus::device_signature(&[]),
             devices_scanned: None,
             edits_checked: HashSet::new(),
             key_job: None,
@@ -2909,6 +2915,7 @@ impl App {
 
     pub fn reload_playlists(&mut self) {
         self.nodes = self.db.playlists().unwrap_or_default();
+        self.menu_playlists_signature = crate::menus::playlist_signature(&self.nodes);
         self.node_counts = self.db.playlist_counts().unwrap_or_default();
         self.list_dirty = true;
     }
@@ -2954,6 +2961,16 @@ impl App {
     fn bump_track_metadata_revision(&mut self) {
         self.collection_categories.clear();
         self.track_metadata_revision = self.track_metadata_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn any_missing_tracks(&self) -> bool {
+        let revision = self.track_metadata_revision;
+        if let Some((cached, found)) = self.menu_missing_tracks.get() {
+            if cached == revision { return found; }
+        }
+        let found = self.tracks.iter().any(|t| t.missing);
+        self.menu_missing_tracks.set(Some((revision, found)));
+        found
     }
 
     /// Each browser keeps its own materialized list. A track edit in either browser can
@@ -6021,6 +6038,7 @@ impl App {
             };
             devices.push(DeviceInfo { total: usb::total_space(p), free: usb::free_space(p), root, name, fs, layout, lib, write_blocker });
         }
+        self.menu_devices_signature = crate::menus::device_signature(&devices);
         self.devices = devices;
         self.devices_scanned = Some(Instant::now());
         if self.prefs.import_device_history && self.screenshot.is_none() {
@@ -6436,10 +6454,9 @@ impl App {
     }
 
     pub fn export_collection_xml(&mut self, path: &std::path::Path) {
-        let xml = crate::xmlexport::build(self);
-        match std::fs::write(path, xml) {
-            Ok(_) => self.toast("Collection exported in xml format."),
-            Err(e) => self.toast_err(format!("Could not write the file: {e}")),
+        match crate::xmlexport::write_collection(self, path) {
+            Ok(()) => self.toast("Collection exported in xml format."),
+            Err(e) => self.toast_err(format!("{e:#}")),
         }
     }
 }
@@ -6633,6 +6650,37 @@ mod track_list_cache_tests {
             assert_eq!(c.key_str(), format!("{c:?}"));
             assert_eq!(c.key(), format!("{c:?}"));
         }
+    }
+
+    #[test]
+    fn native_menu_model_caches_follow_track_edits_and_playlist_renames() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::native_menu_model_caches_follow_track_edits_and_playlist_renames"), |dir| {
+            let mut app = App::open_library(&Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true });
+            let id = app.db.insert_track(&Track {
+                path: dir.join("not-present.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            assert!(app.reload_tracks());
+            assert!(app.any_missing_tracks());
+            assert!(app.any_missing_tracks());
+            app.track_mut(id).unwrap().missing = false;
+            assert!(!app.any_missing_tracks());
+            assert!(app.reload_tracks());
+            assert!(app.any_missing_tracks());
+
+            let empty = app.menu_playlists_signature;
+            let node = app.db.create_node(0, "Opening", super::NodeKind::Playlist, None)?;
+            app.reload_playlists();
+            let opening = app.menu_playlists_signature;
+            assert_ne!(opening, empty);
+            app.reload_playlists();
+            assert_eq!(app.menu_playlists_signature, opening);
+            app.db.rename_node(node, "Closing")?;
+            app.reload_playlists();
+            assert_ne!(app.menu_playlists_signature, opening);
+            Ok(())
+        })
     }
 
     #[test]

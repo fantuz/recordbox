@@ -400,21 +400,34 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
         let shift = ui.input(|i| i.modifiers.shift);
         let released = ui.input(|i| i.pointer.any_released());
         let pads_on = app.sampler_pads();
+        let first_slot = 8 * page as usize;
+        let ready: [bool; 8] = std::array::from_fn(|i| {
+            let slot = first_slot + i;
+            let idx = bank * 16 + slot;
+            slot < pads_on && app.prefs.sampler.slots.get(idx).is_some_and(Option::is_some)
+                && app.px.sampler.ready(idx)
+        });
+        // Take one display-only snapshot, never hold the engine lock while painting or handling input.
+        let playing: [bool; 8] = if ready.iter().any(|&ready| ready) {
+            crate::sampler::SAMPLER.lock().as_ref().map_or([false; 8], |engine| {
+                std::array::from_fn(|i| ready[i] && engine.slot_state(first_slot + i, bank).0)
+            })
+        } else {
+            [false; 8]
+        };
         for i in 0..8usize {
-            let slot = i + 8 * page as usize;
+            let slot = first_slot + i;
             let idx = bank * 16 + slot;
             let pr = pad(i / 4, i % 4);
             let resp = ui.interact(pr, ui.id().with(("smppad", i)), Sense::click_and_drag());
             let used = slot < pads_on;
-            let name = app.prefs.sampler.slots.get(idx).and_then(|s| s.as_ref()).map(|s| s.name.clone()).filter(|_| used);
-            let ready = name.is_some() && app.px.sampler.ready(idx);
-            let playing = ready && crate::sampler::SAMPLER.lock().as_ref().is_some_and(|e| e.slot_state(slot, bank).0);
+            let name = app.prefs.sampler.slots.get(idx).and_then(|s| s.as_ref()).map(|s| s.name.as_str()).filter(|_| used);
             let muted = app.px.sampler.is_muted(idx);
-            match &name {
+            match name {
                 Some(nm) => {
                     let code = app.sampler_color_code(idx);
-                    let col = if playing { hex(crate::sampler_ext::PAD_COLORS[code as usize]) } else { crate::sampler_ext::pad_color(code) };
-                    let col = if muted || !ready { col.gamma_multiply(0.45) } else { col };
+                    let col = if playing[i] { hex(crate::sampler_ext::PAD_COLORS[code as usize]) } else { crate::sampler_ext::pad_color(code) };
+                    let col = if muted || !ready[i] { col.gamma_multiply(0.45) } else { col };
                     p.rect_filled(pr, 0.0, crate::ui_feel::hl(&resp, col, lighten(col)));
                     p.text(pos2(pr.min.x + 9.0, pr.center().y), Align2::LEFT_CENTER, format!("{}", slot + 1), bold(10.5), gy(0xF4F4F4));
                     p.with_clip_rect(pr).text(pos2(pr.min.x + 26.0, pr.center().y), Align2::LEFT_CENTER, nm, FontId::proportional(10.5), gy(0xF4F4F4));
@@ -428,10 +441,10 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
                 app.sampler_deck_pad_down(n, slot, shift);
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("smppad_held", n)), slot));
             }
-            if released {
-                if let Some(h) = ui.ctx().data_mut(|d| d.remove_temp::<usize>(egui::Id::new(("smppad_held", n)))) {
-                    app.sampler_pad_up(h);
-                }
+        }
+        if released {
+            if let Some(h) = ui.ctx().data_mut(|d| d.remove_temp::<usize>(egui::Id::new(("smppad_held", n)))) {
+                app.sampler_pad_up(h);
             }
         }
     } else if mode == PAD_SEQ_CALL {

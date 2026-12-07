@@ -40,6 +40,10 @@ Recordbox already understands dedicated factory rows such as `JogTouch`,
 The new Learn path uses the same deck jog engine without requiring an
 AlphaTheta installation or any proprietary binary.
 
+The [official DDJ-FLX10 control diagram](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-FLX10/DDJ-FLX10_HardwareDiagram_rekordbox_E1.pdf#page=2)
+shows rim pitch bend separately from platter touch and Vinyl-mode scratch.
+It is useful as a behavior checklist, not as a MIDI/HID message map.
+
 To move the play position rather than bend the tempo, choose **Seek (40h
 centre)** or **Seek (signed 7-bit)** in the same Jog Wheel menu on an
 unassigned control. That uses Recordbox's jog-search action. It is an

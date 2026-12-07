@@ -10,8 +10,65 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
 }
 
-fn location(path: &str) -> String {
+/// A normal file URI cannot express the Win32 device namespace or the
+/// special path-component semantics of all verbatim paths.
+fn portable_windows_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
     use crate::importer::{is_drive_absolute, uri_file_host};
+    use std::borrow::Cow;
+    if path.starts_with(r"\\.\") || path.starts_with("//./") || path.starts_with("//?/") {
+        return None;
+    }
+    let Some(verbatim) = path.strip_prefix(r"\\?\") else { return Some(Cow::Borrowed(path)); };
+    let (ordinary, components) = if is_drive_absolute(verbatim) && verbatim.as_bytes()[2] == b'\\' {
+        (Cow::Borrowed(verbatim), &verbatim[3..])
+    } else if let Some(unc) = verbatim.get(..4).filter(|p| p.eq_ignore_ascii_case("UNC\\")).and_then(|_| verbatim.get(4..)) {
+        let (host, rest) = unc.split_once('\\')?;
+        let (_, file) = rest.split_once('\\')?;
+        if !uri_file_host(host) || host.eq_ignore_ascii_case("localhost") || file.is_empty() {
+            return None;
+        }
+        (Cow::Owned(format!(r"\\{unc}")), rest)
+    } else {
+        return None;
+    };
+    for part in components.split('\\') {
+        if part.is_empty() || part.ends_with(['.', ' '])
+            || part.chars().any(|c| c.is_control() || "/:*?\u{22}<>|".contains(c))
+        {
+            return None;
+        }
+        let stem = part.split('.').next()?.trim_end_matches(' ').to_ascii_uppercase();
+        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(prefix)
+                .is_some_and(|unit| matches!(unit, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")))
+        {
+            return None;
+        }
+    }
+    Some(ordinary)
+}
+
+fn location(path: &str) -> String {
+    location_for_platform(path, cfg!(windows))
+}
+
+fn location_for_platform(path: &str, windows: bool) -> String {
+    use crate::importer::{is_drive_absolute, uri_file_host};
+    let portable;
+    let path = if windows {
+        portable = portable_windows_path(path);
+        portable.as_deref().unwrap_or(path)
+    } else {
+        path
+    };
+    // Old Windows XML imports may already have saved "/C:/..." in the
+    // collection. The leading slash is URI syntax, not part of a Windows
+    // drive path. Do not reinterpret a real Unix directory named "C:".
+    let path = if windows {
+        path.strip_prefix('/').filter(|p| is_drive_absolute(p)).unwrap_or(path)
+    } else {
+        path
+    };
     let windows_path;
     let path = if is_drive_absolute(path) || path.starts_with(r"\\") {
         windows_path = path.replace('\\', "/");
@@ -132,9 +189,10 @@ pub fn export_ids(tracks: &[(i64, String)]) -> std::collections::HashMap<i64, St
 
 pub fn track_line_id(t: &Track, extra: &crate::importer::XmlExtra, id: &str) -> String {
     let mut line = format!("    <TRACK TrackID=\"{}\"", esc(id));
+    let verbatim_path = cfg!(windows) && t.path.starts_with(r"\\?\");
     for (k, v) in track_attrs(t) {
         let v = extra.orig.iter().find(|o| o.0 == k && o.2 == v
-            && !(k == "Location" && crate::importer::legacy_local_file_location(&o.1)))
+            && !(k == "Location" && (verbatim_path || crate::importer::legacy_local_file_location(&o.1))))
             .map(|o| o.1.clone()).unwrap_or(v);
         if v == ABSENT || (k == "Colour" && v.is_empty()) {
             continue;
@@ -146,7 +204,68 @@ pub fn track_line_id(t: &Track, extra: &crate::importer::XmlExtra, id: &str) -> 
     line
 }
 
-pub fn build(app: &App) -> String {
+/// The Bridge XML format has one namespace for playlists and folders under each parent.
+/// <https://rekordbox.com/en/support/developer/?lang=en>
+fn validate_bridge_names(nodes: &[PlaylistNode]) -> anyhow::Result<()> {
+    use std::collections::{HashMap, HashSet};
+    let mut children: HashMap<i64, Vec<&PlaylistNode>> = HashMap::new();
+    for node in nodes {
+        children.entry(node.parent).or_default().push(node);
+    }
+
+    // Follow exactly the folders the writer traverses. Orphaned nodes and children
+    // of non-folders are not exported, so they cannot conflict in the XML.
+    let mut parents = vec![(0, None)];
+    let mut visited = HashSet::new();
+    while let Some((id, folder)) = parents.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(siblings) = children.get(&id) else { continue };
+        let mut names = HashSet::with_capacity(siblings.len());
+        for &node in siblings {
+            if !names.insert(node.name.as_str()) {
+                let parent = folder.map_or_else(
+                    || "the collection root".to_owned(),
+                    |name: &str| format!("folder {name:?} (ID {id})"),
+                );
+                anyhow::bail!(
+                    "Cannot export collection XML: {name:?} occurs more than once under {parent}. Rename a sibling playlist or folder and try again. The destination was not changed.",
+                    name = node.name,
+                );
+            }
+            if node.kind == NodeKind::Folder {
+                parents.push((node.id, Some(node.name.as_str())));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_bridge_xml(
+    path: &std::path::Path,
+    nodes: &[PlaylistNode],
+    tracks: &[Track],
+    windows: bool,
+    render: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    validate_bridge_names(nodes)?;
+    if windows {
+        for track in tracks {
+            anyhow::ensure!(portable_windows_path(&track.path).is_some(),
+                "Cannot export collection XML: track `{}` uses a Windows path this format cannot represent safely ({:?}). The destination was not changed.",
+                track.display_title(), track.path);
+        }
+    }
+    std::fs::write(path, render()).context("Could not write the XML file")
+}
+
+pub fn write_collection(app: &App, path: &std::path::Path) -> anyhow::Result<()> {
+    write_bridge_xml(path, &app.nodes, &app.tracks, cfg!(windows), || build(app))
+}
+
+fn build(app: &App) -> String {
     let mut x = String::new();
     x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n");
     x.push_str("  <PRODUCT Name=\"recordbox\" Version=\"1.0\" Company=\"\"/>\n");
@@ -235,6 +354,60 @@ pub fn tempo_keep(records: &[(u16, u16, u32)]) -> Vec<usize> {
 }
 
 #[cfg(test)]
+mod bridge_name_tests {
+    use super::*;
+
+    fn node(id: i64, parent: i64, name: &str, kind: NodeKind) -> PlaylistNode {
+        PlaylistNode { id, parent, name: name.into(), kind, seq: 0, smart: None }
+    }
+
+    #[test]
+    fn duplicate_root_folder_and_playlist_leave_existing_destination_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("collection.xml");
+        std::fs::write(&path, b"previous export").unwrap();
+        let nodes = [
+            node(1, 0, "Warm-up", NodeKind::Folder),
+            node(2, 0, "Warm-up", NodeKind::Playlist),
+        ];
+        let error = write_bridge_xml(&path, &nodes, &[], false, || panic!("must not serialize")).unwrap_err();
+        assert!(error.to_string().contains("\"Warm-up\" occurs more than once under the collection root"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous export");
+    }
+
+    #[test]
+    fn nested_smart_and_static_playlist_names_conflict() {
+        let nodes = [
+            node(1, 0, "Friday", NodeKind::Folder),
+            node(2, 1, "Été", NodeKind::Smart),
+            node(3, 1, "Été", NodeKind::Playlist),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.xml");
+        let error = write_bridge_xml(&path, &nodes, &[], false, || panic!("must not serialize")).unwrap_err();
+        assert!(error.to_string().contains("\"Été\" occurs more than once under folder \"Friday\" (ID 1)"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn same_name_under_different_parents_is_valid_and_written_as_utf8() {
+        let nodes = [
+            node(1, 0, "Friday", NodeKind::Folder),
+            node(2, 0, "Saturday", NodeKind::Folder),
+            node(3, 1, "Été", NodeKind::Playlist),
+            node(4, 2, "Été", NodeKind::Playlist),
+            node(5, 99, "Not exported", NodeKind::Playlist),
+            node(6, 99, "Not exported", NodeKind::Playlist),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("collection.xml");
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><NODE Name=\"Été\" />";
+        write_bridge_xml(&path, &nodes, &[], false, || xml.to_owned()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), xml.as_bytes());
+    }
+}
+
+#[cfg(test)]
 mod location_tests {
     use super::*;
 
@@ -255,6 +428,39 @@ mod location_tests {
             assert_eq!(location(path), uri);
             let expected = if cfg!(windows) { windows } else { unix };
             assert_eq!(crate::importer::decode_location(uri), expected);
+        }
+    }
+
+    #[test]
+    fn legacy_windows_stored_paths_export_without_a_quoted_drive_colon() {
+        let path = r"/C:/Music/A B#%.mp3";
+        assert_eq!(location_for_platform(path, true), "file://localhost/C:/Music/A%20B%23%25.mp3");
+        assert_eq!(location_for_platform(path, false), "file://localhost/C%3A/Music/A%20B%23%25.mp3");
+        assert_eq!(location_for_platform(r"/C:\Music\A.mp3", true), "file://localhost/C:/Music/A.mp3");
+        assert_eq!(location_for_platform("/Music/C:/A.mp3", true), "file://localhost/Music/C%3A/A.mp3");
+    }
+
+    #[test]
+    fn portable_verbatim_locations_and_unsafe_path_preflight() {
+        assert_eq!(location_for_platform(r"\\?\C:\Music\A B.mp3", true), "file://localhost/C:/Music/A%20B.mp3");
+        assert_eq!(location_for_platform(r"\\?\unc\NAS\Share\A B.mp3", true), "file://NAS/Share/A%20B.mp3");
+        for input in [
+            r"\\?\C:\Music.\file.mp3",
+            r"\\?\C:\Music\file.mp3 ",
+            r"\\?\C:\Music\CON.mp3",
+            r"\\?\C:\Music\LPT¹.mp3",
+            r"\\?\C:\Music\..\file.mp3",
+            r"\\?\UNC\localhost\Share\file.mp3",
+            r"\\?\Volume{foo}\Music\file.mp3",
+            r"\\.\C:\Music\file.mp3",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("library.xml");
+            std::fs::write(&path, b"original").unwrap();
+            let track = Track { path: input.into(), ..Default::default() };
+            let error = write_bridge_xml(&path, &[], &[track], true, || panic!("must not serialize")).unwrap_err();
+            assert!(error.to_string().contains("cannot represent safely"), "{error}");
+            assert_eq!(std::fs::read(path).unwrap(), b"original");
         }
     }
 

@@ -568,6 +568,7 @@ impl MidiMap {
             Kind::KnobSlider | Kind::Value => {
                 let (lo, hi, half) = bounds(kind, &o);
                 let b = self.hercules.map_or(b, |model| model.absolute(inp.e.code, b));
+                let b = if o.invert { 127u8.checked_sub(b)? } else { b };
                 Val::Abs { v: scale7(b, lo, hi, half), lo, mid: lo + half as i32, hi }
             }
             Kind::RawValue => Val::Raw(b),
@@ -1587,6 +1588,62 @@ mod tests {
         let ev = m.handle(&[0xb0, 0x33, 1], 4.0).unwrap();
         assert_eq!(ev.val, Val::Abs { v: 8193, lo: 0, mid: 8192, hi: 16383 });
         assert!(m.dual_event(&ev).is_none());
+    }
+
+    #[test]
+    fn flx2_and_xdj_az_replay_their_own_jog_mixer_and_tempo_codes() {
+        use crate::midi::{mapped_input_acts, mapped_output_acts, registry};
+        use crate::midi_csv::{Opts, trial_profile};
+        for (port, decks, play, touch) in [
+            ("MIDIIN (DDJ-FLX2)", 2u8, 0x0b, 0x36),
+            ("MIDIIN (XDJ-AZ)", 4, 0x00, 0x20),
+        ] {
+            let profile = trial_profile(port).unwrap();
+            let csv = CsvFile::parse(profile.csv()).unwrap();
+            for row in csv.rows() {
+                assert!(mapped_input_acts(port, row), "{port} input: {}", row.name);
+                assert!(mapped_output_acts(port, row), "{port} output: {}", row.name);
+            }
+            let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+            map.tag_inputs(|key| registry().tag(key));
+            assert_eq!(map.rejected, 0, "{port}");
+            for n in 0..decks {
+                let e = map.handle(&[0x90 + n, play, 127], 1.0).unwrap();
+                assert_eq!((e.tag, e.deck, e.val), (registry().tag("PlayPause"), n+1, Val::On(true, 127)));
+                let e = map.handle(&[0x80 + n, touch, 0x40], 1.0).unwrap();
+                assert_eq!((e.tag, e.deck, e.val), (registry().tag("JogTouch"), n+1, Val::On(false, 0)));
+                let e = map.handle(&[0xb0+n, 0x22, 63], 1.0).unwrap();
+                assert_eq!((e.deck, e.val), (n+1, Val::Jog { delta: -1, t_ms: 1.0 }));
+                assert!(map.handle(&[0xb0+n, 0x20, 0], 1.0).is_none());
+                assert!(map.handle(&[0xb0+n, 0x00, 64], 1.0).is_none());
+                let tempo = map.handle(&[0xb0+n, 0x20, 0], 1.0).unwrap();
+                assert_eq!((tempo.tag, tempo.deck, tempo.val.position14()), (registry().tag("TempoSlider"), n+1, Some(8192)));
+            }
+            if decks == 2 {
+                let e = map.handle(&[0x99, 7, 127], 1.0).unwrap();
+                assert_eq!((e.tag, e.deck), (registry().tag("PAD8_HotCue"), 2));
+                assert!(map.handle(&[0x92, play, 127], 1.0).is_none());
+                assert!(map.handle(&[0x96, 1, 127], 1.0).is_none(), "Smart Fader stays untouched");
+            } else {
+                for n in 0..4u8 {
+                    let low = map.handle(&[0xb4, 0x11+n, 127], 1.0).unwrap();
+                    assert_eq!((low.tag, low.deck, low.val.unit()), (registry().tag("ChannelFader"), n+1, Some(0.0)));
+                    let high = map.handle(&[0xb4, 0x11+n, 0], 1.0).unwrap();
+                    assert_eq!((high.deck, high.val.unit()), (n+1, Some(1.0)));
+                    assert!(map.handle(&[0xb4, 0x11+n, 255], 1.0).is_none());
+                }
+                let cue = map.handle(&[0xb4, 0x48, 127], 1.0).unwrap();
+                assert_eq!((cue.tag, cue.deck, cue.val), (registry().tag("HeadphoneCue"), 3, Val::On(true, 127)));
+                let e = map.handle(&[0x98, 19*7, 127], 1.0).unwrap();
+                assert_eq!((e.tag, e.deck), (registry().tag("PAD8_HotCue"), 4));
+                assert!(map.handle(&[0x9c, 0, 127], 1.0).is_none(), "other pad bank is not guessed");
+            }
+        }
+        assert!(trial_profile("DDJ-FLX2X").is_none());
+        assert!(trial_profile("XDJ-AZ2").is_none());
+        let opts = Opts::parse("Invert;");
+        assert!(Opts::parse(&opts.text()).invert);
+        assert!(!Opts::parse("Invert=0;").invert);
     }
 
     #[test]
