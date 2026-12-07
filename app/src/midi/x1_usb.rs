@@ -37,6 +37,7 @@ const DIMM_LEDS: u8 = 0x0c;
 const LAMPS: usize = 31;
 const DIM: u8 = 0x05;
 const BRIGHT: u8 = 0x7f;
+const LAMP_INTERVAL: Duration = Duration::from_millis(10);
 const TIMEOUT: Duration = Duration::from_millis(100);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -364,6 +365,23 @@ impl Lamps {
     }
 }
 
+/// Keep only the latest lamp state while a write is pending or at the hardware report cadence.
+#[derive(Default)]
+struct LampCadence {
+    next: Option<Instant>,
+}
+
+impl LampCadence {
+    fn take(&mut self, lamps: &mut Lamps, now: Instant, pending: bool) -> Option<[u8; 1 + LAMPS]> {
+        if pending || self.next.is_some_and(|next| now < next) {
+            return None;
+        }
+        let frame = lamps.take_frame()?;
+        self.next = Some(now + LAMP_INTERVAL);
+        Some(frame)
+    }
+}
+
 /// The claimed interface and its three bulk endpoints.
 struct Usb {
     alt: u8,
@@ -435,6 +453,17 @@ impl Usb {
         let completion = self.commands.transfer_blocking(Buffer::from(bytes.to_vec()), TIMEOUT);
         completion.status.context("The X1 did not take a command")?;
         self.drain_replies();
+        Ok(())
+    }
+
+    /// Poll the sole lamp write without making input wait for OUT. Initialization and
+    /// teardown may still use blocking commands outside the report loop.
+    fn poll_lamp_write(&mut self) -> Result<()> {
+        if self.commands.pending() != 0 {
+            if let Some(completion) = self.commands.wait_next_complete(Duration::ZERO) {
+                completion.status.context("The X1 did not take a lamp frame")?;
+            }
+        }
         Ok(())
     }
 
@@ -607,6 +636,7 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
     }
     eprintln!("X1 USB: connected · alternate setting {}", usb.alt);
     crate::applog::info("X1 USB: connected");
+    let mut lamp_cadence = LampCadence::default();
     let result = loop {
         let report = match usb.next_report(Duration::from_millis(10)) {
             Ok(report) => report,
@@ -620,15 +650,16 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
             decoder.update(&report, |packet| hub.input_message_contained(&device, packet, t_ms, mode_epoch, input_epoch));
         }
         drop(hub);
+        if let Err(error) = usb.poll_lamp_write() {
+            break Err(error);
+        }
         let frame = {
             let mut lamps = lamps.lock();
             lamps.set_modes(decoder.shift, decoder.hot_cue);
-            lamps.take_frame()
+            lamp_cadence.take(&mut lamps, Instant::now(), usb.commands.pending() != 0)
         };
         if let Some(frame) = frame {
-            if let Err(error) = usb.command(&frame) {
-                break Err(error);
-            }
+            usb.commands.submit(Buffer::from(frame.to_vec()));
         }
         usb.drain_replies();
     };
@@ -649,7 +680,13 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
     // Lamps off, if the X1 is still there.
     let mut dark = [0; 1 + LAMPS];
     dark[0] = DIMM_LEDS;
-    let _ = usb.command(&dark);
+    // Never queue darkness behind an outstanding write that could complete out of order.
+    if usb.commands.pending() != 0 {
+        let _ = usb.commands.wait_next_complete(TIMEOUT);
+    }
+    if usb.commands.pending() == 0 {
+        let _ = usb.command(&dark);
+    }
     eprintln!("X1 USB: disconnected");
     crate::applog::info("X1 USB: disconnected");
     result
@@ -939,6 +976,24 @@ mod tests {
         let frame = lamps.take_frame().expect("the modes changed");
         assert_eq!(frame[1 + 23], DIM);
         assert_eq!(frame[1 + HOTCUE_LAMP], DIM);
+    }
+
+    #[test]
+    fn lamp_cadence_coalesces_updates_while_the_endpoint_is_busy() {
+        let mut cadence = LampCadence::default();
+        let mut lamps = Lamps::default();
+        let start = Instant::now();
+        assert!(cadence.take(&mut lamps, start, false).is_some());
+
+        lamps.apply([NORMAL, A_PLAY, 127]);
+        assert!(cadence.take(&mut lamps, start + Duration::from_millis(1), false).is_none());
+        assert!(cadence.take(&mut lamps, start + LAMP_INTERVAL, true).is_none());
+        lamps.apply([NORMAL, A_PLAY, 0]);
+        lamps.apply([NORMAL, B_PLAY, 127]);
+        let frame = cadence.take(&mut lamps, start + LAMP_INTERVAL, false).unwrap();
+        assert_eq!(frame[1 + lamp(A_PLAY).unwrap()], DIM);
+        assert_eq!(frame[1 + lamp(B_PLAY).unwrap()], BRIGHT);
+        assert!(cadence.take(&mut lamps, start + LAMP_INTERVAL * 2, false).is_none());
     }
 
     #[test]
