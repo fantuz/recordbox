@@ -672,7 +672,12 @@ impl LinkEngine {
     /// Set or update the link whose MIX IN deck is `info.in_deck` (`updateMixPointLinkInfo`).
     /// `out_pos_ms`: where the MIX OUT deck is now.
     pub fn set(&mut self, info: &LinkInfo, out_pos_ms: f64) {
-        let l = &mut self.links[info.in_deck.min(3)];
+        if info.in_deck >= self.links.len() || info.out_deck >= self.links.len()
+            || info.in_deck == info.out_deck
+        {
+            return;
+        }
+        let l = &mut self.links[info.in_deck];
         let fresh = !l.active || l.out_deck as usize != info.out_deck;
         l.active = true;
         l.out_deck = info.out_deck as u8;
@@ -729,13 +734,22 @@ impl LinkEngine {
                 self.links[i] = l;
                 continue;
             };
+            if l.pending_start && !out_playing {
+                l.waiting = false;
+                l.pending_start = false;
+                self.events[i] |= EV_PASSED;
+            } else if out_ms < l.start_out_ms {
+                l.pending_start = false;
+            }
             if l.waiting && out_playing && out_ms >= l.start_out_ms {
-                if !l.pending_start && out_ms - l.last_out_ms > 100.0 {
+                if (out_ms - l.last_out_ms).abs() > 100.0 {
                     // A seek past the edge is not an automatic start.
                     l.waiting = false;
+                    l.pending_start = false;
                     self.events[i] |= EV_PASSED;
                 } else if let Some(target) = decks[i].as_deref_mut() {
                     l.waiting = false;
+                    l.pending_start = false;
                     if let (false, Some(rate)) = (target.playing, target.audio.as_ref().map(|a| a.sr as f64)) {
                         let over = out_ms - l.start_out_ms;
                         let start = if l.mix_out_ms != l.start_out_ms && l.mix_in_ms != 0.0 {
@@ -757,8 +771,8 @@ impl LinkEngine {
                         self.events[i] |= EV_PASSED;
                     }
                 } else {
-                    // The target might be locked for several callbacks; retry
-                    // without confusing the accumulated delay with a user seek.
+                    // Track continuity across waiting callbacks rather than
+                    // conflating the total delay with a later source seek.
                     l.pending_start = true;
                 }
             }
@@ -1454,8 +1468,10 @@ mod tests {
         assert_eq!(runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]), 2);
         drop(lock);
         assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 2);
-        source.pos = 1.2 * 48_000.0;
-        assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 2);
+        for ms in [1050.0, 1100.0, 1150.0, 1200.0] {
+            source.pos = ms / 1000.0 * 48_000.0;
+            assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 2);
+        }
         assert_eq!(runtime.engine.lock().events, [0; 4]);
         assert!(!incoming.playing);
 
@@ -1474,6 +1490,32 @@ mod tests {
         locked.clear(1);
         runtime.publish(&locked);
         assert_eq!(runtime.pre_render(&mut [None, Some(&mut incoming), None, None]), 0);
+    }
+
+    #[test]
+    fn mix_point_invalid_same_deck_and_seek_while_pending_never_trigger() {
+        let runtime = LinkRuntime::new();
+        let mut source = deck(48_000, true, 0.0);
+        let mut incoming = deck(48_000, false, 0.0);
+        let mut info = LinkInfo {
+            out_deck: 0, in_deck: 0, start_out_ms: 1000.0, mix_out_ms: 1100.0,
+            mix_in_ms: 100.0, silent_on: true, silent_end_ms: 250.0,
+        };
+        runtime.set(&info, 995.0);
+        let lock = runtime.engine.lock();
+        assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 0);
+        assert!(!lock.links[0].active);
+        drop(lock);
+
+        info.in_deck = 1;
+        runtime.set(&info, 995.0);
+        source.pos = 48_000.0;
+        runtime.pre_render(&mut [Some(&mut source), None, None, None]);
+        assert!(runtime.engine.lock().links[1].pending_start);
+        source.pos = 72_000.0; // Discontinuous transport while the target was busy.
+        runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]);
+        assert!(!incoming.playing);
+        assert_eq!(runtime.engine.lock().events, [0, EV_PASSED, 0, 0]);
     }
 
     #[test]

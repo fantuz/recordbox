@@ -2763,10 +2763,13 @@ fn mix_point_silent_route_keeps_master_and_recording_silent() {
         damaged: 0, truncated: false,
     }));
     deck.playing = true;
+    deck.strip = 1;
+    deck.cue_gain = 0.5;
     let mut wait = std::time::Duration::ZERO;
     let mut route = DeckRoute { index: 1, silent: true, wait: &mut wait };
     let mut master = [0.0f32; 128];
-    render_deck_cue_on(&mut deck, &mut master, &mut [], 2, 48_000, &mut route);
+    let mut cue = [0.0f32; 128];
+    render_deck_cue_on(&mut deck, &mut master, &mut cue, 2, 48_000, &mut route);
     let mut rec = [f32::NAN; 128];
     let mut gain = MasterGain::default();
     tap_before_master(&mut master, 2, 48_000, Some(1.0), &mut gain, |mix| {
@@ -2774,6 +2777,7 @@ fn mix_point_silent_route_keeps_master_and_recording_silent() {
     });
     assert_eq!(master, [0.0; 128]);
     assert_eq!(rec, [0.0; 128]);
+    assert!(cue.iter().any(|sample| *sample > 0.0), "SILENT must not mute pre-fader CUE");
     assert!(deck.pos > 0.0 && !deck.muted);
     route.silent = false;
     render_deck_cue_on(&mut deck, &mut master, &mut [], 2, 48_000, &mut route);
