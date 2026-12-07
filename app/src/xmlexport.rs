@@ -146,7 +146,59 @@ pub fn track_line_id(t: &Track, extra: &crate::importer::XmlExtra, id: &str) -> 
     line
 }
 
-pub fn build(app: &App) -> String {
+/// The Bridge XML format has one namespace for playlists and folders under each parent.
+/// <https://rekordbox.com/en/support/developer/?lang=en>
+fn validate_bridge_names(nodes: &[PlaylistNode]) -> anyhow::Result<()> {
+    use std::collections::{HashMap, HashSet};
+    let mut children: HashMap<i64, Vec<&PlaylistNode>> = HashMap::new();
+    for node in nodes {
+        children.entry(node.parent).or_default().push(node);
+    }
+
+    // Follow exactly the folders the writer traverses. Orphaned nodes and children
+    // of non-folders are not exported, so they cannot conflict in the XML.
+    let mut parents = vec![(0, None)];
+    let mut visited = HashSet::new();
+    while let Some((id, folder)) = parents.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(siblings) = children.get(&id) else { continue };
+        let mut names = HashSet::with_capacity(siblings.len());
+        for &node in siblings {
+            if !names.insert(node.name.as_str()) {
+                let parent = folder.map_or_else(
+                    || "the collection root".to_owned(),
+                    |name: &str| format!("folder {name:?} (ID {id})"),
+                );
+                anyhow::bail!(
+                    "Cannot export collection XML: {name:?} occurs more than once under {parent}. Rename a sibling playlist or folder and try again. The destination was not changed.",
+                    name = node.name,
+                );
+            }
+            if node.kind == NodeKind::Folder {
+                parents.push((node.id, Some(node.name.as_str())));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_bridge_xml(
+    path: &std::path::Path,
+    nodes: &[PlaylistNode],
+    render: impl FnOnce() -> String,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    validate_bridge_names(nodes)?;
+    std::fs::write(path, render()).context("Could not write the XML file")
+}
+
+pub fn write_collection(app: &App, path: &std::path::Path) -> anyhow::Result<()> {
+    write_bridge_xml(path, &app.nodes, || build(app))
+}
+
+fn build(app: &App) -> String {
     let mut x = String::new();
     x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n");
     x.push_str("  <PRODUCT Name=\"recordbox\" Version=\"1.0\" Company=\"\"/>\n");
@@ -232,6 +284,60 @@ pub fn tempo_keep(records: &[(u16, u16, u32)]) -> Vec<usize> {
         from_prev = ms as f64 + interval;
     }
     out
+}
+
+#[cfg(test)]
+mod bridge_name_tests {
+    use super::*;
+
+    fn node(id: i64, parent: i64, name: &str, kind: NodeKind) -> PlaylistNode {
+        PlaylistNode { id, parent, name: name.into(), kind, seq: 0, smart: None }
+    }
+
+    #[test]
+    fn duplicate_root_folder_and_playlist_leave_existing_destination_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("collection.xml");
+        std::fs::write(&path, b"previous export").unwrap();
+        let nodes = [
+            node(1, 0, "Warm-up", NodeKind::Folder),
+            node(2, 0, "Warm-up", NodeKind::Playlist),
+        ];
+        let error = write_bridge_xml(&path, &nodes, || panic!("must not serialize")).unwrap_err();
+        assert!(error.to_string().contains("\"Warm-up\" occurs more than once under the collection root"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous export");
+    }
+
+    #[test]
+    fn nested_smart_and_static_playlist_names_conflict() {
+        let nodes = [
+            node(1, 0, "Friday", NodeKind::Folder),
+            node(2, 1, "Été", NodeKind::Smart),
+            node(3, 1, "Été", NodeKind::Playlist),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.xml");
+        let error = write_bridge_xml(&path, &nodes, || panic!("must not serialize")).unwrap_err();
+        assert!(error.to_string().contains("\"Été\" occurs more than once under folder \"Friday\" (ID 1)"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn same_name_under_different_parents_is_valid_and_written_as_utf8() {
+        let nodes = [
+            node(1, 0, "Friday", NodeKind::Folder),
+            node(2, 0, "Saturday", NodeKind::Folder),
+            node(3, 1, "Été", NodeKind::Playlist),
+            node(4, 2, "Été", NodeKind::Playlist),
+            node(5, 99, "Not exported", NodeKind::Playlist),
+            node(6, 99, "Not exported", NodeKind::Playlist),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("collection.xml");
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><NODE Name=\"Été\" />";
+        write_bridge_xml(&path, &nodes, || xml.to_owned()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), xml.as_bytes());
+    }
 }
 
 #[cfg(test)]

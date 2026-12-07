@@ -6436,10 +6436,9 @@ impl App {
     }
 
     pub fn export_collection_xml(&mut self, path: &std::path::Path) {
-        let xml = crate::xmlexport::build(self);
-        match std::fs::write(path, xml) {
-            Ok(_) => self.toast("Collection exported in xml format."),
-            Err(e) => self.toast_err(format!("Could not write the file: {e}")),
+        match crate::xmlexport::write_collection(self, path) {
+            Ok(()) => self.toast("Collection exported in xml format."),
+            Err(e) => self.toast_err(format!("{e:#}")),
         }
     }
 }

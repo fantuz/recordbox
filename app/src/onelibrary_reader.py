@@ -1,6 +1,8 @@
 """Read operator-selected playlists from private catalog snapshots using optional rbox."""
 import json
 import sys
+from collections import Counter
+from itertools import zip_longest
 from importlib import metadata
 from pathlib import Path
 
@@ -24,7 +26,54 @@ def tracks(library, selected, nodes):
     rows = library.get_playlist_contents(selected)
     if len(rows) > 50000:
         raise ValueError("This reader supports up to 50,000 playable entries per playlist.")
-    return [{"id": row.id, "title": row.title or "", "path": row.path} for row in rows]
+    return [{"id": row.id, "title": row.title or "", "path": row.path or ""} for row in rows]
+
+
+def playlist_key(nodes, selected):
+    # IDs are local to each catalog. Compare literal names from the implicit root
+    # to the selected playlist; never guess across duplicate names or invalid trees.
+    by_id = {node["id"]: node for node in nodes}
+    if len(by_id) != len(nodes):
+        return None
+    siblings = Counter((node["parent_id"], node["name"]) for node in nodes)
+    names, seen = [], set()
+    while selected != 0:
+        node = by_id.get(selected)
+        if (node is None or selected in seen or not node["name"]
+                or node["kind"] != (1 if names else 0)
+                or siblings[node["parent_id"], node["name"]] != 1):
+            return None
+        seen.add(selected)
+        names.append(node["name"])
+        selected = node["parent_id"]
+    return tuple(reversed(names)) or None
+
+
+def preview(one_nodes, one_id, classic_nodes, classic_id, one_paths, classic_paths):
+    one_key, classic_key = playlist_key(one_nodes, one_id), playlist_key(classic_nodes, classic_id)
+    if one_key is None or classic_key is None:
+        relation = "unresolved_playlist_path"
+    else:
+        relation = "same_playlist_path" if one_key == classic_key else "different_playlist_path"
+    first = count = 0
+    if not all(one_paths) or not all(classic_paths):
+        # An empty path means we don't know enough to make a difference claim.
+        difference = "indeterminate"
+    elif one_paths == classic_paths:
+        difference = "no_resolved_difference"
+    else:
+        difference = "order_only" if Counter(one_paths) == Counter(classic_paths) else "membership_or_repeats"
+        for index, (one, classic) in enumerate(zip_longest(one_paths, classic_paths), 1):
+            if one != classic:
+                first = first or index
+                count += 1
+    return dict(
+        relation=relation,
+        difference=difference,
+        first_differing_position=first or None,
+        differing_positions=count,
+        recommendation="keep_both" if relation == "same_playlist_path" and count else None,
+    )
 
 
 def read(folder, one_id, classic_id):
@@ -35,7 +84,7 @@ def read(folder, one_id, classic_id):
         raise ValueError("Unsupported OneLibrary property.dbVersion (this reader supports 1000).")
     nodes = playlists(one)
     one_tracks = tracks(one, one_id, nodes)
-    classic_nodes = classic_tracks = comparison = None
+    classic_nodes = classic_tracks = comparison = conflict_preview = None
     classic_file = folder / "export.pdb"
     if classic_file.exists():
         classic = DeviceLibrary.from_paths(classic_file)
@@ -46,6 +95,7 @@ def read(folder, one_id, classic_id):
     if classic_tracks is not None:
         one_paths = [t["path"] for t in one_tracks]
         classic_paths = [t["path"] for t in classic_tracks]
+        conflict_preview = preview(nodes, one_id, classic_nodes, classic_id, one_paths, classic_paths)
         if not all(one_paths) or not all(classic_paths):
             comparison = "indeterminate"
         elif one_paths == classic_paths:
@@ -53,7 +103,8 @@ def read(folder, one_id, classic_id):
         else:
             comparison = "different_path_order"
     return dict(db_version=1000, one_playlists=nodes, classic_playlists=classic_nodes,
-                one_tracks=one_tracks, classic_tracks=classic_tracks, comparison=comparison)
+                one_tracks=one_tracks, classic_tracks=classic_tracks, comparison=comparison,
+                conflict_preview=conflict_preview)
 
 
 def main():

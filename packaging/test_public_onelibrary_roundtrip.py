@@ -56,6 +56,16 @@ class PublicOneLibraryTests(unittest.TestCase):
                     report = json.loads(result.stdout)
                     self.assertEqual(report['db_version'], 1000)
                     self.assertEqual(report['comparison'], comparison)
+                    preview = report['conflict_preview']
+                    self.assertEqual(preview['relation'], 'same_playlist_path')
+                    if comparison == 'different_path_order':
+                        self.assertEqual(preview['difference'], 'order_only')
+                        self.assertEqual(preview['first_differing_position'], 1)
+                        self.assertEqual(preview['differing_positions'], 2)
+                        self.assertEqual(preview['recommendation'], 'keep_both')
+                    else:
+                        self.assertEqual(preview['difference'], 'no_resolved_difference')
+                        self.assertIsNone(preview['recommendation'])
                     self.assertEqual([track['id'] for track in report['one_tracks']], ids)
                     self.assertEqual([track['id'] for track in report['classic_tracks']], [1, 2])
                     self.assertEqual(file_hashes(tree), before_read)

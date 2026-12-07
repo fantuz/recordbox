@@ -35,6 +35,15 @@ struct Track {
 }
 
 #[derive(Deserialize, Serialize)]
+struct ConflictPreview {
+    relation: String,
+    difference: String,
+    first_differing_position: Option<usize>,
+    differing_positions: usize,
+    recommendation: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
 struct Report {
     db_version: i32,
     one_playlists: Vec<Playlist>,
@@ -42,6 +51,7 @@ struct Report {
     one_tracks: Option<Vec<Track>>,
     classic_tracks: Option<Vec<Track>>,
     comparison: Option<String>,
+    conflict_preview: Option<ConflictPreview>,
 }
 
 fn interpreter() -> Result<PathBuf> {
@@ -277,6 +287,7 @@ impl Inspector {
             r.one_tracks = None;
             r.classic_tracks = None;
             r.comparison = None;
+            r.conflict_preview = None;
         }
         let (root, one, classic, ctx) = (self.root.clone(), self.one, self.classic, ctx.clone());
         std::thread::spawn(move || {
@@ -361,6 +372,25 @@ impl Inspector {
                         _ => "Some resolved entries have empty audio paths. Order comparison is inconclusive.",
                     });
                 }
+                if let Some(preview) = &report.conflict_preview {
+                    if preview.recommendation.as_deref() == Some("keep_both") {
+                        ui.strong("Same name and folder, different resolved playlist");
+                        ui.label("Keep both by default. Back up the USB, then review both playlists in AlphaTheta Rekordbox before making any changes.");
+                    } else if preview.relation == "unresolved_playlist_path" {
+                        ui.label("The selected playlist names or folder paths are ambiguous; no same-name conflict recommendation is made.");
+                    } else if preview.relation == "different_playlist_path" {
+                        ui.label("The selected playlists have different names or folders. This is a manual comparison, not a same-name conflict.");
+                    }
+                    if let Some(first) = preview.first_differing_position {
+                        let kind = if preview.difference == "order_only" {
+                            "Different order; the same resolved paths and repeat counts."
+                        } else {
+                            "Different resolved paths or repeat counts."
+                        };
+                        ui.label(format!("{kind} {} differing positions, starting at row {first}.", preview.differing_positions));
+                    }
+                    ui.label("Resolved catalog entries only. No USB changes are made.");
+                }
                 if let Some(tracks) = &report.one_tracks {
                     let mut ordered = vec![("OneLibrary", tracks)];
                     if let Some(classic) = &report.classic_tracks {
@@ -375,14 +405,19 @@ impl Inspector {
                     egui::ScrollArea::vertical().max_height(300.0).show_rows(
                         ui, ui.text_style_height(&egui::TextStyle::Body), total, |ui, range| {
                             for i in range {
+                                let differs = matches!(report.comparison.as_deref(), Some("different_path_order"))
+                                    && report.classic_tracks.as_ref().is_some_and(|rows| {
+                                        tracks.get(i).map(|t| &t.path) != rows.get(i).map(|t| &t.path)
+                                    });
+                                let marker = if differs { "≠ " } else { "" };
                                 ui.columns(ordered.len(), |columns| {
                                     for (ui, (_, rows)) in columns.iter_mut().zip(&ordered) {
                                         if let Some(track) = rows.get(i) {
                                             let title = if track.title.is_empty() { &track.path } else { &track.title };
-                                            ui.add(egui::Label::new(format!("{}. {title}", i + 1)).truncate())
+                                            ui.add(egui::Label::new(format!("{marker}{}. {title}", i + 1)).truncate())
                                                 .on_hover_text(&track.path);
                                         } else {
-                                            ui.label("—");
+                                            ui.label(format!("{marker}—"));
                                         }
                                     }
                                 });
