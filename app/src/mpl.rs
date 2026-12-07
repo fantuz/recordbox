@@ -664,6 +664,12 @@ impl LinkRuntime {
 
 static RUNTIME: LinkRuntime = LinkRuntime::new();
 
+/// Copy status for the scripted mixer diagnostic without exposing the engine lock.
+pub(crate) fn diagnostic_snapshot() -> ([Link; 4], u8) {
+    let engine = RUNTIME.engine.lock();
+    (engine.links, engine.silent_mask())
+}
+
 fn pos_ms(s: &PlayState) -> Option<f64> {
     s.audio.as_ref().map(|a| s.pos / a.sr as f64 * 1000.0)
 }
