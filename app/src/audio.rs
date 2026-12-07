@@ -1090,6 +1090,33 @@ pub(crate) fn output_failure(error: cpal::Error) -> anyhow::Error {
     }
 }
 
+fn select_output<T>(
+    name: Option<&str>, allow_named_fallback: bool,
+    find: impl FnOnce(&str) -> Option<T>, default: impl FnOnce() -> Option<T>,
+) -> Option<(T, bool)> {
+    match name {
+        None => default().map(|output| (output, false)),
+        Some(name) => find(name).map(|output| (output, false)).or_else(|| {
+            if allow_named_fallback {
+                default().map(|output| (output, true))
+            } else {
+                None
+            }
+        }),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn resume_named_output_does_not_fall_back_to_speakers() {
+    assert_eq!(select_output(Some("mixer"), false, |_| None, || -> Option<&str> {
+        panic!("strict resume must not query the default output")
+    }), None);
+    assert_eq!(select_output(Some("mixer"), false, |name| Some(name.len()), || None), Some((5, false)));
+    assert_eq!(select_output(None, false, |_| None, || Some("default")), Some(("default", false)));
+    assert_eq!(select_output(Some("mixer"), true, |_| None, || Some("default")), Some(("default", true)));
+}
+
 impl Player {
     #[allow(dead_code)]
     pub fn new() -> Player {
@@ -1137,11 +1164,20 @@ impl Player {
 
     /// Switch to another output device, keeping what is loaded and playing.
     pub fn switch_device(&mut self, device: Option<&str>) -> Result<()> {
+        self.switch_output(device, true)
+    }
+
+    fn switch_output(&mut self, device: Option<&str>, allow_named_fallback: bool) -> Result<()> {
         if !self.output_enabled { return Ok(()); }
-        let named = device.and_then(|want| Self::find_device(want, std::time::Duration::from_secs(3)));
-        let fell_back = device.is_some() && named.is_none();
-        let output = named.or_else(|| Self::recovery_device(None))
-            .ok_or_else(|| anyhow!("no audio output device"))?;
+        let (output, fell_back) = select_output(
+            device, allow_named_fallback,
+            |want| Self::find_device(want, std::time::Duration::from_secs(3)),
+            || Self::recovery_device(None),
+        ).ok_or_else(|| if device.is_some() && !allow_named_fallback {
+            anyhow!("Selected audio output is no longer available")
+        } else {
+            anyhow!("no audio output device")
+        })?;
         self.open_resolved_output(output, fell_back)
     }
 
@@ -1259,8 +1295,10 @@ impl Player {
         if keep_ready || running {
             self.idle_since = None;
             if self.parked || (running && self.stream.is_none() && !self.lost.load(std::sync::atomic::Ordering::Relaxed)) {
+                // A parked release is not consent to route the set through speakers or HDMI.
+                // If its interface disappeared, use the existing named-device recovery path.
                 self.parked = false;
-                self.switch_device(device)?;
+                self.switch_output(device, false)?;
             }
             return Ok(None);
         }
@@ -2140,6 +2178,9 @@ struct DeckDsp {
     eq3: crate::mixer::Eq3,
     trim: f32,
     ch_fader: f32,
+    /// Dry track and pre-fader CUE gain transitions, initialized on first render.
+    track_level: Option<crate::deck::Ramp>,
+    cue_level: Option<crate::deck::Ramp>,
     /// Where the position was going to be at the next frame (a difference means a jump).
     expect: f64,
     /// The source frame that sounds. It is the deck's position, except while the sound of
@@ -2167,7 +2208,7 @@ struct DeckDsp {
 
 impl DeckDsp {
     fn new() -> DeckDsp {
-        DeckDsp { st: Stretch::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new(), live_pitch: crate::live_pitch::LivePitch::new(), live_pitch_selected: false }
+        DeckDsp { st: Stretch::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, track_level: None, cue_level: None, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new(), live_pitch: crate::live_pitch::LivePitch::new(), live_pitch_selected: false }
     }
 }
 
@@ -2751,6 +2792,8 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     if deck_at_rest(route.index, s) {
         if s.dsp.live_pitch_selected { s.reset_live_pitch(); }
         s.search_count = 0;
+        s.dsp.track_level = None;
+        s.dsp.cue_level = None;
         s.dsp.st.active = false;
         s.dsp.expect = s.pos;
         s.dsp.snd = s.pos;
@@ -2771,7 +2814,10 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     let frames = audio.frames();
     let last = frames.saturating_sub(2) as f64;
     let muted = s.muted || route.silent;
-    let vol = if muted { 0.0 } else { s.volume * s.gain * if searching { 0.7 } else { 1.0 } };
+    let gain_frames = (rate.saturating_add(100) / 200).max(1) as f32;
+    let track_target = finite_or_silence(s.volume * s.gain * if searching { 0.7 } else { 1.0 });
+    s.dsp.track_level.get_or_insert_with(|| crate::deck::Ramp::at(track_target))
+        .set(track_target, gain_frames);
     let click_len = (rate as f64 * 0.03) as usize;
     let stems = s.stems.clone();
     let live = s.stem_preview.clone();
@@ -2943,12 +2989,21 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     // smoothed (fade out before, fade in after) unless the loop is 2 ms or shorter.
     let mut lp = s.loop_range.map(|(a, b)| ((a * audio.sr as f64).round(), (b * audio.sr as f64).round())).filter(|(a, b)| b > a);
     let mut lp_smooth = smooth && lp.map(|(a, b)| (b - a) / audio.sr as f64 > crate::deck::LOOP_SMOOTH_SECS).unwrap_or(false);
-    let cue_gain = if cue.len() * channels.max(1) >= out.len() * 2 { s.cue_gain * s.gain } else { 0.0 };
+    let have_cue = !cue.is_empty() && cue.len() / 2 >= out.len() / channels.max(1);
+    if have_cue {
+        let cue_target = finite_or_silence(s.cue_gain * s.gain).max(0.0);
+        s.dsp.cue_level.get_or_insert_with(|| crate::deck::Ramp::at(cue_target))
+            .set(cue_target, gain_frames);
+    } else {
+        s.dsp.cue_level = None;
+    }
     // Groove Circuit: this deck's DRUM SWAP slots (and its drums under DRUM RELEASE FX).
     let gc = crate::groove::deck_block(route.index, s, &audio, speed, &mut stem_target, out.len() / channels.max(1), rate, route.wait);
     let counted = !searching && matches!(jog, Jog::Speed(_)) && s.dk.jog_left.is_some();
     for (fi, f) in out.chunks_mut(channels).enumerate() {
         let d = &mut s.dsp;
+        let cue_gain = d.cue_level.as_mut().map_or(0.0, |ramp| ramp.next());
+        let track_gain = d.track_level.as_mut().map_or(0.0, |ramp| ramp.next());
         let target = if counted && s.dk.jog_left == Some(0.0) { 0.0 } else { target };
         // ---- speed
         match d.ramp {
@@ -3182,7 +3237,8 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
             d.fader += (s.fader - d.fader) * fader_k;
             d.fader
         };
-        let vol = vol * xf * d.ch_fader;
+        // The safety gate is immediate even when an ordinary track level is ramping.
+        let vol = if muted { 0.0 } else { track_gain * xf * d.ch_fader };
         let mut click = 0.0f32;
         if let Some(beats) = metro.as_ref() {
             // The beat list can be replaced by a shorter one (another track, a grid edit).
@@ -4504,6 +4560,32 @@ mod smooth_tests {
 #[cfg(test)]
 mod cue_tests {
     use super::*;
+
+    #[test]
+    fn cue_and_track_gain_ramp_while_playing() {
+        for rate in [44_100, 48_000, 96_000] {
+            let frames = ((rate + 100) / 200) as usize;
+            let n = frames * 4;
+            let mut deck = PlayState {
+                audio: Some(Arc::new(Decoded { sr: rate, samples: vec![0.25; 2 * n], raw_frames: n, damaged: 0, truncated: false })),
+                playing: true, strip: 1, volume: 1.0, ..Default::default()
+            };
+            let mut out = [0.0; 8];
+            let mut cue = [0.0; 8];
+            render_deck_cue(&mut deck, &mut out, &mut cue, 2, rate);
+            assert_eq!(cue, [0.0; 8]);
+            deck.cue_gain = 1.0;
+            deck.gain = 0.5;
+            let mut master = vec![0.0; frames * 2];
+            let mut phones = vec![0.0; frames * 2];
+            render_deck_cue(&mut deck, &mut master[..14], &mut phones[..14], 2, rate);
+            render_deck_cue(&mut deck, &mut master[14..], &mut phones[14..], 2, rate);
+            assert!(master[0] > 0.24 && master[0] < 0.25);
+            assert!(phones[0] > 0.0 && phones[0] < 0.005);
+            assert!((master[master.len() - 1] - 0.125).abs() < 0.002);
+            assert!((phones[phones.len() - 1] - 0.125).abs() < 0.002);
+        }
+    }
 
     #[test]
     fn a_cued_deck_reaches_the_headphones_before_its_fader() {
