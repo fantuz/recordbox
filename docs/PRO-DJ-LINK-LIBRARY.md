@@ -86,6 +86,23 @@ but list a model as supported only after a physical browse, load, audible
 play and seek on recorded firmware. Follow the test gates below rather than
 transplanting another application's broad compatibility claims.
 
+## What to adapt from upstream
+
+| Piece | Reference | Recordbox approach |
+| --- | --- | --- |
+| Catalog and browsing | [Cyanbox catalog](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/catalog.c) and [bounded message codec](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/dbmsg.c) | Build menu rows from the approved snapshot, preserve playlist order and repeats, and cap message sizes. Keep the catalog independent of sockets and of Recordbox's live database. |
+| Audio delivery | [Cyanbox virtual tree](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/vtree.c) and [read-only file service](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/nfs.c) | Use an in-memory tree with snapshot-scoped handles, not direct access to the host filesystem. Begin with pre-generated 16-bit stereo PCM WAV, so browse, load and random reads can be checked without mixing in live transcoding. |
+| Source discovery | [Cyanbox presence state machine](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/presence.c) | Reuse the split between state, clock and network I/O as a design. Validate wire behavior independently against public protocol documentation and authorized device observations, rather than transcribing behavior attributed to proprietary decompilation. |
+| Repeatable testing | [Cyanbox LINK test layout](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/meson.build), [rbxport][rbxport] and [usr-ein/prolink][rust-prolink] | Write original Rust fixtures for split messages, duplicate entries, non-ASCII names, stale handles, out-of-order reads and reconnects. Run the fake player on loopback before physical CDJ-3000 tests. Compare the 2000NXS legacy player-source workflow separately. |
+
+The pinned Cyanbox C files above carry BSD-2-Clause headers. Do not import
+the whole LINK library: its build also depends on Cyanbox's export and analysis
+stack. If any BSD code is adapted, record upstream author, file and revision,
+and retain the copyright notice, conditions and disclaimer in source and
+binary distributions. Use the GPL projects as behavior and test references,
+not as sources of copied code or fixtures. This plan adds no dependency,
+server or release compatibility claim.
+
 ## Validation gates
 
 | Gate | What counts as passing |
