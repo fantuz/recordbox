@@ -450,7 +450,9 @@ jobs:
           analysis::rb_hp::net::tests:: analysis::rb_hp::focus2::tests:: analysis::rb_hp::class::tests::
           analysis::rb_hp::model_grid_tests:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
           edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests::
-          audio::realtime_tests:: rt_guard::
+          audio::realtime_tests:: rt_guard:: mix_point_ cue_and_track_gain_ramp
+          sampler::tests::looped_clip_callback_uses_no_heap_after_setup
+          recorder::tests::recorder_callback_rolls_into_capture_without_heap_activity
           fx::tests::roll_family_ fx_roll::tests::
           dry_history_matches_stereo_frame_writes idle_slot_changes_preserve
           resetting_jet_and_mobius pitch_reset_clears forward_and_reverse_line_cursors_wrap
@@ -479,6 +481,12 @@ jobs:
           jobs::analysis_pool_tests::playback_limits_new_dispatches_and_idle_resumes_waiting_work
           app::playback_pacing_tests::capped_playback_frames_keep_a_fixed_schedule
           recorder::tests::the_master_volume_comes_after_the_tap
+          windows_drive_path_lookup_preserves_exact_and_refuses_ambiguous_aliases
+          trash_wave_transfer_is_atomic_and_keeps_exact_bytes
+          sampler_mode_batch_rolls_back_when_a_later_track_fails
+      - name: Check named output recovery on Linux
+        if: runner.os == 'Linux'
+        run: python packaging/native_checks.py test resume_named_output_does_not_fall_back
       - name: Check bulk collection analysis on Windows
         if: runner.os == 'Windows'
         shell: bash

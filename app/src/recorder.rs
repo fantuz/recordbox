@@ -1636,6 +1636,32 @@ mod tests {
     }
 
     #[test]
+    fn recorder_callback_rolls_into_capture_without_heap_activity() {
+        let engine = Engine::new();
+        engine.set_preroll(true);
+        let mono = [0.5; 256];
+        let stereo = [0.25; 512];
+
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+            for _ in 0..4 {
+                engine.tap(&mono, 1, 48_000);
+            }
+            engine.recording.store(true, SeqCst);
+            for _ in 0..8 {
+                engine.tap(&stereo, 2, 48_000);
+            }
+        });
+
+        assert_eq!(heap, 0, "preroll and recording tap made {heap} heap calls");
+        assert_eq!(engine.dropped.load(Relaxed), 0);
+        assert_eq!(engine.frames.load(Relaxed), 12 * 256);
+        let mut samples = [0.0; 12 * 512];
+        assert_eq!(engine.ring.pop(&mut samples), samples.len());
+        assert!(samples[..4 * 512].iter().all(|sample| *sample == 0.5));
+        assert!(samples[4 * 512..].iter().all(|sample| *sample == 0.25));
+    }
+
+    #[test]
     fn a_full_ring_drops_whole_blocks_and_counts_them() {
         let e = Engine::new();
         e.recording.store(true, SeqCst);

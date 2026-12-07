@@ -820,6 +820,30 @@ mod tests {
     }
 
     #[test]
+    fn looped_clip_callback_uses_no_heap_after_setup() {
+        let mut engine = Engine::new();
+        engine.cue_gain = 1.0;
+        engine.quantize = true;
+        engine.set_clip(0, 0, Some(clip(500, MODE_LOOP)));
+        engine.launch(0, 0, 1.0);
+
+        let mut out = [0.0; 512];
+        let mut cue = [0.0; 512];
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+            for _ in 0..64 {
+                out.fill(0.0);
+                cue.fill(0.0);
+                engine.process(&mut out, &mut cue, 48_000);
+            }
+        });
+
+        assert_eq!(heap, 0, "looped sampler callback made {heap} heap calls");
+        assert!(engine.slot_state(0, 0).0, "the loop must still be playing");
+        assert!(out.iter().any(|v| v.abs() > 1e-4), "the master send must be audible");
+        assert!(cue.iter().any(|v| v.abs() > 1e-4), "the cue send must be audible");
+    }
+
+    #[test]
     fn the_metronome_clicks_on_the_beats_at_its_own_level() {
         let mut e = Engine::new();
         e.bpm = 120.0;
