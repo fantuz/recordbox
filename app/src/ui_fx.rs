@@ -276,6 +276,7 @@ pub struct FxExtra {
     /// A change waits to be written.
     pub pending: Option<std::time::Instant>,
     logged_beat_fx: [Option<BeatFxLogState>; 2],
+    independent_delay: crate::live_delay::Controls,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
     pub cfx_bypassed: bool,
@@ -291,7 +292,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -513,6 +514,18 @@ pub fn sync(app: &mut App) {
         app.save_prefs();
     }
     let perf = app.performance();
+    if !perf {
+        // Switching away disarms the preview instead of silently re-arming it on return.
+        app.px.fxx.independent_delay.enabled = false;
+    }
+    let preview_delay = app.px.fxx.independent_delay;
+    let preview_bpm = if preview_delay.enabled && preview_delay.timing != crate::live_delay::Timing::Fixed {
+        let master = app.px.master.min(app.deck_count().saturating_sub(1));
+        app.with_deck(master, |a| a.deck.track.as_ref().map(|_| a.effective_bpm() as f32))
+    } else {
+        None
+    };
+    preview_delay.publish(perf, preview_bpm);
     let panel = perf && app.prefs.perf_fx;
     if !perf {
         for unit in &mut app.px.fx {
@@ -1350,6 +1363,37 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             }
         });
         kit::note(ui, "Caps each effect in FX1 and FX2, including controller input. 100% keeps the current response. Pad, Merge, Release and Color FX are unchanged.");
+    });
+    kit::card(ui, "Independent Master Delay (experimental)", |ui| {
+        use crate::live_delay::{Controls, Status, Timing};
+        let performance = app.performance();
+        let delay = &mut app.px.fxx.independent_delay;
+        ui.add_enabled_ui(performance, |ui| {
+            kit::toggle(ui, &mut delay.enabled, "Enable for this Performance session");
+            ui.horizontal_wrapped(|ui| {
+                for (value, label) in Timing::OPTIONS {
+                    ui.selectable_value(&mut delay.timing, value, label);
+                }
+            });
+            if delay.timing == Timing::Fixed {
+                ui.add(egui::Slider::new(&mut delay.time_ms, Controls::TIME_RANGE).text("Time").suffix(" ms"));
+            }
+            ui.add(egui::Slider::new(&mut delay.mix_pct, 0..=100).text("Wet mix").suffix("%"));
+            ui.add(egui::Slider::new(&mut delay.feedback_pct, Controls::FEEDBACK_RANGE).text("Feedback").suffix("%"));
+        });
+        if !performance {
+            kit::note(ui, "Available in Performance mode only.");
+        } else if delay.enabled {
+            kit::note(ui, match crate::live_delay::status() {
+                Status::Active => "Ready on the master mix. Deck CUE is unchanged.",
+                Status::LegacyRackBusy => "Bypassed while the existing rack is in use. Clear FX assignments or let existing effects finish.",
+                Status::Bypassed => "Bypassed while the audio route is unavailable or FX safety is active.",
+                Status::Unavailable => "Delay storage is unavailable for this output stream; dry audio is unchanged.",
+                Status::Preparing => "Preparing history; dry audio passes unchanged until it is ready.",
+                Status::Off => "Waiting for the output stream.",
+            });
+        }
+        kit::note(ui, "Separate preview, not the DELAY in FX1/FX2. Beat time follows BPM, not grid phase; no hardware binding. Turning it off clears its tail after a short fade.");
     });
     kit::card(ui, "RELEASE FX", |ui| {
         kit::sub_help(ui, "Unit Number", Some("1: one RELEASE FX, applied to the master output (MASTER RELEASE FX).\n2: a RELEASE FX in each of FX1 and FX2, applied to the channels the unit is assigned to."));

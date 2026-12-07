@@ -73,12 +73,12 @@ fn the_deck_and_mixer_render_path_never_touches_the_heap() {
     // Warm-up: first-use buffers (scratch, stretch grains) are sized here, as they are in the
     // first callbacks after a stream opens.
     for _ in 0..64 {
-        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
+        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
     }
     // About 5 s of playback: loop wraps, keylock grains and EQ/filter smoothing all run.
     let ((), heap) = forbid_alloc(|| {
         for _ in 0..1_000 {
-            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
+            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
         }
     });
     assert_eq!(heap, 0, "the audio callback's render path made {heap} heap calls");
@@ -94,7 +94,7 @@ fn a_track_jump_and_pause_do_not_touch_the_heap() {
     let mut recovery = [DeckRecovery::default(); 4];
     let mut gain = MasterGain::default();
     for _ in 0..64 {
-        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
+        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
     }
     let ((), heap) = forbid_alloc(|| {
         for i in 0..400 {
@@ -107,7 +107,7 @@ fn a_track_jump_and_pause_do_not_touch_the_heap() {
             if i == 200 {
                 decks[1].lock().playing = false;
             }
-            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
+            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
         }
     });
     assert_eq!(heap, 0, "jumps and pauses made {heap} heap calls in the render path");
@@ -183,3 +183,62 @@ fn every_beat_fx_processes_without_touching_the_heap() {
     assert!(silent.is_empty(), "Beat FX that never changed the signal, so the check proved nothing: {}", silent.join(", "));
 }
 
+
+
+#[test]
+fn preview_master_delay_uses_the_live_render_entry_without_heap_traffic() {
+    const CHILD: &str = "RECORDBOX_TEST_INDEPENDENT_DELAY_AUDIO_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // The real mixer/preview config is process-global; do not arm it in other tests.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "audio::realtime_tests::preview_master_delay_uses_the_live_render_entry_without_heap_traffic", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        assert!(output.status.success(), "child failed:\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    use crate::live_delay::{Controls, MasterDelay, Timing};
+    let setup = || -> [Arc<Mutex<PlayState>>; 1] {
+        let mut samples = vec![0.0f32; RATE as usize];
+        samples[2_000] = 0.5;
+        samples[2_001] = -0.25;
+        [Arc::new(Mutex::new(PlayState {
+            audio: Some(Arc::new(Decoded { sr: RATE, raw_frames: samples.len() / 2, samples, damaged: 0, truncated: false })),
+            playing: true, volume: 1.0, tempo: 1.0, gain: 1.0,
+            trim: 1.0, ch_fader: 1.0, fader: 1.0, ..Default::default()
+        }))]
+    };
+    let mut gain = MasterGain::default();
+    let mut rec = [DeckRecovery::default(); 4];
+    let mut preview = MasterDelay::for_stream(RATE);
+    let configured = Controls { enabled: true, timing: Timing::Fixed, time_ms: 20, mix_pct: 50, feedback_pct: 0 };
+    let mut dry = [0.0f32; FRAMES * 2 * 12];
+    let mut wet = dry;
+    let mut deferred = dry;
+    fn render(deck: &[Arc<Mutex<PlayState>>], data: &mut [f32], armed: bool, delay: Option<&mut MasterDelay>, rec: &mut [DeckRecovery; 4], gain: &mut MasterGain) {
+        let mut cue = [0.; FRAMES * 2];
+        // Constructing a fresh deck can allocate before it renders the first callback.
+        let mut d: Option<&mut MasterDelay> = delay;
+        let ((), heap) = forbid_alloc(|| {
+            for block in data.chunks_exact_mut(FRAMES * 2) {
+                render_cue(deck, block, &mut cue, 2, RATE, rec, None, gain, d.as_deref_mut());
+            }
+        });
+        assert_eq!(heap, 0, "integrated Delay armed={armed}: {heap} heap calls");
+    }
+    render(&setup(), &mut dry, false, None, &mut rec, &mut gain);
+    gain = MasterGain::default();
+    rec = [DeckRecovery::default(); 4];
+    render(&setup(), &mut deferred, false, Some(&mut preview), &mut rec, &mut gain);
+    assert_eq!(deferred.map(f32::to_bits), dry.map(f32::to_bits));
+    gain = MasterGain::default();
+    rec = [DeckRecovery::default(); 4];
+    configured.publish(true, None); // UI-side allocation, before the marked callback.
+    render(&setup(), &mut wet, true, Some(&mut preview), &mut rec, &mut gain);
+    let at = dry.iter().position(|v| v.abs() > 0.1).expect("dry impulse");
+    let delay = (RATE / 50) as usize * 2;
+    assert!(wet[at].abs() > 0.0 && wet[at].abs() < dry[at].abs(), "wet mix attenuates dry impulse");
+    assert!(wet[at + delay].abs() > 0.1 && dry[at + delay] == 0.0, "an audible repeat reached the master mix");
+}

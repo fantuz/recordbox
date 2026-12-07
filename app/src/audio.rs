@@ -1316,6 +1316,7 @@ impl Player {
         let mut cue = Vec::with_capacity(8192);
         let mut deck_recovery = [DeckRecovery::default(); 4];
         let mut master_gain = MasterGain::default();
+        let mut master_delay = crate::live_delay::MasterDelay::for_stream(rate);
         let stream_lost = Arc::clone(&lost);
         let fill = move |out: &mut [f32]| {
             if stream_lost.load(std::sync::atomic::Ordering::Acquire) {
@@ -1323,7 +1324,7 @@ impl Player {
                 return;
             }
             route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
-                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain);
+                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain, Some(&mut master_delay));
             });
         };
         let on_error = move |e: cpal::Error| match e.kind() {
@@ -2184,7 +2185,7 @@ impl DeckRecovery {
 /// The audio callback mix without headphones, used by the offline playback tests.
 #[cfg(test)]
 fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, rate: u32) {
-    render_cue(states, out, &mut [], channels, rate, &mut [DeckRecovery::default(); 4], None, &mut MasterGain::default())
+    render_cue(states, out, &mut [], channels, rate, &mut [DeckRecovery::default(); 4], None, &mut MasterGain::default(), None)
 }
 
 /// The deck BEAT SYNC followers hold their phase to (0 = deck 1).
@@ -2338,7 +2339,7 @@ mod master_gain_tests {
 
 /// Fill the master and optional stereo headphone buses. The headphone bus combines cued
 /// decks before their faders with the master mix, as the MIX knob balances them.
-fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>, master_gain: &mut MasterGain) {
+fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -2407,6 +2408,13 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     // take the mix. Otherwise the decks go straight into the output.
     // (Waited for like the decks' state: the interface holds it only to copy the settings.)
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
+    let delay_route = master_delay.as_ref().filter(|d| d.wants_route()).map(|_| crate::live_delay::Route::select(
+        channels == 2,
+        rack.is_some(),
+        rack.as_deref().and_then(Option::as_deref).is_some_and(crate::fx::Rack::active),
+        FX_BYPASSED.load(std::sync::atomic::Ordering::Relaxed)
+            || crate::fx_health::RACK_HEALTH.quarantined() & (1 << crate::fx::MASTER) != 0,
+    ));
     let mut active_rack = rack.as_deref_mut().and_then(|r| r.as_deref_mut()).filter(|r| r.active() && channels == 2 && !FX_BYPASSED.load(std::sync::atomic::Ordering::Relaxed));
     if let Some(rack) = active_rack.as_deref_mut() {
         rack.beat = [None; crate::fx::CHANNELS];
@@ -2454,6 +2462,11 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
         });
     }
     drop(rack);
+    // The independent preview treats the main mix, before REC and master gain/limiter.
+    // It never alters cue-only audio, editor audition, or any legacy FX slot.
+    if let Some((effect, route)) = master_delay.zip(delay_route) {
+        effect.apply(route, rate, out);
+    }
     crate::edit_audio::mix(out, channels, rate);
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
     for v in out.iter_mut() { *v = finite_or_silence(*v); }

@@ -24,6 +24,7 @@ mod brand;
 mod cfx;
 mod cfx_space;
 mod live_pitch;
+mod live_delay;
 mod fx_health;
 mod browser_ext;
 mod collection_cleanup;
