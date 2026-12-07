@@ -2,7 +2,7 @@ name: Pin Homebrew to the published release
 
 on:
   workflow_run:
-    workflows: ['Build and package']
+    workflows: ['Publish a validated release bundle', 'Build and package']
     types: [completed]
   workflow_dispatch:
 
@@ -10,8 +10,19 @@ permissions: {}
 
 # Reordered or coalesced events always resolve the newest published stable version.
 concurrency:
-  # A skipped PR build must not evict a queued release reconciliation.
-  group: ${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')) && 'recordbox-published-homebrew' || github.run_id }}
+  # Keep non-release builds out of the shared queue; keep this gate in sync with prepare.if.
+  group: >-
+    ${{ (github.repository == 'fantuz/recordbox' &&
+    ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+     (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      ((github.event.workflow_run.name == 'Publish a validated release bundle' &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+        (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch')) ||
+       (github.event.workflow_run.name == 'Build and package' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+        startsWith(github.event.workflow_run.head_branch, 'v')))))) && 'recordbox-published-homebrew' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -20,10 +31,14 @@ jobs:
       github.repository == 'fantuz/recordbox' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        (github.event.workflow_run.head_branch == github.event.repository.default_branch ||
-         startsWith(github.event.workflow_run.head_branch, 'v'))))
+        ((github.event.workflow_run.name == 'Publish a validated release bundle' &&
+          github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+          (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch')) ||
+         (github.event.workflow_run.name == 'Build and package' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+          startsWith(github.event.workflow_run.head_branch, 'v')))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

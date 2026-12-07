@@ -808,6 +808,32 @@ mod tests {
     }
 
     #[test]
+    fn hotcue_default_display_does_not_write_a_color_when_renaming() -> Result<()> {
+        let c = fixture()?;
+        c.execute("UPDATE djmdCue SET Color=255, ColorTableIndex=0 WHERE ID='pad'", [])?;
+        c.execute("UPDATE contentCue SET Cues=json_set(Cues,'$[0].Color',255,'$[0].ColorTableIndex',0)", [])?;
+        let base = read(&c, "song")?;
+        let mut target = base.view();
+        let (_, pad) = target.0.iter_mut().find(|(position, _)| position.slot == 0).unwrap();
+        assert_eq!(pad.color, 22);
+        pad.comment = "Named, not recoloured".into();
+        let patch = plan(&base, &target)?;
+        assert_eq!(patch.edits.len(), 1);
+        assert_eq!(patch.edits[0].hot_palette, None);
+        c.execute_batch("BEGIN IMMEDIATE")?;
+        let mut usn = 5;
+        apply(&c, "song", &base, &patch, &mut usn, "now")?;
+        let stored: (i64, i64) = c.query_row(
+            "SELECT Color, ColorTableIndex FROM djmdCue WHERE ID='pad'", [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(stored, (255, 0));
+        assert_eq!(read(&c, "song")?.view(), target);
+        c.execute_batch("ROLLBACK")?;
+        Ok(())
+    }
+
+    #[test]
     fn reviewed_metadata_and_pad_reassignment_preserve_ids_and_native_data() -> Result<()> {
         let c = fixture()?;
         let opaque = "123456789012345678901234567890";

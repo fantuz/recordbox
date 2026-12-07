@@ -196,8 +196,10 @@ does not exist yet and that commit has a complete, successful `main` build;
 then it publishes from that build's verified bundle in the same job. A tag made
 with the workflow's own token starts no tag build, so this path does not repeat
 the application suite and advisory audit that the `main` build already ran.
-Afterwards, run **Pin Homebrew to the published release**, or let the next
-`main` build update the formula.
+The Homebrew pin starts after successful release publication, not after an
+ordinary `main` build. A maintainer-pushed release tag still triggers it when
+the tag build publishes. If reconciliation is interrupted, run **Pin Homebrew
+to the published release** on `main`.
 
 `packaging/prepare_release.py` validates the notes, complete archive/checksum set,
 and each archive's manifest, source revision, runtime/file hashes and target,

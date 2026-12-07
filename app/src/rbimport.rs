@@ -892,7 +892,10 @@ fn cue_slot(kind: i64) -> Option<i32> {
 fn desktop_cue_color(slot: Option<i32>, looped: bool, color: Option<i64>, palette: Option<i64>, modern: bool) -> u8 {
     if let Some(slot) = slot {
         let index = if modern { palette } else { color };
-        return index.filter(|n| (1..=64).contains(n)).map_or_else(|| hotcue_default_color(slot, looped), |n| n as u8);
+        return index.filter(|n| (1..=64).contains(n)).map_or_else(
+            || if modern { imported_hotcue_fallback(looped) } else { hotcue_default_color(slot, looped) },
+            |n| n as u8,
+        );
     }
     if modern {
         color.filter(|n| (0..=7).contains(n)).map_or(0, |n| (n + 1) as u8)
@@ -947,7 +950,10 @@ fn read_mapped_library(c: &rusqlite::Connection, share_dir: &Path, mapping: Opti
         let hot_slot = cue_slot(kind);
         let (ck, slot) = hot_slot.map_or((CueKind::Memory, -1), |slot| (CueKind::Hot, slot));
         let optional_int = |v: &Value| (!matches!(v, Value::Null)).then(|| int(v));
-        let color = desktop_cue_color(hot_slot, end.is_some(), optional_int(&r["Color"]), optional_int(&r["palette"]), modern_colors);
+        // The modern column is integer-valued. Don't truncate a malformed
+        // fractional value into a valid explicit swatch.
+        let palette_index = match &r["palette"] { Value::Integer(i) => Some(*i), _ => None };
+        let color = desktop_cue_color(hot_slot, end.is_some(), optional_int(&r["Color"]), palette_index, modern_colors);
         cues.entry(cid.clone()).or_default().push(Cue { id: 0, track_id: 0, kind: ck, slot, start, end, color, comment: text(r["Comment"].clone()), active_loop: int(&r["ActiveLoop"]) != 0 });
         let u = text(r["updated_at"].clone());
         let e = cue_stamp.entry(cid).or_default();
@@ -1188,6 +1194,25 @@ fn read_source(src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_hotcue_color_uses_only_the_modern_palette_and_preserves_legacy() {
+        for slot in [0, 7, 15] {
+            for raw_color in [None, Some(-1), Some(5), Some(49), Some(255)] {
+                for palette in [None, Some(0), Some(-1), Some(65), Some(i64::MAX)] {
+                    assert_eq!(desktop_cue_color(Some(slot), false, raw_color, palette, true), 22);
+                    assert_eq!(desktop_cue_color(Some(slot), true, raw_color, palette, true), 36);
+                }
+                for index in [48, 49, 63, 64] {
+                    assert_eq!(desktop_cue_color(Some(slot), false, raw_color, Some(index), true), index as u8);
+                }
+            }
+        }
+        assert_eq!(desktop_cue_color(Some(0), false, Some(48), None, false), 48);
+        assert_eq!(desktop_cue_color(Some(0), false, Some(255), None, false), hotcue_default_color(0, false));
+        assert_eq!(desktop_cue_color(None, false, Some(0), Some(49), true), 1);
+        assert_eq!(desktop_cue_color(None, true, Some(255), Some(49), true), 0);
+    }
 
     /// Reads the real library on this machine, if present (copy only). Run with --ignored.
     #[test]
