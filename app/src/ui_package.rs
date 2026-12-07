@@ -18,7 +18,7 @@ pub fn notice(app: &mut App, ctx: &Context) {
     egui::Window::new(title)
         .id(egui::Id::new("package_notice"))
         .collapsible(false)
-        .resizable(false)
+        .resizable(true).scroll([true, true])
         .default_width(520.0)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .open(&mut keep_open)

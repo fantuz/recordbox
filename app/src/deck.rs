@@ -459,23 +459,31 @@ pub fn scratchable_by_inertia(jog_speed: f64, playing_speed: f64) -> bool {
 /// Where `t` is on the grid in beats (whole part: the beat's index, fraction: the way to the
 /// next). Before the first and after the last beat the nearest interval is continued.
 pub fn grid_pos(beats: &[Beat], t: f64) -> Option<f64> {
+    grid_pos_by(beats, t, |b| b.time)
+}
+
+fn grid_pos_by<T>(beats: &[T], t: f64, time: impl Fn(&T) -> f64) -> Option<f64> {
     if beats.len() < 2 {
         return None;
     }
     let n = beats.len();
-    let i = beats.partition_point(|b| b.time <= t).clamp(1, n - 1);
-    let (a, b) = (beats[i - 1].time, beats[i].time);
+    let i = beats.partition_point(|b| time(b) <= t).clamp(1, n - 1);
+    let (a, b) = (time(&beats[i - 1]), time(&beats[i]));
     Some((i - 1) as f64 + (t - a) / (b - a).max(1e-9))
 }
 
 /// The time of grid position `pos` (the inverse of `grid_pos`).
 pub fn grid_time(beats: &[Beat], pos: f64) -> Option<f64> {
+    grid_time_by(beats, pos, |b| b.time)
+}
+
+fn grid_time_by<T>(beats: &[T], pos: f64, time: impl Fn(&T) -> f64) -> Option<f64> {
     if beats.len() < 2 {
         return None;
     }
     let n = beats.len();
     let i = (pos.floor() as i64).clamp(0, n as i64 - 2) as usize;
-    let (a, b) = (beats[i].time, beats[i + 1].time);
+    let (a, b) = (time(&beats[i]), time(&beats[i + 1]));
     Some(a + (pos - i as f64) * (b - a))
 }
 
@@ -594,7 +602,16 @@ fn raw_threshold(kind: QType) -> f64 {
 /// the next point, unless one was passed by less than 1/32 beat. Reversed, the threshold is
 /// `unit - threshold`.
 pub fn quantize_point(beats: &[Beat], t: f64, kind: QType, unit: f64, reversed: bool) -> f64 {
-    let Some(p) = grid_pos(beats, t) else { return t };
+    quantize_point_by(beats, t, kind, unit, reversed, |b| b.time)
+}
+
+/// Controller workers can use the engine's existing shared beat-time grid.
+pub(crate) fn quantize_beat_times(beats: &[f64], t: f64, kind: QType, unit: f64) -> f64 {
+    quantize_point_by(beats, t, kind, unit, false, |b| *b)
+}
+
+fn quantize_point_by<T>(beats: &[T], t: f64, kind: QType, unit: f64, reversed: bool, time: impl Fn(&T) -> f64) -> f64 {
+    let Some(p) = grid_pos_by(beats, t, &time) else { return t };
     let u = unit.max(1.0 / 64.0);
     let mut th = quantize_threshold(u, raw_threshold(kind));
     if reversed {
@@ -602,10 +619,10 @@ pub fn quantize_point(beats: &[Beat], t: f64, kind: QType, unit: f64, reversed: 
     }
     let k = ((p - th) / u + 1e-9).floor() + 1.0;
     let mut q = k * u;
-    while grid_time(beats, q).map(|x| x < 0.0).unwrap_or(false) {
+    while grid_time_by(beats, q, &time).map(|x| x < 0.0).unwrap_or(false) {
         q += u;
     }
-    grid_time(beats, q).unwrap_or(t)
+    grid_time_by(beats, q, &time).unwrap_or(t)
 }
 
 // ---------------------------------------------------------------------- mixer laws

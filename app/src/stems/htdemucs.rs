@@ -1,4 +1,5 @@
-//! HTDemucs (open model from facebookresearch/demucs, MIT licence) in pure Rust with Candle.
+//! HTDemucs architecture (Rouard, Massa and Défossez) in Rust with Candle.
+//! Demucs code is MIT; upstream checkpoints are separate research downloads.
 //!
 //! The graph is the fixed profile validated in rekordbox-rea (analysis/open-model-harness,
 //! reports/htdemucs-candle-graph.md and htdemucs-whole-track-contract.md): batch 1, stereo f32

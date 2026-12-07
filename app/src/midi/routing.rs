@@ -25,8 +25,15 @@ impl Platter {
         scratch: bool,
         at: Instant,
     ) -> JogOut {
+        self.rotate_with_nudge(delta, timestamp_ms, scratch, at, false)
+    }
+
+    pub(super) fn rotate_with_nudge(
+        &mut self, delta: i32, timestamp_ms: f64, scratch: bool, at: Instant, responsive: bool,
+    ) -> JogOut {
+        if responsive && delta == 0 { return JogOut::Nothing; }
         self.last_rotation = Some((timestamp_ms, at));
-        self.jog.rotate(delta, timestamp_ms, scratch)
+        self.jog.rotate_with_nudge(delta, timestamp_ms, scratch, responsive)
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -51,6 +58,15 @@ impl Platter {
 
     fn reset(&mut self) {
         *self = Self::new(self.jog.cpr);
+    }
+
+    pub(super) fn clear_motion(&mut self) {
+        let (rpm, vinyl, bend_ratio, spin_over) = (self.jog.rpm, self.jog.vinyl, self.jog.bend_ratio, self.jog.spin_over);
+        *self = Self::new(self.jog.cpr);
+        self.jog.rpm = rpm;
+        self.jog.vinyl = vinyl;
+        self.jog.bend_ratio = bend_ratio;
+        self.jog.spin_over = spin_over;
     }
 }
 
@@ -329,7 +345,15 @@ impl Hub {
     /// to the mapping it had before. MIDI Learn stays off while one is applied.
     pub(crate) fn set_session_profile(&self, dev: &Arc<Device>, profile: Option<crate::midi_csv::TrialProfile>) {
         if dev.uses_direct_hid() { return; }
-        let on = profile.is_some();
+        // Opening a separate profile file and parsing its rows must happen before
+        // taking routing or device-map locks. Leave the current mapping untouched
+        // when the optional profile is missing or invalid.
+        let pilot = if let Some(profile) = profile {
+            if !profile.has_data() { return; }
+            let Ok(map) = MidiMap::load(&dev.name, Some(profile.csv()), None) else { return };
+            Some(map)
+        } else { None };
+        let on = pilot.is_some();
         let mut route = self.routing.lock();
         let mut original = dev.profile_original.lock();
         if !dev.alive.load(Relaxed) || original.is_some() == on {
@@ -346,8 +370,7 @@ impl Hub {
         if let Some(previous) = original.take() {
             *map = previous;
         } else {
-            let Some(profile) = profile else { return };
-            let pilot = MidiMap::load(&dev.name, Some(profile.csv()), None).expect("built-in MIDI profile");
+            let Some(pilot) = pilot else { return };
             *original = Some(std::mem::replace(&mut *map, pilot));
         }
         dev.reindex_map(&mut map, &offs);
@@ -1051,11 +1074,7 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
         for tick in 0..8 {
             let timestamp = 123_000.0 + f64::from(tick * 8);
             hub.input_message(&dev, [0xB0, 0x23, 0x50], timestamp, 0, 0);
-            let UiEvent::Control { tag, deck, val, fast_done, .. } = rx.try_recv().expect("mapped wheel tick") else {
-                panic!("expected a jog control event");
-            };
-            assert_eq!(registry().get(tag).unwrap().act, Act::Jog(false));
-            assert_eq!((deck, val, fast_done), (1, Val::Jog { delta: 16, t_ms: timestamp }, true));
+            assert!(rx.try_recv().is_err(), "fast jog must not queue a UI no-op");
         }
         let bend = hub.decks[0].lock().bend;
         assert!(bend > 0.0, "the mapped clockwise jog burst must bend deck 1");
@@ -1065,6 +1084,55 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
         assert_eq!(hub.decks[0].lock().bend, bend);
         hub.idle_jogs(&dev, end);
         assert_eq!(hub.decks[0].lock().bend, 0.0);
+    }
+
+    #[test]
+    fn compact_rmx_jog_cues_when_paused_and_nudges_both_directions_when_playing() {
+        let (hub, _ui) = hub();
+        let port = "2- Hercules DJ Console Rmx MIDI";
+        let profile = crate::midi_csv::TrialProfile::ConsoleRmx;
+        let dev = Device::mapped(port, port.into(), MidiMap::load(port, Some(profile.csv()), None).unwrap(), false, None);
+        hub.routing.lock().performance = true;
+        hub.snap.lock().decks[0].loaded = true;
+        {
+            let mut deck = hub.decks[0].lock();
+            deck.audio = Some(Arc::new(crate::audio::Decoded {
+                sr: 48_000, samples: vec![0.0; 48_000 * 8], raw_frames: 48_000 * 4, damaged: 0, truncated: false,
+            }));
+            deck.pos = 48_000.0;
+            deck.tempo = 1.034;
+            deck.ui_bend = 0.01;
+            deck.bend = deck.ui_bend;
+        }
+        let send = |value, time| hub.input_message(&dev, [0xb0, 0x2f, value], time, 0, 0);
+        send(1, 5.0);
+        assert!(hub.decks[0].lock().pos > 48_000.0);
+        send(0x7f, 10.0);
+        {
+            let deck = hub.decks[0].lock();
+            assert!((deck.pos - 48_000.0).abs() < 1e-8);
+            assert!(!deck.playing);
+            assert_eq!(deck.tempo, 1.034);
+            assert_eq!(deck.bend, 0.01);
+        }
+        hub.decks[0].lock().pos = 2.0;
+        send(0x7f, 12.0);
+        assert_eq!(hub.decks[0].lock().pos, 0.0);
+        hub.decks[0].lock().playing = true;
+        send(1, 20.0);
+        assert!(hub.decks[0].lock().midi_jog_bend > 0.0, "one slow tick must already nudge");
+        send(0x7f, 25.0);
+        assert!(hub.decks[0].lock().midi_jog_bend < 0.0, "reverse must not wait for the old window");
+        assert_eq!(hub.decks[1].lock().midi_jog_bend, 0.0);
+        let end = dev.jog.lock()[0].deadline().unwrap();
+        send(0, 50.0);
+        assert_eq!(dev.jog.lock()[0].deadline(), Some(end), "neutral must not extend the bend");
+        hub.idle_jogs(&dev, end);
+        let deck = hub.decks[0].lock();
+        assert_eq!(deck.midi_jog_bend, 0.0);
+        assert_eq!(deck.bend, 0.01, "separate button/pointer bend survives");
+        assert_eq!(deck.tempo, 1.034);
+        assert_eq!(deck.pos, 0.0, "playing nudge changes speed, not the cursor directly");
     }
 
     #[test]

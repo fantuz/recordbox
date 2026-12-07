@@ -5,7 +5,7 @@
 //! MIDI port or the app: `midi.rs` does that.
 
 use crate::midi_csv::{entries, CsvFile, Entry, Kind, Opts, Row};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// The name rekordbox gives a code whose factory function was taken away (it stays switched
 /// off, and the code may be given to something else).
@@ -317,6 +317,8 @@ pub struct MidiMap {
     table: Vec<Slot>,
     /// `Parameter` rows by name (MidiOutInterval, JogIndicatorInterval ...): their `Value`.
     pub params: HashMap<String, i32>,
+    /// Keep the user layer separately: factory parameters are not part of an export.
+    user_params: BTreeMap<String, Row>,
     pub family: PadFamily,
     /// JogTimestamp counts waiting for their position message, by deck.
     stamp: [Option<JogTimestamp>; 4],
@@ -347,7 +349,7 @@ impl MidiMap {
         let hercules = crate::midi::hercules::Model::from_profile(profile);
         let mixtrack_pro_fx = profile == Some(crate::midi_csv::TrialProfile::MixtrackProFx);
         let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
-        MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
+        MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), user_params: BTreeMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
                   ddj_rx, rx3, hercules, mixtrack_pro_fx, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
     }
 
@@ -377,6 +379,7 @@ impl MidiMap {
     pub fn add_row(&mut self, row: &Row, user: bool, overlay: bool) {
         if row.kind == Kind::Parameter {
             self.params.insert(row.name.clone(), row.opts.value);
+            if user { self.user_params.insert(row.name.clone(), row.clone()); }
             return;
         }
         let (ins, outs) = entries(row, user);
@@ -501,9 +504,23 @@ impl MidiMap {
         }
         self.note_host(&m);
         let k = key_of(&m)?;
+        let rmx_wheel = self.hercules.is_some_and(|model| model.rmx_wheel(k as u16));
         let (i, lsb) = match self.table[k] {
             Slot::Whole(i) => (i as usize, false),
             Slot::Lsb(i) => (i as usize, true),
+            Slot::Empty if rmx_wheel => {
+                // The factory chart uses Bx. Our bundled row is stored at the
+                // historical B1 address, but an Rmx can send on another channel.
+                // Only the stock wheel row can serve as a fallback. Exact
+                // custom bindings (including NoFunction) have priority.
+                let factory_addr = 0xb100 | (k & 0x7f);
+                let Slot::Whole(index) = self.table[factory_addr] else { return None };
+                let wheel = &self.inputs[index as usize].as_ref()?.e;
+                if wheel.user || !wheel.opts.ro || wheel.kind != Kind::JogRotate || wheel.name != "JogPitchBend" {
+                    return None;
+                }
+                (index as usize, false)
+            }
             Slot::Empty => return None,
         };
         let family = self.family;
@@ -544,7 +561,10 @@ impl MidiMap {
                     Val::On(b != 0, b)
                 }
             },
-            Kind::JogTouch => Val::On(b == 127, b),
+            Kind::JogTouch => {
+                if b >= 128 { return None; }
+                Val::On(if o.jog_touch_any { b != 0 } else { b == 127 }, b)
+            }
             Kind::KnobSlider | Kind::Value => {
                 let (lo, hi, half) = bounds(kind, &o);
                 let b = self.hercules.map_or(b, |model| model.absolute(inp.e.code, b));
@@ -559,13 +579,26 @@ impl MidiMap {
                 }
                 // A fine adjustment can arrive without repeating the coarse byte.
                 let inverted_tempo = self.mixtrack_pro_fx && matches!(inp.e.code, 0xb009 | 0xb109);
-                // The Mixtrack can reconnect before sending a complete fader position.
-                let coarse = if inverted_tempo { inp.coarse? } else { inp.coarse.unwrap_or_default() };
+                // A new connection or mapping has no coarse position yet. Never turn
+                // an orphan LSB into a jump to the bottom of a fader.
+                let coarse = inp.coarse?;
                 let raw = i32::from(coarse | u16::from(b));
                 let v = if inverted_tempo { 16383 - raw } else { raw };
                 Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }
             }
-            Kind::Difference | Kind::JogRotate => Val::Jog { delta: signed_steps().unwrap_or(i32::from(b) - 64), t_ms },
+            Kind::Difference | Kind::JogRotate => {
+                if b >= 128 { return None; }
+                let delta = if rmx_wheel {
+                    // Known physical wheel, even if an older user row was
+                    // labelled "40h centre" on a different MIDI channel.
+                    signed_steps()?
+                } else if o.jog_signed {
+                    i32::from(b & 0x3f) - i32::from(b & 0x40)
+                } else {
+                    signed_steps().unwrap_or(i32::from(b) - 64)
+                };
+                Val::Jog { delta, t_ms }
+            }
             Kind::Rotary => Val::Rel(rotary_accel(signed_steps().unwrap_or_else(|| rotary_steps(b)), o.value)),
             Kind::RotaryAsKnob => {
                 let limit = if o.value >= 1 { o.value.min(0x3FFF) } else { 127 };
@@ -688,6 +721,12 @@ impl MidiMap {
             return Err(Reject::Revert);
         }
         if let Some(c) = new {
+            let [status, data] = c.to_be_bytes();
+            if (row.kind == Kind::JogRotate && !valid_jog_code(status, data, false))
+                || (row.kind == Kind::JogTouch && !valid_jog_code(status, data, true))
+            {
+                return Err(Reject::Revert);
+            }
             for o in self.outputs_at(c) {
                 if o.opts.ro || (o.name != NO_FUNCTION && !learnable(&o.name)) {
                     return Err(Reject::Taken(o));
@@ -807,7 +846,12 @@ impl MidiMap {
     /// The user's part of the mapping as rekordbox saves it.
     pub fn save_text(&self) -> String {
         let ins: Vec<Entry> = self.live_inputs().map(|i| i.e.clone()).collect();
-        crate::midi_csv::save_delta(&self.device, &ins, &self.outputs)
+        let mut csv = crate::midi_csv::save_delta(&self.device, &ins, &self.outputs);
+        for row in self.user_params.values() {
+            csv.push_str(&row.line());
+            csv.push_str("\r\n");
+        }
+        csv
     }
 }
 
@@ -865,6 +909,8 @@ pub fn learn_opts(name: &str) -> Opts {
         }
         "JumpToTrackStart" => o.priority = 50,
         "NeedleSearch" => o.max = 16383,
+        "LearnJogSigned" | "LearnJogSeekSigned" => o.jog_signed = true,
+        "LearnJogTouch" => o.jog_touch_any = true,
         "Sync" => o.blink = 600,
         "Reverse" | "SequencerRec" => o.blink = 500,
         "ReTrigger" | "LoopHalfDouble" => o.fast = true,
@@ -878,6 +924,33 @@ pub fn learn_opts(name: &str) -> Opts {
 /// `PAD1_...` to `PAD16_...`.
 pub fn is_pad_name(n: &str) -> bool {
     n.strip_prefix("PAD").and_then(|r| r.split_once('_')).map(|(d, _)| d.parse::<u8>().map(|v| (1..=16).contains(&v)).unwrap_or(false)).unwrap_or(false)
+}
+
+fn valid_jog_code(status: u8, data: u8, touch: bool) -> bool {
+    data < 128 && ((status & 0xf0) == 0xb0 || touch && (status & 0xf0) == 0x90)
+}
+
+/// Learn only non-neutral CC motion or a positive touch (note or CC).
+/// The selected encoding is explicit; never guess it from one message.
+pub fn learn_jog_code(name: &str, [status, data, value]: [u8; 3]) -> Option<u16> {
+    let touch = name == "LearnJogTouch";
+    let neutral = match name {
+        "LearnJogSigned" | "LearnJogSeekSigned" | "LearnJogTouch" => 0,
+        "LearnJogCentered" | "LearnJogSeekCentered" => 0x40,
+        _ => return None,
+    };
+    (valid_jog_code(status, data, touch) && value < 128 && value != neutral)
+        .then(|| u16::from_be_bytes([status, data]))
+}
+
+/// For a hardware-identified original Rmx wheel the protocol is known,
+/// including when a user previously tried the generic centred rotation row.
+pub(crate) fn learn_jog_code_for_port(port: &str, name: &str, msg: [u8; 3]) -> Option<u16> {
+    use crate::midi::hercules::Model;
+    let code = u16::from_be_bytes([msg[0], msg[1]]);
+    let rmx = matches!(name, "LearnJogCentered" | "LearnJogSigned" | "LearnJogSeekCentered" | "LearnJogSeekSigned")
+        && Model::from_profile(crate::midi_csv::trial_profile(port)).is_some_and(|m| m.rmx_wheel(code));
+    learn_jog_code(if rmx { "LearnJogSigned" } else { name }, msg)
 }
 
 /// What MIDI Learn does with the messages it is shown (`eventPropertyChangedDelegate`
@@ -1118,7 +1191,16 @@ pub fn jog_counts(device: &str) -> f64 {
     }
     let d = device.to_ascii_uppercase();
     let has = |names: &[&str]| names.iter().any(|n| d.contains(n));
-    if has(&["DDJ-200", "DDJ-FLX2", "DDJ-WEGO3", "DDJ-WEGO4"]) {
+    // Initial calibrations from the attributed Mixxx profiles; see the controller library.
+    if has(&["MC4000"]) {
+        605.0
+    } else if has(&["DJCONTROL INPULSE 500"]) {
+        720.0
+    } else if has(&["MIXTRACK PLATINUM FX"]) {
+        1024.0
+    } else if has(&["DJ-505"]) {
+        512.0
+    } else if has(&["DDJ-200", "DDJ-FLX2", "DDJ-WEGO3", "DDJ-WEGO4"]) {
         420.0
     } else if has(&["DDJ-WEGO"]) {
         450.0
@@ -1235,7 +1317,11 @@ impl Jog {
 
     /// Counts per millisecond to speed: 1.0 when the platter turns at its nominal rpm.
     pub fn k(&self) -> f64 {
-        1000.0 / (self.cpr * self.rpm / 60.0)
+        self.k_at(self.rpm)
+    }
+
+    pub(crate) fn k_at(&self, rpm: f64) -> f64 {
+        1000.0 / (self.cpr * rpm / 60.0)
     }
 
     /// The bend for a platter speed: nothing up to half speed, then `speed x ratio / 0.5`
@@ -1289,7 +1375,19 @@ impl Jog {
     /// rekordbox binds every JogRotate row of a deck to the one scratch processor,
     /// `setMidiInputMap` 0x101ece624) at `t_ms`. While the platter top is held (scratch) the
     /// record follows the counts; otherwise they bend. (`_row`: which row, kept for the log.)
-    pub fn rotate(&mut self, delta: i32, t_ms: f64, _row: bool) -> JogOut {
+    pub fn rotate(&mut self, delta: i32, t_ms: f64, row: bool) -> JogOut {
+        self.rotate_with_nudge(delta, t_ms, row, false)
+    }
+
+    pub(crate) fn touched(&self) -> bool {
+        self.touched
+    }
+
+    pub(crate) fn rotate_with_nudge(&mut self, delta: i32, t_ms: f64, _row: bool, responsive: bool) -> JogOut {
+        if responsive && delta == 0 {
+            // Neutral packets should not renew the idle deadline.
+            return JogOut::Nothing;
+        }
         // WinMM can give several packets one timestamp. They share the last interval.
         // If the clock goes backwards, restart with the first-message interval and
         // discard movement carried from the old clock.
@@ -1336,11 +1434,24 @@ impl Jog {
         while self.window.front().map(|(t, _)| t_ms - *t > 60.0).unwrap_or(false) {
             self.window.pop_front();
         }
+        if responsive {
+            // A reversal should nudge immediately, not fight the old direction
+            // in the moving window. Bound the retained events on dense bursts.
+            if self.window.back().is_some_and(|&(_, previous)| previous.signum() != delta.signum()) {
+                self.window.clear();
+            }
+            if self.window.len() >= 64 {
+                self.window.pop_front();
+            }
+        }
         self.window.push_back((t_ms, delta));
         let sum: i32 = self.window.iter().map(|x| x.1).sum();
         let speed = self.k() * sum as f64 / 60.0;
         self.state = 4;
-        JogOut::Bend(self.bend_for(speed))
+        // A soft response for compact relative encoders: no dead zone, with
+        // a symmetric limit. Leave the existing factory feel for other wheels.
+        let bend = if responsive { 0.08 * speed / (3.0 + speed.abs()) } else { self.bend_for(speed) };
+        JogOut::Bend(bend)
     }
 
     fn idle_scratch(&mut self, now_ms: f64) -> JogOut {
@@ -1851,8 +1962,8 @@ mod tests {
         for (status, fine, expected) in [(0xB1, 0, 16256), (0xB0, 63, 8255), (0xB0, 1, 8193), (0xB1, 4, 16260)] {
             assert_eq!(m.handle(&[status, 0x20, fine], 0.0).unwrap().val, Val::Abs { v: expected, lo: 0, mid: 8192, hi: 16383 });
         }
-        // Preserve the initial fine-only behavior on a separate, untouched control.
-        assert_eq!(m.handle(&[0xB6, 0x3F, 7], 0.0).unwrap().val, Val::Abs { v: 7, lo: 0, mid: 8192, hi: 16383 });
+        // A separate control cannot inherit coarse bytes from another row.
+        assert!(m.handle(&[0xB6, 0x3F, 7], 0.0).is_none());
         m.handle(&[0xB6, 0x1F, 0x01], 0.0);
         assert_eq!(m.handle(&[0xB6, 0x3F, 0x01], 0.0).unwrap().val, Val::Abs { v: 129, lo: 0, mid: 8192, hi: 16383 });
         assert_eq!(m.handle(&[0xB6, 0x3F, 0x02], 0.0).unwrap().val, Val::Abs { v: 130, lo: 0, mid: 8192, hi: 16383 });
@@ -1900,6 +2011,21 @@ mod tests {
     }
 
     #[test]
+    fn hires_input_ignores_orphan_lsb_until_this_rows_msb_arrives() {
+        let entries = ["TempoSlider,Tempo,Slider,B009,,,,,,,,,,,",
+                       "ChannelFader,Fader,KnobSliderHiRes,B10A,,,,,,,,,,,"];
+        let mut m = map(&entries);
+        let packet = |status, cc, value| [status, cc, value];
+        assert!(m.handle(&packet(0xB0, 0x29, 127), 0.0).is_none());
+        assert!(m.handle(&packet(0xB0, 0x09, 64), 1.0).is_none());
+        assert!(m.handle(&packet(0xB1, 0x2a, 127), 2.0).is_none(), "another row cannot borrow the MSB");
+        assert_eq!(m.handle(&packet(0xB0, 0x29, 3), 3.0).unwrap().val.position14(), Some(8195));
+        assert_eq!(m.handle(&packet(0xB0, 0x29, 9), 4.0).unwrap().val.position14(), Some(8201));
+        let mut new_map = map(&entries);
+        assert!(new_map.handle(&packet(0xB0, 0x29, 9), 5.0).is_none());
+    }
+
+    #[test]
     fn needle_steps_keep_native_boundary_values_and_custom_map_endpoints() {
         let native = |v| Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }.needle_step();
         assert_eq!([native(0), native(982), native(983), native(16383)], [Some(0), Some(23), Some(24), Some(400)]);
@@ -1944,6 +2070,32 @@ mod tests {
     }
 
     #[test]
+    fn user_parameter_overrides_survive_export_without_copying_factory_settings() {
+        let make = |name, value, comment| Row::new(
+            name, "", Kind::Parameter, [None; 5], [None; 5], Opts { value, ..Opts::default() }, comment,
+        ).line();
+        let factory = format!("@file,1,Test Device\r\n{}\r\n{}\r\n",
+            make("MidiOutInterval", 2, "factory"),
+            make("FactoryOnly", 30, "not a user override"),
+        );
+        let user = format!("@file,1,Test Device\r\n{}\r\n{}\r\n{}\r\n",
+            make("MidiOutInterval", 4, "older setting"),
+            make("MidiOutInterval", 9, "USB timing"),
+            make("JogIndicatorInterval", 25, "calibrated refresh"),
+        );
+        let map = MidiMap::load("Test Device", Some(factory.as_bytes()), Some(user.as_bytes())).unwrap();
+        assert_eq!(map.out_interval_ms(), 9);
+        let exported = map.save_text();
+        crate::midi_csv::validate_export("Test Device", exported.as_bytes()).unwrap();
+        assert!(!exported.contains("FactoryOnly") && !exported.contains("older setting"));
+        assert_eq!(exported.matches("MidiOutInterval").count(), 1);
+        assert!(exported.contains("USB timing"));
+        let restored = MidiMap::load("Test Device", Some(factory.as_bytes()), Some(exported.as_bytes())).unwrap();
+        assert_eq!(restored.params, map.params);
+        assert_eq!(restored.save_text(), exported);
+    }
+
+    #[test]
     fn parameters_and_the_users_file_on_top() {
         let factory = b"@file,1,Test Device\r\nMidiOutInterval,MidiOutInterval,Parameter,FFF3,,,,,,,,,,Value=4,\r\nPlayPause,PlayPause,Button,900B,0,1,,,900B,0,1,,,Fast,\r\nCue,Cue,Button,900C,0,1,,,,,,,,Fast,\r\n";
         let m = MidiMap::load("Test Device", Some(factory), None).unwrap();
@@ -1973,6 +2125,163 @@ mod tests {
 
     fn row(name: &str, deck: u8, kind: Kind) -> LearnEntry {
         LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() }
+    }
+
+    #[test]
+    fn responsive_nudges_reverse_immediately_stay_bounded_and_release() {
+        let mut j = Jog::new(128.0);
+        assert!(matches!(j.rotate_with_nudge(1, 0.0, false, true), JogOut::Bend(x) if x > 0.0 && x < 0.01));
+        assert!(matches!(j.rotate_with_nudge(-1, 1.0, false, true), JogOut::Bend(x) if x < 0.0 && x > -0.01));
+        for _ in 0..256 {
+            assert!(matches!(j.rotate_with_nudge(-63, 2.0, false, true), JogOut::Bend(x) if (-0.08..0.0).contains(&x)));
+        }
+        assert!(j.window.len() <= 64);
+        assert_eq!(j.rotate_with_nudge(0, 61.0, false, true), JogOut::Nothing);
+        assert_eq!(j.idle(62.0), JogOut::Bend(0.0));
+    }
+
+    #[test]
+    fn rmx_stock_wheels_follow_the_port_channel_and_existing_overrides_win() {
+        use crate::midi_csv::TrialProfile::ConsoleRmx;
+        let port = "2- Hercules DJ Console Rmx MIDI";
+        let base = ConsoleRmx.csv();
+        let mut stock = MidiMap::load(port, Some(base), None).unwrap();
+        for status in 0xb0..=0xbf {
+            for (cc, deck) in [(0x2f, 1), (0x30, 2)] {
+                for (value, delta) in [(0, 0), (1, 1), (0x3f, 63), (0x40, -64), (0x7f, -1)] {
+                    let ev = stock.handle(&[status, cc, value], 18.0).unwrap();
+                    assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta, t_ms: 18.0 }));
+                }
+            }
+        }
+        assert!(stock.input_at(0xb02f).is_none(), "channel fallback is not a stored map row");
+        assert!(stock.handle(&[0xb0, 0x0b, 127], 0.0).is_none(), "buttons do not gain aliases");
+        assert!(stock.handle(&[0x90, 0x2f, 127], 0.0).is_none(), "no fake platter touch");
+        assert!(stock.handle(&[0xb0, 0x2f, 128], 0.0).is_none());
+        let mut unrelated = MidiMap::load("Generic Jog Test", Some(base), None).unwrap();
+        assert!(unrelated.handle(&[0xb0, 0x2f, 1], 0.0).is_none());
+
+        let centre = row("LearnJogCentered", 1, Kind::JogRotate);
+        let mut own = MidiMap::new(port);
+        own.change_input(&centre, None, Some(0xb02f), &|_| true).unwrap();
+        own.change_input(&row(NO_FUNCTION, 2, Kind::Button), None, Some(0xb030), &|_| true).unwrap();
+        let saved = own.save_text();
+        let mut map = MidiMap::load(port, Some(base), Some(saved.as_bytes())).unwrap();
+        assert_eq!(map.save_text(), saved, "do not rewrite existing user calibration");
+        for (value, expected_sign) in [(1, 1.0), (0x7f, -1.0)] {
+            let mut jog = Jog::new(jog_counts(port));
+            for step in 0..4 {
+                let ev = map.handle(&[0xb0, 0x2f, value], f64::from(step * 10)).unwrap();
+                let Val::Jog { delta, t_ms } = ev.val else { panic!("not a jog") };
+                assert_eq!(f64::from(delta), expected_sign);
+                if step == 3 {
+                    assert!(matches!(jog.rotate(delta, t_ms, false), JogOut::Bend(v) if v.signum() == expected_sign));
+                } else {
+                    let _ = jog.rotate(delta, t_ms, false);
+                }
+            }
+            assert_eq!(jog.idle(95.0), JogOut::Bend(0.0));
+        }
+        let suppressed = map.handle(&[0xb0, 0x30, 1], 0.0).unwrap();
+        assert_eq!(suppressed.val, Val::On(true, 1), "an exact NoFunction is not replaced by the stock jog");
+    }
+
+    #[test]
+    fn rmx_learn_accepts_negative_motion_and_ignores_neutral_on_nondefault_channels() {
+        let port = "MIDIIN (Hercules DJ Console Rmx MIDI)";
+        for command in ["LearnJogCentered", "LearnJogSigned", "LearnJogSeekCentered", "LearnJogSeekSigned"] {
+            assert_eq!(learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0]), None);
+            assert_eq!(learn_jog_code_for_port(port, command, [0xb0, 0x2f, 0x40]), Some(0xb02f));
+            assert_eq!(learn_jog_code_for_port(port, command, [0xbf, 0x30, 0x7f]), Some(0xbf30));
+        }
+        assert_eq!(learn_jog_code_for_port("DJ Console Rmx2", "LearnJogCentered", [0xb0, 0x2f, 0x40]), None);
+    }
+
+    #[test]
+    fn inpulse_500_emits_separate_signed_rim_and_platter_motion() {
+        let port = "Hercules DJControl Inpulse 500";
+        let profile = crate::midi_csv::trial_profile(port).unwrap();
+        let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+        assert_eq!(jog_counts(port), 720.0);
+        for deck in 1..=2 {
+            assert_eq!(map.handle(&[0x90 + deck, 8, 127], 0.0).unwrap().val, Val::On(true, 127));
+            for (cc, name) in [(9, "JogPitchBend"), (10, "JogScratch")] {
+                assert_eq!(map.input_at(u16::from_be_bytes([0xb0 + deck, cc])).unwrap().name, name);
+                let ev = map.handle(&[0xb0 + deck, cc, 127], 1.0).unwrap();
+                assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta: -1, t_ms: 1.0 }));
+                let ev = map.handle(&[0xb0 + deck, cc, 1], 2.0).unwrap();
+                assert_eq!((ev.deck, ev.val), (deck, Val::Jog { delta: 1, t_ms: 2.0 }));
+                assert!(map.handle(&[0xb3 + deck, cc, 1], 2.0).is_none());
+            }
+            assert_eq!(map.handle(&[0x80 + deck, 8, 64], 3.0).unwrap().val, Val::On(false, 0));
+        }
+    }
+
+    #[test]
+    fn learned_jog_formats_reject_unrelated_packets_and_survive_reload() {
+        assert_eq!(learn_jog_code("LearnJogCentered", [0x90, 6, 127]), None);
+        assert_eq!(learn_jog_code("LearnJogCentered", [0xb0, 6, 64]), None);
+        assert_eq!(learn_jog_code("LearnJogSigned", [0xb0, 6, 0]), None);
+        assert_eq!(learn_jog_code("LearnJogSigned", [0xb0, 6, 128]), None);
+        assert_eq!(learn_jog_code("LearnJogTouch", [0x80, 6, 127]), None);
+        assert_eq!(learn_jog_code("LearnJogTouch", [0x90, 6, 0]), None);
+
+        let mut map = MidiMap::new("Generic Jog Test");
+        for (name, kind, message, deck) in [
+            ("LearnJogCentered", Kind::JogRotate, [0xb0, 6, 65], 1),
+            ("LearnJogSigned", Kind::JogRotate, [0xb1, 6, 127], 2),
+            ("LearnJogTouch", Kind::JogTouch, [0x91, 6, 29], 2),
+            ("LearnJogSeekCentered", Kind::JogRotate, [0xb0, 7, 65], 3),
+            ("LearnJogSeekSigned", Kind::JogRotate, [0xb0, 8, 127], 4),
+        ] {
+            let row = LearnEntry { name: name.into(), deck, kind, min: -1, max: -1, comment: String::new() };
+            let code = learn_jog_code(name, message).expect("valid jog input");
+            map.change_input(&row, None, Some(code), &|_| true).unwrap();
+        }
+        let text = map.save_text();
+        assert!(text.contains("JogSigned;") && text.contains("JogTouchAny;"));
+        let mut map = MidiMap::load("Generic Jog Test", None, Some(text.as_bytes())).unwrap();
+        for (msg, deck, delta) in [
+            ([0xb0, 6, 65], 1, 1), ([0xb0, 6, 63], 1, -1),
+            ([0xb1, 6, 1], 2, 1), ([0xb1, 6, 127], 2, -1),
+            ([0xb1, 6, 64], 2, -64), ([0xb1, 6, 0], 2, 0),
+            ([0xb0, 7, 65], 3, 1), ([0xb0, 7, 63], 3, -1),
+            ([0xb0, 8, 1], 4, 1), ([0xb0, 8, 127], 4, -1),
+        ] {
+            let ev = map.handle(&msg, 10.0).unwrap();
+            assert_eq!((ev.deck, ev.val, ev.fast), (deck, Val::Jog { delta, t_ms: 10.0 }, true));
+        }
+        assert_eq!(map.handle(&[0x91, 6, 29], 0.0).unwrap().val, Val::On(true, 29));
+        assert_eq!(map.handle(&[0x81, 6, 64], 0.0).unwrap().val, Val::On(false, 0));
+        assert!(map.handle(&[0xb1, 6, 255], 0.0).is_none());
+    }
+
+    #[test]
+    fn curated_jog_profiles_decode_both_directions_on_each_mapped_deck() {
+        for (port, decks, jog, touch, positive, negative, counts) in [
+            ("DDJ-SB2", 4, 0x22, 0x36, 65, 63, 720.0),
+            ("Denon MC4000", 2, 6, 6, 1, 127, 605.0),
+            ("Numark Mixtrack Platinum FX", 4, 6, 6, 1, 127, 1024.0),
+            ("Roland DJ-505", 4, 6, 6, 65, 63, 512.0),
+        ] {
+            let profile = crate::midi_csv::trial_profile(port).expect(port);
+            let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+            assert_eq!(jog_counts(port), counts, "{port}");
+            for n in 0..decks {
+                for (value, delta) in [(positive, 1), (negative, -1)] {
+                    let ev = map.handle(&[0xb0 + n, jog, value], 12.0).expect(port);
+                    assert_eq!((ev.deck, ev.val), (n + 1, Val::Jog { delta, t_ms: 12.0 }), "{port}");
+                    assert_eq!(map.input_at(u16::from_be_bytes([0xb0 + n, jog])).unwrap().name, "JogScratch");
+                }
+                let down = map.handle(&[0x90 + n, touch, 127], 11.0).expect(port);
+                assert_eq!((down.deck, down.val), (n + 1, Val::On(true, 127)), "{port}");
+                let up = map.handle(&[0x80 + n, touch, 64], 13.0).expect(port);
+                assert_eq!((up.deck, up.val), (n + 1, Val::On(false, 0)), "{port}");
+                if port == "DDJ-SB2" {
+                    assert_eq!(map.handle(&[0xb0 + n, 0x21, 65], 14.0).unwrap().deck, n + 1);
+                }
+            }
+        }
     }
 
     #[test]

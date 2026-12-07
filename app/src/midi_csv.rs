@@ -110,11 +110,15 @@ impl Kind {
 }
 
 /// The `Option` column. Defaults: Blink 0, Value / Min / Max -1, Priority 0.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Hash)]
 pub struct Opts {
     pub ro: bool,
     pub fast: bool,
     pub dual: bool,
+    /// Recordbox extension: signed 7-bit two’s-complement jog increments.
+    pub jog_signed: bool,
+    /// Recordbox extension: any nonzero touch velocity means down.
+    pub jog_touch_any: bool,
     pub blink: i32,
     pub value: i32,
     pub min: i32,
@@ -124,7 +128,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { ro: false, fast: false, dual: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
+        Opts { ro: false, fast: false, dual: false, jog_signed: false, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
     }
 }
 
@@ -148,6 +152,8 @@ impl Opts {
                 "ro" => o.ro = n != 0,
                 "fast" => o.fast = n != 0,
                 "dual" => o.dual = n != 0,
+                "jogsigned" => o.jog_signed = n != 0,
+                "jogtouchany" => o.jog_touch_any = n != 0,
                 "blink" => o.blink = n,
                 "value" => o.value = n,
                 "min" => o.min = n,
@@ -186,6 +192,12 @@ impl Opts {
         }
         if self.dual {
             s.push_str("Dual;");
+        }
+        if self.jog_signed {
+            s.push_str("JogSigned;");
+        }
+        if self.jog_touch_any {
+            s.push_str("JogTouchAny;");
         }
         s
     }
@@ -380,17 +392,20 @@ pub fn entries(row: &Row, user: bool) -> (Vec<Entry>, Vec<Entry>) {
     (ins, outs)
 }
 
-fn key(e: &Entry) -> String {
-    let o = &e.opts;
-    format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", e.name, e.kind.switch_type(), if o.ro { "ro" } else { "normal" }, if o.fast { "fast" } else { "normal" }, if o.dual { "dual" } else { "normal" }, o.blink, o.value, o.min, o.max, o.priority)
+// A nonempty base cell changes the meaning of the other cells to decimal
+// offsets. Never group a global full code with per-deck full codes.
+type EntryKey = (String, u8, Opts, String, String, bool);
+
+fn key(e: &Entry) -> EntryKey {
+    (e.name.clone(), e.kind.switch_type(), e.opts, e.function.clone(), e.comment.clone(), e.deck == 0)
 }
 
 type Holder = [Option<Entry>; 5];
 
 /// rekordbox's `pushInfo`: entries with the same name, type and options share a line, one
 /// code per deck; a second code for the same deck starts another line.
-fn hold(list: &[Entry]) -> BTreeMap<String, Vec<Holder>> {
-    let mut map: BTreeMap<String, Vec<Holder>> = BTreeMap::new();
+fn hold(list: &[Entry]) -> BTreeMap<EntryKey, Vec<Holder>> {
+    let mut map: BTreeMap<EntryKey, Vec<Holder>> = BTreeMap::new();
     for e in list {
         let v = map.entry(key(e)).or_default();
         let d = (e.deck as usize).min(4);
@@ -539,6 +554,84 @@ pub(crate) fn alsa_endpoint(name: &str) -> Option<(&str, &str, u16, u16)> {
 #[path = "midi/profiles/library.rs"]
 mod library;
 
+/// Use executable-relative resources, never current-directory or installation-search probing.
+fn packaged_mixxx_dir(exe: &Path, os: &str) -> Option<PathBuf> {
+    let parent = exe.parent()?;
+    let resources = match os {
+        "macos" if parent.file_name()? == "MacOS" => parent.parent()?.join("Resources"),
+        "linux" if parent.file_name()? == "bin" => parent.parent()?.to_owned(),
+        "windows" => parent.to_owned(),
+        _ => return None,
+    };
+    Some(resources.join("controller-profiles").join("mixxx"))
+}
+
+fn mixxx_profile_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/midi/profiles/mixxx"))
+    }
+    #[cfg(not(test))]
+    {
+        if let Some(path) = std::env::var_os("RECORDBOX_MIXXX_PROFILES") {
+            let path = PathBuf::from(path);
+            return path.is_absolute().then_some(path);
+        }
+        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+        packaged_mixxx_dir(&exe, std::env::consts::OS)
+    }
+}
+
+fn read_mixxx_profile(dir: &Path, name: &str, model: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 64 * 1024;
+    let path = dir.join(name); // name is a generated, checked basename, not a MIDI port
+    if !std::fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let csv = parse_mapping(&bytes).ok()?;
+    (csv.device == model && csv.rows().next().is_some()).then_some(bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn separate_mixxx_profiles_are_valid_and_missing_or_invalid_data_is_ignored() {
+    assert_eq!(packaged_mixxx_dir(Path::new("Recordbox.app/Contents/MacOS/recordbox"), "macos").unwrap(),
+        Path::new("Recordbox.app/Contents/Resources/controller-profiles/mixxx"));
+    assert_eq!(packaged_mixxx_dir(Path::new("extracted/bin/recordbox"), "linux").unwrap(),
+        Path::new("extracted/controller-profiles/mixxx"));
+    assert_eq!(packaged_mixxx_dir(Path::new("extracted/recordbox.exe"), "windows").unwrap(),
+        Path::new("extracted/controller-profiles/mixxx"));
+    assert!(packaged_mixxx_dir(Path::new("target/debug/recordbox"), "linux").is_none());
+    let dir = mixxx_profile_dir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    for profile in library::LIBRARY {
+        if let library::ProfileData::External(name) = profile.data {
+            let bytes = read_mixxx_profile(&dir, name, profile.model).unwrap_or_else(|| panic!("{name} did not load"));
+            assert!(read_mixxx_profile(tmp.path(), name, profile.model).is_none());
+            assert!(read_mixxx_profile(&dir, name, "wrong model").is_none());
+            assert_eq!(bytes, std::fs::read(dir.join(name)).unwrap());
+        }
+    }
+    for invalid in [b"@file,1,Example\r\n# no controls\r\n".as_slice(), b"not a map", &[b'x'; 64 * 1024 + 1]] {
+        std::fs::write(tmp.path().join("Example.csv"), invalid).unwrap();
+        assert!(read_mixxx_profile(tmp.path(), "Example.csv", "Example").is_none());
+    }
+}
+
+fn external_mixxx_data(index: usize, name: &str, model: &str) -> Option<&'static [u8]> {
+    use std::sync::OnceLock;
+    type CachedProfiles = Box<[OnceLock<Option<Vec<u8>>>]>;
+    static PROFILES: OnceLock<CachedProfiles> = OnceLock::new();
+    let cells = PROFILES.get_or_init(|| (0..library::LIBRARY.len()).map(|_| OnceLock::new()).collect());
+    cells.get(index)?.get_or_init(|| read_mixxx_profile(&mixxx_profile_dir()?, name, model)).as_deref()
+}
+
 /// The built-in, connection-only profiles. Only a positively identified primary input
 /// can be used to try a profile or resolve a model-level Windows mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -570,7 +663,18 @@ impl TrialProfile {
     /// Templates for general-purpose controllers. They claim no port name; the MIDI window
     /// applies one to a connection when asked.
     pub(crate) fn templates() -> impl Iterator<Item = Self> {
-        Self::all().filter(|p| p.is_template())
+        Self::all().filter(|p| p.is_template() && p.has_data())
+    }
+
+    pub(crate) fn template_menu_label(self) -> String {
+        if !self.is_template() {
+            return self.model().to_owned();
+        }
+        let origin = match self.provenance() {
+            Some((source, _)) if source.starts_with("Mixxx ") => "Mixxx",
+            _ => "Recordbox",
+        };
+        format!("{} · {origin}", self.model())
     }
 
     pub(crate) fn is_template(self) -> bool {
@@ -607,9 +711,19 @@ impl TrialProfile {
         }
     }
 
+    pub(crate) fn has_data(self) -> bool {
+        !self.csv().is_empty()
+    }
+
     pub(crate) fn csv(self) -> &'static [u8] {
         match self {
-            Self::Library(_) => self.library().map_or(&[][..], |p| p.csv),
+            Self::Library(index) => {
+                let Some(profile) = self.library() else { return &[] };
+                match profile.data {
+                    library::ProfileData::Authored(bytes) => bytes,
+                    library::ProfileData::External(name) => external_mixxx_data(usize::from(index), name, profile.model).unwrap_or(&[]),
+                }
+            },
             Self::Ddj200 => include_bytes!("midi/profiles/DDJ-200.csv"),
             Self::Ddj400 => include_bytes!("midi/profiles/DDJ-400.csv"),
             Self::Ddj800 => include_bytes!("midi/profiles/DDJ-800.csv"),
@@ -865,7 +979,21 @@ fn mixtrack_pro_fx_matches_only_its_primary_input() {
     }
 }
 
+// WinMM can prepend an instance number to the original Rmx primary
+// port. That establishes its hardware profile, not its saved map identity.
+fn numbered_rmx_primary(port: &str) -> Option<&str> {
+    let label = win_primary_label(port).unwrap_or(port);
+    let (number, model) = label.split_once("- ")?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) || !number.parse::<u8>().is_ok_and(|n| n >= 2) {
+        return None;
+    }
+    TrialProfile::ConsoleRmx.primary_label(model).then_some(label)
+}
+
 pub fn trial_profile(name: &str) -> Option<TrialProfile> {
+    if numbered_rmx_primary(name).is_some() {
+        return Some(TrialProfile::ConsoleRmx);
+    }
     TrialProfile::all().find(|profile| {
         let wrapper = win_primary_label(name).is_some_and(|label| profile.primary_label(label));
         profile.primary_label(name) || wrapper || alsa_endpoint(name).is_some_and(|(client, port, _, id)| {
@@ -1002,6 +1130,12 @@ pub(crate) fn imported_model(port: &str) -> Option<&'static str> {
 
 fn names_for_mapping(port: &str) -> Vec<&str> {
     let mut names = vec![port];
+    if let Some(label) = numbered_rmx_primary(port) {
+        // Same numbered primary port, with or without the WinMM wrapper.
+        // Never inherit the unnumbered label or another numbered instance.
+        if label != port { names.push(label); }
+        return names;
+    }
     if let Some((label, family)) = primary_import(port) {
         for candidate in std::iter::once(label).chain(family.iter().copied()) {
             if !names.iter().any(|s| s.eq_ignore_ascii_case(candidate)) { names.push(candidate); }
@@ -1149,16 +1283,37 @@ pub(crate) fn unnamed_control(raw: &str) -> bool {
 pub fn parse_mapping(bytes: &[u8]) -> std::io::Result<CsvFile> {
     use std::io::{Error, ErrorKind::InvalidData};
     let file = CsvFile::parse(bytes).map_err(|_| Error::new(InvalidData, "Expected a version 1 MIDI mapping CSV."))?;
-    let mut headers = 0;
-    for (index, line) in file.lines.iter().enumerate() {
-        if line.raw.split(',').next().is_some_and(|k| k.eq_ignore_ascii_case("@file")) {
-            headers += 1;
-        } else if line.row.is_none() && !line.raw.trim_start().starts_with('#') && line.raw.chars().any(|c| c != ',' && !c.is_whitespace()) && !reserved_indicator(&line.raw) && !unnamed_control(&line.raw) {
+    let bad_header = || Error::new(InvalidData, "Expected one MIDI mapping header: @file,1,<device name>.");
+    let mut header_seen = false;
+    // Inspect the original header bytes as well as the parsed rows. A broken
+    // UTF-8 device label must not be silently replaced and routed to another port.
+    let body = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let raw_lines = body.split(|&byte| byte == b'\n');
+    for (index, (line, raw)) in file.lines.iter().zip(raw_lines).enumerate() {
+        if line.raw.trim_start().starts_with('#') || line.raw.chars().all(|c| c == ',' || c.is_whitespace()) {
+            continue;
+        }
+        let mut fields = line.raw.split(',');
+        if fields.next().is_some_and(|k| k.eq_ignore_ascii_case("@file")) {
+            let version = fields.next();
+            let label = fields.next().unwrap_or_default();
+            // Some factory files pad the header to the row width. A nonempty
+            // fourth field is not padding and cannot be part of a device label.
+            if header_seen || version.map(str::trim) != Some("1") || label.trim().is_empty()
+                || label.chars().any(char::is_control) || fields.any(|f| !f.trim().is_empty())
+                || std::str::from_utf8(raw).is_err()
+            {
+                return Err(bad_header());
+            }
+            header_seen = true;
+        } else if !header_seen {
+            return Err(bad_header());
+        } else if line.row.is_none() && !reserved_indicator(&line.raw) && !unnamed_control(&line.raw) {
             return Err(Error::new(InvalidData, format!("Invalid MIDI mapping row on line {}.", index + 1)));
         }
     }
-    if headers != 1 || file.device.trim().is_empty() {
-        return Err(Error::new(InvalidData, "Expected one MIDI mapping header with a device name."));
+    if !header_seen {
+        return Err(bad_header());
     }
     Ok(file)
 }
@@ -1169,6 +1324,15 @@ pub fn validate_import(port: &str, bytes: &[u8]) -> std::io::Result<CsvFile> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "The mapping belongs to a different MIDI device."));
     }
     Ok(file)
+}
+
+/// User exports use the selected port's spelling, with the original version-1
+/// three-field header and Windows CRLF. Don't write a file we cannot re-import.
+pub fn validate_export(port: &str, bytes: &[u8]) -> std::io::Result<()> {
+    if !bytes.starts_with(empty_user_file(port).as_bytes()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid MIDI export header for the selected device."));
+    }
+    validate_import(port, bytes).map(|_| ())
 }
 
 /// Old recordbox versions wrote a bare header automatically at first connect.
@@ -1295,7 +1459,7 @@ mod tests {
     #[test]
     fn options_parse_and_are_written_in_rekordboxs_order() {
         let o = Opts::parse("Dual;Priority=100;Max=16383;Min=1;Value=130;Blink=500;fast;RO");
-        assert_eq!(o, Opts { ro: true, fast: true, dual: true, blink: 500, value: 130, min: 1, max: 16383, priority: 100 });
+        assert_eq!(o, Opts { ro: true, fast: true, dual: true, blink: 500, value: 130, min: 1, max: 16383, priority: 100, ..Opts::default() });
         assert_eq!(o.text(), "RO;Fast;Blink=500;Value=130;Min=1;Max=16383;Priority=100;Dual;");
         assert_eq!(Opts::parse(""), Opts::default());
         assert_eq!(Opts::default().text(), "");
@@ -1314,6 +1478,120 @@ mod tests {
         assert_eq!(f.to_bytes(), src.to_vec());
         assert_eq!(CsvFile::parse(b"PlayPause,PlayPause,Button,900B,,,,,,,,,,,\r\n"), Err(CsvError::NotSupported));
         assert_eq!(CsvFile::parse(b"@file,2,X\r\n"), Err(CsvError::NotSupported));
+    }
+
+    /// Minimal synthetic cases built from the four observed Windows export shapes.
+    /// The supplied private maps are not embedded in the repository.
+    #[test]
+    fn windows_rekordbox_map_headers_import_export_and_import_again() {
+        use crate::midi_map::MidiMap;
+        let cases = [
+            ("loopMIDI Port", vec![("FX1-1", "", Kind::KnobSlider, 0, Some(0xbd40), None, "")]),
+            ("FAD.9", vec![
+                ("ChannelFader", "", Kind::KnobSlider, 1, Some(0xb010), None, "Fast;"),
+                ("ChannelFader", "", Kind::KnobSlider, 4, Some(0xb011), None, "Fast;"),
+                ("NoFunction", "", Kind::Button, 4, Some(0xb012), Some(0xb012), ""),
+                ("NoFunction", "", Kind::Button, 0, Some(0xb013), Some(0xb013), ""),
+            ]),
+            ("2- Hercules DJ Console Rmx MIDI", vec![
+                ("PlayPause", "", Kind::Button, 1, Some(0xb021), Some(0xb021), "Fast;Blink=1000;Priority=50;"),
+                ("LoopHalf", "", Kind::Button, 2, Some(0xb031), Some(0xb030), "Fast;"),
+            ]),
+            ("Hercules DJ Console Rmx MIDI", vec![
+                ("LoopHalf", "", Kind::Button, 1, Some(0xb022), None, "Fast;"),
+                ("LoopHalf", "", Kind::Button, 1, None, Some(0xb024), "Fast;"),
+                ("NoFunction", "SlipReverse", Kind::Button, 2, Some(0xb025), Some(0xb025), "Fast;"),
+                ("NoFunction", "", Kind::Button, 1, Some(0xb026), None, "Fast;"),
+            ]),
+        ];
+        let live = |map: &MidiMap| {
+            let mut input: Vec<_> = map.live_inputs().map(|i| i.e.clone()).collect();
+            let mut output = map.outputs.clone();
+            input.sort_by_key(|e| e.code);
+            output.sort_by_key(|e| (e.code, e.deck));
+            (input, output)
+        };
+        for (port, rows) in cases {
+            // Build the input header independently of the exporter.
+            let expected_header = format!("@file,1,{port}\r\n");
+            let mut source = expected_header.clone();
+            for (action, function, kind, deck, i, o, options) in rows {
+                let mut input = [None; 5];
+                let mut output = [None; 5];
+                input[deck] = i;
+                output[deck] = o;
+                source.push_str(&Row::new(action, function, kind, input, output, Opts::parse(options), "").line());
+                source.push_str("\r\n");
+            }
+            let imported = validate_import(port, source.as_bytes()).unwrap();
+            assert_eq!(imported.to_bytes(), source.as_bytes());
+            let map = MidiMap::load(port, None, Some(source.as_bytes())).unwrap();
+            let export = map.save_text();
+            assert_eq!(export.split_once("\r\n").unwrap().0, expected_header.trim_end());
+            assert!(!export.replace("\r\n", "").contains('\n'));
+            assert!(validate_export(port, export.as_bytes()).is_ok());
+            assert_eq!(live(&map), live(&MidiMap::load(port, None, Some(export.as_bytes())).unwrap()));
+            assert!(validate_import("Unrelated port", export.as_bytes()).is_err());
+        }
+        assert!(validate_import("Hercules DJ Console Rmx MIDI", b"@file,1,2- Hercules DJ Console Rmx MIDI\r\n").is_err());
+        assert!(validate_import("2- Hercules DJ Console Rmx MIDI", b"@file,1,Hercules DJ Console Rmx MIDI\r\n").is_err());
+    }
+
+    #[test]
+    fn numbered_windows_rmx_finds_its_profile_but_never_claims_another_ports_map() {
+        let plain = "Hercules DJ Console Rmx MIDI";
+        let numbered = "2- Hercules DJ Console Rmx MIDI";
+        let wrapped = "MIDIIN (2- Hercules DJ Console Rmx MIDI)";
+        for port in [numbered, wrapped] {
+            assert_eq!(trial_profile(port), Some(TrialProfile::ConsoleRmx));
+            assert_eq!(crate::midi_map::jog_counts(port), 128.0);
+            assert!(device_matches(port, numbered));
+            assert!(!device_matches(port, plain));
+            assert!(!device_matches(port, "3- Hercules DJ Console Rmx MIDI"));
+            assert_ne!(local_file(Path::new("mappings"), port), local_file(Path::new("mappings"), plain));
+        }
+        assert!(!device_matches(plain, numbered));
+        assert!(trial_profile("MIDIIN2 (2- Hercules DJ Console Rmx MIDI)").is_none());
+        assert!(trial_profile("2- Hercules DJ Console Rmx2 MIDI").is_none());
+    }
+
+    #[test]
+    fn template_labels_distinguish_the_two_korg_mappings_without_claiming_ports() {
+        let labels: Vec<_> = TrialProfile::templates().map(TrialProfile::template_menu_label).collect();
+        assert!(labels.iter().any(|label| label == "Korg nanoKONTROL2 · Recordbox"));
+        assert!(labels.iter().any(|label| label == "nanoKONTROL · Mixxx"));
+        assert!(trial_profile("Korg nanoKONTROL2").is_none());
+        assert!(trial_profile("nanoKONTROL").is_none());
+        assert_eq!(labels.iter().collect::<std::collections::BTreeSet<_>>().len(), labels.len());
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_headers_do_not_import_or_export() {
+        for data in [
+            b"@file,1,FAD.9,unexpected\r\n".as_slice(),
+            b"@file,2,FAD.9\r\n",
+            b"@file,1,\r\n",
+            b"@file,1,FAD.9\r\n@file,1,FAD.9\r\n",
+            b"PlayPause,,Button,900B,,,,,,,,,,,\r\n@file,1,FAD.9\r\n",
+            b"@file,1,FAD.9\0\r\n",
+            b"@file,1,FAD.9\xff\r\n",
+        ] {
+            assert!(parse_mapping(data).is_err(), "{data:?}");
+            assert!(validate_export("FAD.9", data).is_err(), "{data:?}");
+        }
+        assert!(validate_import("FAD.9", b"\xef\xbb\xbf# comment\n@FILE,1,FAD.9,,,\n").is_ok());
+        assert!(validate_export("FAD.9", b"@file,1,FAD.9\n").is_err());
+    }
+
+    #[test]
+    fn mixed_jog_wire_formats_are_not_grouped_into_the_wrong_csv_row() {
+        let mixed = b"@file,1,FAD.9\r\nJogScratch,,JogRotate,,B023,,,,,,,,,,\r\nJogScratch,,JogRotate,,,B123,,,,,,,,JogSigned;,\r\n";
+        let map = crate::midi_map::MidiMap::load("FAD.9", None, Some(mixed)).unwrap();
+        let exported = map.save_text();
+        let mut restored = crate::midi_map::MidiMap::load("FAD.9", None, Some(exported.as_bytes())).unwrap();
+        use crate::midi_map::Val;
+        assert_eq!(restored.handle(&[0xb0, 0x23, 65], 1.0).unwrap().val, Val::Jog { delta: 1, t_ms: 1.0 });
+        assert_eq!(restored.handle(&[0xb1, 0x23, 127], 1.0).unwrap().val, Val::Jog { delta: -1, t_ms: 1.0 });
     }
 
     #[test]

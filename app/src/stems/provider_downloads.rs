@@ -253,7 +253,7 @@ pub fn window(app: &mut crate::app::App, ctx: &eframe::egui::Context) {
         return;
     }
     let mut answer = None;
-    crate::ui_kit::dialog(ctx, "Download a STEMS accelerator?").resizable(false).collapsible(false).show(ctx, |ui| {
+    crate::ui_kit::dialog(ctx, "Download a STEMS accelerator?").resizable(true).scroll([true, true]).collapsible(false).show(ctx, |ui| {
         crate::ui_kit::apply_style(ui);
         ui.set_width(440.0);
         ui.label(describe(&listed));

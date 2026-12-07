@@ -3,7 +3,11 @@
 Recordbox holds each loaded deck's decoded audio as stereo float PCM. This costs about
 20 MiB/min at 44.1 kHz, 44 MiB/min at 96 kHz, and 88 MiB/min at 192 kHz. Whole-track
 loads stop before adding a packet that would take the decoded PCM over 1 GiB (about 23
-minutes at 96 kHz). Deck loading and a full-track STEMS decode use the same limit; a split
+minutes at 96 kHz). For supported fixed-width AIFF/AIFC and classic PCM/IEEE-float WAV,
+the load worker can refuse an oversized payload backed by the file’s recorded byte length before
+allocating deck PCM. Unverified headers and compressed formats still use the packet
+limit, not a guess from an imported duration. Sampling a short prefix is unaffected.
+Deck loading and a full-track STEMS decode use the same limit; a split
 copy of a long recording can be loaded without modifying the original. Decoder scratch
 space, allocator overhead and the separate pipeline limits are not part of this number.
 

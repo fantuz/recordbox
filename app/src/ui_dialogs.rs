@@ -1047,7 +1047,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     let center = egui::Align2::CENTER_CENTER;
     if let Some((id, name, folder)) = app.dialogs.confirm_delete_node.clone() {
         let mut answer = None;
-        kit::dialog(ctx, if folder { "Delete Folder" } else { "Delete Playlist" }).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, if folder { "Delete Folder" } else { "Delete Playlist" }).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(360.0);
             kit::message(ui, if folder { "Are you sure you want to delete this folder?" } else { "Are you sure you want to delete this playlist?" });
@@ -1067,7 +1067,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     }
     if let Some(ids) = app.dialogs.confirm_remove.clone() {
         let mut answer = None;
-        kit::dialog(ctx, "Remove from Collection").resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Remove from Collection").resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(400.0);
             kit::message(ui, if ids.len() == 1 { "Are you sure you want to remove the selected track(s) from your Collection?" } else { "Are you sure you want to remove the selected tracks?" });
@@ -1085,7 +1085,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
         let mut answer = None;
         let del = app.prefs.delete_device_tracks;
         let mixed = app.devices.iter().find(|d| d.root == root).is_some_and(|d| d.layout == Some(crate::export::usb::DeviceLayout::Mixed));
-        kit::dialog(ctx, "Delete Playlist").id(egui::Id::new("Delete from device")).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Delete Playlist").id(egui::Id::new("Delete from device")).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(400.0);
             kit::message(ui, "Are you sure you want to delete this playlist?");
@@ -1228,7 +1228,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     if app.dialogs.player_edits.is_some() {
         let mut close = None;
         let pe = app.dialogs.player_edits.as_mut().unwrap();
-        kit::dialog(ctx, "Cue changes made on players").resizable(false).show(ctx, |ui| {
+        kit::dialog(ctx, "Cue changes made on players").resizable(true).scroll([true, true]).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.label(format!("{} track(s) on {} have cues that were changed after the last export from recordbox.", pe.items.len(), pe.device));
             ui.label(RichText::new("Importing replaces the track's hot cues and memory cues in recordbox with the ones on the device. The device is not changed.").size(11.0).color(DIM));
@@ -1269,7 +1269,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     }
     if app.dialogs.about {
         let mut open = true;
-        kit::dialog(ctx, "About recordbox").open(&mut open).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "About recordbox").open(&mut open).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(380.0);
             // The logo (mark and wordmark) instead of the name in text.

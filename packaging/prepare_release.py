@@ -31,23 +31,28 @@ def require(condition, message):
         raise PackageError(message)
 
 
-def safe_path(name):
+def safe_path(name, spaced_profiles=frozenset()):
     require(isinstance(name, str) and bool(name) and "\\" not in name and ":" not in name and "\0" not in name, "Unsafe artifact path")
     path = PurePosixPath(name)
+    # A source-pinned data file may have spaces in its basename. All directory
+    # components, other file types, and names supplied only by the archive remain strict.
     require(not path.is_absolute() and str(path) == name and all(
-        re.fullmatch(r"[A-Za-z0-9_.+-]+", part) and part not in {".", ".."}
-        and not part.endswith(".") and not re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part, re.I)
-        for part in path.parts), f"Unsafe artifact path: {name}")
+        (re.fullmatch(r"[A-Za-z0-9_.+-]+", part) or (
+            i == len(path.parts) - 1 and name in spaced_profiles
+            and re.fullmatch(r"[A-Za-z0-9_.+-]+(?: [A-Za-z0-9_.+-]+)+\.csv", part)))
+        and part not in {".", ".."} and not part.endswith(".")
+        and not re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\..*)?", part, re.I)
+        for i, part in enumerate(path.parts)), f"Unsafe artifact path: {name}")
     return path
 
 
-def preflight_archive(archive, expected_root):
+def preflight_archive(archive, expected_root, spaced_profiles=frozenset()):
     """Validate names/types/modes and expansion limits before using the extractor."""
     seen = set(); total = 0
     def entry(name, directory, mode, size):
         nonlocal total
         clean = name[:-1] if directory and name.endswith("/") else name
-        path = safe_path(clean)
+        path = safe_path(clean, spaced_profiles if not directory and mode == 0o644 else frozenset())
         require(path.parts[0] == expected_root and clean.casefold() not in seen, "Wrong archive root or duplicate/case-colliding member")
         seen.add(clean.casefold())
         require(mode == 0o755 if directory else mode in {0o644, 0o755}, "Unsafe archive mode")
@@ -114,7 +119,14 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     root = "Recordbox.app" if platform == "macos" else f"Recordbox-{version}-{platform}-{architecture}"
     if variant:
         root += "-" + variant
-    preflight_archive(archive, root)
+    mixxx_source = source / "app/src/midi/profiles/mixxx"
+    mappings = sorted(mixxx_source.glob("*.csv"))
+    resource_prefix = "Contents/Resources/" if platform == "macos" else ""
+    profile_paths = {
+        f"{resource_prefix}controller-profiles/mixxx/{path.name}"
+        for path in mappings if " " in path.name
+    }
+    preflight_archive(archive, root, {f"{root}/{path}" for path in profile_paths})
     bundle = extract_archive(archive, destination)
     resource = bundle / "Contents/Resources" if platform == "macos" else bundle
     manifest_path = resource / "runtime-manifest.json"
@@ -135,7 +147,7 @@ def verify_package(archive, destination, source, version, commit, platform, arch
     signature_paths = {name.casefold() for name in signature_files}
     for row in rows:
         require(isinstance(row, dict), "Invalid manifest file row")
-        name = str(safe_path(row.get("path")))
+        name = str(safe_path(row.get("path"), profile_paths))
         require(name.casefold() not in listed and name != manifest_path.relative_to(bundle).as_posix(), "Duplicate/self-listed manifest file")
         require(name.casefold() not in signature_paths, "The runtime manifest cannot hash its own macOS signature files")
         listed.add(name.casefold()); path = bundle / name
@@ -180,6 +192,15 @@ def verify_package(archive, destination, source, version, commit, platform, arch
         require(sha256(resource / "CUDA12.md") in source_hashes(source / "docs/CUDA12.md", platform), "Wrong CUDA setup guide")
     for packaged, original in (("LICENSE.txt", "LICENSE"), ("Inter-OFL.txt", "packaging/Inter-OFL.txt"), ("Inter-NOTICE.txt", "app/assets/fonts/README.txt")):
         require(sha256(resource / packaged) in source_hashes(source / original, platform), f"Missing/mismatched license notice: {packaged}")
+    if mappings:
+        mixxx_package = resource / "controller-profiles/mixxx"
+        required = [*mappings, mixxx_source / "NOTICE.md", mixxx_source / "GPL-2.0.txt"]
+        require(mixxx_package.is_dir(), "Missing external Mixxx mapping folder")
+        require({p.name for p in mixxx_package.iterdir()} == {p.name for p in required},
+                "Missing or unexpected files in external Mixxx mapping folder")
+        for original in required:
+            require(sha256(mixxx_package / original.name) in source_hashes(original, platform),
+                    f"Wrong external Mixxx mapping or notice: {original.name}")
     if platform == "macos":
         plist = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
         numeric = version.split("-", 1)[0].split("+", 1)[0]

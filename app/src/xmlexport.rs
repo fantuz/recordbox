@@ -11,13 +11,35 @@ fn esc(s: &str) -> String {
 }
 
 fn location(path: &str) -> String {
-    let mut out = String::from("file://localhost");
-    for b in path.bytes() {
-        let c = b as char;
-        if c.is_ascii_alphanumeric() || "/-_.~".contains(c) {
-            out.push(c);
+    use crate::importer::{is_drive_absolute, uri_file_host};
+    let windows_path;
+    let path = if is_drive_absolute(path) || path.starts_with(r"\\") {
+        windows_path = path.replace('\\', "/");
+        windows_path.as_str()
+    } else {
+        path
+    };
+    let (mut out, path) = if is_drive_absolute(path) {
+        (String::from("file://localhost/"), path)
+    } else if let Some((host, tail)) = path.strip_prefix("//").and_then(|rest| rest.split_once('/')) {
+        if uri_file_host(host) && !host.eq_ignore_ascii_case("localhost") && !tail.is_empty() {
+            (format!("file://{host}/"), tail)
         } else {
-            out.push_str(&format!("%{:02X}", b));
+            (String::from("file://localhost"), path)
+        }
+    } else if path.starts_with('/') {
+        (String::from("file://localhost"), path)
+    } else {
+        // A relative path has no authority; never attach it to “localhost”.
+        (String::from("file:"), path)
+    };
+    let drive = is_drive_absolute(path);
+    for (i, b) in path.bytes().enumerate() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) || (drive && i == 1 && b == b':') {
+            out.push(char::from(b));
+        } else {
+            use std::fmt::Write;
+            write!(out, "%{b:02X}").expect("writing to a String cannot fail");
         }
     }
     out
@@ -111,7 +133,9 @@ pub fn export_ids(tracks: &[(i64, String)]) -> std::collections::HashMap<i64, St
 pub fn track_line_id(t: &Track, extra: &crate::importer::XmlExtra, id: &str) -> String {
     let mut line = format!("    <TRACK TrackID=\"{}\"", esc(id));
     for (k, v) in track_attrs(t) {
-        let v = extra.orig.iter().find(|o| o.0 == k && o.2 == v).map(|o| o.1.clone()).unwrap_or(v);
+        let v = extra.orig.iter().find(|o| o.0 == k && o.2 == v
+            && !(k == "Location" && crate::importer::legacy_local_file_location(&o.1)))
+            .map(|o| o.1.clone()).unwrap_or(v);
         if v == ABSENT || (k == "Colour" && v.is_empty()) {
             continue;
         }
@@ -208,6 +232,45 @@ pub fn tempo_keep(records: &[(u16, u16, u32)]) -> Vec<usize> {
         from_prev = ms as f64 + interval;
     }
     out
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::*;
+
+    #[test]
+    fn location_round_trips_drive_unc_unix_and_literal_percent() {
+        for (path, uri, unix, windows) in [
+            (r"C:\Music\A B#%.mp3", "file://localhost/C:/Music/A%20B%23%25.mp3",
+                "C:/Music/A B#%.mp3", r"C:\Music\A B#%.mp3"),
+            (r"\\NAS\Set Share\夏.wav", "file://NAS/Set%20Share/%E5%A4%8F.wav",
+                "//NAS/Set Share/夏.wav", r"\\NAS\Set Share\夏.wav"),
+            ("/Volumes/Cafe\u{301}/A%20.wav", "file://localhost/Volumes/Cafe%CC%81/A%2520.wav",
+                "/Volumes/Cafe\u{301}/A%20.wav", "/Volumes/Cafe\u{301}/A%20.wav"),
+            (r"/tmp/extra\slash.wav", "file://localhost/tmp/extra%5Cslash.wav",
+                r"/tmp/extra\slash.wav", r"/tmp/extra\slash.wav"),
+            ("folder/relative path.wav", "file:folder/relative%20path.wav",
+                "folder/relative path.wav", "folder/relative path.wav"),
+        ] {
+            assert_eq!(location(path), uri);
+            let expected = if cfg!(windows) { windows } else { unix };
+            assert_eq!(crate::importer::decode_location(uri), expected);
+        }
+    }
+
+    #[test]
+    fn imported_legacy_windows_location_is_repaired_on_reexport() {
+        let input = r#"<DJ_PLAYLISTS><COLLECTION Entries="1">
+          <TRACK TrackID="42" Location="file://localhostC%3A%5CMusic%5CA%20B.mp3" />
+          </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT" Count="1">
+          <NODE Name="ByLoc" Type="1" KeyType="1" Entries="1"><TRACK Key="file://localhost/C:/Music/A%20B.mp3"/>
+          </NODE></NODE></PLAYLISTS></DJ_PLAYLISTS>"#;
+        let lib = crate::importer::parse_rekordbox_xml(input).unwrap();
+        let t = &lib.tracks[0];
+        assert_eq!(lib.playlists[0].track_keys, [t.track.path.clone()]);
+        let line = track_line(&t.track, &t.extra);
+        assert!(line.contains("Location=\"file://localhost/C:/Music/A%20B.mp3\""), "{line}");
+    }
 }
 
 #[cfg(test)]

@@ -408,6 +408,37 @@ mod tests {
     }
 
     #[test]
+    fn hid_jog_bends_each_deck_and_expires_after_the_last_report() {
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let dev = mapped_device().unwrap();
+        hub.routing.lock().performance = true;
+        {
+            let mut snap = hub.snap.lock();
+            snap.count = 2;
+            snap.decks[0].loaded = true;
+            snap.decks[1].loaded = true;
+        }
+        for d in &hub.decks[..2] {
+            d.lock().playing = true;
+        }
+        let mut decoder = Decoder::default();
+        let mut report = [0; REPORT_SIZE];
+        report[0] = 1;
+        report[7] = 252;
+        report[8] = 4;
+        decoder.update(&report, |_| panic!("initial HID report must be quiet"));
+        report[7] = 4; // +8 across the byte wrap.
+        report[8] = 252; // -8 across the byte wrap.
+        decoder.update(&report, |packet| hub.input_message(&dev, packet, 8.0, 0, 0));
+        assert!(hub.decks[0].lock().bend > 0.0);
+        assert!(hub.decks[1].lock().bend < 0.0);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        hub.idle_jogs(&dev, deadline);
+        assert_eq!(hub.decks[0].lock().bend, 0.0);
+        assert_eq!(hub.decks[1].lock().bend, 0.0);
+    }
+
+    #[test]
     fn snapshots_are_quiet_and_both_decks_route_press_release_and_wrap() {
         let mut decoder = Decoder::default();
         let mut report = [0u8; REPORT_SIZE];

@@ -1391,9 +1391,16 @@ impl App {
         let Some(lib) = self.ext.sources[kind as usize % 2].lib.clone() else { return vec![] };
         if let Some(xml) = &lib.xml {
             let picked: Vec<&crate::importer::XmlTrack> = idx.iter().filter_map(|i| xml.tracks.get(*i)).collect();
-            let (ids, added) = self.import_xml_tracks(&picked);
-            self.toast(format!("{added} track(s) added to the collection"));
-            return ids;
+            return match self.import_xml_tracks(&picked) {
+                Ok((ids, added)) => {
+                    self.toast(format!("{added} track(s) added to the collection"));
+                    ids
+                }
+                Err(error) => {
+                    self.toast_err(format!("No XML tracks were imported: {error}"));
+                    vec![]
+                }
+            };
         }
         let mut have = vec![];
         let mut paths = vec![];
@@ -1422,10 +1429,17 @@ impl App {
         let all = lib.tracks_of(key);
         let mut to_import: Vec<PathBuf> = vec![];
         if let Some(xml) = &lib.xml {
-            let picked: Vec<&crate::importer::XmlTrack> = all.iter().filter_map(|i| xml.tracks.get(*i)).collect();
-            let (ids, _) = self.import_xml_tracks(&picked);
-            for (i, id) in all.iter().zip(ids) {
-                xml_ids.insert(*i, id);
+            let indexed: Vec<_> = all.iter().filter_map(|&i| xml.tracks.get(i).map(|track| (i, track))).collect();
+            let picked: Vec<_> = indexed.iter().map(|(_, track)| *track).collect();
+            let (ids, _) = match self.import_xml_tracks(&picked) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.toast_err(format!("No XML tracks were imported: {error}"));
+                    return None;
+                }
+            };
+            for ((index, _), id) in indexed.into_iter().zip(ids) {
+                xml_ids.insert(index, id);
             }
         } else {
             for i in &all {
@@ -1472,52 +1486,8 @@ impl App {
 
     /// Add rekordbox xml tracks to the collection with their grids and cues (existing tracks
     /// are left as they are). Returns each track's collection id, in order, and how many are new.
-    pub fn import_xml_tracks(&mut self, tracks: &[&crate::importer::XmlTrack]) -> (Vec<i64>, usize) {
-        let mut ids = vec![];
-        let mut added = 0;
-        let _ = self.db.conn.execute_batch("BEGIN");
-        for xt in tracks {
-            if let Some(id) = self.db.track_by_path(&xt.track.path) {
-                ids.push(id);
-                continue;
-            }
-            let mut t = xt.track.clone();
-            let real = crate::importer::read_track(Path::new(&t.path));
-            if real.sample_rate > 0 {
-                t.sample_rate = real.sample_rate;
-                t.bit_depth = real.bit_depth;
-                t.artwork = real.artwork;
-                if t.duration <= 0.0 {
-                    t.duration = real.duration;
-                }
-            }
-            if t.date_added.is_empty() {
-                t.date_added = real.date_added;
-            }
-            if t.date_created.is_empty() {
-                t.date_created = real.date_created;
-            }
-            let Ok(id) = self.db.insert_track(&t) else { continue };
-            added += 1;
-            if let Some(g) = &xt.grid {
-                crate::db::logged(self.db.save_grid(id, g), "save_grid");
-            }
-            if !xt.cues.is_empty() {
-                crate::db::logged(self.db.replace_cues(id, &xt.cues), "replace_cues");
-            }
-            let mut extra = xt.extra.clone();
-            extra.grid_fp = crate::importer::grid_fingerprint(&self.db.grid(id));
-            extra.cues_fp = crate::importer::cues_fingerprint(&self.db.cues(id).unwrap_or_default());
-            if xt.grid.is_none() {
-                extra.tempo.clear();
-            }
-            if xt.cues.is_empty() {
-                extra.marks.clear();
-            }
-            crate::db::logged(self.db.set_xml_extra(id, &extra), "set_xml_extra");
-            ids.push(id);
-        }
-        crate::db::logged(self.db.conn.execute_batch("COMMIT"), "commit");
+    fn import_xml_tracks(&mut self, tracks: &[&crate::importer::XmlTrack]) -> Result<(Vec<i64>, usize)> {
+        let (ids, added) = import_xml_tracks_db(&self.db, tracks)?;
         if added > 0 {
             self.reload_all();
             if self.prefs.auto_analysis {
@@ -1525,7 +1495,7 @@ impl App {
                 self.analyze(&todo, false);
             }
         }
-        (ids, added)
+        Ok((ids, added))
     }
 
     /// "Get Info from iTunes": copy the iTunes library's title, artist, album, genre, composer,
@@ -1988,12 +1958,95 @@ pub fn shot_view(app: &mut App, name: &str) {
     }
 }
 
+/// Prepare disk-backed metadata before entering the write transaction. The
+/// second lookup inside it preserves existing tracks if another writer added one.
+fn import_xml_tracks_db(db: &Db, tracks: &[&crate::importer::XmlTrack]) -> Result<(Vec<i64>, usize)> {
+    let mut prepared = Vec::with_capacity(tracks.len());
+    for xt in tracks {
+        let track = if db.track_by_path_checked(&xt.track.path)?.is_some() {
+            None
+        } else {
+            let mut t = xt.track.clone();
+            let real = crate::importer::read_track(Path::new(&t.path));
+            if real.sample_rate > 0 {
+                t.sample_rate = real.sample_rate;
+                t.bit_depth = real.bit_depth;
+                t.artwork = real.artwork;
+                if t.duration <= 0.0 {
+                    t.duration = real.duration;
+                }
+            }
+            if t.date_added.is_empty() { t.date_added = real.date_added; }
+            if t.date_created.is_empty() { t.date_created = real.date_created; }
+            Some(t)
+        };
+        prepared.push((xt, track));
+    }
+    let tx = db.conn.unchecked_transaction()?;
+    let mut ids = Vec::with_capacity(tracks.len());
+    let mut added = 0;
+    for (xt, prepared_track) in prepared {
+        if let Some(id) = db.track_by_path_checked(&xt.track.path)? {
+            ids.push(id);
+            continue;
+        }
+        let t = prepared_track.as_ref().ok_or_else(|| anyhow::anyhow!("The collection changed during import. Try again."))?;
+        let id = db.insert_track(t)?;
+        if let Some(grid) = &xt.grid {
+            db.save_grid(id, grid)?;
+        }
+        if !xt.cues.is_empty() {
+            db.replace_cues(id, &xt.cues)?;
+        }
+        let mut extra = xt.extra.clone();
+        extra.grid_fp = crate::importer::grid_fingerprint(&db.grid_checked(id)?);
+        extra.cues_fp = crate::importer::cues_fingerprint(&db.cues(id)?);
+        if xt.grid.is_none() { extra.tempo.clear(); }
+        if xt.cues.is_empty() { extra.marks.clear(); }
+        db.set_xml_extra(id, &extra)?;
+        ids.push(id);
+        added += 1;
+    }
+    tx.commit()?;
+    Ok((ids, added))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn track(bpm: f64, key: i32, rating: u8, color: u8) -> Track {
         Track { bpm, key, rating, color, ..Default::default() }
+    }
+
+    #[test]
+    fn source_xml_import_rolls_back_whole_selection_on_grid_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let before = db.insert_track(&Track { path: "/existing.wav".into(), title: "Keep me".into(), ..Default::default() })?;
+        let xml_track = |path: &str, grid| crate::importer::XmlTrack {
+            xml_id: path.into(),
+            track: Track { path: path.into(), ..Default::default() },
+            grid,
+            cues: vec![],
+            extra: Default::default(),
+        };
+        let existing = xml_track("/existing.wav", None);
+        let first = xml_track("/first-new.wav", None);
+        let second = xml_track("/second-new.wav", Some(crate::model::BeatGrid::default()));
+        db.conn.execute_batch("CREATE TEMP TRIGGER fail_grid BEFORE INSERT ON grids
+            BEGIN SELECT RAISE(ABORT, 'grid failed'); END;")?;
+        assert!(import_xml_tracks_db(&db, &[&existing, &first, &second]).is_err());
+        assert_eq!(db.track_by_path(&first.track.path), None);
+        assert_eq!(db.track_by_path(&second.track.path), None);
+        assert_eq!(db.track(before).unwrap().title, "Keep me");
+        assert!(db.conn.is_autocommit());
+        db.conn.execute_batch("DROP TRIGGER fail_grid")?;
+        let (ids, added) = import_xml_tracks_db(&db, &[&existing, &first, &first, &second])?;
+        assert_eq!(added, 2);
+        assert_eq!(ids, vec![before, db.track_by_path(&first.track.path).unwrap(), db.track_by_path(&first.track.path).unwrap(), db.track_by_path(&second.track.path).unwrap()]);
+        assert!(db.grid_checked(ids[3])?.is_some());
+        Ok(())
     }
 
     #[test]

@@ -182,7 +182,7 @@ fn slot_letter(i: usize) -> char {
 /// The bank list window and its confirmation; called once per frame.
 pub fn windows(app: &mut App, ctx: &Context) {
     if let Some(id) = app.device_ui.banks.confirm_delete {
-        egui::Window::new("Delete Hot Cue Bank List").collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Delete Hot Cue Bank List").collapsible(false).resizable(true).scroll([true, true]).show(ctx, |ui| {
             ui.label("Are you sure you want to delete this hot cue bank list?");
             ui.horizontal(|ui| {
                 if ui.button("Yes").clicked() {

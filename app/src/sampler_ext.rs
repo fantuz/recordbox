@@ -267,9 +267,7 @@ impl App {
         match (clip, wave) {
             (Some(mut c), Some(w)) => {
                 c.mute = false;
-                if let Some(e) = sampler::SAMPLER.lock().as_mut() {
-                    e.set_clip(to % PADS, to / PADS, Some(c));
-                }
+                drop(sampler::replace_live_clip(to % PADS, to / PADS, Some(c)));
                 self.px.sampler.put_wave(to, w);
             }
             // (Still being read when it was moved: read it again for the new slot.)

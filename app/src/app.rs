@@ -460,6 +460,8 @@ pub struct Prefs {
     pub cue_markers_on_preview: bool,
     /// View > Color: Half Waveform (upper half only) instead of Full Waveform (mirrored).
     pub wave_half: bool,
+    /// View > Waveform: drawing density only, independent of the audio and beatgrid.
+    pub wave_render_detail: crate::ui_player::WaveRenderDetail,
     /// View > Color > Customize Color Comments: names of the 8 track colours (Pink..Purple).
     pub color_names: [String; 8],
     /// Select the earlier recordbox estimator for both Normal and Dynamic analysis.
@@ -1216,6 +1218,7 @@ impl Default for Prefs {
             mytag_to_comments: false,
             cue_markers_on_preview: true,
             wave_half: false,
+            wave_render_detail: Default::default(),
             color_names: crate::prefs_ext::default_color_names(),
             use_recordbox_estimator: false,
             refine_beatgrid_transients: false,
@@ -1864,6 +1867,12 @@ impl Drop for CappedRedrawTimer {
     }
 }
 
+struct AudioRecovery {
+    next_try: Instant,
+    probe: Option<(Option<String>, crossbeam_channel::Receiver<Option<cpal::Device>>)>,
+    paused: bool,
+}
+
 pub struct App {
     pub deck_options: crate::DeckOptions,
     pub db: Db,
@@ -1985,7 +1994,8 @@ pub struct App {
     /// number of tracks asked for.
     pub key_job: Option<(Receiver<(i64, i32)>, usize, usize)>,
     /// Last attempt to reopen a lost audio device, and whether the loss was reported.
-    pub audio_retry: Option<(Instant, bool)>,
+    audio_retry: Option<AudioRecovery>,
+    audio_panics_seen: u64,
     /// Folder scan for Relocate Missing Files: file names (folded) to paths.
     pub relocate_rx: Option<RelocationSearch>,
     /// Tracks whose key was asked for with Analyze Key (their next result replaces the key).
@@ -2261,6 +2271,7 @@ impl App {
             grid_requested: HashMap::new(),
             relocate_rx: None,
             audio_retry: None,
+            audio_panics_seen: crate::audio::AUDIO_PANICS.load(std::sync::atomic::Ordering::Relaxed),
             dialogs: Dialogs::default(),
             toasts: vec![],
             drag: None,
@@ -3438,42 +3449,108 @@ impl App {
         }
     }
 
-/// The audio device went away (unplugged, switched off): stop, say so once, and try to
-    /// reopen the chosen output (else the default) every two seconds until it works.
+    /// On real loss pause the whole set and reconnect only to the configured route.
+    /// Format invalidations also reopen that route, preserving transport if available.
     pub fn poll_audio_device(&mut self) {
-        if !self.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        use std::time::Duration;
+        let panics = crate::audio::AUDIO_PANICS.load(Relaxed);
+        if panics != self.audio_panics_seen {
+            if self.audio_panics_seen == 0 {
+                self.toast_err("Audio briefly stopped after an internal error. FX have been bypassed; save your work and restart Recordbox.");
+                crate::applog::warn("Output callback panicked; the failed buffer was silenced and FX bypassed.");
+            }
+            self.audio_panics_seen = panics;
+        }
+        if !self.player.lost.load(Acquire) {
             self.audio_retry = None;
             return;
         }
-        // The device changed its format under the stream (a sample-rate change, an ASIO driver
-        // reset) but is still there: the chosen output opens again first (#61).
-        if self.player.invalidated.swap(false, std::sync::atomic::Ordering::Relaxed)
-            && self.player.switch_device(self.prefs.audio_device.as_deref()).is_ok() {
-            self.audio_retry = None;
-            self.toast("Audio output restarted after the device changed its format.");
-            return;
+        if self.audio_retry.is_none() {
+            let invalidated = self.player.invalidated.swap(false, Relaxed);
+            self.player.retire_lost_output();
+            self.audio_retry = Some(AudioRecovery { next_try: Instant::now(), probe: None, paused: !invalidated });
+            if !invalidated {
+                self.pause_for_output_loss();
+                self.toast_err("Audio output disconnected. Playback paused; waiting for the selected output.");
+            }
         }
-        let (last, told) = self.audio_retry.unwrap_or((Instant::now() - std::time::Duration::from_secs(10), false));
-        if !told {
-            self.player.state.lock().playing = false;
-            self.toast_err("The audio output stopped working (device disconnected?). recordbox will reconnect when it is available.");
+
+        let route = self.prefs.audio_device.clone();
+        let Some(recovery) = self.audio_retry.as_mut() else { return };
+        let mut candidate = None;
+        let mut missing = false;
+        if let Some((selection, result)) = &recovery.probe {
+            match result.try_recv() {
+                Ok(output) => {
+                    if selection == &route {
+                        candidate = output;
+                        missing = candidate.is_none();
+                    }
+                    recovery.probe = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    missing = true;
+                    recovery.probe = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
         }
-        if last.elapsed() >= std::time::Duration::from_secs(2) {
-            // The system's default output: opening it needs no device search (which can block),
-            // so this never stalls the window. A chosen device is used again from the next launch
-            // or by picking it in Preferences > Audio.
-            match self.player.switch_device(None) {
+        if let Some(device) = candidate {
+            let paused = recovery.paused;
+            if paused {
+                // A player or sampler action may have been queued during the outage.
+                self.pause_for_output_loss();
+            }
+            match self.player.open_resolved_output(device, false) {
                 Ok(()) => {
                     self.audio_retry = None;
-                    self.toast("Audio output reconnected (system default output).");
+                    self.toast(if paused {
+                        "Selected audio output reconnected. Press Play to resume."
+                    } else {
+                        "Audio output restarted after the device changed its format."
+                    });
                     return;
                 }
-                Err(_) => self.audio_retry = Some((Instant::now(), true)),
+                Err(error) => {
+                    crate::applog::try_info(format!("selected audio output has not reopened: {error}"));
+                    missing = true;
+                }
             }
-        } else {
-            self.audio_retry = Some((last, true));
         }
-        self.ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        let Some(recovery) = self.audio_retry.as_mut() else { return };
+        if missing && !recovery.paused {
+            recovery.paused = true;
+            self.pause_for_output_loss();
+            self.toast_err("The selected audio output did not reopen. Playback paused.");
+        }
+        let Some(recovery) = self.audio_retry.as_mut() else { return };
+        if recovery.probe.is_none() && Instant::now() >= recovery.next_try {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let want = route.clone();
+            recovery.next_try = Instant::now() + Duration::from_secs(2);
+            if std::thread::Builder::new().name("audio-output-probe".into()).spawn(move || {
+                let _ = tx.send(crate::audio::Player::recovery_device(want.as_deref()));
+            }).is_ok() {
+                recovery.probe = Some((route, rx));
+            }
+        }
+        self.ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn pause_for_output_loss(&mut self) {
+        if self.automix_processing() { self.automix_finish(); }
+        if self.mixx.mpl.any_linked() {
+            crate::mpl::finish_for(self, "Mix Point Link stopped because the audio output was disconnected.");
+        }
+        self.player.pause_after_output_loss();
+        {
+            let mut edit = crate::edit_audio::EDIT.lock();
+            edit.main.playing = false;
+            for voice in &mut edit.pals { voice.playing = false; }
+        }
+        if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
+        self.rec_output_lost();
     }
 
     pub fn poll_vocal(&mut self) {
@@ -3599,13 +3676,7 @@ impl App {
             // library, once per frame of a long import (#65).
             self.append_tracks(&inserted);
             if let Some(pl) = self.import_to_playlist {
-                let mut cur = self.db.playlist_tracks(pl).unwrap_or_default();
-                for a in &added {
-                    if !cur.contains(a) {
-                        cur.push(*a);
-                    }
-                }
-                crate::db::logged(self.db.set_playlist_tracks(pl, &cur), "set_playlist_tracks");
+                crate::db::logged(self.db.append_missing_playlist_tracks(pl, &added), "append_missing_playlist_tracks");
                 self.reload_playlists();
             }
             if self.prefs.auto_analysis {
@@ -4800,6 +4871,7 @@ impl App {
             s.loop_range = None;
             s.search = 0.0;
             s.gain = gain;
+            s.reset_live_pitch();
             (old_pos, old_gain, s.audio.take(), s.metronome.take())
         };
         drop((previous_audio, previous_metronome));
@@ -5713,7 +5785,9 @@ impl App {
             NodeKind::Playlist => "Untitled Playlist",
         };
         let smart = if kind == NodeKind::Smart { Some(SmartRule::default()) } else { None };
-        let id = self.db.create_node(parent, name, kind.clone(), smart.as_ref()).unwrap_or(0);
+        let Some(id) = crate::db::logged(self.db.create_node(parent, name, kind.clone(), smart.as_ref()), "create_playlist_node") else {
+            return 0;
+        };
         self.reload_playlists();
         if parent > 0 {
             self.expanded.insert(parent);

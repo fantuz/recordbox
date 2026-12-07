@@ -358,9 +358,36 @@ build_archive.main()
     def test_mixxx_profile_notices_ship_in_every_archive(self):
         mixxx = self.source / "app/src/midi/profiles/mixxx"; mixxx.mkdir(parents=True)
         (mixxx / "NOTICE.md").write_text("Mixxx attributions fixture\n"); (mixxx / "GPL-2.0.txt").write_text("GPL fixture\n")
-        bundle = Path(self.build()["bundle"]) / "Contents/Resources/runtime-notices/Mixxx-controller-profiles"
-        self.assertEqual((bundle / "NOTICE.md").read_text(), "Mixxx attributions fixture\n")
-        self.assertEqual((bundle / "GPL-2.0.txt").read_text(), "GPL fixture\n")
+        mapping = b"@file,1,fixture\r\n# separate data fixture\r\n"
+        (mixxx / "fixture.csv").write_bytes(mapping)
+        result = self.build()
+        root = Path(result["bundle"])
+        resources = root / "Contents/Resources"
+        notices = resources / "runtime-notices/Mixxx-controller-profiles"
+        data = resources / "controller-profiles/mixxx"
+        for name in ("NOTICE.md", "GPL-2.0.txt"):
+            self.assertEqual((notices / name).read_bytes(), (mixxx / name).read_bytes())
+            self.assertEqual((data / name).read_bytes(), (mixxx / name).read_bytes())
+        self.assertEqual((data / "fixture.csv").read_bytes(), mapping)
+        self.assertNotIn(mapping, (root / "Contents/MacOS/recordbox").read_bytes())
+        indexed = {f["path"] for f in result["manifest"]["files"]}
+        self.assertIn("Contents/Resources/controller-profiles/mixxx/fixture.csv", indexed)
+        self.output = self.root / "embedded"
+        self.binary.write_bytes(self.binary.read_bytes() + mapping)
+        with self.assertRaisesRegex(package.PackageError, "compiled-in Mixxx profile"):
+            self.build()
+        (mixxx / "NOTICE.md").unlink()
+        with self.assertRaisesRegex(package.PackageError, "attribution and licence files"):
+            self.build()
+
+    def test_archive_carries_project_and_third_party_licence_guide(self):
+        docs = self.source / "docs"; docs.mkdir()
+        guide = docs / "LICENSING-AND-CREDITS.md"
+        guide.write_text("Licence scope and credits fixture\n", encoding="utf-8")
+        result = self.build()
+        path = Path(result["bundle"]) / "Contents/Resources"
+        self.assertEqual((path / guide.name).read_bytes(), guide.read_bytes())
+        self.assertTrue((path / "LICENSE.txt").is_file())
 
     def test_linux_tar_launcher_modes_runtime_and_abi(self):
         library = self.root / "libcustom.so.1"; library.write_bytes(b"custom native library")

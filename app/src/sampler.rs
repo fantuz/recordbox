@@ -189,6 +189,16 @@ fn default_click() -> Decoded {
 
 pub static SAMPLER: Mutex<Option<Box<Engine>>> = Mutex::new(None);
 
+/// Pass ownership of a displaced clip back to the caller after releasing the
+/// callback's mutex. In an absent engine the input clip is returned instead.
+pub fn replace_live_clip(pad: usize, bank: usize, clip: Option<Clip>) -> Option<Clip> {
+    let mut engine = SAMPLER.lock();
+    match engine.as_mut() {
+        Some(e) => e.replace_clip(pad, bank, clip),
+        None => clip,
+    }
+}
+
 /// The sampler's beat clock at the start of the next buffer (f64 bits). The decks' BEAT SYNC
 /// reads it while the sampler is the sync master.
 pub static CLOCK_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -306,8 +316,26 @@ impl Engine {
         }
     }
 
+    /// Abort sound and pending launches after a device loss without discarding any clips.
+    pub(crate) fn stop_for_output_loss(&mut self) {
+        self.seq.stop();
+        for v in &mut self.voices {
+            v.playing = false;
+            v.pending = None;
+            v.restart = None;
+            v.nsched = 0;
+        }
+        self.click_pos = None;
+        self.nclick = 0;
+        self.sounding = false;
+    }
+
     /// Put a clip in a slot (or take it out); whatever the slot was playing stops at once.
-    pub fn set_clip(&mut self, pad: usize, bank: usize, clip: Option<Clip>) {
+    fn set_clip(&mut self, pad: usize, bank: usize, clip: Option<Clip>) {
+        drop(self.replace_clip(pad, bank, clip));
+    }
+
+    fn replace_clip(&mut self, pad: usize, bank: usize, clip: Option<Clip>) -> Option<Clip> {
         let v = &mut self.voices[pad % PADS];
         if v.bank == bank % BANKS {
             v.playing = false;
@@ -316,7 +344,7 @@ impl Engine {
         if matches!(v.pending, Some((b, _, _)) if b == bank % BANKS) {
             v.pending = None;
         }
-        v.clips[bank % BANKS] = clip;
+        std::mem::replace(&mut v.clips[bank % BANKS], clip)
     }
 
     pub fn clip_mut(&mut self, pad: usize, bank: usize) -> Option<&mut Clip> {
@@ -591,6 +619,22 @@ mod tests {
         let mut out = vec![0.0; frames * 2];
         e.process(&mut out, &mut [], 44100);
         out
+    }
+
+    #[test]
+    fn swapping_clips_stops_the_old_voice_and_returns_its_last_audio_reference() {
+        let mut engine = Engine::new();
+        let old = clip(1000, MODE_LOOP);
+        let weak = Arc::downgrade(&old.audio);
+        assert!(engine.replace_clip(0, 0, Some(old)).is_none());
+        engine.launch(0, 0, 1.0);
+        assert!(engine.slot_state(0, 0).0);
+        let retired = engine.replace_clip(0, 0, Some(clip(2000, 0))).unwrap();
+        assert!(!engine.slot_state(0, 0).0);
+        assert_eq!(engine.clip(0, 0).unwrap().audio.raw_frames, 2000);
+        assert_eq!(weak.strong_count(), 1);
+        drop(retired);
+        assert_eq!(weak.strong_count(), 0);
     }
 
     #[test]

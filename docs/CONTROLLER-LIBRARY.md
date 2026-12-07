@@ -1,15 +1,25 @@
 # Built-in controller library
 
-This library lists 87 profiles and templates, separate from the hand-made profiles below.
+The source manifest lists 87 entries (76 device profiles and 11 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
 Use a built-in test profile**). MIDI Learn changes are saved on top, as for any mapping.
 
 Profiles converted from Mixxx cover buttons, faders, knobs, browsing and the lamps Mixxx drives
-directly. Jog wheels and controls that Mixxx drives from JavaScript are not converted; map them
-with MIDI Learn. They are GPL-2.0-or-later: see
-[the notice](../app/src/midi/profiles/mixxx/NOTICE.md). Hand-made profiles (DDJ-200, DDJ-400,
+directly. Five profiles also include source-checked jog bindings. Other script-only controls
+are not translated automatically. See [Jog wheels](CONTROLLER-JOGS.md) for the supported
+MIDI Learn formats and how to test HID and direct USB separately. These profiles are GPL-2.0-or-later: see
+[the notice](../app/src/midi/profiles/mixxx/NOTICE.md). These CSVs are separate runtime data
+under `controller-profiles/mixxx` in the package (under `Contents/Resources` on macOS).
+They are not compiled into the executable or fetched automatically. Remove that folder
+from an unsigned application layout to disable those presets, or omit the optional
+files when building from source. Do not change a sealed macOS application bundle:
+editing its resources invalidates its signature. For a standalone source build,
+set `RECORDBOX_MIXXX_PROFILES` to the absolute path of the Mixxx CSV folder before launch.
+MIDI Learn, imported maps, and Recordbox-authored presets work without the Mixxx data.
+
+Hand-made profiles (DDJ-200, DDJ-400,
 DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in
 [Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).
 
@@ -32,7 +42,7 @@ Use **CC mode**, not a DAW mode. In KORG KONTROL Editor, confirm channel 1 and t
 assignments below. Buttons must send 127 on press and 0 on release (Momentary mode).
 Keep your existing scene backed up if you change it. This layout sends no LED messages.
 See the [Korg parameter guide](https://cdn.korg.com/us/support/download/files/c8d0cd6808e12d3672845cadcdbbfe9b.pdf)
-for the mode and editor settings. Apply **Korg nanoKONTROL2** only to its selected MIDI connection.
+for the mode and editor settings. Apply **Korg nanoKONTROL2 · Recordbox** only to its selected MIDI connection. The separate **nanoKONTROL · Mixxx** template targets the older model.
 
 | Surface | MIDI CC (decimal) | Recordbox function |
 | --- | --- | --- |
@@ -51,7 +61,7 @@ on a deck implicitly. Use Stop template before using MIDI Learn to make your own
 Use the **MIDI** interface, not its DAW port. On the surface, hold **Session** to open
 Setup, then press the bottom Scene Launch button for **Programmer mode**. See the
 [Novation programmer's guide](https://downloads.novationmusic.com/novation/launchpad-mk3/launchpad-mini-mk3-0).
-Choose **Novation Launchpad Mini MK3** in the template menu for that connection.
+Choose **Novation Launchpad Mini MK3 · Recordbox** in the template menu for that connection.
 
 | 8×8 grid rows from the top | Recordbox function, left to right |
 | --- | --- |

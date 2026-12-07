@@ -10,6 +10,27 @@ use std::path::{Path, PathBuf};
 mod track_ids;
 pub(crate) use track_ids::visit_derived_links;
 
+/// A reversible edit even when the caller already has a transaction. rusqlite's
+/// savepoint constructor needs `&mut Connection`; UI helpers share `&Db`, so this
+/// uses a private SQL name and the same rollback-on-drop contract.
+pub(crate) fn atomic_edit<T, E>(conn: &Connection, edit: impl FnOnce() -> std::result::Result<T, E>) -> std::result::Result<T, E>
+where E: From<rusqlite::Error> {
+    struct Rollback<'a>(Option<&'a Connection>);
+    impl Drop for Rollback<'_> {
+        fn drop(&mut self) {
+            if let Some(conn) = self.0 {
+                let _ = conn.execute_batch("ROLLBACK TO recordbox_atomic_edit; RELEASE recordbox_atomic_edit;");
+            }
+        }
+    }
+    conn.execute_batch("SAVEPOINT recordbox_atomic_edit;")?;
+    let mut rollback = Rollback(Some(conn));
+    let result = edit()?;
+    conn.execute_batch("RELEASE recordbox_atomic_edit;")?;
+    rollback.0 = None;
+    Ok(result)
+}
+
 fn data_locations() -> (PathBuf, Option<PathBuf>) {
     if let Ok(d) = std::env::var("PREPDECK_DATA") {
         return (PathBuf::from(d), None);
@@ -373,9 +394,12 @@ impl Db {
             CREATE TABLE IF NOT EXISTS playlist_tracks(playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS pt_pl ON playlist_tracks(playlist_id, seq);
+            CREATE INDEX IF NOT EXISTS pt_track ON playlist_tracks(track_id);
+            CREATE INDEX IF NOT EXISTS pt_membership ON playlist_tracks(playlist_id, track_id);
             CREATE TABLE IF NOT EXISTS mytags(id INTEGER PRIMARY KEY, parent INTEGER NOT NULL, name TEXT NOT NULL, seq INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS track_tags(track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
                 tag_id INTEGER NOT NULL REFERENCES mytags(id) ON DELETE CASCADE, PRIMARY KEY(track_id, tag_id));
+            CREATE INDEX IF NOT EXISTS tt_tag ON track_tags(tag_id);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS match_enrichment(
                 track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
@@ -400,9 +424,11 @@ impl Db {
             CREATE TABLE IF NOT EXISTS history_entries(id INTEGER PRIMARY KEY, history_id INTEGER NOT NULL REFERENCES histories(id) ON DELETE CASCADE,
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, played_at INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS he_hist ON history_entries(history_id, id);
+            CREATE INDEX IF NOT EXISTS he_track ON history_entries(track_id);
             CREATE TABLE IF NOT EXISTS tag_list(track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS track_matches(a INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-                b INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, PRIMARY KEY(a, b));",
+                b INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, PRIMARY KEY(a, b));
+            CREATE INDEX IF NOT EXISTS tm_b ON track_matches(b);",
         )?;
         // Columns added after the first release, and the version stamp, in one transaction:
         // an interrupted upgrade leaves the library as it was (a backup was taken above).
@@ -922,14 +948,16 @@ impl Db {
         Ok((before, after))
     }
     pub fn replace_cues(&self, track: i64, cues: &[Cue]) -> Result<()> {
-        self.conn.execute("DELETE FROM cues WHERE track_id=?1", [track])?;
-        for c in cues {
-            let mut c = c.clone();
-            c.id = 0;
-            c.track_id = track;
-            self.save_cue(&c)?;
-        }
-        Ok(())
+        atomic_edit(&self.conn, || {
+            self.conn.execute("DELETE FROM cues WHERE track_id=?1", [track])?;
+            for c in cues {
+                let mut c = c.clone();
+                c.id = 0;
+                c.track_id = track;
+                self.save_cue(&c)?;
+            }
+            Ok(())
+        })
     }
 
     /// Undo/Redo needs the inverse edit and the new row IDs from the same committed write.
@@ -1106,13 +1134,16 @@ impl Db {
         Ok(())
     }
     pub fn delete_node(&self, id: i64) -> Result<()> {
+        atomic_edit(&self.conn, || self.delete_node_recursive(id))
+    }
+    fn delete_node_recursive(&self, id: i64) -> Result<()> {
         let kids: Vec<i64> = {
             let mut st = self.conn.prepare("SELECT id FROM playlists WHERE parent=?1")?;
             let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             v
         };
         for k in kids {
-            self.delete_node(k)?;
+            self.delete_node_recursive(k)?;
         }
         self.conn.execute("DELETE FROM playlists WHERE id=?1", [id])?;
         Ok(())
@@ -1138,6 +1169,19 @@ impl Db {
         }
         Ok(())
     }
+    /// Imports append missing tracks without replacing or reordering existing entries.
+    pub(crate) fn append_missing_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
+        atomic_edit(&self.conn, || {
+            let mut insert = self.conn.prepare_cached(
+                "INSERT INTO playlist_tracks(playlist_id,track_id,seq)
+                 SELECT ?1,?2,COALESCE((SELECT MAX(seq) FROM playlist_tracks WHERE playlist_id=?1),-1)+1
+                 WHERE NOT EXISTS (SELECT 1 FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2)"
+            )?;
+            for track in tracks { insert.execute(params![id, track])?; }
+            Ok(())
+        })
+    }
+
     pub fn playlist_counts(&self) -> Result<std::collections::HashMap<i64, usize>> {
         let mut st = self.conn.prepare("SELECT playlist_id, COUNT(*) FROM playlist_tracks GROUP BY playlist_id")?;
         let mut m = std::collections::HashMap::new();
@@ -1170,9 +1214,11 @@ impl Db {
         Ok(())
     }
     pub fn delete_mytag(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM mytags WHERE parent=?1", [id])?;
-        self.conn.execute("DELETE FROM mytags WHERE id=?1", [id])?;
-        Ok(())
+        atomic_edit(&self.conn, || {
+            self.conn.execute("DELETE FROM mytags WHERE parent=?1", [id])?;
+            self.conn.execute("DELETE FROM mytags WHERE id=?1", [id])?;
+            Ok(())
+        })
     }
     pub fn track_tags(&self) -> Result<std::collections::HashMap<i64, std::collections::HashSet<i64>>> {
         let mut st = self.conn.prepare("SELECT track_id, tag_id FROM track_tags")?;
@@ -1343,6 +1389,86 @@ mod schema_tests {
         let back = db.track(t.id).unwrap();
         assert_eq!((back.key_label(false), back.key_text.as_str()), ("Fm".to_string(), ""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_cues_rolls_back_on_second_failed_insert_even_inside_a_transaction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let track_id = db.insert_track(&Track { path: "/atomic-cues.wav".into(), ..Default::default() })?;
+        let cue = |slot| Cue { id: 0, track_id, kind: CueKind::Hot, slot, start: f64::from(slot),
+            end: None, color: 0, comment: String::new(), active_loop: false };
+        let original = db.save_cue(&cue(4))?;
+        db.conn.execute_batch("CREATE TEMP TRIGGER fail_cue BEFORE INSERT ON cues WHEN NEW.slot = 2
+            BEGIN SELECT RAISE(ABORT, 'second cue failed'); END;")?;
+        for nested in [false, true] {
+            let tx = nested.then(|| db.conn.unchecked_transaction()).transpose()?;
+            if nested { db.conn.execute("INSERT INTO settings(key,value) VALUES('unrelated','retained')", [])?; }
+            assert!(db.replace_cues(track_id, &[cue(1), cue(2)]).is_err());
+            let remaining = db.cues(track_id)?;
+            assert_eq!(remaining.len(), 1);
+            assert_eq!((remaining[0].id, remaining[0].slot), (original, 4));
+            if let Some(tx) = tx { tx.commit()?; }
+            assert!(db.conn.is_autocommit());
+        }
+        assert_eq!(db.conn.query_row("SELECT value FROM settings WHERE key='unrelated'", [], |row| row.get::<_, String>(0))?, "retained");
+        Ok(())
+    }
+
+    #[test]
+    fn playlist_and_tag_delete_errors_keep_their_children() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let folder = db.create_node(0, "Folder", NodeKind::Folder, None)?;
+        let child = db.create_node(folder, "Child", NodeKind::Playlist, None)?;
+        let tag = db.add_mytag(0, "Tag")?;
+        let tag_child = db.add_mytag(tag, "Tag child")?;
+        db.conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_folder BEFORE DELETE ON playlists WHEN OLD.id={folder}
+             BEGIN SELECT RAISE(ABORT, 'parent delete failed'); END;
+             CREATE TEMP TRIGGER fail_tag BEFORE DELETE ON mytags WHEN OLD.id={tag}
+             BEGIN SELECT RAISE(ABORT, 'parent delete failed'); END;"
+        ))?;
+        assert!(db.delete_node(folder).is_err());
+        assert!(db.delete_mytag(tag).is_err());
+        for (table, id) in [("playlists", child), ("mytags", tag_child)] {
+            assert_eq!(db.conn.query_row(&format!("SELECT count(*) FROM {table} WHERE id=?1"), [id], |row| row.get::<_, i64>(0))?, 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn imported_tracks_append_in_order_without_rewriting_or_partly_committing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let playlist = db.create_node(0, "Import here", NodeKind::Playlist, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one.mp3'),(2,'two.mp3'),(3,'three.mp3'),(4,'four.mp3');
+            CREATE TEMP TRIGGER no_playlist_rewrite BEFORE DELETE ON playlist_tracks
+            BEGIN SELECT RAISE(ABORT, 'retain original membership'); END;")?;
+        db.set_playlist_tracks(playlist, &[2, 2, 1])?;
+        db.append_missing_playlist_tracks(playlist, &[1, 3, 3, 2])?;
+        assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
+        assert!(db.append_missing_playlist_tracks(playlist, &[4, 999]).is_err());
+        assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_existing_library_restores_additive_reverse_lookup_indexes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let db = Db::open(&path)?;
+        db.conn.execute_batch("DROP INDEX pt_track; DROP INDEX tt_tag; DROP INDEX he_track; DROP INDEX tm_b;")?;
+        drop(db);
+        let db = Db::open(&path)?;
+        for (table, column, index) in [
+            ("playlist_tracks", "track_id", "pt_track"), ("track_tags", "tag_id", "tt_tag"),
+            ("history_entries", "track_id", "he_track"), ("track_matches", "b", "tm_b"),
+        ] {
+            let plan = db.conn.query_row(&format!("EXPLAIN QUERY PLAN SELECT * FROM {table} WHERE {column}=42"), [], |row| row.get::<_, String>(3))?;
+            assert!(plan.contains(index), "{plan}");
+        }
+        Ok(())
     }
 
     #[test]

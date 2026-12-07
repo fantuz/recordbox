@@ -1,5 +1,5 @@
-//! Decode visible track-list covers off the UI thread. Limit queued files, decoded
-//! results, resident textures and the number of uploads in one viewport pass.
+//! Decode visible deck and library covers off the UI thread, sharing each path
+//! across views. Bound pending files, results, textures and uploads per pass.
 use crate::app::App;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, ViewportId};
@@ -143,6 +143,43 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| cache.finish(ctx));
         assert!(cache.pending.is_empty());
         assert!(cache.textures.contains_key("edited"));
+    }
+
+    #[test]
+    fn full_queue_retries_on_completion_and_views_share_the_resident_cover() {
+        let ctx = Context::default();
+        let (tx, requests) = bounded(1);
+        let (done, rx) = bounded(1);
+        let mut cache = Cache::default();
+        assert!(cache.worker.set(Some(Worker { jobs: tx, results: rx })).is_ok());
+
+        let _ = ctx.run(Default::default(), |ctx| {
+            // Track list has filled the queue; a newly loaded deck must not wait for it.
+            assert!(cache.lookup(ctx, "library").is_none());
+            assert!(cache.lookup(ctx, "deck").is_none());
+        });
+        assert!(!cache.pending.contains_key("deck"));
+        let library = requests.try_recv().unwrap();
+        assert!(done.try_send((library, None)).is_ok());
+
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(cache.lookup(ctx, "deck").is_none());
+            assert!(cache.lookup(ctx, "deck").is_none(), "the same cover can appear in two views");
+        });
+        let deck = requests.try_recv().unwrap();
+        assert_eq!(deck.path, "deck");
+        assert!(requests.is_empty(), "only one worker job for the shared path");
+        let pixels = ColorImage::from_rgba_unmultiplied([1, 1], &[255, 128, 0, 255]);
+        assert!(done.try_send((deck, Some(pixels))).is_ok());
+
+        let _ = ctx.run(Default::default(), |ctx| {
+            let deck = cache.lookup(ctx, "deck").expect("completed cover");
+            let row = cache.lookup(ctx, "deck").expect("cached cover");
+            assert_eq!(deck.id(), row.id());
+            assert!(cache.lookup(ctx, "library").is_none(), "missing image is cached");
+        });
+        assert!(requests.is_empty());
+        assert!(cache.pending.is_empty());
     }
 
     #[test]

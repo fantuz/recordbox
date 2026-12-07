@@ -526,7 +526,8 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         staging = Path(temporary); bundle = staging / bundle_name; bundle.mkdir()
         resources = bundle / "Contents/Resources" if platform == "macos" else bundle
         executable = MACOS_ENTRYPOINT if platform == "macos" else "recordbox.exe" if platform == "windows" else "bin/recordbox"
-        write_file(bundle / executable, binary.read_bytes(), 0o755)
+        executable_bytes = binary.read_bytes()
+        write_file(bundle / executable, executable_bytes, 0o755)
         if platform == "macos":
             numeric_version = version.split("-", 1)[0].split("+", 1)[0]
             plist = {"CFBundleName": "Recordbox", "CFBundleDisplayName": "Recordbox", "CFBundleIdentifier": "io.github.adamsardo.recordbox",
@@ -541,6 +542,9 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         for name, path in sorted(bundled.items()):
             write_file(bundle / ("lib" if platform == "linux" else "") / name, path.read_bytes(), 0o644)
         write_file(resources / "LICENSE.txt", (source_root / "LICENSE").read_bytes())
+        credits = source_root / "docs/LICENSING-AND-CREDITS.md"
+        if credits.is_file():
+            write_file(resources / credits.name, credits.read_bytes())
         if directml:
             write_file(resources / "DIRECTML.md", (source_root / "docs/DIRECTML.md").read_bytes())
             for name in directml_runtime.FILES:
@@ -559,12 +563,25 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         write_file(resources / "Inter-NOTICE.txt", (source_root / "app/assets/fonts/README.txt").read_bytes())
         write_file(resources / "Inter-OFL.txt", (source_root / "packaging/Inter-OFL.txt").read_bytes())
         bundle_mp3_sources(source_root, resources / "runtime-notices/LAME", source_commit.lower())
-        # Controller profiles converted from Mixxx are compiled into the executable, so every
-        # archive carries their GPL text and attributions.
+        # Plain CSV data, separate from the application executable. Preserve
+        # notices both with the removable data and in the notice collection.
         mixxx = source_root / "app/src/midi/profiles/mixxx"
+        profiles = sorted(mixxx.glob("*.csv"))
+        if profiles and not all((mixxx / name).is_file() for name in ("NOTICE.md", "GPL-2.0.txt")):
+            raise PackageError("Mixxx profiles require their attribution and licence files")
+        data = resources / "controller-profiles" / "mixxx"
+        for path in profiles:
+            mapping = path.read_bytes()
+            if not mapping or mapping in executable_bytes:
+                raise PackageError(f"Empty or compiled-in Mixxx profile: {path.name}")
+            write_file(data / path.name, mapping)
+        del executable_bytes
         for name in ("NOTICE.md", "GPL-2.0.txt"):
             if (mixxx / name).is_file():
-                write_file(resources / "runtime-notices/Mixxx-controller-profiles" / name, (mixxx / name).read_bytes())
+                contents = (mixxx / name).read_bytes()
+                write_file(resources / "runtime-notices/Mixxx-controller-profiles" / name, contents)
+                if profiles:
+                    write_file(data / name, contents)
         for index, notice in enumerate(runtime_notices or [], 1):
             if not notice.is_file() or not re.fullmatch(r"[A-Za-z0-9_.+-]+", notice.name):
                 raise PackageError(f"Invalid runtime notice: {notice}")

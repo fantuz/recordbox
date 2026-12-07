@@ -1,14 +1,16 @@
 //! The persistent app log (#94): logs/recordbox.log in the data folder, kept as five files of up
-//! to 5 MB. Each line is written at once and reaches the disk within a second, warnings and
-//! errors at once, so a system crash or a power cut leaves a record of what recordbox was doing.
+//! to 5 MB. The writer attempts to sync ordinary entries about once a second and warnings and
+//! errors promptly when storage is healthy. Failed syncs are retried and reported after recovery;
+//! what survives a crash or power loss still depends on the OS, filesystem and hardware.
 //! Routine deck events use track IDs rather than paths or titles. Review diagnostics before sharing.
 use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -21,7 +23,53 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const MEMORY_INTERVAL: Duration = Duration::from_secs(60);
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
-static PENDING_INFO: OnceLock<SyncSender<String>> = OnceLock::new();
+static PENDING_INFO: OnceLock<PendingInfo> = OnceLock::new();
+
+struct PendingInfo {
+    sender: SyncSender<String>,
+    lost: AtomicU64,
+}
+
+impl PendingInfo {
+    fn new(sender: SyncSender<String>) -> Self {
+        Self { sender, lost: AtomicU64::new(0) }
+    }
+
+    fn count_loss(&self, count: u64) {
+        let _ = self.lost.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |lost| {
+            Some(lost.saturating_add(count))
+        });
+    }
+
+    fn send(&self, message: String) {
+        // Bound retained bytes as well as entry count without waiting on disk.
+        const TRUNCATED: &str = " [truncated]";
+        let message = if message.len() > MAX_MESSAGE_BYTES || message.capacity() > MAX_MESSAGE_BYTES {
+            if message.len() > MAX_MESSAGE_BYTES {
+                let end = message.floor_char_boundary(MAX_MESSAGE_BYTES - TRUNCATED.len());
+                format!("{}{TRUNCATED}", &message[..end])
+            } else {
+                message.as_str().to_owned()
+            }
+        } else {
+            message
+        };
+        if matches!(self.sender.try_send(message), Err(TrySendError::Full(_))) {
+            self.count_loss(1);
+        }
+    }
+
+    fn report(&self, log: &mut Log) {
+        let lost = self.lost.swap(0, Ordering::Relaxed);
+        if lost != 0 && !log.write("WARN", &format!(
+            "App log queue was full; dropped {lost} diagnostic {}",
+            if lost == 1 { "entry" } else { "entries" },
+        )) {
+            // Disk/rotation failure must not erase the queue-loss count.
+            self.count_loss(lost);
+        }
+    }
+}
 
 #[cfg(windows)]
 static COMMIT_WARNING: AtomicBool = AtomicBool::new(false);
@@ -32,9 +80,15 @@ struct Log {
     dir: PathBuf,
     file: File,
     size: u64,
-    synced: Instant,
+    last_sync_attempt: Instant,
     dirty: bool,
+    sync_failure: Option<SyncFailure>,
     dropped: u64,
+}
+
+struct SyncFailure {
+    attempts: u64,
+    first_error: std::io::ErrorKind,
 }
 
 impl Log {
@@ -42,10 +96,13 @@ impl Log {
         std::fs::create_dir_all(dir)?;
         let file = OpenOptions::new().create(true).append(true).open(dir.join(FILE))?;
         let size = file.metadata()?.len();
-        Ok(Self { dir: dir.to_path_buf(), file, size, synced: Instant::now(), dirty: false, dropped: 0 })
+        Ok(Self {
+            dir: dir.to_path_buf(), file, size, last_sync_attempt: Instant::now(),
+            dirty: false, sync_failure: None, dropped: 0,
+        })
     }
 
-    fn write(&mut self, level: &str, message: &str) {
+    fn write(&mut self, level: &str, message: &str) -> bool {
         let end = message.floor_char_boundary(MAX_MESSAGE_BYTES.min(message.len()));
         // Preserve panic backtraces, but never let one unusually large message overrun a file.
         let suffix = if end < message.len() { " [truncated]" } else { "" };
@@ -64,24 +121,27 @@ impl Log {
             if let Err(error) = self.rotate() {
                 if self.dropped == 0 { eprintln!("Could not rotate the app log: {error}"); }
                 self.dropped = self.dropped.saturating_add(1);
-                return;
+                return false;
             }
             if self.size.saturating_add(needed as u64) > MAX_BYTES {
                 self.dropped = self.dropped.saturating_add(1);
-                return;
+                return false;
             }
         }
         if let Some(summary) = recovery.as_ref() {
             if !self.append(summary) {
                 self.dropped = self.dropped.saturating_add(1);
-                return;
+                return false;
             }
             self.dropped = 0;
         }
-        if !self.append(&line) { self.dropped = self.dropped.saturating_add(1); }
-        if level != "INFO" || self.synced.elapsed() >= SYNC_INTERVAL {
-            let _ = self.sync();
+        let written = self.append(&line);
+        if !written { self.dropped = self.dropped.saturating_add(1); }
+        let now = Instant::now();
+        if level != "INFO" || now.saturating_duration_since(self.last_sync_attempt) >= SYNC_INTERVAL {
+            self.sync_with(now, File::sync_data);
         }
+        written
     }
 
     fn append(&mut self, line: &str) -> bool {
@@ -97,14 +157,56 @@ impl Log {
         }
     }
 
-    /// Hand what was written to the disk, not only to the system's cache.
-    fn sync(&mut self) -> std::io::Result<()> {
-        self.synced = Instant::now();
-        if self.dirty {
-            self.file.sync_data()?;
-            self.dirty = false;
+    /// Retain dirty state through a failed flush. While storage is failing, even a burst
+    /// of warnings or rotation attempts may retry at most once per interval.
+    fn sync_with(
+        &mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> bool {
+        if !self.dirty {
+            return true;
         }
-        Ok(())
+        if self.sync_failure.is_some() && now.saturating_duration_since(self.last_sync_attempt) < SYNC_INTERVAL {
+            return false;
+        }
+        self.last_sync_attempt = now;
+        match sync_file(&self.file) {
+            Ok(()) => {
+                self.dirty = false;
+                true
+            }
+            Err(error) => {
+                if let Some(failure) = self.sync_failure.as_mut() {
+                    failure.attempts = failure.attempts.saturating_add(1);
+                } else {
+                    eprintln!("Could not sync the app log; retrying in the background: {error}");
+                    self.sync_failure = Some(SyncFailure { attempts: 1, first_error: error.kind() });
+                }
+                false
+            }
+        }
+    }
+
+    /// The existing log worker also runs this when idle, so retries and recovery notices
+    /// do not need another entry or a new GUI call. Do not use write() for the notice:
+    /// it would cause another immediate sync and could recursively interact with rotation.
+    fn maintain(
+        &mut self, now: Instant, sync_file: impl FnOnce(&File) -> std::io::Result<()>,
+    ) {
+        if !self.sync_with(now, sync_file) {
+            return;
+        }
+        let Some(failure) = &self.sync_failure else { return };
+        let summary = format!(
+            "{} WARN App log sync recovered after {} failed sync attempt{} (first error: {:?}); earlier entries may not have reached storage before recovery\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f %z"),
+            failure.attempts, if failure.attempts == 1 { "" } else { "s" }, failure.first_error,
+        );
+        if self.size.saturating_add(summary.len() as u64) > MAX_BYTES && self.rotate().is_err() {
+            return;
+        }
+        if self.size.saturating_add(summary.len() as u64) <= MAX_BYTES && self.append(&summary) {
+            self.sync_failure = None;
+        }
     }
 
     fn name(index: usize) -> String {
@@ -124,7 +226,9 @@ impl Log {
             })
         }
 
-        self.sync()?;
+        if !self.sync_with(Instant::now(), File::sync_data) {
+            return Err(std::io::Error::other("the app log has not yet synced"));
+        }
         let current = self.dir.join(FILE);
         // If the previous rotation renamed the file but opening its replacement failed,
         // retry opening the current file without moving the archives again.
@@ -176,7 +280,8 @@ pub fn init(data: &Path) {
                 #[cfg(windows)]
                 check_system_commit(&mut commit, &mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
-                    let _ = log.sync();
+                    if let Some(pending) = PENDING_INFO.get() { pending.report(&mut log); }
+                    log.maintain(Instant::now(), File::sync_data);
                 }
                 next_sync = Instant::now() + SYNC_INTERVAL;
             }
@@ -190,7 +295,7 @@ pub fn init(data: &Path) {
     });
     match started {
         Ok(_) => {
-            let _ = PENDING_INFO.set(send);
+            let _ = PENDING_INFO.set(PendingInfo::new(send));
         }
         Err(error) => eprintln!("Could not start the app log: {error}"),
     }
@@ -198,8 +303,8 @@ pub fn init(data: &Path) {
 
 /// Record a UI transition through the log worker without waiting for disk or space in the queue.
 pub fn try_info(message: String) {
-    if let Some(send) = PENDING_INFO.get() {
-        let _ = send.try_send(message);
+    if let Some(pending) = PENDING_INFO.get() {
+        pending.send(message);
     }
 }
 
@@ -375,6 +480,11 @@ fn write_line(level: &str, message: impl std::fmt::Display) {
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if crate::audio::in_output_callback() {
+            // fill_guarded counts and silences this buffer. No formatting, log
+            // lock, symbolization, I/O or default hook on the output thread.
+            return;
+        }
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed");
         error(format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
@@ -510,6 +620,129 @@ mod tests {
         assert!(std::fs::read_to_string(dir.path().join(Log::name(1)))
             .unwrap()
             .ends_with(" INFO first\n"));
+    }
+
+    fn fail_sync(_: &File) -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+
+    #[test]
+    fn idle_worker_retries_failed_sync_and_records_one_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        assert!(log.write("INFO", "before storage trouble"));
+        let now = Instant::now();
+        log.maintain(now, fail_sync);
+        assert!(log.dirty);
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
+        log.maintain(now + SYNC_INTERVAL / 2, |_| panic!("sync retried before its next interval"));
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
+
+        log.maintain(now + SYNC_INTERVAL, fail_sync);
+        assert!(log.dirty);
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 2);
+
+        log.maintain(now + SYNC_INTERVAL * 2, File::sync_data);
+        assert!(log.sync_failure.is_none());
+        assert!(log.dirty, "the newly appended notice is flushed on the next worker tick");
+        log.maintain(now + SYNC_INTERVAL * 3, File::sync_data);
+        assert!(!log.dirty);
+        log.maintain(now + SYNC_INTERVAL * 4, |_| panic!("a clean log must not sync"));
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(contents.contains("INFO before storage trouble"));
+        assert_eq!(contents.matches("App log sync recovered after 2 failed sync attempts (first error: PermissionDenied)").count(), 1);
+    }
+
+    #[test]
+    fn failed_sync_throttles_warnings_and_blocks_rotation_until_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        assert!(log.write("INFO", "original entry"));
+        // Hold a simulated time on the failure interval even on a slow CI runner.
+        let now = Instant::now() + Duration::from_secs(60);
+        log.maintain(now, fail_sync);
+        assert!(log.write("WARN", "first warning during outage"));
+        assert!(log.write("ERROR", "second warning during outage"));
+        assert!(log.dirty);
+        assert_eq!(log.sync_failure.as_ref().unwrap().attempts, 1);
+        assert!(log.rotate().is_err());
+        assert!(!dir.path().join(Log::name(1)).exists());
+
+        log.maintain(now + SYNC_INTERVAL, File::sync_data);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(contents.contains("original entry"));
+        assert!(contents.contains("second warning during outage"));
+        assert_eq!(contents.matches("App log sync recovered after 1 failed sync attempt (").count(), 1);
+    }
+
+    #[test]
+    fn recovery_notice_waits_for_room_without_overrunning_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        assert!(log.write("INFO", "in the old file"));
+        log.file.set_len(MAX_BYTES).unwrap();
+        log.size = MAX_BYTES;
+        let conflict = dir.path().join(Log::name(KEEP - 1));
+        std::fs::create_dir(&conflict).unwrap();
+
+        let now = Instant::now();
+        log.maintain(now, fail_sync);
+        log.maintain(now + SYNC_INTERVAL, File::sync_data);
+        assert!(!log.dirty);
+        assert!(log.sync_failure.is_some(), "a failed rotation must not lose the pending notice");
+        assert_eq!(std::fs::metadata(dir.path().join(FILE)).unwrap().len(), MAX_BYTES);
+
+        std::fs::remove_dir(conflict).unwrap();
+        log.maintain(now + SYNC_INTERVAL * 2, File::sync_data);
+        log.maintain(now + SYNC_INTERVAL * 3, File::sync_data);
+        assert!(log.sync_failure.is_none());
+        assert!(!log.dirty);
+        assert_eq!(std::fs::metadata(dir.path().join(Log::name(1))).unwrap().len(), MAX_BYTES);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(contents.matches("App log sync recovered after 1 failed sync attempt (").count(), 1);
+    }
+
+    #[test]
+    fn full_info_queue_is_counted_without_blocking_or_repeating_the_report() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let pending = PendingInfo::new(tx);
+        pending.send("first".to_owned());
+        pending.send("missed one".to_owned());
+        pending.send("missed two".to_owned());
+        assert_eq!(rx.try_recv().unwrap(), "first");
+        assert!(rx.try_recv().is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        pending.report(&mut log);
+        pending.report(&mut log);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(contents.matches("queue was full; dropped 2 diagnostic entries").count(), 1);
+        assert!(!log.dirty, "the overflow warning is synced");
+    }
+
+    #[test]
+    fn queue_loss_is_retried_after_rotation_unblocks_and_payloads_remain_bounded() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let pending = PendingInfo::new(tx);
+        pending.send("🎵".repeat(MAX_MESSAGE_BYTES));
+        pending.send("missed".into());
+        let message = rx.try_recv().unwrap();
+        assert!(message.len() <= MAX_MESSAGE_BYTES && message.ends_with(" [truncated]"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Log::open(dir.path()).unwrap();
+        log.size = MAX_BYTES;
+        let conflict = dir.path().join(Log::name(KEEP - 1));
+        std::fs::create_dir(&conflict).unwrap();
+        pending.report(&mut log);
+        assert_eq!(pending.lost.load(Ordering::Relaxed), 1);
+
+        std::fs::remove_dir(conflict).unwrap();
+        pending.report(&mut log);
+        assert_eq!(pending.lost.load(Ordering::Relaxed), 0);
+        let contents = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(contents.contains("queue was full; dropped 1 diagnostic entry"));
     }
 
     #[test]

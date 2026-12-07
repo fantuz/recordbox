@@ -901,7 +901,12 @@ impl ShiftInt {
     }
 
     pub fn set(&mut self, v: i32) {
-        if self.cur != v {
+        if self.cur == v {
+            // The knob may reverse onto the value the ramp has just reached.
+            // Cancel the old target rather than moving away from the new input.
+            self.target = v;
+            self.count = 0;
+        } else {
             if self.cur == self.target {
                 self.count = self.per;
             }
@@ -1159,6 +1164,22 @@ impl SpiralMotion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_knob_retarget_to_current_value_cancels_old_glide() {
+        let mut knob = ShiftInt::new(128, 0.33333, 48_000.0);
+        knob.set(240);
+        knob.advance(63);
+        let hold = knob.cur;
+        assert!(hold > 128 && knob.moving());
+        knob.set(hold);
+        assert!(!knob.moving());
+        knob.advance(512);
+        assert_eq!(knob.cur, hold);
+        knob.set(hold - 2);
+        knob.advance(512);
+        assert_eq!(knob.cur, hold - 2);
+    }
 
     fn tone(n: usize, f: f32) -> Vec<f32> {
         (0..n).map(|i| (i as f32 * f * std::f32::consts::TAU / 48000.0).sin() * 0.5).collect()

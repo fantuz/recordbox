@@ -421,7 +421,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
         };
         let mut answer = None;
         let mut rects = vec![];
-        kit::dialog(ctx, title).id(egui::Id::new("automix_ask")).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, title).id(egui::Id::new("automix_ask")).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(420.0);
             kit::message(ui, text);
@@ -456,7 +456,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     if let Some(text) = app.mixx.automix.alert.clone() {
         let mut ok = false;
         let mut rects = vec![];
-        kit::dialog(ctx, "recordbox").id(egui::Id::new("automix_alert")).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "recordbox").id(egui::Id::new("automix_alert")).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(380.0);
             kit::message(ui, &text);
@@ -480,7 +480,7 @@ fn settings_dialog(app: &mut App, ctx: &egui::Context) {
     let mut map = [None; 5];
     egui::Window::new("automix_settings")
         .title_bar(false)
-        .resizable(false)
+        .resizable(true).scroll([true, true])
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .frame(egui::Frame::window(&ctx.style()).fill(BG2.c()).stroke(Stroke::new(1.0, gy(0x3A3A3A))).inner_margin(0.0).corner_radius(4.0))
         .show(ctx, |ui| {

@@ -583,7 +583,7 @@ pub fn related_window(app: &mut App, ui: &mut Ui, r: Rect, which: usize) {
     // The criteria of the selected "Related Tracks", in a small window by the gear.
     if which == 0 && app.ext.criteria_open {
         let mut open = true;
-        egui::Window::new("Criteria").id(egui::Id::new("relwin_criteria")).open(&mut open).collapsible(false).resizable(false).default_pos(pos2(right - 290.0, t + 30.0)).show(ui.ctx(), |ui| {
+        egui::Window::new("Criteria").id(egui::Id::new("relwin_criteria")).open(&mut open).collapsible(false).resizable(true).scroll([true, true]).default_pos(pos2(right - 290.0, t + 30.0)).show(ui.ctx(), |ui| {
             crate::ui_library_ext::related_criteria(app, ui);
         });
         if !open {

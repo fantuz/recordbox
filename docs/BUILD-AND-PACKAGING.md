@@ -8,8 +8,8 @@ not change Rust code, install dependencies, import a library, or download models
 | --- | --- | --- |
 | macOS ARM64 `.app` + ZIP | Rust, Xcode SDK/Clang, `lipo`, `otool` | Primary platform |
 | macOS x86_64 `.app` + ZIP | Same, on a native x86_64 runner | Primary platform |
-| Windows x86_64 portable ZIP | Rust MSVC, Visual Studio tools including `dumpbin`, OpenSSL runtime, Steinberg's ASIO SDK and libclang, the pinned Windows ML runtime | Supported; from 0.10.0 Windows ML, DirectML and ASIO, under GPLv3 |
-| Windows x86_64 CUDA 12 ZIP | As Windows x86_64, plus CUDA Toolkit 12.9 | Supported; ASIO from 0.10.0, under GPLv3 |
+| Windows x86_64 portable ZIP | Rust MSVC, Visual Studio tools including `dumpbin`, OpenSSL runtime, Steinberg's ASIO SDK and libclang, the pinned Windows ML runtime | Supported; from 0.10.0 Windows ML, DirectML and ASIO (SDK GPLv3 option) |
+| Windows x86_64 CUDA 12 ZIP | As Windows x86_64, plus CUDA Toolkit 12.9 | Supported; ASIO from 0.10.0 (SDK GPLv3 option) |
 | Windows ARM64 portable ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Supported from 0.9.21, CPU STEMS |
 | Linux x86_64 TAR.GZ (Vulkan from 0.10.0) and CUDA 12 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd`; CUDA Toolkit 12.9 for the CUDA archive | Supported |
 
@@ -141,8 +141,8 @@ it can use, plus CUDA 12 archives for NVIDIA GPUs:
 
 | Archive | Features | Built by |
 | --- | --- | --- |
-| `Recordbox-<version>-windows-x86_64.zip` | Windows ML (with the classic Radeon DirectML path), ASIO outputs, Rmx HID, Traktor Kontrol X1 USB. GPLv3 as a whole. | `packages` job, Windows: `native_checks.py build` (the `standard` variant on Windows x64 is the Windows ML build) and `build_archive.py --winml-runtime DIR --asio` |
-| `Recordbox-<version>-windows-x86_64-cuda12.zip` | CUDA 12 STEMS, ASIO, Rmx HID, X1 USB. GPLv3 as a whole. NVIDIA's libraries are delay-loaded, so it starts without them. | `packages` job, Windows: `build_cuda12.py`, `build_archive.py --cuda12 --asio` |
+| `Recordbox-<version>-windows-x86_64.zip` | Windows ML (with the classic Radeon DirectML path), ASIO outputs, Rmx HID, Traktor Kontrol X1 USB. ASIO SDK under its GPLv3 option. | `packages` job, Windows: `native_checks.py build` (the `standard` variant on Windows x64 is the Windows ML build) and `build_archive.py --winml-runtime DIR --asio` |
+| `Recordbox-<version>-windows-x86_64-cuda12.zip` | CUDA 12 STEMS, ASIO, Rmx HID, X1 USB. ASIO SDK under its GPLv3 option. NVIDIA's libraries are delay-loaded, so it starts without them. | `packages` job, Windows: `build_cuda12.py`, `build_archive.py --cuda12 --asio` |
 | `Recordbox-<version>-windows-arm64.zip` | Rmx HID, X1 USB, CPU STEMS | `windows_targets` job |
 | `Recordbox-<version>-linux-x86_64.tar.gz` | Vulkan + CPU STEMS, Rmx HID, X1 USB | `packages` job, Linux: `build_archive.py --vulkan` |
 | `Recordbox-<version>-linux-x86_64-cuda12.tar.gz` | CUDA 12 STEMS, Rmx HID, X1 USB; the launcher lists missing NVIDIA libraries | `packages` job, Linux |
@@ -150,8 +150,8 @@ it can use, plus CUDA 12 archives for NVIDIA GPUs:
 
 `packaging/native_checks.py` adds the platform features (`asio` on Windows x64,
 `vulkan` on Linux x64) to every variant it builds; `build_cuda12.py` adds
-`asio` on Windows. The Windows job fetches Steinberg's ASIO SDK and refuses to
-build when the download carries no GPLv3 terms. Each Windows x64 ZIP carries the
+`asio` on Windows. The Windows job fetches Steinberg's ASIO SDK, checks for a
+licence notice and checks the archived GPLv3 text against its expected hash. Each Windows x64 ZIP carries the
 GPL text, the SDK with its licence, and `ASIO-README.txt`, which points to the
 recordbox source at that commit. CI starts the extracted Windows x64 ZIP on
 Windows Server 2022 (build 20348, before Windows 11 24H2) and checks
@@ -365,8 +365,7 @@ libraries loaded dynamically do not appear in `ldd`: a desktop must provide
 `libxkbcommon-x11`, `libGL`/`libEGL`, or the selected Wayland client/cursor/EGL
 stack. Native file dialogs also need a working XDG Desktop Portal and backend.
 
-All archives contain the explicit executable/runtime files, MIT license, Inter
-notice and full OFL, optional supplied runtime notices, and `runtime-manifest.json`. The
+Archives carry the application-source MIT notice, Inter notice and full OFL, LAME source/rebuild notices, and any applicable Mixxx or runtime notices, including the licence and credit guide. These identify the underlying components, not a single licence for the entire archive. [Licences and credits](LICENSING-AND-CREDITS.md). The
 manifest records the caller-supplied source revision, Cargo manifest/lock hashes,
 version, target, runtime requirements, file hashes and permission modes. The
 ad-hoc signature covers the sealed macOS executable and resources. The release's

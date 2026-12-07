@@ -175,7 +175,7 @@ pub fn window(app: &mut App, ctx: &eframe::egui::Context) {
         return;
     }
     let mut open = true;
-    crate::ui_kit::dialog(ctx, "Watch Folders").open(&mut open).resizable(false).show(ctx, |ui| {
+    crate::ui_kit::dialog(ctx, "Watch Folders").open(&mut open).resizable(true).scroll([true, true]).show(ctx, |ui| {
         crate::ui_kit::apply_style(ui);
         ui.set_width(460.0);
         ui.label("New audio files in these folders are added to the collection at launch and every 10 minutes. Removing a track from the collection doesn't bring it back while its file stays put.");

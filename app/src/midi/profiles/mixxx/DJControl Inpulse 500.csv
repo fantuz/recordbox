@@ -2,7 +2,7 @@
 # Converted by recordbox from the Mixxx mapping "Hercules_DJControl_Inpulse_500.midi.xml" (Hercules DJControl Inpulse 500).
 # Mixxx mapping authors: DJ Phatso, Event1ne and Reset Reboot. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
 # GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
-# Script bindings mapped by their component name: 36. Not converted: 288 other script bindings (jog wheels, shift layers, LED scripts).
+# Script bindings mapped by their component name: 36. Not converted: 282 other script bindings (jog wheels, shift layers, LED scripts).
 
 PlayPause,Play / pause,Button,,9107,9207,,,,,,,,Fast;,
 Cue,Cue,Button,,9106,9206,,,,,,,,Fast;,
@@ -14,3 +14,6 @@ LoopIn,Loop in,Button,,9109,9209,,,,,,,,Fast;,
 LoopOut,Loop out,Button,,910A,920A,,,,,,,,Fast;,
 ChannelFader,Channel fader,KnobSlider,,B100,B200,,,,,,,,Fast;,
 TempoSlider,Tempo,KnobSlider,,B108,B208,,,,,,,,Fast;,
+JogTouch,Platter touch,JogTouch,,9108,9208,,,,,,,,,
+JogScratch,Jog platter,JogRotate,,B10A,B20A,,,,,,,,JogSigned;,
+JogPitchBend,Jog ring,JogRotate,,B109,B209,,,,,,,,JogSigned;,

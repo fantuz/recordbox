@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const QUEUE_LIMIT: usize = 1024;
 const SUMMARY_LIMIT: usize = 100_000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps,audio_callback_min_frames,audio_callback_max_frames";
+const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps,audio_callback_min_frames,audio_callback_max_frames,pointer_moves,raw_mouse_moves";
 
 #[derive(Default)]
 pub struct FrameStats {
@@ -40,6 +40,28 @@ pub struct Frame {
     /// The rate scheduled for visible playing decks by this frame. Zero is display rate.
     pub playback_redraw_fps: Option<u8>,
     pub audio_callback_frame_bounds: Option<(u32, u32)>,
+    pub pointer: PointerActivity,
+}
+
+/// Counts only. A timing report must not retain positions, mouse deltas or keystrokes.
+#[derive(Default)]
+pub struct PointerActivity {
+    window: usize,
+    raw: usize,
+}
+
+impl PointerActivity {
+    pub fn count(events: &[egui::Event]) -> Self {
+        let mut activity = Self::default();
+        for event in events {
+            match event {
+                egui::Event::PointerMoved(_) => activity.window += 1,
+                egui::Event::MouseMoved(_) => activity.raw += 1,
+                _ => {}
+            }
+        }
+        activity
+    }
 }
 
 /// SQLite persistence time from the analysis jobs delivered during this update.
@@ -282,7 +304,7 @@ impl Row {
         let (min_callback, max_callback) = self.frame.audio_callback_frame_bounds.unzip();
         writeln!(
             out,
-            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{}",
+            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{},{}",
             self.elapsed_s,
             ms(self.interval_ms),
             self.frame.update_ms,
@@ -312,6 +334,8 @@ impl Row {
             count(self.frame.playback_redraw_fps.map(u32::from)),
             count(min_callback),
             count(max_callback),
+            self.frame.pointer.window,
+            self.frame.pointer.raw,
         )
     }
 }
@@ -354,6 +378,7 @@ mod tests {
             analysis_saves: Default::default(),
             playback_redraw_fps: Some(30),
             audio_callback_frame_bounds: Some((240, 512)),
+            pointer: Default::default(),
         }
     }
 
@@ -380,8 +405,12 @@ mod tests {
         frame.locks = [14, 7, 4, 2, 1];
         frame.over_budget = 1;
         frame.analysis_saves.record(Duration::from_millis(3), None);
-        frame.analysis_saves.record(Duration::from_millis(8), Some(Duration::from_millis(6)));
-        frame.analysis_saves.record(Duration::from_millis(9), Some(Duration::from_millis(1)));
+        frame
+            .analysis_saves
+            .record(Duration::from_millis(8), Some(Duration::from_millis(6)));
+        frame
+            .analysis_saves
+            .record(Duration::from_millis(9), Some(Duration::from_millis(1)));
         stats.record(start + Duration::from_millis(24), frame);
         let row = queue.try_recv().unwrap();
         assert_eq!(row.interval_ms, Some(24.0));
@@ -392,7 +421,9 @@ mod tests {
         row.write(&mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(r#""step(a, ""b"")""#));
-        assert!(output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30,240,512\n"));
+        assert!(
+            output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30,240,512,0,0\n")
+        );
     }
 
     #[test]
@@ -425,6 +456,12 @@ mod tests {
         let at = Instant::now();
         let mut display_rate = sample();
         display_rate.playback_redraw_fps = Some(0);
+        display_rate.pointer = PointerActivity::count(&[
+            egui::Event::PointerMoved(egui::pos2(10.0, 20.0)),
+            egui::Event::MouseMoved(egui::vec2(5.0, -3.0)),
+            egui::Event::PointerGone,
+            egui::Event::MouseMoved(egui::vec2(-5.0, 3.0)),
+        ]);
         stats.record(at, display_rate);
         let mut idle = sample();
         idle.transport_running = false;
@@ -446,7 +483,7 @@ mod tests {
         let csv = std::fs::read_to_string(path).unwrap();
         let mut lines = csv.lines();
         assert_eq!(lines.next(), Some(HEADER));
-        for suffix in [",0,0.000,0.000,,0,240,512", ",0,0.000,0.000,,,,"] {
+        for suffix in [",0,0.000,0.000,,0,240,512,1,2", ",0,0.000,0.000,,,,,0,0"] {
             assert!(
                 lines.next().unwrap().ends_with(suffix),
                 "the CSV distinguishes display rate from an inactive deck schedule"

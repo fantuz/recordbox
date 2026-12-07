@@ -162,7 +162,8 @@ pub fn ensure(conn: &Connection) -> rusqlite::Result<()> {
             track_id INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS sampler_list_tracks(id INTEGER PRIMARY KEY, sampler_id INTEGER NOT NULL,
             content_id INTEGER NOT NULL, track_no INTEGER NOT NULL);
-         CREATE INDEX IF NOT EXISTS slt_list ON sampler_list_tracks(sampler_id, track_no);",
+         CREATE INDEX IF NOT EXISTS slt_list ON sampler_list_tracks(sampler_id, track_no);
+         CREATE INDEX IF NOT EXISTS ss_track ON sampler_samples(track_id);",
     )
 }
 
@@ -194,13 +195,17 @@ pub fn rename_list(conn: &Connection, id: i64, name: &str) -> rusqlite::Result<(
 /// Delete a list or a folder with everything in it. The samples themselves stay (they are
 /// still under All Samples), as tracks stay in the collection when a playlist goes.
 pub fn delete_list(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    crate::db::atomic_edit(conn, || delete_list_recursive(conn, id))
+}
+
+fn delete_list_recursive(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     let kids: Vec<i64> = {
         let mut st = conn.prepare("SELECT id FROM sampler_lists WHERE parent_id=?1")?;
         let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         v
     };
     for k in kids {
-        delete_list(conn, k)?;
+        delete_list_recursive(conn, k)?;
     }
     conn.execute("DELETE FROM sampler_list_tracks WHERE sampler_id=?1", [id])?;
     conn.execute("DELETE FROM sampler_lists WHERE id=?1", [id])?;
@@ -223,28 +228,33 @@ pub fn duplicates(conn: &Connection, list: i64, samples: &[i64]) -> Vec<i64> {
 
 /// Append samples to a list (`addTrackToSamplerListInternal`), numbering on from its last row.
 pub fn add_to_list(conn: &Connection, list: i64, samples: &[i64]) -> rusqlite::Result<usize> {
-    let mut no: i64 = conn.query_row("SELECT coalesce(max(track_no), 0) FROM sampler_list_tracks WHERE sampler_id=?1", [list], |r| r.get(0))?;
-    for s in samples {
-        no += 1;
-        conn.execute("INSERT INTO sampler_list_tracks(sampler_id, content_id, track_no) VALUES(?1, ?2, ?3)", params![list, s, no])?;
-    }
-    Ok(samples.len())
+    crate::db::atomic_edit(conn, || {
+        let mut no: i64 = conn.query_row("SELECT coalesce(max(track_no), 0) FROM sampler_list_tracks WHERE sampler_id=?1", [list], |r| r.get(0))?;
+        let mut insert = conn.prepare_cached("INSERT INTO sampler_list_tracks(sampler_id, content_id, track_no) VALUES(?1, ?2, ?3)")?;
+        for sample in samples {
+            no += 1;
+            insert.execute(params![list, sample, no])?;
+        }
+        Ok(samples.len())
+    })
 }
 
 /// Take rows out of a list and close the gaps in its numbering.
 pub fn remove_members(conn: &Connection, list: i64, members: &[i64]) -> rusqlite::Result<()> {
-    for m in members {
-        conn.execute("DELETE FROM sampler_list_tracks WHERE id=?1 AND sampler_id=?2", params![m, list])?;
-    }
-    let ids: Vec<i64> = {
-        let mut st = conn.prepare("SELECT id FROM sampler_list_tracks WHERE sampler_id=?1 ORDER BY track_no, id")?;
-        let v = st.query_map([list], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
-        v
-    };
-    for (k, id) in ids.iter().enumerate() {
-        conn.execute("UPDATE sampler_list_tracks SET track_no=?1 WHERE id=?2", params![k as i64 + 1, id])?;
-    }
-    Ok(())
+    crate::db::atomic_edit(conn, || {
+        for m in members {
+            conn.execute("DELETE FROM sampler_list_tracks WHERE id=?1 AND sampler_id=?2", params![m, list])?;
+        }
+        let ids: Vec<i64> = {
+            let mut st = conn.prepare("SELECT id FROM sampler_list_tracks WHERE sampler_id=?1 ORDER BY track_no, id")?;
+            let v = st.query_map([list], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+            v
+        };
+        for (k, id) in ids.iter().enumerate() {
+            conn.execute("UPDATE sampler_list_tracks SET track_no=?1 WHERE id=?2", params![k as i64 + 1, id])?;
+        }
+        Ok(())
+    })
 }
 
 fn sample_row(r: &rusqlite::Row) -> rusqlite::Result<Sample> {
@@ -532,8 +542,10 @@ impl App {
     /// Make the tables once and read the lists.
     pub fn smplib_ready(&mut self) {
         if !self.mixx.lib.ready {
+            if crate::db::logged(ensure(&self.db.conn), "prepare sampler library").is_none() {
+                return;
+            }
             self.mixx.lib.ready = true;
-            let _ = ensure(&self.db.conn);
             self.smplib_reload();
         }
     }
@@ -560,7 +572,10 @@ impl App {
     }
 
     pub fn smplib_delete(&mut self, id: i64) {
-        let _ = delete_list(&self.db.conn, id);
+        if let Err(error) = delete_list(&self.db.conn, id) {
+            self.toast_err(format!("The sampler list was not deleted: {error}"));
+            return;
+        }
         if self.prefs.mixx.lib.osc_list_id == id {
             // (The pack is not imported a second time: the id stays "imported".)
             self.prefs.mixx.lib.osc_list_id = 0;
@@ -599,7 +614,10 @@ impl App {
             self.mixx.lib.ask_dup = Some((list, samples));
             return;
         }
-        let _ = add_to_list(&self.db.conn, list, &samples);
+        if let Err(error) = add_to_list(&self.db.conn, list, &samples) {
+            self.toast_err(format!("The samples were not added: {error}"));
+            return;
+        }
         self.smplib_reload();
     }
 
@@ -832,6 +850,42 @@ mod tests {
         assert_eq!(lists(&c).unwrap().len(), 1);
         assert_eq!(c.query_row("SELECT count(*) FROM sampler_list_tracks", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(all_samples(&c).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sampler_edits_rollback_if_renumbering_or_parent_deletion_fails() {
+        let c = conn();
+        let folder = create_list(&c, 0, "Drums", ATTR_FOLDER).unwrap();
+        let list = create_list(&c, folder, "Kicks", ATTR_LIST).unwrap();
+        let a = sample_for(&c, "/kick.wav", "kick", MODE_ONESHOT, 0, 0.4, 17).unwrap();
+        let b = sample_for(&c, "/loop.wav", "loop", MODE_LOOP, 12800, 3.75, 17).unwrap();
+        add_to_list(&c, list, &[a, b]).unwrap();
+        let members: Vec<_> = list_samples(&c, list).unwrap().into_iter().map(|x| x.member).collect();
+        c.execute_batch(&format!("CREATE TEMP TRIGGER fail_number BEFORE UPDATE OF track_no ON sampler_list_tracks
+            BEGIN SELECT RAISE(ABORT, 'renumber failed'); END;
+            CREATE TEMP TRIGGER fail_folder BEFORE DELETE ON sampler_lists WHEN OLD.id={folder}
+            BEGIN SELECT RAISE(ABORT, 'parent delete failed'); END;")).unwrap();
+        assert!(remove_members(&c, list, &members[..1]).is_err());
+        assert!(delete_list(&c, folder).is_err());
+        assert_eq!(lists(&c).unwrap().len(), 2);
+        assert_eq!(list_samples(&c, list).unwrap().into_iter().map(|x| x.member).collect::<Vec<_>>(), members);
+        assert!(c.is_autocommit());
+        let plan: String = c.query_row("EXPLAIN QUERY PLAN SELECT mode FROM sampler_samples WHERE track_id=17 ORDER BY id LIMIT 1",
+            [], |r| r.get(3)).unwrap();
+        assert!(plan.contains("ss_track"), "{plan}");
+    }
+
+    #[test]
+    fn sampler_append_rolls_back_if_second_insert_fails() {
+        let c = conn();
+        let list = create_list(&c, 0, "Set", ATTR_LIST).unwrap();
+        let a = sample_for(&c, "/a.wav", "a", MODE_ONESHOT, 0, 0.4, 1).unwrap();
+        let b = sample_for(&c, "/b.wav", "b", MODE_ONESHOT, 0, 0.4, 2).unwrap();
+        c.execute_batch(&format!("CREATE TEMP TRIGGER fail_sample BEFORE INSERT ON sampler_list_tracks
+            WHEN NEW.content_id={b} BEGIN SELECT RAISE(ABORT, 'append failed'); END;")).unwrap();
+        assert!(add_to_list(&c, list, &[a, b]).is_err());
+        assert!(list_samples(&c, list).unwrap().is_empty());
+        assert!(c.is_autocommit());
     }
 
     #[test]

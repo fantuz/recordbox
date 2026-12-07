@@ -838,8 +838,11 @@ pub(crate) fn overview(app: &mut App, ui: &mut Ui, o: Pos2, w: f32, g: &DeckGeo,
     let full_h = g.ov_h;
     let x_of = |t: f64| x0 + (t / dur) as f32 * width;
     let area = Rect::from_min_max(pos2(x0, base - full_h), pos2(x1, base));
-    if !crate::ui_player::paint_deck_overview(app, &p, area, dur, pos) && app.deck.track.is_some() {
-        p.text(pos2((x0 + x1) / 2.0, base - full_h / 2.0), Align2::CENTER_CENTER, "Analyzing…", FontId::proportional(11.0), DIM.c());
+    if !crate::ui_player::paint_deck_overview(app, &p, area, dur, pos) && area.width() >= 112.0 {
+        let hint = if app.deck.track.is_none() { "Drag a track here" }
+            else if app.deck.loading.is_some() { "Loading…" }
+            else { "Analyzing…" };
+        p.with_clip_rect(area).text(area.center(), Align2::CENTER_CENTER, hint, FontId::proportional(11.0), DIM.c());
     }
     // The same track can be on two decks using different models (e.g. Retry CPU).
     // Show measured segment progress only for the requested track and model.
@@ -1385,10 +1388,11 @@ fn draw_detail_vertical(app: &mut App, ui: &mut Ui, lane: Rect, pos: f64, pps: f
         let detail = crate::ui_player::DetailWave::new(w, native, app.prefs.wave_color, dur);
         let half = (xr - xl) / 2.0;
         let layers = if app.prefs.wave_color < 2 { 1 } else { 3 };
-        let screen_rows = lane.height().ceil().max(0.0) as usize;
+        let stride = app.prefs.wave_render_detail.points();
+        let screen_rows = (lane.height() / f32::from(stride)).ceil().max(0.0) as usize;
         let source_windows = (((tb - tt).abs() * crate::model::WAVE_FPS).ceil().max(0.0) as usize).saturating_add(2);
-        let mut rows = crate::ui_kit::Bars::with_capacity(screen_rows.min(source_windows).saturating_mul(layers));
-        detail.runs(lane.min.y, lane.max.y, |y| (t_of(y), t_of(y + 1.0)), |top, bottom, bars| {
+        let mut rows = crate::ui_kit::Bars::with_capacity(screen_rows.saturating_add(2).min(source_windows).saturating_mul(layers));
+        detail.display_runs(lane.min.y, lane.max.y, stride, pps, t_of, |top, bottom, bars| {
             for (h, color) in bars {
                 let hh = h * half;
                 let (left, right) = if app.prefs.wave_half { (xr - 2.0 * hh, xr) } else { (xc - hh, xc + hh) };

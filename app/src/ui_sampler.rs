@@ -291,17 +291,13 @@ impl App {
     /// Read a slot's file in the background; the slot is silent until it is there.
     pub fn sampler_decode(&mut self, idx: usize, path: String) {
         self.px.sampler.wave[idx] = None;
-        if let Some(e) = sampler::SAMPLER.lock().as_mut() {
-            e.set_clip(idx % PADS, idx / PADS, None);
-        }
+        drop(sampler::replace_live_clip(idx % PADS, idx / PADS, None));
         let ctx = self.ctx.clone();
         decode_in_background(&mut self.px.sampler, idx, path, ctx);
     }
 
     pub fn sampler_eject(&mut self, idx: usize) {
-        if let Some(e) = sampler::SAMPLER.lock().as_mut() {
-            e.set_clip(idx % PADS, idx / PADS, None);
-        }
+        drop(sampler::replace_live_clip(idx % PADS, idx / PADS, None));
         if let Some(s) = self.prefs.sampler.slots.get_mut(idx) {
             *s = None;
         }
@@ -369,9 +365,7 @@ impl App {
                 Ok(a) => {
                     self.px.sampler.wave[i] = Some(mini_wave(&a));
                     let clip = Clip { audio: a, mode: s.mode(), gain: (s.gain / 50.0).clamp(0.0, 2.0), sync: s.sync, mt: s.mt, bpm: s.bpm, offset_ms: s.offset_ms, mute: self.px.sampler.mute[i] };
-                    if let Some(e) = sampler::SAMPLER.lock().as_mut() {
-                        e.set_clip(i % PADS, i / PADS, Some(clip));
-                    }
+                    drop(sampler::replace_live_clip(i % PADS, i / PADS, Some(clip)));
                 }
                 Err(e) => {
                     self.toast_err(format!("\"{}\" could not be loaded into the sampler: {e}", s.name));

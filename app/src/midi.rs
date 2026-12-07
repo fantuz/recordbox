@@ -113,13 +113,13 @@ pub enum Tab {
     Video,
     Lighting,
     MixPointLink,
-    /// Not offered by MIDI Learn (jog wheels, Shift): used by factory mappings only.
+    /// Not offered by MIDI Learn; includes the original factory jog and Shift actions.
     None,
 }
 
 pub const TABS: [(Tab, &str); 10] = [(Tab::Deck, "DECK"), (Tab::Pad, "PAD"), (Tab::Fx, "FX"), (Tab::Sampler, "SAMPLER"), (Tab::Mixer, "MIXER"), (Tab::Browse, "BROWSE"), (Tab::Other, "OTHER"), (Tab::Video, "VIDEO"), (Tab::Lighting, "LIGHTING"), (Tab::MixPointLink, "MIXPOINTLINK")];
 
-/// The Learn window's control types (rekordbox's numbers).
+/// The Learn window’s control types; 9 and 10 are Recordbox extensions.
 pub const T_BUTTON: u8 = 1;
 pub const T_ROTARY: u8 = 2;
 pub const T_KNOB7: u8 = 3;
@@ -128,6 +128,8 @@ pub const T_INDICATOR: u8 = 5;
 pub const T_PAD: u8 = 6;
 pub const T_VALUE: u8 = 7;
 pub const T_BUTTON_PAD: u8 = 8;
+pub const T_JOG_ROTATE: u8 = 9;
+pub const T_JOG_TOUCH: u8 = 10;
 
 pub fn type_text(t: u8) -> &'static str {
     match t {
@@ -139,6 +141,8 @@ pub fn type_text(t: u8) -> &'static str {
         T_PAD => "Pad",
         T_VALUE => "Value",
         T_BUTTON_PAD => "Button(for Pad)",
+        T_JOG_ROTATE => "Jog rotation",
+        T_JOG_TOUCH => "Platter touch",
         _ => "",
     }
 }
@@ -152,6 +156,8 @@ pub fn type_choices(t: u8) -> &'static [u8] {
         T_INDICATOR => &[T_INDICATOR],
         T_PAD => &[T_PAD],
         T_VALUE => &[T_VALUE],
+        T_JOG_ROTATE => &[T_JOG_ROTATE],
+        T_JOG_TOUCH => &[T_JOG_TOUCH],
         _ => &[],
     }
 }
@@ -165,6 +171,8 @@ pub fn kind_of_type(t: u8) -> Kind {
         T_INDICATOR => Kind::Indicator,
         T_PAD => Kind::Pad(crate::midi_csv::PadType::ByDevice),
         T_VALUE => Kind::Value,
+        T_JOG_ROTATE => Kind::JogRotate,
+        T_JOG_TOUCH => Kind::JogTouch,
         _ => Kind::Button,
     }
 }
@@ -177,6 +185,8 @@ pub fn type_of_entry(e: &Entry) -> u8 {
         Kind::KnobSliderHiRes | Kind::Slider | Kind::Knob => T_KNOB14,
         Kind::Rotary => T_ROTARY,
         Kind::Value => T_VALUE,
+        Kind::JogRotate | Kind::Difference | Kind::JogRotateAbsPos => T_JOG_ROTATE,
+        Kind::JogTouch => T_JOG_TOUCH,
         Kind::Indicator | Kind::IndicatorHiRes | Kind::JogIndicator | Kind::JogIndicatorHiRes => T_INDICATOR,
         Kind::Pad(_) => T_PAD,
         _ => T_BUTTON,
@@ -314,7 +324,7 @@ pub fn act_accepts(a: Act, c: InClass) -> bool {
         A::LoopSize | A::FxReleaseType(_) | A::Browse | A::Zoom | A::LoopMoveRot => c == InClass::Rel,
         A::FxSelect(..) => matches!(c, InClass::Press | InClass::Rel),
         A::VinylAdjust(_) | A::XfAssignKnob | A::DrumGain => c == InClass::Abs,
-        A::Jog(_) | A::JogSearch => c == InClass::Jog,
+        A::Jog(_) | A::JogSearch | A::JogSeek => c == InClass::Jog,
         A::TempoLed(_) => false,
         A::Stub(Stub::VinylBrake(_)) => c == InClass::Abs,
         _ => c == InClass::Press,
@@ -492,6 +502,7 @@ pub enum Act {
     /// Jog rows: true = the platter top (scratch), false = the outer ring (bend).
     Jog(bool),
     JogSearch,
+    JogSeek,
     JogTouch,
     Shift,
     /// Loop Move as an encoder: one move right or left per message (`deviceLoop(int)`).
@@ -589,6 +600,11 @@ fn build_registry() -> Vec<Func> {
     add(t, "", "Direction Reverse", "DirectionFwdRev", b, true, A::Stub(Stub::Direction(false)));
     add(t, "", "Direction Slip Reverse", "DirectionSlipRev", b, true, A::Stub(Stub::Direction(true)));
     add(t, "", "Vinyl", "Vinyl", b, true, A::Stub(Stub::Vinyl));
+    add(t, "Jog Wheel", "Rotation (40h centre)", "LearnJogCentered", T_JOG_ROTATE, true, A::Jog(true));
+    add(t, "Jog Wheel", "Rotation (signed 7-bit)", "LearnJogSigned", T_JOG_ROTATE, true, A::Jog(true));
+    add(t, "Jog Wheel", "Seek (40h centre)", "LearnJogSeekCentered", T_JOG_ROTATE, true, A::JogSeek);
+    add(t, "Jog Wheel", "Seek (signed 7-bit)", "LearnJogSeekSigned", T_JOG_ROTATE, true, A::JogSeek);
+    add(t, "Jog Wheel", "Platter touch", "LearnJogTouch", T_JOG_TOUCH, true, A::JogTouch);
     add(t, "", "Instinct P8 Scratch", "HerculesScratch", b, false, A::HerculesScratch);
     add(t, "", "VinylBrakeSpeed LeftDeck", "VinylAdjustBrake.Left", k7, false, A::Stub(Stub::VinylBrake(0)));
     add(t, "", "VinylBrakeSpeed RightDeck", "VinylAdjustBrake.Right", k7, false, A::Stub(Stub::VinylBrake(1)));
@@ -929,6 +945,9 @@ pub struct DeckSnap {
     pub cue_point: f64,
     /// Hot cues A to P: start and, for a loop, its end (seconds).
     pub hot: [Option<(f64, Option<f64>)>; 16],
+    /// The effective Hot Cue lattice for this deck (including parked deck Q).
+    pub hot_quantize: Option<(crate::deck::QType, f64)>,
+    pub smart_cue: bool,
     /// The tempo range as a fraction (0.10 = +-10 %).
     pub range: f64,
     pub follower: bool,
@@ -942,7 +961,7 @@ pub struct DeckSnap {
 
 impl Default for DeckSnap {
     fn default() -> DeckSnap {
-        DeckSnap { loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], range: 0.10, follower: false, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3] }
+        DeckSnap { loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], hot_quantize: None, smart_cue: false, range: 0.10, follower: false, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3] }
     }
 }
 
@@ -1092,6 +1111,7 @@ pub struct Device {
     out: Mutex<OutState>,
     out_cv: Condvar,
     interval_ms: AtomicU64,
+    rmx_jog: bool,
     jog: Mutex<[Platter; 4]>,
     scan: Mutex<[Scan; 4]>,
     /// Last Load press per deck (the DDJ-400 family's double press = Instant Doubles).
@@ -1156,6 +1176,7 @@ impl Device {
             out: Mutex::new(OutState { queue: OutQueue::default(), blink: Blinker::default(), blinking: HashMap::new(), clear_on_close: Default::default(), link: ports::FeedbackLink::Idle }),
             out_cv: Condvar::new(),
             interval_ms: AtomicU64::new(1),
+            rmx_jog: crate::midi_csv::trial_profile(name) == Some(crate::midi_csv::TrialProfile::ConsoleRmx),
             jog: Mutex::new(std::array::from_fn(|_| Platter::new(cpr))),
             scan: Mutex::new(Default::default()),
             load_at: Mutex::new([None; 4]),
@@ -1629,6 +1650,8 @@ struct Preview {
     gate_latch: bool,
     audio: std::sync::Weak<crate::audio::Decoded>,
     return_frame: Option<f64>,
+    /// A short SLIP press released before this pad's scheduled jump should not jump later.
+    slip_warp: Option<(f64, f64)>,
 }
 
 struct EngineFeedback {
@@ -1750,7 +1773,7 @@ impl Hub {
     fn load_map_source(&self, device: &str) -> (MidiMap, MappingSource) {
         let (factory_path, factory) = self.factory_mapping(device).unzip();
         let builtin = if factory.is_none() && self.setup.lock().use_builtin {
-            crate::midi_csv::trial_profile(device)
+            crate::midi_csv::trial_profile(device).filter(|p| p.has_data())
         } else { None };
         let base = factory.as_deref().or_else(|| builtin.map(|p| p.csv()));
         let mut source = MappingSource { builtin, factory: factory_path, user: None };
@@ -1773,7 +1796,8 @@ impl Hub {
         (MidiMap::load(device, base, None).unwrap_or_else(|_| MidiMap::new(device)), source)
     }
 
-    pub fn export_file(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    pub fn export_file(&self, device: &str, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        crate::midi_csv::validate_export(device, bytes)?;
         let folder = self.setup.lock().folder.clone();
         crate::midi_csv::atomic_write(path, bytes, false, folder.iter().chain(&self.factory_dirs).chain(&self.native_user_dirs))
     }
@@ -2075,12 +2099,20 @@ impl Hub {
 
     fn deliver(&self, route: &mut Routing, dev: &Arc<Device>, ev: Event) {
         let seq = self.seq.fetch_add(1, Relaxed);
-        let done = ev.fast && registry().get(ev.tag).is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq));
+        let func = registry().get(ev.tag);
+        let done = ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq));
         trace::record(|| {
             let name = registry().get(ev.tag).map(|f| f.name.as_str()).unwrap_or("unknown");
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
         });
-        let rx3 = registry().get(ev.tag).filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
+        // A jog tick or touch that changed the engine has no UI-side action. Keep
+        // a coalesced wake for paused playheads, without allocating and queueing
+        // thousands of no-op control messages while a window is hidden.
+        if done && func.is_some_and(|f| matches!(f.act, Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch)) {
+            self.ui_wake.request(wake::Priority::Fast);
+            return;
+        }
+        let rx3 = func.filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
         let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
         self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3 }, priority);
     }
@@ -2125,6 +2157,8 @@ impl Hub {
         s.search = 0.0;
         s.dk.jog = crate::deck::Jog::None;
         s.dk.jog_left = None;
+        s.dk.warp = None;
+        s.dk.arm_loop = None;
         s.slip_hold = false;
         s.slip_pos = None;
         self.cue_preview[n].lock().take();
@@ -2152,11 +2186,13 @@ impl Hub {
                 s.playing = false;
                 s.pos = cue * sr;
                 s.loop_range = None;
+                s.dk.warp = None;
+                s.dk.arm_loop = None;
             }
             true
         } else if (s.pos / sr - cue).abs() < 0.01 {
             if !self.playback_enabled { return true; }
-            *preview = Some(Preview { gate_latch: false, audio: Arc::downgrade(audio), return_frame: Some(cue * sr) });
+            *preview = Some(Preview { gate_latch: false, audio: Arc::downgrade(audio), return_frame: Some(cue * sr), slip_warp: None });
             s.playing = true;
             true
         } else {
@@ -2171,13 +2207,17 @@ impl Hub {
     }
 
     fn hot_cue_mode(&self, n: usize, slot: usize, down: bool, force_gate: bool) -> bool {
-        let hot = self.snap.lock().decks[n].hot.get(slot).copied().flatten();
+        let deck_snapshot = self.snap.lock().decks[n];
+        let hot = deck_snapshot.hot.get(slot).copied().flatten();
         let mut s = self.decks[n].lock();
         let mut preview = self.hot_preview[n].lock();
         if !down {
             self.pads_down[n].store(0, Relaxed);
             if let Some(held) = preview.take().filter(|p| p.belongs_to(&s)) {
                 s.slip_hold = false;
+                if held.slip_warp.is_some() && s.dk.warp == held.slip_warp {
+                    s.dk.warp = None;
+                }
                 if let Some(frame) = held.return_frame {
                     s.playing = false;
                     s.loop_range = None;
@@ -2188,9 +2228,10 @@ impl Hub {
         }
         let Some(audio) = s.audio.as_ref() else { return true };
         let Some((start, end)) = hot else { return false };
-        let sr = audio.sr as f64;
+        let sr = audio.sr.max(1) as f64;
+        let max_frame = audio.frames() as f64;
         if !preview.as_ref().is_some_and(|p| p.belongs_to(&s)) {
-            *preview = Some(Preview { gate_latch: force_gate, audio: Arc::downgrade(audio), return_frame: None });
+            *preview = Some(Preview { gate_latch: force_gate, audio: Arc::downgrade(audio), return_frame: None, slip_warp: None });
         }
         self.pads_down[n].store(1, Relaxed);
         // SLIP on a playing deck: the cue sounds while the pad is held.
@@ -2198,7 +2239,33 @@ impl Hub {
             s.slip_pos = Some(s.pos);
         }
         s.slip_hold = s.slip && s.playing;
-        s.pos = start * sr;
+        let at = s.pos / sr;
+        let exit = if s.playing && !s.dk.reverse && end.is_none() && !force_gate {
+            deck_snapshot.hot_quantize.and_then(|(kind, unit)| {
+                let grid = s.grid.as_deref()?.as_slice();
+                (grid.len() >= 2).then(|| crate::deck::quantize_beat_times(grid, at, kind, unit))
+            })
+        } else {
+            None
+        };
+        let mut slip_warp = None;
+        if let Some(exit) = exit.filter(|exit| *exit > at) {
+            let warp = ((exit * sr).round(), (start * sr).round());
+            s.dk.warp = Some(warp);
+            s.dk.arm_loop = None;
+            slip_warp = s.slip_hold.then_some(warp);
+        } else {
+            // Match the UI's existing late-but-within-threshold phase alignment.
+            let overshoot = exit.map_or(0.0, |exit| (at - exit).max(0.0));
+            s.pos = ((start + overshoot) * sr).clamp(0.0, max_frame);
+            s.dk.warp = None;
+            s.dk.arm_loop = None;
+            if s.dk.jog_left.is_some() {
+                s.dk.jog_left = Some(0.0);
+                s.dk.jog = crate::deck::Jog::Speed(0.0);
+            }
+        }
+        if let Some(held) = preview.as_mut() { held.slip_warp = slip_warp; }
         if let Some(e) = end.filter(|e| *e > start) {
             s.loop_range = Some((start, e));
         }
@@ -2208,6 +2275,11 @@ impl Hub {
                 if let Some(held) = preview.as_mut() { held.return_frame = Some(start * sr); }
             }
             s.playing = true;
+        }
+        if deck_snapshot.smart_cue && !force_gate {
+            drop(preview);
+            drop(s);
+            self.snap.lock().decks[n].cue_point = start;
         }
         true
     }
@@ -2465,12 +2537,63 @@ impl Hub {
             }
             Act::Jog(scratch_row) => {
                 let Val::Jog { delta, t_ms } = val else { return true };
+                if !self.playback_enabled { return true; }
+                let responsive = dev.rmx_jog || matches!(f.name.as_str(), "LearnJogCentered" | "LearnJogSigned");
+                if responsive && delta == 0 { return true; }
+                if responsive {
+                    let (touched, distance_ms) = {
+                        let jog = &dev.jog.lock()[n].jog;
+                        (jog.touched(), jog.k() * f64::from(delta))
+                    };
+                    if !touched {
+                        let paused = {
+                            let mut deck = self.decks[n].lock();
+                            if deck.playing {
+                                false
+                            } else {
+                                // This is cue positioning, not PLAY/CUE, a scratch,
+                                // or a permanent tempo change. Respect existing
+                                // platter and SEARCH ownership.
+                                if deck.dk.jog == crate::deck::Jog::None && deck.search == 0.0 {
+                                    if let Some(a) = &deck.audio {
+                                        let target = deck.pos + distance_ms * f64::from(a.sr) / 1000.0;
+                                        deck.pos = target.clamp(0.0, a.frames() as f64);
+                                    }
+                                }
+                                true
+                            }
+                        };
+                        if paused {
+                            dev.jog.lock()[n].clear_motion();
+                            self.routed_jog(route, dev, n, JogOut::Bend(0.0), JogInput::Idle);
+                            return true;
+                        }
+                    }
+                }
                 let (out, distance_ms) = {
                     let mut platters = dev.jog.lock();
                     let p = &mut platters[n];
-                    (p.rotate(delta, t_ms, scratch_row, Instant::now()), p.jog.k() * f64::from(delta))
+                    (p.rotate_with_nudge(delta, t_ms, scratch_row, Instant::now(), responsive), p.jog.k() * f64::from(delta))
                 };
                 self.routed_jog(route, dev, n, out, JogInput::Rotation(distance_ms));
+                true
+            }
+            Act::JogSeek => {
+                let Val::Jog { delta, .. } = val else { return true };
+                if !self.playback_enabled || delta == 0 { return true; }
+                let rpm = if self.snap.lock().rpm45 { 45.0 } else { crate::deck::RPM_33 };
+                let distance_ms = {
+                    let jog = &dev.jog.lock()[n].jog;
+                    if jog.touched() { return true; }
+                    jog.k_at(rpm) * f64::from(delta)
+                };
+                let mut s = self.decks[n].lock();
+                if s.dk.jog == crate::deck::Jog::None && s.search == 0.0 {
+                    if let Some(a) = &s.audio {
+                        let position = (s.pos + distance_ms * f64::from(a.sr) / 1000.0).clamp(0.0, a.frames() as f64);
+                        s.pos = position;
+                    }
+                }
                 true
             }
             Act::JogSearch => {
@@ -2843,7 +2966,11 @@ fn snapshot(app: &App) -> Snapshot {
         }
         let m = app.px.mix[n as usize];
         let target = TempoTarget::read(app, n);
-        decks[n as usize] = DeckSnap { loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, range: target.range, follower: target.follower, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso };
+        let q = if n == app.px.active { app.prefs.quantize } else { app.px.parked_quantize[n as usize] };
+        let q_type = crate::deck::QType::HotCue;
+        let hot_quantize = (app.performance() && q).then(|| crate::prefs_bridge::quantize_kind_for(&app.prefs.rb, q_type)).flatten()
+            .map(|kind| (kind, crate::deck::unit_beats(app.prefs.deck.quantize_units[q_type as usize])));
+        decks[n as usize] = DeckSnap { loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, hot_quantize, smart_cue: app.prefs.rb.smart_cue, range: target.range, follower: target.follower, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso };
     }
     let bank = app.prefs.sampler.bank.min(3);
     let pads = app.sampler_pads().min(16);
@@ -3286,6 +3413,9 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             } else if press {
                 // (The loop a hot loop started is the deck's last loop.)
                 if let Some(c) = app.deck_of(n).cues.iter().find(|c| c.kind == CueKind::Hot && c.slot == slot as i32).cloned() {
+                    if app.prefs.rb.smart_cue && app.deck_of(n).audio.is_some() {
+                        app.deck_of_mut(n).cue_point = c.start;
+                    }
                     if let Some(e) = c.end.filter(|e| *e > c.start) {
                         app.deck_of_mut(n).last_loop = Some((c.start, e));
                     }
@@ -3993,7 +4123,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         // The jog is the worker's alone.
-        Act::Jog(_) | Act::JogSearch | Act::JogTouch => {}
+        Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch => {}
         Act::LoopMoveRot => {
             if rel != 0 {
                 app.with_deck(n, |a| a.loop_move(rel.signum()));
@@ -4634,7 +4764,7 @@ mod tests {
             assert!(seen.insert(f.name.clone()), "{} twice", f.name);
             if f.tab != Tab::None {
                 assert!(!f.display.is_empty(), "{}", f.name);
-                assert!((1..=8).contains(&f.ty));
+                assert!((T_BUTTON..=T_JOG_TOUCH).contains(&f.ty));
                 // Pad rows are pads; pads of the catalogue are named PAD<n>_ or are stem parts.
                 if is_pad_name(&f.name) {
                     assert_eq!(f.ty, T_PAD, "{}", f.name);
@@ -4648,9 +4778,13 @@ mod tests {
         assert_eq!(r.by_name("FX2-3SelectBack").unwrap().display, "FX2-3 Select Back");
         assert_eq!(r.by_name("CrossfaderAssign.Thru").unwrap().act, Act::XfAssign(0));
         assert!(r.by_name("TempoSlider").unwrap().per_deck && !r.by_name("CrossFader").unwrap().per_deck);
-        // Jog wheels and Shift are not offered by MIDI Learn.
+        // Factory jog and shift rows stay protected; the explicit Recordbox jog rows are separate.
         assert!(!r.learnable("JogScratch") && !r.learnable("Shift") && !r.learnable("Nonsense"));
         assert!(r.learnable("PlayPause") && r.learnable("MixPointLink"));
+        assert!(["LearnJogCentered", "LearnJogSigned", "LearnJogSeekCentered", "LearnJogSeekSigned", "LearnJogTouch"].into_iter().all(|n| r.learnable(n)));
+        for name in ["LearnJogSeekCentered", "LearnJogSeekSigned"] {
+            assert!(matches!(r.by_name(name).unwrap().act, Act::JogSeek));
+        }
         // The tabs that have commands.
         for (tab, name) in TABS {
             let n = r.of_tab(tab).count();
@@ -4844,11 +4978,14 @@ mod tests {
         assert!(h.write_override(port, b"@file,1,Wrong").is_err());
         assert!(h.write_override(port, b"@file,1,Deck\nbroken row").is_err());
         assert_eq!(std::fs::read(local.join(name)).unwrap(), edited.as_bytes());
-        assert!(h.export_file(&native.join(name), b"bad").is_err());
-        assert!(h.export_file(&factory.join(name), b"bad").is_err());
+        let expected_export = h.load_map(port).0.save_text();
+        assert!(h.export_file(port, &native.join(name), expected_export.as_bytes()).is_err());
+        assert!(h.export_file(port, &factory.join(name), expected_export.as_bytes()).is_err());
         let exported = temp.path().join("export.csv");
-        h.export_file(&exported, edited.as_bytes()).unwrap();
-        assert_eq!(std::fs::read(exported).unwrap(), edited.as_bytes());
+        h.export_file(port, &exported, expected_export.as_bytes()).unwrap();
+        assert!(h.export_file("Wrong", &exported, expected_export.as_bytes()).is_err());
+        assert!(h.export_file(port, &exported, b"@file,1,Deck,Extra\r\n").is_err());
+        assert_eq!(std::fs::read(exported).unwrap(), expected_export.as_bytes());
         h.write_override(port, crate::midi_csv::empty_user_file(port).as_bytes()).unwrap();
         assert_eq!(inputs(), [0x9001], "explicit reset keeps only factory bindings across reconnects");
         assert_eq!(std::fs::read(native.join(name)).unwrap(), original.as_bytes());
@@ -5029,6 +5166,124 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
     fn tone(secs: f64) -> Arc<crate::audio::Decoded> {
         let n = (44100.0 * secs) as usize;
         Arc::new(crate::audio::Decoded { sr: 44100, samples: vec![0.0; n * 2], raw_frames: n, damaged: 0, truncated: false })
+    }
+
+    #[test]
+    fn learned_seek_moves_by_signed_counts_without_factory_scan_acceleration() {
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _) = Hub::new(decks, PathBuf::new(), true);
+        hub.routing.lock().performance = true;
+        let mut map = MidiMap::new("Test");
+        let centered = crate::midi_csv::Row::new("LearnJogSeekCentered", "Seek", Kind::JogRotate,
+            [None, Some(0xb012), Some(0xb113), None, None], [None; 5], Default::default(), "");
+        let signed = crate::midi_csv::Row::new("LearnJogSeekSigned", "Seek", Kind::JogRotate,
+            [None, Some(0xb014), None, None, None], [None; 5],
+            crate::midi_csv::Opts { jog_signed: true, ..Default::default() }, "");
+        map.add_row(&centered, true, false);
+        map.add_row(&signed, true, false);
+        let dev = Device::mapped("Test", "port".into(), map, false, None);
+        let audio = tone(10.0);
+        let sr = f64::from(audio.sr);
+        let k = dev.jog.lock()[0].jog.k() * sr / 1000.0;
+        for (i, deck) in hub.decks[..2].iter().enumerate() {
+            let mut s = deck.lock();
+            s.audio = Some(audio.clone());
+            s.pos = 5.0 * sr;
+            s.playing = i == 1;
+        }
+        let send = |packet, time| hub.input_message(&dev, packet, time, 0, 0);
+        send([0xb0, 0x12, 65], 1.0);
+        send([0xb0, 0x12, 65], 1.0);
+        send([0xb0, 0x12, 63], 2.0);
+        send([0xb0, 0x14, 127], 2.0);
+        send([0xb0, 0x12, 65], 2.0);
+        send([0xb1, 0x13, 62], 2.0);
+        let a = hub.decks[0].lock();
+        let b = hub.decks[1].lock();
+        assert!((a.pos - (5.0 * sr + k)).abs() < 1e-6 && !a.playing && a.tempo == 1.0);
+        assert!((b.pos - (5.0 * sr - 2.0 * k)).abs() < 1e-6 && b.playing && b.tempo == 1.0);
+    }
+
+    #[test]
+    fn controller_hot_cue_uses_grid_and_does_not_require_a_ui_frame() {
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _) = Hub::new(decks, PathBuf::new(), true);
+        hub.routing.lock().performance = true;
+        let mut map = MidiMap::new("Test");
+        let hot = crate::midi_csv::Row::new("PAD1_HotCue", "HotCue", Kind::Button,
+            [None, Some(0x9012), None, None, None], [None; 5],
+            crate::midi_csv::Opts { fast: true, ..Default::default() }, "");
+        map.add_row(&hot, true, false);
+        let dev = Device::mapped("Test", "port".into(), map, false, None);
+        let audio = tone(6.0);
+        let sr = f64::from(audio.sr);
+        let reset = |position, slip, reverse| {
+            let mut s = hub.decks[0].lock();
+            s.audio = Some(audio.clone());
+            s.grid = Some(Arc::new(vec![0.0, 0.5, 1.0, 1.6, 2.3, 2.8]));
+            s.pos = position * sr;
+            s.playing = true;
+            s.slip = slip;
+            s.slip_pos = None;
+            s.slip_hold = false;
+            s.dk.reverse = reverse;
+            s.dk.warp = None;
+        };
+        {
+            let mut snap = hub.snap.lock();
+            snap.decks[0].hot[0] = Some((3.0, None));
+            snap.decks[0].hot_quantize = Some((crate::deck::QType::HotCue, 1.0));
+            snap.decks[0].smart_cue = true;
+        }
+        let press = || hub.input_message(&dev, [0x90, 0x12, 127], 0.0, 0, 0);
+        let release = || hub.input_message(&dev, [0x90, 0x12, 0], 1.0, 0, 0);
+        reset(1.2, false, false);
+        press();
+        release();
+        {
+            let s = hub.decks[0].lock();
+            assert_eq!(s.pos, 1.2 * sr);
+            assert_eq!(s.dk.warp, Some(((1.6 * sr).round(), 3.0 * sr)));
+        }
+        assert_eq!(hub.snap.lock().decks[0].cue_point, 3.0);
+        reset(1.01, false, false);
+        press();
+        release();
+        {
+            let s = hub.decks[0].lock();
+            assert!((s.pos - 3.01 * sr).abs() < 1e-6, "a just-passed beat keeps phase");
+            assert!(s.dk.warp.is_none());
+        }
+        reset(1.2, true, false);
+        press();
+        {
+            let s = hub.decks[0].lock();
+            assert!(s.slip_hold && s.dk.warp.is_some());
+        }
+        release();
+        {
+            let s = hub.decks[0].lock();
+            assert!(!s.slip_hold && s.dk.warp.is_none(), "short SLIP should not fire a jump after release");
+        }
+        reset(1.2, false, true);
+        press();
+        release();
+        {
+            let s = hub.decks[0].lock();
+            assert_eq!(s.pos, 3.0 * sr);
+            assert!(s.dk.warp.is_none(), "reverse retains the UI's immediate behavior");
+        }
+        reset(1.2, false, false);
+        hub.decks[0].lock().grid = None;
+        press();
+        release();
+        assert_eq!(hub.decks[0].lock().pos, 3.0 * sr);
+        reset(1.2, false, false);
+        press();
+        release();
+        assert!(hub.decks[0].lock().dk.warp.is_some());
+        hub.stop_deck(0);
+        assert!(hub.decks[0].lock().dk.warp.is_none(), "stopping cannot leave a surprise jump armed");
     }
 
     #[test]
@@ -5223,22 +5478,14 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
         // bend while sending, even if the runner pauses between MIDI callbacks.
         assert_eq!(dev.map.lock().input_at(0xB023).map(|e| (e.name.as_str(), e.deck, e.kind)),
                    Some(("JogPitchBend", 1, crate::midi_csv::Kind::JogRotate)));
-        let jog_tag = registry().tag("JogPitchBend");
         let until = Instant::now() + Duration::from_secs(5);
-        let mut jog_events = 0;
         let received_before = dev.received.load(Relaxed);
         loop {
             ctl_out.send(&[0xB0, 0x23, 0x7F]).unwrap();
-            // The worker posts the event after applying the fast-path action.
-            if let Ok(UiEvent::Control { tag, deck: 1, val: Val::Jog { delta: 63, .. }, fast_done: true, .. })
-                = rx.recv_timeout(Duration::from_millis(10))
-            {
-                if tag == jog_tag {
-                    jog_events += 1;
-                    if decks[0].lock().bend > 0.0 { break; }
-                }
-            }
-            assert!(Instant::now() < until, "no positive jog bend: {jog_events} mapped events, {} MIDI packets received",
+            // Jog packets now stay off the UI queue; observe the actual engine.
+            std::thread::sleep(Duration::from_millis(3));
+            if decks[0].lock().bend > 0.0 { break; }
+            assert!(Instant::now() < until, "no positive jog bend, {} MIDI packets received",
                 dev.received.load(Relaxed) - received_before);
         }
         wait("the bend to end", || decks[0].lock().bend == 0.0);

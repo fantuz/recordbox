@@ -87,14 +87,18 @@ fn ring(p: &egui::Painter, c: egui::Pos2, rad: f32, from: f32, sweep: f32, s: St
 }
 
 /// The "CUE" mark of tracks with hot cues or memory cues.
-fn icon_cue(p: &egui::Painter, left_center: egui::Pos2, col: Color32) {
-    let r = Rect::from_min_size(left_center + vec2(0.0, -4.5), vec2(16.5, 9.0));
+fn icon_cue(p: &egui::Painter, r: Rect, col: Color32) {
     p.rect_stroke(r, 1.0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
     p.text(r.center() + vec2(0.0, 0.2), Align2::CENTER_CENTER, "CUE", bold(6.5), col);
 }
 
-/// Attribute column (60 pt, two 30 pt halves as in the original): left half now playing,
-/// missing file and Tag List marks plus the colour; right half the analysis state and CUE.
+fn analysis_badge_positions(cell: Rect, cued: bool) -> (egui::Pos2, Rect) {
+    let center = pos2(cell.min.x + if cued { 6.5 } else { 14.5 }, cell.center().y);
+    let cue = Rect::from_min_size(pos2(cell.max.x - 17.0, cell.center().y - 4.5), vec2(16.5, 9.0));
+    (center, cue)
+}
+
+/// Three 30 pt lanes: playback/file status, attributes, and analysis/CUE.
 pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
     let p = ui.painter().with_clip_rect(r);
     let a = Rect::from_min_size(r.min, vec2(30.0, r.height()));
@@ -125,39 +129,44 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
     }
     // Right half.
     let cued = app.cue_counts.get(&t.id).map(|(h, m)| h + m > 0).unwrap_or(false);
-    let ic = pos2(b.min.x + 8.0, cy);
-    match t.analyzed {
-        3 => {
-            // Analysing: a ring that fills with the progress of the analysis run. Results wake
-            // the UI as they arrive, so a fixed origin shows exact progress without keeping an
-            // otherwise idle library (and GPU) awake just to rotate the arc.
-            let total = app.analysis_total.max(1) as f32;
-            let frac = (app.analysis_done as f32 / total).clamp(0.0, 1.0);
-            ring(&p, ic, 4.6, 0.0, std::f32::consts::TAU, Stroke::new(1.4, gy(0x4A4A4A)));
-            ring(&p, ic, 4.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6, BLUE));
-            p.text(pos2(b.min.x + 15.0, cy), Align2::LEFT_CENTER, format!("{}%", (frac * 100.0) as i32), FontId::proportional(8.0), DIM2.c());
-            tips.push("Now Analyzing");
+    let (ic, cue_rect) = analysis_badge_positions(b, cued || t.analyzed == 3);
+    // Clip each lane to its actual row and column, even at a short row height.
+    {
+        let analysis_painter = p.with_clip_rect(b);
+        let p = &analysis_painter;
+        match t.analyzed {
+            3 => {
+                // Analysing: a ring that fills with the progress of the analysis run. Results wake
+                // the UI as they arrive, so a fixed origin shows exact progress without keeping an
+                // otherwise idle library (and GPU) awake just to rotate the arc.
+                let total = app.analysis_total.max(1) as f32;
+                let frac = (app.analysis_done as f32 / total).clamp(0.0, 1.0);
+                ring(p, ic, 4.6, 0.0, std::f32::consts::TAU, Stroke::new(1.4, gy(0x4A4A4A)));
+                ring(p, ic, 4.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * (0.15 + 0.85 * frac), Stroke::new(1.6, BLUE));
+                // The progress ring has its own left slot; the text is right-aligned inside the cell.
+                p.text(pos2(b.max.x - 1.0, cy), Align2::RIGHT_CENTER, format!("{}%", (frac * 100.0) as i32), FontId::proportional(7.0), DIM2.c());
+                tips.push("Now Analyzing");
+            }
+            2 => {
+                icon_unsupported(p, ic);
+                tips.push("Track analysis failed");
+            }
+            0 => {
+                // Not analysed: an empty ring.
+                p.circle_stroke(ic, 4.6, Stroke::new(1.3, gy(0x787878)));
+                p.circle_filled(ic, 1.2, gy(0x787878));
+                tips.push("Track is not analyzed");
+            }
+            _ => {}
         }
-        2 => {
-            icon_unsupported(&p, ic);
-            tips.push("Track analysis failed");
+        // Keep the star/state glyph and compact CUE badge in independent lanes.
+        if cued && t.analyzed != 3 {
+            icon_cue(p, cue_rect, if t.analyzed == 1 { DIM.c() } else { OFF.c() });
+            tips.push("Track has Hot Cue/Memory Cue");
         }
-        0 => {
-            // Not analysed: an empty ring.
-            p.circle_stroke(ic, 4.6, Stroke::new(1.3, gy(0x787878)));
-            p.circle_filled(ic, 1.2, gy(0x787878));
-            tips.push("Track is not analyzed");
+        if t.analyzed == 1 {
+            crate::icons_src::star(p, ic - vec2(0.0, 0.5), true, WHITE.c());
         }
-        _ => {}
-    }
-    // Keep the star/state glyph and compact CUE badge in independent lanes.
-    if cued && t.analyzed != 3 {
-        icon_cue(&p, pos2(b.min.x + 13.0, cy), if t.analyzed == 1 { DIM.c() } else { OFF.c() });
-        tips.push("Track has Hot Cue/Memory Cue");
-    }
-    if t.analyzed == 1 {
-        let sc = pos2(b.min.x + if cued { 6.0 } else { 14.5 }, cy - 0.5);
-        crate::icons_src::star(&p, sc + vec2(0.0, 0.0), true, WHITE.c());
     }
     // The middle cell: EDIT and Track Type attributes (ui_edit.rs).
     crate::ui_edit::attribute_icons(app, &p, Rect::from_min_max(pos2(a.max.x, r.min.y), pos2(b.min.x, r.max.y)), t.id, &mut tips);
@@ -165,6 +174,18 @@ pub fn status_cell(app: &mut App, ui: &mut Ui, t: &Track, r: Rect) {
         let resp = ui.interact(r, ui.id().with(("attr_tip", t.id, r.min.y as i32)), Sense::hover());
         resp.on_hover_text(tips.join("\n"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn analysis_state_and_cue_badge_stay_in_separate_lanes() {
+    let cell = Rect::from_min_size(pos2(60.0, 30.0), vec2(30.0, 14.0));
+    let (icon, cue) = analysis_badge_positions(cell, true);
+    // Radius 5.83 for the star, 5.75 including the unsupported icon's stroke.
+    assert!(icon.x + 5.83 < cue.min.x);
+    assert!(icon.x - 5.83 > cell.min.x);
+    assert!(cell.contains_rect(cue));
+    assert_eq!(analysis_badge_positions(cell, false).0.x, 74.5);
 }
 
 // ------------------------------------------------------------------------------------ cells
@@ -2105,7 +2126,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     if let Some((pl, ids)) = app.ext.dup_confirm.clone() {
         let name = app.node(pl).map(|n| n.name.clone()).unwrap_or_default();
         let mut answer: Option<Option<bool>> = None;
-        kit::dialog(ctx, "Add To Playlist").id(egui::Id::new("dup_confirm")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Add To Playlist").id(egui::Id::new("dup_confirm")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(400.0);
             kit::message(ui, "There are duplicates being added to the playlist.\nWould you like to add the duplicates or skip them?");
@@ -2131,7 +2152,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     // After a manual relocate: look for the others next to it?
     if let Some(dir) = app.ext.reloc_offer.clone() {
         let mut answer = None;
-        kit::dialog(ctx, "Relocate").id(egui::Id::new("reloc_offer")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, "Relocate").id(egui::Id::new("reloc_offer")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(420.0);
             // The original's sentence, with this application's name.
@@ -2156,7 +2177,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     // Delete History / Clear History.
     if let Some(which) = app.ext.history_confirm {
         let mut answer = None;
-        kit::dialog(ctx, if which.is_some() { "Delete History" } else { "Clear History" }).id(egui::Id::new("history_confirm")).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, if which.is_some() { "Delete History" } else { "Clear History" }).id(egui::Id::new("history_confirm")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(360.0);
             match which {
@@ -2206,17 +2227,27 @@ fn missing_file_manager(app: &mut App, ctx: &egui::Context) {
     let ids: HashSet<i64> = missing.iter().map(|t| t.id).collect();
     app.ext.missing_sel.retain(|t| ids.contains(t));
     let busy = app.relocate_rx.is_some();
-    kit::dialog(ctx, "Missing File Manager").open(&mut open).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).frame(egui::Frame::window(&ctx.style()).fill(BG2.c()).inner_margin(egui::Margin::ZERO)).show(ctx, |ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(602.0, 528.0), Sense::hover());
+    let max = (ctx.screen_rect().size() - vec2(24.0, 48.0)).max(egui::Vec2::splat(1.0));
+    let floor = vec2(300.0, 220.0);
+    kit::dialog(ctx, "Missing File Manager").open(&mut open)
+        .resizable(true).default_size(vec2(602.0, 528.0).min(max))
+        .min_size(floor.min(max)).max_size(max)
+        .scroll([max.x < floor.x, max.y < floor.y])
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .frame(egui::Frame::window(&ctx.style()).fill(BG2.c()).inner_margin(egui::Margin::ZERO)).show(ctx, |ui| {
+        let size = ui.available_size().max(floor);
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
         let p = ui.painter().clone();
         p.rect_filled(r, 0.0, BG2.c());
-        let table = Rect::from_min_max(pos2(r.min.x + 4.0, r.min.y + 4.5), pos2(r.max.x - 4.0, r.min.y + 453.5));
+        let narrow = r.width() < 500.0;
+        let count_y = r.max.y - if narrow { 87.0 } else { 55.0 };
+        let table = Rect::from_min_max(pos2(r.min.x + 4.0, r.min.y + 4.5), pos2(r.max.x - 4.0, count_y - 19.5));
         p.rect_filled(table, 0.0, BG);
         let font = rb(MFM_FONT);
         let loc_w = missing.iter().map(|t| p.layout_no_wrap(t.path.clone(), font.clone(), WHITE.c()).size().x).fold(0.0, f32::max);
         let content_w = (360.0 + loc_w + 16.0).max(table.width());
         let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(table).id_salt("mfm_table"));
-        tui.set_clip_rect(table);
+        tui.set_clip_rect(table.intersect(ui.clip_rect()));
         crate::ui_browser_ext::bar_style(&mut tui);
         tui.spacing_mut().scroll.bar_width = 4.0;
         tui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -2292,16 +2323,21 @@ fn missing_file_manager(app: &mut App, ctx: &egui::Context) {
         bg.context_menu(|ui| search_folders_menu(app, ui));
         // Count, and what is going on.
         let n = missing.len();
-        p.text(pos2(r.max.x - 15.5, r.min.y + 473.0), Align2::RIGHT_CENTER, format!("{n} Track{}", if n == 1 { "" } else { "s" }), font.clone(), gy(0xDCDCDC));
+        p.text(pos2(r.max.x - 15.5, count_y), Align2::RIGHT_CENTER, format!("{n} Track{}", if n == 1 { "" } else { "s" }), font.clone(), gy(0xDCDCDC));
         if busy {
-            p.text(pos2(r.min.x + 15.0, r.min.y + 473.0), Align2::LEFT_CENTER, "Searching…", font.clone(), DIM.c());
+            p.text(pos2(r.min.x + 15.0, count_y), Align2::LEFT_CENTER, "Searching…", font.clone(), DIM.c());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
         let picked: Vec<i64> = missing.iter().map(|t| t.id).filter(|t| app.ext.missing_sel.contains(t)).collect();
         let all: Vec<i64> = missing.iter().map(|t| t.id).collect();
         let target = if picked.is_empty() { all } else { picked.clone() };
-        for (k, (label, x)) in [("Auto Relocate", 15.0), ("Relocate", 138.5), ("Review cleanup…", 262.5), ("OK", 474.5)].into_iter().enumerate() {
-            let br = Rect::from_min_size(pos2(r.min.x + x, r.min.y + 489.0), vec2(108.5, 28.0));
+        for (k, label) in ["Auto Relocate", "Relocate", "Review cleanup…", "OK"].into_iter().enumerate() {
+            let (x, y) = if narrow {
+                (r.min.x + 15.0 + (k % 2) as f32 * 123.5, count_y + 16.0 + (k / 2) as f32 * 32.0)
+            } else {
+                ([r.min.x + 15.0, r.min.x + 138.5, r.min.x + 262.5, r.max.x - 127.5][k], count_y + 16.0)
+            };
+            let br = Rect::from_min_size(pos2(x, y), vec2(108.5, 28.0));
             let enabled = match k {
                 0 => !target.is_empty() && !busy,
                 1 => picked.len() == 1,

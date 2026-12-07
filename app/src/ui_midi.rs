@@ -14,7 +14,7 @@ use crate::midi::*;
 use crate::midi_map::{LearnEntry, LearnFilter, Reject, NO_FUNCTION};
 use crate::theme::*;
 use eframe::egui;
-use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -103,6 +103,7 @@ pub struct Win {
     setup: setup::State,
     /// Top-left of the content on screen.
     pub pos: Option<Pos2>,
+    size: Option<Vec2>,
     /// The selected device ("" = Please Select).
     pub device: String,
     pub tab: usize,
@@ -393,11 +394,21 @@ fn commit_row(app: &mut App, r: usize) {
 pub fn learn_message(app: &mut App, dev_name: &str, msg: [u8; 3]) {
     let w = &mut app.midi.win;
     if w.device != dev_name { return; }
-    let Some((_, r)) = w.learn_target() else { return };
-    let Some(code) = w.filter.feed(&msg) else { return };
+    let Some((tab, r)) = w.learn_target() else { return };
+    let Some(row) = w.rows.get(tab).and_then(|rows| rows.get(r)) else { return };
+    let jog = matches!(row.ty, T_JOG_ROTATE | T_JOG_TOUCH);
+    let code = if jog {
+        // Keep the first matching control. A touch can be followed by another
+        // CC, and turn bursts can include multiple messages on the same port.
+        if row.input.is_some() { return; }
+        crate::midi_map::learn_jog_code_for_port(dev_name, &row.name, msg)
+    } else {
+        w.filter.feed(&msg)
+    };
+    let Some(code) = code else { return };
     w.clash = (None, None);
     let a = commit_in(app, r, Some(code));
-    let b = commit_out(app, r, Some(code));
+    let b = !jog && commit_out(app, r, Some(code));
     if a || b {
         app.midi.win.learned += 1;
         save(app);
@@ -466,7 +477,7 @@ pub fn export(app: &mut App) -> Option<bool> {
     let (hub, dev) = editable_device(&app.midi)?;
     let path = pick_file(Some(&crate::midi_csv::export_name(&dev.name)))?;
     let text = dev.map.lock().save_text();
-    match hub.export_file(&path, text.as_bytes()) {
+    match hub.export_file(&dev.name, &path, text.as_bytes()) {
         Ok(()) => Some(true),
         Err(e) => {
             app.midi.win.alert = Some(("Export failed".into(), e.to_string()));
@@ -575,6 +586,37 @@ fn combo_box(ui: &mut Ui, r: Rect, id: impl std::hash::Hash, text: &str, dim: bo
     resp
 }
 
+/// Fit long transient menus to the viewport and allow dragging the grip
+/// without treating a drag as selecting a mapping.
+fn resizable_menu<R>(ui: &mut Ui, id: egui::Id, ideal: Vec2, room: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let screen = ui.ctx().screen_rect().size();
+    let max = vec2(screen.x - 24.0, room - 16.0).max(Vec2::splat(1.0));
+    egui::Resize::default()
+        .id_salt(id)
+        .default_size(ideal.min(max))
+        .min_size(vec2(156.0, 34.0).min(max))
+        .max_size(max)
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, add).inner
+        })
+}
+
+fn menu_vertical_fit(screen: Rect, anchor: Rect, height: f32, prefer_above: bool) -> (egui::AboveOrBelow, f32) {
+    let above = (anchor.top() - screen.top()).max(0.0);
+    let below = (screen.bottom() - anchor.bottom()).max(0.0);
+    if (prefer_above && (above >= height || above >= below))
+        || (!prefer_above && below < height && above > below)
+    {
+        (egui::AboveOrBelow::Above, above)
+    } else {
+        (egui::AboveOrBelow::Below, below)
+    }
+}
+
+fn popup_anchor(ui: &Ui, rect: Rect) -> Rect {
+    ui.ctx().layer_transform_to_global(ui.layer_id()).map_or(rect, |transform| transform * rect)
+}
+
 /// A popup list in the window's menu colours. Returns the index picked.
 fn menu_popup(ui: &mut Ui, resp: &egui::Response, id: egui::Id, width: f32, items: &[String], at: &mut HashMap<String, Pos2>) -> Option<usize> {
     if resp.clicked() {
@@ -582,17 +624,24 @@ fn menu_popup(ui: &mut Ui, resp: &egui::Response, id: egui::Id, width: f32, item
     }
     let mut hit = None;
     menu_style(ui);
-    egui::popup::popup_below_widget(ui, id, resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        ui.set_min_width(width);
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        for (i, it) in items.iter().enumerate() {
-            let r = menu_item(ui, it, false);
-            at.insert(format!("item:{it}"), r.rect.center());
-            if r.clicked() {
-                hit = Some(i);
-                ui.memory_mut(|m| m.close_popup());
+    let height = (items.len() as f32 * 22.0).clamp(34.0, 430.0);
+    let (side, room) = menu_vertical_fit(ui.ctx().screen_rect(), popup_anchor(ui, resp.rect), height + 16.0, false);
+    egui::popup::popup_above_or_below_widget(ui, id, resp, side, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        let widest = items.iter().map(|it| {
+            ui.painter().layout_no_wrap(it.clone(), jf(15.0), TEXT.c()).size().x + 32.0
+        }).fold(width, f32::max);
+        let ideal = vec2(widest, height);
+        resizable_menu(ui, id, ideal, room, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            for (i, it) in items.iter().enumerate() {
+                let r = menu_item(ui, it, false);
+                at.insert(format!("item:{it}"), r.rect.center());
+                if r.clicked() {
+                    hit = Some(i);
+                    ui.memory_mut(|m| m.close_popup());
+                }
             }
-        }
+        });
     });
     hit
 }
@@ -607,16 +656,22 @@ fn menu_style(ui: &mut Ui) {
 }
 
 fn menu_item(ui: &mut Ui, label: &str, sub: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(140.0), 22.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(1.0), 22.0), Sense::click());
     if let Some(c) = crate::ui_feel::hover_fill(&resp, MENU_HI) {
         ui.painter().rect_filled(r, 0.0, c);
     }
-    ui.painter().text(pos2(r.min.x + 10.0, r.center().y), Align2::LEFT_CENTER, label, jf(15.0), TEXT.c());
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), jf(15.0), TEXT.c());
+    let clipped = galley.size().x > (r.width() - if sub { 26.0 } else { 16.0 }).max(0.0);
+    let label_bounds = Rect::from_min_max(r.min, pos2((r.max.x - if sub { 20.0 } else { 4.0 }).max(r.min.x), r.max.y));
+    let y = r.center().y - galley.size().y / 2.0;
+    ui.painter().with_clip_rect(label_bounds.intersect(ui.clip_rect())).galley(
+        pos2(r.min.x + 10.0, y), galley, TEXT.c(),
+    );
     if sub {
         let c = pos2(r.max.x - 10.0, r.center().y);
         ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-3.0, 4.0)], TEXT, Stroke::NONE));
     }
-    resp
+    if clipped { resp.on_hover_text(label) } else { resp }
 }
 
 /// The window, when it is open.
@@ -632,8 +687,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         rebuild_rows(&mut app.midi);
     }
     let previous_target = app.midi.win.learn_target();
-    let origin = *app.midi.win.pos.get_or_insert(pos2(100.0, 128.0));
-    let outer = Rect::from_min_size(origin - vec2(0.0, TITLE_H), vec2(W, H + TITLE_H));
+    let requested = app.midi.win.pos.unwrap_or(pos2(100.0, 128.0));
+    let bounds = ctx.screen_rect().shrink(6.0);
+    let outer = midi_panel_rect(bounds, requested, app.midi.win.size.unwrap_or(vec2(W, H + 16.0)));
+    let origin = outer.min + vec2(0.0, TITLE_H);
     let modal = app.midi.win.alert.is_some() || app.midi.win.ask.is_some() || app.midi.win.setup.open;
     let mut close_now = false;
     egui::Area::new(egui::Id::new("midi_setting")).order(egui::Order::Foreground).fixed_pos(outer.min).show(ctx, |ui| {
@@ -642,15 +699,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         let _ = bg;
         let p = ui.painter().clone();
         // The title bar (a native one in rekordbox): the close button and the title.
-        let title = Rect::from_min_size(outer.min, vec2(W, TITLE_H));
+        let title = Rect::from_min_size(outer.min, vec2(outer.width(), TITLE_H));
         p.rect_filled(outer.expand(1.0), 6.0, gy(0x3A3A3A));
         p.rect_filled(title, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, gy(0x2A2A2C));
         p.text(title.center(), Align2::CENTER_CENTER, "MIDI setting", bold(13.0), gy(0xD0D0D0));
         let drag = ui.interact(title, ui.id().with("title"), Sense::drag());
-        if drag.dragged() {
-            if let Some(pos) = app.midi.win.pos.as_mut() {
-                *pos += drag.drag_delta();
-            }
+        if drag.dragged() && !modal {
+            app.midi.win.pos = Some(origin + drag.drag_delta());
         }
         let cb = Rect::from_center_size(pos2(title.min.x + 14.0, title.center().y), vec2(12.0, 12.0));
         let cresp = ui.interact(cb.expand(3.0), ui.id().with("close"), Sense::click());
@@ -665,14 +720,36 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         if cresp.clicked() && !modal {
             close_now = true;
         }
-        let body = Rect::from_min_size(origin, vec2(W, H));
+        // Keep the resize grip outside the table and its scrollbars.
+        let grip = Rect::from_min_max(outer.max - vec2(15.0, 15.0), outer.max);
+        let resize = ui.interact(grip, ui.id().with("resize"), if modal { Sense::hover() } else { Sense::drag() });
+        let resize = resize.on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        if resize.dragged() {
+            let fitted = midi_panel_rect(bounds, origin, outer.size() - vec2(0.0, TITLE_H) + resize.drag_delta());
+            app.midi.win.size = Some(fitted.size() - vec2(0.0, TITLE_H));
+            app.midi.win.pos = Some(fitted.min + vec2(0.0, TITLE_H));
+        }
+
+        let body = Rect::from_min_max(origin, (outer.max - vec2(0.0, 16.0)).max(origin));
         p.rect_filled(body, 0.0, gy(0x000000));
+        for offset in [4.0, 8.0, 12.0] {
+            p.line_segment([outer.max - vec2(2.0, offset), outer.max - vec2(offset, 2.0)], Stroke::new(1.0, gy(0x888888)));
+        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("midi_body"));
         child.set_clip_rect(body);
-        if modal {
-            child.disable();
+        if modal { child.disable(); }
+        let canvas = body.size().max(vec2(984.0, 240.0));
+        if body.size() == canvas {
+            content(app, &mut child, origin, canvas, !modal);
+        } else {
+            // On smaller windows pan the fixed-width button and tab layout
+            // rather than allowing buttons or table columns to overlap.
+            egui::ScrollArea::both().auto_shrink([false, false]).show(&mut child, |ui| {
+                let (rect, _) = ui.allocate_exact_size(canvas, Sense::hover());
+                let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("midi_canvas"));
+                content(app, &mut content_ui, rect.min, canvas, !modal);
+            });
         }
-        content(app, &mut child, origin, !modal);
     });
     if close_now {
         close(&mut app.midi);
@@ -686,7 +763,17 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
+fn midi_panel_rect(bounds: Rect, requested_origin: Pos2, requested_size: Vec2) -> Rect {
+    let max = bounds.size().max(Vec2::splat(1.0));
+    let size = (requested_size + vec2(0.0, TITLE_H))
+        .clamp(vec2(420.0, 220.0).min(max), max);
+    let top = (requested_origin - vec2(0.0, TITLE_H))
+        .clamp(bounds.min, (bounds.max - size).max(bounds.min));
+    Rect::from_min_size(top, size)
+}
+
+fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
+    let (w, h) = (size.x, size.y);
     let p = ui.painter().clone();
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(o + vec2(x, y), vec2(w, h));
     let selected = device(&app.midi);
@@ -728,7 +815,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
         let r = at(240.0, 40.0, 405.0, 24.0);
         p.text(r.left_center(), Align2::LEFT_CENTER, label, jf(13.0), hex(0xAEB3B6));
         ui.interact(r, ui.id().with("builtin_profile_info"), Sense::hover()).on_hover_text(profile.setup_tip());
-    } else if let Some((d, profile)) = selected.as_ref().and_then(|d| Some((d, crate::midi_csv::trial_profile(&d.name)?))) {
+    } else if let Some((d, profile)) = selected.as_ref().and_then(|d| Some((d, crate::midi_csv::trial_profile(&d.name).filter(|p| p.has_data())?))) {
         let short = profile.model();
         let setup = profile.setup_tip();
         let label = if trial { "Stop trial".to_owned() } else { "Try profile".to_owned() };
@@ -763,7 +850,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
             p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, "Template · this connection only", jf(13.0), hex(0xAEB3B6));
         } else {
             let templates: Vec<_> = crate::midi_csv::TrialProfile::templates().collect();
-            let names: Vec<String> = templates.iter().map(|t| t.model().to_owned()).collect();
+            let names: Vec<String> = templates.iter().map(|t| t.template_menu_label()).collect();
             let mut at_map = std::mem::take(&mut app.midi.win.at);
             let chosen = menu_popup(ui, &button, ui.id().with("template_pop"), 240.0, &names, &mut at_map);
             app.midi.win.at = at_map;
@@ -782,13 +869,13 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
         p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Native mode requires a hardware handshake. Check the controller's USB MIDI mode.", jf(13.0), hex(0xE04848));
     }
 
-    let setup_button = at(W - 184.0, 8.0, 150.0, 24.0);
+    let setup_button = at(w - 184.0, 8.0, 150.0, 24.0);
     if text_button(ui, setup_button, "auto_setup", "Controller setup…", false, live, (false, false)).clicked() {
         open_setup(&mut app.midi);
     }
 
     // ---- DEFAULT
-    let r = at(W - 184.0, 40.0, 150.0, 24.0);
+    let r = at(w - 184.0, 40.0, 150.0, 24.0);
     app.midi.win.at.insert("DEFAULT".into(), r.center());
     if tip(text_button(ui, r, "default", "DEFAULT", false, can_edit && live, (false, false)), "Use the factory mapping for this device in recordbox. Your original Rekordbox settings stay on disk.").clicked() {
         app.midi.win.ask = Some(Ask::Default);
@@ -826,14 +913,25 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
         tx += wd + 1.0;
     }
     // The tab's content: a 1 pt outline, then the table.
-    let frame = at(8.0, 102.0, W - 18.0, H - 117.0 - 30.0);
+    let frame = at(8.0, 102.0, w - 18.0, h - 117.0 - 30.0);
     p.rect_filled(frame, 0.0, hex(0x8E989B));
     let tr = frame.shrink(1.0);
     p.rect_filled(tr, 0.0, gy(0x1B1B1E));
-    table(app, ui, tr, live && can_edit);
+    let columns: f32 = app.midi.win.widths.unwrap_or(COLS.map(|c| c.1)).iter().sum();
+    if columns + 16.0 <= tr.width() {
+        table(app, ui, tr, live && can_edit);
+    } else {
+        let mut table_ui = ui.new_child(egui::UiBuilder::new().max_rect(tr).id_salt("midi_wide_columns"));
+        table_ui.set_clip_rect(tr.intersect(ui.clip_rect()));
+        egui::ScrollArea::horizontal().auto_shrink([false, false]).show(&mut table_ui, |ui| {
+            let width = columns + 16.0; // reserve the table's vertical scrollbar
+            let (rect, _) = ui.allocate_exact_size(vec2(width, (tr.height() - 14.0).max(1.0)), Sense::hover());
+            table(app, ui, rect, live && can_edit);
+        });
+    }
 
     // ---- the buttons along the bottom
-    let by = H - 33.0;
+    let by = h - 33.0;
     let tab = app.midi.win.tab;
     let has_sel = app.midi.win.sel.get(tab).copied().flatten().is_some();
     let en = can_edit && live;
@@ -857,12 +955,12 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, live: bool) {
     if tip(text_button(ui, r, "del", "DELETE", false, en && has_sel, (true, false)), "Delete the selected item").clicked() {
         app.midi.win.ask = Some(Ask::Delete);
     }
-    let r = at(W - 336.0, by, 150.0, 24.0);
+    let r = at(w - 336.0, by, 150.0, 24.0);
     app.midi.win.at.insert("IMPORT".into(), r.center());
     if tip(text_button(ui, r, "import", "IMPORT", false, en, (false, true)), "Replace this device’s recordbox mapping with a matching MIDI CSV.").clicked() {
         app.midi.win.ask = Some(Ask::Import);
     }
-    let r = at(W - 184.0, by, 150.0, 24.0);
+    let r = at(w - 184.0, by, 150.0, 24.0);
     app.midi.win.at.insert("EXPORT".into(), r.center());
     if tip(text_button(ui, r, "export", "EXPORT", false, en, (true, false)), "Save this device’s user mappings to a MIDI CSV.").clicked() {
         export(app);
@@ -880,10 +978,10 @@ fn add_menu(app: &mut App, ui: &mut Ui, resp: &egui::Response) {
     let mut pick: Option<String> = None;
     let mut at = std::mem::take(&mut app.midi.win.at);
     menu_style(ui);
-    egui::popup::popup_above_or_below_widget(ui, id, resp, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        ui.set_min_width(190.0);
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
+    let (side, room) = menu_vertical_fit(ui.ctx().screen_rect(), popup_anchor(ui, resp.rect), 446.0, true);
+    egui::popup::popup_above_or_below_widget(ui, id, resp, side, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        resizable_menu(ui, id, vec2(240.0, 430.0), room, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             let mut cats: Vec<&'static str> = vec![];
             for f in reg.of_tab(tab) {
                 if !cats.contains(&f.category) {
@@ -947,6 +1045,9 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
         xs[i] = x;
         let hr = Rect::from_min_size(pos2(x, head.min.y), vec2(*w, HEAD));
         let resp = ui.interact(hr, ui.id().with(("head", i)), if live { Sense::click() } else { Sense::hover() });
+        let resp = if i == 2 && app.prefs.tooltips {
+            resp.on_hover_text("MIDI IN shows the address, not the value. A jog usually uses one address; different values tell Recordbox which way it turned.")
+        } else { resp };
         p.rect_filled(Rect::from_min_size(pos2(x + w - 1.0, head.max.y - 18.0), vec2(1.0, 18.0)), 0.0, gy(0x404042));
         p.with_clip_rect(hr).text(pos2(x + 4.0, head.center().y), Align2::LEFT_CENTER, *name, jf(13.0), gy(0xC0C0C0));
         if let Some(&(c, asc)) = app.midi.win.sort.get(&app.midi.win.tab) {
@@ -1138,7 +1239,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
     let center = Align2::CENTER_CENTER;
     if let Some((title, msg)) = app.midi.win.alert.clone() {
         let mut done = false;
-        kit::dialog(ctx, if title.is_empty() { "recordbox".to_string() } else { title }).order(egui::Order::Tooltip).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        kit::dialog(ctx, if title.is_empty() { "recordbox".to_string() } else { title }).order(egui::Order::Tooltip).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(380.0);
             kit::message(ui, &msg);
@@ -1158,7 +1259,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         Ask::Import => ("MIDI setting file Import", "The MIDI setting file will be imported.\nDo you want to save the file you are currently editing?", &["Yes", "No", "Cancel"]),
     };
     let mut answer = None;
-    kit::dialog(ctx, title).order(egui::Order::Tooltip).resizable(false).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+    kit::dialog(ctx, title).order(egui::Order::Tooltip).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
         kit::apply_style(ui);
         ui.set_width(420.0);
         kit::message(ui, msg);
@@ -1479,6 +1580,47 @@ mod tests {
 
     fn e(name: &str, code: u16, ro: bool) -> Entry {
         Entry { name: name.into(), function: name.into(), kind: Kind::Button, deck: 1, code, opts: Opts { ro, ..Default::default() }, comment: String::new(), user: false }
+    }
+
+    #[test]
+    fn midi_panel_resizes_and_keeps_the_title_and_grip_on_screen() {
+        let normal = Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0));
+        let origin = pos2(100.0, 128.0);
+        let first = midi_panel_rect(normal, origin, vec2(1000.0, 616.0));
+        let wider = midi_panel_rect(normal, origin, vec2(1240.0, 690.0));
+        assert!(wider.width() > first.width() && wider.height() > first.height());
+        assert!(normal.contains_rect(wider));
+        let small = Rect::from_min_size(pos2(3.0, 7.0), vec2(360.0, 280.0));
+        let fitted = midi_panel_rect(small, origin, vec2(1000.0, 616.0));
+        assert_eq!(small, fitted);
+        let lower_right = midi_panel_rect(normal, pos2(1400.0, 850.0), vec2(500.0, 260.0));
+        assert!(normal.contains_rect(lower_right));
+        assert_eq!(lower_right.max, normal.max);
+    }
+
+    #[test]
+    fn long_popup_uses_the_side_with_room_and_keeps_last_rows_scrollable() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 280.0));
+        let near_bottom = Rect::from_min_size(pos2(20.0, 240.0), vec2(100.0, 24.0));
+        let (side, room) = menu_vertical_fit(screen, near_bottom, 300.0, false);
+        assert!(matches!(side, egui::AboveOrBelow::Above));
+        assert_eq!(room, 240.0);
+
+        let ctx = egui::Context::default();
+        let mut last = None;
+        let _ = ctx.run(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                last = Some(resizable_menu(ui, egui::Id::new("menu_limit"), vec2(220.0, 430.0), 140.0, |ui| {
+                    let clip = ui.clip_rect();
+                    let rows = (0..60).map(|_| ui.allocate_space(vec2(190.0, 22.0)).1).collect::<Vec<_>>();
+                    (clip, rows[59])
+                }));
+            });
+        });
+        let (clip, bottom_row) = last.unwrap();
+        assert!(clip.width() > 0.0 && clip.height() < 150.0);
+        assert!(bottom_row.bottom() > clip.bottom());
+        assert!(screen.contains_rect(clip));
     }
 
     #[test]

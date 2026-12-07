@@ -1125,7 +1125,7 @@ fn pad_editor(app: &mut App, ui: &mut Ui) {
     // (The PAD EDITOR window keeps its fixed dark colours, so it is drawn Dark in Light: its
     // colours in rekordbox's Light appearance were not traced.)
     let _pe_dark = crate::theme::dark_scope(true);
-    egui::Window::new(egui::RichText::new("PAD EDITOR").color(TEXT.0)).id(egui::Id::new("pad_editor")).open(&mut open).resizable(false).collapsible(false).frame(egui::Frame::window(&ui.ctx().style()).inner_margin(0.0).fill(hex(eg::BG))).show(ui.ctx(), |ui| {
+    egui::Window::new(egui::RichText::new("PAD EDITOR").color(TEXT.0)).id(egui::Id::new("pad_editor")).open(&mut open).resizable(true).scroll([true, true]).collapsible(false).frame(egui::Frame::window(&ui.ctx().style()).inner_margin(0.0).fill(hex(eg::BG))).show(ui.ctx(), |ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(eg::W, eg::H), Sense::hover());
         let o = rect.min;
         let at = |g: (f32, f32, f32, f32)| Rect::from_min_size(o + vec2(g.0, g.1), vec2(g.2, g.3));

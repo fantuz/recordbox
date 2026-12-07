@@ -183,6 +183,40 @@ mod tests {
     }
 
     #[test]
+    fn oversized_exact_aiff_is_refused_before_packet_decode() {
+        use crate::audio::{decode_until, WHOLE_PCM_FRAMES};
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sparse.aiff");
+        let frames = WHOLE_PCM_FRAMES as u32 + 1;
+        let mut common = 1u16.to_be_bytes().to_vec();
+        common.extend(frames.to_be_bytes());
+        common.extend(8u16.to_be_bytes());
+        common.extend([0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0]);
+        let mut body = b"AIFF".to_vec();
+        chunk(b"COMM", &common, &mut body);
+        body.extend(b"SSND");
+        body.extend((8 + frames).to_be_bytes());
+        body.extend([0; 8]);
+        let size = body.len() as u32 + frames + frames % 2;
+        let mut f = File::create(&path).unwrap();
+        f.write_all(b"FORM").unwrap();
+        f.write_all(&size.to_be_bytes()).unwrap();
+        f.write_all(&body).unwrap();
+        f.set_len(8 + u64::from(size)).unwrap();
+        drop(f);
+        let checks = std::cell::Cell::new(0);
+        let err = decode_until(path.to_str().unwrap(), || {
+            let count = checks.get();
+            checks.set(count + 1);
+            count != 0
+        }).err().unwrap();
+        assert!(err.to_string().contains("1 GiB decoded PCM limit"));
+        assert_eq!(checks.get(), 1);
+    }
+
+    #[test]
     fn contradictory_or_truncated_aiff_never_guesses_a_shorter_track() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.aiff");
