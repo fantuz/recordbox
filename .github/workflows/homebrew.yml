@@ -4,13 +4,14 @@ on:
   pull_request:
     paths:
       - 'Formula/recordbox.rb'
+      - 'Casks/recordbox-app.rb'
       - '.github/workflows/homebrew.yml'
       - '.github/workflows/homebrew-pin.yml'
   workflow_dispatch:
   workflow_call:
     inputs:
       revision:
-        description: Exact formula commit to install
+        description: Exact tap commit to install
         type: string
         required: true
 
@@ -96,3 +97,25 @@ jobs:
             cat "$launch_dir/stdout.log" "$launch_dir/stderr.log" >&2
             exit 1
           fi
+      - name: Install and smoke-test the checked-out binary cask
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [[ ! -f Casks/recordbox-app.rb ]]; then
+            echo 'No published recordbox-app cask in this tap revision.'
+            exit 0
+          fi
+          smoke="$(mktemp -d "$RUNNER_TEMP/recordbox-cask.XXXXXX")"
+          mkdir "$smoke/Applications"
+          brew install --cask --appdir "$smoke/Applications" fantuz/recordbox/recordbox-app
+          app="$smoke/Applications/Recordbox.app"
+          binary="$app/Contents/MacOS/recordbox"
+          lipo "$binary" -verify_arch "$(uname -m)"
+          /usr/bin/codesign --verify --deep --strict "$app"
+
+          # CLI smoke check for the sealed bundle, not a Finder/Gatekeeper claim.
+          # Do not alter download quarantine or the installed bundle.
+          PREPDECK_DATA="$smoke/profile" "$binary" --screenshot "$smoke/window.png"
+          test -s "$smoke/window.png"
+          test -s "$smoke/profile/library.db"
+          /usr/bin/codesign --verify --deep --strict "$app"

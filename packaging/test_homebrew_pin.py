@@ -59,9 +59,11 @@ class PinTests(unittest.TestCase):
         self.release = {"tag_name":self.tag, "draft":False, "prerelease":False, "published_at":"today",
                         "target_commitish":self.src, "body":f"<!-- recordbox-release-source: {self.src} -->"}
         subjects = [n for _, _, _, n in pin.release_archives(self.tag[1:])] + ["COMMIT-LOG.txt"]
-        self.manifest = "".join(f"{'a' * 64}  {name}\n" for name in subjects).encode()
+        digests = {name: ("b" if "-macos-arm64." in name else "c" if "-macos-x86_64." in name else "a") * 64
+                   for name in subjects}
+        self.manifest = "".join(f"{digests[name]}  {name}\n" for name in subjects).encode()
         self.release["assets"] = [
-            {"name": name, "state": "uploaded", "size": 10, "digest": "sha256:" + "a" * 64} for name in subjects
+            {"name": name, "state": "uploaded", "size": 10, "digest": "sha256:" + digests[name]} for name in subjects
         ] + [{"name": "SHA256SUMS", "state": "uploaded", "size": len(self.manifest),
               "digest": "sha256:" + hashlib.sha256(self.manifest).hexdigest()}]
         self.enterContext(patch.object(pin, "checksum_manifest", side_effect=lambda asset: self.manifest))
@@ -90,17 +92,61 @@ class PinTests(unittest.TestCase):
         pin.reconcile("prepare", "main")
         return self.git("rev-parse", "HEAD")
 
-    def test_verified_annotation_replay_and_exact_formula_only_promotion(self):
+    def test_verified_annotation_replay_and_exact_tap_promotion(self):
         candidate = self.staged()
         self.assertEqual(self.git("ls-remote", "origin", "refs/heads/main").split()[0], self.src)
         self.assertEqual(self.staged(), candidate, "retry must reuse the identical candidate")
         pin.reconcile("promote", "main", self.src, candidate, self.tag)
         self.assertEqual(self.git("ls-remote", "origin", "refs/heads/main").split()[0], candidate)
         self.assertFalse(self.git("ls-remote", "origin", "refs/heads/" + self.branch))
-        self.assertEqual(self.git("diff", "--name-only", self.src, candidate), pin.FORMULA)
+        self.assertEqual(set(self.git("diff", "--name-only", self.src, candidate).splitlines()),
+                         {pin.FORMULA, pin.CASK})
+        cask = pin.cask_at(candidate)
+        self.assertIn('cask "recordbox-app"', cask)
+        self.assertIn('version "1.2.3"', cask)
+        self.assertIn(f'arm:   "{"b" * 64}"', cask)
+        self.assertIn(f'intel: "{"c" * 64}"', cask)
+        self.assertNotIn("no-quarantine", cask)
         self.assertEqual(pin.formula_at(candidate), pin.with_pin(self.original, self.tag, self.src))
         pin.reconcile("prepare", "main")
         self.assertIn("already pins", self.messages.getvalue())
+
+    def test_bootstrap_adds_only_cask_if_formula_already_pinned(self):
+        self.formula.write_text(pin.with_pin(self.original, self.tag, self.src))
+        self.git("commit", "-qam", "Formula already pinned")
+        base = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", "main")
+        candidate = self.staged()
+        self.assertEqual(self.git("diff", "--name-only", base, candidate), pin.CASK)
+        pin.reconcile("promote", "main", base, candidate, self.tag)
+        self.assertIn('app "Recordbox.app"', pin.cask_at(candidate))
+
+    def test_older_release_does_not_bootstrap_a_cask(self):
+        self.assertIsNone(pin.render_cask("v0.10.5", {}))
+        with patch.object(pin, "FIRST_BINARY_CASK", "v1.2.4"):
+            candidate = self.staged()
+            self.assertIsNone(pin.cask_at(candidate))
+            self.assertEqual(self.git("diff", "--name-only", self.src, candidate), pin.FORMULA)
+
+    def test_missing_architecture_and_changed_same_version_are_refused(self):
+        tag, _, checksums = pin.latest()
+        cask = pin.render_cask(tag, checksums)
+        with self.assertRaisesRegex(pin.PinError, "contents differ"):
+            pin.render_cask(tag, checksums, cask.replace("b" * 64, "d" * 64, 1))
+        with self.assertRaisesRegex(pin.PinError, "downgrade"):
+            pin.render_cask(tag, checksums, cask.replace('version "1.2.3"', 'version "1.2.4"'))
+        missing = {name: sha for name, sha in checksums.items() if "-macos-arm64." not in name}
+        with self.assertRaisesRegex(pin.PinError, "digest for arm64"):
+            pin.render_cask(tag, missing)
+        candidate = self.staged()
+        self.git("checkout", "--detach", candidate)
+        Path(pin.CASK).write_text(cask.replace("b" * 64, "d" * 64, 1))
+        self.git("commit", "--amend", "--no-edit", "-aq")
+        tampered = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(pin.PinError, "tap-only"):
+            pin.check_candidate(self.src, tampered, {
+                pin.FORMULA: pin.with_pin(self.original, tag, self.src), pin.CASK: cask,
+            })
 
     def test_moved_tag_or_published_commit_or_version_refused(self):
         candidate = self.staged()
@@ -126,7 +172,7 @@ class PinTests(unittest.TestCase):
         self.git("push", "origin", "HEAD:refs/heads/" + self.branch)
         with self.assertRaisesRegex(pin.PinError, "was moved"):
             pin.reconcile("promote", "main", self.src, candidate, self.tag)
-        with self.assertRaisesRegex(pin.PinError, "formula-only"):
+        with self.assertRaisesRegex(pin.PinError, "tap-only"):
             pin.reconcile("promote", "main", self.src, moved, self.tag)
         with self.assertRaisesRegex(pin.PinError, "left untouched"):
             self.staged()
@@ -146,15 +192,15 @@ class PinTests(unittest.TestCase):
         self.git("checkout", "--detach", self.src)
         self.formula.write_text(pin.with_pin(self.original, self.tag, self.src) + "# unrelated change\n")
         self.git("commit", "-qam", "Other formula change")
-        with self.assertRaisesRegex(pin.PinError, "formula-only"):
+        with self.assertRaisesRegex(pin.PinError, "tap-only"):
             pin.check_candidate(self.src, self.git("rev-parse", "HEAD"),
-                                pin.with_pin(self.original, self.tag, self.src))
+                                {pin.FORMULA: pin.with_pin(self.original, self.tag, self.src)})
 
     def test_incomplete_or_corrupt_release_is_never_pinned(self):
         with patch.dict(self.release, {"assets": []}):
             with self.assertRaisesRegex(pin.PinError, "missing"):
                 pin.reconcile("prepare", "main")
-        with patch.dict(self.release["assets"][0], {"digest": "sha256:" + "b" * 64}):
+        with patch.dict(self.release["assets"][0], {"digest": "sha256:" + "d" * 64}):
             with self.assertRaisesRegex(pin.PinError, "differs"):
                 pin.reconcile("prepare", "main")
         self.manifest += b" "
@@ -174,7 +220,7 @@ class PinTests(unittest.TestCase):
             with self.assertRaises(pin.PinError):
                 pin.reconcile("promote", "main", self.src, candidate, self.tag)
         self.assertEqual(self.git("ls-remote", "origin", "refs/heads/main"), "")
-        self.assertIn("Review the tested formula", self.messages.getvalue())
+        self.assertIn("Review the tested tap update", self.messages.getvalue())
 
     def test_no_downgrade_or_digest_replacement(self):
         with self.assertRaisesRegex(pin.PinError, "newer"):
