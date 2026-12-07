@@ -1434,6 +1434,7 @@ impl Device {
         self.seed_output(key.clone());
         let device = self.clone();
         let thread = std::thread::Builder::new().name(format!("midi-out {}", self.name)).spawn(move || {
+            crate::live_env::raise_control_priority();
             device.run_output(move |packet| conn.send(packet)); // Drops the old handle before releasing the lease.
             drop(lease);
             device.output_closed();
@@ -1982,13 +1983,14 @@ impl Hub {
 
     /// The worker of a port (rekordbox's `DeviceMidi::run`).
     fn run_input(self: Arc<Self>, dev: Arc<Device>, rx: crossbeam_channel::Receiver<(u64, [u8; 3], u64, u64)>) {
+        crate::live_env::raise_control_priority();
         while dev.alive.load(Relaxed) {
             // An idle controller sleeps until an input or disconnect. Continuous fader
             // traffic must never starve a deadline set by a previous platter movement.
             let deadline = dev.jog.lock().iter().filter_map(Platter::deadline).min();
             let packet = match deadline {
                 Some(when) if when <= Instant::now() => {
-                    self.idle_jogs(&dev, Instant::now());
+                    self.contained(&dev, || self.idle_jogs(&dev, Instant::now()));
                     continue;
                 }
                 Some(when) => rx.recv_deadline(when),
@@ -1996,13 +1998,28 @@ impl Hub {
             };
             match packet {
                 Ok((t, msg, mode_epoch, device_epoch)) => {
-                    self.input_message(&dev, msg, t as f64 / 1000.0, mode_epoch, device_epoch);
+                    self.input_message_contained(&dev, msg, t as f64 / 1000.0, mode_epoch, device_epoch);
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => self.idle_jogs(&dev, Instant::now()),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => self.contained(&dev, || self.idle_jogs(&dev, Instant::now())),
                 Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
             }
         }
         self.release_device(&dev);
+    }
+
+    /// Runs one step of a controller worker and keeps the worker alive if it panics (#128):
+    /// the message is dropped, the panic counted and logged, and the controller keeps
+    /// working. parking_lot locks are released by the unwind and are not poisoned.
+    pub(crate) fn contained(&self, dev: &Device, work: impl FnOnce()) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            CONTROLLER_PANICS.fetch_add(1, Relaxed);
+            crate::applog::error(format!("controller {}: a message caused an internal error and was dropped; the controller keeps working", dev.name));
+        }
+    }
+
+    /// `input_message` for the port and HID workers, which must outlive any one message.
+    pub(crate) fn input_message_contained(&self, dev: &Arc<Device>, msg: [u8; 3], t_ms: f64, mode_epoch: u64, device_epoch: u64) {
+        self.contained(dev, || self.input_message(dev, msg, t_ms, mode_epoch, device_epoch));
     }
 
     fn input_message(&self, dev: &Arc<Device>, msg: [u8; 3], t_ms: f64, mode_epoch: u64, device_epoch: u64) {
@@ -3031,7 +3048,16 @@ fn direct_requested() -> bool {
 }
 
 /// Deliver controller events and refresh their feedback once per frame.
+/// Controller messages whose handling panicked and was contained (#128), and how many of
+/// them the interface has reported.
+pub(crate) static CONTROLLER_PANICS: AtomicU64 = AtomicU64::new(0);
+static CONTROLLER_PANICS_SHOWN: AtomicU64 = AtomicU64::new(0);
+
 pub fn poll(app: &mut App) {
+    let panics = CONTROLLER_PANICS.load(Relaxed);
+    if CONTROLLER_PANICS_SHOWN.swap(panics, Relaxed) != panics {
+        app.toast_err("A controller message caused an internal error and was ignored. The controller keeps working; the app log has the details.");
+    }
     rx3_controls::refresh_fx(app);
     if !app.midi.started {
         if std::env::var("PREPDECK_MIDI").as_deref() == Ok("off") {
@@ -4914,6 +4940,30 @@ mod tests {
         assert_eq!(std::fs::read(local_path).unwrap(), saved_empty);
         assert_eq!(std::fs::read_to_string(factory_path).unwrap(), csv(0x9010));
         assert_eq!(std::fs::read_to_string(native_path).unwrap(), csv(0x9011));
+    }
+
+    #[test]
+    fn a_panicking_controller_message_is_contained_and_the_worker_continues() {
+        let temp = tempfile::tempdir().unwrap();
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _) = Hub::new(decks, temp.path().join("owned"), true);
+        let name = "Contained test controller";
+        let (map, source) = hub.load_map_source(name);
+        let dev = Device::mapped(name, name.into(), map, false, Some(source));
+        let before = CONTROLLER_PANICS.load(Relaxed);
+        hub.contained(&dev, || panic!("injected controller fault"));
+        assert_eq!(CONTROLLER_PANICS.load(Relaxed), before + 1, "counted for the interface's notice");
+        // A panic while holding the routing lock releases it; the next message is handled.
+        hub.contained(&dev, || {
+            let _routing = hub.routing.lock();
+            panic!("injected fault under the routing lock");
+        });
+        assert!(hub.routing.try_lock().is_some(), "the routing lock is free again");
+        let mut handled = false;
+        hub.contained(&dev, || handled = true);
+        assert!(handled, "the worker keeps handling messages");
+        hub.input_message_contained(&dev, [0x90, 0x10, 127], 0.0, 0, 0);
+        assert_eq!(CONTROLLER_PANICS.load(Relaxed), before + 2);
     }
 
     #[test]

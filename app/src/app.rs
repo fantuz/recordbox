@@ -1251,7 +1251,8 @@ impl Default for Prefs {
             beat_count_mode: 0,
             wave_click_play_cue: false,
             player_layout: 0,
-            playback_fps: if cfg!(target_os = "linux") { 30 } else { 0 },
+            // 120-144 Hz panels would otherwise redraw the playing decks 120-144 times a second (#131).
+            playback_fps: if cfg!(target_os = "linux") { 30 } else { 60 },
             metronome_vol: 2,
             beat_jump_bars: false,
             show_stems: true,
@@ -2058,6 +2059,15 @@ impl LiveDisplay {
     }
 }
 
+/// The playback redraw caps the scheduler applies (Preferences > View > Waveform); any other
+/// value, 0 included, redraws at the display's rate.
+fn playback_cap(fps: u8) -> u8 {
+    match fps {
+        15 | 30 | 40 | 60 => fps,
+        _ => 0,
+    }
+}
+
 /// When the next capped playback frame is due, given when this one was due. The schedule is
 /// fixed: a frame's own work and a late wake-up do not push the later frames back, so a 30 fps
 /// cap draws 30 frames a second. Counting each period from the frame before gave 28. A frame
@@ -2077,6 +2087,18 @@ fn next_playback_frame(due: Option<std::time::Instant>, now: std::time::Instant,
 mod playback_pacing_tests {
     use super::next_playback_frame;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn every_offered_playback_rate_is_applied_and_others_follow_the_display() {
+        // The choices in Preferences > View > Waveform, 60 (the 0.10.4 default) included.
+        for fps in [15, 30, 40, 60] {
+            assert_eq!(super::playback_cap(fps), fps);
+        }
+        for other in [0, 1, 25, 50, 120, 255] {
+            assert_eq!(super::playback_cap(other), 0, "{other} redraws at the display rate");
+        }
+        assert_eq!(crate::app::Prefs::default().playback_fps, if cfg!(target_os = "linux") { 30 } else { 60 });
+    }
 
     #[test]
     fn capped_playback_frames_keep_a_fixed_schedule() {
@@ -4729,10 +4751,7 @@ impl App {
     }
     fn playback_frame_cap(&self) -> u8 {
         let fps = if self.prefs.playback_fps == 0 { crate::prefs_bridge::draw_fps(self.prefs.rb.draw_rate) as u8 } else { self.prefs.playback_fps };
-        match self.live_display.fps(fps) {
-            fps @ (15 | 30 | 40) => fps,
-            _ => 0,
-        }
+        playback_cap(self.live_display.fps(fps))
     }
 
     /// Capped playback frames follow a fixed schedule kept between frames (`next_playback_frame`).
@@ -4742,6 +4761,14 @@ impl App {
         let fps = self.playback_frame_cap();
         match fps {
             0 => ctx.request_repaint(),
+            // A 60 fps cap only matters on faster panels. A fixed 16.7 ms timer would beat
+            // against a 60 Hz vsync and drop frames, so the next frame is asked for three
+            // quarters of a period on: vsync then paces 60 Hz panels at their own rate and holds
+            // 120/144 Hz panels near 60 (#131, #134).
+            fps if fps >= 60 => {
+                let period = 1.0 / f32::from(fps);
+                ctx.request_repaint_after_secs(0.75 * period + ctx.input(|i| i.predicted_dt));
+            }
             fps => {
                 let id = egui::Id::new(("playback_frame_due", ctx.viewport_id()));
                 let now = std::time::Instant::now();

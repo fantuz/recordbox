@@ -1155,7 +1155,16 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
     if app.dialogs.trash.is_some() {
         let mut open = true;
         let mut act: Option<bool> = None;
-        let list = app.db.trash_list().unwrap_or_default();
+        // Read the removed tracks once while the dialog is open, not every frame (#127).
+        let cache_id = egui::Id::new("trash_list_cache");
+        let list: std::sync::Arc<Vec<(i64, String, String, String, i64)>> = match ctx.data(|d| d.get_temp(cache_id)) {
+            Some(list) => list,
+            None => {
+                let list = std::sync::Arc::new(app.db.trash_list().unwrap_or_default());
+                ctx.data_mut(|d| d.insert_temp(cache_id, list.clone()));
+                list
+            }
+        };
         let picked = app.dialogs.trash.as_mut().unwrap();
         kit::dialog(ctx, "Restore Removed Tracks").open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
             kit::apply_style(ui);
@@ -1174,7 +1183,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
             });
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                for (id, title, artist, path, at) in &list {
+                for (id, title, artist, path, at) in list.iter() {
                     ui.horizontal(|ui| {
                         let mut on = picked.contains(id);
                         if ui.add(kit::Check(&mut on)).changed() {
@@ -1223,6 +1232,9 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
         }
         if !open {
             app.dialogs.trash = None;
+        }
+        if act.is_some() || !open {
+            ctx.data_mut(|d| d.remove::<std::sync::Arc<Vec<(i64, String, String, String, i64)>>>(cache_id));
         }
     }
     if app.dialogs.player_edits.is_some() {

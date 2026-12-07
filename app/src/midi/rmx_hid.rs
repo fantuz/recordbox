@@ -181,6 +181,7 @@ pub(super) fn start(hub: &Arc<Hub>) {
     let result = std::thread::Builder::new()
         .name("rmx-hid".into())
         .spawn(move || {
+            crate::live_env::raise_control_priority();
             let mut last_error = String::new();
             while hub.strong_count() != 0 {
                 let result = open().and_then(|hid| run(&hub, hid));
@@ -268,7 +269,7 @@ fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
             if matches!(event[1], 0x2f | 0x30) {
                 jog_until = now + Duration::from_millis(250);
             }
-            hub.input_message(
+            hub.input_message_contained(
                 &device,
                 event,
                 now.duration_since(hub.born).as_secs_f64() * 1000.0,
@@ -277,7 +278,7 @@ fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
             );
         });
         if check_jog {
-            hub.idle_jogs(&device, now);
+            hub.contained(&device, || hub.idle_jogs(&device, now));
         }
     };
     if let Some(hub) = hub.upgrade() {
@@ -429,7 +430,7 @@ mod tests {
         decoder.update(&report, |_| panic!("initial HID report must be quiet"));
         report[7] = 4; // +8 across the byte wrap.
         report[8] = 252; // -8 across the byte wrap.
-        decoder.update(&report, |packet| hub.input_message(&dev, packet, 8.0, 0, 0));
+        decoder.update(&report, |packet| hub.input_message_contained(&dev, packet, 8.0, 0, 0));
         assert!(hub.decks[0].lock().bend > 0.0);
         assert!(hub.decks[1].lock().bend < 0.0);
         let deadline = Instant::now() + Duration::from_secs(1);

@@ -109,12 +109,14 @@ package entry in `app/Cargo.lock`, and `docs/releases/<version>.md` together. Th
 release notes distinguish delivered changes from the application's existing
 feature baseline and disclose the tracked test/security findings below.
 
-After the release pull request passes its checks, merge it to the fork's `main`
-and wait for **Build and package** to finish successfully on that exact merged
-revision. A maintainer then creates and pushes
-the immutable `v<version>` tag at that validated commit, or has **Publish a
-validated release bundle** create it (see below). Merging to `main` does not
-automatically create a tag or publish a release.
+After the release pull request passes its checks, merge it to the fork's `main`.
+From 0.10.4, when **Build and package** finishes successfully for that push and
+`VERSION` has no tag yet, **Publish a validated release bundle** runs by itself:
+it creates the immutable `v<version>` tag at that exact validated commit and
+publishes the verified bundle. A push to `main` that keeps an already released
+`VERSION` publishes nothing, and a failed or cancelled main build publishes
+nothing. A maintainer can still create and push the tag, or run the workflow by
+hand (see below).
 
 The tag starts the same **Build and package** workflow for that exact revision.
 Before heavy builds, its version gate requires the tag, `VERSION`, Cargo manifest

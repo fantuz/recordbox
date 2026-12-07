@@ -20,3 +20,162 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 ## Reproducing and recording results
 
 Use the repository's [build and packaging guide](BUILD-AND-PACKAGING.md) and [playback performance guide](PLAYBACK-PERFORMANCE.md). Record the exact commit or ZIP, OS, output backend, device rate and buffer, graphics renderer, and controller/driver where applicable. Use synthetic audio and a disposable library for portable regressions. For loud-signal tests, use a synthetic render or a low hardware monitoring level. When sharing frame statistics or logs, exclude library paths and other personal data. Distinguish a failed local check, a failing CI job, missing hardware coverage, and a verified regression.
+
+## Rules by area
+
+The rules below are a review checklist for changes that touch the audio callback, MIDI/HID input, the interface frame or the library database. Background, and the issues that apply each rule, are in [#132](https://github.com/fantuz/recordbox/issues/132).
+
+### 1. Threads and what they may wait on
+
+| Thread | Priority | May block? | Exchanges data through |
+|---|---|---|---|
+| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows and the CoreAudio I/O thread on macOS. On Linux the ALSA worker still runs at normal priority until cpal's realtime promotion is enabled ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
+| MIDI and HID input/output | Above normal, below audio | Never on anything the UI or a worker holds | Engine commands; published snapshots |
+| Interface (egui) | Normal | Never on file, network or database I/O; locks shared with audio only with a time limit | Commands to the engine and workers; reads published state |
+| Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal while playing | Yes | Channels whose results the interface polls within a time budget |
+
+- **A thread waits only on threads of equal or higher priority, and never on the interface.**
+  - Sound and controllers must behave the same while the window is hidden, minimised,
+    covered or stalled.
+  - The interface mirrors engine state; it is never a step between a controller and the
+    sound.
+- **The audio engine and MIDI hub outlive the window.** A renderer failure or restart must
+  not stop playback.
+
+### 2. The audio callback
+
+Everything reachable from the output callback (`render_cue` in `audio.rs` and what it calls:
+decks, mixer, Beat FX and Sound Color FX, sampler, MPL, recorder tap, limiter) follows these
+rules.
+
+**Memory**
+- [ ] **No heap traffic.** That covers allocations, frees and reallocations: `Vec` growth,
+  `Box`, `String`, `format!`, `collect()`, and dropping the last `Arc` of a buffer.
+  - Size buffers when the stream opens or its rate changes.
+  - Prepare large structures (decoded audio, stems, FX cores) on a worker and swap them in.
+  - Drop the old ones after unlocking or on another thread (see `load_track_to`,
+    `prepare_box`, `lock_prepared_at`).
+- [ ] **No large drops inside a lock the callback also takes.** Use `Option::take()` or
+  `std::mem::take` under the lock, then drop after unlocking.
+
+**Locks and waiting**
+- [ ] **Prefer lock-free hand-off:**
+  - atomics for scalars;
+  - a seqlock (`DeckActivity`, `DECK_FEEDBACK`) for state the callback publishes;
+  - SPSC queues for commands.
+- [ ] **When the callback must take a lock**, use the shared `lock_for_audio` budget, count
+  each miss, and fade (`DeckRecovery`) instead of leaving a gap. Other code holds these
+  locks only briefly, and never across I/O, allocation or a large drop.
+- [ ] **No waiting**: no blocking channel receives, condition variables, sleeps or
+  joins.
+
+**System calls and logging**
+- [ ] **No file I/O, logging, `println!`, symbol resolution or other system calls.**
+  Record events in atomics or a preallocated ring, and let another thread write them.
+
+**Work per buffer**
+- [ ] **Work is bounded by the buffer length.** No searches or loops that depend on the size
+  of the library, the track or a queue.
+
+**Numbers**
+- [ ] **Every result is finite.** Sanitise samples where they enter (decode, STEMS, effect
+  outputs), and keep delay lines and filter state finite even when the input is not.
+- [ ] **Subnormals are not a CPU risk.** The output callback runs under
+  `rt_fp::DenormalsFlushed` (flush-to-zero), so new filter and feedback state is covered
+  if it runs inside the callback. Offline renders that need the same speed take the same
+  guard.
+- [ ] **No assumed sample rate.** Size buffers and derive times from the stream's rate,
+  and express fades and ramps in milliseconds rather than frames.
+
+**Sound**
+- [ ] **Every audible parameter is smoothed.** Gains, EQ and filter coefficients, and FX
+  level, depth, time and feedback change per sample or per small block, never once per
+  buffer.
+- [ ] **Jumps and switches cross-fade.** That includes position jumps, loop wraps, effect
+  on/off and wet/dry switches.
+
+**Failures**
+- [ ] **The device never receives an over.** The final stage (`soft_limit` in `audio.rs`)
+  rounds samples above -0.45 dBFS towards full scale for the master and headphones. New
+  output paths go through it.
+- [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
+  reported to the DJ from the interface thread. The panic hook does no heavy work on the
+  audio thread.
+
+#### How this is checked
+
+- **Test allocator.** Test builds install a counting allocator (`app/src/rt_guard.rs`).
+  `rt_guard::forbid_alloc` runs a closure with the current thread marked real-time and
+  returns how many heap calls it made.
+- **Tests in `app/src/audio/realtime_tests.rs`** run the real render path after a short
+  warm-up and require zero heap calls:
+  - four decks (resampling, tempo, keylock, a loop, EQ, Sound Color FX, headphones CUE);
+  - hot cue jumps and pauses;
+  - every Beat FX in multi and single mode, prepared the way the interface prepares them.
+- **Where they run.** The tests are part of the full Linux suite, and the native Windows on
+  Arm job runs them in release.
+
+When adding a path to the callback, add it to these tests. If something must allocate on
+first use, do it during preparation, not lazily in `process`.
+
+### 3. MIDI and HID
+
+- **Every performance control is applied on the input worker.** The worker parses the
+  message, looks it up in O(1), and changes the engine directly. The interface only mirrors
+  the result.
+- **High-rate input is not forwarded to the interface message by message.** This covers jog
+  ticks and fader moves; keep the latest value per control instead.
+- **Controller feedback runs on its own fixed timer** (30–60 Hz) from published state. It
+  sends only values that changed, and is coalesced by address.
+- **A control does the same thing from a controller and from the screen,** including
+  Quantize, sync and SLIP. There is one engine code path, not two.
+- **Partial 14-bit values are unknown, not zero.**
+
+### 4. The interface frame (egui)
+
+- **Frame work is proportional to what is visible.** Cache expensive geometry such as
+  waveforms, and rebuild it only when the zoom or the track changes.
+- **The frame rate is capped in Performance mode.** Use `request_repaint_after` for
+  animation instead of repainting continuously.
+- **`update()` does no file, decode or database work.** Workers do it, and the interface
+  polls their results within a per-frame budget (the analysis and import pollers use
+  6–8 ms).
+- **Frame times are measurable.** Keep the frame statistics and add profiling scopes when
+  investigating stalls.
+
+### 5. Library database
+
+- **Multi-row changes are a single transaction or savepoint.** Check or log every write
+  result (`db::logged`), and never discard one with `let _ =`.
+- **Locked sections are short.** Do file copies, backups and process checks before
+  `BEGIN IMMEDIATE`, then check again under the lock that nothing changed.
+- **Long operations run on a worker with its own connection** (imports, merges, restores),
+  in chunks with progress. The interface never waits seconds on a database lock.
+- **Paths are canonicalised once, where they enter.**
+- **Index every foreign key.** Use `prepare_cached` in loops, and keep the WAL file
+  bounded.
+- **Write-back to rekordbox keeps its safeguards:** snapshot reads, integrity checks,
+  refusing to write while rekordbox runs, backups first, `synchronous=FULL`, and a recovery
+  journal.
+
+### 6. Memory
+
+- **Budget and limits.** Follow [Memory during playback](MEMORY.md). Every cache and queue
+  has a limit and a consumer that runs without the interface.
+- **Prepare memory in advance, outside the callback.** Allocating up front (FX lines for
+  the device rate, deck buffers before playback) is preferred to allocating on first use.
+  Using more RAM for stability is acceptable.
+- **Allocate large, user-driven buffers fallibly** (`try_reserve`), so a load that does not
+  fit fails with a message instead of ending the process.
+
+### 7. Code conventions
+
+- **Mark real-time-safe functions.** Keep allocating helpers out of them.
+- **Keep `unsafe` small, with a `// SAFETY:` comment,** and inside the platform modules
+  (MMCSS, IOKit, DXGI, USB).
+- **No `unwrap()` or `expect()` on the audio, MIDI or database-write paths.** Return or
+  count the failure instead.
+- **Use `parking_lot` locks,** which are not poisoned by a panic. Never hold a guard across
+  I/O or a large drop.
+- **Test DSP offline at more than one rate.** Render at 44.1, 48, 96 and 192 kHz and compare
+  with reference output, and add a regression test for each fixed click, dropout or stall.
