@@ -1342,7 +1342,7 @@ impl Player {
             }
             _ => eprintln!("audio error: {e}"),
         };
-        let stream = build_output_stream(&dev, &config, cfg.sample_format(), fill, OutputFaults::master(), record_time, on_error)?;
+        let stream = build_output_stream(&dev, &config, cfg.sample_format(), cfg.buffer_size(), fill, OutputFaults::master(), record_time, on_error)?;
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
         crate::applog::info(format!(
@@ -1451,6 +1451,7 @@ impl<'a> OutputFaults<'a> {
 /// Build a stream from a floating-point mix using the selected device's actual sample format.
 pub(crate) fn build_output_stream(
     dev: &cpal::Device, config: &cpal::StreamConfig, format: cpal::SampleFormat,
+    supported_buffer: &cpal::SupportedBufferSize,
     mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     faults: OutputFaults<'static>,
     record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
@@ -1459,6 +1460,7 @@ pub(crate) fn build_output_stream(
     use cpal::traits::DeviceTrait;
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
+    let scratch_samples = conversion_capacity(config, supported_buffer);
     Ok(match format {
         cpal::SampleFormat::F32 => dev.build_output_stream(*config, move |data: &mut [f32], _| {
             #[cfg(windows)]
@@ -1468,40 +1470,73 @@ pub(crate) fn build_output_stream(
             finish_float_output(data);
             record_time(start, data.len());
         }, on_error, None).map_err(output_failure)?,
-        cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::U8 => converted_output::<u8>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::I16 => converted_output::<i16>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::U16 => converted_output::<u16>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::I24 => converted_output::<cpal::I24>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::U24 => converted_output::<cpal::U24>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::I32 => converted_output::<i32>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::U32 => converted_output::<u32>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::I64 => converted_output::<i64>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::U64 => converted_output::<u64>(dev, config, fill, faults, record_time, on_error)?,
-        cpal::SampleFormat::F64 => converted_output::<f64>(dev, config, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U8 => converted_output::<u8>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I16 => converted_output::<i16>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U16 => converted_output::<u16>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I24 => converted_output::<cpal::I24>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U24 => converted_output::<cpal::U24>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I32 => converted_output::<i32>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U32 => converted_output::<u32>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::I64 => converted_output::<i64>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::U64 => converted_output::<u64>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
+        cpal::SampleFormat::F64 => converted_output::<f64>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
         other => anyhow::bail!("Unsupported output sample format: {other}"),
     })
 }
 
 fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
-    device: &cpal::Device, config: &cpal::StreamConfig, mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    device: &cpal::Device, config: &cpal::StreamConfig, capacity: usize, mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     faults: OutputFaults<'static>,
     record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
-    let mut scratch = Vec::with_capacity(8192);
+    let mut scratch = vec![0.0; capacity];
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
     Ok(device.build_output_stream(*config, move |data: &mut [T], _| {
         #[cfg(windows)]
         mmcss.register();
         let start = std::time::Instant::now();
-        scratch.resize(data.len(), 0.0);
-        fill_guarded(&mut fill, &mut scratch, faults);
-        convert_output(data, &scratch);
+        if !render_converted(data, &mut scratch, |samples| fill_guarded(&mut fill, samples, faults)) {
+            OVERSIZED_CONVERTED_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         record_time(start, data.len());
     }, on_error, None).map_err(output_failure)?)
+}
+
+// Keep working storage off the callback, even for a variable driver period.
+const DEFAULT_CONVERSION_SAMPLES: usize = 65_536;
+const MAX_CONVERSION_SAMPLES: usize = 1_048_576;
+pub(crate) static OVERSIZED_CONVERTED_BUFFERS: AtomicU64 = AtomicU64::new(0);
+
+fn conversion_capacity(config: &cpal::StreamConfig, supported: &cpal::SupportedBufferSize) -> usize {
+    let frames = match config.buffer_size {
+        cpal::BufferSize::Fixed(n) => n,
+        cpal::BufferSize::Default => match *supported {
+            cpal::SupportedBufferSize::Range { max, .. } => max,
+            cpal::SupportedBufferSize::Unknown => 0,
+        },
+    };
+    (frames as usize).saturating_mul(usize::from(config.channels))
+        .clamp(DEFAULT_CONVERSION_SAMPLES, MAX_CONVERSION_SAMPLES)
+}
+
+fn render_converted<T: cpal::SizedSample + cpal::FromSample<f32>>(
+    output: &mut [T], scratch: &mut [f32], render: impl FnOnce(&mut [f32]),
+) -> bool {
+    let Some(samples) = scratch.get_mut(..output.len()) else {
+        // A driver may ignore its requested period. Do not split a mixer render
+        // or advance playback for audio we cannot deliver. Unsigned PCM silence
+        // is the midpoint, not the integer zero.
+        output.fill(T::from_sample(0.0));
+        return false;
+    };
+    samples.fill(0.0);
+    render(samples);
+    convert_output(output, samples);
+    true
 }
 
 thread_local! {
@@ -4441,6 +4476,33 @@ mod callback_guard_tests {
         fill_guarded(&mut failing, &mut data, faults);
         assert_eq!((data, panics.load(Relaxed), bypass.load(Relaxed)), ([0.0; 8], 1, true));
         assert!(!super::in_output_callback());
+    }
+
+    #[test]
+    fn converted_callback_handles_variable_and_oversized_buffers_without_allocations() {
+        use super::{render_converted, conversion_capacity, DEFAULT_CONVERSION_SAMPLES, MAX_CONVERSION_SAMPLES};
+        let config = cpal::StreamConfig { channels: 8, sample_rate: 48_000, buffer_size: cpal::BufferSize::Default };
+        assert_eq!(conversion_capacity(&config, &cpal::SupportedBufferSize::Unknown), DEFAULT_CONVERSION_SAMPLES);
+        let supported = cpal::SupportedBufferSize::Range { min: 512, max: u32::MAX };
+        assert_eq!(conversion_capacity(&config, &supported), MAX_CONVERSION_SAMPLES);
+        let fixed = cpal::StreamConfig { buffer_size: cpal::BufferSize::Fixed(16_384), ..config };
+        assert_eq!(conversion_capacity(&fixed, &supported), 131_072);
+
+        let mut scratch = [1.; 16];
+        let mut large = [0u16; 17];
+        let mut short = [0u16; 8];
+        let mut entered = 0;
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+            assert!(!render_converted(&mut large, &mut scratch, |_| entered += 1));
+            assert!(render_converted(&mut short, &mut scratch, |samples| {
+                entered += 1;
+                samples[0] = 0.5;
+            }));
+        });
+        assert_eq!((heap, entered), (0, 1));
+        assert_eq!(large, [32768; 17]);
+        assert!(short[0] > 32768);
+        assert_eq!(short[1..], [32768; 7]);
     }
 
     #[test]

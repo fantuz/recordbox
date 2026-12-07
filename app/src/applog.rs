@@ -280,6 +280,10 @@ pub fn init(data: &Path) {
                 #[cfg(windows)]
                 check_system_commit(&mut commit, &mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
+                    let oversized = crate::audio::OVERSIZED_CONVERTED_BUFFERS.swap(0, Ordering::Relaxed);
+                    if oversized != 0 {
+                        log.write("WARN", &format!("Silenced {oversized} output buffer(s) larger than the reserved conversion workspace."));
+                    }
                     if let Some(pending) = PENDING_INFO.get() { pending.report(&mut log); }
                     log.maintain(Instant::now(), File::sync_data);
                 }

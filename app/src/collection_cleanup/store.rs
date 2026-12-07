@@ -178,21 +178,52 @@ pub fn apply(
     })
 }
 
-// Separate connection for the backup sees all committed WAL pages. The IMMEDIATE transaction
-// prevents another writer from changing the collection between validation, snapshot and commit.
 fn move_reviewed(
     db: &Db,
     path: &Path,
     ids: &[i64],
     verify: impl Fn() -> Result<()>,
 ) -> Result<PathBuf> {
-    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate)?;
+    move_reviewed_with_backup(db, path, ids, verify, write_cleanup_backup)
+}
+
+fn write_cleanup_backup(path: &Path, artwork: &Path, archive: &Path) -> Result<()> {
+    backup::write_backup(
+        path, artwork, archive, false, &|_, _, _| {}, &AtomicBool::new(false),
+    )?;
+    Ok(())
+}
+
+fn check_schema(db: &Db) -> Result<()> {
     ensure!(
-        db.conn
-            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?
-            == SCHEMA_VERSION,
+        db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == SCHEMA_VERSION,
         "The library schema changed. Reopen Recordbox."
     );
+    Ok(())
+}
+
+fn data_version(db: &Db) -> Result<i64> {
+    Ok(db.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+}
+
+fn check_data_version(db: &Db, expected: i64) -> Result<()> {
+    ensure!(data_version(db)? == expected,
+        "The library changed while preparing the backup. Nothing was moved. Scan the collection again.");
+    Ok(())
+}
+
+// A separate read connection makes the archive without taking the UI's write
+// lock. Compare data_version on the same connection before and after, keeping
+// the write reservation through final validation and the bounded mutation.
+fn move_reviewed_with_backup(
+    db: &Db,
+    path: &Path,
+    ids: &[i64],
+    verify: impl Fn() -> Result<()>,
+    backup: impl FnOnce(&Path, &Path, &Path) -> Result<()>,
+) -> Result<PathBuf> {
+    let version = data_version(db)?;
+    check_schema(db)?;
     verify()?;
     let parent = path.parent().context("Library folder is unavailable")?;
     let root = parent.join("cleanup-backups");
@@ -212,16 +243,14 @@ fn move_reviewed(
     let expected: i64 = db
         .conn
         .query_row("SELECT count(*) FROM tracks", [], |r| r.get(0))?;
-    backup::write_backup(
-        path,
-        &parent.join("artwork"),
-        &archive,
-        false,
-        &|_, _, _| {},
-        &AtomicBool::new(false),
-    )?;
+    backup(path, &parent.join("artwork"), &archive)?;
+    check_data_version(db, version)?;
     verify_backup(&archive, dir.path(), expected)?;
-    // File access can change while the archive is being written.
+
+    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate)?;
+    check_schema(db)?;
+    check_data_version(db, version)?;
+    // File access can change even when SQLite's data version did not.
     verify()?;
     for id in ids {
         let _: i64 = db
@@ -453,6 +482,25 @@ mod tests {
         assert_eq!(trash.len(), 1);
         assert_eq!(db.restore_trash(trash[0].0).unwrap(), Some(id));
         assert!(protections(&db).unwrap().native.contains(&id));
+    }
+
+    #[test]
+    fn cleanup_backup_allows_a_writer_and_refuses_an_outdated_snapshot() {
+        let (dir, path, db) = collection();
+        let selected = db.insert_local_file(&track("A.mp3")).unwrap();
+        let writer = Connection::open(&path).unwrap();
+        writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let result = move_reviewed_with_backup(&db, &path, &[selected], || Ok(()),
+            |library, artwork, archive| {
+                // Change an existing row, keeping the track count unchanged.
+                // This succeeds only when cleanup does not reserve the write lock.
+                writer.execute("UPDATE tracks SET title='keep concurrent edit' WHERE id=?1", [selected])?;
+                write_cleanup_backup(library, artwork, archive)
+            });
+        assert!(result.unwrap_err().to_string().contains("library changed while preparing"));
+        assert_eq!(db.track(selected).unwrap().title, "keep concurrent edit");
+        assert!(db.trash_list().unwrap().is_empty());
+        assert_eq!(fs::read_dir(dir.path().join("cleanup-backups")).unwrap().count(), 0);
     }
 
     #[test]

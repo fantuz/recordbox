@@ -49,6 +49,7 @@ impl OutputPairs {
 pub struct Preview {
     pub state: Arc<Mutex<PvState>>,
     stream: Option<cpal::Stream>,
+    requested: Arc<AtomicU64>,
     signals: Option<Arc<StreamSignals>>,
     device: Option<String>,
     pairs: OutputPairs,
@@ -57,7 +58,13 @@ pub struct Preview {
 
 impl Default for Preview {
     fn default() -> Self {
-        Preview { state: Arc::new(Mutex::new(PvState { volume: 1.0, gain: 1.0, ..Default::default() })), stream: None, signals: None, device: None, pairs: OutputPairs::default(), error: None }
+        Preview { state: Arc::new(Mutex::new(PvState { volume: 1.0, gain: 1.0, ..Default::default() })), stream: None, requested: Arc::new(AtomicU64::new(0)), signals: None, device: None, pairs: OutputPairs::default(), error: None }
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.requested.fetch_add(1, Relaxed);
     }
 }
 
@@ -157,7 +164,7 @@ impl Preview {
         let channels = usize::from(config.channels);
         let first = pairs.first(channels)?;
         let errors = signals.clone();
-        let stream = crate::audio::build_output_stream(&dev, &config, cfg.sample_format(),
+        let stream = crate::audio::build_output_stream(&dev, &config, cfg.sample_format(), cfg.buffer_size(),
             move |out| render_output(&state, &signals, out, channels, rate, first),
             crate::audio::OutputFaults::preview(&PREVIEW_PANICS), |_, _| {},
             move |error: cpal::Error| report_output_error(&errors, error.kind()))?;
@@ -179,8 +186,9 @@ impl Preview {
             }
             return None;
         }
-        st.generation += 1;
+        st.generation = st.generation.wrapping_add(1);
         let gen = st.generation;
+        self.requested.store(gen, Relaxed);
         st.track = Some(track);
         let old_audio = st.audio.take();
         st.playing = false;
@@ -203,8 +211,12 @@ impl Preview {
         let state = self.state.clone();
         let path = path.to_string();
         let ctx = ctx.clone();
+        let requested = self.requested.clone();
         std::thread::spawn(move || {
-            let r = crate::audio::decode_file(&path).map(Arc::new).map_err(|e| e.to_string());
+            let cancelled = || requested.load(Relaxed) != gen;
+            if cancelled() { return; }
+            let r = crate::audio::decode_until(&path, cancelled).map(Arc::new).map_err(|e| e.to_string());
+            if cancelled() { return; }
             let mut st = state.lock();
             if st.generation != gen {
                 return;
@@ -228,7 +240,8 @@ impl Preview {
 
     pub fn stop(&mut self) {
         let mut st = self.state.lock();
-        st.generation += 1;
+        st.generation = st.generation.wrapping_add(1);
+        self.requested.store(st.generation, Relaxed);
         st.playing = false;
         st.track = None;
         let old_audio = st.audio.take();
@@ -333,6 +346,23 @@ mod tests {
         assert!(!preview.poll());
         assert!(preview.state.lock().audio.is_none());
         assert!(preview.state.lock().track.is_none());
+    }
+
+    #[test]
+    fn preview_seek_keeps_decode_but_replacement_stop_and_drop_cancel_it() {
+        let mut preview = Preview::default();
+        let requested = preview.requested.clone();
+        let first = preview.begin_request(1, 0., 1.).unwrap();
+        assert_eq!(preview.begin_request(1, 0.5, 1.), None);
+        assert_eq!(requested.load(Relaxed), first);
+        let second = preview.begin_request(2, 0., 1.).unwrap();
+        assert_ne!(requested.load(Relaxed), first);
+        assert_eq!(requested.load(Relaxed), second);
+        preview.stop();
+        assert_ne!(requested.load(Relaxed), second);
+        let third = preview.begin_request(3, 0., 1.).unwrap();
+        drop(preview);
+        assert_ne!(requested.load(Relaxed), third);
     }
 
     #[test]
