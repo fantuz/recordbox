@@ -200,6 +200,9 @@ pub struct WalCheckpointer {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// The size the library's write-ahead log returns to after a completed checkpoint (64 MiB).
+pub const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
+
 impl WalCheckpointer {
     pub fn start(db: &Db) -> Option<WalCheckpointer> {
         Self::start_every(db, CHECKPOINT_EVERY)
@@ -213,6 +216,7 @@ impl WalCheckpointer {
         }
         let conn = Connection::open(&path).ok()?;
         conn.busy_timeout(std::time::Duration::from_millis(100)).ok()?;
+        conn.execute_batch(&format!("PRAGMA journal_size_limit={WAL_SIZE_LIMIT};")).ok()?;
         let (stop, wake) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("library-checkpoint".into())
@@ -369,6 +373,10 @@ impl Db {
             }
         }
         let conn = Connection::open(path)?;
+        // The write-ahead log grows while a long reader (a backup, a write-back preview)
+        // pins it; once a checkpoint completes, SQLite shrinks it back to this size instead
+        // of keeping the largest size it ever reached (#127).
+        conn.execute_batch(&format!("PRAGMA journal_size_limit={WAL_SIZE_LIMIT};"))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS tracks(
@@ -1667,6 +1675,29 @@ mod write_safety_tests {
         assert_eq!(db.setting("checkpoint_probe").as_deref(), Some("1"));
         // An in-memory library has no log to checkpoint.
         assert!(WalCheckpointer::start(&Db::open(Path::new(":memory:"))?).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_write_ahead_log_shrinks_back_after_a_large_batch() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let db = Db::open(&path)?;
+        let limit: i64 = db.conn.query_row("PRAGMA journal_size_limit", [], |r| r.get(0))?;
+        assert_eq!(limit, WAL_SIZE_LIMIT);
+        // With a small limit on this connection, a large write grows the log, and the next
+        // write after a full checkpoint truncates it to the limit.
+        db.conn.execute_batch("PRAGMA journal_size_limit=65536; PRAGMA wal_autocheckpoint=0; CREATE TABLE big(b BLOB);")?;
+        let blob = vec![7u8; 1 << 20];
+        for _ in 0..8 {
+            db.conn.execute("INSERT INTO big(b) VALUES (?1)", [&blob])?;
+        }
+        let wal = path.with_file_name("library.db-wal");
+        let grown = std::fs::metadata(&wal)?.len();
+        assert!(grown > 4 << 20, "{grown}");
+        db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE); INSERT INTO big(b) VALUES (x'00');")?;
+        let shrunk = std::fs::metadata(&wal)?.len();
+        assert!(shrunk <= 65_536 * 2, "the log returns to its limit ({shrunk} bytes)");
         Ok(())
     }
 }

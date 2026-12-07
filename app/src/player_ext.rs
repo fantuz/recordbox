@@ -715,6 +715,8 @@ impl App {
     /// Once per frame: background results for the deck that is not active, one master volume
     /// and mute for both decks, and deck B put away outside the 2 Players layout.
     pub fn poll_decks(&mut self) {
+        // Performance mode keeps the display and the computer awake (#131).
+        crate::live_env::keep_awake(self.performance());
         // Decks that do not exist in the layout showing are put away (stopped, not unloaded).
         let count = self.deck_count();
         if self.px.active >= count {

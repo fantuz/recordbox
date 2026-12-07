@@ -69,15 +69,16 @@ fn the_deck_and_mixer_render_path_never_touches_the_heap() {
     let mut out = vec![0.0f32; FRAMES * 2];
     let mut cue = vec![0.0f32; FRAMES * 2];
     let mut recovery = [DeckRecovery::default(); 4];
+    let mut gain = MasterGain::default();
     // Warm-up: first-use buffers (scratch, stretch grains) are sized here, as they are in the
     // first callbacks after a stream opens.
     for _ in 0..64 {
-        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None);
+        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
     }
     // About 5 s of playback: loop wraps, keylock grains and EQ/filter smoothing all run.
     let ((), heap) = forbid_alloc(|| {
         for _ in 0..1_000 {
-            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None);
+            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
         }
     });
     assert_eq!(heap, 0, "the audio callback's render path made {heap} heap calls");
@@ -91,8 +92,9 @@ fn a_track_jump_and_pause_do_not_touch_the_heap() {
     let mut out = vec![0.0f32; FRAMES * 2];
     let mut cue = vec![0.0f32; FRAMES * 2];
     let mut recovery = [DeckRecovery::default(); 4];
+    let mut gain = MasterGain::default();
     for _ in 0..64 {
-        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None);
+        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
     }
     let ((), heap) = forbid_alloc(|| {
         for i in 0..400 {
@@ -105,7 +107,7 @@ fn a_track_jump_and_pause_do_not_touch_the_heap() {
             if i == 200 {
                 decks[1].lock().playing = false;
             }
-            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None);
+            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain);
         }
     });
     assert_eq!(heap, 0, "jumps and pauses made {heap} heap calls in the render path");

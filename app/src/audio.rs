@@ -366,6 +366,24 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     Ok(Decoded { sr, samples: out, raw_frames, damaged, truncated })
 }
 
+/// Where the output's soft knee starts: -0.45 dBFS. Samples below it pass unchanged.
+const SOFT_KNEE: f32 = 0.95;
+
+/// The last stage before a device (master and headphones, every mode): unchanged up to
+/// `SOFT_KNEE`, then a smooth curve that approaches full scale instead of cutting at it, so
+/// an over is rounded rather than squared off (#120). Continuous with slope 1 at the knee,
+/// monotonic, and never beyond +-1.0. Not a limiter: it doesn't lower the level around a
+/// peak, so loud mixes still need the Performance limiter or lower gain.
+#[inline]
+fn soft_limit(sample: f32) -> f32 {
+    let magnitude = sample.abs();
+    if magnitude <= SOFT_KNEE {
+        return sample;
+    }
+    let room = 1.0 - SOFT_KNEE;
+    (SOFT_KNEE + room * ((magnitude - SOFT_KNEE) / room).tanh()).copysign(sample)
+}
+
 // A damaged float packet or a non-finite separation sample must not poison
 // filter and delay history. Turn bad samples into silence, not a full-scale spike.
 #[inline]
@@ -1355,8 +1373,8 @@ fn route_stereo_output(out: &mut [f32], channels: usize, first: usize, phones: O
         out.fill(0.0);
         for ((frame, master), hp_mix) in out.chunks_exact_mut(channels).zip(pair.chunks_exact(2)).zip(cue.chunks_exact(2)) {
             frame[first..first + 2].copy_from_slice(master);
-            frame[hp] = finite_or_silence(hp_mix[0]).clamp(-1.0, 1.0);
-            frame[hp + 1] = finite_or_silence(hp_mix[1]).clamp(-1.0, 1.0);
+            frame[hp] = soft_limit(finite_or_silence(hp_mix[0]));
+            frame[hp + 1] = soft_limit(finite_or_silence(hp_mix[1]));
         }
     }
 }
@@ -1488,6 +1506,8 @@ impl Drop for OutputCallbackScope {
 /// UI reports the counter later; the real-time panic hook does not print or capture a backtrace.
 fn fill_guarded(fill: &mut impl FnMut(&mut [f32]), data: &mut [f32], panics: &AtomicU64, bypass: &std::sync::atomic::AtomicBool) {
     let _callback = OutputCallbackScope::enter();
+    // Decaying filter and feedback state must not fall into slow subnormal arithmetic (#121).
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(data))).is_err() {
         data.fill(0.0);
         panics.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1499,7 +1519,7 @@ fn convert_output<T: cpal::SizedSample + cpal::FromSample<f32>>(out: &mut [T], i
     for (dst, &sample) in out.iter_mut().zip(input) {
         // Float devices also expect normalized PCM. Keep internal mixing headroom,
         // but do not send overs or non-finite samples to any physical output.
-        *dst = T::from_sample(finite_or_silence(sample).clamp(-1.0, 1.0));
+        *dst = T::from_sample(soft_limit(finite_or_silence(sample)));
     }
 }
 
@@ -3200,7 +3220,8 @@ mod deck_mix_tests {
 
     #[test]
     fn native_device_conversion_bounds_float_and_integer_output_and_mutes_nonfinite() {
-        let input = [-2.0, -1.0, 0.0, 0.5, 1.0, 2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        // (Below the soft knee samples pass unchanged; far overs reach full scale.)
+        let input = [-4.0, -2.0, 0.0, 0.5, 2.0, 4.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
         let mut signed = [0i16; 9];
         let mut unsigned = [0u16; 9];
         let mut float = [0f64; 9];
@@ -3210,6 +3231,29 @@ mod deck_mix_tests {
         assert_eq!(signed, [i16::MIN, i16::MIN, 0, 16_384, i16::MAX, i16::MAX, 0, 0, 0]);
         assert_eq!(unsigned, [0, 0, 32_768, 49_152, u16::MAX, u16::MAX, 32_768, 32_768, 32_768]);
         assert_eq!(float, [-1.0, -1.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_output_knee_rounds_overs_without_touching_the_signal_below_it() {
+        // Unchanged up to -0.45 dBFS.
+        for x in [0.0f32, 0.1, -0.5, 0.9, -0.95, SOFT_KNEE] {
+            assert_eq!(soft_limit(x), x);
+        }
+        // Continuous, monotonic, odd and never beyond full scale.
+        let mut last = soft_limit(-8.0);
+        for i in -8000..=8000 {
+            let x = i as f32 / 1000.0;
+            let y = soft_limit(x);
+            assert!(y.abs() <= 1.0 && y >= last && (y + soft_limit(-x)).abs() < 1e-6, "{x} {y}");
+            assert!((y - last).abs() <= 0.0011, "no step at {x}");
+            last = y;
+        }
+        // Slope 1 at the knee: just above it the curve still follows the input.
+        let just = SOFT_KNEE + 0.001;
+        assert!((soft_limit(just) - just).abs() < 1e-4);
+        // A 0 dBFS sample is rounded slightly, a +6 dB over lands at full scale.
+        assert!(soft_limit(1.0) > 0.985 && soft_limit(1.0) < 1.0);
+        assert_eq!(soft_limit(2.0), 1.0);
     }
 
     #[test]

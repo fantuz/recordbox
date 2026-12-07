@@ -1251,7 +1251,8 @@ impl Default for Prefs {
             beat_count_mode: 0,
             wave_click_play_cue: false,
             player_layout: 0,
-            playback_fps: if cfg!(target_os = "linux") { 30 } else { 0 },
+            // 120-144 Hz panels would otherwise redraw the playing decks 120-144 times a second (#131).
+            playback_fps: if cfg!(target_os = "linux") { 30 } else { 60 },
             metronome_vol: 2,
             beat_jump_bars: false,
             show_stems: true,

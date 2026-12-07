@@ -25,7 +25,7 @@ Use the repository's [build and packaging guide](BUILD-AND-PACKAGING.md) and [pl
 
 The rules below are a review checklist for changes that touch the audio callback, MIDI/HID input, the interface frame or the library database. Background, and the issues that apply each rule, are in [#132](https://github.com/fantuz/recordbox/issues/132).
 
-## 1. Threads and what they may wait on
+### 1. Threads and what they may wait on
 
 | Thread | Priority | May block? | Exchanges data through |
 |---|---|---|---|
@@ -42,7 +42,7 @@ The rules below are a review checklist for changes that touch the audio callback
 - **The audio engine and MIDI hub outlive the window.** A renderer failure or restart must
   not stop playback.
 
-## 2. The audio callback
+### 2. The audio callback
 
 Everything reachable from the output callback (`render_cue` in `audio.rs` and what it calls:
 decks, mixer, Beat FX and Sound Color FX, sampler, MPL, recorder tap, limiter) follows these
@@ -80,8 +80,10 @@ rules.
 **Numbers**
 - [ ] **Every result is finite.** Sanitise samples where they enter (decode, STEMS, effect
   outputs), and keep delay lines and filter state finite even when the input is not.
-- [ ] **Denormals are not a CPU risk.** Flush-to-zero or explicit state flushing covers
-  long decays (filters, feedback lines).
+- [ ] **Subnormals are not a CPU risk.** The output callback runs under
+  `rt_fp::DenormalsFlushed` (flush-to-zero), so new filter and feedback state is covered
+  if it runs inside the callback. Offline renders that need the same speed take the same
+  guard.
 - [ ] **No assumed sample rate.** Size buffers and derive times from the stream's rate,
   and express fades and ramps in milliseconds rather than frames.
 
@@ -93,11 +95,14 @@ rules.
   on/off and wet/dry switches.
 
 **Failures**
+- [ ] **The device never receives an over.** The final stage (`soft_limit` in `audio.rs`)
+  rounds samples above -0.45 dBFS towards full scale for the master and headphones. New
+  output paths go through it.
 - [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
   reported to the DJ from the interface thread. The panic hook does no heavy work on the
   audio thread.
 
-### How this is checked
+#### How this is checked
 
 - **Test allocator.** Test builds install a counting allocator (`app/src/rt_guard.rs`).
   `rt_guard::forbid_alloc` runs a closure with the current thread marked real-time and
@@ -113,7 +118,7 @@ rules.
 When adding a path to the callback, add it to these tests. If something must allocate on
 first use, do it during preparation, not lazily in `process`.
 
-## 3. MIDI and HID
+### 3. MIDI and HID
 
 - **Every performance control is applied on the input worker.** The worker parses the
   message, looks it up in O(1), and changes the engine directly. The interface only mirrors
@@ -126,7 +131,7 @@ first use, do it during preparation, not lazily in `process`.
   Quantize, sync and SLIP. There is one engine code path, not two.
 - **Partial 14-bit values are unknown, not zero.**
 
-## 4. The interface frame (egui)
+### 4. The interface frame (egui)
 
 - **Frame work is proportional to what is visible.** Cache expensive geometry such as
   waveforms, and rebuild it only when the zoom or the track changes.
@@ -138,7 +143,7 @@ first use, do it during preparation, not lazily in `process`.
 - **Frame times are measurable.** Keep the frame statistics and add profiling scopes when
   investigating stalls.
 
-## 5. Library database
+### 5. Library database
 
 - **Multi-row changes are a single transaction or savepoint.** Check or log every write
   result (`db::logged`), and never discard one with `let _ =`.
@@ -153,7 +158,7 @@ first use, do it during preparation, not lazily in `process`.
   refusing to write while rekordbox runs, backups first, `synchronous=FULL`, and a recovery
   journal.
 
-## 6. Memory
+### 6. Memory
 
 - **Budget and limits.** Follow [Memory during playback](MEMORY.md). Every cache and queue
   has a limit and a consumer that runs without the interface.
@@ -163,7 +168,7 @@ first use, do it during preparation, not lazily in `process`.
 - **Allocate large, user-driven buffers fallibly** (`try_reserve`), so a load that does not
   fit fails with a message instead of ending the process.
 
-## 7. Code conventions
+### 7. Code conventions
 
 - **Mark real-time-safe functions.** Keep allocating helpers out of them.
 - **Keep `unsafe` small, with a `// SAFETY:` comment,** and inside the platform modules

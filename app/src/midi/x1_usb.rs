@@ -535,6 +535,7 @@ pub(crate) fn probe() -> Result<()> {
 pub(super) fn start(hub: &Arc<Hub>) {
     let hub = Arc::downgrade(hub);
     let result = std::thread::Builder::new().name("x1-usb".into()).spawn(move || {
+        crate::live_env::raise_control_priority();
         let mut last_error = String::new();
         while hub.strong_count() != 0 {
             match Usb::open().and_then(|usb| run(&hub, usb)) {
@@ -573,6 +574,7 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
         let device = device.clone();
         let lamps = lamps.clone();
         std::thread::Builder::new().name("x1-usb lamps".into()).spawn(move || {
+            crate::live_env::raise_control_priority();
             device.run_output(|packet| {
                 lamps.lock().apply(*packet);
                 Ok(())
@@ -606,7 +608,7 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
             let t_ms = hub.born.elapsed().as_secs_f64() * 1000.0;
             let mode_epoch = hub.mode_epoch.load(Relaxed);
             let input_epoch = device.input_epoch.load(Relaxed);
-            decoder.update(&report, |packet| hub.input_message(&device, packet, t_ms, mode_epoch, input_epoch));
+            decoder.update(&report, |packet| hub.input_message_contained(&device, packet, t_ms, mode_epoch, input_epoch));
         }
         drop(hub);
         let frame = {
