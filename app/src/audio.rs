@@ -1373,8 +1373,9 @@ fn route_stereo_output(out: &mut [f32], channels: usize, first: usize, phones: O
         out.fill(0.0);
         for ((frame, master), hp_mix) in out.chunks_exact_mut(channels).zip(pair.chunks_exact(2)).zip(cue.chunks_exact(2)) {
             frame[first..first + 2].copy_from_slice(master);
-            frame[hp] = soft_limit(finite_or_silence(hp_mix[0]));
-            frame[hp + 1] = soft_limit(finite_or_silence(hp_mix[1]));
+            // (The output's knee is applied once, to every channel, by the device stage.)
+            frame[hp] = finite_or_silence(hp_mix[0]);
+            frame[hp + 1] = finite_or_silence(hp_mix[1]);
         }
     }
 }
@@ -1443,6 +1444,7 @@ pub(crate) fn build_output_stream(
             mmcss.register();
             let start = std::time::Instant::now();
             fill_guarded(&mut fill, data, &AUDIO_PANICS, &FX_BYPASSED);
+            finish_float_output(data);
             record_time(start, data.len());
         }, on_error, None).map_err(output_failure)?,
         cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, fill, record_time, on_error)?,
@@ -1512,6 +1514,15 @@ fn fill_guarded(fill: &mut impl FnMut(&mut [f32]), data: &mut [f32], panics: &At
         data.fill(0.0);
         panics.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         bypass.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The device stage for a native float stream: the same bound `convert_output` gives every
+/// other format (no non-finite samples, overs rounded by the knee), so the master and the
+/// headphones never reach a float driver above full scale (#120).
+fn finish_float_output(data: &mut [f32]) {
+    for sample in data.iter_mut() {
+        *sample = soft_limit(finite_or_silence(*sample));
     }
 }
 
@@ -3194,7 +3205,7 @@ mod deck_mix_tests {
             (2, 0, None, vec![0.25, 0.75]),
             (4, 0, None, vec![0.25, 0.75, 0.0, 0.0]),
             (4, 2, None, vec![0.0, 0.0, 0.25, 0.75]),
-            (6, 2, Some(0), vec![-0.25, 1.0, 0.25, 0.75, 0.0, 0.0]),
+            (6, 2, Some(0), vec![-0.25, 1.5, 0.25, 0.75, 0.0, 0.0]),
             (1, 0, None, vec![0.5]),
         ] {
             let mut output = vec![9.0; channels * 5];
@@ -3231,6 +3242,19 @@ mod deck_mix_tests {
         assert_eq!(signed, [i16::MIN, i16::MIN, 0, 16_384, i16::MAX, i16::MAX, 0, 0, 0]);
         assert_eq!(unsigned, [0, 0, 32_768, 49_152, u16::MAX, u16::MAX, 32_768, 32_768, 32_768]);
         assert_eq!(float, [-1.0, -1.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn native_float_streams_get_the_same_device_stage_as_converted_ones() {
+        let input = [-4.0f32, -2.0, 0.0, 0.5, 0.9, 1.2, 2.0, 4.0, f32::NAN, f32::INFINITY];
+        let mut float = input;
+        finish_float_output(&mut float);
+        let mut converted = [0f32; 10];
+        convert_output(&mut converted, &input);
+        assert_eq!(float, converted, "native f32 and converted formats share one bound");
+        assert!(float.iter().all(|v| v.abs() <= 1.0));
+        assert_eq!(&float[2..5], &[0.0, 0.5, 0.9], "unchanged below the knee");
+        assert_eq!(&float[8..], &[0.0, 0.0]);
     }
 
     #[test]

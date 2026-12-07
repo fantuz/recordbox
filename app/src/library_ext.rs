@@ -572,7 +572,8 @@ impl App {
             } else {
                 // A decode completion wakes the UI. Only an advancing playhead needs ticks.
                 if self.ext.preview.state.lock().playing {
-                    if self.prefs.playback_fps == 0 {
+                    // A preview playhead needs no more than 30 frames a second.
+                    if self.prefs.playback_fps == 0 || self.prefs.playback_fps > 30 {
                         self.ctx.request_repaint_after(std::time::Duration::from_millis(33));
                     } else {
                         self.repaint_playback(&self.ctx);

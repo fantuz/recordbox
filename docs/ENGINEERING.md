@@ -29,7 +29,7 @@ The rules below are a review checklist for changes that touch the audio callback
 
 | Thread | Priority | May block? | Exchanges data through |
 |---|---|---|---|
-| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows, the CoreAudio I/O thread on macOS, rtkit on Linux | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
+| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows and the CoreAudio I/O thread on macOS. On Linux the ALSA worker still runs at normal priority until cpal's realtime promotion is enabled ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
 | MIDI and HID input/output | Above normal, below audio | Never on anything the UI or a worker holds | Engine commands; published snapshots |
 | Interface (egui) | Normal | Never on file, network or database I/O; locks shared with audio only with a time limit | Commands to the engine and workers; reads published state |
 | Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal while playing | Yes | Channels whose results the interface polls within a time budget |
