@@ -157,6 +157,8 @@ cask "recordbox-app" do
   desc "Local DJ library, track analysis, set preparation and classic USB export"
   homepage "https://github.com/{REPOSITORY}"
 
+  depends_on :macos
+
   app "Recordbox.app"
 
   caveats "Recordbox is ad-hoc signed and not notarized. macOS may ask for approval on first launch."

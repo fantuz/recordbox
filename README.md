@@ -84,7 +84,17 @@ brew tap fantuz/recordbox https://github.com/fantuz/recordbox
 brew install --cask fantuz/recordbox/recordbox-app
 ```
 
-The binary cask downloads the release ZIP for your Mac and installs `Recordbox.app` in Applications. It is ad-hoc signed, not notarized; the usual [macOS first-launch guidance](docs/MACOS-FIRST-LAUNCH.md) still applies. The source option remains available:
+The binary cask downloads the release ZIP for your Mac and installs `Recordbox.app` in Applications. It is ad-hoc signed, not notarized; the usual [macOS first-launch guidance](docs/MACOS-FIRST-LAUNCH.md) still applies.
+
+Already installed from a ZIP? If your app is identical to the cask's published bundle, use [Homebrew's adoption option](https://docs.brew.sh/Tips-and-Tricks#adopt-a-manually-installed-app-as-a-cask):
+
+```sh
+brew install --cask --adopt fantuz/recordbox/recordbox-app
+```
+
+If you have an older or changed bundle, quit Recordbox and move the app aside before installing the cask normally. Leave your separate Recordbox data folder, including the library, untouched.
+
+The source option remains available:
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox

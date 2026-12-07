@@ -106,6 +106,7 @@ class PinTests(unittest.TestCase):
         self.assertIn('version "1.2.3"', cask)
         self.assertIn(f'arm:   "{"b" * 64}"', cask)
         self.assertIn(f'intel: "{"c" * 64}"', cask)
+        self.assertIn("  depends_on :macos\n", cask)
         self.assertNotIn("no-quarantine", cask)
         self.assertEqual(pin.formula_at(candidate), pin.with_pin(self.original, self.tag, self.src))
         pin.reconcile("prepare", "main")
