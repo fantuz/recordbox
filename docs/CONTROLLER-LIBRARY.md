@@ -1,6 +1,6 @@
 # Built-in controller library
 
-The source manifest lists 87 entries (76 device profiles and 11 templates), separate from the hand-made profiles below.
+The source manifest lists 89 entries (78 device profiles and 11 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -30,6 +30,8 @@ keeps a row only when the model's list confirms its MIDI channels, number, SHIFT
 control name, so these profiles cover the decks, jogs, mixer, browser and hot cue pads
 without guessing; map the remaining controls with MIDI Learn. Checked against the hand-made
 DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.
+
+See [FLX2, XDJ-AZ and T10 qualification](studies/FLX2-XDJ-AZ-T10.md) for USB maps and hardware checks.
 
 **Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
 keyboards, phone apps). They are never chosen automatically, because their port names
@@ -79,6 +81,8 @@ hand-made profiles with Mixxx's mappings for the same models
 
 | Model | MIDI port names | Source | Licence |
 | --- | --- | --- | --- |
+| XDJ-AZ | XDJ-AZ, Pioneer XDJ-AZ, AlphaTheta XDJ-AZ | Recordbox, from AlphaTheta XDJ-AZ List of MIDI Messages E1 | MIT |
+| DDJ-FLX2 | DDJ-FLX2, Pioneer DDJ-FLX2, AlphaTheta DDJ-FLX2 | Recordbox, from AlphaTheta DDJ-FLX2 List of MIDI Messages E1 | MIT |
 | DDJ-FLX4 | DDJ-FLX4, Pioneer DDJ-FLX4, AlphaTheta DDJ-FLX4 | recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0 | MIT |
 | DDJ-FLX6 | DDJ-FLX6, DDJ-FLX6-GT, Pioneer DDJ-FLX6, AlphaTheta DDJ-FLX6 | recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages | MIT |
 | DDJ-1000SRT | DDJ-1000SRT, Pioneer DDJ-1000SRT, AlphaTheta DDJ-1000SRT | recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages | MIT |

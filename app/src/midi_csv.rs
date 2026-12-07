@@ -117,6 +117,8 @@ pub struct Opts {
     pub dual: bool,
     /// Recordbox extension: signed 7-bit two’s-complement jog increments.
     pub jog_signed: bool,
+    /// Recordbox extension: reverse a 7-bit absolute control before scaling.
+    pub invert: bool,
     /// Recordbox extension: any nonzero touch velocity means down.
     pub jog_touch_any: bool,
     pub blink: i32,
@@ -128,7 +130,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { ro: false, fast: false, dual: false, jog_signed: false, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
+        Opts { ro: false, fast: false, dual: false, jog_signed: false, invert: false, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
     }
 }
 
@@ -153,6 +155,7 @@ impl Opts {
                 "fast" => o.fast = n != 0,
                 "dual" => o.dual = n != 0,
                 "jogsigned" => o.jog_signed = n != 0,
+                "invert" => o.invert = n != 0,
                 "jogtouchany" => o.jog_touch_any = n != 0,
                 "blink" => o.blink = n,
                 "value" => o.value = n,
@@ -196,6 +199,7 @@ impl Opts {
         if self.jog_signed {
             s.push_str("JogSigned;");
         }
+        if self.invert { s.push_str("Invert;"); }
         if self.jog_touch_any {
             s.push_str("JogTouchAny;");
         }

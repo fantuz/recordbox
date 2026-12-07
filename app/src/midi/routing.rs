@@ -93,6 +93,7 @@ pub(super) fn momentary(act: Act) -> bool {
         Act::Cue
             | Act::Flx(flx_controls::Action::ScratchPad(_))
             | Act::HotCue(_)
+            | Act::BeatJumpPad(_)
             | Act::Keyboard(keyboard::Action::Pad(_))
             | Act::Search(_)
             | Act::PitchBend(_)
@@ -123,6 +124,7 @@ pub(super) struct Routing {
     pub(super) tempo_sources: [Option<(std::sync::Weak<Device>, usize)>; 4],
     /// Earliest queued non-Fast fader packet still owned by this source and software target.
     pub(super) tempo_since: [u64; 4],
+    pub(super) deferred_transport: [u64; 4],
 }
 
 impl Routing {
@@ -146,7 +148,7 @@ impl Routing {
     // which last engaged them. Forward each port's own edges to those handlers.
     fn independent(tag: u32) -> bool {
         registry().get(tag).is_some_and(|f| matches!(f.act,
-            Act::JogTouch | Act::Rx3(rx3_controls::Action::Release(..) | rx3_controls::Action::FxTarget(_))))
+            Act::JogTouch | Act::BeatJumpPad(_) | Act::Rx3(rx3_controls::Action::Release(..) | rx3_controls::Action::FxTarget(_))))
     }
 
     // Multiple controllers may hold the same function. Only the last release stops

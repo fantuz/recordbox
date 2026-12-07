@@ -21,6 +21,24 @@ pub(crate) struct LibraryProfile {
 
 pub(crate) const LIBRARY: &[LibraryProfile] = &[
     LibraryProfile {
+        model: "XDJ-AZ",
+        labels: &["XDJ-AZ", "Pioneer XDJ-AZ", "AlphaTheta XDJ-AZ"],
+        data: ProfileData::Authored(include_bytes!("authored/XDJ-AZ.csv")),
+        tip: "Select SOFTWARE CONTROL and the applicable software mixer mode. Use four-deck Performance for all layers. The source table does not qualify hardware audio or the display.",
+        source: "Recordbox, from AlphaTheta XDJ-AZ List of MIDI Messages E1",
+        licence: "MIT",
+        template: false,
+    },
+    LibraryProfile {
+        model: "DDJ-FLX2",
+        labels: &["DDJ-FLX2", "Pioneer DDJ-FLX2", "AlphaTheta DDJ-FLX2"],
+        data: ProfileData::Authored(include_bytes!("authored/DDJ-FLX2.csv")),
+        tip: "Connect by USB and choose the built-in test profile. Mode 1 addresses hot cues; Bluetooth and Smart Fader are not qualified.",
+        source: "Recordbox, from AlphaTheta DDJ-FLX2 List of MIDI Messages E1",
+        licence: "MIT",
+        template: false,
+    },
+    LibraryProfile {
         model: "DDJ-FLX4",
         labels: &["DDJ-FLX4", "Pioneer DDJ-FLX4", "AlphaTheta DDJ-FLX4"],
         data: ProfileData::Authored(include_bytes!("authored/DDJ-FLX4.csv")),

@@ -948,6 +948,7 @@ pub struct DeckSnap {
     /// The effective Hot Cue lattice for this deck (including parked deck Q).
     pub hot_quantize: Option<(crate::deck::QType, f64)>,
     pub smart_cue: bool,
+    pub beat_jump_page: u8,
     /// The tempo range as a fraction (0.10 = +-10 %).
     pub range: f64,
     pub follower: bool,
@@ -961,7 +962,7 @@ pub struct DeckSnap {
 
 impl Default for DeckSnap {
     fn default() -> DeckSnap {
-        DeckSnap { loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], hot_quantize: None, smart_cue: false, range: 0.10, follower: false, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3] }
+        DeckSnap { loaded: false, ui_preview: false, cue_point: 0.0, hot: [None; 16], hot_quantize: None, smart_cue: false, beat_jump_page: 1, range: 0.10, follower: false, stem_iso_on: false, assign: 0, eq: [0.5; 3], stem_iso: [0.5; 3] }
     }
 }
 
@@ -1033,6 +1034,31 @@ fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: imp
 
 fn deferred_transport_expired(expires: Option<Instant>, now: Instant) -> bool {
     expires.is_some_and(|deadline| now >= deadline)
+}
+
+fn beat_jump_page_action(act: Act) -> bool {
+    matches!(act, Act::BeatJumpPage(_) | Act::Performance(performance::Action::JumpBank(_)))
+}
+
+// Same phase-preserving calculation as grid_jump for whole beats, or the
+// local interval for fractional pads. Leave grid-less BPM fallbacks to the UI.
+fn playing_jump_position(grid: Option<&[f64]>, from: f64, id: u8) -> Option<f64> {
+    let sign = if crate::pads::jump_forward(id) { 1.0 } else { -1.0 };
+    let Some(beats) = crate::pads::jump_beats(id) else { return Some(from + sign * crate::pads::JUMP_FINE_SECS); };
+    let grid = grid.filter(|g| g.len() >= 2)?;
+    let end = grid.len() - 1;
+    let i = grid.partition_point(|&t| t <= from).saturating_sub(1).min(end - 1);
+    let interval = grid[i + 1] - grid[i];
+    if interval <= 0.0 || !interval.is_finite() { return None; }
+    if beats.fract() != 0.0 { return Some(from + sign * beats * interval); }
+    let fraction = (from - grid[i]) / interval.max(1e-9);
+    let index = i as i64 + (sign * beats) as i64;
+    let at = |j: i64| {
+        if j < 0 { grid[0] + j as f64 * (grid[1] - grid[0]) }
+        else if j >= end as i64 { grid[end] + (j - end as i64) as f64 * (grid[end] - grid[end - 1]) }
+        else { grid[j as usize] }
+    };
+    Some(at(index) + fraction * (at(index + 1) - at(index)))
 }
 
 #[derive(Default)]
@@ -1642,6 +1668,7 @@ pub struct Hub {
     // The UI holds it through publishing one deck. Both take the deck lock second.
     overlay: Mutex<VecDeque<PendingParam>>,
     seq: AtomicU64,
+    ui_transport_ack: AtomicU64,
     tx: crossbeam_channel::Sender<UiEvent>,
     ui_wake: wake::UiWake,
     /// Where the user's mappings are kept: `<data folder>/MidiMappings`.
@@ -1732,6 +1759,7 @@ impl Hub {
             snap: Mutex::new(Snapshot::default()),
             overlay: Mutex::new(VecDeque::new()),
             seq: AtomicU64::new(1),
+            ui_transport_ack: AtomicU64::new(0),
             tx,
             ui_wake,
             user_dir,
@@ -2130,6 +2158,11 @@ impl Hub {
         if let Act::Opus(action) = f.act {
             if !action.route(self, route, dev, &mut ev) { return; }
         }
+        // Page changes are ordered with the same physical deck's next Beat Jump.
+        if beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _)) {
+            let Some(n) = self.deck_ix(ev.deck) else { return };
+            ev.deck = n as u8 + 1;
+        }
         if routing::momentary(f.act) {
             if !f.per_deck {
                 // The FX unit is shared by all decks and physical ports.
@@ -2161,6 +2194,11 @@ impl Hub {
         let rx3 = func.filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
         let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
         let expires = func.and_then(|f| deferred_transport_deadline(f.act, ev.val, done, Instant::now));
+        if expires.is_some() || func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _))) {
+            if let Some(n) = self.deck_ix(ev.deck) {
+                route.deferred_transport[n] = seq;
+            }
+        }
         self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires }, priority);
     }
 
@@ -2327,6 +2365,31 @@ impl Hub {
             drop(preview);
             drop(s);
             self.snap.lock().decks[n].cue_point = start;
+        }
+        true
+    }
+
+    /// Beat Jump changes phase on the loaded engine grid, not at the next GUI frame.
+    /// Stopped decks and loops also change UI-owned cue/memory state, so they keep
+    /// their existing ordered UI path. Only this short state edit holds a deck lock.
+    fn playing_beat_jump(&self, n: usize, pad: u8) -> bool {
+        let page = self.snap.lock().decks[n].beat_jump_page;
+        let id = crate::pads::jump_page_first(page) + pad;
+        if id >= 24 { return true; }
+        let mut s = self.decks[n].lock();
+        if !s.playing || s.loop_range.is_some() || s.dk.arm_loop.is_some() || s.dk.warp.is_some() {
+            return false;
+        }
+        let Some(audio) = s.audio.as_ref() else { return false; };
+        if audio.sr == 0 { return false; }
+        let sr = f64::from(audio.sr);
+        let position = s.pos / sr;
+        let Some(target) = playing_jump_position(s.grid.as_deref().map(Vec::as_slice), position, id) else { return false; };
+        if !target.is_finite() { return false; }
+        s.pos = target.clamp(0.0, audio.duration()) * sr;
+        if s.dk.jog_left.is_some() {
+            s.dk.jog_left = Some(0.0);
+            s.dk.jog = crate::deck::Jog::Speed(0.0);
         }
         true
     }
@@ -2509,6 +2572,13 @@ impl Hub {
                 } else {
                     true
                 }
+            }
+            Act::BeatJumpPad(pad) => {
+                if !press { return true; }
+                if !self.playback_enabled || route.deferred_transport[n] > self.ui_transport_ack.load(std::sync::atomic::Ordering::Acquire) {
+                    return false;
+                }
+                self.playing_beat_jump(n, pad)
             }
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled { return true; }
@@ -3017,7 +3087,7 @@ fn snapshot(app: &App) -> Snapshot {
         let q_type = crate::deck::QType::HotCue;
         let hot_quantize = (app.performance() && q).then(|| crate::prefs_bridge::quantize_kind_for(&app.prefs.rb, q_type)).flatten()
             .map(|kind| (kind, crate::deck::unit_beats(app.prefs.deck.quantize_units[q_type as usize])));
-        decks[n as usize] = DeckSnap { loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, hot_quantize, smart_cue: app.prefs.rb.smart_cue, range: target.range, follower: target.follower, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso };
+        decks[n as usize] = DeckSnap { loaded: target.loaded, ui_preview: d.cue_preview || d.hot_preview.is_some(), cue_point: d.cue_point, hot, hot_quantize, smart_cue: app.prefs.rb.smart_cue, beat_jump_page: app.prefs.pads.beat_jump_page[n as usize], range: target.range, follower: target.follower, stem_iso_on: m.stem_iso_on, assign: m.assign, eq: m.eq, stem_iso: m.stem_iso };
     }
     let bank = app.prefs.sampler.bank.min(3);
     let pads = app.sampler_pads().min(16);
@@ -3182,13 +3252,13 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                 }
             }
             UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires } => {
-                if expires.is_some() && deferred_transport_expired(expires, Instant::now()) {
-                    continue;
+                if !deferred_transport_expired(expires, Instant::now()) {
+                    if let Some(f) = registry().get(tag) {
+                        app.midi.handled += 1;
+                        apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), true);
+                    }
                 }
-                if let Some(f) = registry().get(tag) {
-                    app.midi.handled += 1;
-                    apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), true);
-                }
+                hub.ui_transport_ack.fetch_max(seq, std::sync::atomic::Ordering::Release);
             }
         }
     }
@@ -3428,7 +3498,12 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
     match f.act {
         Act::Flx(action) => action.apply(app, hub, device, n, val),
         Act::Controller(action) => action.apply(app, device, n, val),
-        Act::Performance(action) => action.apply(app, hub, n, val, device),
+        Act::Performance(action) => {
+            action.apply(app, hub, n, val, device);
+            if press && beat_jump_page_action(f.act) {
+                hub.snap.lock().decks[ni].beat_jump_page = app.prefs.pads.beat_jump_page[ni];
+            }
+        }
         Act::Keyboard(action) => action.apply(app, n, val, device),
         Act::Opus(action) => action.apply(app, n, val),
         Act::Rx3(action) => action.apply(app, hub, rx3, n, val, fast_done),
@@ -3734,7 +3809,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::BeatJumpPad(i) => {
-            if press {
+            if press && !fast_done {
                 let id = crate::pads::jump_page_first(app.prefs.pads.beat_jump_page[ni]) + i;
                 if id < 24 {
                     app.with_deck(n, |a| a.pad_beat_jump(id));
@@ -3744,7 +3819,9 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         Act::BeatJumpPage(dir) => {
             if press {
                 let page = app.prefs.pads.beat_jump_page[ni];
-                app.prefs.pads.beat_jump_page[ni] = crate::pads::jump_page_step(page, dir > 0, false);
+                let page = crate::pads::jump_page_step(page, dir > 0, false);
+                app.prefs.pads.beat_jump_page[ni] = page;
+                hub.snap.lock().decks[ni].beat_jump_page = page;
                 app.save_prefs();
             }
         }
@@ -4990,6 +5067,80 @@ mod tests {
         assert!(!allow_controller_panic_log(&first, 4_999));
         assert!(allow_controller_panic_log(&second, 4_999));
         assert!(allow_controller_panic_log(&first, 5_000));
+    }
+
+    #[test]
+    fn beat_jump_replay_moves_the_engine_during_ui_stall_without_duplicate_press_or_ui_replay() {
+        const CHILD: &str = "RECORDBOX_BEAT_JUMP_REPLAY";
+        const TEST: &str = "midi::tests::beat_jump_replay_moves_the_engine_during_ui_stall_without_duplicate_press_or_ui_replay";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1").env("PREPDECK_DATA", profile.path()).output().unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+            return;
+        }
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        app.prefs.app_mode = 1;
+        app.prefs.pads.beat_jump_page[0] = 5;
+        let audio = tone(6.0);
+        let sr = f64::from(audio.sr);
+        app.deck.audio = Some(audio.clone());
+        app.deck.duration = audio.duration();
+        let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), true);
+        app.midi.hub = Some(hub.clone());
+        app.midi.rx = Some(rx);
+        *hub.snap.lock() = snapshot(&app);
+        hub.routing.lock().performance = true;
+        {
+            let mut s = hub.decks[0].lock();
+            s.audio = Some(audio);
+            s.grid = Some(Arc::new(vec![0.0, 0.5, 1.0, 1.6, 2.3, 2.8, 3.6]));
+            s.pos = 1.3 * sr;
+            s.playing = true;
+        }
+        let mut map = MidiMap::new("Test");
+        for (name, note) in [("PAD2_BeatJump", 0x12), ("Parameter1Right_BeatJump", 0x13)] {
+            let row = crate::midi_csv::Row::new(name, "", Kind::Button,
+                [None, Some(0x9000 | note), None, None, None], [None; 5],
+                crate::midi_csv::Opts { fast: true, ..Default::default() }, "");
+            map.add_row(&row, true, false);
+        }
+        let dev = Device::mapped("Test", "port".into(), map, false, None);
+        let send = |packet, time| hub.input_message(&dev, packet, time, 0, 0);
+        let pos = || hub.decks[0].lock().pos / sr;
+        let close = |expected: f64| assert!((pos() - expected).abs() < 1e-9, "{} != {expected}", pos());
+
+        send([0x90, 0x12, 127], 1.0);
+        close(1.95); // Halfway through the new beat, despite the tempo change.
+        send([0x90, 0x12, 127], 2.0);
+        close(1.95); // A repeated down packet with no release cannot replay the jump.
+        send([0x80, 0x12, 64], 3.0);
+        close(1.95);
+        send([0x90, 0x12, 127], 4.0);
+        close(2.55); // The release re-arms exactly one new jump.
+        send([0x90, 0x12, 0], 5.0);
+        std::thread::sleep(DEFERRED_TRANSPORT_MAX_AGE + Duration::from_millis(20));
+        apply_pending(&mut app, &hub);
+        close(2.55);
+        assert_eq!(app.midi.handled, 4, "two genuine presses and two releases, with no duplicate");
+
+        // Page selection remains ordered: a pad may not consume the old page
+        // while a page command is still pending on the UI thread.
+        hub.decks[0].lock().pos = 1.3 * sr;
+        app.deck.beats = [0.0, 0.5, 1.0, 1.6, 2.3, 2.8, 3.6].into_iter()
+            .enumerate().map(|(index, time)| crate::model::Beat { time, bpm: 120.0, beat: 1, index }).collect();
+        send([0x90, 0x13, 127], 6.0);
+        send([0x90, 0x12, 127], 7.0);
+        send([0x90, 0x12, 0], 8.0);
+        close(1.3);
+        apply_pending(&mut app, &hub);
+        assert_eq!(app.prefs.pads.beat_jump_page[0], 6);
+        close(2.55);
+        send([0x90, 0x12, 127], 9.0);
+        close(4.0); // The next fast press uses the acknowledged page.
     }
 
     #[test]
