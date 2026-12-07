@@ -419,6 +419,7 @@ pub enum Act {
     PitchBend(i32),
     AutoLoop,
     Loop4,
+    CdjFourBeatOrCut,
     LoopResize(f64),
     LoopSize,
     LoopIn,
@@ -438,6 +439,7 @@ pub enum Act {
     MemorySet,
     MemoryDelete,
     BeatJumpPad(u8),
+    BeatJumpFixed(f64),
     BeatJumpPage(i32),
     BeatLoopPad(u8),
     StemPart(u8),
@@ -627,6 +629,7 @@ fn build_registry() -> Vec<Func> {
     add(t, "Tempo", "PitchBend Down", "PitchBendDown", b, true, A::PitchBend(-1));
     add(t, "Loop", "AutoLoop", "AutoLoop", b, true, A::AutoLoop);
     add(t, "Loop", "4BeatLoop", "4BeatLoop", b, true, A::Loop4);
+    add(t, "Loop", "CDJ four-beat loop / cut", "CdjFourBeatOrCut", b, true, A::CdjFourBeatOrCut);
     add(t, "Loop", "ActiveLoop", "ActiveLoop", b, true, A::Stub(Stub::ActiveLoop));
     add(t, "Loop", "Loop Half", "LoopHalf", b, true, A::LoopResize(0.5));
     add(t, "Loop", "Loop Double", "LoopDouble", b, true, A::LoopResize(2.0));
@@ -641,6 +644,15 @@ fn build_registry() -> Vec<Func> {
     for (i, beats) in crate::player_ext::LOOP_SIZES.iter().enumerate() {
         let label = ["1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64", "128", "256", "512"][i];
         add(t, "Loop", &format!("AutoBeatLoop {label}"), &format!("BeatLoop{}", label.replace('/', "_")), b, true, A::BeatLoop(*beats));
+    }
+    for (label, beats) in [("1/3", 1.0 / 3.0), ("3/4", 0.75), ("3/2", 1.5), ("3", 3.0), ("5", 5.0), ("6", 6.0), ("7", 7.0), ("9", 9.0)] {
+        add(t, "Loop", &format!("AutoBeatLoop {label}"), &format!("BeatLoop{}", label.replace('/', "_")), b, true, A::BeatLoop(beats));
+    }
+    for (label, beats) in [("1_2", 0.5), ("1", 1.0), ("2", 2.0), ("4", 4.0), ("8", 8.0), ("16", 16.0), ("32", 32.0), ("64", 64.0)] {
+        for (direction, sign) in [("Forward", 1.0), ("Back", -1.0)] {
+            add(t, "Beat Jump", &format!("Beat Jump {direction} {}", label.replace('_', "/")),
+                &format!("BeatJumpFixed{direction}{label}"), b, true, A::BeatJumpFixed(sign * beats));
+        }
     }
     add(t, "Grid", "GridAdjust Half", "GridAdjustHalf", b, true, A::GridHalfDouble(false));
     add(t, "Grid", "GridAdjust Double", "GridAdjustDouble", b, true, A::GridHalfDouble(true));
@@ -1028,8 +1040,8 @@ const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
 
 fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: impl FnOnce() -> Instant) -> Option<Instant> {
     (!fast_done && matches!(value, Val::On(true, _)) && matches!(act,
-        Act::AutoLoop | Act::Loop4 | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
-        | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_)
+        Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
+        | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
     )).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
 }
 
@@ -2591,6 +2603,26 @@ impl Hub {
                 true
             }
             Act::Jog(scratch_row) => {
+                if let Val::JogSpeed { speed, t_ms } = val {
+                    if !self.playback_enabled { return true; }
+                    let (out, distance_ms) = dev.jog.lock()[n].report_speed(speed, t_ms, scratch_row, Instant::now());
+                    if !scratch_row && distance_ms != 0.0 {
+                        let mut deck = self.decks[n].lock();
+                        if !deck.playing {
+                            // Rim movement can position a stopped deck, but must not
+                            // take a scratch already owned by a pointer or platter.
+                            if deck.dk.jog == crate::deck::Jog::None && deck.search == 0.0 {
+                                if let Some(audio) = &deck.audio {
+                                    deck.pos = (deck.pos + distance_ms * f64::from(audio.sr) / 1000.0)
+                                        .clamp(0.0, audio.frames() as f64);
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                    self.routed_jog(route, dev, n, out, JogInput::Rotation(distance_ms));
+                    return true;
+                }
                 let Val::Jog { delta, t_ms } = val else { return true };
                 if !self.playback_enabled { return true; }
                 let responsive = dev.rmx_jog || matches!(f.name.as_str(), "LearnJogCentered" | "LearnJogSigned");
@@ -3651,6 +3683,14 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                 });
             }
         }
+        Act::CdjFourBeatOrCut => {
+            if press {
+                app.with_deck(n, |a| {
+                    if a.loop_active().is_some() { a.resize_loop(0.5); }
+                    else { a.auto_loop(4.0); }
+                });
+            }
+        }
         Act::LoopResize(x) => {
             if press {
                 app.with_deck(n, |a| a.resize_loop(x));
@@ -3739,6 +3779,11 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         Act::MemoryDelete => {
             if press {
                 app.with_deck(n, |a| a.memory_delete_current());
+            }
+        }
+        Act::BeatJumpFixed(beats) => {
+            if press {
+                app.with_deck(n, |a| a.beat_jump(beats));
             }
         }
         Act::BeatJumpPad(i) => {

@@ -1,0 +1,24 @@
+# CDJ-2000, CDJ-2000NXS and CDJ-3000 USB MIDI
+
+These are model-specific input profiles for Recordbox, not full integrations with Pioneer DJ or AlphaTheta. The original CDJ-2000 profile supersedes the previous Mixxx conversion (which was credited to Ilkka Tuohela), using the independently checked manufacturer input table. The original model's physical hot cues are A–C; the four-beat loop, memory call and track-search switches are not extra pads.
+
+## Scope and setup
+
+1. Connect the player's computer USB port, enter its computer control mode, and open **MIDI → Controller setup** in Recordbox. Use the model's bundled test profile where the observed MIDI input matches it. Advanced HID is a different transport even if a connection screen also mentions MIDI; verify the port actually emits MIDI before trying a mapping.
+2. In the player Utility, set MIDI channel 1–4 to address Recordbox decks 1–4. Use a distinct channel per player and a four-deck layout for decks 3/4. The profiles do not auto-assign an unknown port or an unexpected channel. Same-name inputs that cannot be distinguished are still subject to Recordbox's normal ambiguous-port protection.
+3. Pick the audio output separately. Verify controls with the output turned down on a disposable setup. The bundled profiles are MIDI input only. They do not add CDJ display, LED output, native HID or Ethernet PRO DJ LINK. Do not use Zadig just to try USB MIDI.
+
+Transport, cue/loop memory, basic browsing/loading, 7-bit tempo, the platter touch and jog wires are mapped for all three models. The Nexus adds Quantize, Slip and Sync; the 3000 additionally covers Hot Cues A–H, regular fixed-length Beat Loop, fixed Beat Jump and key controls. The original loop/cut button starts a four-beat loop or halves an active one. Its long-hold 8-beat variation is not implemented. Vinyl brake/start controls are limited to decks 1/2 because those settings are currently shared by side. Model-specific controls without an equivalent Recordbox action or sufficient evidence remain unmapped: examples include the NXS Loop Mode screen, CDJ-3000 touch-strip release semantics, Hot Cue Call/Delete modifier layering, and Slip Loop variants sharing ordinary loop addresses. CDJ-2000NXS2 and CDJ-3000X are not aliases.
+
+The top and rim report centered **speed**, not ticks. The adapter prefers the top while touched and the rim otherwise, uses the documented signed endpoints, and bounds the interval used to estimate movement. Do not apply that decoder to the separate relative browser encoder. The rim's low-speed dead zone is in the published chart. Tactile response, packet cadence and mode behavior still need real-player qualification.
+
+## Hardware checklist
+
+- Confirm the port spelling and model, channel isolation and two players together.
+- Check transport press/release, cue A–C or A–H, the mapped loop buttons, browse/encoder push, and full tempo travel.
+- With a paused track and then a playing one, test rim in both directions, Vinyl on/off, top touch/release, near-neutral motion, reversals, stop and USB disconnect. Check that touching the top cannot accidentally double the same movement if both wires report it.
+- Record firmware, OS, test commit, MIDI channel and only the required MIDI bytes. Validate notes, releases and reported jog speeds before advertising physical support.
+
+[Original CDJ-2000 operating instructions](https://downloads.support.alphatheta.com/manuals/CDJ_2000_DRB1475_manual.pdf#page=25) · [CDJ-2000NXS operating instructions](https://downloads.support.alphatheta.com/manuals/CDJ_2000NXS_DRI1052_manual.pdf#page=42) · [CDJ-3000 MIDI message list](https://downloads.support.alphatheta.com/software_info/dj-players/CDJ-3000/CDJ3000_MIDI_Message_List_E108.pdf)
+
+Standalone USB playback is separate: see [USB compatibility](USB-COMPATIBILITY.md). OneLibrary writing is tracked in [#144](https://github.com/fantuz/recordbox/issues/144), not this MIDI work.

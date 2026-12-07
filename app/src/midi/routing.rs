@@ -36,6 +36,15 @@ impl Platter {
         self.jog.rotate_with_nudge(delta, timestamp_ms, scratch, responsive)
     }
 
+    pub(super) fn report_speed(&mut self, speed: f64, time: f64, top: bool, now: Instant) -> (JogOut, f64) {
+        // A device may emit both wires at once. While touched the top owns
+        // the motion; otherwise use the rim. Never add their velocities.
+        if top != self.jog.touched() { return (JogOut::Nothing, 0.0); }
+        let motion = self.jog.report_speed(speed, time);
+        if motion.0 != JogOut::Nothing { self.last_rotation = Some((time, now)); }
+        motion
+    }
+
     pub(super) fn deadline(&self) -> Option<Instant> {
         let (timestamp, at) = self.last_rotation?;
         let remaining_ms = (self.jog.idle_deadline_ms()? - timestamp).max(0.0);
@@ -68,6 +77,24 @@ impl Platter {
         self.jog.bend_ratio = bend_ratio;
         self.jog.spin_over = spin_over;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cdj_speed_reports_select_one_surface_and_expire_motion() {
+    let t0 = Instant::now();
+    let mut platter = Platter::new(2048.0);
+    assert_eq!(platter.report_speed(4.0, 0.0, true, t0), (JogOut::Nothing, 0.0));
+    assert_eq!(platter.report_speed(0.5, 0.0, false, t0), (JogOut::Bend(0.015), 4.0));
+    assert_eq!(platter.idle(t0 + Duration::from_millis(60)), JogOut::Bend(0.0));
+    assert_eq!(platter.jog.touch(true, true), JogOut::Scratch(0.0));
+    assert_eq!(platter.report_speed(4.0, 100.0, false, t0), (JogOut::Nothing, 0.0));
+    assert_eq!(platter.report_speed(0.5, 100.0, true, t0), (JogOut::Scratch(0.5), 4.0));
+    assert_eq!(platter.report_speed(-0.5, 100.0, true, t0), (JogOut::Scratch(-0.5), 0.0));
+    assert_eq!(platter.report_speed(-0.5, 112.0, true, t0), (JogOut::Scratch(-0.5), -6.0));
+    assert_eq!(platter.report_speed(0.0, 124.0, true, t0), (JogOut::Scratch(0.0), 0.0));
+    assert!(platter.deadline().is_none());
+    assert_eq!(platter.jog.touch(false, true), JogOut::Release);
 }
 
 pub(super) fn browsing(act: Act) -> bool {
