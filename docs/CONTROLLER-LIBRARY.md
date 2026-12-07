@@ -23,6 +23,8 @@ Hand-made profiles (DDJ-200, DDJ-400,
 DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in
 [Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).
 
+For the DDJ-GRV6, see [Groove Circuit capture and MIDI mappings](GROOVE-CIRCUIT-CAPTURE.md).
+
 Pioneer DJ profiles marked "generated" come from AlphaTheta's published *List of MIDI
 messages* for each model (on pioneerdj.com, and collected at
 [pestrela/ddj](https://github.com/pestrela/ddj)). `tools/controllers/pioneer_profile.py`
@@ -166,5 +168,3 @@ hand-made profiles with Mixxx's mappings for the same models
 | VCI-400 | VCI-400, Vestax VCI-400 | Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider | GPL-2.0-or-later |
 | Wireless DJ App | template (applied by hand) | Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman | GPL-2.0-or-later |
 | Yaeltex MiniMixxx | Yaeltex MiniMixxx | Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams | GPL-2.0-or-later |
-
-For the DDJ-GRV6, see [Groove Circuit capture and MIDI mappings](GROOVE-CIRCUIT-CAPTURE.md).

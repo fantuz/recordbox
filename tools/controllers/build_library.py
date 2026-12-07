@@ -114,6 +114,7 @@ def main():
            "Hand-made profiles (DDJ-200, DDJ-400,",
            "DDJ-800, DDJ-1000, DDJ-GRV6, XDJ-RX3, OPUS-QUAD, Hercules and Numark models) are described in",
            "[Checking a controller mapping](studies/CONTROLLER-MAPPING-COVERAGE.md).", "",
+           "For the DDJ-GRV6, see [Groove Circuit capture and MIDI mappings](GROOVE-CIRCUIT-CAPTURE.md).", "",
            "Pioneer DJ profiles marked \"generated\" come from AlphaTheta's published *List of MIDI",
            "messages* for each model (on pioneerdj.com, and collected at",
            "[pestrela/ddj](https://github.com/pestrela/ddj)). `tools/controllers/pioneer_profile.py`",
