@@ -659,6 +659,12 @@ pub struct PlayState {
 pub const DEFAULT_VOLUME: f32 = 0.9;
 
 impl PlayState {
+    /// Retire any buffered FX audio when a track is removed from this deck.
+    pub(crate) fn reset_live_pitch(&mut self) {
+        self.dsp.live_pitch.reset();
+        self.dsp.live_pitch_selected = false;
+    }
+
     /// Mute and solo become available as soon as a playable prefix exists.
     pub fn has_playable_stems(&self) -> bool {
         self.stems.is_some() || self.stem_preview.as_ref().is_some_and(|p| p.ready_frames() >= 4)
@@ -1837,7 +1843,9 @@ fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rac
                 let (g, cue_g) = e.out_gains();
                 let cue_g = if cue.len() >= out.len() { cue_g } else { 0.0 };
                 let buf = e.mix_mut(n);
-                rack.process(crate::fx::SAMPLER, buf, rate);
+                crate::fx_health::RACK_HEALTH.process_bus(crate::fx::SAMPLER, buf, |samples| {
+                    rack.process(crate::fx::SAMPLER, samples, rate);
+                });
                 let mut peak = (0.0f32, 0.0f32);
                 for i in 0..n {
                     let (l, r) = (buf[i * 2], buf[i * 2 + 1]);
@@ -2028,11 +2036,13 @@ struct DeckDsp {
     assign: crate::deck::Ramp,
     route: u8,
     cfx: crate::cfx::Cfx,
+    live_pitch: crate::live_pitch::LivePitch,
+    live_pitch_selected: bool,
 }
 
 impl DeckDsp {
     fn new() -> DeckDsp {
-        DeckDsp { st: Stretch::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new() }
+        DeckDsp { st: Stretch::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new(), live_pitch: crate::live_pitch::LivePitch::new(), live_pitch_selected: false }
     }
 }
 
@@ -2280,7 +2290,9 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
             rec_lift.restore_deck(index, &mut s);
             if let Some(activity) = activity { activity.publish(index, &s); }
             drop(s);
-            rack.process(i, &mut buf[..out.len()], rate);
+            crate::fx_health::RACK_HEALTH.process_bus(i, &mut buf[..out.len()], |samples| {
+                rack.process(i, samples, rate);
+            });
             for (o, v) in out.iter_mut().zip(&buf) {
                 *o += *v;
             }
@@ -2295,7 +2307,9 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     // Decks are unlocked before the sampler and master FX, which use only the mixed signals.
     mix_sampler(out, cue, channels, rate, active_rack.as_deref_mut(), &mut wait);
     if let Some(rack) = active_rack {
-        rack.process(crate::fx::MASTER, out, rate);
+        crate::fx_health::RACK_HEALTH.process_bus(crate::fx::MASTER, out, |samples| {
+            rack.process(crate::fx::MASTER, samples, rate);
+        });
     }
     drop(rack);
     crate::edit_audio::mix(out, channels, rate);
@@ -2395,6 +2409,7 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
     let top = (FADE_N - 1) as u8;
     // Nothing sounds and nothing moves: the deck rests where it is.
     if deck_at_rest(s) {
+        if s.dsp.live_pitch_selected { s.reset_live_pitch(); }
         s.search_count = 0;
         s.dsp.st.active = false;
         s.dsp.expect = s.pos;
@@ -2481,6 +2496,11 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
     let mut iso_gain = iso_of(strip, s.eq_pos, s.eq_gain);
     let mut peak = [0.0f32; 2];
     let cfx_on = strip != 0;
+    // Stored Color FX kind 4 is the live deck PITCH choice. Its renderer is
+    // independent of the other Color FX engines and does not affect master or pads.
+    let live_pitch = cfx_on && s.cfx_kind == 4;
+    if s.dsp.live_pitch_selected && !live_pitch { s.reset_live_pitch(); }
+    s.dsp.live_pitch_selected = live_pitch;
     if !stretch {
         s.dsp.st.active = false;
     }
@@ -2796,11 +2816,12 @@ pub fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chan
             l *= eg;
             r *= eg;
             // Sound Color FX: after the EQ, before the meter, the CUE feed and the faders.
-            if cfx_on {
+            if live_pitch {
+                [l, r] = d.live_pitch.process([l, r], s.cfx_color, s.cfx_param, rate);
+            } else if cfx_on {
                 let mut fr = [l, r];
                 d.cfx.process_live(s.cfx_kind, s.cfx_color, s.cfx_param, &mut fr, rate);
-                l = fr[0];
-                r = fr[1];
+                [l, r] = fr;
             }
             // The level meter's tap: after the EQ, before the faders (with the track's gain).
             peak[0] = peak[0].max((l * s.gain).abs());
@@ -4133,6 +4154,46 @@ mod beat_pos_tests {
         assert!((860..=905).contains(&crossings), "zero crossings in a second: {crossings}");
     }
 
+}
+
+#[cfg(test)]
+mod live_pitch_routing_tests {
+    use super::*;
+
+    #[test]
+    fn live_deck_pitch_is_dry_at_centre_and_shifts_when_selected() {
+        let rate = 48_000;
+        let frames = rate as usize * 3;
+        let pcm = (0..frames).flat_map(|i| {
+            let v = 0.2 * (i as f32 * std::f32::consts::TAU * 440.0 / rate as f32).sin();
+            [v, v]
+        }).collect();
+        let audio = Arc::new(Decoded { sr: rate, samples: pcm, raw_frames: frames, damaged: 0, truncated: false });
+        let deck = |cfx_kind, cfx_color| PlayState {
+            audio: Some(Arc::clone(&audio)), playing: true, volume: 1.0,
+            strip: 1, cfx_kind, cfx_color, cfx_param: 1.0, ..Default::default()
+        };
+        let mut centred = deck(4, 0.5);
+        let mut reference = deck(0, 0.5);
+        let mut shifted = deck(4, 1.0);
+        let mut last = 0.0;
+        let mut crossings = 0;
+        for block in 0..96 {
+            let (mut a, mut b, mut c) = ([0.0; 1024], [0.0; 1024], [0.0; 1024]);
+            render_deck_cue(&mut centred, &mut a, &mut [], 2, rate);
+            render_deck_cue(&mut reference, &mut b, &mut [], 2, rate);
+            render_deck_cue(&mut shifted, &mut c, &mut [], 2, rate);
+            assert_eq!(a, b, "the dry pitch centre must preserve the same deck signal");
+            if block >= 48 {
+                for lr in c.chunks_exact(2) {
+                    assert!(lr.iter().all(|s| s.is_finite()));
+                    if last <= 0.0 && lr[0] > 0.0 { crossings += 1; }
+                    last = lr[0];
+                }
+            }
+        }
+        assert!((420..480).contains(&crossings), "left-channel octave-up crossings: {crossings}");
+    }
 }
 
 #[cfg(test)]

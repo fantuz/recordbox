@@ -449,8 +449,34 @@ pub(crate) fn routed_color(app: &App, ch: usize) -> (u8, f32, f32) {
     (kind, if audible { color } else { 0.5 }, param)
 }
 
+fn fx_bus_names(mask: u8) -> String {
+    ["Deck 1", "Deck 2", "Deck 3", "Deck 4", "Master", "Sampler"]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(bus, name)| (mask & (1 << bus) != 0).then_some(name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Discard possibly damaged live FX state; the next settings sync builds a fresh rack.
+/// Tails are intentionally lost, but routing and controls still come from the app.
+fn reset_faulted_rack() -> bool {
+    let Some(mut rack) = fx::RACK.try_lock() else { return false };
+    let old = rack.take();
+    crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
+    drop(rack);
+    drop(old);
+    true
+}
+
 /// Hand the active controller or panel settings and channel tempos to the audio thread.
 pub fn sync(app: &mut App) {
+    let faults = crate::fx_health::RACK_HEALTH.take_new_faults();
+    if faults != 0 {
+        let buses = fx_bus_names(faults);
+        crate::applog::try_info(format!("Bypassed FX after invalid output on {buses}"));
+        app.toast_err(format!("FX bypassed on {buses}. Reset FX via Preferences → Controller → Effect."));
+    }
     if !app.px.fxx.loaded {
         app.px.fxx.loaded = true;
         let s = app.prefs.fx.clone();
@@ -1302,6 +1328,20 @@ fn mfx_sample_button(app: &mut App, ui: &mut Ui, i: usize, slot: usize, enabled:
 pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
     use crate::ui_kit as kit;
     let mut changed = false;
+    let faults = crate::fx_health::RACK_HEALTH.quarantined();
+    if faults != 0 {
+        kit::card(ui, "FX recovery", |ui| {
+            ui.label(format!("Bypassed after invalid output: {}", fx_bus_names(faults)));
+            kit::note(ui, "Reset recreates the FX rack and clears its live tails. Your routing and settings are kept.");
+            if ui.button("Reset FX rack").clicked() {
+                if reset_faulted_rack() {
+                    app.toast("FX rack reset. Any interrupted FX tails were cleared.");
+                } else {
+                    app.toast_err("FX rack is busy. Please try resetting again.");
+                }
+            }
+        });
+    }
     kit::card(ui, "Beat FX intensity limit", |ui| {
         let limit = &mut app.prefs.fx.effect.live_depth_limit;
         ui.horizontal_wrapped(|ui| {

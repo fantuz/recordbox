@@ -1374,6 +1374,7 @@ impl App {
             s.loop_range = None;
             s.stem_on = [true; 4];
             s.search = 0.0;
+            s.reset_live_pitch();
             (s.audio.take(), s.metronome.take(), s.grid.take(), s.stems.take(), s.stem_preview.take())
         };
         // Releasing the last reference to decoded audio or separated parts can free a large buffer.

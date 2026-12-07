@@ -4871,6 +4871,7 @@ impl App {
             s.loop_range = None;
             s.search = 0.0;
             s.gain = gain;
+            s.reset_live_pitch();
             (old_pos, old_gain, s.audio.take(), s.metronome.take())
         };
         drop((previous_audio, previous_metronome));

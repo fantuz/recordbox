@@ -1,0 +1,125 @@
+//! Contain non-finite audio at effect bus boundaries without modifying any effect algorithm.
+//!
+//! Only the mixer callback processes buses. The interface may clear quarantine
+//! after replacing the rack under its existing mutex. No callback allocation,
+//! log output or additional lock is needed.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+pub(crate) static RACK_HEALTH: FxHealth = FxHealth::new();
+
+pub(crate) struct FxHealth {
+    quarantined: AtomicU8,
+    unreported: AtomicU8,
+}
+
+impl FxHealth {
+    const fn new() -> Self {
+        Self { quarantined: AtomicU8::new(0), unreported: AtomicU8::new(0) }
+    }
+
+    /// A bad effect result is silenced sample by sample in the failing block.
+    /// Following blocks keep that bus dry until the interface replaces its state.
+    /// Bad upstream samples are silenced, but do not by themselves blame the rack.
+    pub(crate) fn process_bus(&self, bus: usize, samples: &mut [f32], process: impl FnOnce(&mut [f32])) {
+        sanitize(samples);
+        if bus >= u8::BITS as usize {
+            return;
+        }
+        let bit = 1_u8 << bus;
+        if self.quarantined.load(Ordering::Acquire) & bit != 0 {
+            return;
+        }
+        process(samples);
+        if sanitize(samples) {
+            self.quarantined.fetch_or(bit, Ordering::Release);
+            self.unreported.fetch_or(bit, Ordering::Release);
+        }
+    }
+
+    /// Each newly quarantined bus is reported at most once per reset.
+    pub(crate) fn take_new_faults(&self) -> u8 {
+        self.unreported.swap(0, Ordering::AcqRel)
+    }
+
+    pub(crate) fn quarantined(&self) -> u8 {
+        self.quarantined.load(Ordering::Acquire)
+    }
+
+    // Caller has detached the old rack while holding the rack mutex. No bus can
+    // be processing old effect history while these flags are cleared.
+    pub(crate) fn clear_after_rack_detached(&self) {
+        self.unreported.store(0, Ordering::Release);
+        self.quarantined.store(0, Ordering::Release);
+    }
+}
+
+#[inline]
+fn sanitize(samples: &mut [f32]) -> bool {
+    let mut invalid = false;
+    for sample in samples {
+        if !sample.is_finite() {
+            *sample = 0.0;
+            invalid = true;
+        }
+    }
+    invalid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_input_is_cleaned_before_it_enters_the_rack_without_blame() {
+        let health = FxHealth::new();
+        let mut samples = [0.25, f32::NAN, -0.5, f32::INFINITY, f32::NEG_INFINITY, -0.0];
+        health.process_bus(0, &mut samples, |frames| {
+            assert_eq!(frames, [0.25, 0.0, -0.5, 0.0, 0.0, -0.0]);
+            assert!(frames[5].is_sign_negative());
+        });
+        assert_eq!(health.quarantined(), 0);
+        assert_eq!(health.take_new_faults(), 0);
+    }
+
+    #[test]
+    fn first_fault_cannot_poison_the_sum_and_only_its_bus_is_skipped() {
+        let health = FxHealth::new();
+        let mut channel_with_fault = [0.5, 0.5, 0.1, 0.2];
+        health.process_bus(1, &mut channel_with_fault, |frames| {
+            frames[0] = f32::NAN;
+            frames[2] = f32::NEG_INFINITY;
+        });
+        assert_eq!(channel_with_fault, [0.0, 0.5, 0.0, 0.2]);
+        assert_eq!(health.quarantined(), 0b10);
+        assert_eq!(health.take_new_faults(), 0b10);
+        assert_eq!(health.take_new_faults(), 0);
+
+        let mut clean_bus = [0.25, -0.25, 0.5, -0.5];
+        health.process_bus(5, &mut clean_bus, |frames| {
+            frames.iter_mut().for_each(|v| *v *= 2.0);
+        });
+        let mix: Vec<_> = channel_with_fault.iter().zip(clean_bus).map(|(a, b)| a + b).collect();
+        assert_eq!(mix, [0.5, 0.0, 1.0, -0.8]);
+
+        let mut next = [-0.8, 0.6];
+        health.process_bus(1, &mut next, |_| panic!("poisoned history was used again"));
+        assert_eq!(next, [-0.8, 0.6]);
+        assert_eq!(health.take_new_faults(), 0);
+    }
+
+    #[test]
+    fn replacing_the_rack_unmutes_effects_and_can_report_a_new_fault() {
+        let health = FxHealth::new();
+        let mut sample = [0.5];
+        health.process_bus(4, &mut sample, |frames| frames[0] = f32::INFINITY);
+        health.clear_after_rack_detached();
+        assert_eq!(health.take_new_faults(), 0);
+        assert_eq!(health.quarantined(), 0);
+        sample[0] = 0.25;
+        health.process_bus(4, &mut sample, |frames| frames[0] += 0.25);
+        assert_eq!(sample, [0.5]);
+        health.process_bus(4, &mut sample, |frames| frames[0] = f32::NAN);
+        assert_eq!(health.take_new_faults(), 1 << 4);
+    }
+}
