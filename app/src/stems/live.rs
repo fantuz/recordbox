@@ -142,6 +142,29 @@ impl Live {
         Some(&data[base..base + end - start])
     }
 
+    /// Copy a ready stereo range on a non-real-time caller, one slab at a time.
+    /// Refuse partial ranges and leave the caller's vector unchanged on failure.
+    pub(crate) fn append_stereo_span(&self, source: usize, span: std::ops::Range<usize>, out: &mut Vec<f32>) -> bool {
+        if source >= PLANES / 2 || span.is_empty() || span.end > self.ready_frames() {
+            return false;
+        }
+        let before = out.len();
+        let mut start = span.start;
+        while start < span.end {
+            let end = span.end.min(start.saturating_add(BLOCK - start % BLOCK));
+            let (Some(left), Some(right)) = (
+                self.plane_span(2 * source, start, end),
+                self.plane_span(2 * source + 1, start, end),
+            ) else {
+                out.truncate(before);
+                return false;
+            };
+            out.extend(left.iter().zip(right).flat_map(|(&l, &r)| [l, r]));
+            start = end;
+        }
+        true
+    }
+
     #[inline]
     pub fn sample(&self, plane: usize, frame: usize) -> Option<f32> {
         self.plane_span(plane, frame, frame.checked_add(1)?)

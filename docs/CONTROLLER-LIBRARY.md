@@ -166,3 +166,5 @@ hand-made profiles with Mixxx's mappings for the same models
 | VCI-400 | VCI-400, Vestax VCI-400 | Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider | GPL-2.0-or-later |
 | Wireless DJ App | template (applied by hand) | Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman | GPL-2.0-or-later |
 | Yaeltex MiniMixxx | Yaeltex MiniMixxx | Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams | GPL-2.0-or-later |
+
+For the DDJ-GRV6, see [Groove Circuit capture and MIDI mappings](GROOVE-CIRCUIT-CAPTURE.md).

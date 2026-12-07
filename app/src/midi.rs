@@ -321,7 +321,7 @@ pub fn act_accepts(a: Act, c: InClass) -> bool {
         A::Rx3(action) => action.accepts(c),
         A::SamplerVolume | A::FxUnitBeatRot(_) => matches!(c, InClass::Abs | InClass::Rel),
         A::Needle | A::Tempo | A::FxLevel(..) | A::CfxColor(_) | A::SamplerGain | A::Trim | A::Eq(_) | A::StemIsoKnob(_) | A::ChFader | A::HpMix | A::HpLevel | A::CrossFader | A::MasterLevel => c == InClass::Abs,
-        A::LoopSize | A::FxReleaseType(_) | A::Browse | A::Zoom | A::LoopMoveRot => c == InClass::Rel,
+        A::LoopSize | A::FxReleaseType(_) | A::Browse | A::Zoom | A::LoopMoveRot | A::DrumCaptureLengthStep => c == InClass::Rel,
         A::FxSelect(..) => matches!(c, InClass::Press | InClass::Rel),
         A::VinylAdjust(_) | A::XfAssignKnob | A::DrumGain => c == InClass::Abs,
         A::Jog(_) | A::JogSearch | A::JogSeek => c == InClass::Jog,
@@ -448,6 +448,7 @@ pub enum Act {
     DrumBeat(crate::groove::DrumBeat),
     DrumCapture,
     DrumCaptureLength,
+    DrumCaptureLengthStep,
     DrumRelease,
     DrumReleaseSelect,
     DrumGain,
@@ -656,6 +657,7 @@ fn build_registry() -> Vec<Func> {
     }
     add(t, "STEMS", "Drum Capture On/Off", "DrumSwapCapture", b, true, A::DrumCapture);
     add(t, "STEMS", "Drum Capture Length", "DrumSwapCaptureLength", b, true, A::DrumCaptureLength);
+    add(t, "STEMS", "Drum Capture Length Step", "DrumSwapCaptureLengthStep", rot, true, A::DrumCaptureLengthStep);
     add(t, "STEMS", "Drum Swap Bank A", "DrumSwapBankA", b, true, A::DrumBank(0));
     add(t, "STEMS", "Drum Swap Bank B", "DrumSwapBankB", b, true, A::DrumBank(1));
     add(t, "STEMS", "Drum Swap Single", "DrumSwapSingle", b, true, A::DrumMulti(false));
@@ -1012,7 +1014,7 @@ struct PendingParam {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
-    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant> },
+    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, capture_at: Option<crate::groove::capture::Edge> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
     /// A device came or went.
@@ -2161,7 +2163,13 @@ impl Hub {
         let rx3 = func.filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
         let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
         let expires = func.and_then(|f| deferred_transport_deadline(f.act, ev.val, done, Instant::now));
-        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires }, priority);
+        let capture_at = if matches!(ev.val, Val::On(true, _)) && func.is_some_and(|f| f.act == Act::DrumCapture) {
+            self.deck_ix(ev.deck).and_then(|deck| {
+                let player = self.decks[deck].try_lock()?;
+                crate::groove::capture::Edge::read(deck, &player)
+            })
+        } else { None };
+        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires, capture_at }, priority);
     }
 
     fn acknowledge_overlay(&self, seq: u64) {
@@ -3181,13 +3189,13 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                     crate::ui_midi::learn_message(app, &d.name, msg);
                 }
             }
-            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires } => {
+            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, capture_at } => {
                 if expires.is_some() && deferred_transport_expired(expires, Instant::now()) {
                     continue;
                 }
                 if let Some(f) = registry().get(tag) {
                     app.midi.handled += 1;
-                    apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), true);
+                    apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), capture_at.as_ref(), true);
                 }
             }
         }
@@ -3374,11 +3382,11 @@ fn finish_double(app: &mut App) {
 #[allow(clippy::too_many_arguments)]
 pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64) {
     let origin = if matches!(f.act, Act::Rx3(_)) { hub.device(device).as_ref().map(rx3_controls::Origin::capture) } else { None };
-    apply_event(app, hub, device, f, deck, val, fast_done, seq, origin.as_ref(), false);
+    apply_event(app, hub, device, f, deck, val, fast_done, seq, origin.as_ref(), None, false);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<&rx3_controls::Origin>, from_midi: bool) {
+fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<&rx3_controls::Origin>, capture_at: Option<&crate::groove::capture::Edge>, from_midi: bool) {
     if let Act::Rx3(action) = f.act {
         if !matches!(val, Val::On(false, _)) && rx3.is_some_and(|source| !source.current()) { return; }
         if action.handle_report(app, rx3, deck, val) { return; }
@@ -3752,7 +3760,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             if press && app.groove_visible() && !app.deck_options.disable_play {
                 let bank = usize::from(app.gc.set.decks[ni].bank.min(1));
                 let slot = bank * crate::groove::ROWS + usize::from(row);
-                if app.gc.capture_on == Some(n) {
+                if crate::groove::capture::target(app.gc.capture_on, n, app.prefs.groove.midi_capture_across_decks) {
                     // This writes a capture. A refused capture must not toggle playback.
                     if !app.deck_options.disable_load {
                         app.groove_capture(ni, slot);
@@ -3765,7 +3773,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::DrumCapture => {
             if press && app.groove_visible() && !app.deck_options.disable_load && !app.deck_options.disable_play {
-                app.groove_capture_toggle(n);
+                let deck = capture_at.map_or(n, |edge| edge.deck);
+                app.groove_capture_toggle_at(deck, capture_at);
             }
         }
         Act::DrumBank(bank) => {
@@ -3787,6 +3796,11 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             if press && app.groove_visible() && !app.deck_options.disable_play && !app.deck_options.disable_load {
                 app.groove_capture_length_next();
                 app.gc.capture_length_held[ni] = true;
+            }
+        }
+        Act::DrumCaptureLengthStep => {
+            if rel != 0 && app.groove_visible() && !app.deck_options.disable_play && !app.deck_options.disable_load {
+                app.groove_capture_length_step(rel.signum());
             }
         }
         Act::DrumReleaseSelect => {
