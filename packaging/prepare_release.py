@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 from pathlib import Path, PurePosixPath
 import plistlib
 import re
@@ -50,18 +51,18 @@ def safe_path(name, spaced_profiles=frozenset()):
 
 def preflight_archive(archive, expected_root, spaced_profiles=frozenset()):
     """Validate names/types/modes and expansion limits before using the extractor."""
-    seen = set(); total = 0
+    modes = {}; total = 0
     def entry(name, directory, mode, size):
         nonlocal total
         clean = name[:-1] if directory and name.endswith("/") else name
         path = safe_path(clean, spaced_profiles if not directory and mode == 0o644 else frozenset())
-        require(path.parts[0] == expected_root and clean.casefold() not in seen, "Wrong archive root or duplicate/case-colliding member")
-        seen.add(clean.casefold())
+        require(path.parts[0] == expected_root and clean.casefold() not in modes, "Wrong archive root or duplicate/case-colliding member")
+        modes[clean.casefold()] = mode
         require(mode == 0o755 if directory else mode in {0o644, 0o755}, "Unsafe archive mode")
         require(type(size) is int and 0 <= size <= 512 * 1024**2, "Invalid or oversized archive member")
         require(not directory or size == 0, "Directory members must not contain payloads")
         total += size
-        require(len(seen) <= 2048 and total <= 1024**3, "Archive expansion limit exceeded")
+        require(len(modes) <= 2048 and total <= 1024**3, "Archive expansion limit exceeded")
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as source:
             for member in source.infolist():
@@ -74,7 +75,8 @@ def preflight_archive(archive, expected_root, spaced_profiles=frozenset()):
             for member in source:
                 require(member.type in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE} and not member.sparse, "TAR links/devices/sparse files are not supported")
                 entry(member.name, member.isdir(), member.mode, member.size)
-    require(expected_root.casefold() in seen, "Archive has no application root")
+    require(expected_root.casefold() in modes, "Archive has no application root")
+    return modes
 
 
 def verify_machine(path, platform, architecture):
@@ -116,6 +118,12 @@ def source_hashes(path, platform):
     return hashes
 
 
+def checks_extracted_permissions():
+    # Windows chmod/stat only preserve the read-only bit, not Unix execute bits.
+    # Archive preflight plus the manifest still verifies those encoded modes.
+    return os.name != "nt"
+
+
 def verify_package(archive, destination, source, version, commit, platform, architecture, variant="", *,
                    require_macos_ad_hoc_signature=False):
     root = "Recordbox.app" if platform == "macos" else f"Recordbox-{version}-{platform}-{architecture}"
@@ -128,7 +136,8 @@ def verify_package(archive, destination, source, version, commit, platform, arch
         f"{resource_prefix}controller-profiles/mixxx/{path.name}"
         for path in mappings if " " in path.name
     }
-    preflight_archive(archive, root, {f"{root}/{path}" for path in profile_paths})
+    archive_modes = preflight_archive(archive, root, {f"{root}/{path}" for path in profile_paths})
+    check_extracted = checks_extracted_permissions()
     bundle = extract_archive(archive, destination)
     resource = bundle / "Contents/Resources" if platform == "macos" else bundle
     manifest_path = resource / "runtime-manifest.json"
@@ -155,13 +164,17 @@ def verify_package(archive, destination, source, version, commit, platform, arch
         listed.add(name.casefold()); path = bundle / name
         require(row.get("mode") in {"0644", "0755"} and type(row.get("size")) is int and path.is_file()
                 and path.stat().st_size == row["size"] and sha256(path) == row.get("sha256")
-                and stat.S_IMODE(path.stat().st_mode) == int(row["mode"], 8), f"Manifest file mismatch: {name}")
+                and archive_modes.get(f"{root}/{name}".casefold()) == int(row["mode"], 8)
+                and (not check_extracted or stat.S_IMODE(path.stat().st_mode) == int(row["mode"], 8)),
+                f"Manifest file mismatch: {name}")
         require(path.name.lower() not in {"opengl32.dll", "libgallium_wgl.dll"}, "CI Mesa driver must not enter a product archive")
     actual = {p.relative_to(bundle).as_posix().casefold() for p in bundle.rglob("*") if p.is_file()}
     require(actual == listed | signature_paths | {manifest_path.relative_to(bundle).as_posix().casefold()}, "Unmanifested archive files or missing signature files")
     executable = {"macos": build_archive.MACOS_ENTRYPOINT, "windows": "recordbox.exe", "linux": "bin/recordbox"}[platform]
     require(manifest.get("entrypoint") == ("recordbox" if platform == "linux" else executable), "Wrong product entrypoint")
-    require(stat.S_IMODE((bundle / executable).stat().st_mode) == 0o755, "Executable permission is missing")
+    require(archive_modes.get(f"{root}/{executable}".casefold()) == 0o755
+            and (not check_extracted or stat.S_IMODE((bundle / executable).stat().st_mode) == 0o755),
+            "Executable permission is missing")
     verify_machine(bundle / executable, platform, architecture)
     backends = {"": None, "cuda12": "cuda12-sm61", "directml": "directml-radeon", "vulkan": "vulkan", "asio": None}
     consolidated = build_archive.consolidated(version)

@@ -512,6 +512,38 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(package.PackageError): self.stage()
             self.assertFalse(self.output.exists())
 
+    def test_windows_host_uses_encoded_zip_modes_and_posix_hosts_still_check_extracted_modes(self):
+        platform, arch = "windows", "x86_64"
+        archive = self.packages / self.names[platform, arch]
+        extract = release.extract_archive
+
+        def non_posix_extract(*args):
+            bundle = extract(*args)
+            for path in bundle.rglob("*"):
+                if path.is_file():
+                    path.chmod(0o666)
+            return bundle
+
+        def verify(name):
+            return release.verify_package(archive, self.root / name, self.source, "0.5.0",
+                                          self.commit, platform, arch)
+
+        with patch.object(release, "extract_archive", side_effect=non_posix_extract):
+            with patch.object(release, "checks_extracted_permissions", return_value=True):
+                with self.assertRaisesRegex(package.PackageError, "Manifest file mismatch"):
+                    verify("strict")
+            with patch.object(release, "checks_extracted_permissions", return_value=False):
+                verify("windows-host")
+
+                def strip_executable_mode(entries):
+                    for member, _ in entries:
+                        if member.filename.endswith("/recordbox.exe"):
+                            member.external_attr = (stat.S_IFREG | 0o644) << 16
+
+                self.change_zip(strip_executable_mode, platform, arch)
+                with self.assertRaisesRegex(package.PackageError, "Manifest file mismatch"):
+                    verify("windows-host-bad-mode")
+
     def test_windows_crlf_checkout_hashes_are_allowed_only_for_windows(self):
         def crlf(m):
             for name, key in (("app/Cargo.toml", "cargo_manifest_sha256"), ("app/Cargo.lock", "cargo_lock_sha256")):

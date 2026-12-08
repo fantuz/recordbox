@@ -84,20 +84,24 @@ class Archives(unittest.TestCase):
         with self.assertRaisesRegex(package.PackageError, "unavailable for this platform"):
             self.build(platform="linux", architecture="arm64", prolink_companion=companion)
 
-    def test_windows_prolink_companion_uses_the_offline_name_and_machine(self):
+    def test_windows_prolink_companion_has_both_binaries_and_matches_machine(self):
         companion = self.root / "prolink-build"
         companion.mkdir()
         for name in package.PROLINK_FILES:
             actual = "prolink-offline.exe" if name == "prolink" else name
             (companion / actual).write_bytes(actual.encode())
-        with self.assertRaisesRegex(package.PackageError, "wrong Windows architecture"):
-            self.build(platform="windows", architecture="x86_64", prolink_companion=companion,
-                       inspector=lambda path, _platform: package.BinaryInfo("arm64" if path.name == "prolink-offline.exe" else "x86_64"))
+        with self.assertRaisesRegex(package.PackageError, "unexpected prolink"):
+            self.build(platform="windows", architecture="x86_64", prolink_companion=companion)
+        (companion / "prolink.exe").write_bytes(b"wired")
+        for mismatched in ("prolink.exe", "prolink-offline.exe"):
+            with self.subTest(mismatched=mismatched), self.assertRaisesRegex(package.PackageError, "wrong Windows architecture"):
+                self.build(platform="windows", architecture="x86_64", prolink_companion=companion,
+                           inspector=lambda path, _platform: package.BinaryInfo("arm64" if path.name == mismatched else "x86_64"))
         result = self.build(platform="windows", architecture="x86_64", prolink_companion=companion)
         with zipfile.ZipFile(result["archive"]) as archive:
             paths = {Path(name).name for name in archive.namelist()}
             self.assertIn("prolink-offline.exe", paths)
-            self.assertNotIn("prolink.exe", paths)
+            self.assertIn("prolink.exe", paths)
             self.assertIn("prolink-source.tar.gz", paths)
 
     def test_macos_prolink_companion_rejects_mismatched_deployment_floor(self):

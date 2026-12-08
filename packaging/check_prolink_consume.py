@@ -1,9 +1,9 @@
 """Check bundled prolink with synthetic captures and an empty USB export."""
+import argparse
 import json
 import re
 import struct
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -27,7 +27,23 @@ def discovery_capture() -> bytes:
 
 
 def main() -> None:
-    exe = Path(sys.argv[1]).resolve(strict=True)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("--wired", action="store_true")
+    args = parser.parse_args()
+    exe = args.exe.resolve(strict=True)
+    if args.wired:
+        help_text = subprocess.check_output([exe, "serve", "--help"], timeout=10)
+        if b"--interface" not in help_text or b"--stop-file" not in help_text:
+            raise SystemExit("Wired helper lacks explicit binding or graceful stop")
+        for argv, message in (
+            (["devices"], b"--interface"),
+            (["devices", "--interface", "__recordbox_missing_adapter__"], b"No eligible"),
+            (["serve", "--usb", "unused"], b"--interface"),
+        ):
+            result = subprocess.run([exe, *argv], capture_output=True, timeout=10)
+            if result.returncode != 1 or message not in result.stderr:
+                raise SystemExit(f"Wired helper did not reject {argv!r}: {result.stderr!r}")
     with tempfile.TemporaryDirectory() as temp:
         fixture = Path(temp) / "synthetic.pcap"
         fixture.write_bytes(discovery_capture())

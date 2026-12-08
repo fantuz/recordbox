@@ -97,7 +97,7 @@ mod pro_link_packet;
 mod pro_link_tool;
 #[cfg(windows)]
 mod pro_link_windows;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod pro_link_share;
 mod perf_selftest;
 mod sampler;
@@ -701,6 +701,7 @@ impl eframe::App for Gui {
                     audio::RACK_LOCK_TIMEOUTS.load(Relaxed),
                 ],
                 over_budget: app.player.buffer_load_history().1,
+                master_nonfinite_samples: audio::MASTER_NONFINITE_SAMPLES.load(Relaxed),
                 audio_load_pct: output.as_ref().and_then(|o| o.load_pct),
                 audio_requested_frames: output.as_ref().and_then(|o| o.requested_frames),
                 audio_callback_frames: output.as_ref().and_then(|o| o.callback_frames),

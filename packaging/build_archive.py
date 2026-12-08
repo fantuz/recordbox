@@ -380,7 +380,7 @@ def bundle_mp3_sources(source_root: Path, destination: Path, commit: str) -> Non
 def distribution_mode(path: Path, platform: str) -> int:
     """Archive metadata; Windows stat/chmod do not describe POSIX permissions."""
     if path.is_dir(): return 0o755
-    if platform == "windows": return 0o755 if path.name.lower() in {"recordbox.exe", "prolink-offline.exe"} else 0o644
+    if platform == "windows": return 0o755 if path.name.lower() in {"recordbox.exe", "prolink.exe", "prolink-offline.exe"} else 0o644
     return stat.S_IMODE(path.stat().st_mode)
 
 
@@ -439,10 +439,11 @@ def linux_launcher(cuda12=False):
 PROLINK_FILES = {"prolink": 0o755, "README.txt": 0o644, "COPYING": 0o644, "prolink-source.tar.gz": 0o644}
 
 
-def copy_prolink_companion(source: Path, target: Path, *, offline_windows=False) -> None:
+def copy_prolink_companion(source: Path, target: Path, *, wired_windows=False) -> None:
     files = dict(PROLINK_FILES)
-    if offline_windows:
-        files["prolink-offline.exe"] = files.pop("prolink")
+    if wired_windows:
+        files["prolink.exe"] = files.pop("prolink")
+        files["prolink-offline.exe"] = 0o755
     if source.is_symlink() or not source.is_dir() or {entry.name for entry in source.iterdir()} != set(files):
         raise PackageError("Incomplete or unexpected prolink companion files")
     for name, mode in files.items():
@@ -563,7 +564,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
             (bundle / "lib").mkdir()
         if prolink_companion is not None:
             companion = resources / "extras/prolink"
-            copy_prolink_companion(prolink_companion, companion, offline_windows=platform == "windows")
+            copy_prolink_companion(prolink_companion, companion, wired_windows=platform == "windows")
             if platform == "macos":
                 prolink_exe = companion / "prolink"
                 prolink_info = inspect_binary(prolink_exe, platform)
@@ -571,8 +572,10 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                     raise PackageError("The macOS prolink architecture or deployment target does not match Recordbox")
                 run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(prolink_exe))
                 run_tool("/usr/bin/codesign", "--verify", "--strict", str(prolink_exe))
-            if platform == "windows" and inspect_binary(companion / "prolink-offline.exe", platform).architecture != architecture:
-                raise PackageError("The offline prolink companion has the wrong Windows architecture")
+            if platform == "windows":
+                for name in ("prolink.exe", "prolink-offline.exe"):
+                    if inspect_binary(companion / name, platform).architecture != architecture:
+                        raise PackageError(f"The {name} companion has the wrong Windows architecture")
         for name, path in sorted(bundled.items()):
             write_file(bundle / ("lib" if platform == "linux" else "") / name, path.read_bytes(), 0o644)
         write_file(resources / "LICENSE.txt", (source_root / "LICENSE").read_bytes())

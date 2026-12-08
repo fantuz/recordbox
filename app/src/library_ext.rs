@@ -452,19 +452,26 @@ impl Db {
         Ok(v)
     }
     pub fn history_remove_tracks(&self, history: i64, tracks: &[i64]) -> Result<()> {
-        for t in tracks {
-            self.conn.execute("DELETE FROM history_entries WHERE history_id=?1 AND track_id=?2", params![history, t])?;
-        }
-        Ok(())
+        crate::db::atomic_edit(&self.conn, || {
+            let mut delete = self.conn.prepare_cached("DELETE FROM history_entries WHERE history_id=?1 AND track_id=?2")?;
+            for t in tracks {
+                delete.execute(params![history, t])?;
+            }
+            Ok(())
+        })
     }
     pub fn history_delete(&self, history: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM history_entries WHERE history_id=?1", [history])?;
-        self.conn.execute("DELETE FROM histories WHERE id=?1", [history])?;
-        Ok(())
+        crate::db::atomic_edit(&self.conn, || {
+            self.conn.execute("DELETE FROM history_entries WHERE history_id=?1", [history])?;
+            self.conn.execute("DELETE FROM histories WHERE id=?1", [history])?;
+            Ok(())
+        })
     }
     pub fn history_delete_all(&self) -> Result<()> {
-        self.conn.execute_batch("DELETE FROM history_entries; DELETE FROM histories;")?;
-        Ok(())
+        crate::db::atomic_edit(&self.conn, || {
+            self.conn.execute_batch("DELETE FROM history_entries; DELETE FROM histories;")?;
+            Ok(())
+        })
     }
     pub fn tag_list(&self) -> Result<Vec<i64>> {
         let mut st = self.conn.prepare("SELECT track_id FROM tag_list ORDER BY seq, track_id")?;
@@ -472,16 +479,14 @@ impl Db {
         Ok(v)
     }
     pub fn set_tag_list(&self, tracks: &[i64]) -> Result<()> {
-        self.conn.execute_batch("BEGIN")?;
-        let r = (|| -> Result<()> {
+        crate::db::atomic_edit(&self.conn, || {
             self.conn.execute("DELETE FROM tag_list", [])?;
+            let mut insert = self.conn.prepare_cached("INSERT OR IGNORE INTO tag_list(track_id, seq) VALUES(?1, ?2)")?;
             for (i, t) in tracks.iter().enumerate() {
-                self.conn.execute("INSERT OR IGNORE INTO tag_list(track_id, seq) VALUES(?1, ?2)", params![t, i as i64])?;
+                insert.execute(params![t, i as i64])?;
             }
             Ok(())
-        })();
-        self.conn.execute_batch(if r.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-        r
+        })
     }
     /// Every good-match pair, both ways round.
     pub fn track_matches(&self) -> Result<HashMap<i64, Vec<i64>>> {
@@ -1001,7 +1006,10 @@ impl App {
         Some(id)
     }
     pub fn history_delete(&mut self, history: i64) {
-        crate::db::logged(self.db.history_delete(history), "history_delete");
+        if crate::db::logged(self.db.history_delete(history), "history_delete").is_none() {
+            self.toast_err("History was not deleted.");
+            return;
+        }
         if self.view == View::History(history) {
             self.set_view(View::History(0));
         }
@@ -1009,14 +1017,20 @@ impl App {
     }
     /// "Clear History": delete every history.
     pub fn history_clear_all(&mut self) {
-        crate::db::logged(self.db.history_delete_all(), "history_delete_all");
+        if crate::db::logged(self.db.history_delete_all(), "history_delete_all").is_none() {
+            self.toast_err("History was not cleared.");
+            return;
+        }
         if matches!(self.view, View::History(_)) {
             self.set_view(View::History(0));
         }
         self.ext.histories = vec![];
     }
     pub fn history_remove_tracks(&mut self, history: i64, tracks: &[i64]) {
-        crate::db::logged(self.db.history_remove_tracks(history, tracks), "history_remove_tracks");
+        if crate::db::logged(self.db.history_remove_tracks(history, tracks), "history_remove_tracks").is_none() {
+            self.toast_err("Tracks were not removed from the history.");
+            return;
+        }
         self.ext.histories = self.db.histories().unwrap_or_default();
         self.list_dirty = true;
     }
@@ -1072,7 +1086,10 @@ impl App {
         self.set_tag_list(vec![]);
     }
     fn set_tag_list(&mut self, list: Vec<i64>) {
-        crate::db::logged(self.db.set_tag_list(&list), "set_tag_list");
+        if crate::db::logged(self.db.set_tag_list(&list), "set_tag_list").is_none() {
+            self.toast_err("The Tag List was not changed.");
+            return;
+        }
         self.ext.tag_set = list.iter().copied().collect();
         self.ext.tag_list = list;
         if self.view == View::TagList {
@@ -2021,6 +2038,59 @@ mod tests {
 
     fn track(bpm: f64, key: i32, rating: u8, color: u8) -> Track {
         Track { bpm, key, rating, color, ..Default::default() }
+    }
+
+    #[test]
+    fn tag_list_failed_commit_restores_order_and_leaves_connection_usable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let a = db.insert_track(&Track { path: "/one.wav".into(), ..Default::default() })?;
+        let b = db.insert_track(&Track { path: "/two.wav".into(), ..Default::default() })?;
+        db.set_tag_list(&[b, a])?;
+
+        // Let the insert succeed but make the outermost savepoint's RELEASE fail.
+        db.conn.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
+        assert!(db.set_tag_list(&[a, i64::MAX]).is_err());
+        assert!(db.conn.is_autocommit());
+        assert_eq!(db.tag_list()?, [b, a]);
+        db.set_tag_list(&[a])?;
+        assert_eq!(db.tag_list()?, [a]);
+        Ok(())
+    }
+
+    #[test]
+    fn history_failed_edits_restore_entries_and_keep_the_callers_transaction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let a = db.insert_track(&Track { path: "/one.wav".into(), ..Default::default() })?;
+        let b = db.insert_track(&Track { path: "/two.wav".into(), ..Default::default() })?;
+        let first = db.history_for_date("2026-12-07")?;
+        let second = db.history_for_date("2026-12-06")?;
+        db.history_add(first, a, 1)?;
+        db.history_add(first, b, 2)?;
+        db.history_add(second, b, 3)?;
+        db.conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_history_entry BEFORE DELETE ON history_entries
+               WHEN OLD.track_id={b} BEGIN SELECT RAISE(ABORT, 'entry failed'); END;
+             CREATE TEMP TRIGGER fail_history BEFORE DELETE ON histories
+               WHEN OLD.id={first} BEGIN SELECT RAISE(ABORT, 'history failed'); END;"
+        ))?;
+        let outer = db.conn.unchecked_transaction()?;
+        let other = db.history_for_date("2026-12-05")?;
+        assert!(db.history_remove_tracks(first, &[a, b]).is_err());
+        assert_eq!(db.history_tracks(first)?, [a, b]);
+        db.conn.execute_batch("DROP TRIGGER fail_history_entry;")?;
+        assert!(db.history_delete(first).is_err());
+        assert!(db.history_delete_all().is_err());
+        assert_eq!(db.history_tracks(first)?, [a, b]);
+        assert_eq!(db.history_tracks(second)?, [b]);
+        assert_eq!(db.history_for_date("2026-12-05")?, other);
+        outer.commit()?;
+        assert!(db.conn.is_autocommit());
+        assert_eq!(db.history_tracks(first)?, [a, b]);
+        assert_eq!(db.history_tracks(second)?, [b]);
+        assert_eq!(db.histories()?.len(), 3);
+        Ok(())
     }
 
     #[test]

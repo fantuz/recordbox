@@ -4,13 +4,14 @@ on:
   pull_request:
     paths:
       - 'Formula/recordbox.rb'
+      - 'Casks/recordbox-app.rb'
       - '.github/workflows/homebrew.yml'
       - '.github/workflows/homebrew-pin.yml'
   workflow_dispatch:
   workflow_call:
     inputs:
       revision:
-        description: Exact formula commit to install
+        description: Exact tap commit to install
         type: string
         required: true
 
@@ -96,3 +97,55 @@ jobs:
             cat "$launch_dir/stdout.log" "$launch_dir/stderr.log" >&2
             exit 1
           fi
+      - name: Install and smoke-test the checked-out binary cask
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [[ ! -f Casks/recordbox-app.rb ]]; then
+            echo 'No published recordbox-app cask in this tap revision.'
+            exit 0
+          fi
+          smoke="$(mktemp -d "$RUNNER_TEMP/recordbox-cask.XXXXXX")"
+          mkdir "$smoke/Applications"
+          brew install --cask --appdir "$smoke/Applications" fantuz/recordbox/recordbox-app
+          app="$smoke/Applications/Recordbox.app"
+          binary="$app/Contents/MacOS/recordbox"
+          minimum="$(/usr/bin/plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")"
+          host="$(/usr/bin/sw_vers -productVersion)"
+          python3 - "$minimum" "$host" <<'PYTHON'
+          import re
+          import sys
+
+          def version(value):
+              if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", value):
+                  raise SystemExit(f"Unexpected macOS version: {value!r}")
+              parts = tuple(map(int, value.split(".")))
+              return parts + (0,) * (3 - len(parts))
+
+          minimum, host = sys.argv[1:]
+          if version(minimum) > version(host):
+              raise SystemExit(f"Bundle requires macOS {minimum}; this runner is {host}")
+          print(f"Bundle declares macOS {minimum}; this runner is {host}")
+          PYTHON
+          lipo "$binary" -verify_arch "$(uname -m)"
+          /usr/bin/codesign --verify --deep --strict "$app"
+
+          # CLI smoke check for the sealed bundle, not a Finder/Gatekeeper claim.
+          # Do not alter download quarantine or the installed bundle.
+          PREPDECK_DATA="$smoke/profile" "$binary" --screenshot "$smoke/window.png"
+          test -s "$smoke/window.png"
+          test -s "$smoke/profile/library.db"
+          /usr/bin/codesign --verify --deep --strict "$app"
+
+          # Stage an identical bundle outside the cask's managed appdir, as with
+          # a manual ZIP install. Adoption must not require --force or --no-quarantine.
+          mkdir "$smoke/Manual Applications"
+          adopted="$smoke/Manual Applications/Recordbox.app"
+          /usr/bin/ditto "$app" "$adopted"
+          brew uninstall --cask fantuz/recordbox/recordbox-app
+          test ! -e "$app"
+          /usr/bin/codesign --verify --deep --strict "$adopted"
+          brew install --cask --adopt --appdir "$smoke/Manual Applications" fantuz/recordbox/recordbox-app
+          /usr/bin/codesign --verify --deep --strict "$adopted"
+          lipo "$adopted/Contents/MacOS/recordbox" -verify_arch "$(uname -m)"
+          test -s "$smoke/profile/library.db"

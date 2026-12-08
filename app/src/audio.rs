@@ -2252,25 +2252,41 @@ pub(crate) fn lock_for_audio<'a, T>(m: &'a Mutex<T>, site_timeouts: &AtomicU64, 
     None
 }
 
+// About 1 ms of re-entry smoothing, with fixed, bounded callback scratch at rates through 192 kHz.
+const MAX_RECOVERY_FRAMES: usize = 192;
+
+fn recovery_frames(rate: u32) -> usize {
+    ((rate as usize).saturating_add(500) / 1_000).clamp(2, MAX_RECOVERY_FRAMES)
+}
+
+fn recovery_gain(step: usize, total: usize) -> f32 {
+    // A raised-cosine fade, with exact silent and unity endpoints.
+    if step == 0 { return 0.0; }
+    if step >= total - 1 { return 1.0; }
+    0.5 + 0.5 * (std::f32::consts::PI * step as f32 / (total - 1) as f32 - std::f32::consts::FRAC_PI_2).sin()
+}
+
 /// Per-output-stream recovery from a skipped deck. Independent of the deck's transport fades.
 #[derive(Clone, Copy, Default)]
 struct DeckRecovery {
     remaining: usize,
+    total: usize,
 }
 
 impl DeckRecovery {
     fn lock<'a>(
-        &mut self, deck: &'a Mutex<PlayState>, wait: &mut std::time::Duration, has_frames: bool,
+        &mut self, deck: &'a Mutex<PlayState>, wait: &mut std::time::Duration, has_frames: bool, rate: u32,
     ) -> Option<parking_lot::MutexGuard<'a, PlayState>> {
         let guard = lock_for_audio(deck, &DECK_LOCK_TIMEOUTS, wait);
         if guard.is_none() && has_frames {
-            self.miss();
+            self.miss(rate);
         }
         guard
     }
 
-    fn miss(&mut self) {
-        self.remaining = crate::deck::FADE_N;
+    fn miss(&mut self, rate: u32) {
+        self.total = recovery_frames(rate);
+        self.remaining = self.total;
     }
 
     fn render(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, render: &mut DeckRoute<'_>) {
@@ -2286,24 +2302,22 @@ impl DeckRecovery {
 
     #[cold]
     fn render_recovery(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], rate: u32, render: &mut DeckRoute<'_>) {
-        use crate::deck::{fade_curve, FADE_N};
-
         // Keep the prefix already mixed by other decks. Render this deck once with its full
         // block size, then smooth only its contribution before the mixer applies Beat FX.
         let frames = self.remaining.min(out.len() / 2);
         let samples = frames * 2;
         let has_cue = cue.len() >= out.len();
-        let mut previous = [0.0; FADE_N * 2];
-        let mut previous_cue = [0.0; FADE_N * 2];
+        let mut previous = [0.0; MAX_RECOVERY_FRAMES * 2];
+        let mut previous_cue = [0.0; MAX_RECOVERY_FRAMES * 2];
         previous[..samples].copy_from_slice(&out[..samples]);
         if has_cue {
             previous_cue[..samples].copy_from_slice(&cue[..samples]);
         }
         render_deck_cue_on(deck, out, cue, 2, rate, render);
 
-        let start = FADE_N - self.remaining;
+        let start = self.total - self.remaining;
         for frame in 0..frames {
-            let gain = fade_curve(start + frame);
+            let gain = recovery_gain(start + frame, self.total);
             if gain == 1.0 { continue; }
             for i in frame * 2..frame * 2 + 2 {
                 out[i] = previous[i] + (out[i] - previous[i]) * gain;
@@ -2531,7 +2545,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     let mut guards: [Option<parking_lot::MutexGuard<'_, PlayState>>; 4] = [None, None, None, None];
     let mut wait = audio_wait_budget(out.len() / channels.max(1), rate);
     for ((g, st), recovery) in guards.iter_mut().zip(states.iter()).zip(recovery.iter_mut()) {
-        *g = recovery.lock(st, &mut wait, !out.is_empty());
+        *g = recovery.lock(st, &mut wait, !out.is_empty(), rate);
     }
     // Lift the common master control before Mix Point Link applies its per-deck
     // SILENT region. The muted part of a linked deck must also be silent on REC.
@@ -2641,11 +2655,11 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     if let Some(activity) = activity { activity.rendered(); }
     // Decks are unlocked before the sampler and master FX, which use only the mixed signals.
     mix_sampler(out, cue, channels, rate, active_rack.as_deref_mut(), &mut wait);
-    if let Some(rack) = active_rack {
+    let master_fx_faults = if let Some(rack) = active_rack {
         crate::fx_health::RACK_HEALTH.process_bus(crate::fx::MASTER, out, |samples| {
             rack.process(crate::fx::MASTER, samples, rate);
-        });
-    }
+        })
+    } else { 0 };
     drop(rack);
     // The independent preview treats the main mix, before REC and master gain/limiter.
     // It never alters cue-only audio, editor audition, or any legacy FX slot.
@@ -2654,7 +2668,10 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     }
     crate::edit_audio::mix(out, channels, rate);
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
-    for v in out.iter_mut() { *v = finite_or_silence(*v); }
+    let master_faults = master_fx_faults + crate::fx_health::sanitize(out);
+    if master_faults != 0 {
+        MASTER_NONFINITE_SAMPLES.fetch_add(master_faults, std::sync::atomic::Ordering::Relaxed);
+    }
     // The master section (Performance mixer): measure the pre-limiter level so overload is visible.
     use std::sync::atomic::Ordering::Relaxed;
     // The recorder still gets the unmodified mix. Its old final multiply is
@@ -2676,6 +2693,9 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
     master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
 }
+
+/// Number of non-finite master-bus samples replaced before the recorder and limiter.
+pub(crate) static MASTER_NONFINITE_SAMPLES: AtomicU64 = AtomicU64::new(0);
 
 static MASTER_LIMITER: Mutex<crate::mixer::Limiter> = Mutex::new(crate::mixer::Limiter::new());
 /// The master peak limiter is in the signal path (the Performance mixer; off in Export).
@@ -3630,9 +3650,9 @@ mod deck_mix_tests {
 
         let held = second.lock();
         let mut out = [0.0; FRAMES * 2];
-        let mut deck = recovery[0].lock(&first, &mut wait, true).unwrap();
+        let mut deck = recovery[0].lock(&first, &mut wait, true, 44_100).unwrap();
         recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
-        assert!(recovery[1].lock(&second, &mut wait, true).is_none());
+        assert!(recovery[1].lock(&second, &mut wait, true, 44_100).is_none());
         assert_eq!(out, [0.25; FRAMES * 2]);
         assert_eq!(held.pos, 0.0);
         assert_eq!(recovery[0].remaining, 0);
@@ -3643,7 +3663,7 @@ mod deck_mix_tests {
         for block in 0..=RECOVERY_BLOCKS {
             out.fill(0.0);
             recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
-            let mut recovered = recovery[1].lock(&second, &mut wait, true).unwrap();
+            let mut recovered = recovery[1].lock(&second, &mut wait, true, 44_100).unwrap();
             recovery[1].render(&mut recovered, &mut out, &mut [], 2, 44100, &mut DeckRoute { silent: false, index: 1, wait: &mut Default::default() });
             for (frame, pair) in out.chunks_exact(2).enumerate() {
                 let gain = fade_curve(block * FRAMES + frame);
@@ -3671,7 +3691,7 @@ mod deck_mix_tests {
         let mut recovery = DeckRecovery::default();
         let mut out = [0.25; SAMPLES];
         let mut cue = [0.125; SAMPLES];
-        recovery.miss();
+        recovery.miss(44_100);
         recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
         for i in 0..SAMPLES {
             let gain = fade_curve(i / 2);
@@ -3681,10 +3701,50 @@ mod deck_mix_tests {
         assert_eq!(deck.pos, (FADE_N + 4) as f64);
         assert_eq!(recovery.remaining, 0);
 
-        recovery.miss();
+        recovery.miss(44_100);
         deck.playing = false;
         recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
         assert_eq!(recovery.remaining, 0);
+    }
+
+    #[test]
+    fn deck_lock_recovery_fade_duration_tracks_device_rate_without_heap_traffic() {
+        use crate::rt_guard::forbid_alloc;
+
+        const BLOCK: usize = 64;
+        for (rate, expected_frames) in [(44_100, 44), (48_000, 48), (96_000, 96), (192_000, 192)] {
+            let lock = Mutex::new(playing(0.5));
+            let held = lock.lock();
+            let mut recovery = DeckRecovery::default();
+            let mut wait = std::time::Duration::ZERO;
+            assert!(recovery.lock(&lock, &mut wait, true, rate).is_none());
+            drop(held);
+            let mut deck = lock.lock();
+            let mut first_unity = None;
+            let mut last = 0.25;
+            for block in 0..(expected_frames / BLOCK + 1) {
+                // Pre-filled mix represents another deck that must not be faded.
+                let mut out = [0.25; BLOCK * 2];
+                let (_, allocations) = forbid_alloc(|| {
+                    recovery.render(&mut deck, &mut out, &mut [], 2, rate,
+                        &mut DeckRoute { silent: false, index: 0, wait: &mut wait });
+                });
+                assert_eq!(allocations, 0, "{rate} Hz");
+                if block == 0 {
+                    assert_eq!(&out[..2], &[0.25; 2], "{rate} Hz");
+                }
+                for (frame, pair) in out.chunks_exact(2).enumerate() {
+                    assert_eq!(pair[0], pair[1], "{rate} Hz");
+                    assert!(pair[0] >= last - 1e-6, "{rate} Hz: {pair:?} < {last}");
+                    last = pair[0];
+                    if (pair[0] - 0.75).abs() < 1e-6 {
+                        first_unity.get_or_insert(block * BLOCK + frame);
+                    }
+                }
+            }
+            assert_eq!(first_unity, Some(expected_frames - 1), "{rate} Hz");
+            assert_eq!(recovery.remaining, 0, "{rate} Hz");
+        }
     }
 
     #[test]

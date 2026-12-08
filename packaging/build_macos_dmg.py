@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Build a drag-to-Applications DMG from an already sealed macOS app.
+
+The input app is never changed. This does not sign the app or the disk image,
+notarize anything, or alter Gatekeeper settings.
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+Runner = Callable[[tuple[str, ...]], None]
+APPLICATIONS = Path("/Applications")
+DITTO = "/usr/bin/ditto"
+CODESIGN = "/usr/bin/codesign"
+HDIUTIL = "/usr/bin/hdiutil"
+
+
+def run_native(command: tuple[str, ...]) -> None:
+    subprocess.run(command, check=True)
+
+
+def bundle_inventory(root: Path) -> dict[str, tuple[str, int, str]]:
+    """Record file bytes, permissions and symlink targets without following links."""
+    result: dict[str, tuple[str, int, str]] = {}
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        for path in directory.iterdir():
+            member = path.relative_to(root).as_posix()
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                result[member] = ("symlink", 0, os.readlink(path))
+            elif stat.S_ISDIR(mode):
+                result[member] = ("directory", stat.S_IMODE(mode), "")
+                pending.append(path)
+            elif stat.S_ISREG(mode):
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                result[member] = ("file", stat.S_IMODE(mode), digest)
+            else:
+                raise ValueError(f"Unsupported file in app bundle: {member}")
+    return result
+
+
+def build_dmg(
+    app: Path,
+    output: Path,
+    *,
+    runner: Runner = run_native,
+    platform: str = sys.platform,
+) -> None:
+    if platform != "darwin":
+        raise ValueError("Building and validating a DMG requires macOS.")
+    if app.suffix != ".app" or app.is_symlink() or not app.is_dir():
+        raise ValueError("Input must be a real .app directory.")
+    if output.suffix != ".dmg" or output.exists() or output.is_symlink():
+        raise ValueError("Output must be a new .dmg path.")
+    if not output.parent.is_dir():
+        raise ValueError("The output directory must already exist.")
+    app = app.resolve(strict=True)
+    output = output.parent.resolve(strict=True) / output.name
+    if output.is_relative_to(app):
+        raise ValueError("The disk image cannot be written inside the input app.")
+
+    def verify(bundle: Path) -> None:
+        runner((CODESIGN, "--verify", "--deep", "--strict", str(bundle)))
+
+    verify(app)
+    expected = bundle_inventory(app)
+    # The temporary output shares the destination filesystem, so publishing the
+    # exact verified image with a hard link is atomic and never overwrites a file.
+    tmp = Path(tempfile.mkdtemp(prefix=".recordbox-dmg-", dir=output.parent))
+    safe_to_remove = True
+    try:
+        staging = tmp / "stage"
+        staging.mkdir()
+        mount = tmp / "mount"
+        mount.mkdir()
+        image = tmp / "validated.dmg"
+        runner((DITTO, "--rsrc", "--extattr", "--acl", str(app), str(staging / app.name)))
+        (staging / "Applications").symlink_to(APPLICATIONS, target_is_directory=True)
+        runner((HDIUTIL, "create", "-srcfolder", str(staging), "-volname", app.stem,
+                "-format", "UDZO", "-ov", str(image)))
+        runner((HDIUTIL, "verify", str(image)))
+
+        attached = False
+        try:
+            runner((HDIUTIL, "attach", "-readonly", "-nobrowse",
+                    "-mountpoint", str(mount), str(image)))
+            attached = True
+            link = mount / "Applications"
+            if not link.is_symlink() or link.readlink() != APPLICATIONS:
+                raise ValueError("The disk image does not contain an Applications symlink.")
+            bundled_app = mount / app.name
+            if bundled_app.is_symlink() or not bundled_app.is_dir():
+                raise ValueError("The disk image does not contain the expected app.")
+            verify(bundled_app)
+            if bundle_inventory(bundled_app) != expected:
+                raise ValueError("The app on the disk image differs from its input bundle.")
+        finally:
+            if attached or mount.is_mount():
+                safe_to_remove = False
+                try:
+                    runner((HDIUTIL, "detach", str(mount)))
+                except (OSError, subprocess.CalledProcessError) as error:
+                    # Do not traverse or remove a mount that could still be active.
+                    raise OSError(f"Could not detach {mount}; staging left in {tmp}.") from error
+                safe_to_remove = True
+        os.link(image, output)
+    finally:
+        if safe_to_remove:
+            shutil.rmtree(tmp)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path, required=True, help="Already sealed macOS application bundle")
+    parser.add_argument("--output", type=Path, required=True, help="New .dmg output path")
+    args = parser.parse_args(argv)
+    try:
+        build_dmg(args.app, args.output)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"DMG build failed: {error}\n")
+    print(args.output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
