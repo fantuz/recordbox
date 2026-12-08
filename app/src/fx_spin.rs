@@ -144,6 +144,33 @@ pub struct BackSpin {
     pub filt: SlowPlay,
 }
 
+/// Fractional reads for slow movement; at fast speeds average a few points
+/// over the source interval before decimation. Only read older history.
+#[inline]
+fn spin_read(at: f64, speed: f32, hist: impl Fn(usize) -> (f32, f32)) -> (f32, f32) {
+    let lerp = |position: f64| {
+        let k = position as usize;
+        let (l, r) = hist(k);
+        let t = (position - k as f64) as f32;
+        if t == 0.0 { return (l, r); }
+        let (next_l, next_r) = hist(k.saturating_add(1));
+        (l + (next_l - l) * t, r + (next_r - r) * t)
+    };
+    if speed <= 1.0 {
+        return lerp(at);
+    }
+    // Blend the averaging in over [1×, 2×] so crossing unity never clicks.
+    let direct = lerp(at);
+    let step = f64::from(speed) * 0.25;
+    let sum = (1..4).fold(direct, |(l, r), i| {
+        let (x, y) = lerp(at + step * f64::from(i));
+        (l + x, r + y)
+    });
+    let mix = (speed - 1.0).min(1.0);
+    (direct.0 + (sum.0 * 0.25 - direct.0) * mix,
+     direct.1 + (sum.1 * 0.25 - direct.1) * mix)
+}
+
 impl BackSpin {
     pub fn new(rate: f32) -> BackSpin {
         let mut gate = crate::fx_rev::new_gate(rate);
@@ -235,7 +262,7 @@ impl BackSpin {
         } else if !(self.gate.on && self.gate.target.abs() < 1.1920929e-7) && self.back + v as f64 > self.reach {
             self.gate.set_target(0.0);
         }
-        let (l, r) = hist(self.back as usize);
+        let (l, r) = spin_read(self.back, v, hist);
         let g = self.gate.take();
         self.back += v as f64;
         let w = spin_gain(v, self.peak);
@@ -368,6 +395,19 @@ impl VinylCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backspin_fractional_reads_and_filters_a_fast_alias() {
+        assert_eq!(spin_read(2.25, 0.75, |k| (k as f32, -(k as f32))), (2.25, -2.25));
+        let source = |k: usize| {
+            let sample = (std::f32::consts::TAU * k as f32 / 8.0).cos();
+            (sample, -sample)
+        };
+        let aliased = spin_read(0.0, 8.0, source);
+        assert!(aliased.0.abs() < 1e-6 && aliased.1.abs() < 1e-6);
+        assert_eq!(spin_read(5.25, 8.0, |_| (0.25, -0.5)), (0.25, -0.5));
+    }
+
 
     #[test]
     fn speed_climbs_falls_and_stops_within_its_call() {

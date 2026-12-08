@@ -1282,6 +1282,12 @@ impl Cfx {
         self.dub_peak = peak;
     }
 
+    /// The separate live PITCH engine bypasses this renderer. Force the next
+    /// selection through the usual reset instead of resuming a stale tail.
+    pub(crate) fn invalidate_selection(&mut self) {
+        self.kind = u8::MAX;
+    }
+
     /// Live deck Sound Color FILTER has a gentler bipolar knob. Its existing internal
     /// cutoff and filter-gain ramps still follow the mapped value, sample by sample.
     pub fn process_live(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
@@ -1483,6 +1489,22 @@ impl Cfx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn returning_from_live_pitch_restarts_the_space_state() {
+        let mut old = Cfx::new();
+        let mut wet = vec![0.25; 4800];
+        old.process_live(5, 0.92, 0.65, &mut wet, 48_000);
+        assert!(old.space.ringing());
+        let mut tail = [0.0; 1024];
+        old.process_live(5, 0.92, 0.65, &mut tail, 48_000);
+        assert!(tail.iter().any(|v| v.abs() > 1e-5));
+        old.invalidate_selection();
+        let mut resumed = [0.0; 1024];
+        old.process_live(5, 0.92, 0.65, &mut resumed, 48_000);
+        assert_eq!(resumed, [0.0; 1024]);
+    }
+
 
     fn level(kind: u8, color: f32, param: f32, freq: f32) -> f32 {
         let mut fx = Cfx::new();

@@ -1786,6 +1786,7 @@ impl Slot {
 
     #[inline]
     fn push(&mut self, l: f32, r: f32) {
+        self.delay_buffers_used = true;
         let len = self.delay.len() / 2;
         // rekordbox writes the sum as it is (`DelayModule::write`); the guard far above any
         // level a track reaches only keeps a runaway line finite.
@@ -1805,6 +1806,7 @@ impl Slot {
 
     #[inline]
     fn part_put(&mut self, part: usize, l: f32, r: f32) {
+        self.delay_buffers_used = true;
         let len = self.delay.len() / 8;
         let k = (part * len + self.w % len) * 2;
         self.delay[k] = guard(l);
@@ -1838,8 +1840,9 @@ impl Slot {
         if self.aux.is_empty() {
             return;
         }
-        self.aux[self.aux_w * 2] = l;
-        self.aux[self.aux_w * 2 + 1] = r;
+        self.delay_buffers_used = true;
+        self.aux[self.aux_w * 2] = guard(l);
+        self.aux[self.aux_w * 2 + 1] = guard(r);
         self.aux_w = (self.aux_w + 1) % len;
     }
 
@@ -1927,6 +1930,7 @@ impl Slot {
     fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
         let frames = gl.len();
         let nrb = self.roll.capacity();
+        self.delay_buffers_used = true;
         let (q, fx, rb) = (&mut self.tq, &mut self.roll, &mut self.delay[..nrb * 2]);
         let start = end - frames as i64;
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
@@ -1964,7 +1968,6 @@ impl Slot {
         let aux_frames = self.aux.len() / 2;
         let ring_frames = ring.frames();
         if delay_frames == 0 { return; }
-        self.delay_buffers_used = true;
         use Kind::*;
         let kind = self.kind;
         let r = rate as f32;
@@ -3004,6 +3007,7 @@ impl Slot {
                         o = [a, b];
                     }
                     o = self.spc.bpf(o);
+                    self.delay_buffers_used = true;
                     let eo = self.rmx_echo.next(&mut self.delay, o, n);
                     mixed(o[0] + eo[0], o[1] + eo[1])
                 }
@@ -3213,6 +3217,7 @@ impl Slot {
                     // fx7b: `HelixCore` (crate::fx_helix): records the beat value, then lays
                     // the input over the loop (IN, KEEP); a new TIME plays the loop faster or
                     // slower in steps and records the new length from it.
+                    self.delay_buffers_used = true;
                     let mut y = self.hxc.frame(&mut self.delay, delay_frames / 2, [dl, dr], n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
@@ -3686,6 +3691,8 @@ impl Channel {
 pub const MASTER: usize = 4;
 /// The sampler deck's channel index (FX assign "S").
 pub const SAMPLER: usize = 5;
+/// Preallocated stereo scratch per deck. Large callbacks run in fixed slices.
+pub(crate) const SCRATCH_SAMPLES: usize = 16_384;
 pub const CHANNELS: usize = 6;
 
 pub struct Unit {
@@ -3842,7 +3849,7 @@ impl Rack {
 
     fn new_at(rate_capacity: usize) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch: std::array::from_fn(|_| vec![0.0; 16384]), enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch: std::array::from_fn(|_| vec![0.0; SCRATCH_SAMPLES]), enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
     }
 
     #[cfg(test)]
@@ -4291,6 +4298,31 @@ mod tests {
             }
             slot.advance_parts();
         }
+    }
+
+    #[test]
+    fn time_free_effects_leave_large_delay_buffers_clean() {
+        let mut slot = Slot::new();
+        let ring = Ring::new();
+        let mut params = SlotParams::new(Kind::Trans);
+        params.on = true;
+        let mut audio = [0.25; 512];
+        slot.process(&params, 120.0, &mut audio, 48_000, &ring, None, true);
+        assert!(!slot.delay_buffers_used);
+        slot.push(0.5, -0.25);
+        assert!(slot.delay_buffers_used);
+        slot.clear();
+        assert!(slot.delay.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn spiral_aux_history_rejects_nonfinite_values_before_interpolation() {
+        let mut slot = Slot::new();
+        slot.aux = vec![0.0; 32];
+        slot.aux_push(f32::NAN, f32::INFINITY);
+        slot.aux_push(0.25, -0.5);
+        assert_eq!(slot.aux_tap(1.5, 0), 0.125);
+        assert_eq!(slot.aux_tap(1.5, 1), -0.25);
     }
 
     #[test]
