@@ -2982,8 +2982,18 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
                     d.snd = (d.snd + (s.search - 1.0) * grain as f64 * step).clamp(0.0, last);
                 }
             } else {
-                // SLICER: its roll, return and loop-mode jumps (pad_audio.rs).
-                s.pads.position(&mut d.snd, step * d.vel);
+                // SLICER: its roll, return and loop-mode jumps (pad_audio.rs), de-clicked
+                // like a loop's wrap.
+                if s.pads.position(&mut d.snd, step * d.vel) && smooth {
+                    d.since = 0;
+                }
+                if smooth && s.pads.slicer.on {
+                    if let Some(dist) = s.pads.slicer.frames_to_jump(d.snd, step * d.vel) {
+                        if dist < top as f64 {
+                            dip = dip.min(fade_curve(dist as usize));
+                        }
+                    }
+                }
                 // A quantized jump waiting for its place (sample exact, like a loop's wrap).
                 if let Some((exit, enter)) = s.dk.warp {
                     if (d.vel > 0.0 && d.snd >= exit) || (d.vel < 0.0 && d.snd <= exit) {

@@ -774,11 +774,15 @@ impl App {
                 (r.a, r.b, (r.beat(kind) * beat) as f32)
             })
             .collect();
+        // The censor's 2.3 MB ring is made before the deck lock is taken: the audio thread
+        // waits on that lock for at most 250 us before it renders the buffer without it.
+        let need_ring = on && !spans.is_empty() && !self.player.state.lock().pads.censor.armed();
+        let ring = if need_ring { crate::pad_audio::CensorAudio::new_ring() } else { None };
         let mut st = self.player.state.lock();
         let sr = st.audio.as_ref().map(|a| a.sr as f64).unwrap_or(44100.0);
         let c = &mut st.pads.censor;
-        if on && !spans.is_empty() {
-            c.arm();
+        if let Some(ring) = ring {
+            c.arm_with(ring);
         }
         c.kind = kind as u8;
         c.regions = Arc::new(spans.into_iter().map(|(a, b, beat_secs)| CensorSpan { a: a * sr, b: b * sr, beat_secs }).collect());
