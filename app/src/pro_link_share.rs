@@ -682,13 +682,22 @@ while :; do sleep 0.02; done
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
-    fn refuses_symbolic_links_and_over_budget_copies() -> io::Result<()> {
+    fn refuses_symbolic_links() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let root_path = root.path().canonicalize()?;
         fs::write(root_path.join("test.wav"), b"fixture")?;
         std::os::unix::fs::symlink("test.wav", root_path.join("link.wav"))?;
         assert!(open_regular(&root_path, Path::new("link.wav")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_over_budget_copies() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let root_path = root.path().canonicalize()?;
+        fs::write(root_path.join("test.wav"), b"fixture")?;
         let leaf = root_path.join("copy.wav");
         assert!(copy_bounded(
             open_regular(&root_path, Path::new("test.wav"))?,

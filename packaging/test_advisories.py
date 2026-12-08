@@ -32,7 +32,15 @@ def report(rows=None, warnings=None):
 
 class AdvisoryGateTests(unittest.TestCase):
     def setUp(self):
-        self.baseline = gate.load_json(gate.BASELINE)
+        # Tests exercise baseline semantics independently of the live baseline,
+        # which shrinks as real advisories are resolved.
+        self.baseline = {"schema_version": 1, "findings": [
+            {"advisory_id": f"RUSTSEC-2000-{i:04}", "package": "fixture",
+             "version": "0.30.0",
+             "source": "registry+https://github.com/rust-lang/crates.io-index",
+             "reason": "Synthetic test fixture only"}
+            for i in (1, 2)
+        ]}
         self.rows = [row(v["advisory_id"], v["package"], v["version"]) for v in self.baseline["findings"]]
         self.audit = report(self.rows)
 
@@ -141,13 +149,24 @@ class AdvisoryGateTests(unittest.TestCase):
     def test_cli_preserves_report_on_success_failure_and_invalid_json(self):
         with tempfile.TemporaryDirectory() as directory:
             audit, output = Path(directory) / "audit.json", Path(directory) / "summary.md"
+            baseline = Path(directory) / "baseline.json"
+            baseline.write_text(json.dumps(self.baseline), encoding="utf-8")
             for data, expected in ((json.dumps(self.audit), 0),
                                    (json.dumps(report(self.rows + [row()])), 1), ("{", 2)):
                 audit.write_text(data, encoding="utf-8")
                 with contextlib.redirect_stdout(io.StringIO()):
-                    status = gate.main(["--audit", str(audit), "--audit-exit-code", "1", "--report", str(output)])
+                    status = gate.main(["--audit", str(audit), "--audit-exit-code", "1",
+                                        "--baseline", str(baseline), "--report", str(output)])
                 self.assertEqual(status, expected)
                 self.assertIn(("PASS", "FAIL", "ERROR")[expected], output.read_text(encoding="utf-8"))
+
+    def test_empty_baseline_passes_clean_report_and_rejects_first_finding(self):
+        baseline = {"schema_version": 1, "findings": []}
+        clean = gate.assess(report(), baseline, 0)
+        self.assertFalse(clean["new"] or clean["known"] or clean["stale"])
+        result = gate.assess(report([row()]), baseline, 1)
+        self.assertEqual(len(result["new"]), 1)
+        self.assertFalse(result["known"])
 
     def test_cli_execution_error_is_not_tolerated_with_valid_baseline(self):
         with tempfile.TemporaryDirectory() as directory:
