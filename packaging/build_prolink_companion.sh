@@ -44,8 +44,12 @@ git -C "$tmp/git" archive "$revision" -- . ':(exclude)captures' \
     export CARGO_TARGET_DIR="$(cygpath -m "$CARGO_TARGET_DIR")"
   fi
   if $windows; then
+    # Avoid inheriting a containing Git repository and silently skipping patch paths.
+    git init -q .
     git apply --check "$patch"
     git apply "$patch"
+    test -f crates/prolink-cli/src/offline_main.rs
+    rm -rf -- .git
     cp "$patch" recordbox-windows-offline.patch
   fi
   mkdir -p .cargo
