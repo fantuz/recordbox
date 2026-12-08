@@ -12,6 +12,23 @@ from unittest.mock import patch
 import homebrew_pin as pin
 
 
+class TriggerTests(unittest.TestCase):
+    def test_publish_completion_and_tag_builds_share_the_release_queue(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/homebrew-pin.yml").read_text(encoding="utf-8")
+        self.assertIn("workflows: ['Publish a validated release bundle', 'Build and package']", workflow)
+        prepare = workflow.split("  prepare:\n    if: >-\n", 1)[1].split("\n    runs-on:", 1)[0]
+        gate = " ".join(prepare.split())
+        queue = " ".join(workflow.split("  group: >-\n", 1)[1].split("\n  cancel-in-progress:", 1)[0].split())
+        self.assertIn("(" + gate + ") && 'recordbox-published-homebrew' || github.run_id", queue)
+        for clause in [
+            "github.event.workflow_run.conclusion == 'success'",
+            "github.event.workflow_run.head_repository.full_name == github.repository",
+            "name == 'Publish a validated release bundle' && github.event.workflow_run.head_branch == github.event.repository.default_branch",
+            "name == 'Build and package' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch != github.event.repository.default_branch && startsWith(github.event.workflow_run.head_branch, 'v')",
+        ]:
+            self.assertIn(clause, gate)
+
+
 class PinTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

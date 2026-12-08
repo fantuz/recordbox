@@ -113,6 +113,8 @@ jobs:
           cargo test --locked --manifest-path app/Cargo.toml --features cdj-hid-probe --bin recordbox-cdj-hid-probe
           rustc --edition=2021 -D warnings --test tools/pro-dj-link/replay.rs -o "$RUNNER_TEMP/recordbox-link-tests"
           "$RUNNER_TEMP/recordbox-link-tests"
+          rustc --edition=2021 -D warnings --test tools/cdj-hid/replay.rs -o "$RUNNER_TEMP/recordbox-cdj-hid-replay-tests"
+          "$RUNNER_TEMP/recordbox-cdj-hid-replay-tests"
       - name: Fetch public rekordbox 6 test data
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -506,9 +506,14 @@ pub fn parse_rekordbox_xml(text: &str) -> anyhow::Result<XmlLibrary> {
                     let ty = num("Type") as i32;
                     let end = if ty == 4 { attrs.get("End").and_then(|v| v.parse::<f64>().ok()) } else { None };
                     let n = attrs.get("Num").and_then(|v| v.parse::<i32>().ok()).unwrap_or(-1);
-                    let (r, g, b) = (num("Red") as u8, num("Green") as u8, num("Blue") as u8);
                     let kind = if n >= 0 { CueKind::Hot } else { CueKind::Memory };
-                    let color = if kind == CueKind::Hot && (r, g, b) != (0, 0, 0) { nearest_hot_color([r, g, b]) } else if kind == CueKind::Hot { HOTCUE_DEFAULT } else { 0 };
+                    let color = if kind == CueKind::Hot {
+                        let byte = |key: &str| attrs.get(key)?.parse::<u8>().ok();
+                        match (byte("Red"), byte("Green"), byte("Blue")) {
+                            (Some(r), Some(g), Some(b)) => nearest_hot_color([r, g, b]),
+                            _ => imported_hotcue_fallback(end.is_some_and(|e| e > start)),
+                        }
+                    } else { 0 };
                     t.cues.push(Cue { id: 0, track_id: 0, kind, slot: n, start, end, color, comment: get("Name"), active_loop: false });
                     t.extra.marks.push(ordered.clone());
                 }
@@ -675,6 +680,44 @@ mod tests {
 
 #[cfg(test)]
 mod xml_children_tests {
+    #[test]
+    fn hotcue_picker_xml_colors_round_trip_in_display_order() {
+        use super::{nearest_hot_color, HOTCUE_PICKER};
+        use crate::model::hotcue_rgb;
+
+        let measured = [
+            (49, 0xDE44CF_u32), (56, 0xB432FF), (60, 0xAA72FF), (62, 0x6473FF),
+            (1, 0x305AFF), (5, 0x50B4FF), (9, 0x00E0FF), (14, 0x1FA392),
+            (18, 0x10B176), (22, 0x28E214), (26, 0xA5E116), (30, 0xB4BE04),
+            (32, 0xC3AF04), (38, 0xE0641B), (42, 0xE62828), (45, 0xFF127B),
+        ];
+        assert_eq!(HOTCUE_PICKER, measured.map(|(index, _)| index));
+        for (index, rgb) in measured {
+            let bytes = rgb.to_be_bytes();
+            let expected = [bytes[1], bytes[2], bytes[3]];
+            assert_eq!(hotcue_rgb(index), expected);
+            assert_eq!(nearest_hot_color(expected), index);
+        }
+        assert_eq!(nearest_hot_color([0xE6, 0x37, 0xB4]), 48);
+    }
+
+    #[test]
+    fn xml_cue_color_requires_complete_byte_rgb_and_preserves_black() {
+        let x = r#"<DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="1">
+<TRACK TrackID="1" Name="A" Location="file://localhost/x/a.mp3">
+<POSITION_MARK Type="0" Start="1" Num="0" Red="222" Green="68" Blue="207"/>
+<POSITION_MARK Type="0" Start="2" Num="1" Red="0" Green="0" Blue="0"/>
+<POSITION_MARK Type="0" Start="3" Num="2"/>
+<POSITION_MARK Type="4" Start="4" End="5" Num="3"/>
+<POSITION_MARK Type="4" Start="6" End="5" Num="4" Red="255" Green="140"/>
+<POSITION_MARK Type="0" Start="7" Num="5" Red="256" Green="0" Blue="0"/>
+<POSITION_MARK Type="0" Start="8" Num="-1" Red="222" Green="68" Blue="207"/>
+</TRACK></COLLECTION></DJ_PLAYLISTS>"#;
+        let lib = super::parse_rekordbox_xml(x).unwrap();
+        let cue_colors: Vec<_> = lib.tracks[0].cues.iter().map(|cue| cue.color).collect();
+        assert_eq!(cue_colors, [49, 63, 22, 36, 22, 22, 0]);
+    }
+
     #[test]
     fn unchanged_tempo_and_cues_come_back_verbatim() {
         let x = r#"<?xml version="1.0" encoding="UTF-8"?>

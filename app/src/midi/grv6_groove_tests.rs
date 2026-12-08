@@ -325,9 +325,20 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
     }
     app.reload_tracks();
     let dir = Path::new(&app.prefs.groove.capture_dir).to_owned();
-    assert_eq!(replay.click(app, 1, 0x08), [[0x91, 0x08, 127]]);
-    // The playhead advances between pressing CAPTURE and choosing a slot.
-    app.player.decks[1].lock().pos = (START + RATE) as f64;
+    {
+        let mut src = app.player.decks[1].lock();
+        src.pos = (START + 400) as f64;
+        src.loop_range = Some((START as f64 / RATE as f64, 1.5));
+    }
+    // The playhead and loop change before the UI drains the MIDI press.
+    replay.send([0x91, 0x08, 127]);
+    replay.send([0x81, 0x08, 0]);
+    {
+        let mut src = app.player.decks[1].lock();
+        src.pos = (START + RATE) as f64;
+        src.loop_range = None;
+    }
+    assert_eq!(replay.feedback(app), [[0x91, 0x08, 127]]);
     assert_eq!(
         app.groove_capture_span(1).unwrap().0,
         START as f64 / RATE as f64
@@ -381,6 +392,30 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
     assert_eq!((deck, slot, info.length), (1, 6, FRAMES as i64));
     assert_eq!(Path::new(&info.url), path);
     assert_eq!(app.groove_slot(1, 6).unwrap().url, info.url);
+
+    // The second deck may opt in as a destination without changing which deck supplies audio.
+    app.prefs.groove.midi_capture_across_decks = true;
+    app.player.decks[1].lock().pos = START as f64;
+    let dest_bank = usize::from(app.gc.set.decks[0].bank);
+    assert_eq!(replay.click(app, 1, 0x08), [[0x91, 0x08, 127]]);
+    assert_eq!(replay.click(app, 0, 0x01), [[0x91, 0x08, 0]]);
+    assert_eq!(app.gc.capture_on, None);
+    let info = app.groove_slot(0, dest_bank * 4 + 1).unwrap();
+    assert_eq!(Path::new(&info.url), dir.join("Source_capture(1).wav"));
+    assert_eq!(info.length, FRAMES as i64);
+    assert!(!app.groove_is_played(0, dest_bank * 4 + 1));
+
+    // A different controller can learn a relative encoder without changing GRV6 factory bytes.
+    let ctl = Replay::with_map(app.player.decks.clone(),
+        b"@file,1,DDJ-GRV6\nDrumSwapCaptureLengthStep,,Rotary,B015,0,1,2,3,,,,,,,\n");
+    app.midi.rx = Some(ctl.events.clone());
+    ctl.send([0xb0, 0x15, 127]);
+    ctl.feedback(app);
+    assert_eq!(app.gc.capture_len, 32);
+    ctl.send([0xb0, 0x15, 1]);
+    ctl.feedback(app);
+    assert_eq!(app.gc.capture_len, 4);
+
 }
 
 fn active_drum_pad(n: usize) -> Option<crate::groove::DrumBeat> {

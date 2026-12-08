@@ -141,17 +141,25 @@ pub const HOTCUE_PALETTE: [u32; 64] = [
     0xDE44CF, 0xDE448D, 0xE630B4, 0xE619DC, 0xE600FF, 0xDC00FF, 0xCC00FF, 0xB432FF, //
     0xB93CFF, 0xC542FF, 0xAA5AFF, 0xAA72FF, 0x8272FF, 0x6473FF, 0x000000, 0xFFFFFF,
 ];
-/// The 16 colours offered in the hot cue colour picker (palette indices).
-pub const HOTCUE_PICKER: [u8; 16] = [1, 5, 9, 14, 18, 22, 26, 30, 32, 38, 42, 45, 48, 56, 60, 62];
-/// Default colour for a new hot cue A (style 4, the original's default setting).
+/// Desktop picker swatches in row order, checked against rekordbox 7.2.20 (#146).
+/// Index 48 remains a valid palette entry for existing cues; it is not a picker swatch.
+pub const HOTCUE_PICKER: [u8; 16] = [49, 56, 60, 62, 1, 5, 9, 14, 18, 22, 26, 30, 32, 38, 42, 45];
+
+/// Display fallback for an imported hot cue without a usable colour. Green for
+/// points and orange for loops match the observed HotCueColorType=1 export.
+/// This does not imply a native index was stored, or predict other colour styles.
+pub(crate) fn imported_hotcue_fallback(looped: bool) -> u8 {
+    if looped { HOTCUE_LOOP_DEFAULT } else { 22 }
+}
+/// Recordbox's Colorful style colour for a new hot cue A.
 pub const HOTCUE_DEFAULT: u8 = 43;
 /// Fallback for loops without a valid colour (index 36, RGB 255,140,0 on the desktop).
 pub const HOTCUE_LOOP_DEFAULT: u8 = 36;
-/// Per-pad default colours for hot cues 1–8 (repeated for 9–16) in the original's default
-/// colour style 4 (rekordbox-rea RF-05, CAnalyzerIF::getHotCueDefaultColor).
+/// Per-pad colours for Recordbox's Colorful style, repeated for hot cues 9–16.
+/// This table does not identify the native HotCueColorType preference value.
 pub const HOTCUE_STYLE4: [u8; 8] = [43, 8, 23, 60, 19, 38, 1, 32];
 
-/// The original's default colour for hot cue `slot` (0-based) when it has no valid colour.
+/// Recordbox Colorful-style fallback for a local cue, not a native import default.
 pub fn hotcue_default_color(slot: i32, is_loop: bool) -> u8 {
     if is_loop {
         return HOTCUE_LOOP_DEFAULT;

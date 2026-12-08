@@ -29,6 +29,8 @@ pub enum Val {
     Rel(i32),
     /// Jog counts with the time of the message in milliseconds.
     Jog { delta: i32, t_ms: f64 },
+    /// Deck speed in multiples of normal playback, not relative increments.
+    JogSpeed { speed: f64, t_ms: f64 },
 }
 
 impl Val {
@@ -243,6 +245,17 @@ pub fn rotary_steps(b: u8) -> i32 {
     } else {
         b
     }
+}
+
+/// 0x40 is neutral, 0x3f/0x41 are the first steps, and both endpoints are 4x.
+fn centered_jog_speed(value: u8, first_hundredths: u8) -> Option<f64> {
+    if value > 127 { return None; }
+    let offset = i32::from(value) - 64;
+    if offset == 0 { return Some(0.0); }
+    let endpoint = if offset < 0 { 64.0 } else { 63.0 };
+    let first = f64::from(first_hundredths) / 100.0;
+    let speed = first + (4.0 - first) * (f64::from(offset.abs()) - 1.0) / (endpoint - 1.0);
+    Some(speed.copysign(f64::from(offset)))
 }
 
 /// The acceleration rekordbox applies after `rotary_steps`: `base^(n-1)` for n steps forward
@@ -587,6 +600,10 @@ impl MidiMap {
                 let v = if inverted_tempo { 16383 - raw } else { raw };
                 Val::Abs { v, lo: 0, mid: 8192, hi: 16383 }
             }
+            Kind::JogRotate if o.jog_speed != 0 => Val::JogSpeed {
+                speed: centered_jog_speed(b, o.jog_speed)?,
+                t_ms,
+            },
             Kind::Difference | Kind::JogRotate => {
                 if b >= 128 { return None; }
                 let delta = if rmx_wheel {
@@ -1253,6 +1270,7 @@ pub struct Jog {
     touched: bool,
     last_t: Option<f64>,
     last_speed: f64,
+    speed_bend: bool,
     slow_releases: u32,
     /// Counts of the last 60 ms (time, delta), for the bend.
     window: VecDeque<(f64, i32)>,
@@ -1313,7 +1331,7 @@ impl Scan {
 
 impl Jog {
     pub fn new(cpr: f64) -> Jog {
-        Jog { cpr, bend_ratio: 1.5, rpm: 100.0 / 3.0, vinyl: true, spin_over: 3, state: 0, touched: false, last_t: None, last_speed: 0.0, slow_releases: 0, window: VecDeque::new(), carry: 0.0, until: 0.0, last_dt: 56.0, tie_counts: 0, tie_carry: 0.0 }
+        Jog { cpr, bend_ratio: 1.5, rpm: 100.0 / 3.0, vinyl: true, spin_over: 3, state: 0, touched: false, last_t: None, last_speed: 0.0, speed_bend: false, slow_releases: 0, window: VecDeque::new(), carry: 0.0, until: 0.0, last_dt: 56.0, tie_counts: 0, tie_carry: 0.0 }
     }
 
     /// Counts per millisecond to speed: 1.0 when the platter turns at its nominal rpm.
@@ -1338,6 +1356,7 @@ impl Jog {
     /// The platter top was touched or let go. `playing`: the deck plays.
     pub fn touch(&mut self, on: bool, playing: bool) -> JogOut {
         self.touched = on;
+        self.speed_bend = false;
         if on {
             self.last_t = None;
             self.window.clear();
@@ -1384,11 +1403,40 @@ impl Jog {
         self.touched
     }
 
+    /// A player reporting signed speed has already applied its own platter calibration.
+    /// Integrate for a bounded observed interval; tied timestamps contribute no extra motion.
+    pub(crate) fn report_speed(&mut self, speed: f64, t_ms: f64) -> (JogOut, f64) {
+        if !speed.is_finite() || !t_ms.is_finite() { return (JogOut::Nothing, 0.0); }
+        let dt = match self.last_t {
+            Some(last) if (0.0..=60.0).contains(&(t_ms - last)) => t_ms - last,
+            _ => 8.0, // one provisional interval until the player's cadence is observed
+        };
+        let speed = speed.clamp(-4.0, 4.0);
+        self.last_t = Some(t_ms);
+        self.last_speed = speed;
+        self.carry = 0.0;
+        self.window.clear();
+        let out = if self.state == 1 {
+            self.until = t_ms + dt.clamp(8.0, 60.0);
+            JogOut::Scratch(speed)
+        } else {
+            self.speed_bend = speed != 0.0;
+            if self.speed_bend {
+                self.state = 4;
+            } else if !self.touched {
+                self.state = 0;
+            }
+            JogOut::Bend(speed * 0.03)
+        };
+        (out, speed * dt)
+    }
+
     pub(crate) fn rotate_with_nudge(&mut self, delta: i32, t_ms: f64, _row: bool, responsive: bool) -> JogOut {
         if responsive && delta == 0 {
             // Neutral packets should not renew the idle deadline.
             return JogOut::Nothing;
         }
+        self.speed_bend = false;
         // WinMM can give several packets one timestamp. They share the last interval.
         // If the clock goes backwards, restart with the first-message interval and
         // discard movement carried from the old clock.
@@ -1476,7 +1524,7 @@ impl Jog {
     pub fn idle_deadline_ms(&self) -> Option<f64> {
         match self.state {
             1 if self.last_speed != 0.0 => Some(self.until),
-            4 if !self.window.is_empty() => self.last_t.map(|time| time + 60.0),
+            4 if self.speed_bend || !self.window.is_empty() => self.last_t.map(|time| time + 60.0),
             _ => None,
         }
     }
@@ -1493,7 +1541,8 @@ impl Jog {
             return JogOut::Nothing;
         }
         match self.state {
-            4 if !self.window.is_empty() || !self.touched => {
+            4 if self.speed_bend || !self.window.is_empty() || !self.touched => {
+                self.speed_bend = false;
                 self.window.clear();
                 self.last_t = None;
                 if !self.touched {
@@ -1644,6 +1693,77 @@ mod tests {
         let opts = Opts::parse("Invert;");
         assert!(Opts::parse(&opts.text()).invert);
         assert!(!Opts::parse("Invert=0;").invert);
+    }
+
+    #[test]
+    fn cdj_profiles_replay_model_specific_input_without_channel_aliases() {
+        use crate::midi::{Act, mapped_input_acts, registry};
+        use crate::midi_csv::{Opts, trial_profile};
+        for (name, touch, cue_a, cue_count, loop4) in [
+            ("CDJ-2000", 0x20, 0x18, 3, 0x2a),
+            ("CDJ-2000nexus", 0x20, 0x18, 3, 0x2a),
+            ("CDJ-3000", 0x17, 0x1b, 8, 0x2c),
+        ] {
+            let profile = trial_profile(name).unwrap();
+            assert_eq!(trial_profile(&format!("MIDIIN (Pioneer {name})")), Some(profile));
+            let csv = CsvFile::parse(profile.csv()).unwrap();
+            assert!(csv.rows().all(|row| mapped_input_acts(name, row)), "{name}");
+            let mut map = MidiMap::load(name, Some(profile.csv()), None).unwrap();
+            assert_eq!(map.rejected, 0, "{name}");
+            assert!(map.outputs.is_empty(), "{name}");
+            map.tag_inputs(|key| registry().tag(key));
+            for n in 0..4 {
+                let note = 0x90 + n;
+                let cc = 0xb0 + n;
+                let deck = n + 1;
+                let check = |m: &mut MidiMap, msg: [u8; 3], func: &str, value: Val| {
+                    let e = m.handle(&msg, 12.0).unwrap_or_else(|| panic!("{name}: {msg:02x?}"));
+                    assert_eq!((e.tag, e.deck, e.val), (registry().tag(func), deck, value), "{name}: {msg:02x?}");
+                };
+                check(&mut map, [note, 0, 127], "PlayPause", Val::On(true, 127));
+                check(&mut map, [0x80 + n, touch, 64], "JogTouch", Val::On(false, 0));
+                check(&mut map, [note, touch, 127], "JogTouch", Val::On(true, 127));
+                for (code, first, func) in [(0x10, 0.06, "JogScratch"), (0x30, 0.5, "JogPitchBend")] {
+                    for (b, speed) in [(0, -4.0), (63, -first), (64, 0.0), (65, first), (127, 4.0)] {
+                        check(&mut map, [cc, code, b], func, Val::JogSpeed { speed, t_ms: 12.0 });
+                    }
+                    assert!(map.handle(&[cc, code, 0xff], 12.0).is_none());
+                }
+                assert_eq!(map.handle(&[cc, 0x1d, 64], 12.0).unwrap().val.position14(), Some(8192));
+                check(&mut map, [cc, 0x4f, 127], "Browse", Val::Rel(-1));
+                check(&mut map, [cc, 0x4f, 30], "Browse", Val::Rel(30));
+                for i in 0..cue_count {
+                    check(&mut map, [note, cue_a + i, 127], &format!("PAD{}_HotCue", i + 1), Val::On(true, 127));
+                }
+                let loop_button = map.handle(&[note, loop4, 127], 12.0);
+                match name {
+                    "CDJ-3000" => {
+                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
+                        let jump = map.handle(&[note, 0x37, 127], 12.0).unwrap();
+                        assert_eq!(registry().get(jump.tag).unwrap().act, Act::BeatJumpFixed(-16.0));
+                    }
+                    "CDJ-2000" => {
+                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::CdjFourBeatOrCut);
+                        check(&mut map, [note, 0x0b, 127], "Parameter1Right_HotCue", Val::On(true, 127));
+                        assert!(map.handle(&[note, 0x1c, 127], 12.0).is_none());
+                    }
+                    _ => {
+                        // NXS 0x2a opens the deck's beat-selection screen, unlike 2000.
+                        assert!(loop_button.is_none());
+                        assert!(map.handle(&[note, 0x1c, 127], 12.0).is_none());
+                    }
+                }
+            }
+            assert!(map.handle(&[0x94, 0, 127], 12.0).is_none());
+            assert!(map.handle(&[0xbf, 0x10, 65], 12.0).is_none());
+            assert!(map.handle(&[0xb2, 0x1e, 127], 12.0).is_none());
+        }
+        for unsupported in ["CDJ-2000NXS2", "Pioneer CDJ-2000nexus2", "CDJ-3000X", "MIDIOUT (CDJ-2000)"] {
+            assert!(trial_profile(unsupported).is_none(), "{unsupported}");
+        }
+        let speed = Opts::parse("JogSpeed=50;");
+        assert_eq!(Opts::parse(&speed.text()).jog_speed, 50);
+        assert_eq!(Opts::parse("JogSpeed=999;").jog_speed, 0);
     }
 
     #[test]

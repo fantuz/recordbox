@@ -65,7 +65,6 @@ Author credits below come from the upstream mapping metadata; collective credit 
 | Mixtrack (Pro) 3 | [Numark-Mixtrack-3.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Numark-Mixtrack-3.midi.xml) | Stéphane Morin |
 | Party Mix | [Numark-Party-Mix.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Numark-Party-Mix.midi.xml) | olaf |
 | DJ2GO2 Touch | [Numark_DJ2GO2_Touch.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Numark_DJ2GO2_Touch.midi.xml) | tandy1000 |
-| CDJ-2000 | [Pioneer CDJ-2000.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer%20CDJ-2000.midi.xml) | Ilkka Tuohela &lt;hile@iki.fi&gt; |
 | CDJ-850 | [Pioneer CDJ-850.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer%20CDJ-850.midi.xml) | Ilkka Tuohela &lt;hile@iki.fi&gt; |
 | DDJ-SX | [Pioneer DDJ-SX.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer%20DDJ-SX.midi.xml) | Maximilian Beiersdorfer, DJMaxergy |
 | DDJ-SB | [Pioneer-DDJ-SB.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Pioneer-DDJ-SB.midi.xml) | Joan Ardiaca Jové |

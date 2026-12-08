@@ -21,6 +21,8 @@
 //! What is recordbox's own: the 3 ms fades, the speed nudge that holds the phase between
 //! rekordbox's jumps, and the time stretch (rekordbox's stretch mode was not traced).
 
+pub(crate) mod capture;
+
 use crate::app::*;
 use crate::audio::{ClipReader, Decoded};
 use eframe::egui;
@@ -868,6 +870,8 @@ pub struct GroovePrefs {
     pub show_title: bool,
     /// 1 = DRUMS Stem, 2 = Original track.
     pub capture_stem: u8,
+    /// Allows an armed source to use another deck’s MIDI swap buttons as destinations.
+    pub midi_capture_across_decks: bool,
     /// Empty: the sampler's capture folder in recordbox's data folder.
     pub capture_dir: String,
     pub auto_import: bool,
@@ -876,7 +880,7 @@ pub struct GroovePrefs {
 
 impl Default for GroovePrefs {
     fn default() -> GroovePrefs {
-        GroovePrefs { enable: true, panel: false, load_lock: true, show_title: true, capture_stem: 1, capture_dir: String::new(), auto_import: true, bundled_loaded: false }
+        GroovePrefs { enable: true, panel: false, load_lock: true, show_title: true, capture_stem: 1, midi_capture_across_decks: false, capture_dir: String::new(), auto_import: true, bundled_loaded: false }
     }
 }
 
@@ -1213,7 +1217,7 @@ pub struct GrooveUi {
     /// The shifted CAPTURE lamp is binary. It follows the length button while held.
     pub capture_length_held: [bool; DECKS],
     /// Source track and playhead in seconds when CAPTURE was pressed.
-    capture_start: Option<(i64, f64)>,
+    capture_start: Option<(i64, capture::Edge)>,
     /// The page of the column at the left of the waveforms: 0 zoom, 2 DRUM CAPTURE.
     pub page: u8,
     /// Mouse hold on the DRUM RELEASE FX button of each deck.
@@ -1521,25 +1525,38 @@ impl App {
     // -------------------------------------------------------------------------- capture
     /// DRUM CAPTURE On/Off for a deck: one deck at most (`setCaptureOnOff` 0x10076a87c).
     pub fn groove_capture_toggle(&mut self, deck: u8) {
+        self.groove_capture_toggle_at(deck, None);
+    }
+
+    pub(crate) fn groove_capture_toggle_at(&mut self, deck: u8, edge: Option<&capture::Edge>) {
         if self.gc.capture_on == Some(deck) {
             self.gc.capture_on = None;
             self.gc.capture_start = None;
         } else if self.groove_visible() && deck < self.deck_count() {
-            self.gc.capture_on = Some(deck);
-            self.gc.capture_start = self.deck_of(deck).track.and_then(|id| {
+            let id = self.deck_of(deck).track;
+            let start = {
                 let s = self.player.decks[usize::from(deck)].lock();
-                Some((id, s.pos / f64::from(s.audio.as_ref()?.sr.max(1))))
-            });
+                match edge {
+                    Some(at) => {
+                        if !s.audio.as_ref().is_some_and(|audio| at.matches(audio)) { return; }
+                        Some(at.clone())
+                    }
+                    None => capture::Edge::read(usize::from(deck), &s),
+                }
+            };
+            self.gc.capture_on = Some(deck);
+            self.gc.capture_start = id.zip(start);
         }
     }
 
-    /// DRUM CAPTURE Length: 4, 8, 16, 32 and round again.
     pub fn groove_capture_length_next(&mut self) {
-        if !self.groove_visible() {
-            return;
+        self.groove_capture_length_step(1);
+    }
+
+    pub(crate) fn groove_capture_length_step(&mut self, delta: i32) {
+        if self.groove_visible() {
+            self.gc.capture_len = capture::length_step(&CAPTURE_LENGTHS, self.gc.capture_len, delta);
         }
-        let i = CAPTURE_LENGTHS.iter().position(|l| *l == self.gc.capture_len).unwrap_or(0);
-        self.gc.capture_len = CAPTURE_LENGTHS[(i + 1) % CAPTURE_LENGTHS.len()];
     }
 
     /// The selected capture range, or a preview at the playhead before CAPTURE is pressed.
@@ -1547,14 +1564,14 @@ impl App {
         let d = self.deck_of(deck);
         let id = d.track?;
         let beats: Vec<(f64, f64)> = d.beats.iter().map(|b| (b.time, b.bpm)).collect();
-        let (pos, sr) = {
+        let start = {
             let s = self.player.decks[(deck as usize).min(3)].lock();
-            (s.pos, s.audio.as_ref().map(|a| a.sr)?)
-        };
-        let start = match self.gc.capture_start.filter(|_| self.gc.capture_on == Some(deck)) {
-            Some((source, start)) if source == id => start,
-            Some(_) => return None,
-            None => pos / sr.max(1) as f64,
+            let audio = s.audio.as_ref()?;
+            match self.gc.capture_start.as_ref().filter(|_| self.gc.capture_on == Some(deck)) {
+                Some((source, edge)) if *source == id && edge.matches(audio) => edge.seconds,
+                Some(_) => return None,
+                None => capture::anchor(s.pos, audio.sr, s.loop_range)?,
+            }
         };
         let (a, b, _, _) = capture_range(&beats, start, self.gc.capture_len as usize, d.duration);
         Some((a, b))
@@ -1564,49 +1581,39 @@ impl App {
     /// 32 beats of its DRUMS part (or of the whole track, as Preferences says) to this slot
     /// (`DrumSwapSlot::doCapture` 0x100854300). The file is a 16-bit stereo WAV.
     pub fn groove_capture(&mut self, view_deck: usize, idx: usize) -> bool {
-        let (view_deck, idx) = (view_deck.min(DECKS - 1), idx.min(SLOTS - 1));
+        if !self.groove_visible() || self.deck_options.disable_load || self.deck_options.disable_play
+            || view_deck >= usize::from(self.deck_count()).min(DECKS) || idx >= SLOTS {
+            return false;
+        }
         let Some(src) = self.gc.capture_on else { return false };
         let (track, beats, duration) = {
             let d = self.deck_of(src);
             (d.track.and_then(|id| self.track(id)).cloned(), d.beats.iter().map(|b| (b.time, b.bpm)).collect::<Vec<(f64, f64)>>(), d.duration)
         };
         let Some(track) = track else { return false };
-        let (audio, stems) = {
-            let s = self.player.decks[(src as usize).min(3)].lock();
-            (s.audio.clone(), s.stems.clone())
+        let (audio, stems, live) = {
+            let s = self.player.decks[usize::from(src)].lock();
+            (s.audio.clone(), s.stems.clone(), s.stem_preview.clone())
         };
         let Some(audio) = audio else { return false };
         if self.groove_is_played(view_deck, idx) {
             self.toast_err("Stop the drum loop before replacing it with a capture.");
             return false;
         }
-        let Some((source, start)) = self.gc.capture_start else { return false };
-        if source != track.id {
+        let Some((source, edge)) = self.gc.capture_start.as_ref() else { return false };
+        if *source != track.id || !edge.matches(&audio) {
+            self.toast_err("The capture source changed. Press CAPTURE again on the source deck.");
             return false;
         }
+        let start = edge.seconds;
         let from_stem = self.prefs.groove.capture_stem != 2;
-        if from_stem && stems.is_none() {
-            self.toast_err("Invalid operation. The STEMS function analysis is not complete.");
-            return false;
-        }
         let (a, b, bpm, first) = capture_range(&beats, start, self.gc.capture_len as usize, duration.min(audio.duration()));
-        // The DRUMS part is kept at 44.1 kHz; the whole track at its own rate.
-        let (sr, samples): (u32, Vec<f32>) = match stems.filter(|_| from_stem) {
-            Some(st) => {
-                let sr = crate::stems::htdemucs::SAMPLE_RATE;
-                let f0 = ((a * sr as f64).round() as usize).min(st.len);
-                let f1 = (f0 + capture_frames(a, b, sr)).min(st.len);
-                (sr, (f0..f1).flat_map(|i| [st.data[i], st.data[st.len + i]]).collect())
-            }
-            None => {
-                let frames = audio.frames();
-                let f0 = ((a * audio.sr as f64).round() as usize).min(frames);
-                let f1 = (f0 + capture_frames(a, b, audio.sr)).min(frames);
-                (audio.sr, audio.samples[f0 * 2..f1 * 2].to_vec())
-            }
+        let (sr, mut samples) = match capture::extract(&audio, from_stem, stems.as_deref(), live.as_deref(), a, b) {
+            Ok(samples) => samples,
+            Err(error) => { self.toast_err(error); return false; }
         };
-        if samples.len() < 4 {
-            return false;
+        for sample in &mut samples {
+            if !sample.is_finite() { *sample = 0.0; }
         }
         let dir = crate::sampler_ext::capture_dir(&self.prefs.groove.capture_dir);
         let suffix = if from_stem { "_drum_capture" } else { "_capture" };
@@ -1615,17 +1622,19 @@ impl App {
             return false;
         };
         // Loaded from what was written (16 bit), without reading the file back.
-        let q: Vec<f32> = samples.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() / 32768.0).collect();
-        let frames = q.len() / 2;
-        let decoded = Arc::new(Decoded { sr, samples: q, raw_frames: frames, damaged: 0, truncated: false });
+        for sample in &mut samples {
+            *sample = (sample.clamp(-1.0, 1.0) * 32767.0).round() / 32768.0;
+        }
+        let frames = samples.len() / 2;
+        let decoded = Arc::new(Decoded { sr, samples, raw_frames: frames, damaged: 0, truncated: false });
         let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let info = SlotInfo { id: 0, name, url: path.to_string_lossy().to_string(), length: frames as i64, samplingrate: sr, gain: 50.0, bpm: bpm as f32, first_beat: first.max(0.0) as f32 };
         self.gc.loading.retain(|(d, i, _)| !(*d == view_deck && *i == idx));
         self.groove_set_decoded(view_deck, idx, &info, decoded);
         *self.groove_slot_mut(view_deck, idx) = Some(info);
         self.groove_save();
-        // (rekordbox switches the flag of the panel's own deck off after a capture.)
-        if self.gc.capture_on == Some(view_deck as u8) {
+        // Disarm after a successful assignment, including an opted-in cross-deck capture.
+        if self.gc.capture_on == Some(view_deck as u8) || self.prefs.groove.midi_capture_across_decks {
             self.gc.capture_on = None;
             self.gc.capture_start = None;
         }
@@ -1812,7 +1821,7 @@ impl App {
         }
         // A layout change can hide a deck while its lever is down. Its engine
         // still exists, but the visible-deck loop below will no longer update it.
-        if self.gc.capture_on.is_some_and(|deck| usize::from(deck) >= count || self.gc.capture_start.is_some_and(|(id, _)| self.deck_of(deck).track != Some(id))) {
+        if self.gc.capture_on.is_some_and(|deck| usize::from(deck) >= count || self.gc.capture_start.as_ref().is_some_and(|(id, _)| self.deck_of(deck).track != Some(*id))) {
             self.gc.capture_on = None;
             self.gc.capture_start = None;
         }

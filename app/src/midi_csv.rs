@@ -119,6 +119,8 @@ pub struct Opts {
     pub jog_signed: bool,
     /// Recordbox extension: reverse a 7-bit absolute control before scaling.
     pub invert: bool,
+    /// Centered absolute speed reports: first nonzero speed in hundredths of normal.
+    pub jog_speed: u8,
     /// Recordbox extension: any nonzero touch velocity means down.
     pub jog_touch_any: bool,
     pub blink: i32,
@@ -130,7 +132,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { ro: false, fast: false, dual: false, jog_signed: false, invert: false, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
+        Opts { ro: false, fast: false, dual: false, jog_signed: false, invert: false, jog_speed: 0, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
     }
 }
 
@@ -156,6 +158,7 @@ impl Opts {
                 "dual" => o.dual = n != 0,
                 "jogsigned" => o.jog_signed = n != 0,
                 "invert" => o.invert = n != 0,
+                "jogspeed" if (1..=100).contains(&n) => o.jog_speed = n as u8,
                 "jogtouchany" => o.jog_touch_any = n != 0,
                 "blink" => o.blink = n,
                 "value" => o.value = n,
@@ -200,6 +203,9 @@ impl Opts {
             s.push_str("JogSigned;");
         }
         if self.invert { s.push_str("Invert;"); }
+        if self.jog_speed != 0 {
+            s.push_str(&format!("JogSpeed={};", self.jog_speed));
+        }
         if self.jog_touch_any {
             s.push_str("JogTouchAny;");
         }
@@ -770,10 +776,15 @@ impl TrialProfile {
 
     fn primary_label(self, name: &str) -> bool {
         if let Some(profile) = self.library() {
-            return profile.labels.iter().any(|label| name.eq_ignore_ascii_case(label));
+            return profile.labels.iter().any(|label| name.eq_ignore_ascii_case(label))
+                || matches!(profile.model, "DDJ-FLX4" | "DDJ-FLX6" | "DDJ-FLX10")
+                    && name.get(..11).is_some_and(|brand| brand.eq_ignore_ascii_case("Pioneer DJ "))
+                    && name.get(11..).is_some_and(|model| model.eq_ignore_ascii_case(profile.model));
         }
         name.eq_ignore_ascii_case(self.model())
             || self.branded_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
+            || self == Self::Rx3 && ["XDJ-RX3 MIDI", "Pioneer XDJ-RX3", "Pioneer DJ XDJ-RX3", "Pioneer DJ XDJ-RX3 MIDI"]
+                .iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::OpusQuad && name.eq_ignore_ascii_case("OPUS-QUAD MIDI")
             || self == Self::Grv6 && ["DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::ConsoleRmx && ["DJ Console Rmx MIDI", "Hercules DJ Console Rmx MIDI"].iter().any(|label| name.eq_ignore_ascii_case(label))
@@ -1014,6 +1025,27 @@ pub fn trial_profile(name: &str) -> Option<TrialProfile> {
 
 #[cfg(test)]
 #[test]
+fn branded_pioneer_midi_detection_keeps_models_and_secondary_ports_separate() {
+    for model in ["DDJ-FLX4", "DDJ-FLX6", "DDJ-FLX10", "XDJ-RX3"] {
+        let brand = format!("Pioneer DJ {model}");
+        for port in [brand.clone(), format!("MIDIIN ({brand})"), format!("{brand}:{brand} MIDI 1 51:0")] {
+            assert_eq!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+            assert!(device_matches(&port, model), "{port}");
+        }
+        for port in [format!("MIDIIN2 ({brand})"), format!("MIDIOUT ({brand})"), format!("{brand}:{brand} MIDI 2 51:1"), format!("{brand}X")] {
+            assert_ne!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+            assert!(!factory_matches(&port, model), "{port}");
+        }
+    }
+    for port in ["MIDIIN (Pioneer DJ XDJ-RX3 MIDI)", "XDJ-RX3:Pioneer DJ XDJ-RX3 MIDI 1 56:0"] {
+        assert_eq!(trial_profile(port), Some(TrialProfile::Rx3), "{port}");
+        assert_eq!(imported_model(port), Some("XDJ-RX3"), "{port}");
+    }
+    assert_ne!(trial_profile("Pioneer DJ XDJ-RX2"), Some(TrialProfile::Rx3));
+}
+
+#[cfg(test)]
+#[test]
 fn trial_accepts_only_unambiguous_primary_inputs() {
     for profile in TrialProfile::ALL {
         let model = profile.model();
@@ -1105,6 +1137,7 @@ const IMPORT_LABELS: &[&[&str]] = &[
     &["OPUS-QUAD", "OPUS-QUAD MIDI"],
     &["XDJ-RR", "Pioneer DJ XDJ-RR", "Pioneer DJ XDJ-RR MIDI"],
     &["XDJ-RX2", "Pioneer DJ XDJ-RX2", "Pioneer DJ XDJ-RX2 MIDI"],
+    &["XDJ-RX3", "XDJ-RX3 MIDI", "Pioneer XDJ-RX3", "Pioneer DJ XDJ-RX3", "Pioneer DJ XDJ-RX3 MIDI"],
 ];
 
 fn import_family(label: &str) -> Option<&'static [&'static str]> {

@@ -769,6 +769,7 @@ pub fn prefs_section(app: &mut App, ui: &mut Ui) {
             if kit::radio(ui, app.prefs.groove.capture_stem == 2, "Original track") {
                 app.prefs.groove.capture_stem = 2;
             }
+            kit::toggle(ui, &mut app.prefs.groove.midi_capture_across_decks, "Allow MIDI capture into other decks");
             ui.add_space(6.0);
             kit::sub(ui, "Location of Files");
             let dir = crate::sampler_ext::capture_dir(&app.prefs.groove.capture_dir).to_string_lossy().to_string();

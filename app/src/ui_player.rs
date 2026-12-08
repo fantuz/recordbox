@@ -1614,22 +1614,23 @@ pub(crate) fn seg_button(ui: &mut Ui, rect: Rect, id: &str, label: &str, on: boo
 pub(crate) fn hot_cue_menu(app: &mut App, ui: &mut Ui, c: &Cue) {
     ui.label(format!("Hot Cue {}", (b'A' + c.slot as u8) as char));
     ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        ui.set_max_width(180.0);
-        for idx in HOTCUE_PICKER {
-            let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-            ui.painter().rect_filled(r, 2.0, hotcue_color(idx));
-            if c.color == idx {
-                ui.painter().rect_stroke(r, 2.0, Stroke::new(2.0_f32, WHITE), egui::StrokeKind::Inside);
+    for row in HOTCUE_PICKER.chunks_exact(4) {
+        ui.horizontal(|ui| {
+            for &idx in row {
+                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                ui.painter().rect_filled(r, 2.0, hotcue_color(idx));
+                if c.color == idx {
+                    ui.painter().rect_stroke(r, 2.0, Stroke::new(2.0_f32, WHITE), egui::StrokeKind::Inside);
+                }
+                if resp.clicked() {
+                    let mut n = c.clone();
+                    n.color = idx;
+                    app.update_cue(n);
+                    ui.close_menu();
+                }
             }
-            if resp.clicked() {
-                let mut n = c.clone();
-                n.color = idx;
-                app.update_cue(n);
-                ui.close_menu();
-            }
-        }
-    });
+        });
+    }
     if ui.button("Add comments").clicked() {
         app.deck.panel_tab = 1;
         app.deck.editing_comment = Some(c.id);
