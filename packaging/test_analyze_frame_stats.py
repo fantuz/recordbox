@@ -46,9 +46,9 @@ class FrameStatsReportTests(unittest.TestCase):
         self.assertNotIn("1200", report.getvalue())
 
     def test_csv_quoting_and_future_optional_columns(self):
-        stream = io.StringIO(",".join(analyzer.COLUMNS) + ",slowest_step\n"
-                             '0,,1,0,0,30,0,0,"step(a, ""b"")"\n'
-                             '0.034,34,1,0,0,30,1,0,"step(a, ""b"")"\n')
+        stream = io.StringIO(",".join(analyzer.COLUMNS) + ",slowest_step,master_nonfinite_samples\n"
+                             '0,,1,0,0,30,0,0,"step(a, ""b"")",0\n'
+                             '0.034,34,1,0,0,30,1,0,"step(a, ""b"")",3\n')
         groups, _ = analyzer.collect(stream)
         self.assertEqual(groups, {(False, 30, "window"): [34.0]})
 

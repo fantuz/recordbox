@@ -2641,11 +2641,11 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     if let Some(activity) = activity { activity.rendered(); }
     // Decks are unlocked before the sampler and master FX, which use only the mixed signals.
     mix_sampler(out, cue, channels, rate, active_rack.as_deref_mut(), &mut wait);
-    if let Some(rack) = active_rack {
+    let master_fx_faults = if let Some(rack) = active_rack {
         crate::fx_health::RACK_HEALTH.process_bus(crate::fx::MASTER, out, |samples| {
             rack.process(crate::fx::MASTER, samples, rate);
-        });
-    }
+        })
+    } else { 0 };
     drop(rack);
     // The independent preview treats the main mix, before REC and master gain/limiter.
     // It never alters cue-only audio, editor audition, or any legacy FX slot.
@@ -2654,7 +2654,10 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     }
     crate::edit_audio::mix(out, channels, rate);
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
-    for v in out.iter_mut() { *v = finite_or_silence(*v); }
+    let master_faults = master_fx_faults + crate::fx_health::sanitize(out);
+    if master_faults != 0 {
+        MASTER_NONFINITE_SAMPLES.fetch_add(master_faults, std::sync::atomic::Ordering::Relaxed);
+    }
     // The master section (Performance mixer): measure the pre-limiter level so overload is visible.
     use std::sync::atomic::Ordering::Relaxed;
     // The recorder still gets the unmodified mix. Its old final multiply is
@@ -2676,6 +2679,9 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
     master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
 }
+
+/// Number of non-finite master-bus samples replaced before the recorder and limiter.
+pub(crate) static MASTER_NONFINITE_SAMPLES: AtomicU64 = AtomicU64::new(0);
 
 static MASTER_LIMITER: Mutex<crate::mixer::Limiter> = Mutex::new(crate::mixer::Limiter::new());
 /// The master peak limiter is in the signal path (the Performance mixer; off in Export).
