@@ -126,7 +126,8 @@ intended use before changing the model distribution policy.
 ### Standalone prolink companion
 
 Download archives may include the [prolink CLI](https://github.com/usr-ein/prolink)
-by usr-ein and contributors, licensed GPL-3.0-only. The Windows build carries a
+by usr-ein and contributors, licensed GPL-3.0-only, built from a pinned commit of
+[Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink). The Windows build carries a
 source patch disabling live commands and omitting their network dependencies. The
 companion is a separate executable, never linked to Recordbox or started automatically. It includes
 `COPYING`, the exact upstream revision, rebuild instructions and

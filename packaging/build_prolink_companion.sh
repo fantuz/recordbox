@@ -2,7 +2,7 @@
 # Build a standalone prolink CLI from a pinned revision.
 set -euo pipefail
 revision=ae895adc0a97fe2c791ed3bec0d5bcfd446b3fed
-url=https://github.com/usr-ein/prolink.git
+url=https://github.com/fantuz/prolink.git
 toolchain=1.100.0
 if [[ $# == 1 && "$1" == --print-revision ]]; then
   printf '%s\n' "$revision"
@@ -74,7 +74,8 @@ tar -czf "$output/prolink-source.tar.gz" --exclude=prolink-source/target -C "$tm
 cat > "$output/README.txt" <<EOF
 prolink CLI by usr-ein and contributors (standalone, GPL-3.0-only)
 Source revision: $revision
-Upstream: https://github.com/usr-ein/prolink
+Source fork: https://github.com/fantuz/prolink
+Original upstream: https://github.com/usr-ein/prolink
 This binary is not linked to Recordbox and is never started automatically.
 See COPYING and the licenses/notices in the corresponding source archive,
 including vendored dependencies. To rebuild after extraction:

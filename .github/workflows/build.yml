@@ -211,7 +211,7 @@ jobs:
         run: |
           revision="$(bash packaging/build_prolink_companion.sh --print-revision)"
           curl --fail --silent --show-error --location --retry 3 \
-            "https://raw.githubusercontent.com/usr-ein/prolink/$revision/Cargo.lock" -o reports/prolink.Cargo.lock
+            "https://raw.githubusercontent.com/fantuz/prolink/$revision/Cargo.lock" -o reports/prolink.Cargo.lock
           cargo audit --file reports/prolink.Cargo.lock | tee reports/prolink-audit.txt
       - name: Publish the full advisory report
         if: always()

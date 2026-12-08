@@ -34,6 +34,30 @@ index da00331..86c43f0 100644
 
  [lints]
  workspace = true
+diff --git a/crates/prolink-cli/README.md b/crates/prolink-cli/README.md
+index bd18cc9..9d650dd 100644
+--- a/crates/prolink-cli/README.md
++++ b/crates/prolink-cli/README.md
+@@ -5,3 +5,19 @@ pull a player's database, browse it, and serve a rekordbox medium to real
+ hardware.
+
+ Part of [prolink](https://github.com/usr-ein/prolink).
++
++## File-only edition
++
++Build or test this edition with the networking dependency disabled:
++
++```sh
++cargo build --locked --release -p prolink-cli --no-default-features --bin prolink-offline
++cargo test --locked -p prolink-cli --no-default-features --test offline
++```
++
++`prolink-offline pcap <capture-file>` summarizes a local pcap/pcapng.
++`prolink-offline tracks <export.pdb> --playlists` inspects a classic Device Library
++export. No network interface, administrator access or Npcap is needed. This edition
++does not discover players, fetch their files or serve media. It does not read
++rekordbox's desktop database or OneLibrary exports. The default `prolink` binary
++retains its existing live features on supported platforms.
 diff --git a/crates/prolink-cli/src/main.rs b/crates/prolink-cli/src/main.rs
 index 5290e84..035d7d6 100644
 --- a/crates/prolink-cli/src/main.rs
@@ -468,10 +492,10 @@ index 0000000..2690769
 +}
 diff --git a/crates/prolink-cli/tests/offline.rs b/crates/prolink-cli/tests/offline.rs
 new file mode 100644
-index 0000000..cf2b99b
+index 0000000..a740722
 --- /dev/null
 +++ b/crates/prolink-cli/tests/offline.rs
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,97 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +
 +//! File-only command-line smoke tests. Never opens a live LINK socket.
@@ -542,5 +566,30 @@ index 0000000..cf2b99b
 +    let invalid_pdb = invalid_pdb?;
 +    assert!(!invalid_pdb.status.success());
 +    assert!(String::from_utf8_lossy(&invalid_pdb.stderr).contains("error:"));
++    Ok(())
++}
++
++#[test]
++fn valid_empty_device_library_works_on_a_unicode_path() -> std::io::Result<()> {
++    // An empty classic Device Library with one table directory entry and no rows.
++    // Do not depend on a captured database or a DJ's personal collection.
++    let fixture = std::env::temp_dir().join(format!(
++        "prolink-offline-{}-café mix.pdb",
++        std::process::id()
++    ));
++    let mut pdb = vec![0u8; 4096];
++    pdb[4..8].copy_from_slice(&4096u32.to_le_bytes());
++    pdb[8..12].copy_from_slice(&1u32.to_le_bytes());
++    std::fs::write(&fixture, pdb)?;
++    let result = Command::new(env!("CARGO_BIN_EXE_prolink-offline"))
++        .args(["tracks", "--playlists", "--"])
++        .arg(&fixture)
++        .output();
++    std::fs::remove_file(fixture)?;
++    let result = result?;
++    let summary = String::from_utf8_lossy(&result.stderr);
++    assert!(result.status.success(), "{summary}");
++    assert!(summary.contains("0 tracks") && summary.contains("0 playlists"));
++    assert!(result.stdout.is_empty());
 +    Ok(())
 +}

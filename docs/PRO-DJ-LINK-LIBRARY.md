@@ -98,7 +98,8 @@ transplanting another application's broad compatibility claims.
 | Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
 
 The tools are separate processes, not linked into Recordbox, with no auto-start.
-Their directories include GPLv3 text, exact buildable source, vendored dependencies,
+They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
+with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,
 and, on Windows, the offline-edition source patch. Native release CI is required
 on all bundled targets; physical CDJ interoperability is not certified.
 
