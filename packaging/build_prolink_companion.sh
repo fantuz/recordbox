@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Build a standalone prolink CLI from a pinned revision.
 set -euo pipefail
-revision=ae895adc0a97fe2c791ed3bec0d5bcfd446b3fed
+revision=12b61029d65b8a6d1adc05e708979618eceaf4e5
 url=https://github.com/fantuz/prolink.git
 toolchain=1.100.0
 if [[ $# == 1 && "$1" == --print-revision ]]; then
   printf '%s\n' "$revision"
   exit
 fi
-patch="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/prolink-windows-offline.patch"
 windows=false
 if [[ "${1:-}" == --windows-offline ]]; then
   windows=true
@@ -43,15 +42,6 @@ git -C "$tmp/git" archive "$revision" -- . ':(exclude)captures' \
   if $windows; then
     export CARGO_TARGET_DIR="$(cygpath -m "$CARGO_TARGET_DIR")"
   fi
-  if $windows; then
-    # Avoid inheriting a containing Git repository and silently skipping patch paths.
-    git init -q .
-    git apply --check "$patch"
-    git apply "$patch"
-    test -f crates/prolink-cli/src/offline_main.rs
-    rm -rf -- .git
-    cp "$patch" recordbox-windows-offline.patch
-  fi
   mkdir -p .cargo
   # A movable source bundle: Cargo's generated config points to relative vendor/.
   cargo +"$toolchain" vendor --locked --versioned-dirs vendor > .cargo/config.toml
@@ -85,7 +75,7 @@ EOF
 if $windows; then
   cat >> "$output/README.txt" <<'EOF'
 
-Windows offline edition: source adaptations are in recordbox-windows-offline.patch.
+Windows offline edition: source adaptations are included in the pinned fork.
 Use prolink-offline.exe pcap or tracks on local files. This edition cannot scan
 the network or serve media.
 EOF

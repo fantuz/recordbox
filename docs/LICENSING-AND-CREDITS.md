@@ -127,8 +127,7 @@ intended use before changing the model distribution policy.
 
 Download archives may include the [prolink CLI](https://github.com/usr-ein/prolink)
 by usr-ein and contributors, licensed GPL-3.0-only, built from a pinned commit of
-[Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink). The Windows build carries a
-source patch disabling live commands and omitting their network dependencies. The
+[Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink). The fork’s Windows edition disables live commands and omits their network dependencies. The
 companion is a separate executable, never linked to Recordbox or started automatically. It includes
 `COPYING`, the exact upstream revision, rebuild instructions and
 `prolink-source.tar.gz` with corresponding source and vendored dependencies and notices.

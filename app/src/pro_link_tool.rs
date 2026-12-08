@@ -140,6 +140,8 @@ fn run_tool(
 
 #[derive(Default)]
 pub(crate) struct ToolPanel {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    share: crate::pro_link_share::SharePanel,
     interfaces: Vec<(String, String)>,
     selected: Option<String>,
     pending: Option<(Action, Receiver<io::Result<String>>)>,
@@ -147,6 +149,18 @@ pub(crate) struct ToolPanel {
 }
 
 impl ToolPanel {
+    pub(crate) fn tick(&mut self, ctx: &eframe::egui::Context) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.share.tick(ctx);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = ctx;
+    }
+
+    pub(crate) fn stop_share(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.share.stop();
+    }
+
     fn start(&mut self, action: Action, capture_path: Option<PathBuf>) {
         if self.pending.is_some() {
             return;
@@ -183,11 +197,12 @@ impl ToolPanel {
         ui.separator();
         ui.strong("PRO DJ LINK tools");
 
-        let ready = packaged_tool().is_some();
-        if !ready {
+        let Some(tool) = packaged_tool() else {
             ui.label("The standalone LINK tool is not included in this build.");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            self.share.ui(ui, None, None, false);
             return;
-        }
+        };
         let result = self
             .pending
             .as_ref()
@@ -272,6 +287,11 @@ impl ToolPanel {
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.share
+            .ui(ui, Some(&tool), self.selected.as_deref(), idle);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = tool;
         if self.pending.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }

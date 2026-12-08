@@ -95,6 +95,8 @@ mod mpl;
 mod pro_link_follow;
 mod pro_link_packet;
 mod pro_link_tool;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod pro_link_share;
 mod perf_selftest;
 mod sampler;
 mod sampler_ext;
@@ -446,8 +448,10 @@ impl eframe::App for Gui {
                 renderer::confirm_first_frame(&db::shared_data_dir(), self.renderer);
             }
         }
+        self.app.link_tool.tick(ctx);
         self.shutdown.begin(&mut self.app, ctx);
         if self.shutdown.owns_window() {
+            self.app.link_tool.stop_share();
             self.frame_stats.stop();
         }
         if self.shutdown.service(&mut self.app, ctx) {

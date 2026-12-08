@@ -100,7 +100,7 @@ transplanting another application's broad compatibility claims.
 The tools are separate processes, not linked into Recordbox, with no auto-start.
 They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
 with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,
-and, on Windows, the offline-edition source patch. Native release CI is required
+including the fork’s Windows offline edition. Native release CI is required
 on all bundled targets; physical CDJ interoperability is not certified.
 
 On Linux or macOS, start with `prolink serve --help` in the companion directory. For a hardware trial, prepare a
@@ -127,13 +127,32 @@ choose **Find network adapters**, select the wired link-local adapter, then clic
 network traffic. These controls launch the bundled CLI with fixed arguments
 outside the audio callback and never ask for elevation.
 
-**Sharing is still CLI-only on Linux/macOS.** A future Share screen should require
-one disposable export folder, an explicitly selected adapter, a preview of the
-selected files, deliberate Start, an unambiguous live indicator, and graceful Stop.
-It must not elevate Recordbox, change global port policy, or start when the app opens.
-Do not enable it until privileges, interface confinement, ejection and physical
-playback have been qualified. It would still be a virtual player's USB/SD, not
-the native computer-source role.
+On **Linux or macOS**, **Choose Device Library export…** prepares an experimental
+share from a small classic export. Use Device Sync Manager to export a test
+playlist into a new empty folder. The panel displays the folder, track count,
+playlist count, and selected Ethernet adapter before enabling **Start Sharing**.
+The separate helper is given a private temporary copy of the catalog and only
+its referenced tracks and available analysis/artwork (up to 128 tracks and 1 GiB).
+It never receives the main library folder. **Stop Sharing** requests a clean
+eject and stops the helper; if the helper stalls, it is terminated after a short
+timeout. Recordbox also stops it on exit. Don’t run sharing on a normal home,
+office, or venue network: the legacy source does not authenticate players.
+
+Start with the default compatibility mode; the separate CDJ-3000 option is
+experimental. When the tab says the helper is ready, press **LINK** on the
+player, choose the virtual player's USB source, browse, load, play and seek.
+These actions are deck-initiated; this feature does not send deck transport
+commands. If the helper cannot bind UDP 111 with its current permissions, the
+panel reports the startup failure. The GUI does not elevate the helper or
+change any system port, firewall or network settings.
+
+**Why Windows is offline-only:** upstream live code assumes Unix filesystem
+metadata and socket behavior. In particular, upstream’s Windows socket
+fallback does not enforce the selected adapter, which is unsafe for serving
+from a dual-homed DJ laptop. The Windows edition omits those network commands.
+It only opens local captures or, via the CLI, a local classic Device Library
+database. Native Windows discovery and sharing require a separately tested
+interface-binding and shutdown implementation.
 
 ### First run: find the decks before sharing anything (Linux/macOS)
 
