@@ -470,6 +470,8 @@ jobs:
         run: >-
           python packaging/native_checks.py test
           backspin_fractional_reads_and_filters_a_fast_alias
+          live_additive_fx_preserve_dry_without_flattening_intentional_cuts
+          live_depth_attenuates_then_preserves_the_delay_range
           returning_from_live_pitch_restarts_the_space_state
           time_free_effects_leave_large_delay_buffers_clean
           spiral_aux_history_rejects_nonfinite_values_before_interpolation
@@ -1109,7 +1111,7 @@ jobs:
         run: |
           rustc -vV
           $cargo = @('--manifest-path', 'app/Cargo.toml', '--locked', '--release', '--target', '${{ matrix.rust_target }}', '--features', '${{ matrix.features }}')
-          cargo test @cargo -- audio::output_error_tests:: audio::realtime_tests:: rt_guard:: midi::browser_transport_tests:: stems::provider_downloads::tests:: pro_link_tool::tests pro_link_share::tests --test-threads=1
+          cargo test @cargo -- audio::output_error_tests:: audio::realtime_tests:: rt_guard:: live_additive_fx_preserve_dry_without_flattening_intentional_cuts live_depth_attenuates_then_preserves_the_delay_range midi::browser_transport_tests:: stems::provider_downloads::tests:: pro_link_tool::tests pro_link_share::tests --test-threads=1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build @cargo --bin recordbox
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
