@@ -239,7 +239,7 @@ impl ToolPanel {
                 "Windows companion: inspect captures offline. Live CDJ discovery is not available.",
             );
         } else {
-            ui.label("Connect the CDJs and this computer to the same isolated Ethernet switch. No library is shared.");
+            ui.label("Connect the CDJs and this computer to the same isolated Ethernet switch. Finding decks does not share a library.");
             if ui
                 .add_enabled(idle, egui::Button::new("Find network adapters"))
                 .clicked()

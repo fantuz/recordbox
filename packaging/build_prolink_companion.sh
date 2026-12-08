@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a standalone prolink CLI from a pinned revision.
 set -euo pipefail
-revision=12b61029d65b8a6d1adc05e708979618eceaf4e5
+revision=11886a3f06757496b94669e7477018355c2d9cf5
 url=https://github.com/fantuz/prolink.git
 toolchain=1.100.0
 if [[ $# == 1 && "$1" == --print-revision ]]; then
