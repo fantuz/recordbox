@@ -1,4 +1,4 @@
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -64,7 +64,8 @@ class InstallerTests(unittest.TestCase):
             contents = (cwd / "setup.nsi").read_text()
             self.assertIn("RequestExecutionLevel user", contents)
             self.assertIn('SetShellVarContext current', contents)
-            self.assertIn('  File "payload/controller-profiles/mixxx/MIDI profile.csv"', contents)
+            source = Path("payload", "controller-profiles", "mixxx", "MIDI profile.csv")
+            self.assertIn(f'  File "{source}"', contents)
             self.assertNotIn("RMDir /r", contents)
             self.assertNotIn("HKLM", contents)
             self.assertNotIn("APPDATA\\Recordbox", contents.replace("LOCALAPPDATA", "LOCAL"))
@@ -84,6 +85,15 @@ class InstallerTests(unittest.TestCase):
             tested.assert_called_once()
             with self.assertRaisesRegex(build.PackageError, "already exists"):
                 self.build()
+
+    def test_compiler_source_paths_use_host_separators(self):
+        for name in ("runtime-manifest.json", "controller-profiles/mixxx/MIDI profile.csv"):
+            with self.subTest(name=name):
+                path = PurePosixPath(name)
+                self.assertEqual(build.compiler_file_source(path, PureWindowsPath),
+                                 "payload\\" + name.replace("/", "\\"))
+                self.assertEqual(build.compiler_file_source(path, PurePosixPath),
+                                 "payload/" + name)
 
     def test_payload_disallows_special_and_reserved_paths(self):
         for path in ('../settings', 'file:ads', 'foo$bar', 'foo"bar',

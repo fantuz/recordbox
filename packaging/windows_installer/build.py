@@ -52,6 +52,12 @@ def payload_paths(manifest):
     return ["runtime-manifest.json", *(row["path"] for row in manifest["files"])]
 
 
+def compiler_file_source(path, path_type=Path):
+    # The NSIS compiler reads host paths. Installation destinations below are
+    # Windows paths even when makensis itself is running on another OS.
+    return str(path_type("payload").joinpath(*path.parts))
+
+
 def stage_script(directory, bundle, manifest, version):
     files = payload_paths(manifest)
     # Copy packaged bytes as-is, including all redistribution notices.
@@ -67,7 +73,7 @@ def stage_script(directory, bundle, manifest, version):
         parent = "" if not p.parent.parts else "\\" + str(p.parent).replace("/", "\\")
         install_lines += [
             f'  SetOutPath "$INSTDIR{parent}"',
-            f'  File "payload/{name}"',
+            f'  File "{compiler_file_source(p)}"',
             '  IfErrors install_failed',
         ]
     uninstall_guard = [f'  !insertmacro CheckNoReparse "$INSTDIR\\{folder.replace("/", chr(92))}" unsafe_install'
