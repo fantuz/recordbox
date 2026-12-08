@@ -1086,10 +1086,29 @@ pub(crate) fn lagrange4(qm1: f32, q0: f32, q1: f32, q2: f32, t: f32) -> f32 {
     (qm1 * t2 + q0 * ((a - (t2 + t2)) + 2.0) - q1 * (t3 - (b + t2))) * 0.5 + -(qm1 * (t3 + b) - q2 * a) * 0.16667
 }
 
+#[inline]
+fn valid_fx_bpm(bpm: f32) -> f32 {
+    if bpm.is_finite() { bpm.clamp(20.0, 1000.0) } else { 120.0 }
+}
+
+#[inline]
+fn vinyl_echo_time(time_ms: Option<f32>, knob: f32, beat_secs: f32) -> f32 {
+    time_ms.filter(|ms| ms.is_finite()).map_or_else(
+        || vinyl_echo_beats(knob).unwrap_or(1.0) * beat_secs,
+        |ms| (ms * 0.001).clamp(0.001, 4.0),
+    )
+}
+
 /// Keeps a delay line finite (64 = +36 dB over full scale; never reached by a track).
 #[inline]
 fn guard(x: f32) -> f32 {
-    x.clamp(-64.0, 64.0)
+    finite_feedback(x).clamp(-64.0, 64.0)
+}
+
+/// Keep invalid samples out of feedback history without altering finite values.
+#[inline]
+pub(crate) fn finite_feedback(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
 }
 
 #[inline]
@@ -1767,6 +1786,7 @@ impl Slot {
 
     #[inline]
     fn push(&mut self, l: f32, r: f32) {
+        self.delay_buffers_used = true;
         let len = self.delay.len() / 2;
         // rekordbox writes the sum as it is (`DelayModule::write`); the guard far above any
         // level a track reaches only keeps a runaway line finite.
@@ -1786,10 +1806,18 @@ impl Slot {
 
     #[inline]
     fn part_put(&mut self, part: usize, l: f32, r: f32) {
+        self.delay_buffers_used = true;
         let len = self.delay.len() / 8;
         let k = (part * len + self.w % len) * 2;
         self.delay[k] = guard(l);
         self.delay[k + 1] = guard(r);
+    }
+
+    // This ring has four equal parts. The last two physical stereo frames
+    // belong to the general delay's interpolation padding, not to any part.
+    #[inline]
+    fn advance_parts(&mut self) {
+        self.w = (self.w + 1) % (self.delay.len() / 8);
     }
 
     #[inline]
@@ -1812,8 +1840,9 @@ impl Slot {
         if self.aux.is_empty() {
             return;
         }
-        self.aux[self.aux_w * 2] = l;
-        self.aux[self.aux_w * 2 + 1] = r;
+        self.delay_buffers_used = true;
+        self.aux[self.aux_w * 2] = guard(l);
+        self.aux[self.aux_w * 2 + 1] = guard(r);
         self.aux_w = (self.aux_w + 1) % len;
     }
 
@@ -1901,12 +1930,13 @@ impl Slot {
     fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
         let frames = gl.len();
         let nrb = self.roll.capacity();
+        self.delay_buffers_used = true;
         let (q, fx, rb) = (&mut self.tq, &mut self.roll, &mut self.delay[..nrb * 2]);
         let start = end - frames as i64;
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
             let e = start + (s + l) as i64;
             fx.set_block(e, l as i64);
-            let h = crate::fx_roll::Hist { buf: &ring.buf, len: ring.frames(), end: e, block: l as i64 };
+            let h = crate::fx_roll::Hist { buf: &ring.buf, len: ring.frames(), end: e, block: l as i64, written: ring.w as i64, valid: ring.valid };
             let p0 = fx.phase();
             fx.process(rb, &h, &mut gl[s..s + l], &mut gr[s..s + l]);
             let step = fx.phase_step();
@@ -1938,7 +1968,6 @@ impl Slot {
         let aux_frames = self.aux.len() / 2;
         let ring_frames = ring.frames();
         if delay_frames == 0 { return; }
-        self.delay_buffers_used = true;
         use Kind::*;
         let kind = self.kind;
         let r = rate as f32;
@@ -1968,9 +1997,9 @@ impl Slot {
                 self.fresh = false;
             }
         }
-        // A fixed TIME period uses a constant internal clock. Moving the
-        // deck's BPM must not restart or retime a free-running repeat.
-        let bpm = if p.time_ms.is_some() { 120.0 } else { bpm.clamp(20.0, 1000.0) };
+        // Fixed TIME overrides the main period; secondary beat-based
+        // times still follow the live deck tempo.
+        let bpm = valid_fx_bpm(bpm);
         let beat_secs = 60.0 / bpm;
         let (table, _, percent) = beat_table(kind);
         // The effect's time: its beat value, or (no beat control) a beat.
@@ -2039,7 +2068,7 @@ impl Slot {
         }
         // Time the delay line runs at (rekordbox: 1 ms .. 4 s; SPIRAL 10 ms .. 3.99 s).
         let echo_secs = match kind {
-            VinylBrake => vinyl_echo_beats(if multi { 0.5 } else { k2 }).unwrap_or(1.0) * beat_secs,
+            VinylBrake => vinyl_echo_time(p.time_ms, if multi { 0.5 } else { k2 }, beat_secs),
             // FX+ NOISE: half a beat (10 ms .. 4 s).
             Noise => (0.5 * beat_secs).clamp(0.010, 4.0),
             // SPIRAL UP / DOWN: rekordbox's delay law (in their own line).
@@ -2978,6 +3007,7 @@ impl Slot {
                         o = [a, b];
                     }
                     o = self.spc.bpf(o);
+                    self.delay_buffers_used = true;
                     let eo = self.rmx_echo.next(&mut self.delay, o, n);
                     mixed(o[0] + eo[0], o[1] + eo[1])
                 }
@@ -3187,6 +3217,7 @@ impl Slot {
                     // fx7b: `HelixCore` (crate::fx_helix): records the beat value, then lays
                     // the input over the loop (IN, KEEP); a new TIME plays the loop faster or
                     // slower in steps and records the new length from it.
+                    self.delay_buffers_used = true;
                     let mut y = self.hxc.frame(&mut self.delay, delay_frames / 2, [dl, dr], n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
@@ -3400,7 +3431,7 @@ impl Slot {
                         el += tl2 * fxp_lvl[i];
                         er += tr2 * fxp_lvl[i];
                     }
-                    self.w = (self.w + 1) % delay_frames;
+                    self.advance_parts();
                     (ml + el * g, mr + er * g)
                 }
                 Noise => {
@@ -3507,6 +3538,7 @@ struct Release {
     start: usize,
     gate: f32,
     held: bool,
+    seconds: f32,
 }
 
 pub(crate) struct Channel {
@@ -3520,7 +3552,7 @@ impl Channel {
     fn new() -> Channel { Self::try_new_at(BASE_RATE).expect("FX storage") }
 
     fn try_new_at(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false } })
+        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 } })
     }
 
     /// A channel that only ever runs its first slot (PAD FX).
@@ -3529,7 +3561,7 @@ impl Channel {
     }
 
     fn try_without_slots(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false } })
+        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 } })
     }
 
     fn process(&mut self, p: &UnitParams, ch: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
@@ -3551,23 +3583,34 @@ impl Channel {
         // RELEASE FX: press and hold. The time is the beat value (rekordbox: VINYL BRAKE
         // 10 ms .. 12 s, ECHO 10 ms .. 4 s, BACK SPIN's stop time, with two beats as the
         // length it spins back over).
+        let held = p.release.is_some();
         if let Some((kind, beats)) = p.release {
-            let beat_secs = 60.0 / p.bpm[ch].clamp(20.0, 1000.0);
+            let beat_secs = 60.0 / valid_fx_bpm(p.bpm[ch]);
+            let seconds = (beats * beat_secs).clamp(0.010, 12.0);
             if !self.release.held {
                 // (The history already has this buffer: the brake starts at its first frame.)
                 let start = (self.ring.w + ring_frames - frames % ring_frames) % ring_frames;
-                self.release = Release { spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true };
+                self.release = Release { spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true, seconds };
                 if kind == 0 {
                     // (`ReleaseFxVinylBrake`: DECAY TIME 10 ms .. 12 s, the brake from the press.)
-                    self.release.brake.set_decay((beats * beat_secs).clamp(0.010, 12.0) * 1000.0);
+                    self.release.brake.set_decay(seconds * 1000.0);
                     self.release.brake.start(r);
                 }
                 if kind == 2 {
-                    let secs = (beats * beat_secs).clamp(0.010, 12.0);
-                    self.release.spin.start(r, secs * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames);
+                    self.release.spin.start(r, seconds * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames);
                 }
             }
-            let secs = (beats * beat_secs).clamp(0.010, 12.0);
+            // ECHO repeats a region anchored at the press. Changing its period
+            // mid-gesture would jump the read cursor within that region.
+            if self.release.kind == 0 {
+                self.release.seconds = seconds;
+            }
+        } else {
+            self.release.held = false;
+        }
+        // Keep rendering the departing effect while its wet gain fades.
+        if held || self.release.gate > 0.0 {
+            let secs = self.release.seconds;
             let total = secs * r;
             if self.release.kind == 2 {
                 self.release.spin.begin_call();
@@ -3586,7 +3629,10 @@ impl Channel {
             let gk = 1.0 / (SMOOTH_SECS * r);
             for n in 0..frames {
                 let rel = &mut self.release;
-                rel.gate = (rel.gate + gk).min(1.0);
+                rel.gate = (rel.gate + if held { gk } else { -gk }).clamp(0.0, 1.0);
+                if !held && rel.gate == 0.0 {
+                    break;
+                }
                 let (wl, wr) = match rel.kind {
                     1 => {
                         // ECHO (`ReleaseEcho`): for one echo time after the press the track
@@ -3632,18 +3678,6 @@ impl Channel {
                 buf[n * 2] = buf[n * 2] * (1.0 - g) + wl * g;
                 buf[n * 2 + 1] = buf[n * 2 + 1] * (1.0 - g) + wr * g;
             }
-        } else {
-            self.release.held = false;
-            if self.release.gate > 0.0 {
-                // Let go: the track comes back over 3.33 ms.
-                let gk = 1.0 / (SMOOTH_SECS * r);
-                for n in 0..frames {
-                    self.release.gate = (self.release.gate - gk).max(0.0);
-                    let g = 1.0 - self.release.gate;
-                    buf[n * 2] *= g;
-                    buf[n * 2 + 1] *= g;
-                }
-            }
         }
     }
 
@@ -3657,6 +3691,8 @@ impl Channel {
 pub const MASTER: usize = 4;
 /// The sampler deck's channel index (FX assign "S").
 pub const SAMPLER: usize = 5;
+/// Preallocated stereo scratch per deck. Large callbacks run in fixed slices.
+pub(crate) const SCRATCH_SAMPLES: usize = 16_384;
 pub const CHANNELS: usize = 6;
 
 pub struct Unit {
@@ -3711,11 +3747,27 @@ struct PadChan {
     color: (u8, f32),
     /// Frames since anything was asked of it (it rests once its tails are over).
     idle: u32,
+    idle_limit: u32,
 }
 
 impl PadChan {
     fn try_new_at(rate: usize) -> Option<Self> {
-        Some(Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, ch: Channel::try_one_slot(rate)?, cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX })
+        Some(Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, ch: Channel::try_one_slot(rate)?, cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX, idle_limit: 20 * rate.min(MAX_FX_RATE) as u32 })
+    }
+
+    fn update_history_idle(&mut self, set: PadSet, rate: u32, frames: usize) {
+        self.idle_limit = 20 * rate.min(MAX_FX_RATE as u32);
+        if self.idle >= self.idle_limit && !set.rx3_input.record {
+            self.ch.ring.valid = 0;
+        }
+        if set.any() {
+            self.idle = 0;
+        } else {
+            self.idle = self.idle.saturating_add(frames as u32);
+            if self.idle >= self.idle_limit && !set.rx3_input.record {
+                self.ch.ring.valid = 0;
+            }
+        }
     }
 
     fn select_rx3(&mut self, set: PadSet, rate: u32) {
@@ -3747,6 +3799,7 @@ impl PadChan {
 pub struct Rack {
     rate_capacity: usize,
     rejected_rate: Option<usize>,
+    reduced_capacity: Option<usize>,
     expanded_bytes: usize,
     pub units: [Unit; 2],
     pub scratch: [Vec<f32>; 4],
@@ -3781,9 +3834,22 @@ pub struct Rack {
 impl Rack {
     pub fn new() -> Rack { Self::new_at(BASE_RATE) }
 
+    /// Lowest prepared capacity if at least one path could not use its requested rate.
+    pub(crate) fn limited_capacity(&self) -> Option<usize> {
+        let fallback = self.rejected_rate.filter(|rate| *rate > self.rate_capacity)
+            .map(|_| self.rate_capacity);
+        self.reduced_capacity.into_iter().chain(fallback).min()
+    }
+
+    fn note_capacity(&mut self, requested: usize, prepared: usize) {
+        if prepared < requested {
+            self.reduced_capacity = Some(self.reduced_capacity.map_or(prepared, |old| old.min(prepared)));
+        }
+    }
+
     fn new_at(rate_capacity: usize) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, expanded_bytes: 0, units: [unit(), unit()], scratch: std::array::from_fn(|_| vec![0.0; 16384]), enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch: std::array::from_fn(|_| vec![0.0; SCRATCH_SAMPLES]), enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
     }
 
     #[cfg(test)]
@@ -3809,7 +3875,7 @@ impl Rack {
     }
 
     fn pads_busy(&self) -> bool {
-        self.pads.iter().zip(&self.pad_set).any(|(p, s)| p.as_ref().is_some_and(|p| s.any() || s.rx3_input.record || p.idle < 20 * self.rate_capacity as u32))
+        self.pads.iter().zip(&self.pad_set).any(|(p, s)| p.as_ref().is_some_and(|p| s.any() || s.rx3_input.record || p.idle < p.idle_limit))
     }
 
     /// Something is assigned and switched on (or held, or still fading): the effects must run.
@@ -3856,14 +3922,10 @@ impl Rack {
             let set = self.pad_set[ch];
             if let Some(pc) = self.pads[ch].as_deref_mut() {
                 pc.select_rx3(set, rate);
-                if set.any() {
-                    pc.idle = 0;
-                } else {
-                    pc.idle = pc.idle.saturating_add((buf.len() / 2) as u32);
-                }
-                if pc.idle >= 20 * rate.min(MAX_FX_RATE as u32) && set.rx3_input.record {
+                pc.update_history_idle(set, rate, buf.len() / 2);
+                if pc.idle >= pc.idle_limit && set.rx3_input.record {
                     pc.ch.remember(buf);
-                } else if pc.idle < 20 * rate.min(MAX_FX_RATE as u32) {
+                } else if pc.idle < pc.idle_limit {
                     let bpm = self.pad_bpm[ch];
                     let step = f64::from(if bpm.is_finite() { bpm.clamp(20.0, 1000.0) } else { 120.0 }) / (60.0 * f64::from(rate.max(1)));
                     let beat = if self.pad_quantize[ch] { self.beat[ch] } else { None };
@@ -3950,6 +4012,7 @@ fn prepare_box<T>(
         *slot(live) = Some(made);
         live.expanded_bytes += charge;
         if chosen < desired_rate {
+            live.note_capacity(desired_rate, chosen);
             MutexGuard::unlocked(guard, || log_reduced_capacity("channel", desired_rate, chosen));
         }
     } else {
@@ -3981,6 +4044,7 @@ fn prepare_slot(
         if charge <= EXTRA_FX_BYTES.saturating_sub(live.expanded_bytes) {
             let old = slot(live).rev_install(kind, single, made);
             live.expanded_bytes += charge;
+            live.note_capacity(rate, chosen);
             MutexGuard::unlocked(guard, || {
                 drop(old);
                 log_reduced_capacity("effect core", rate, chosen);
@@ -4031,8 +4095,16 @@ pub fn lock_prepared_at(
             MutexGuard::unlocked(&mut guard, || drop(old));
             return MutexGuard::map(guard, rack);
         }
-        let live = guard.get_or_insert_with(|| Box::new(Rack::new()));
-        live.rejected_rate = Some(rate);
+        if guard.is_none() {
+            let fallback = MutexGuard::unlocked(&mut guard, || Box::new(Rack::new()));
+            if guard.is_none() {
+                *guard = Some(fallback);
+            } else {
+                // Another producer already installed a rack while we prepared one.
+                MutexGuard::unlocked(&mut guard, || drop(fallback));
+            }
+        }
+        rack(&mut guard).rejected_rate = Some(rate);
         // Use the current rack and do not repeatedly attempt the same high-rate rebuild.
         MutexGuard::unlocked(&mut guard, || crate::applog::try_info(format!(
             "Could not reserve FX buffers for {rate} Hz; using the existing rack"
@@ -4136,6 +4208,132 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_echo_keeps_its_wet_signal_through_the_let_go_ramp() {
+        let mut c = Channel::try_without_slots(48_000).unwrap();
+        let mut p = UnitParams::new();
+        p.bpm = [120.0; CHANNELS];
+        p.release = Some((1, 0.0625));
+        for _ in 0..24 {
+            let mut b = [0.5; 256];
+            c.remember(&b);
+            c.process(&p, 0, &mut b, 48_000, None);
+        }
+        let mut before = [0.5; 64];
+        c.remember(&before);
+        c.process(&p, 0, &mut before, 48_000, None);
+        p.release = None;
+        let mut b = [0.5; 400];
+        c.remember(&b);
+        c.process(&p, 0, &mut b, 48_000, None);
+        assert!((b[0] - before[62]).abs() < 0.01);
+        assert_eq!(b[398], 0.5);
+        assert_eq!(c.release.gate, 0.0);
+    }
+
+    #[test]
+    fn release_echo_keeps_press_time_when_tempo_changes_mid_repeat() {
+        fn render(change_tempo: bool, block: usize) -> Vec<f32> {
+            let rate = 48_000;
+            let mut c = Channel::try_without_slots(rate).unwrap();
+            let mut p = UnitParams::new();
+            p.bpm = [120.0; CHANNELS];
+            p.release = Some((1, 0.125));
+            let mut result = Vec::new();
+            for first in (0..9600).step_by(block) {
+                if change_tempo && first >= 4800 {
+                    p.bpm[0] = 80.0;
+                }
+                let mut samples: Vec<f32> = (first..first + block)
+                    .flat_map(|n| {
+                        let x = (n % 257) as f32 / 1024.0;
+                        [x, -x]
+                    })
+                    .collect();
+                c.remember(&samples);
+                c.process(&p, 0, &mut samples, rate as u32, None);
+                result.extend(samples);
+            }
+            result
+        }
+        let held = render(false, 120);
+        assert_eq!(held, render(true, 120));
+        assert_eq!(held, render(true, 240));
+    }
+
+    #[test]
+    fn pad_history_expires_without_clearing_or_replaying_old_samples() {
+        let mut p = PadChan::try_new_at(BASE_RATE).unwrap();
+        p.idle = 20 * 96_000 - 2;
+        p.ch.ring.buf[0] = 0.75;
+        p.update_history_idle(PadSet::NONE, 96_000, 2);
+        assert_eq!(p.ch.ring.valid, 0);
+        assert_eq!(p.ch.ring.buf[0], 0.75);
+        assert_eq!(p.idle, p.idle_limit);
+        p.ch.remember(&[0.25, -0.25]);
+        assert_eq!(p.ch.ring.valid, 1);
+    }
+
+    #[test]
+    fn fixed_vinyl_brake_time_overrides_the_default_period() {
+        assert_eq!(valid_fx_bpm(f32::NAN), 120.0);
+        assert_eq!(60.0 / valid_fx_bpm(90.0), 2.0 / 3.0);
+        assert!((vinyl_echo_time(Some(250.0), 1.0, 2.0 / 3.0) - 0.25).abs() < 1e-6);
+        assert!((vinyl_echo_time(None, 1.0, 0.5) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn four_part_delay_keeps_exact_repeat_offsets_across_nine_seconds() {
+        let mut slot = Slot::new();
+        let part_len = slot.delay.len() / 8;
+        let offsets = [127, 1003, 5909, part_len - 2];
+        for frame in 0..9 * part_len {
+            for (part, delay) in offsets.into_iter().enumerate() {
+                let expected = if frame >= delay {
+                    ((frame - delay) % 997) as f32 / 1000.0
+                } else { 0.0 };
+                assert_eq!(slot.part_tap(part, delay as f32, 0), expected, "frame {frame}, part {part}");
+                slot.part_put(part, (frame % 997) as f32 / 1000.0, 0.0);
+            }
+            slot.advance_parts();
+        }
+    }
+
+    #[test]
+    fn time_free_effects_leave_large_delay_buffers_clean() {
+        let mut slot = Slot::new();
+        let ring = Ring::new();
+        let mut params = SlotParams::new(Kind::Trans);
+        params.on = true;
+        let mut audio = [0.25; 512];
+        slot.process(&params, 120.0, &mut audio, 48_000, &ring, None, true);
+        assert!(!slot.delay_buffers_used);
+        slot.push(0.5, -0.25);
+        assert!(slot.delay_buffers_used);
+        slot.clear();
+        assert!(slot.delay.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn spiral_aux_history_rejects_nonfinite_values_before_interpolation() {
+        let mut slot = Slot::new();
+        slot.aux = vec![0.0; 32];
+        slot.aux_push(f32::NAN, f32::INFINITY);
+        slot.aux_push(0.25, -0.5);
+        assert_eq!(slot.aux_tap(1.5, 0), 0.125);
+        assert_eq!(slot.aux_tap(1.5, 1), -0.25);
+    }
+
+    #[test]
+    fn delay_write_guard_keeps_finite_values_and_silences_invalid_samples() {
+        for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(guard(x), 0.0);
+        }
+        assert_eq!(guard(-0.25), -0.25);
+        assert_eq!(guard(1000.0), 64.0);
+    }
+
 
     #[test]
     fn idle_slot_changes_preserve_the_same_samples_and_tails_as_eager_delay_resets() {
@@ -5778,6 +5976,7 @@ mod tests {
         }).unwrap();
         let live = rack(&mut guard);
         assert_eq!(live.expanded_bytes, 0);
+        assert_eq!(live.limited_capacity(), Some(BASE_RATE));
         assert_eq!(live.master_rel.as_ref().unwrap().ring.frames(), 15 * BASE_RATE);
     }
 

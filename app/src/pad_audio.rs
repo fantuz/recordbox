@@ -76,6 +76,35 @@ impl SlicerAudio {
         }
     }
 
+    /// Output frames until the next jump `position` will make, when playing forward at `adv`
+    /// source frames per output frame: lets the deck fade out before the join, as it does
+    /// before a loop's wrap.
+    pub fn frames_to_jump(&self, pos: f64, adv: f64) -> Option<f64> {
+        if !self.on || adv <= 0.0 {
+            return None;
+        }
+        let mut next: Option<f64> = None;
+        let mut take = |d: f64| {
+            if d >= 0.0 {
+                next = Some(next.map_or(d, |n| n.min(d)));
+            }
+        };
+        if let Some((at, _, _)) = self.pending {
+            take((at - pos) / adv);
+        }
+        if let (Some(at), Some(bg)) = (self.ret_at, self.bg) {
+            take((at - bg) / adv);
+        }
+        if let Some((a, b)) = self.roll {
+            if b > a {
+                take((b - pos) / adv);
+            }
+        } else if self.loop_mode && self.pending.is_none() && self.b[8] - self.b[0] > 1.0 {
+            take((self.b[8] - pos) / adv);
+        }
+        next
+    }
+
     /// A roll is sounding or waiting.
     pub fn rolling(&self) -> bool {
         self.roll.is_some() || self.pending.is_some()
@@ -114,6 +143,8 @@ pub struct CensorAudio {
     pub regions: Arc<Vec<CensorSpan>>,
     /// The region the effect is running in (index into `regions`), for the interface.
     pub active: Option<usize>,
+    /// The region whose effect is still fading out after the deck left it.
+    last: Option<usize>,
     /// Stereo ring of the deck's sound; None until the interface hands one over (`arm`).
     ring: Option<Box<[f32]>>,
     /// Next frame to write, and frames written so far (up to the ring's length).
@@ -132,17 +163,32 @@ pub struct CensorAudio {
 
 impl Default for CensorAudio {
     fn default() -> CensorAudio {
-        CensorAudio { on: false, kind: 0, regions: Arc::new(Vec::new()), active: None, ring: None, w: 0, filled: 0, k: 0, entry: 0, brake_pos: 0.0, brake_speed: 1.0, gate: 0.0, mix: 0.0 }
+        CensorAudio { on: false, kind: 0, regions: Arc::new(Vec::new()), active: None, last: None, ring: None, w: 0, filled: 0, k: 0, entry: 0, brake_pos: 0.0, brake_speed: 1.0, gate: 0.0, mix: 0.0 }
     }
 }
 
 impl CensorAudio {
-    /// Give the censor its buffer (called by the interface, which allocates it).
-    pub fn arm(&mut self) {
-        if self.ring.is_none() {
-            self.ring = Some(vec![0.0f32; RING_FRAMES * 2].into_boxed_slice());
+    /// A buffer for `arm_with`, allocated and written once by the caller before it takes the
+    /// deck lock, so neither the allocation nor its first-touch page faults happen while the
+    /// audio thread may be waiting on that lock. None if the memory is not available.
+    pub fn new_ring() -> Option<Box<[f32]>> {
+        crate::fx::try_fx_buffer(RING_FRAMES * 2).map(Vec::into_boxed_slice)
+    }
+
+    /// Give the censor its buffer, unless it has one already.
+    pub fn arm_with(&mut self, ring: Box<[f32]>) {
+        if self.ring.is_none() && ring.len() == RING_FRAMES * 2 {
+            self.ring = Some(ring);
             self.w = 0;
             self.filled = 0;
+        }
+    }
+
+    /// Give the censor its buffer (tests and tools that hold no lock the audio thread needs).
+    #[cfg(test)]
+    pub fn arm(&mut self) {
+        if let Some(ring) = Self::new_ring() {
+            self.arm_with(ring);
         }
     }
 
@@ -176,6 +222,7 @@ impl CensorAudio {
             Some(i) => {
                 if self.active != Some(i) {
                     self.active = Some(i);
+                    self.last = Some(i);
                     self.k = 0;
                     self.entry = self.w;
                     self.brake_pos = 0.0;
@@ -190,15 +237,29 @@ impl CensorAudio {
             }
         }
         let (dl, dr) = (*l, *r);
-        let Some(i) = self.active else {
+        // After leaving a region the effect keeps running while `mix` fades it out over
+        // `EDGE_SECS`, so the track comes back as a crossfade, not a step.
+        let fading = self.active.is_none() && self.mix > 0.0;
+        let region = self.active.or(if fading { self.last } else { None });
+        let Some(span) = region.and_then(|i| self.regions.get(i)).map(|x| x.beat_secs) else {
             // Outside a region: remember the sound, pass it on.
+            self.last = None;
+            self.mix = 0.0;
             ring[self.w * 2] = dl;
             ring[self.w * 2 + 1] = dr;
             self.w = (self.w + 1) % n;
             self.filled = (self.filled + 1).min(n);
             return;
         };
-        let beat = (self.regions[i].beat_secs.max(0.001) * rate as f32) as usize;
+        if fading && self.kind != 3 {
+            // REV ROLL, TRANS and ECHO read only what came before the region, so the track
+            // can be remembered again from here. (V.BRAKE keeps its own region sound.)
+            ring[self.w * 2] = dl;
+            ring[self.w * 2 + 1] = dr;
+            self.w = (self.w + 1) % n;
+            self.filled = (self.filled + 1).min(n);
+        }
+        let beat = (span.max(0.001) * rate as f32) as usize;
         let k = self.k;
         let at = |ring: &[f32], idx: usize| (ring[(idx % n) * 2], ring[(idx % n) * 2 + 1]);
         let (wl, wr) = match self.kind {
@@ -272,12 +333,16 @@ pub struct DeckPads {
 }
 
 impl DeckPads {
-    /// Before a frame is read: the slicer's jumps.
+    /// Before a frame is read: the slicer's jumps. True when the position jumped, so the
+    /// caller can de-click the join as it does a loop's wrap.
     #[inline]
-    pub fn position(&mut self, pos: &mut f64, adv: f64) {
-        if self.slicer.on {
-            self.slicer.position(pos, adv);
+    pub fn position(&mut self, pos: &mut f64, adv: f64) -> bool {
+        if !self.slicer.on {
+            return false;
         }
+        let before = *pos;
+        self.slicer.position(pos, adv);
+        *pos != before
     }
 
     /// The frame that was read at `pos`: the censor's effect.
@@ -314,6 +379,33 @@ mod tests {
 
     fn domain(start: f64, unit: f64) -> [f64; 9] {
         std::array::from_fn(|k| start + k as f64 * unit)
+    }
+
+    #[test]
+    fn slicer_jumps_are_declicked_like_loop_wraps() {
+        // With de-clicking on (as the app always runs), the deck dips through each SLICER
+        // jump as it does through a loop's wrap, instead of splicing two places in one sample.
+        // (The deck's resampler shifts what is heard by a few frames, hence the windows.)
+        let mut s = deck(60000);
+        s.smooth = true;
+        s.pads.slicer = SlicerAudio { on: true, b: domain(4000.0, 1000.0), ..Default::default() };
+        run(&mut s, 5500);
+        s.pads.slicer.bg = Some(s.pos);
+        s.pads.slicer.pending = Some((5600.0, 9000.0, 9250.0));
+        let out = run(&mut s, 600);
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        // The deck fades out before the jump to frame 9000 and back in after it (over
+        // crate::deck::FADE_N frames each way), instead of splicing 0.056 to 0.090 at once.
+        let quiet = |a: usize, b: usize| left[a..b].iter().fold(f32::MAX, |m, x| m.min(x.abs()));
+        assert!(quiet(90, 170) < 1e-3, "no dip at the jump");
+        let worst = left[50..250].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 0.01, "a step of {worst} at the jump");
+        // Then the section plays at full level (frames 9000 .. 9250).
+        assert!(left[220] > 0.09 && left[220] < 0.0925, "{}", left[220]);
+        // Each roll wrap, 250 frames later, is de-clicked too.
+        assert!(quiet(320, 420) < 1e-3, "no dip at the roll's wrap");
+        let worst = left[250..550].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 0.01, "a step of {worst} at the wrap");
     }
 
     #[test]
@@ -416,6 +508,25 @@ mod tests {
         s.pads.censor.on = false;
         let out = run(&mut s, 11000);
         assert!((out[2 * 10500] - 0.105).abs() < 1e-5);
+    }
+
+    #[test]
+    fn censor_fades_out_when_the_deck_leaves_a_region() {
+        // ECHO cuts the track inside the region; leaving it used to jump from the quiet
+        // repeat straight back to the track in one sample. Now the track crossfades back in
+        // over 3.33 ms (147 frames at 44.1 kHz).
+        for kind in [0u8, 1, 2, 3] {
+            let mut s = censor_deck(kind, 10000.0, 14410.0, 0.01);
+            run(&mut s, 10000);
+            let mut out = run(&mut s, 4410);
+            out.extend(run(&mut s, 400));
+            let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+            let worst = left[4400..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 0.005, "kind {kind}: a step of {worst} when leaving the region");
+            // The fade has finished and the track plays untouched.
+            assert!(s.pads.censor.active.is_none());
+            assert!((left[4410 + 399] - 0.14809).abs() < 1e-5, "kind {kind}: {}", left[4410 + 399]);
+        }
     }
 
     #[test]

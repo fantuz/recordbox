@@ -154,6 +154,7 @@ pub(crate) fn status() -> Status {
 pub(crate) enum Route {
     Ready,
     LegacyRackBusy,
+    RackUnobserved,
     Bypassed,
 }
 
@@ -161,8 +162,10 @@ impl Route {
     /// The legacy rack has no public per-slot insertion point. Do not double
     /// process, reorder its effects, or assume it is quiet after a failed lock.
     pub(crate) fn select(stereo: bool, rack_observed: bool, legacy_active: bool, safety_bypass: bool) -> Self {
-        if !stereo || !rack_observed || safety_bypass {
+        if !stereo || safety_bypass {
             Self::Bypassed
+        } else if !rack_observed {
+            Self::RackUnobserved
         } else if legacy_active {
             Self::LegacyRackBusy
         } else {
@@ -177,6 +180,7 @@ pub(crate) struct MasterDelay {
     preparation_done: bool,
     mix: f32,
     feedback: f32,
+    paused_once: bool,
     rate: u32,
 }
 
@@ -186,26 +190,27 @@ impl MasterDelay {
     pub(crate) fn for_stream(rate: u32) -> Self {
         let (tx, rx) = crossbeam_channel::bounded(1);
         *PREPARATION.lock() = Some((rate, tx));
-        Self { core: None, prepared: Some(rx), preparation_done: false, mix: 0.0, feedback: 0.0, rate }
+        Self { core: None, prepared: Some(rx), preparation_done: false, mix: 0.0, feedback: 0.0, paused_once: false, rate }
     }
 
     #[cfg(test)]
     fn new(rate: u32) -> Self {
-        Self { core: SafetyDelay::new(rate, rate), prepared: None, preparation_done: true, mix: 0.0, feedback: 0.0, rate }
+        Self { core: SafetyDelay::new(rate, rate), prepared: None, preparation_done: true, mix: 0.0, feedback: 0.0, paused_once: false, rate }
     }
 
     pub(crate) fn wants_route(&self) -> bool {
-        REQUEST.load(Relaxed) & (1 << 48) != 0 || self.mix != 0.0
+        REQUEST.load(Relaxed) & (1 << 48) != 0 || self.mix != 0.0 || self.paused_once
     }
 
     fn clear(&mut self) {
-        if self.mix != 0.0 || self.feedback != 0.0 {
+        if self.mix != 0.0 || self.feedback != 0.0 || self.paused_once {
             if let Some(c) = &mut self.core {
                 c.clear();
             }
         }
         self.mix = 0.0;
         self.feedback = 0.0;
+        self.paused_once = false;
     }
 
     pub(crate) fn apply(&mut self, route: Route, rate: u32, buf: &mut [f32]) {
@@ -219,6 +224,16 @@ impl MasterDelay {
     }
 
     fn process(&mut self, p: Snapshot, performance: bool, route: Route, rate: u32, buf: &mut [f32]) -> Status {
+        // A missed mixer lock cannot run the delay safely. Pause one period,
+        // then fade in on the next safe period. Longer gaps discard the tail.
+        if performance && p.active && p.mix_pct > 0 && rate == self.rate
+            && buf.len().is_multiple_of(2) && route == Route::RackUnobserved
+            && !self.paused_once && self.mix > 0.0
+        {
+            self.paused_once = true;
+            self.mix = 0.0;
+            return Status::Bypassed;
+        }
         if !performance || route != Route::Ready || rate != self.rate || !buf.len().is_multiple_of(2) {
             self.clear();
             return if !p.active {
@@ -234,6 +249,7 @@ impl MasterDelay {
             self.clear();
             return if p.active { Status::Active } else { Status::Off };
         }
+        self.paused_once = false;
         if !self.preparation_done {
             if let Some(rx) = &self.prepared {
                 match rx.try_recv() {
@@ -262,7 +278,7 @@ impl MasterDelay {
             let wet = c.process(dry, self.feedback);
             for i in 0..2 {
                 let dry = if dry[i].is_finite() { dry[i] } else { 0.0 };
-                pair[i] = if self.mix == 1.0 { wet[i] } else { dry * (1.0 - self.mix) + wet[i] * self.mix };
+                pair[i] = dry + wet[i] * self.mix;
             }
         }
         if p.active { Status::Active } else { Status::Off }
@@ -312,7 +328,7 @@ mod tests {
             d.process(s, performance, route, rate, &mut actual);
             assert_eq!(actual.map(f32::to_bits), dry.map(f32::to_bits));
         }
-        assert_eq!(Route::select(true, false, false, false), Route::Bypassed);
+        assert_eq!(Route::select(true, false, false, false), Route::RackUnobserved);
         assert_eq!(Route::select(false, true, false, false), Route::Bypassed);
         assert_eq!(Route::select(true, true, false, true), Route::Bypassed);
         assert_eq!(Route::select(true, true, true, false), Route::LegacyRackBusy);
@@ -333,11 +349,37 @@ mod tests {
                 d.process(p(true, 50, 40), true, Route::Ready, r, b);
             }
             let frame = |i: usize| &out[i * 2..i * 2 + 2];
-            assert_eq!(frame(start), &[0.25, -0.125]);
+            assert_eq!(frame(start), &[0.5, -0.25]);
             assert_eq!(frame(start + len - 1), &[0., 0.]);
             assert_eq!(frame(start + len), &[0.25, -0.125]);
             assert_eq!(frame(start + 2 * len), &[0.1, -0.05]);
         }
+    }
+
+    #[test]
+    fn a_single_missed_rack_lock_preserves_the_tail_and_passes_dry() {
+        let mut d = MasterDelay::new(48_000);
+        let p = p(true, 50, 0);
+        let mut input = vec![0.; 48_000];
+        input[1000] = 0.5;
+        d.process(p, true, Route::Ready, 48_000, &mut input[..2000]);
+        let mut dry = [0.125; 16];
+        d.process(p, true, Route::RackUnobserved, 48_000, &mut dry);
+        assert_eq!(dry, [0.125; 16]);
+        d.process(p, true, Route::Ready, 48_000, &mut input[2000..]);
+        assert_eq!(input[25_000], 0.25);
+    }
+
+    #[test]
+    fn disabling_during_single_period_pause_discards_zero_feedback_history() {
+        let mut d = MasterDelay::new(48_000);
+        let mut x = vec![0.; 48_000];
+        x[1000] = 0.5;
+        d.process(p(true, 50, 0), true, Route::Ready, 48_000, &mut x[..2000]);
+        d.process(p(true, 50, 0), true, Route::RackUnobserved, 48_000, &mut []);
+        d.process(p(false, 50, 0), true, Route::Ready, 48_000, &mut []);
+        d.process(p(true, 50, 0), true, Route::Ready, 48_000, &mut x[2000..]);
+        assert!(x[2000..].iter().all(|sample| *sample == 0.0));
     }
 
     #[test]

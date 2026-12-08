@@ -51,6 +51,11 @@ pub struct SpiralCore {
     og: GainSm,
 }
 
+#[inline]
+fn stereo_level(left: f32, right: f32) -> f32 {
+    (left.abs() + right.abs()) * 0.5
+}
+
 impl SpiralCore {
     pub fn new(rate: f32, mode: u8, pitch: bool) -> SpiralCore {
         let mut s = SpiralCore { rate: 0.0, mode, pitch, pk: 0.0, thr: 0.0, avg: 0.0, avg_n: 0, quiet: 0, sm: 0.0, blk_max: 0.0, fresh: true, c: [[0.0; 5]; 5], z: [[[0.0; 2]; 2]; 5], og: GainSm::new(1.0) };
@@ -134,7 +139,7 @@ impl SpiralCore {
         if self.mode == 0 {
             let mut pk = self.pk;
             for (l, r) in input.take(n) {
-                pk = pk.max(((l + r) * 0.5).abs());
+                pk = pk.max(stereo_level(l, r));
             }
             self.pk = pk;
             self.thr = pk * 0.6;
@@ -155,7 +160,7 @@ impl SpiralCore {
             while left > piece {
                 for _ in 0..piece {
                     let (l, r) = it.next().unwrap_or((0.0, 0.0));
-                    pk = pk.max(((l + r) * 0.5).abs());
+                    pk = pk.max(stereo_level(l, r));
                     self.sm = (pk + self.sm * wm1) * inv;
                     if self.thr < self.sm {
                         self.thr = self.sm;
@@ -166,7 +171,7 @@ impl SpiralCore {
         }
         for _ in 0..left.max(0) {
             let (l, r) = it.next().unwrap_or((0.0, 0.0));
-            pk = pk.max(((l + r) * 0.5).abs());
+            pk = pk.max(stereo_level(l, r));
         }
         self.pk = pk;
     }
@@ -197,7 +202,7 @@ impl SpiralCore {
     pub fn out(&mut self, d: [f32; 2]) -> [f32; 2] {
         let g = self.og.next();
         let y = [bq(&self.c[3], &mut self.z[3][0], d[0]) * g, bq(&self.c[3], &mut self.z[3][1], d[1]) * g];
-        let m = ((y[0] + y[1]) * 0.5).abs();
+        let m = stereo_level(y[0], y[1]);
         let quiet_at = if self.mode != 0 { self.thr * 0.001 } else { 0.001 };
         if m < quiet_at {
             self.quiet = self.quiet.saturating_add(1);
@@ -363,6 +368,14 @@ impl FourEcho {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spiral_level_does_not_cancel_antiphase_stereo() {
+        assert_eq!(stereo_level(0.5, -0.5), stereo_level(0.5, 0.5));
+        assert_eq!(stereo_level(0.5, 0.0), 0.25);
+        assert_eq!(stereo_level(0.0, 0.0), 0.0);
+    }
+
 
     /// Mode 0 clips the loop at 0.6 of the input's peak; the loop is low- and high-passed
     /// and multiplied by the feedback; the output gain moves over 2 s.

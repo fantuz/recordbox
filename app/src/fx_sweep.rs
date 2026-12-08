@@ -208,9 +208,9 @@ impl BeatFilter {
 
     /// One frame of `LFOFilterCore::processEffect` 0x1029d6688 and the gate: `x` in, the gated
     /// filter out. `tab`: the core's coefficient tables for its type and rate (main, resonance
-    /// b0 over 129 steps), `rate` the rate as an integer.
+    /// b0 over 129 steps) calculated for the actual output rate.
     #[inline]
-    pub fn frame(&mut self, x: [f32; 2], tab: &[[f32; 129]; 2], rate: u32) -> [f32; 2] {
+    pub fn frame(&mut self, x: [f32; 2], tab: &[[f32; 129]; 2], _rate: u32) -> [f32; 2] {
         let mut o = [0.0f32; 2];
         let hp = self.hp;
         for c in 0..2 {
@@ -230,37 +230,18 @@ impl BeatFilter {
             // First-order sections from their b0: low-pass b1 = b0, a1 = 2 b0 - 1; high-pass
             // b1 = -b0, a1 = 1 - 2 b0. The resonance path is the other type.
             let (m1, ma, r1, ra) = if hp { (-mb, 1.0 - 2.0 * mb, rb, 2.0 * rb - 1.0) } else { (mb, 2.0 * mb - 1.0, -rb, 1.0 - 2.0 * rb) };
-            // `calcResonanceGain` 0x1029d6b94: the smoothed resonance; the low-pass takes it
-            // away at the bottom of the sweep (44.1 / 48 kHz: none under 0.1, a cubic up to 0.2;
-            // 96 kHz: 1 - 0.095 (1 - 4t)^24 under 0.25).
+            // Use the same low-pass resonance law at every device rate.
+            // The coefficient table remains sample-rate-specific.
             let mut rg = self.reso[c].take();
             if !hp {
-                rg *= match rate {
-                    44100 | 48000 => {
-                        if t < 0.1 {
-                            0.0001
-                        } else if t < 0.2 {
-                            let u = t * -10.0 + 2.0;
-                            ((u * u) * (-0.9999 * u) + 1.0).min(1.0).max(0.0001)
-                        } else {
-                            1.0
-                        }
-                    }
-                    96000 => {
-                        if t < 0.25 {
-                            let u = (1.0 - t * 4.0) - (t * 4.0) * (1.0 - t * 4.0);
-                            let s = (u * u) * (u * u);
-                            (s * s) * (-0.095 * s) + 1.0
-                        } else {
-                            1.0
-                        }
-                    }
-                    _ => 1.0,
-                };
+                if t < 0.1 {
+                    rg *= 0.0001;
+                } else if t < 0.2 {
+                    let u = 2.0 - t * 10.0;
+                    rg *= (1.0 - 0.9999 * u * u * u).clamp(0.0001, 1.0);
+                }
             }
-            // The resonance path's level: 0.8 for the high-pass, 0.4 for the low-pass at 44.1 /
-            // 48 kHz, 0.8 at 96 kHz, none at other rates.
-            let a7 = if hp { 0.8 } else { match rate { 44100 | 48000 => 0.4, 96000 => 0.8, _ => 0.0 } };
+            let a7 = if hp { 0.8 } else { 0.4 };
             // `processFilter` 0x1029d6ec0.
             let s = &mut self.z[c];
             let y0 = x[c] + rg * s[6];
@@ -630,6 +611,28 @@ impl BeatPhaser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_pass_resonance_changes_the_render_at_all_device_rates() {
+        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            let mut wet = BeatFilter::new(rate as f32);
+            let mut dry = wet;
+            wet.make_selected(&FilterPar::multi(0.8));
+            dry.make_selected(&FilterPar::multi(0.0));
+            wet.begin();
+            dry.begin();
+            let tab = crate::fx::lfo_filter_tables(false, rate);
+            let mut delta = 0.0;
+            for i in 0..rate / 25 {
+                let x = [0.1 * (i as f32 * 1_000.0 * std::f32::consts::TAU / rate as f32).sin(); 2];
+                let a = wet.frame(x, &tab, rate)[0];
+                let b = dry.frame(x, &tab, rate)[0];
+                assert!(a.is_finite() && b.is_finite());
+                delta += (a - b).abs();
+            }
+            assert!(delta > 0.001, "{rate}: {delta}");
+        }
+    }
 
     #[test]
     fn filter_single_lfo_amp_adds_a_second_triangle_to_one_side() {

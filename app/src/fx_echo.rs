@@ -726,6 +726,32 @@ impl DelayPan {
 mod tests {
     use super::*;
 
+    #[test]
+    fn echo_ignores_nonfinite_input_and_keeps_repeating_valid_audio() {
+        let mut clean = EchoCore::new();
+        let mut mixed = EchoCore::new();
+        for e in [&mut clean, &mut mixed] {
+            e.setup(48000.0);
+            e.reset([10.0, 12.0], [0.5, 0.4]);
+            e.call(4096);
+        }
+        let mut signal_repeated = false;
+        for i in 0..4096 {
+            let valid = if i == 960 { 0.5 } else { 0.0 };
+            let input = match i {
+                4 => f32::NAN,
+                17 => f32::INFINITY,
+                31 => f32::NEG_INFINITY,
+                _ => valid,
+            };
+            let expected = clean.next(valid, valid);
+            let actual = mixed.next(input, input);
+            assert_eq!(actual, expected, "frame {i}");
+            signal_repeated |= actual.0.abs() > 0.001;
+        }
+        assert!(signal_repeated);
+    }
+
     /// `EchoCore`: whole frames of the delay; the read gate opens over 3.3333 ms once the line
     /// holds the delay; the feedback rises from 0 over 3.3333 ms (160 frames at 48 kHz).
     #[test]

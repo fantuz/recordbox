@@ -277,6 +277,7 @@ pub struct FxExtra {
     pub pending: Option<std::time::Instant>,
     logged_beat_fx: [Option<BeatFxLogState>; 2],
     independent_delay: crate::live_delay::Controls,
+    limited_fx_capacity: Option<usize>,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
     pub cfx_bypassed: bool,
@@ -292,7 +293,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -573,6 +574,7 @@ pub fn sync(app: &mut App) {
     let merge = perf && app.prefs.fx.mfx.enabled;
     if !on && !merge && !pad_wanted.iter().any(|w| *w) {
         if let Some(mut g) = fx::RACK.try_lock() {
+            app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.limited_capacity());
             if let Some(r) = g.as_mut() {
                 r.enabled = false;
                 r.pad_set = [fx::PadSet::NONE; 4];
@@ -609,6 +611,7 @@ pub fn sync(app: &mut App) {
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
         let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, panel && master_release || release.is_some(), merge, app.player.device_rate);
+        app.px.fxx.limited_fx_capacity = rack.limited_capacity();
         rack.performance = perf;
         rack.enabled = on;
         rack.master_cfx_set = master_cfx;
@@ -1348,11 +1351,19 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             kit::note(ui, "Reset recreates the FX rack and clears its live tails. Your routing and settings are kept.");
             if ui.button("Reset FX rack").clicked() {
                 if reset_faulted_rack() {
+                    app.px.fxx.limited_fx_capacity = None;
                     app.toast("FX rack reset. Any interrupted FX tails were cleared.");
                 } else {
                     app.toast_err("FX rack is busy. Please try resetting again.");
                 }
             }
+        });
+    }
+    if let Some(rate) = app.px.fxx.limited_fx_capacity {
+        kit::card(ui, "FX buffer capacity", |ui| {
+            kit::note(ui, &format!(
+                "Some FX buffers were prepared for {rate} Hz to fit memory limits. Long effect times may be shorter; your audio device sample rate has not changed."
+            ));
         });
     }
     kit::card(ui, "Beat FX intensity limit", |ui| {
@@ -1378,14 +1389,14 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             if delay.timing == Timing::Fixed {
                 ui.add(egui::Slider::new(&mut delay.time_ms, Controls::TIME_RANGE).text("Time").suffix(" ms"));
             }
-            ui.add(egui::Slider::new(&mut delay.mix_pct, 0..=100).text("Wet mix").suffix("%"));
+            ui.add(egui::Slider::new(&mut delay.mix_pct, 0..=100).text("Wet amount").suffix("%"));
             ui.add(egui::Slider::new(&mut delay.feedback_pct, Controls::FEEDBACK_RANGE).text("Feedback").suffix("%"));
         });
         if !performance {
             kit::note(ui, "Available in Performance mode only.");
         } else if delay.enabled {
             kit::note(ui, match crate::live_delay::status() {
-                Status::Active => "Ready on the master mix. Deck CUE is unchanged.",
+                Status::Active => "Echo is added to the dry master mix. Deck CUE is unchanged.",
                 Status::LegacyRackBusy => "Bypassed while the existing rack is in use. Clear FX assignments or let existing effects finish.",
                 Status::Bypassed => "Bypassed while the audio route is unavailable or FX safety is active.",
                 Status::Unavailable => "Delay storage is unavailable for this output stream; dry audio is unchanged.",

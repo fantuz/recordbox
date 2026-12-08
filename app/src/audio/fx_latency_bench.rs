@@ -113,3 +113,39 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
         us(period), us(durations[(SAMPLES - 1) / 2]), us(durations[(99 * SAMPLES).div_ceil(100) - 1]), us(durations[SAMPLES - 1]));
     digest
 }
+
+
+#[test]
+#[ignore = "uses the global FX rack; run with --test-threads=1"]
+fn oversized_stereo_callback_uses_fixed_fx_scratch_without_allocating() {
+    let prior = RACK.lock().take();
+    let state = Arc::new(Mutex::new(PlayState {
+        audio: Some(Arc::new(Decoded {
+            sr: RATE,
+            samples: vec![0.125; crate::fx::SCRATCH_SAMPLES * 3],
+            raw_frames: crate::fx::SCRATCH_SAMPLES * 3 / 2,
+            damaged: 0,
+            truncated: false,
+        })),
+        playing: true,
+        volume: 1.0,
+        gain: 1.0,
+        ..Default::default()
+    }));
+    let mut rack = Box::new(Rack::new());
+    rack.enabled = true;
+    rack.units[0].params.assign[0] = true;
+    assert!(rack.active());
+    *RACK.lock() = Some(rack);
+    let mut out = vec![0.0; crate::fx::SCRATCH_SAMPLES + 128];
+    let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+        render(std::slice::from_ref(&state), &mut out, 2, RATE);
+    });
+    let scratch = RACK.lock().as_ref().unwrap().scratch[0].len();
+    *RACK.lock() = prior;
+    assert_eq!(heap, 0);
+    assert_eq!(scratch, crate::fx::SCRATCH_SAMPLES);
+    assert_eq!(state.lock().pos, (out.len() / 2) as f64);
+    assert!(out.iter().all(|&x| x.is_finite()));
+    assert!(out[crate::fx::SCRATCH_SAMPLES..].iter().any(|&x| x.abs() > 0.001));
+}
