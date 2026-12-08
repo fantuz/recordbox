@@ -2,9 +2,9 @@
 cask "recordbox-app" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "0.10.8"
-  sha256 arm:   "1656948b050e23a140bee3b4c1042a7ad7f7bf4a53aca8d0326a96ea51443017",
-         intel: "1609d21e2cfc0840fd7a30f501f51fd2109f70c23fc17e8b552d830a1a7985bc"
+  version "0.10.9"
+  sha256 arm:   "57060cebe7d379d8b03e54df3fa77aa5c0f271932ebe9411f5aac4cca486cceb",
+         intel: "c16c52241648b52f2ea9aa24962025f26394f6c72b570fb14e8b02e2447c4ead"
 
   url "https://github.com/fantuz/recordbox/releases/download/v#{version}/Recordbox-#{version}-macos-#{arch}.zip"
   name "Recordbox"
