@@ -94,7 +94,7 @@ transplanting another application's broad compatibility claims.
 | --- | --- |
 | Linux x86_64 (standard and CUDA) | `extras/prolink/prolink`: live passive discovery, player-source CLI and offline capture inspection. |
 | macOS (Intel and Apple Silicon) | Same modes, in `Recordbox.app/Contents/Resources/extras/prolink/`; the executable and outer bundle receive ad-hoc seals. |
-| Windows (x64 and Arm64) | `extras/prolink/prolink-offline.exe`: local capture and Device Library inspection only, with no socket/discovery/serve commands. |
+| Windows (x64 and Arm64) | `extras/prolink/prolink-offline.exe`: local capture and Device Library inspection only in prolink. Recordbox itself adds the native passive Ethernet scan; no sharing. |
 | Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
 
 The tools are separate processes, not linked into Recordbox, with no auto-start.
@@ -120,7 +120,7 @@ unqualified until tested individually.
 
 ### Recordbox controls
 
-Open **Preferences → DJ System → Others → PRO DJ LINK tools**. On Linux or macOS
+Open **Preferences → DJ System → Others → PRO DJ LINK tools**. On Linux, macOS or Windows
 choose **Find network adapters**, select the wired link-local adapter, then click
 **Find decks (listen only)** for a five-second scan. On all bundled platforms,
 **Inspect capture offline…** summarizes a local pcap/pcapng without sending
@@ -146,15 +146,26 @@ commands. If the helper cannot bind UDP 111 with its current permissions, the
 panel reports the startup failure. The GUI does not elevate the helper or
 change any system port, firewall or network settings.
 
-**Why Windows is offline-only:** upstream live code assumes Unix filesystem
-metadata and socket behavior. In particular, upstream’s Windows socket
-fallback does not enforce the selected adapter, which is unsafe for serving
-from a dual-homed DJ laptop. The Windows edition omits those network commands.
-It only opens local captures or, via the CLI, a local classic Device Library
-database. Native Windows discovery and sharing require a separately tested
-interface-binding and shutdown implementation.
+**Windows: Find Decks works separately from the file-only CLI.** Recordbox
+lists physical Ethernet adapters that are up and have a link-local IPv4
+address. Nothing is selected automatically; Wi-Fi, VPN and virtual adapters
+are not listed. A scan rechecks the selection, configures and verifies the
+[Windows receive-interface allowlist][winsock-iflist] before binding UDP 50000,
+then listens for five seconds. It sends no packets and has no unrestricted
+fallback if Windows cannot enforce the selected adapter. If another DJ app has
+the port, close it before testing. A native loopback test does not replace a
+physical multi-adapter test with Wi-Fi and Ethernet enabled simultaneously.
 
-### First run: find the decks before sharing anything (Linux/macOS)
+**Windows Share is not enabled.** The fork’s Windows prolink CLI reads files
+only. Its Unix-oriented live implementation needs separate, tested incoming
+and outgoing interface restrictions (including its TCP and file-service
+sockets), startup/ejection behavior and physical playback verification.
+One GUI still owns adapter choice and argument construction; no user types
+CLI flags for a supported GUI action. Comparable discovery latency, track
+load/seek stability and stop/eject time should be checked on all three
+operating systems using the same decks before calling the feature equivalent.
+
+### First run: find the decks before sharing anything
 
 1. Plug the computer's Ethernet adapter and the CDJs into the same small
    switch, with no uplink to the home, office or venue network. Use the
@@ -165,8 +176,9 @@ interface-binding and shutdown implementation.
    beginning with `169.254`. If the dedicated Linux Ethernet adapter does
    not get an IPv4 address, select its **IPv4 link-local** mode; no address
    needs to be typed, and no Internet connection is required.
-3. Run `prolink interfaces` to find that wired adapter, then run
-   `prolink devices --interface <wired-nic> --watch`. If the list stays
+3. Click **Find network adapters**, choose the wired adapter, and click **Find
+   decks (listen only)**. On Linux/macOS the CLI equivalents are `prolink interfaces`
+   and `prolink devices --interface <wired-nic> --watch`. If the list stays
    empty, check the cable, the adapter choice and whether the computer's
    wired adapter has an IPv4 address on the same subnet. Repeat the passive
    scan before attempting to serve. Do not change Wi-Fi, router, firewall
@@ -230,3 +242,5 @@ the sharing feature experimental and unpublished.
 [rbxport]: https://rbxport.com/#link-export
 [vynull]: https://github.com/vynulldev/vynull#readme
 [emulators]: https://github.com/DeckVolve/emulators#readme
+
+[winsock-iflist]: https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options

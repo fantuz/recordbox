@@ -71,11 +71,18 @@ fn capture(reader: impl Read + Send + 'static) -> std::thread::JoinHandle<io::Re
 }
 
 fn run_tool(
-    path: &Path,
+    path: Option<&Path>,
     action: Action,
     interface: &str,
     capture_path: Option<PathBuf>,
 ) -> io::Result<String> {
+    #[cfg(windows)]
+    match action {
+        Action::Interfaces => return crate::pro_link_windows::adapter_list(),
+        Action::Scan => return crate::pro_link_windows::discover(interface),
+        Action::Capture => {}
+    }
+    let path = path.ok_or_else(|| io::Error::other("The standalone LINK tool is not included"))?;
     let mut cmd = Command::new(path);
     match action {
         Action::Interfaces => {
@@ -165,10 +172,11 @@ impl ToolPanel {
         if self.pending.is_some() {
             return;
         }
-        let Some(path) = packaged_tool() else {
+        let path = packaged_tool();
+        if path.is_none() && (!cfg!(windows) || action == Action::Capture) {
             self.message = "The standalone LINK tool is not in this build.".into();
             return;
-        };
+        }
         let interface = self.selected.clone().unwrap_or_default();
         if action == Action::Scan && !self.interfaces.iter().any(|(name, _)| name == &interface) {
             return;
@@ -177,7 +185,7 @@ impl ToolPanel {
         match std::thread::Builder::new()
             .name("link-tool".into())
             .spawn(move || {
-                let _ = send.send(run_tool(&path, action, &interface, capture_path));
+                let _ = send.send(run_tool(path.as_deref(), action, &interface, capture_path));
             }) {
             Ok(_) => {
                 self.pending = Some((action, receive));
@@ -197,12 +205,13 @@ impl ToolPanel {
         ui.separator();
         ui.strong("PRO DJ LINK tools");
 
-        let Some(tool) = packaged_tool() else {
+        let tool = packaged_tool();
+        if tool.is_none() && !cfg!(windows) {
             ui.label("The standalone LINK tool is not included in this build.");
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             self.share.ui(ui, None, None, false);
             return;
-        };
+        }
         let result = self
             .pending
             .as_ref()
@@ -221,7 +230,19 @@ impl ToolPanel {
             }
             self.message = match result {
                 Ok(out) if action == Action::Interfaces => {
-                    self.interfaces = interface_rows(&out);
+                    #[cfg(windows)]
+                    {
+                        self.interfaces = out
+                            .lines()
+                            .filter_map(|line| line.split_once('\t'))
+                            .take(64)
+                            .map(|(key, label)| (key.to_owned(), label.to_owned()))
+                            .collect();
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        self.interfaces = interface_rows(&out);
+                    }
                     if self.interfaces.is_empty() {
                         "No adapter has a 169.254.x.x address. Check the cable and the dedicated adapter's IPv4 link-local setting.".into()
                     } else {
@@ -235,10 +256,9 @@ impl ToolPanel {
         }
         let idle = self.pending.is_none();
         if cfg!(windows) {
-            ui.label(
-                "Windows companion: inspect captures offline. Live CDJ discovery is not available.",
-            );
-        } else {
+            ui.label("Windows can find decks on a selected wired adapter. Sharing is not enabled.");
+        }
+        {
             ui.label("Connect the CDJs and this computer to the same isolated Ethernet switch. Finding decks does not share a library.");
             if ui
                 .add_enabled(idle, egui::Button::new("Find network adapters"))
@@ -250,15 +270,27 @@ impl ToolPanel {
                 egui::ComboBox::from_id_salt("prolink-explicit-interface")
                     .selected_text(
                         self.selected
-                            .as_deref()
-                            .unwrap_or("Select LINK Ethernet adapter"),
+                            .as_ref()
+                            .and_then(|key| self.interfaces.iter().find(|(id, _)| id == key))
+                            .map(|(id, detail)| {
+                                if cfg!(windows) {
+                                    detail.clone()
+                                } else {
+                                    format!("{id} ({detail})")
+                                }
+                            })
+                            .unwrap_or_else(|| "Select LINK Ethernet adapter".into()),
                     )
                     .show_ui(ui, |ui| {
                         for (name, ip) in &self.interfaces {
                             ui.selectable_value(
                                 &mut self.selected,
                                 Some(name.clone()),
-                                format!("{name} ({ip})"),
+                                if cfg!(windows) {
+                                    ip.clone()
+                                } else {
+                                    format!("{name} ({ip})")
+                                },
                             );
                         }
                     });
@@ -274,7 +306,10 @@ impl ToolPanel {
             }
         }
         if ui
-            .add_enabled(idle, egui::Button::new("Inspect capture offline…"))
+            .add_enabled(
+                idle && tool.is_some(),
+                egui::Button::new("Inspect capture offline…"),
+            )
             .clicked()
         {
             if let Some(file) = rfd::FileDialog::new()
@@ -289,7 +324,7 @@ impl ToolPanel {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.share
-            .ui(ui, Some(&tool), self.selected.as_deref(), idle);
+            .ui(ui, tool.as_deref(), self.selected.as_deref(), idle);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = tool;
         if self.pending.is_some() {

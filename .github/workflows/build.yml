@@ -521,6 +521,9 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 14
+      - name: Check Windows LINK receiver interface restrictions on loopback
+        if: runner.os == 'Windows'
+        run: python packaging/native_checks.py test pro_link_windows::tests
       - name: Check macOS CoreMIDI loopback and supported Metal tensor operations
         if: runner.os == 'macOS'
         shell: bash
