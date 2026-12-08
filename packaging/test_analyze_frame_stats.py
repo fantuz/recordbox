@@ -1,4 +1,8 @@
 import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -75,6 +79,45 @@ class FrameStatsReportTests(unittest.TestCase):
         report = io.StringIO()
         analyzer.print_report(*analyzer.collect(capture()), 40, report)
         self.assertIn("No comparable intervals.", report.getvalue())
+
+    def test_comparison_only_diffs_matched_well_sampled_conditions(self):
+        before = ({(True, 30, "none"): [34, 34, 70], (True, 30, "raw"): [40],
+                   (False, 0, "window"): [40, 50]}, {"dropped-row gap": 1})
+        after = ({(True, 30, "none"): [33, 33, 34], (True, 30, "raw"): [33, 34],
+                  (True, 0, "window"): [5, 6]}, {})
+        report = io.StringIO()
+        analyzer.print_comparison(before, after, 40, 2, report)
+        text = report.getvalue()
+        self.assertIn("pointer=none: n=3->3; p95 70.00->34.00 ms (-36.00 ms)", text)
+        self.assertIn("33.3%->0.0% (-33.3 pp)", text)
+        self.assertIn("pointer=raw: insufficient samples", text)
+        self.assertEqual(text.count(": unmatched"), 2)
+        self.assertIn("Excluded baseline: dropped-row gap: 1", text)
+        self.assertIn("Excluded candidate: none", text)
+
+    def test_comparison_cli_accepts_two_captures_and_preserves_one_file_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = Path(directory) / "before café.csv"
+            candidate = Path(directory) / "after café.csv"
+            baseline.write_text(capture("0,,1,1,0,30,0,0", ".060,60,1,1,0,30,0,0").getvalue(), encoding="utf-8")
+            candidate.write_text(capture("0,,1,1,0,30,0,0", ".033,33,1,1,0,30,0,0").getvalue(), encoding="utf-8")
+            command = [sys.executable, analyzer.__file__, str(candidate)]
+            compared = subprocess.run(
+                [*command, "--baseline", str(baseline), "--min-group-rows", "1"],
+                check=True, capture_output=True, encoding="utf-8",
+            )
+            self.assertIn("60.00->33.00 ms", compared.stdout)
+            one = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
+            self.assertIn("p50/p95/p99/max 33.00/33.00/33.00/33.00", one.stdout)
+            self.assertNotIn("Baseline", one.stdout)
+
+    def test_comparison_never_claims_result_without_minimum(self):
+        stream = capture("0,,1,1,0,30,0,0", ".030,30,1,1,0,30,0,0")
+        pair = analyzer.collect(stream)
+        report = io.StringIO()
+        analyzer.print_comparison(pair, pair, 40, 120, report)
+        self.assertIn("No comparable groups met the sample minimum.", report.getvalue())
+        self.assertNotIn("p95", report.getvalue())
 
 
 if __name__ == "__main__":

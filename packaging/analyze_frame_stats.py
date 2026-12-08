@@ -97,37 +97,92 @@ def collect(stream):
     return groups, excluded
 
 
+def group_name(group):
+    performance, fps, pointer = group
+    setting = f"{fps} fps" if fps else "display rate"
+    mode = "performance" if performance else "standard"
+    return f"{mode}, {setting}, pointer={pointer}"
+
+
+def percentiles(values):
+    values = sorted(values)
+    n = len(values)
+    p50, p95, p99 = (values[(n * p + 99) // 100 - 1] for p in (50, 95, 99))
+    return p50, p95, p99, values[-1]
+
+
+def exclusions_line(excluded):
+    return ", ".join(f"{reason}: {n}" for reason, n in sorted(excluded.items())) or "none"
+
+
 def print_report(groups, excluded, long_gap_ms, output):
     print("Continuous playing intervals only; pointer activity is observed, not causal.", file=output)
-    print("Excluded rows: " + (", ".join(f"{reason}: {n}" for reason, n in sorted(excluded.items()))
-                               or "none"), file=output)
+    print("Excluded rows: " + exclusions_line(excluded), file=output)
     if not groups:
         print("No comparable intervals.", file=output)
-    for (performance, fps, pointer), values in sorted(groups.items()):
-        values.sort()
+    for group, values in sorted(groups.items()):
         n = len(values)
-        p50, p95, p99 = (values[(n * p + 99) // 100 - 1] for p in (50, 95, 99))
+        p50, p95, p99, largest = percentiles(values)
         long = sum(v > long_gap_ms for v in values)
-        setting = f"{fps} fps" if fps else "display rate"
-        mode = "performance" if performance else "standard"
-        print(f"{mode}, {setting}, pointer={pointer}: n={n}; "
-              f"p50/p95/p99/max {p50:.2f}/{p95:.2f}/{p99:.2f}/{values[-1]:.2f} ms; "
+        print(f"{group_name(group)}: n={n}; "
+              f"p50/p95/p99/max {p50:.2f}/{p95:.2f}/{p99:.2f}/{largest:.2f} ms; "
               f">{long_gap_ms:g} ms: {long}/{n} ({long / n:.1%})", file=output)
+
+
+def print_comparison(baseline, candidate, long_gap_ms, min_rows, output):
+    before, before_excluded = baseline
+    after, after_excluded = candidate
+    print("Baseline -> candidate; matched playback mode, redraw rate and pointer activity only.",
+          file=output)
+    print("Control renderer, audio setup and workload separately; these results do not identify a cause.",
+          file=output)
+    print(f"Excluded baseline: {exclusions_line(before_excluded)}", file=output)
+    print(f"Excluded candidate: {exclusions_line(after_excluded)}", file=output)
+    matched = False
+    for group in sorted(before.keys() | after.keys()):
+        a, b = before.get(group, ()), after.get(group, ())
+        label = group_name(group)
+        if not a or not b:
+            print(f"{label}: unmatched (baseline n={len(a)}, candidate n={len(b)})", file=output)
+        elif min(len(a), len(b)) < min_rows:
+            print(f"{label}: insufficient samples (baseline n={len(a)}, candidate n={len(b)}, "
+                  f"need {min_rows} each)", file=output)
+        else:
+            matched = True
+            old_p95, new_p95 = percentiles(a)[1], percentiles(b)[1]
+            old_gaps = sum(v > long_gap_ms for v in a) / len(a)
+            new_gaps = sum(v > long_gap_ms for v in b) / len(b)
+            print(f"{label}: n={len(a)}->{len(b)}; p95 {old_p95:.2f}->{new_p95:.2f} ms "
+                  f"({new_p95 - old_p95:+.2f} ms); >{long_gap_ms:g} ms: "
+                  f"{old_gaps:.1%}->{new_gaps:.1%} ({100 * (new_gaps - old_gaps):+.1f} pp)",
+                  file=output)
+    if not matched:
+        print("No comparable groups met the sample minimum.", file=output)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("--long-gap-ms", type=float, default=40.0, help="report intervals over this threshold")
+    parser.add_argument("--baseline", type=Path, help="compare against a second capture without pooling different conditions")
+    parser.add_argument("--min-group-rows", type=int, default=120, help="minimum intervals per comparison group in both captures")
     args = parser.parse_args(argv)
     if not math.isfinite(args.long_gap_ms) or args.long_gap_ms <= 0:
         parser.error("--long-gap-ms must be finite and positive")
+    if not 1 <= args.min_group_rows <= MAX_ROWS:
+        parser.error(f"--min-group-rows must be in 1..{MAX_ROWS}")
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as stream:
             groups, excluded = collect(stream)
+        if args.baseline:
+            with args.baseline.open(encoding="utf-8-sig", newline="") as stream:
+                baseline = collect(stream)
     except (OSError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
-    print_report(groups, excluded, args.long_gap_ms, sys.stdout)
+    if args.baseline:
+        print_comparison(baseline, (groups, excluded), args.long_gap_ms, args.min_group_rows, sys.stdout)
+    else:
+        print_report(groups, excluded, args.long_gap_ms, sys.stdout)
 
 
 if __name__ == "__main__":
