@@ -10,6 +10,8 @@ use std::{
 
 const OUTPUT_LIMIT: u64 = 16 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(9);
+const INTEGRITY_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
+const INTEGRITY_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn companion_path(exe: &Path, mac: bool) -> Option<PathBuf> {
     let dir = exe.parent()?;
@@ -44,6 +46,180 @@ enum Action {
     Interfaces,
     Scan,
     Capture,
+    Doctor,
+}
+
+impl Action {
+    fn uses_companion(self) -> bool {
+        !cfg!(windows) || matches!(self, Self::Capture | Self::Doctor)
+    }
+}
+
+enum ToolOutput {
+    Text(String),
+    Integrity(IntegrityReport),
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExportFormat {
+    Classic,
+    OneLibrary,
+    Both,
+    None,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FindingSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct IntegrityFinding {
+    severity: FindingSeverity,
+    message: String,
+    track_id: Option<u32>,
+    playlist_id: Option<u32>,
+    position: Option<usize>,
+    relative_path: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct IntegrityCounts {
+    errors: usize,
+    warnings: usize,
+    information: usize,
+    omitted_findings: usize,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct IntegrityReport {
+    schema_version: u8,
+    format: ExportFormat,
+    classic_inspected: bool,
+    one_library_detected: bool,
+    analysis_validation_requested: bool,
+    analysis_validation_budget_exhausted: bool,
+    tracks: usize,
+    playlists: usize,
+    counts: IntegrityCounts,
+    findings: Vec<IntegrityFinding>,
+}
+
+fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport> {
+    if code == Some(2) {
+        return Err(io::Error::other(
+            "This standalone LINK tool does not recognize the export integrity check. Install a current Recordbox package.",
+        ));
+    }
+    if !matches!(code, Some(0 | 1)) {
+        return Err(io::Error::other(
+            "The export integrity checker did not finish normally.",
+        ));
+    }
+    // Exit 1 is a report with blocking findings, not an execution error.
+    let report: IntegrityReport = serde_json::from_slice(out).map_err(|_| {
+        io::Error::other("The LINK tool did not return a valid export integrity report.")
+    })?;
+    let classic_present = matches!(report.format, ExportFormat::Classic | ExportFormat::Both);
+    let one_library_present =
+        matches!(report.format, ExportFormat::OneLibrary | ExportFormat::Both);
+    let blocked = !report.classic_inspected || report.counts.errors != 0;
+    let total = report
+        .counts
+        .errors
+        .checked_add(report.counts.warnings)
+        .and_then(|n| n.checked_add(report.counts.information));
+    let displayed_total = report
+        .findings
+        .len()
+        .checked_add(report.counts.omitted_findings);
+    if report.schema_version != 1
+        || report.classic_inspected && !classic_present
+        || report.one_library_detected != one_library_present
+        || blocked != (code == Some(1))
+        || !report.analysis_validation_requested
+        || report.findings.len() > 500
+        || total.is_none()
+        || total != displayed_total
+    {
+        return Err(io::Error::other(
+            "The LINK tool returned an unsupported or inconsistent export integrity report.",
+        ));
+    }
+    Ok(report)
+}
+
+impl IntegrityReport {
+    fn ui(&self, ui: &mut eframe::egui::Ui) {
+        use eframe::egui;
+
+        ui.strong(match self.format {
+            ExportFormat::Classic => "Classic Device Library found",
+            ExportFormat::OneLibrary => "OneLibrary found; no classic Device Library",
+            ExportFormat::Both => "Classic Device Library and OneLibrary found",
+            ExportFormat::None => "No supported export catalog found",
+        });
+        if self.classic_inspected {
+            ui.label(format!(
+                "Classic catalog: {} tracks, {} playlists.",
+                self.tracks, self.playlists
+            ));
+        } else {
+            ui.label("The classic catalog could not be checked.");
+        }
+        if self.one_library_detected {
+            ui.label("OneLibrary was detected by filename only. Its contents were not checked.");
+        }
+        ui.label(format!(
+            "{} errors · {} warnings",
+            self.counts.errors, self.counts.warnings
+        ));
+        if self.analysis_validation_budget_exhausted {
+            ui.label("Some analysis files were not checked because the read limit was reached.");
+        }
+        if self.counts.omitted_findings != 0 {
+            ui.label(format!(
+                "{} additional findings are not listed.",
+                self.counts.omitted_findings
+            ));
+        }
+        if !self.findings.is_empty() {
+            egui::ScrollArea::vertical()
+                .id_salt("prolink-export-integrity-findings")
+                .max_height(210.0)
+                .show(ui, |ui| {
+                    for finding in &self.findings {
+                        let level = match finding.severity {
+                            FindingSeverity::Error => "Error",
+                            FindingSeverity::Warning => "Warning",
+                            FindingSeverity::Info => "Info",
+                        };
+                        let mut details = Vec::new();
+                        if let Some(id) = finding.track_id {
+                            details.push(format!("track #{id}"));
+                        }
+                        if let Some(id) = finding.playlist_id {
+                            details.push(format!("playlist #{id}"));
+                        }
+                        if let Some(position) = finding.position {
+                            details.push(format!("entry {position}"));
+                        }
+                        ui.label(format!("{level}: {}", finding.message));
+                        if !details.is_empty() {
+                            ui.weak(details.join(" · "));
+                        }
+                        if let Some(path) = &finding.relative_path {
+                            ui.weak(path);
+                        }
+                    }
+                });
+        }
+        ui.weak("This file check does not verify audio decoding or physical deck compatibility.");
+    }
 }
 
 fn interface_rows(text: &str) -> Vec<(String, String)> {
@@ -62,10 +238,13 @@ fn interface_rows(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn capture(reader: impl Read + Send + 'static) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
+fn capture(
+    reader: impl Read + Send + 'static,
+    limit: u64,
+) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        reader.take(OUTPUT_LIMIT).read_to_end(&mut bytes)?;
+        reader.take(limit).read_to_end(&mut bytes)?;
         Ok(bytes)
     })
 }
@@ -74,13 +253,13 @@ fn run_tool(
     path: Option<&Path>,
     action: Action,
     interface: &str,
-    capture_path: Option<PathBuf>,
-) -> io::Result<String> {
+    selection: Option<PathBuf>,
+) -> io::Result<ToolOutput> {
     #[cfg(windows)]
     match action {
-        Action::Interfaces => return crate::pro_link_windows::adapter_list(),
-        Action::Scan => return crate::pro_link_windows::discover(interface),
-        Action::Capture => {}
+        Action::Interfaces => return crate::pro_link_windows::adapter_list().map(ToolOutput::Text),
+        Action::Scan => return crate::pro_link_windows::discover(interface).map(ToolOutput::Text),
+        Action::Capture | Action::Doctor => {}
     }
     let path = path.ok_or_else(|| io::Error::other("The standalone LINK tool is not included"))?;
     let mut cmd = Command::new(path);
@@ -93,8 +272,13 @@ fn run_tool(
             cmd.args(["devices", "--interface", interface, "--seconds", "5"]);
         }
         Action::Capture => {
-            let file = capture_path.ok_or_else(|| io::Error::other("No capture selected"))?;
+            let file = selection.ok_or_else(|| io::Error::other("No capture selected"))?;
             cmd.args(["pcap", "--"]).arg(file);
+        }
+        Action::Doctor => {
+            let root = selection.ok_or_else(|| io::Error::other("No export folder selected"))?;
+            cmd.args(["doctor", "--json", "--check-analysis", "--"])
+                .arg(root);
         }
     }
     #[cfg(windows)]
@@ -107,9 +291,14 @@ fn run_tool(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let stdout = capture(child.stdout.take().expect("stdout was piped"));
-    let stderr = capture(child.stderr.take().expect("stderr was piped"));
-    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let (stdout_limit, timeout) = if action == Action::Doctor {
+        (INTEGRITY_OUTPUT_LIMIT + 1, INTEGRITY_TIMEOUT)
+    } else {
+        (OUTPUT_LIMIT, COMMAND_TIMEOUT)
+    };
+    let stdout = capture(child.stdout.take().expect("stdout was piped"), stdout_limit);
+    let stderr = capture(child.stderr.take().expect("stderr was piped"), OUTPUT_LIMIT);
+    let deadline = Instant::now() + timeout;
     let result = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -118,7 +307,7 @@ fn run_tool(
                 break Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "LINK tool did not finish",
-                ))
+                ));
             }
             Err(err) => break Err(err),
         }
@@ -135,8 +324,17 @@ fn run_tool(
     };
     let out = read(stdout)?;
     let err = read(stderr)?;
-    if status.success() {
-        Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    if action == Action::Doctor {
+        if out.len() as u64 > INTEGRITY_OUTPUT_LIMIT {
+            return Err(io::Error::other(
+                "The export integrity report exceeded the output limit.",
+            ));
+        }
+        integrity_report(status.code(), &out).map(ToolOutput::Integrity)
+    } else if status.success() {
+        Ok(ToolOutput::Text(
+            String::from_utf8_lossy(&out).trim().to_owned(),
+        ))
     } else {
         Err(io::Error::other(format!(
             "LINK tool exited with {status}: {}",
@@ -151,7 +349,8 @@ pub(crate) struct ToolPanel {
     share: crate::pro_link_share::SharePanel,
     interfaces: Vec<(String, String)>,
     selected: Option<String>,
-    pending: Option<(Action, Receiver<io::Result<String>>)>,
+    pending: Option<(Action, Receiver<io::Result<ToolOutput>>)>,
+    integrity: Option<IntegrityReport>,
     message: String,
 }
 
@@ -168,12 +367,12 @@ impl ToolPanel {
         self.share.stop();
     }
 
-    fn start(&mut self, action: Action, capture_path: Option<PathBuf>) {
+    fn start(&mut self, action: Action, selection: Option<PathBuf>) {
         if self.pending.is_some() {
             return;
         }
         let path = packaged_tool();
-        if path.is_none() && (!cfg!(windows) || action == Action::Capture) {
+        if path.is_none() && action.uses_companion() {
             self.message = "The standalone LINK tool is not in this build.".into();
             return;
         }
@@ -185,14 +384,18 @@ impl ToolPanel {
         match std::thread::Builder::new()
             .name("link-tool".into())
             .spawn(move || {
-                let _ = send.send(run_tool(path.as_deref(), action, &interface, capture_path));
+                let _ = send.send(run_tool(path.as_deref(), action, &interface, selection));
             }) {
             Ok(_) => {
                 self.pending = Some((action, receive));
+                if action == Action::Doctor {
+                    self.integrity = None;
+                }
                 self.message = match action {
                     Action::Interfaces => "Checking adapters…",
                     Action::Scan => "Listening for CDJs…",
                     Action::Capture => "Reading capture offline…",
+                    Action::Doctor => "Checking the export offline…",
                 }
                 .into();
             }
@@ -229,7 +432,7 @@ impl ToolPanel {
                 self.selected = None; // always require a fresh explicit choice
             }
             self.message = match result {
-                Ok(out) if action == Action::Interfaces => {
+                Ok(ToolOutput::Text(out)) if action == Action::Interfaces => {
                     #[cfg(windows)]
                     {
                         self.interfaces = out
@@ -249,8 +452,12 @@ impl ToolPanel {
                         "Choose the Ethernet adapter connected to the CDJs.".into()
                     }
                 }
-                Ok(out) if out.is_empty() => "No devices reported.".into(),
-                Ok(out) => out,
+                Ok(ToolOutput::Text(out)) if out.is_empty() => "No devices reported.".into(),
+                Ok(ToolOutput::Text(out)) => out,
+                Ok(ToolOutput::Integrity(report)) => {
+                    self.integrity = Some(report);
+                    String::new()
+                }
                 Err(err) => err.to_string(),
             };
         }
@@ -319,8 +526,28 @@ impl ToolPanel {
                 self.start(Action::Capture, Some(file));
             }
         }
+        if ui
+            .add_enabled(
+                idle && tool.is_some(),
+                egui::Button::new("Check USB export integrity…"),
+            )
+            .on_hover_text(
+                "Choose the folder containing PIONEER. This check does not share or modify it.",
+            )
+            .clicked()
+        {
+            if let Some(folder) = rfd::FileDialog::new()
+                .set_title("Choose the USB export root")
+                .pick_folder()
+            {
+                self.start(Action::Doctor, Some(folder));
+            }
+        }
         if !self.message.is_empty() {
             ui.label(&self.message);
+        }
+        if let Some(report) = &self.integrity {
+            ui.group(|ui| report.ui(ui));
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.share
@@ -344,6 +571,95 @@ mod tests {
             interface_rows(input),
             vec![("en7".into(), "169.254.8.2".into())]
         );
+    }
+
+    fn example_report(format: &str, inspected: bool, errors: u8) -> serde_json::Value {
+        use serde_json::json;
+
+        json!({
+            "schema_version": 1,
+            "format": format,
+            "classic_inspected": inspected,
+            "one_library_detected": matches!(format, "both" | "one_library"),
+            "analysis_validation_requested": true,
+            "analysis_validation_budget_exhausted": false,
+            "tracks": 0,
+            "playlists": 0,
+            "counts": { "errors": errors, "warnings": 0, "information": 0, "omitted_findings": errors },
+            "findings": []
+        })
+    }
+
+    #[test]
+    fn checker_preserves_nonzero_reports_and_detects_old_helper() {
+        let both = example_report("both", true, 0);
+        let both = integrity_report(Some(0), both.to_string().as_bytes()).unwrap();
+        assert!(both.classic_inspected && both.one_library_detected);
+
+        let one = example_report("one_library", false, 1).to_string();
+        let result = integrity_report(Some(1), one.as_bytes()).unwrap();
+        assert!(!result.classic_inspected && result.one_library_detected);
+        assert!(matches!(result.format, ExportFormat::OneLibrary));
+
+        let fallback = integrity_report(Some(2), b"unrecognized subcommand").unwrap_err();
+        assert!(
+            fallback
+                .to_string()
+                .contains("Install a current Recordbox package")
+        );
+    }
+
+    #[test]
+    fn checker_rejects_bad_schema_invalid_format_and_contradictory_status() {
+        let mut report = example_report("classic", true, 0);
+        assert!(integrity_report(Some(1), report.to_string().as_bytes()).is_err());
+        report["schema_version"] = serde_json::json!(2);
+        assert!(integrity_report(Some(0), report.to_string().as_bytes()).is_err());
+        report["schema_version"] = serde_json::json!(1);
+        report["one_library_detected"] = serde_json::json!(true);
+        assert!(integrity_report(Some(0), report.to_string().as_bytes()).is_err());
+        assert!(integrity_report(Some(0), b"ordinary help text").is_err());
+    }
+
+    #[test]
+    fn render_report_in_shared_panel_without_opening_a_window() {
+        let mut report = example_report("both", true, 0);
+        report["counts"]["warnings"] = serde_json::json!(1);
+        report["findings"] = serde_json::json!([{
+            "severity": "warning",
+            "message": "No analysis file found",
+            "track_id": 7,
+            "relative_path": "Contents/Café track.mp3",
+        }]);
+        let report = integrity_report(Some(0), report.to_string().as_bytes()).unwrap();
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| report.ui(ui));
+        });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checker_uses_separate_literal_arguments_and_accepts_exit_one() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("Café USB ; do not interpret");
+        std::fs::create_dir(&root)?;
+        let helper = temp.path().join("fake-prolink");
+        let report = example_report("one_library", false, 1);
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = doctor ] && [ \"$2\" = --json ] && [ \"$3\" = --check-analysis ] && [ \"$4\" = -- ] && [ \"$5\" = \"$(dirname \"$0\")/Café USB ; do not interpret\" ] && [ \"$#\" = 5 ] || exit 2\nprintf '%s' '{}'\nexit 1\n",
+            report
+        );
+        std::fs::write(&helper, script)?;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
+        match run_tool(Some(&helper), Action::Doctor, "", Some(root))? {
+            ToolOutput::Integrity(report) => assert!(report.one_library_detected),
+            ToolOutput::Text(_) => panic!("checker returned unstructured output"),
+        }
+        Ok(())
     }
 
     #[test]

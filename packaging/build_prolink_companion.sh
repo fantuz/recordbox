@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a standalone prolink CLI from a pinned revision.
 set -euo pipefail
-revision=11886a3f06757496b94669e7477018355c2d9cf5
+revision=33189329f3ae956d2194a52182297371282926b8
 url=https://github.com/fantuz/prolink.git
 toolchain=1.100.0
 if [[ $# == 1 && "$1" == --print-revision ]]; then
@@ -49,11 +49,13 @@ git -C "$tmp/git" archive "$revision" -- . ':(exclude)captures' \
   if $windows; then
     cargo +"$toolchain" test --locked --offline -p prolink-cli --no-default-features --test offline
     target/release/"$binary" pcap --help
+    target/release/"$binary" doctor --help
   else
     cargo +"$toolchain" test --locked --offline -p prolink --test loopback \
       a_plain_stick_is_browsed_and_read_the_way_a_cdj_reads_one -- --exact | tee "$tmp/loopback.log"
     grep -F '1 passed; 0 failed' "$tmp/loopback.log"
     target/release/prolink serve --help | grep -F -- --usb
+    target/release/prolink doctor --help
   fi
 )
 # No binary, Cargo target cache, captures from test runs or Git metadata in source.
@@ -76,8 +78,8 @@ if $windows; then
   cat >> "$output/README.txt" <<'EOF'
 
 Windows offline edition: source adaptations are included in the pinned fork.
-Use prolink-offline.exe pcap or tracks on local files. This edition cannot scan
-the network or serve media.
+Use prolink-offline.exe pcap, tracks or doctor on local files. This edition
+cannot scan the network or serve media.
 EOF
 else
   cat >> "$output/README.txt" <<'EOF'

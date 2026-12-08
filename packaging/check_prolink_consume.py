@@ -1,4 +1,5 @@
-"""Check bundled prolink's offline discovery decoder with synthetic traffic."""
+"""Check bundled prolink with synthetic captures and an empty USB export."""
+import json
 import re
 import struct
 import subprocess
@@ -32,11 +33,29 @@ def main() -> None:
         fixture.write_bytes(discovery_capture())
         result = subprocess.run([exe, "pcap", fixture], check=True, timeout=10,
                                 text=True, stdout=subprocess.PIPE)
+        root = Path(temp) / "test export café"
+        catalog = root / "PIONEER" / "rekordbox"
+        catalog.mkdir(parents=True)
+        classic = struct.pack("<III", 0, 4096, 1) + bytes(4096 - 12)
+        pdb = catalog / "export.pdb"
+        pdb.write_bytes(classic)
+        marker = catalog / "exportLibrary.db"
+        sentinel = b"standalone presence-only fixture"
+        marker.write_bytes(sentinel)
+        doctor = subprocess.run([exe, "doctor", root, "--json", "--check-analysis"],
+                                check=True, timeout=10, stdout=subprocess.PIPE)
+        report = json.loads(doctor.stdout)
+        if (report.get("schema_version") != 1 or report.get("format") != "both"
+                or report.get("classic_inspected") is not True
+                or report.get("one_library_detected") is not True
+                or pdb.read_bytes() != classic or marker.read_bytes() != sentinel):
+            raise SystemExit("Bundled prolink did not produce a read-only v1 export report")
     if not re.search(r"(?m)^\s*50000\s+1\s+discovery$", result.stdout):
         raise SystemExit(f"prolink did not identify the synthetic discovery datagram:\n{result.stdout}")
     if not re.search(r"(?im)^\s*keep.alive\s+1\s*$", result.stdout):
         raise SystemExit(f"prolink did not decode the synthetic keep-alive:\n{result.stdout}")
     print("prolink decoded one synthetic discovery keep-alive (offline)")
+    print("prolink reported a synthetic dual-format export without changing it")
 
 
 if __name__ == "__main__":

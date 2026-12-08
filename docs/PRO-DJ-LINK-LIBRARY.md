@@ -98,6 +98,15 @@ transplanting another application's broad compatibility claims.
 | Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
 
 The tools are separate processes, not linked into Recordbox, with no auto-start.
+
+In **Preferences → DJ System → Others → PRO DJ LINK tools**, choose **Check
+USB export** and select the USB root or a local copy. The same affordance works
+with the standalone helper on Windows, Linux and macOS. It checks classic
+track and playlist references and can optionally validate analysis framing.
+OneLibrary is reported by filename only; its contents are not inspected. The
+check does not alter or share your export and does not qualify playback on a
+particular player or firmware. Homebrew source installs without the companion
+do not provide this check.
 They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
 with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,
 including the fork’s Windows offline edition. Native release CI is required
