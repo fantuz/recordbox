@@ -465,6 +465,21 @@ jobs:
           fx::tests::roll_family_ fx_roll::tests::
           dry_history_matches_stereo_frame_writes idle_slot_changes_preserve
           resetting_jet_and_mobius pitch_reset_clears forward_and_reverse_line_cursors_wrap
+      - name: Exercise the FX regression batch on the native package target
+        shell: bash
+        run: >-
+          python packaging/native_checks.py test
+          backspin_fractional_reads_and_filters_a_fast_alias
+          returning_from_live_pitch_restarts_the_space_state
+          time_free_effects_leave_large_delay_buffers_clean
+          spiral_aux_history_rejects_nonfinite_values_before_interpolation
+          spiral_level_does_not_cancel_antiphase_stereo
+          subnormal_samples_do_not_enter_feedback_or_quarantine_the_bus
+      - name: Check oversized stereo callback allocation
+        shell: bash
+        run: >-
+          python packaging/native_checks.py test --ignored
+          oversized_stereo_callback_uses_fixed_fx_scratch_without_allocating
       - name: Check browser caches, analysis links and playback responsiveness on the native package target
         shell: bash
         run: >-
