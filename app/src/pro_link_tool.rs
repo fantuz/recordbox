@@ -1,5 +1,6 @@
 //! Non-elevated, opt-in diagnostics from the separately packaged prolink CLI.
 use std::{
+    collections::BTreeMap,
     io::{self, Read, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -148,6 +149,14 @@ fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport
         .errors
         .checked_add(report.counts.warnings)
         .and_then(|n| n.checked_add(report.counts.information));
+    let mut shown = [0usize; 3];
+    for finding in &report.findings {
+        shown[match finding.severity {
+            FindingSeverity::Error => 0,
+            FindingSeverity::Warning => 1,
+            FindingSeverity::Info => 2,
+        }] += 1;
+    }
     let displayed_total = report
         .findings
         .len()
@@ -157,6 +166,10 @@ fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport
         || report.one_library_detected != one_library_present
         || blocked != (code == Some(1))
         || !report.analysis_validation_requested
+        || report.analysis_validation_budget_exhausted && !report.classic_inspected
+        || shown[0] > report.counts.errors
+        || shown[1] > report.counts.warnings
+        || shown[2] > report.counts.information
         || report.findings.len() > 500
         || total.is_none()
         || total != displayed_total
@@ -282,24 +295,37 @@ impl IntegrityReport {
 }
 
 fn interface_rows(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let line = line
-                .strip_suffix("link-local — probably this one")
-                .or_else(|| line.strip_suffix("link-local"))
-                .unwrap_or(line);
-            let (rest, _) = line.trim_end().rsplit_once(char::is_whitespace)?;
-            let (rest, _) = rest.trim_end().rsplit_once(char::is_whitespace)?;
-            let (name, address) = rest.trim_end().rsplit_once(char::is_whitespace)?;
-            let name = name.trim();
-            let address = address.parse::<Ipv4Addr>().ok()?;
-            // Do not present loopback or adapters outside the isolated default
-            // LINK subnet as safe choices. No fallback to automatic binding.
-            address
-                .is_link_local()
-                .then(|| (name.to_owned(), address.to_string()))
-        })
+    let mut by_name = BTreeMap::new();
+    for (name, address) in text.lines().filter_map(|line| {
+        let line = line.trim();
+        let line = line
+            .strip_suffix("link-local — probably this one")
+            .or_else(|| line.strip_suffix("link-local"))
+            .unwrap_or(line);
+        let (rest, _) = line.trim_end().rsplit_once(char::is_whitespace)?;
+        let (rest, _) = rest.trim_end().rsplit_once(char::is_whitespace)?;
+        let (name, address) = rest.trim_end().rsplit_once(char::is_whitespace)?;
+        let name = name.trim();
+        let address = address.parse::<Ipv4Addr>().ok()?;
+        // Do not present loopback or adapters outside the isolated default
+        // LINK subnet as safe choices. No fallback to automatic binding.
+        (address.is_link_local() && !name.is_empty() && !name.chars().any(char::is_control))
+            .then(|| (name.to_owned(), address))
+    }) {
+        // The helper takes a name, not an address; do not offer a choice it
+        // cannot bind unambiguously. Identical repeated rows are harmless.
+        by_name
+            .entry(name)
+            .and_modify(|candidate: &mut Option<Ipv4Addr>| {
+                if *candidate != Some(address) {
+                    *candidate = None;
+                }
+            })
+            .or_insert(Some(address));
+    }
+    by_name
+        .into_iter()
+        .filter_map(|(name, ip)| ip.map(|ip| (name, ip.to_string())))
         .take(64)
         .collect()
 }
@@ -310,7 +336,11 @@ fn capture(
 ) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        reader.take(limit).read_to_end(&mut bytes)?;
+        let mut reader = reader;
+        // Keep bounded evidence, but keep draining so a verbose helper
+        // neither blocks on a full pipe nor dies from a broken pipe.
+        reader.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
+        io::copy(&mut reader, &mut io::sink())?;
         Ok(bytes)
     })
 }
@@ -364,7 +394,7 @@ fn run_tool(
         .stderr(Stdio::piped())
         .spawn()?;
     let (stdout_limit, timeout) = if action == Action::Doctor {
-        (INTEGRITY_OUTPUT_LIMIT + 1, INTEGRITY_TIMEOUT)
+        (INTEGRITY_OUTPUT_LIMIT, INTEGRITY_TIMEOUT)
     } else {
         (OUTPUT_LIMIT, COMMAND_TIMEOUT)
     };
@@ -403,6 +433,10 @@ fn run_tool(
             ));
         }
         integrity_report(status.code(), &out).map(ToolOutput::Integrity)
+    } else if status.success() && out.len() as u64 > OUTPUT_LIMIT {
+        Err(io::Error::other(
+            "The LINK tool output exceeded the display limit.",
+        ))
     } else if status.success() {
         Ok(ToolOutput::Text(
             String::from_utf8_lossy(&out).trim().to_owned(),
@@ -410,7 +444,7 @@ fn run_tool(
     } else {
         Err(io::Error::other(format!(
             "LINK tool exited with {status}: {}",
-            String::from_utf8_lossy(&err).trim()
+            String::from_utf8_lossy(&err[..err.len().min(OUTPUT_LIMIT as usize)]).trim()
         )))
     }
 }
@@ -429,6 +463,7 @@ pub(crate) struct ToolPanel {
     integrity_open: bool,
     integrity_message: String,
     message: String,
+    scan_message: String,
 }
 
 impl ToolPanel {
@@ -502,6 +537,7 @@ impl ToolPanel {
             self.selected_from_live_tool = path.is_some();
             self.interfaces.clear();
             self.selected = None;
+            self.scan_message.clear();
         }
         let interface = self.selected.clone().unwrap_or_default();
         if action == Action::Scan && !self.interfaces.iter().any(|(name, _)| name == &interface) {
@@ -528,10 +564,10 @@ impl ToolPanel {
     }
 
     fn message_for(&mut self, action: Action) -> &mut String {
-        if action == Action::Doctor {
-            &mut self.integrity_message
-        } else {
-            &mut self.message
+        match action {
+            Action::Doctor => &mut self.integrity_message,
+            Action::Scan => &mut self.scan_message,
+            _ => &mut self.message,
         }
     }
 
@@ -706,6 +742,7 @@ impl ToolPanel {
             {
                 self.start(Action::Interfaces, None);
             }
+            let before = self.selected.clone();
             ui.add_enabled_ui(idle, |ui| {
                 egui::ComboBox::from_id_salt("prolink-explicit-interface")
                     .selected_text(
@@ -735,6 +772,9 @@ impl ToolPanel {
                         }
                     });
             });
+            if before != self.selected {
+                self.scan_message.clear();
+            }
             if ui
                 .add_enabled(
                     idle && self.selected.is_some(),
@@ -743,6 +783,9 @@ impl ToolPanel {
                 .clicked()
             {
                 self.start(Action::Scan, None);
+            }
+            if !self.scan_message.is_empty() {
+                ui.label(&self.scan_message);
             }
         }
         ui.separator();
@@ -812,7 +855,9 @@ mod tests {
         let mut panel = ToolPanel::default();
         panel.open_window();
         let ctx = eframe::egui::Context::default();
-        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| panel.window(ctx, false));
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            panel.window(ctx, false)
+        });
         assert!(!output.shapes.is_empty());
         assert!(panel.window_open);
         assert!(panel.pending.is_none());
@@ -826,10 +871,49 @@ mod tests {
         assert_eq!(
             interface_rows(input),
             vec![
-                ("en7".into(), "169.254.8.2".into()),
-                ("Ethernet 2".into(), "169.254.8.3".into())
+                ("Ethernet 2".into(), "169.254.8.3".into()),
+                ("en7".into(), "169.254.8.2".into())
             ]
         );
+    }
+
+    #[test]
+    fn adapter_options_deduplicate_and_refuse_ambiguous_names() {
+        let text = "en0 169.254.1.1 x y\nen0 169.254.1.2 x y\nen1 169.254.2.1 x y\nen1 169.254.2.1 x y\nnot\tvalid 169.254.3.1 x y";
+        assert_eq!(
+            interface_rows(text),
+            vec![("en1".into(), "169.254.2.1".into())]
+        );
+    }
+
+    #[test]
+    fn tool_capture_drains_and_retains_a_single_overflow_byte() {
+        let contents = vec![42; 64 * 1024];
+        let out = capture(std::io::Cursor::new(contents), 32)
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, vec![42; 33]);
+    }
+
+    #[test]
+    fn checker_rejects_inconsistent_severities_and_uninspected_budgets() {
+        let mut report = example_report("classic", true, 0);
+        report["counts"]["warnings"] = serde_json::json!(1);
+        report["findings"] = serde_json::json!([{"severity": "error", "message": "fixture"}]);
+        assert!(integrity_report(Some(0), report.to_string().as_bytes()).is_err());
+        let mut report = example_report("one_library", false, 1);
+        report["analysis_validation_budget_exhausted"] = serde_json::json!(true);
+        assert!(integrity_report(Some(1), report.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn scan_and_capture_results_do_not_replace_each_other() {
+        let mut panel = ToolPanel::default();
+        *panel.message_for(Action::Scan) = "deck on en0".into();
+        *panel.message_for(Action::Capture) = "capture".into();
+        assert_eq!(panel.scan_message, "deck on en0");
+        assert_eq!(panel.message, "capture");
     }
 
     fn example_report(format: &str, inspected: bool, errors: u8) -> serde_json::Value {
