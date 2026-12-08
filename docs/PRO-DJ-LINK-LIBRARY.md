@@ -109,6 +109,11 @@ OneLibrary is reported by filename only; its contents are not inspected. The
 check does not alter or share your export and does not qualify playback on a
 particular player or firmware. Homebrew source installs without the companion
 do not provide this check.
+
+**Copy Summary** copies only the format, check status and counts. **Save JSON…**
+writes the full report to a new file you choose and never replaces an existing
+file. Review the full report before sharing it; findings may include
+export-relative track paths.
 They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
 with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,
 including the fork’s Windows offline edition. Native release CI is required

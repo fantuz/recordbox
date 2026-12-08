@@ -1,6 +1,6 @@
 //! Non-elevated, opt-in diagnostics from the separately packaged prolink CLI.
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -107,6 +107,10 @@ struct IntegrityReport {
     playlists: usize,
     counts: IntegrityCounts,
     findings: Vec<IntegrityFinding>,
+    // Retain the exact validated helper response so JSON export keeps codes
+    // and any additive v1 metadata this UI does not render.
+    #[serde(skip)]
+    original_json: Vec<u8>,
 }
 
 fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport> {
@@ -121,7 +125,7 @@ fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport
         ));
     }
     // Exit 1 is a report with blocking findings, not an execution error.
-    let report: IntegrityReport = serde_json::from_slice(out).map_err(|_| {
+    let mut report: IntegrityReport = serde_json::from_slice(out).map_err(|_| {
         io::Error::other("The LINK tool did not return a valid export integrity report.")
     })?;
     let classic_present = matches!(report.format, ExportFormat::Classic | ExportFormat::Both);
@@ -150,10 +154,54 @@ fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport
             "The LINK tool returned an unsupported or inconsistent export integrity report.",
         ));
     }
+    report.original_json = out.to_vec();
     Ok(report)
 }
 
 impl IntegrityReport {
+    fn summary(&self) -> String {
+        let format = match self.format {
+            ExportFormat::Classic => "Classic Device Library",
+            ExportFormat::OneLibrary => "OneLibrary only",
+            ExportFormat::Both => "Classic Device Library and OneLibrary",
+            ExportFormat::None => "No supported export catalog",
+        };
+        // Never interpolate finding text, track names, paths, IDs or helper
+        // metadata into this clipboard-safe variant.
+        let classic = if self.classic_inspected {
+            format!("{} tracks, {} playlists", self.tracks, self.playlists)
+        } else {
+            "not inspected".into()
+        };
+        let one_library = if self.one_library_detected {
+            "OneLibrary: detected only; contents not checked\n"
+        } else {
+            ""
+        };
+        format!(
+            "USB export integrity\nFormat: {format}\nClassic catalog: {classic}\n{one_library}Errors: {} | Warnings: {} | Notices: {} | Not listed: {}",
+            self.counts.errors,
+            self.counts.warnings,
+            self.counts.information,
+            self.counts.omitted_findings
+        )
+    }
+
+    fn save_json(&self, destination: &Path) -> io::Result<()> {
+        let folder = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // Write a complete local sibling before exposing the final name. Do
+        // not trust every native dialog/backend to prevent overwriting.
+        let mut pending = tempfile::NamedTempFile::new_in(folder)?;
+        pending.write_all(&self.original_json)?;
+        pending
+            .persist_noclobber(destination)
+            .map_err(|err| err.error)?;
+        Ok(())
+    }
+
     fn ui(&self, ui: &mut eframe::egui::Ui) {
         use eframe::egui;
 
@@ -476,6 +524,36 @@ impl ToolPanel {
                 }
                 if let Some(report) = &self.integrity {
                     report.ui(ui);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Copy Summary")
+                            .on_hover_text("Copy counts and format only, without paths or finding details.")
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(report.summary());
+                            self.integrity_message = "Summary copied without paths or finding details.".into();
+                        }
+                        if ui
+                            .button("Save JSON…")
+                            .on_hover_text("Save the full report, which can contain track paths. Existing files are not replaced.")
+                            .clicked()
+                        {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title("Save USB export integrity report")
+                                .set_file_name("usb-export-integrity.json")
+                                .add_filter("JSON report", &["json"])
+                                .save_file()
+                            {
+                                self.integrity_message = match report.save_json(&path) {
+                                    Ok(()) => "Full JSON report saved.".into(),
+                                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists =>
+                                        "That file already exists. Choose a new name to save the report.".into(),
+                                    Err(err) => format!("Could not save the report: {err}"),
+                                };
+                            }
+                        }
+                    });
+                    ui.weak("The full JSON can contain track paths. Review it before sharing.");
                 }
                 if matches!(self.pending, Some((Action::Doctor, _))) {
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -693,6 +771,51 @@ mod tests {
                 .to_string()
                 .contains("Install a current Recordbox package")
         );
+    }
+
+    #[test]
+    fn copy_summary_never_contains_findings_or_metadata_but_json_preserves_them() -> io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let destination = temp.path().join("USB report.json");
+        let mut report = example_report("both", true, 0);
+        report["tracks"] = serde_json::json!(1);
+        report["playlists"] = serde_json::json!(3);
+        report["counts"]["warnings"] = serde_json::json!(1);
+        report["future_field"] = serde_json::json!("private performer");
+        report["findings"] = serde_json::json!([{
+            "severity": "warning",
+            "code": "analysis_missing",
+            "message": "Private diagnosis for Café DJ",
+            "track_id": 33,
+            "playlist_id": 44,
+            "position": 3,
+            "relative_path": "Contents/Café DJ.mp3",
+            "future_detail": { "marker": "private note" },
+        }]);
+        let raw = serde_json::to_vec_pretty(&report).unwrap();
+        let validated = integrity_report(Some(0), &raw)?;
+        assert_eq!(
+            validated.summary(),
+            "USB export integrity\nFormat: Classic Device Library and OneLibrary\nClassic catalog: 1 tracks, 3 playlists\nOneLibrary: detected only; contents not checked\nErrors: 0 | Warnings: 1 | Notices: 0 | Not listed: 0"
+        );
+        validated.save_json(&destination)?;
+        assert_eq!(std::fs::read(&destination)?, raw);
+        Ok(())
+    }
+
+    #[test]
+    fn save_json_does_not_replace_an_existing_file() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let destination = temp.path().join("report.json");
+        std::fs::write(&destination, b"original contents")?;
+        let raw = example_report("classic", true, 0).to_string();
+        let report = integrity_report(Some(0), raw.as_bytes())?;
+        let error = report.save_json(&destination).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(destination)?, b"original contents");
+        assert_eq!(std::fs::read_dir(temp.path())?.count(), 1);
+        Ok(())
     }
 
     #[test]
