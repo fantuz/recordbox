@@ -3580,22 +3580,26 @@ impl Channel {
         // length it spins back over).
         let held = p.release.is_some();
         if let Some((kind, beats)) = p.release {
-            let beat_secs = 60.0 / p.bpm[ch].clamp(20.0, 1000.0);
+            let beat_secs = 60.0 / valid_fx_bpm(p.bpm[ch]);
+            let seconds = (beats * beat_secs).clamp(0.010, 12.0);
             if !self.release.held {
                 // (The history already has this buffer: the brake starts at its first frame.)
                 let start = (self.ring.w + ring_frames - frames % ring_frames) % ring_frames;
-                self.release = Release { spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true, seconds: 0.0 };
+                self.release = Release { spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true, seconds };
                 if kind == 0 {
                     // (`ReleaseFxVinylBrake`: DECAY TIME 10 ms .. 12 s, the brake from the press.)
-                    self.release.brake.set_decay((beats * beat_secs).clamp(0.010, 12.0) * 1000.0);
+                    self.release.brake.set_decay(seconds * 1000.0);
                     self.release.brake.start(r);
                 }
                 if kind == 2 {
-                    let secs = (beats * beat_secs).clamp(0.010, 12.0);
-                    self.release.spin.start(r, secs * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames);
+                    self.release.spin.start(r, seconds * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames);
                 }
             }
-            self.release.seconds = (beats * beat_secs).clamp(0.010, 12.0);
+            // ECHO repeats a region anchored at the press. Changing its period
+            // mid-gesture would jump the read cursor within that region.
+            if self.release.kind == 0 {
+                self.release.seconds = seconds;
+            }
         } else {
             self.release.held = false;
         }
@@ -3788,6 +3792,7 @@ impl PadChan {
 pub struct Rack {
     rate_capacity: usize,
     rejected_rate: Option<usize>,
+    reduced_capacity: Option<usize>,
     expanded_bytes: usize,
     pub units: [Unit; 2],
     pub scratch: [Vec<f32>; 4],
@@ -3822,9 +3827,22 @@ pub struct Rack {
 impl Rack {
     pub fn new() -> Rack { Self::new_at(BASE_RATE) }
 
+    /// Lowest prepared capacity if at least one path could not use its requested rate.
+    pub(crate) fn limited_capacity(&self) -> Option<usize> {
+        let fallback = self.rejected_rate.filter(|rate| *rate > self.rate_capacity)
+            .map(|_| self.rate_capacity);
+        self.reduced_capacity.into_iter().chain(fallback).min()
+    }
+
+    fn note_capacity(&mut self, requested: usize, prepared: usize) {
+        if prepared < requested {
+            self.reduced_capacity = Some(self.reduced_capacity.map_or(prepared, |old| old.min(prepared)));
+        }
+    }
+
     fn new_at(rate_capacity: usize) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, expanded_bytes: 0, units: [unit(), unit()], scratch: std::array::from_fn(|_| vec![0.0; 16384]), enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch: std::array::from_fn(|_| vec![0.0; 16384]), enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
     }
 
     #[cfg(test)]
@@ -3987,6 +4005,7 @@ fn prepare_box<T>(
         *slot(live) = Some(made);
         live.expanded_bytes += charge;
         if chosen < desired_rate {
+            live.note_capacity(desired_rate, chosen);
             MutexGuard::unlocked(guard, || log_reduced_capacity("channel", desired_rate, chosen));
         }
     } else {
@@ -4018,6 +4037,7 @@ fn prepare_slot(
         if charge <= EXTRA_FX_BYTES.saturating_sub(live.expanded_bytes) {
             let old = slot(live).rev_install(kind, single, made);
             live.expanded_bytes += charge;
+            live.note_capacity(rate, chosen);
             MutexGuard::unlocked(guard, || {
                 drop(old);
                 log_reduced_capacity("effect core", rate, chosen);
@@ -4068,8 +4088,16 @@ pub fn lock_prepared_at(
             MutexGuard::unlocked(&mut guard, || drop(old));
             return MutexGuard::map(guard, rack);
         }
-        let live = guard.get_or_insert_with(|| Box::new(Rack::new()));
-        live.rejected_rate = Some(rate);
+        if guard.is_none() {
+            let fallback = MutexGuard::unlocked(&mut guard, || Box::new(Rack::new()));
+            if guard.is_none() {
+                *guard = Some(fallback);
+            } else {
+                // Another producer already installed a rack while we prepared one.
+                MutexGuard::unlocked(&mut guard, || drop(fallback));
+            }
+        }
+        rack(&mut guard).rejected_rate = Some(rate);
         // Use the current rack and do not repeatedly attempt the same high-rate rebuild.
         MutexGuard::unlocked(&mut guard, || crate::applog::try_info(format!(
             "Could not reserve FX buffers for {rate} Hz; using the existing rack"
@@ -4195,6 +4223,36 @@ mod tests {
         assert!((b[0] - before[62]).abs() < 0.01);
         assert_eq!(b[398], 0.5);
         assert_eq!(c.release.gate, 0.0);
+    }
+
+    #[test]
+    fn release_echo_keeps_press_time_when_tempo_changes_mid_repeat() {
+        fn render(change_tempo: bool, block: usize) -> Vec<f32> {
+            let rate = 48_000;
+            let mut c = Channel::try_without_slots(rate).unwrap();
+            let mut p = UnitParams::new();
+            p.bpm = [120.0; CHANNELS];
+            p.release = Some((1, 0.125));
+            let mut result = Vec::new();
+            for first in (0..9600).step_by(block) {
+                if change_tempo && first >= 4800 {
+                    p.bpm[0] = 80.0;
+                }
+                let mut samples: Vec<f32> = (first..first + block)
+                    .flat_map(|n| {
+                        let x = (n % 257) as f32 / 1024.0;
+                        [x, -x]
+                    })
+                    .collect();
+                c.remember(&samples);
+                c.process(&p, 0, &mut samples, rate as u32, None);
+                result.extend(samples);
+            }
+            result
+        }
+        let held = render(false, 120);
+        assert_eq!(held, render(true, 120));
+        assert_eq!(held, render(true, 240));
     }
 
     #[test]
@@ -5886,6 +5944,7 @@ mod tests {
         }).unwrap();
         let live = rack(&mut guard);
         assert_eq!(live.expanded_bytes, 0);
+        assert_eq!(live.limited_capacity(), Some(BASE_RATE));
         assert_eq!(live.master_rel.as_ref().unwrap().ring.frames(), 15 * BASE_RATE);
     }
 
