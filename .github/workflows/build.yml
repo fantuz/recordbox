@@ -105,7 +105,9 @@ jobs:
           shared-key: linux-tests-1.100.0
           cache-on-failure: true
       - name: Tooling tests
-        run: python -m unittest discover -s packaging -p 'test_*.py' -v
+        run: |
+          python -m unittest discover -s packaging -p 'test_*.py' -v
+          python -m unittest discover -s packaging/windows_installer -p 'test_*.py' -v
       - name: Application tests
         run: python packaging/run_tests.py --output reports
       - name: Replay opt-in controller diagnostic fixtures
@@ -600,6 +602,13 @@ jobs:
           python packaging/check_prolink_consume.py "$companion/prolink"
           cmp "$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            mkdir -p installer-previews
+            image="Recordbox-$(cat VERSION)-macos-${{ matrix.arch }}.dmg"
+            python packaging/build_macos_dmg.py --app "$unpacked/Recordbox.app" \
+              --output "installer-previews/$image"
+            (cd installer-previews && shasum -a 256 "$image" > "$image.sha256")
+          fi
       - name: Smoke-test the extracted Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -664,6 +673,45 @@ jobs:
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
           xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+      - name: Build Debian package preview from the smoke-tested Linux archive
+        if: runner.os == 'Linux' && !startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          archive="dist/Recordbox-$(cat VERSION)-linux-x86_64.tar.gz"
+          read -r checksum _ < "$archive.sha256"
+          mkdir -p installer-previews
+          python packaging/build_debian_package.py --archive "$archive" \
+            --source-commit "$GITHUB_SHA" --sha256 "$checksum" --output installer-previews
+          deb="installer-previews/Recordbox-$(cat VERSION)-linux-amd64.deb"
+          test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+          extracted="$(mktemp -d)"
+          trap 'rm -rf -- "$extracted"' EXIT
+          dpkg-deb --extract "$deb" "$extracted"
+          test -x "$extracted/usr/bin/recordbox"
+          PREPDECK_DATA="$extracted/synthetic-profile" \
+            "$extracted/usr/lib/recordbox/recordbox" --package-check | grep -F 'Download: Recordbox'
+      - name: Build and smoke-test Windows Setup preview from the smoke-tested ZIP
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $archive = "dist/Recordbox-$version-windows-x86_64.zip"
+          $digest = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
+          New-Item -ItemType Directory -Force installer-previews | Out-Null
+          python packaging/windows_installer/build.py --archive $archive --smoke-dir smoke --source-commit $env:GITHUB_SHA --version $version --archive-sha256 $digest --output installer-previews
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "installer-previews/Recordbox-$version-windows-x86_64-setup.exe"
+          & powershell.exe -NoProfile -File packaging/windows_installer/smoke.ps1 -Setup $setup -Version $version -PortableArchive $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload verified installer previews separately from release archives
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-preview-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
+          path: installer-previews/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Cache the public HTDemucs validation checkpoints
         if: runner.os == 'Windows'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
