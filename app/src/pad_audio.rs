@@ -383,26 +383,29 @@ mod tests {
 
     #[test]
     fn slicer_jumps_are_declicked_like_loop_wraps() {
-        // With de-clicking on (as the app always runs), a SLICER jump restarts the deck's
-        // short fade-in, as a loop's wrap does, instead of splicing two places in one sample.
+        // With de-clicking on (as the app always runs), the deck dips through each SLICER
+        // jump as it does through a loop's wrap, instead of splicing two places in one sample.
+        // (The deck's resampler shifts what is heard by a few frames, hence the windows.)
         let mut s = deck(60000);
         s.smooth = true;
         s.pads.slicer = SlicerAudio { on: true, b: domain(4000.0, 1000.0), ..Default::default() };
         run(&mut s, 5500);
         s.pads.slicer.bg = Some(s.pos);
         s.pads.slicer.pending = Some((5600.0, 9000.0, 9250.0));
-        let out = run(&mut s, 400);
+        let out = run(&mut s, 600);
         let left: Vec<f32> = out.iter().step_by(2).copied().collect();
-        // The jump lands at frame 100: silent there, back to the section's sound within the
-        // fade (crate::deck::FADE_N frames).
-        assert!(left[100].abs() < 1e-6, "{}", left[100]);
-        let n = crate::deck::FADE_N;
-        assert!((left[100 + n] - (9000 + n) as f32 / 100000.0).abs() < 1e-5, "{}", left[100 + n]);
-        // Every step on the way is small, where it used to be 0.0560 -> 0.0900 at once.
-        let worst = left[90..100 + n].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
-        assert!(worst < 0.01, "{worst}");
-        // Each roll wrap (every 250 frames) is de-clicked too.
-        assert!(left[350].abs() < 1e-6, "{}", left[350]);
+        // The deck fades out before the jump to frame 9000 and back in after it (over
+        // crate::deck::FADE_N frames each way), instead of splicing 0.056 to 0.090 at once.
+        let quiet = |a: usize, b: usize| left[a..b].iter().fold(f32::MAX, |m, x| m.min(x.abs()));
+        assert!(quiet(90, 170) < 1e-3, "no dip at the jump");
+        let worst = left[50..250].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 0.01, "a step of {worst} at the jump");
+        // Then the section plays at full level (frames 9000 .. 9250).
+        assert!(left[220] > 0.09 && left[220] < 0.0925, "{}", left[220]);
+        // Each roll wrap, 250 frames later, is de-clicked too.
+        assert!(quiet(320, 420) < 1e-3, "no dip at the roll's wrap");
+        let worst = left[250..550].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 0.01, "a step of {worst} at the wrap");
     }
 
     #[test]
