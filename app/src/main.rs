@@ -92,6 +92,13 @@ mod pads;
 mod pads_ext;
 mod pads_selftest;
 mod mpl;
+mod pro_link_follow;
+mod pro_link_packet;
+mod pro_link_tool;
+#[cfg(windows)]
+mod pro_link_windows;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod pro_link_share;
 mod perf_selftest;
 mod sampler;
 mod sampler_ext;
@@ -443,8 +450,10 @@ impl eframe::App for Gui {
                 renderer::confirm_first_frame(&db::shared_data_dir(), self.renderer);
             }
         }
+        self.app.link_tool.tick(ctx);
         self.shutdown.begin(&mut self.app, ctx);
         if self.shutdown.owns_window() {
+            self.app.link_tool.stop_share();
             self.frame_stats.stop();
         }
         if self.shutdown.service(&mut self.app, ctx) {
@@ -692,6 +701,7 @@ impl eframe::App for Gui {
                     audio::RACK_LOCK_TIMEOUTS.load(Relaxed),
                 ],
                 over_budget: app.player.buffer_load_history().1,
+                master_nonfinite_samples: audio::MASTER_NONFINITE_SAMPLES.load(Relaxed),
                 audio_load_pct: output.as_ref().and_then(|o| o.load_pct),
                 audio_requested_frames: output.as_ref().and_then(|o| o.requested_frames),
                 audio_callback_frames: output.as_ref().and_then(|o| o.callback_frames),
@@ -1271,6 +1281,7 @@ fn main() -> eframe::Result<()> {
         println!("  --x1-usb              Use the first Native Instruments Traktor Kontrol X1 over USB (needs WinUSB on Windows).\n  --x1-usb-probe        Light each X1 lamp, print its reports for up to ten seconds and exit.");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
+        println!("  --link-follow IPv4:PLAYER:DECK  Enable the experimental listen-only PRO DJ LINK tempo panel for this session.\n                               Arm the selected local deck in Preferences > DJ System > Others.");
         println!("  --package-check       Say which download suits this computer, and why, then exit.");
         return Ok(());
     }
@@ -1396,6 +1407,13 @@ fn main() -> eframe::Result<()> {
         applog::warn(format!("could not lock the data folder against a second copy: {error}"));
     }
     let deck_options = DeckOptions::from_args(&args[1..]);
+    let link_config = match pro_link_follow::Config::from_args(&args[1..]) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("PRO DJ LINK: {error}");
+            std::process::exit(2);
+        }
+    };
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
     let shot_mode = screenshot.is_some();
     let mut viewport = egui::ViewportBuilder::default().with_title("recordbox").with_inner_size([1512.0, 921.0]).with_min_inner_size(MAIN_MIN_SIZE);
@@ -1441,6 +1459,15 @@ fn main() -> eframe::Result<()> {
         #[cfg(windows)]
         win_pointer::configure();
         let mut app = App::new(cc, screenshot, deck_options);
+        if let Some(config) = link_config.filter(|_| !deck_options.disable_play && !shot_mode) {
+            match pro_link_follow::Follower::start(config) {
+                Ok(follower) => {
+                    app.link_follow = Some(follower);
+                    app.toast("LINK tempo is disarmed. To enable it, use Preferences > DJ System > Others.");
+                }
+                Err(error) => app.toast_err(format!("PRO DJ LINK listener did not start: {error}")),
+            }
+        }
         if let Some(note) = graphics_note {
             app.toast_err(note);
         }

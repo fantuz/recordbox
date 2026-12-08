@@ -1,0 +1,189 @@
+"""Summarize continuous-playback intervals from an opt-in Recordbox CSV."""
+
+import argparse
+from collections import Counter, defaultdict
+import csv
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import sys
+
+
+COLUMNS = ("t_s", "interval_ms", "transport_running", "performance",
+           "skipped_rows", "playback_redraw_fps", "pointer_moves", "raw_mouse_moves")
+MAX_ROWS = 1_000_000
+
+
+@dataclass(frozen=True)
+class Sample:
+    time: float
+    interval: float | None
+    playing: bool
+    performance: bool
+    skipped: int
+    fps: int | None
+    pointer: str
+
+
+def number(value, label):
+    result = float(value)
+    if not math.isfinite(result) or result < 0:
+        raise ValueError(f"{label} must be finite and non-negative")
+    return result
+
+
+def count(value, label):
+    if not value.isascii() or not value.isdecimal():
+        raise ValueError(f"{label} must be a non-negative integer")
+    return int(value)
+
+
+def read_sample(row):
+    if None in row or any(row[key] is None for key in COLUMNS):
+        raise ValueError("incomplete or overlong CSV row")
+    playing, performance = (row["transport_running"], row["performance"])
+    if playing not in ("0", "1") or performance not in ("0", "1"):
+        raise ValueError("transport_running and performance must be 0 or 1")
+    window = count(row["pointer_moves"], "pointer_moves") > 0
+    raw = count(row["raw_mouse_moves"], "raw_mouse_moves") > 0
+    pointer = ("window+raw" if raw else "window") if window else ("raw" if raw else "none")
+    interval, fps = row["interval_ms"], row["playback_redraw_fps"]
+    return Sample(
+        number(row["t_s"], "t_s"),
+        number(interval, "interval_ms") if interval else None,
+        playing == "1", performance == "1", count(row["skipped_rows"], "skipped_rows"),
+        count(fps, "playback_redraw_fps") if fps else None, pointer,
+    )
+
+
+def exclusion(prev, current):
+    if current.skipped:
+        return "dropped-row gap"
+    if prev is None or current.interval is None:
+        return "no interval"
+    if not prev.playing or not current.playing:
+        return "idle/transport transition"
+    if prev.fps is None or current.fps is None:
+        return "no visible playback schedule"
+    if (prev.performance, prev.fps) != (current.performance, current.fps):
+        return "redraw setting changed"
+    return None
+
+
+def collect(stream):
+    reader = csv.DictReader(stream, strict=True)
+    header = reader.fieldnames or []
+    missing = [key for key in COLUMNS if key not in header]
+    if missing:
+        raise ValueError("missing frame-stats columns: " + ", ".join(missing))
+    if len(header) != len(set(header)):
+        raise ValueError("duplicate frame-stats column")
+    groups, excluded, prev = defaultdict(list), Counter(), None
+    for seen, row in enumerate(reader, 1):
+        if seen > MAX_ROWS:
+            raise ValueError(f"capture exceeds {MAX_ROWS:,} rows; use shorter captures")
+        try:
+            current = read_sample(row)
+            if prev is not None and current.time < prev.time:
+                raise ValueError("t_s moved backwards")
+        except ValueError as exc:
+            raise ValueError(f"CSV line {reader.line_num}: {exc}") from exc
+        reason = exclusion(prev, current)
+        if reason is None:
+            groups[(current.performance, current.fps, current.pointer)].append(current.interval)
+        else:
+            excluded[reason] += 1
+        prev = current
+    return groups, excluded
+
+
+def group_name(group):
+    performance, fps, pointer = group
+    setting = f"{fps} fps" if fps else "display rate"
+    mode = "performance" if performance else "standard"
+    return f"{mode}, {setting}, pointer={pointer}"
+
+
+def percentiles(values):
+    values = sorted(values)
+    n = len(values)
+    p50, p95, p99 = (values[(n * p + 99) // 100 - 1] for p in (50, 95, 99))
+    return p50, p95, p99, values[-1]
+
+
+def exclusions_line(excluded):
+    return ", ".join(f"{reason}: {n}" for reason, n in sorted(excluded.items())) or "none"
+
+
+def print_report(groups, excluded, long_gap_ms, output):
+    print("Continuous playing intervals only; pointer activity is observed, not causal.", file=output)
+    print("Excluded rows: " + exclusions_line(excluded), file=output)
+    if not groups:
+        print("No comparable intervals.", file=output)
+    for group, values in sorted(groups.items()):
+        n = len(values)
+        p50, p95, p99, largest = percentiles(values)
+        long = sum(v > long_gap_ms for v in values)
+        print(f"{group_name(group)}: n={n}; "
+              f"p50/p95/p99/max {p50:.2f}/{p95:.2f}/{p99:.2f}/{largest:.2f} ms; "
+              f">{long_gap_ms:g} ms: {long}/{n} ({long / n:.1%})", file=output)
+
+
+def print_comparison(baseline, candidate, long_gap_ms, min_rows, output):
+    before, before_excluded = baseline
+    after, after_excluded = candidate
+    print("Baseline -> candidate; matched playback mode, redraw rate and pointer activity only.",
+          file=output)
+    print("Control renderer, audio setup and workload separately; these results do not identify a cause.",
+          file=output)
+    print(f"Excluded baseline: {exclusions_line(before_excluded)}", file=output)
+    print(f"Excluded candidate: {exclusions_line(after_excluded)}", file=output)
+    matched = False
+    for group in sorted(before.keys() | after.keys()):
+        a, b = before.get(group, ()), after.get(group, ())
+        label = group_name(group)
+        if not a or not b:
+            print(f"{label}: unmatched (baseline n={len(a)}, candidate n={len(b)})", file=output)
+        elif min(len(a), len(b)) < min_rows:
+            print(f"{label}: insufficient samples (baseline n={len(a)}, candidate n={len(b)}, "
+                  f"need {min_rows} each)", file=output)
+        else:
+            matched = True
+            old_p95, new_p95 = percentiles(a)[1], percentiles(b)[1]
+            old_gaps = sum(v > long_gap_ms for v in a) / len(a)
+            new_gaps = sum(v > long_gap_ms for v in b) / len(b)
+            print(f"{label}: n={len(a)}->{len(b)}; p95 {old_p95:.2f}->{new_p95:.2f} ms "
+                  f"({new_p95 - old_p95:+.2f} ms); >{long_gap_ms:g} ms: "
+                  f"{old_gaps:.1%}->{new_gaps:.1%} ({100 * (new_gaps - old_gaps):+.1f} pp)",
+                  file=output)
+    if not matched:
+        print("No comparable groups met the sample minimum.", file=output)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path)
+    parser.add_argument("--long-gap-ms", type=float, default=40.0, help="report intervals over this threshold")
+    parser.add_argument("--baseline", type=Path, help="compare against a second capture without pooling different conditions")
+    parser.add_argument("--min-group-rows", type=int, default=120, help="minimum intervals per comparison group in both captures")
+    args = parser.parse_args(argv)
+    if not math.isfinite(args.long_gap_ms) or args.long_gap_ms <= 0:
+        parser.error("--long-gap-ms must be finite and positive")
+    if not 1 <= args.min_group_rows <= MAX_ROWS:
+        parser.error(f"--min-group-rows must be in 1..{MAX_ROWS}")
+    try:
+        with args.capture.open(encoding="utf-8-sig", newline="") as stream:
+            groups, excluded = collect(stream)
+        if args.baseline:
+            with args.baseline.open(encoding="utf-8-sig", newline="") as stream:
+                baseline = collect(stream)
+    except (OSError, ValueError, csv.Error) as exc:
+        parser.error(str(exc))
+    if args.baseline:
+        print_comparison(baseline, (groups, excluded), args.long_gap_ms, args.min_group_rows, sys.stdout)
+    else:
+        print_report(groups, excluded, args.long_gap_ms, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

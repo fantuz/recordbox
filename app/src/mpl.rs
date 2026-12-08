@@ -602,7 +602,9 @@ pub struct Link {
     pub silent_end_ms: f64,
     /// Waiting for the MIX OUT deck to reach `start_out_ms`.
     pub waiting: bool,
-    /// Started (or passed over): SILENT ends when the deck reaches its end point.
+    /// The source reached the edge, but the target lock was unavailable.
+    pending_start: bool,
+    /// Started: SILENT ends when the deck reaches its end point.
     pub started: bool,
     pub unmuted: bool,
     /// The MIX OUT deck has passed its point.
@@ -613,7 +615,7 @@ pub struct Link {
 }
 
 impl Link {
-    pub const OFF: Link = Link { active: false, out_deck: 0, start_out_ms: 0.0, mix_out_ms: 0.0, mix_in_ms: 0.0, silent_on: false, silent_end_ms: 0.0, waiting: false, started: false, unmuted: false, done: false, last_out_ms: 0.0, started_at_ms: -1.0 };
+    pub const OFF: Link = Link { active: false, out_deck: 0, start_out_ms: 0.0, mix_out_ms: 0.0, mix_in_ms: 0.0, silent_on: false, silent_end_ms: 0.0, waiting: false, pending_start: false, started: false, unmuted: false, done: false, last_out_ms: 0.0, started_at_ms: -1.0 };
 }
 
 /// Notes from the audio thread to the interface, read and cleared by `MplState`'s poll.
@@ -626,7 +628,47 @@ pub struct LinkEngine {
     pub events: [u8; 4],
 }
 
-pub static ENGINE: parking_lot::Mutex<LinkEngine> = parking_lot::Mutex::new(LinkEngine { links: [Link::OFF; 4], events: [0; 4] });
+struct LinkRuntime {
+    engine: parking_lot::Mutex<LinkEngine>,
+    silent: std::sync::atomic::AtomicU8,
+}
+
+impl LinkRuntime {
+    const fn new() -> Self {
+        Self {
+            engine: parking_lot::Mutex::new(LinkEngine { links: [Link::OFF; 4], events: [0; 4] }),
+            silent: std::sync::atomic::AtomicU8::new(0),
+        }
+    }
+
+    fn publish(&self, engine: &LinkEngine) -> u8 {
+        let mask = engine.silent_mask();
+        self.silent.store(mask, std::sync::atomic::Ordering::Release);
+        mask
+    }
+
+    fn set(&self, info: &LinkInfo, out_pos_ms: f64) {
+        let mut engine = self.engine.lock();
+        engine.set(info, out_pos_ms);
+        self.publish(&engine);
+    }
+
+    fn pre_render(&self, decks: &mut [Option<&mut PlayState>; 4]) -> u8 {
+        let Some(mut engine) = self.engine.try_lock() else {
+            return self.silent.load(std::sync::atomic::Ordering::Acquire);
+        };
+        engine.run(decks);
+        self.publish(&engine)
+    }
+}
+
+static RUNTIME: LinkRuntime = LinkRuntime::new();
+
+/// Copy status for the scripted mixer diagnostic without exposing the engine lock.
+pub(crate) fn diagnostic_snapshot() -> ([Link; 4], u8) {
+    let engine = RUNTIME.engine.lock();
+    (engine.links, engine.silent_mask())
+}
 
 fn pos_ms(s: &PlayState) -> Option<f64> {
     s.audio.as_ref().map(|a| s.pos / a.sr as f64 * 1000.0)
@@ -636,7 +678,12 @@ impl LinkEngine {
     /// Set or update the link whose MIX IN deck is `info.in_deck` (`updateMixPointLinkInfo`).
     /// `out_pos_ms`: where the MIX OUT deck is now.
     pub fn set(&mut self, info: &LinkInfo, out_pos_ms: f64) {
-        let l = &mut self.links[info.in_deck.min(3)];
+        if info.in_deck >= self.links.len() || info.out_deck >= self.links.len()
+            || info.in_deck == info.out_deck
+        {
+            return;
+        }
+        let l = &mut self.links[info.in_deck];
         let fresh = !l.active || l.out_deck as usize != info.out_deck;
         l.active = true;
         l.out_deck = info.out_deck as u8;
@@ -647,6 +694,7 @@ impl LinkEngine {
         l.silent_end_ms = info.silent_end_ms;
         if fresh {
             l.waiting = true;
+            l.pending_start = false;
             l.started = false;
             l.unmuted = false;
             l.done = false;
@@ -656,7 +704,15 @@ impl LinkEngine {
     }
 
     pub fn clear(&mut self, in_deck: usize) {
-        self.links[in_deck.min(3)] = Link::OFF;
+        let i = in_deck.min(3);
+        self.links[i] = Link::OFF;
+        self.events[i] &= !(EV_STARTED | EV_PASSED);
+    }
+
+    fn silent_mask(&self) -> u8 {
+        self.links.iter().enumerate().fold(0, |mask, (i, l)| {
+            mask | (u8::from(l.active && l.silent_on && !l.unmuted) << i)
+        })
     }
 
     /// `DjPlayerMixPointLink::onPreRender`, once per audio block before the decks render.
@@ -674,50 +730,64 @@ impl LinkEngine {
             if o == i {
                 continue;
             }
-            let Some((out_ms, out_playing)) = decks[o].as_deref().and_then(|s| pos_ms(s).map(|p| (p, s.playing && s.search == 0.0))) else { continue };
-            if l.waiting {
-                if out_playing && out_ms >= l.start_out_ms {
-                    if out_ms - l.last_out_ms <= 100.0 {
+            // Unmute based on the incoming deck's own position even if the
+            // source lock misses this callback. Never overwrite the master mute.
+            if l.silent_on && l.started && !l.unmuted {
+                l.unmuted = decks[i].as_deref().and_then(pos_ms)
+                    .is_some_and(|at| at >= l.silent_end_ms);
+            }
+            let Some((out_ms, out_playing)) = decks[o].as_deref().and_then(|s| pos_ms(s).map(|p| (p, s.playing && s.search == 0.0))) else {
+                self.links[i] = l;
+                continue;
+            };
+            if l.pending_start && !out_playing {
+                l.waiting = false;
+                l.pending_start = false;
+                self.events[i] |= EV_PASSED;
+            } else if out_ms < l.start_out_ms {
+                l.pending_start = false;
+            }
+            if l.waiting && out_playing && out_ms >= l.start_out_ms {
+                if (out_ms - l.last_out_ms).abs() > 100.0 {
+                    // A seek past the edge is not an automatic start.
+                    l.waiting = false;
+                    l.pending_start = false;
+                    self.events[i] |= EV_PASSED;
+                } else if let Some(target) = decks[i].as_deref_mut() {
+                    l.waiting = false;
+                    l.pending_start = false;
+                    if let (false, Some(rate)) = (target.playing, target.audio.as_ref().map(|a| a.sr as f64)) {
                         let over = out_ms - l.start_out_ms;
-                        let start_in = if l.mix_out_ms != l.start_out_ms && l.mix_in_ms != 0.0 { over * l.mix_in_ms / (l.mix_out_ms - l.start_out_ms) } else { over };
-                        l.waiting = false;
+                        let start = if l.mix_out_ms != l.start_out_ms && l.mix_in_ms != 0.0 {
+                            over * l.mix_in_ms / (l.mix_out_ms - l.start_out_ms)
+                        } else {
+                            over
+                        };
+                        target.pos = (start / 1000.0 * rate).max(0.0);
+                        target.loop_range = None;
+                        target.playing = true;
                         l.started = true;
-                        if let Some(s) = decks[i].as_deref_mut() {
-                            // (A deck already started by hand is left alone; the interface
-                            // then ends the link.)
-                            if !s.playing {
-                                if let Some(sr) = s.audio.as_ref().map(|a| a.sr as f64) {
-                                    s.pos = (start_in / 1000.0 * sr).max(0.0);
-                                    s.loop_range = None;
-                                    s.playing = true;
-                                    l.started_at_ms = start_in;
-                                }
-                            }
-                        }
+                        l.started_at_ms = start;
                         self.events[i] |= EV_STARTED;
+                        if l.silent_on && start >= l.silent_end_ms {
+                            l.unmuted = true;
+                        }
                     } else {
-                        // The MIX OUT deck jumped past the start: no start.
-                        l.waiting = false;
-                        l.started = true;
+                        // A manually started or unloaded target was not started by us.
                         self.events[i] |= EV_PASSED;
                     }
+                } else {
+                    // Track continuity across waiting callbacks rather than
+                    // conflating the total delay with a later source seek.
+                    l.pending_start = true;
                 }
+            }
+            if l.waiting {
                 l.last_out_ms = out_ms;
             }
-            // SILENT: muted from the link on, until the deck reaches the end point after it
-            // has been started.
-            if l.silent_on && !l.unmuted {
-                if let Some(s) = decks[i].as_deref_mut() {
-                    let at = pos_ms(s).unwrap_or(0.0);
-                    if l.started && at >= l.silent_end_ms {
-                        l.unmuted = true;
-                        s.muted = false;
-                    } else {
-                        s.muted = true;
-                    }
-                }
-            }
-            if !l.done && out_ms >= l.mix_out_ms {
+            if !l.waiting && l.started && !l.done && out_ms >= l.mix_out_ms
+                && (!l.silent_on || l.unmuted)
+            {
                 l.done = true;
                 self.events[o] |= EV_REACHED;
             }
@@ -726,20 +796,13 @@ impl LinkEngine {
     }
 }
 
-/// The hook of the audio callback: called with all decks locked, before they render.
-pub fn pre_render(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>; 4]) {
-    // (The interface holds this lock only to copy a few numbers; a block that finds it held
-    // runs the links one block later, and the start is compensated for that too.)
-    let Some(mut e) = ENGINE.try_lock() else { return };
-    if !e.links.iter().any(|l| l.active) {
-        return;
-    }
-    let mut it = guards.iter_mut();
+/// Advance the links and return this block's separate per-deck Master/REC gate.
+pub fn pre_render(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>; 4]) -> u8 {
     let mut decks: [Option<&mut PlayState>; 4] = [None, None, None, None];
-    for d in decks.iter_mut() {
-        *d = it.next().and_then(|g| g.as_deref_mut());
+    for (deck, guard) in decks.iter_mut().zip(guards.iter_mut()) {
+        *deck = guard.as_deref_mut();
     }
-    e.run(&mut decks);
+    RUNTIME.pre_render(&mut decks)
 }
 
 // ---------------------------------------------------------------- the app's side
@@ -772,20 +835,16 @@ pub fn link_info(app: &App, out: usize, inn: usize) -> LinkInfo {
     LinkInfo { out_deck: out, in_deck: inn, start_out_ms: s, mix_out_ms: mo, mix_in_ms: mi, silent_on: m.silent_on[inn], silent_end_ms: m.silent_end[inn].max(0) as f64 }
 }
 
-/// End the links of these MIX IN decks in the engine and take their mute off.
-fn engine_clear(app: &mut App, ended: &[usize]) {
+/// End links without taking deck locks or touching the master mute.
+fn engine_clear(ended: &[usize]) {
     if ended.is_empty() {
         return;
     }
-    let mut e = ENGINE.lock();
+    let mut engine = RUNTIME.engine.lock();
     for d in ended {
-        e.clear(*d);
+        engine.clear(*d);
     }
-    drop(e);
-    let muted = app.px.muted;
-    for d in ended {
-        app.player.decks[(*d).min(3)].lock().muted = muted;
-    }
+    RUNTIME.publish(&engine);
 }
 
 /// Automix has started (or something else that MIX POINT LINK cannot run beside): all links
@@ -794,7 +853,7 @@ pub fn finish_for(app: &mut App, note: &str) {
     let linked = app.mixx.mpl.any_linked();
     let ended: Vec<usize> = (0..4).filter(|d| app.mixx.mpl.link_set[*d]).collect();
     app.mixx.mpl.cancel_all();
-    engine_clear(app, &ended);
+    engine_clear(&ended);
     if linked {
         app.toast(note);
     }
@@ -971,7 +1030,7 @@ impl App {
             }
             let info = link_info(self, o, i);
             let at = deck_pos_ms(self, o);
-            ENGINE.lock().set(&info, at);
+            RUNTIME.set(&info, at);
         }
     }
 
@@ -984,7 +1043,7 @@ impl App {
             if let (PAIR_LINKED, Some(o)) = self.mixx.mpl.as_in(i) {
                 let info = link_info(self, o, i);
                 let at = deck_pos_ms(self, o);
-                ENGINE.lock().set(&info, at);
+                RUNTIME.set(&info, at);
             }
         }
     }
@@ -992,7 +1051,7 @@ impl App {
     /// A lit marker was clicked, or a readout's cross: that point and its link go.
     pub fn mpl_cancel(&mut self, d: usize, which: u8) {
         let ended = self.mixx.mpl.cancel(d, which);
-        engine_clear(self, &ended);
+        engine_clear(&ended);
     }
 
     /// Once per frame: what the audio thread reported, and the changes that end a link.
@@ -1014,7 +1073,7 @@ impl App {
         }
         // The audio thread's notes.
         let ev = {
-            let mut e = ENGINE.lock();
+            let mut e = RUNTIME.engine.lock();
             std::mem::take(&mut e.events)
         };
         for d in 0..4 {
@@ -1024,10 +1083,13 @@ impl App {
                     self.mpl_cancel(d, MODE_IN);
                 }
             }
+        }
+        // A delayed start and its completion can be published in the same block.
+        for d in 0..4 {
             if ev[d] & EV_REACHED != 0 {
                 let ins: Vec<usize> = (0..4).filter(|i| self.mixx.mpl.pair[d][*i] == PAIR_LINKED).collect();
                 self.mixx.mpl.on_reached(d);
-                engine_clear(self, &ins);
+                engine_clear(&ins);
             }
         }
         // Loads, starts and stops, jumps and tempo changes since the last frame.
@@ -1049,7 +1111,7 @@ impl App {
             if !first {
                 if track != seen_track {
                     let ended = self.mixx.mpl.on_load(d);
-                    engine_clear(self, &ended);
+                    engine_clear(&ended);
                 } else if in_link {
                     let m = &self.mixx.mpl;
                     let just_auto = ev[d] & EV_STARTED != 0;
@@ -1360,7 +1422,7 @@ mod tests {
             }
             if !seen_start && inn.playing {
                 seen_start = true;
-                muted_at_start = inn.muted;
+                muted_at_start = e.silent_mask() & 2 != 0;
             }
             for v in buf.iter_mut() {
                 *v = 0.0;
@@ -1395,6 +1457,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mix_point_lock_misses_retain_silent_and_retry_start_before_completion() {
+        let runtime = LinkRuntime::new();
+        let mut source = deck(48_000, true, 0.0);
+        let mut incoming = deck(48_000, false, 0.0);
+        incoming.muted = true; // Master mute belongs to the mixer, not the link.
+        runtime.set(&LinkInfo {
+            out_deck: 0, in_deck: 1, start_out_ms: 1000.0, mix_out_ms: 1100.0,
+            mix_in_ms: 100.0, silent_on: true, silent_end_ms: 250.0,
+        }, 995.0);
+        source.pos = 48_000.0;
+        let lock = runtime.engine.lock();
+        assert_eq!(runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]), 2);
+        drop(lock);
+        assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 2);
+        for ms in [1050.0, 1100.0, 1150.0, 1200.0] {
+            source.pos = ms / 1000.0 * 48_000.0;
+            assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 2);
+        }
+        assert_eq!(runtime.engine.lock().events, [0; 4]);
+        assert!(!incoming.playing);
+
+        assert_eq!(runtime.pre_render(&mut [None, Some(&mut incoming), None, None]), 2);
+        assert_eq!(runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]), 2);
+        assert!(incoming.playing);
+        assert!((incoming.pos / 48.0 - 200.0).abs() < 1e-9);
+        assert_eq!(runtime.engine.lock().events, [0, EV_STARTED, 0, 0]);
+        incoming.pos = 0.25 * 48_000.0;
+        assert_eq!(runtime.pre_render(&mut [None, Some(&mut incoming), None, None]), 0);
+        assert!(incoming.muted);
+        assert_eq!(runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]), 0);
+        assert_eq!(runtime.engine.lock().events, [EV_REACHED, EV_STARTED, 0, 0]);
+
+        let mut locked = runtime.engine.lock();
+        locked.clear(1);
+        runtime.publish(&locked);
+        assert_eq!(runtime.pre_render(&mut [None, Some(&mut incoming), None, None]), 0);
+    }
+
+    #[test]
+    fn mix_point_invalid_same_deck_and_seek_while_pending_never_trigger() {
+        let runtime = LinkRuntime::new();
+        let mut source = deck(48_000, true, 0.0);
+        let mut incoming = deck(48_000, false, 0.0);
+        let mut info = LinkInfo {
+            out_deck: 0, in_deck: 0, start_out_ms: 1000.0, mix_out_ms: 1100.0,
+            mix_in_ms: 100.0, silent_on: true, silent_end_ms: 250.0,
+        };
+        runtime.set(&info, 995.0);
+        let lock = runtime.engine.lock();
+        assert_eq!(runtime.pre_render(&mut [Some(&mut source), None, None, None]), 0);
+        assert!(!lock.links[0].active);
+        drop(lock);
+
+        info.in_deck = 1;
+        runtime.set(&info, 995.0);
+        source.pos = 48_000.0;
+        runtime.pre_render(&mut [Some(&mut source), None, None, None]);
+        assert!(runtime.engine.lock().links[1].pending_start);
+        source.pos = 72_000.0; // Discontinuous transport while the target was busy.
+        runtime.pre_render(&mut [Some(&mut source), Some(&mut incoming), None, None]);
+        assert!(!incoming.playing);
+        assert_eq!(runtime.engine.lock().events, [0, EV_PASSED, 0, 0]);
     }
 
     #[test]

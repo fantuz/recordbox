@@ -1,84 +1,15 @@
-//! Opt-in offline replay of two PRO DJ LINK broadcast packet formats.
+//! Opt-in offline replay of selected PRO DJ LINK packet formats.
 //! Layout evidence: Deep Symmetry's public packet-capture analysis (see README).
 
 use std::io::{self, BufRead, Read, Write};
 
-const MAGIC: &[u8; 10] = b"Qspt1WmJOL";
-const ANNOUNCE_LEN: usize = 0x36;
-const BEAT_LEN: usize = 0x60;
+#[path = "../../app/src/pro_link_packet.rs"]
+mod pro_link_packet;
+use pro_link_packet::{decode, Event, BEAT_LEN};
+#[cfg(test)]
+use pro_link_packet::{ANNOUNCE_LEN, MAGIC, POSITION_LEN, UNITY_PITCH};
+
 const MAX_LINE: usize = 256;
-const UNITY_PITCH: u32 = 0x10_0000;
-
-#[derive(Debug, PartialEq)]
-enum Event<'a> {
-    Peer {
-        name: &'a str,
-        number: u8,
-    },
-    Beat {
-        name: &'a str,
-        number: u8,
-        index: u8,
-        track_bpm: f64,
-        effective_bpm: f64,
-    },
-}
-
-fn device_name(bytes: &[u8]) -> Option<&str> {
-    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-    let text = &bytes[..end];
-    if bytes[end..].iter().any(|b| *b != 0) || !text.iter().all(|b| (b' '..=b'~').contains(b)) {
-        return None;
-    }
-    let text = std::str::from_utf8(text).ok()?.trim();
-    (!text.is_empty()).then_some(text)
-}
-
-fn decode(port: u16, payload: &[u8]) -> Option<Event<'_>> {
-    if !payload.starts_with(MAGIC) {
-        return None;
-    }
-    match (port, *payload.get(0x0a)?, payload.len()) {
-        (50000, 0x06, ANNOUNCE_LEN) => {
-            if payload[0x0b] != 0
-                || payload[0x20..0x24] != [1, 2, 0, ANNOUNCE_LEN as u8]
-                || payload[0x24] == 0
-            {
-                return None;
-            }
-            Some(Event::Peer {
-                name: device_name(&payload[0x0c..0x20])?,
-                number: payload[0x24],
-            })
-        }
-        (50001, 0x28, BEAT_LEN) => {
-            let number = payload[0x21];
-            let index = payload[0x5c];
-            if payload[0x1f..0x21] != [1, 0]
-                || payload[0x22..0x24] != [0, (BEAT_LEN - 0x24) as u8]
-                || number == 0
-                || number != payload[0x5f]
-                || !(1..=4).contains(&index)
-            {
-                return None;
-            }
-            let tempo = u16::from_be_bytes(payload[0x5a..0x5c].try_into().ok()?);
-            let pitch = u32::from_be_bytes(payload[0x54..0x58].try_into().ok()?);
-            if matches!(tempo, 0 | u16::MAX) || pitch > 2 * UNITY_PITCH {
-                return None;
-            }
-            let track_bpm = f64::from(tempo) / 100.0;
-            Some(Event::Beat {
-                name: device_name(&payload[0x0b..0x1f])?,
-                number,
-                index,
-                track_bpm,
-                effective_bpm: track_bpm * f64::from(pitch) / f64::from(UNITY_PITCH),
-            })
-        }
-        _ => None,
-    }
-}
 
 fn nibble(b: u8) -> Option<u8> {
     match b {
@@ -103,7 +34,14 @@ fn parse_line<'a>(line: &[u8], payload: &'a mut [u8; BEAT_LEN]) -> Option<(u16, 
     Some((port, &payload[..hex.len() / 2]))
 }
 
-fn replay(mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
+fn write_value(out: &mut impl Write, value: Option<f64>) -> io::Result<()> {
+    match value {
+        Some(value) => write!(out, "\t{value:.2}"),
+        None => write!(out, "\t-"),
+    }
+}
+
+fn replay(mut input: impl BufRead, mut out: impl Write, details: bool) -> io::Result<()> {
     let mut line = Vec::with_capacity(MAX_LINE + 1);
     let mut payload = [0; BEAT_LEN];
     let mut line_no = 0u64;
@@ -136,24 +74,50 @@ fn replay(mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
                 index,
                 track_bpm,
                 effective_bpm,
-            }) => writeln!(
-                out,
-                "beat\t{number}\t{name}\t{index}\t{track_bpm:.2}\t{effective_bpm:.2}"
-            )?,
-            None => {}
+                next_beat_ms,
+                next_bar_ms,
+            }) => {
+                write!(
+                    out,
+                    "beat\t{number}\t{name}\t{index}\t{track_bpm:.2}\t{effective_bpm:.2}"
+                )?;
+                if details {
+                    write_value(&mut out, next_beat_ms)?;
+                    write_value(&mut out, next_bar_ms)?;
+                }
+                writeln!(out)?;
+            }
+            Some(Event::Position {
+                name,
+                number,
+                length_s,
+                playhead_ms,
+                pitch_percent,
+                effective_bpm,
+            }) if details => {
+                write!(
+                    out,
+                    "position\t{number}\t{name}\t{length_s}\t{playhead_ms}\t{pitch_percent:+.2}"
+                )?;
+                write_value(&mut out, effective_bpm)?;
+                writeln!(out)?;
+            }
+            Some(Event::Position { .. }) | None => {}
         }
     }
 }
 
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--replay-stdin"))
-        || args.next().is_some()
-    {
-        eprintln!("Usage: pro-dj-link-replay --replay-stdin < replay.txt");
-        return std::process::ExitCode::from(2);
-    }
-    if let Err(error) = replay(io::stdin().lock(), io::stdout().lock()) {
+    let details = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--replay-stdin") if args.next().is_none() => false,
+        Some("--details-stdin") if args.next().is_none() => true,
+        _ => {
+            eprintln!("Usage: pro-dj-link-replay [--replay-stdin | --details-stdin] < replay.txt");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    if let Err(error) = replay(io::stdin().lock(), io::stdout().lock(), details) {
         eprintln!("{error}");
         return std::process::ExitCode::FAILURE;
     }
@@ -199,11 +163,79 @@ mod tests {
     fn offline_replay_decodes_peer_and_pitch_adjusted_beat() {
         let mut out = Vec::new();
         let input = row(50000, &announcement()) + &row(50001, &beat());
-        replay(input.as_bytes(), &mut out).unwrap();
+        replay(input.as_bytes(), &mut out, false).unwrap();
         assert_eq!(
             out,
             b"peer\t6\tTEST-CDJ\nbeat\t6\tTEST-CDJ\t3\t128.00\t144.00\n"
         );
+    }
+
+    fn position() -> [u8; POSITION_LEN] {
+        let mut p = [0; POSITION_LEN];
+        p[..MAGIC.len()].copy_from_slice(MAGIC);
+        p[0x0a] = 0x0b;
+        p[0x0b..0x17].copy_from_slice(b"TEST-CDJ3000");
+        p[0x1f..0x24].copy_from_slice(&[2, 0, 3, 0, (POSITION_LEN - 0x24) as u8]);
+        p[0x24..0x28].copy_from_slice(&197u32.to_be_bytes());
+        p[0x28..0x2c].copy_from_slice(&197_421u32.to_be_bytes());
+        p[0x2c..0x30].copy_from_slice(&(-326i32).to_be_bytes());
+        p[0x38..0x3c].copy_from_slice(&1202u32.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn detail_mode_reports_adjusted_timing_and_absolute_position() {
+        let mut b = beat();
+        b[0x24..0x28].copy_from_slice(&450u32.to_be_bytes());
+        b[0x2c..0x30].copy_from_slice(&u32::MAX.to_be_bytes());
+        let input = row(50001, &b) + &row(50001, &position());
+        let mut out = Vec::new();
+        replay(input.as_bytes(), &mut out, true).unwrap();
+        assert_eq!(out, b"beat\t6\tTEST-CDJ\t3\t128.00\t144.00\t400.00\t-\nposition\t3\tTEST-CDJ3000\t197\t197421\t-3.26\t120.20\n");
+        let mut legacy = Vec::new();
+        replay(input.as_bytes(), &mut legacy, false).unwrap();
+        assert_eq!(legacy, b"beat\t6\tTEST-CDJ\t3\t128.00\t144.00\n");
+    }
+
+    #[test]
+    fn distinguishes_stopped_timing_and_unknown_position_tempo() {
+        let mut b = beat();
+        b[0x54..0x58].fill(0);
+        let Some(Event::Beat {
+            next_beat_ms,
+            next_bar_ms,
+            ..
+        }) = decode(50001, &b)
+        else {
+            panic!("stopped pitch can still be represented");
+        };
+        assert_eq!((next_beat_ms, next_bar_ms), (None, None));
+        let mut p = position();
+        p[0x38..0x3c].fill(0xff);
+        assert!(matches!(
+            decode(50001, &p),
+            Some(Event::Position {
+                effective_bpm: None,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn position_rejects_wrong_envelope_and_out_of_track_playhead() {
+        let p = position();
+        for n in 0..p.len() {
+            assert_eq!(decode(50001, &p[..n]), None);
+        }
+        assert_eq!(decode(50000, &p), None);
+        for (offset, value) in [(0x1f, 1), (0x20, 1), (0x21, 0), (0x23, 0)] {
+            let mut bad = p;
+            bad[offset] = value;
+            assert_eq!(decode(50001, &bad), None);
+        }
+        let mut bad = p;
+        bad[0x28..0x2c].copy_from_slice(&198_000u32.to_be_bytes());
+        assert_eq!(decode(50001, &bad), None);
     }
 
     #[test]
@@ -248,12 +280,12 @@ mod tests {
             &[b'x'; 4096],
         ] {
             assert_eq!(
-                replay(input, io::sink()).unwrap_err().kind(),
+                replay(input, io::sink(), false).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
         }
         let mut out = Vec::new();
-        replay(row(50002, &beat()).as_bytes(), &mut out).unwrap();
+        replay(row(50002, &beat()).as_bytes(), &mut out, false).unwrap();
         assert!(out.is_empty());
     }
 }

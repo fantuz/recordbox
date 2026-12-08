@@ -77,7 +77,38 @@ fn import_history(
     Ok(history)
 }
 
+// The native snapshot can omit audio dimensions. Read each new local file at
+// most once without a library write transaction; remote/slow disks must not
+// hold the writer lock while a decoder sniffs file tags or artwork.
+fn preflight_media(
+    db: &Db,
+    lib: &RbLibrary,
+    removed: &HashSet<String>,
+    mut read: impl FnMut(&std::path::Path) -> Track,
+) -> Result<HashMap<String, Track>> {
+    let mut prepared = HashMap::new();
+    for entry in &lib.tracks {
+        let track = &entry.xt.track;
+        if (track.sample_rate == 0 || track.duration <= 0.0)
+            && !removed.contains(&track.path)
+            && !prepared.contains_key(&track.path)
+            && db.track_by_path_checked(&track.path)?.is_none()
+        {
+            prepared.insert(track.path.clone(), read(std::path::Path::new(&track.path)));
+        }
+    }
+    Ok(prepared)
+}
+
 pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
+    apply_with_reader(db, lib, crate::importer::read_track)
+}
+
+fn apply_with_reader(
+    db: &Db,
+    lib: &RbLibrary,
+    read: impl FnMut(&std::path::Path) -> Track,
+) -> Result<Summary> {
     if lib.tracks.is_empty() {
         if lib.not_local == 0 {
             anyhow::bail!("The selected AlphaTheta database contains 0 active tracks. Check the source master.db in desktop library sync.");
@@ -87,7 +118,11 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
             lib.not_local
         );
     }
+    let removed_before: HashSet<String> = setting_json(db, "rb_removed_paths")?;
+    let mut prepared = preflight_media(db, lib, &removed_before, read)?;
     let tx = db.conn.unchecked_transaction()?;
+    // Re-read the removed list inside the transaction instead of overwriting
+    // a user's change that arrived while we were reading audio files.
     // Tracks the user removed from recordbox stay removed. An entirely excluded
     // snapshot must not replace the current playlist mirror with empty lists.
     let removed: HashSet<String> = setting_json(db, "rb_removed_paths")?;
@@ -163,8 +198,7 @@ pub(crate) fn apply(db: &Db, lib: &RbLibrary) -> Result<Summary> {
         let (id, fresh) = match &existing {
             None => {
                 let mut t = rt.xt.track.clone();
-                if t.sample_rate == 0 || t.duration <= 0.0 {
-                    let real = crate::importer::read_track(std::path::Path::new(&t.path));
+                if let Some(real) = prepared.remove(&t.path) {
                     t.sample_rate = real.sample_rate;
                     t.bit_depth = real.bit_depth;
                     if t.duration <= 0.0 {
@@ -427,6 +461,28 @@ mod tests {
             smart_lists: 0,
             histories: vec![],
         }
+    }
+
+    #[test]
+    fn desktop_sync_reads_new_audio_before_transaction_and_never_rereads_existing_rows() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let mut backup = library("first", "Missing dimensions");
+        let path = backup.tracks[0].xt.track.path.clone();
+        backup.tracks[0].xt.track.sample_rate = 0;
+        backup.tracks[0].xt.track.duration = 0.0;
+        let mut calls = 0;
+        let outcome = apply_with_reader(&db, &backup, |read_path| {
+            assert!(db.conn.is_autocommit());
+            assert_eq!(read_path, Path::new(&path));
+            calls += 1;
+            Track { sample_rate: 48_000, bit_depth: 24, duration: 5.0, ..Default::default() }
+        })?;
+        assert_eq!(calls, 1);
+        assert_eq!(outcome.added, 1);
+        let track = db.track(outcome.added_ids[0]).expect("the fallback track is saved");
+        assert_eq!((track.sample_rate, track.bit_depth, track.duration), (48_000, 24, 5.0));
+        assert_eq!(apply_with_reader(&db, &backup, |_| panic!("existing audio must not be reread"))?.added, 0);
+        Ok(())
     }
 
     #[test]

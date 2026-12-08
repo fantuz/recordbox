@@ -14,7 +14,7 @@
 //! recordbox's data folder; nothing of it is in this repository.
 
 use crate::app::*;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -127,11 +127,13 @@ pub fn track_mode(conn: &Connection, track_id: i64) -> Option<i64> {
 
 /// Set the mode of the sample rows made from these collection tracks.
 pub fn set_track_mode(conn: &Connection, track_ids: &[i64], mode: i64) -> rusqlite::Result<()> {
-    let mut update = conn.prepare_cached("UPDATE sampler_samples SET mode=?1 WHERE track_id=?2")?;
-    for id in track_ids {
-        update.execute(params![mode, id])?;
-    }
-    Ok(())
+    crate::db::atomic_edit(conn, || {
+        let mut update = conn.prepare_cached("UPDATE sampler_samples SET mode=?1 WHERE track_id=?2")?;
+        for id in track_ids {
+            update.execute(params![mode, id])?;
+        }
+        Ok(())
+    })
 }
 
 /// A loop's BPM: the analysed tempo when the loop is long enough to have one, else the BPM
@@ -216,7 +218,7 @@ fn delete_list_recursive(conn: &Connection, id: i64) -> rusqlite::Result<()> {
 
 /// The sample row for a file, made when it is not there yet.
 pub fn sample_for(conn: &Connection, path: &str, name: &str, mode: i64, bpm100: i64, duration: f64, track_id: i64) -> rusqlite::Result<i64> {
-    if let Ok(id) = conn.query_row("SELECT id FROM sampler_samples WHERE path=?1", [path], |r| r.get::<_, i64>(0)) {
+    if let Some(id) = conn.query_row("SELECT id FROM sampler_samples WHERE path=?1", [path], |r| r.get::<_, i64>(0)).optional()? {
         return Ok(id);
     }
     conn.execute("INSERT INTO sampler_samples(path, name, mode, bpm100, duration, track_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6)", params![path, name, mode, bpm100, duration, track_id])?;
@@ -280,11 +282,13 @@ pub fn all_samples(conn: &Connection) -> rusqlite::Result<Vec<Sample>> {
 }
 
 pub fn set_mode(conn: &Connection, samples: &[i64], mode: i64) -> rusqlite::Result<()> {
-    let mut update = conn.prepare_cached("UPDATE sampler_samples SET mode=?1 WHERE id=?2")?;
-    for s in samples {
-        update.execute(params![mode, s])?;
-    }
-    Ok(())
+    crate::db::atomic_edit(conn, || {
+        let mut update = conn.prepare_cached("UPDATE sampler_samples SET mode=?1 WHERE id=?2")?;
+        for s in samples {
+            update.execute(params![mode, s])?;
+        }
+        Ok(())
+    })
 }
 
 pub fn counts(conn: &Connection) -> std::collections::HashMap<i64, usize> {
@@ -599,18 +603,28 @@ impl App {
     /// Sample rows for collection tracks (made when a track is first used as a sample).
     pub fn smplib_samples_for_tracks(&mut self, ids: &[i64]) -> Vec<i64> {
         self.smplib_ready();
-        let mut out = vec![];
+        let mut pending = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(t) = self.track(*id).cloned() {
                 let (path, title, bpm, dur, tid) = (t.path.clone(), t.display_title(), t.bpm, t.duration, t.id);
                 let ty = self.cue_tools_type_only(tid);
                 let mode = if ty == 0 { MODE_ONESHOT } else { mode_of_type(ty) };
-                if let Ok(s) = sample_for(&self.db.conn, &path, &title, mode, (bpm * 100.0) as i64, dur, tid) {
-                    out.push(s);
-                }
+                pending.push((path, title, mode, (bpm * 100.0) as i64, dur, tid));
             }
         }
-        out
+        let conn = &self.db.conn;
+        let saved = crate::db::atomic_edit(conn, || {
+            pending.into_iter().map(|(path, title, mode, bpm, duration, tid)| {
+                sample_for(conn, &path, &title, mode, bpm, duration, tid)
+            }).collect::<rusqlite::Result<Vec<_>>>()
+        });
+        match saved {
+            Ok(samples) => samples,
+            Err(error) => {
+                self.toast_err(format!("The selected tracks were not prepared as samples: {error}"));
+                Vec::new()
+            }
+        }
     }
 
     /// "Add To Sampler List": rekordbox asks before adding what the list already has.
@@ -815,6 +829,20 @@ mod tests {
         let c = Connection::open_in_memory().unwrap();
         ensure(&c).unwrap();
         c
+    }
+
+    #[test]
+    fn sampler_mode_batch_rolls_back_when_a_later_track_fails() {
+        let c = conn();
+        let a = sample_for(&c, "/a.wav", "a", MODE_ONESHOT, 0, 0.4, 17).unwrap();
+        let b = sample_for(&c, "/b.wav", "b", MODE_ONESHOT, 0, 0.4, 18).unwrap();
+        c.execute_batch("CREATE TEMP TRIGGER fail_mode BEFORE UPDATE OF mode ON sampler_samples
+            WHEN OLD.track_id=18 BEGIN SELECT RAISE(ABORT, 'second sample failed'); END;")
+            .unwrap();
+        assert!(set_track_mode(&c, &[17, 18], MODE_LOOP).is_err());
+        assert!(set_mode(&c, &[a, b], MODE_LOOP).is_err());
+        assert!(all_samples(&c).unwrap().iter().all(|row| row.mode == MODE_ONESHOT));
+        assert!(c.is_autocommit());
     }
 
     #[test]
