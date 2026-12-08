@@ -41,6 +41,17 @@ fn packaged_tool() -> Option<PathBuf> {
     path.symlink_metadata().ok()?.is_file().then_some(path)
 }
 
+fn packaged_live_tool() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let path =
+            companion_path(&std::env::current_exe().ok()?, false)?.with_file_name("prolink.exe");
+        path.symlink_metadata().ok()?.is_file().then_some(path)
+    }
+    #[cfg(not(windows))]
+    packaged_tool()
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Interfaces,
@@ -273,9 +284,16 @@ impl IntegrityReport {
 fn interface_rows(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| {
-            let mut tokens = line.split_ascii_whitespace();
-            let name = tokens.next()?;
-            let address = tokens.next()?.parse::<Ipv4Addr>().ok()?;
+            let line = line.trim();
+            let line = line
+                .strip_suffix("link-local — probably this one")
+                .or_else(|| line.strip_suffix("link-local"))
+                .unwrap_or(line);
+            let (rest, _) = line.trim_end().rsplit_once(char::is_whitespace)?;
+            let (rest, _) = rest.trim_end().rsplit_once(char::is_whitespace)?;
+            let (name, address) = rest.trim_end().rsplit_once(char::is_whitespace)?;
+            let name = name.trim();
+            let address = address.parse::<Ipv4Addr>().ok()?;
             // Do not present loopback or adapters outside the isolated default
             // LINK subnet as safe choices. No fallback to automatic binding.
             address
@@ -304,10 +322,16 @@ fn run_tool(
     selection: Option<PathBuf>,
 ) -> io::Result<ToolOutput> {
     #[cfg(windows)]
-    match action {
-        Action::Interfaces => return crate::pro_link_windows::adapter_list().map(ToolOutput::Text),
-        Action::Scan => return crate::pro_link_windows::discover(interface).map(ToolOutput::Text),
-        Action::Capture | Action::Doctor => {}
+    if path.is_none() {
+        match action {
+            Action::Interfaces => {
+                return crate::pro_link_windows::adapter_list().map(ToolOutput::Text)
+            }
+            Action::Scan => {
+                return crate::pro_link_windows::discover(interface).map(ToolOutput::Text)
+            }
+            Action::Capture | Action::Doctor => {}
+        }
     }
     let path = path.ok_or_else(|| io::Error::other("The standalone LINK tool is not included"))?;
     let mut cmd = Command::new(path);
@@ -393,10 +417,11 @@ fn run_tool(
 
 #[derive(Default)]
 pub(crate) struct ToolPanel {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     share: crate::pro_link_share::SharePanel,
     interfaces: Vec<(String, String)>,
     selected: Option<String>,
+    selected_from_live_tool: bool,
     pending: Option<(Action, Receiver<io::Result<ToolOutput>>)>,
     integrity: Option<IntegrityReport>,
     integrity_root: Option<PathBuf>,
@@ -407,7 +432,7 @@ pub(crate) struct ToolPanel {
 
 impl ToolPanel {
     pub(crate) fn tick(&mut self, ctx: &eframe::egui::Context) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.share.tick(ctx);
         self.poll_result();
         if self.pending.is_some() {
@@ -416,7 +441,7 @@ impl ToolPanel {
     }
 
     pub(crate) fn stop_share(&mut self) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.share.stop();
     }
 
@@ -424,10 +449,23 @@ impl ToolPanel {
         if self.pending.is_some() {
             return;
         }
-        let path = packaged_tool();
+        let path = if matches!(action, Action::Interfaces | Action::Scan) {
+            packaged_live_tool()
+        } else {
+            packaged_tool()
+        };
         if path.is_none() && action.uses_companion() {
             *self.message_for(action) = "The standalone LINK tool is not in this build.".into();
             return;
+        }
+        if action == Action::Scan && self.selected_from_live_tool != path.is_some() {
+            self.message = "The LINK helper changed. Refresh adapters and choose one again.".into();
+            return;
+        }
+        if action == Action::Interfaces {
+            self.selected_from_live_tool = path.is_some();
+            self.interfaces.clear();
+            self.selected = None;
         }
         let interface = self.selected.clone().unwrap_or_default();
         if action == Action::Scan && !self.interfaces.iter().any(|(name, _)| name == &interface) {
@@ -580,19 +618,15 @@ impl ToolPanel {
             }
             let message = match result {
                 Ok(ToolOutput::Text(out)) if action == Action::Interfaces => {
-                    #[cfg(windows)]
-                    {
-                        self.interfaces = out
-                            .lines()
+                    self.interfaces = if self.selected_from_live_tool {
+                        interface_rows(&out)
+                    } else {
+                        out.lines()
                             .filter_map(|line| line.split_once('\t'))
                             .take(64)
                             .map(|(key, label)| (key.to_owned(), label.to_owned()))
-                            .collect();
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        self.interfaces = interface_rows(&out);
-                    }
+                            .collect()
+                    };
                     if self.interfaces.is_empty() {
                         "No adapter has a 169.254.x.x address. Check the cable and the dedicated adapter's IPv4 link-local setting.".into()
                     } else {
@@ -619,13 +653,14 @@ impl ToolPanel {
         let tool = packaged_tool();
         if tool.is_none() && !cfg!(windows) {
             ui.label("The standalone LINK tool is not included in this build.");
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             self.share.ui(ui, None, None, false);
             return;
         }
         let idle = self.pending.is_none();
-        if cfg!(windows) {
-            ui.label("Windows can find decks on a selected wired adapter. Sharing is not enabled.");
+        let live = packaged_live_tool();
+        if cfg!(windows) && live.is_none() {
+            ui.label("This build can find decks on a selected wired adapter, but does not include the sharing helper.");
         }
         {
             ui.label("Connect the CDJs and this computer to the same isolated Ethernet switch. Finding decks does not share a library.");
@@ -642,7 +677,7 @@ impl ToolPanel {
                             .as_ref()
                             .and_then(|key| self.interfaces.iter().find(|(id, _)| id == key))
                             .map(|(id, detail)| {
-                                if cfg!(windows) {
+                                if !self.selected_from_live_tool {
                                     detail.clone()
                                 } else {
                                     format!("{id} ({detail})")
@@ -655,7 +690,7 @@ impl ToolPanel {
                             ui.selectable_value(
                                 &mut self.selected,
                                 Some(name.clone()),
-                                if cfg!(windows) {
+                                if !self.selected_from_live_tool {
                                     ip.clone()
                                 } else {
                                     format!("{name} ({ip})")
@@ -713,10 +748,16 @@ impl ToolPanel {
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        self.share
-            .ui(ui, tool.as_deref(), self.selected.as_deref(), idle);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.share.ui(
+            ui,
+            live.as_deref(),
+            self.selected
+                .as_deref()
+                .filter(|_| self.selected_from_live_tool),
+            idle && !exporting,
+        );
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = tool;
         if self.pending.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -730,10 +771,13 @@ mod tests {
 
     #[test]
     fn only_link_local_rows_are_choices() {
-        let input = "NAME ADDRESS BROADCAST MAC\nen7 169.254.8.2 x y\nlo 127.0.0.1 x y\nwlan0 192.168.1.2 x y";
+        let input = "NAME ADDRESS BROADCAST MAC\nen7 169.254.8.2 x y\nEthernet 2 169.254.8.3 x y link-local\nlo 127.0.0.1 x y\nwlan0 192.168.1.2 x y";
         assert_eq!(
             interface_rows(input),
-            vec![("en7".into(), "169.254.8.2".into())]
+            vec![
+                ("en7".into(), "169.254.8.2".into()),
+                ("Ethernet 2".into(), "169.254.8.3".into())
+            ]
         );
     }
 
@@ -766,11 +810,9 @@ mod tests {
         assert!(matches!(result.format, ExportFormat::OneLibrary));
 
         let fallback = integrity_report(Some(2), b"unrecognized subcommand").unwrap_err();
-        assert!(
-            fallback
-                .to_string()
-                .contains("Install a current Recordbox package")
-        );
+        assert!(fallback
+            .to_string()
+            .contains("Install a current Recordbox package"));
     }
 
     #[test]

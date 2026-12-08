@@ -94,7 +94,7 @@ transplanting another application's broad compatibility claims.
 | --- | --- |
 | Linux x86_64 (standard and CUDA) | `extras/prolink/prolink`: live passive discovery, player-source CLI and offline capture inspection. |
 | macOS (Intel and Apple Silicon) | Same modes, in `Recordbox.app/Contents/Resources/extras/prolink/`; the executable and outer bundle receive ad-hoc seals. |
-| Windows (x64 and Arm64) | `extras/prolink/prolink-offline.exe`: local capture and Device Library inspection only in prolink. Recordbox itself adds the native passive Ethernet scan; no sharing. |
+| Windows (x64 and Arm64) | `extras/prolink/prolink.exe` for wired discovery and sharing, plus `prolink-offline.exe` for local captures and USB export checks. |
 | Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
 
 The tools are separate processes, not linked into Recordbox, with no auto-start.
@@ -116,10 +116,10 @@ file. Review the full report before sharing it; findings may include
 export-relative track paths.
 They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
 with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,
-including the fork’s Windows offline edition. Native release CI is required
+including both Windows executables. Native release CI is required
 on all bundled targets; physical CDJ interoperability is not certified.
 
-On Linux or macOS, start with `prolink serve --help` in the companion directory. For a hardware trial, prepare a
+Start with `prolink serve --help` (Windows: `prolink.exe serve --help`) in the companion directory. For a hardware trial, prepare a
 disposable classic Device Library export containing only the tracks you intend to
 expose. Connect only approved equipment on a physically isolated wired DJ network,
 and select the wired interface explicitly with `--interface`. Legacy `serve` needs UDP 111 and
@@ -143,7 +143,7 @@ choose **Find network adapters**, select the wired link-local adapter, then clic
 network traffic. These controls launch the bundled CLI with fixed arguments
 outside the audio callback and never ask for elevation.
 
-On **Linux or macOS**, **Choose Device Library export…** prepares an experimental
+On **Linux, macOS or Windows**, **Choose Device Library export…** prepares a test
 share from a small classic export. Use Device Sync Manager to export a test
 playlist into a new empty folder. The panel displays the folder, track count,
 playlist count, and selected Ethernet adapter before enabling **Start Sharing**.
@@ -162,24 +162,23 @@ commands. If the helper cannot bind UDP 111 with its current permissions, the
 panel reports the startup failure. The GUI does not elevate the helper or
 change any system port, firewall or network settings.
 
-**Windows: Find Decks works separately from the file-only CLI.** Recordbox
-lists physical Ethernet adapters that are up and have a link-local IPv4
-address. Nothing is selected automatically; Wi-Fi, VPN and virtual adapters
-are not listed. A scan rechecks the selection, configures and verifies the
-[Windows receive-interface allowlist][winsock-iflist] before binding UDP 50000,
-then listens for five seconds. It sends no packets and has no unrestricted
-fallback if Windows cannot enforce the selected adapter. If another DJ app has
-the port, close it before testing. A native loopback test does not replace a
-physical multi-adapter test with Wi-Fi and Ethernet enabled simultaneously.
+**Windows:** packaged builds use the wired helper’s adapter list for discovery
+and sharing, so the exact same adapter is selected for both. It must be an
+active physical Ethernet adapter with a 169.254.x.x/16 IPv4 address. No
+automatic selection, Wi-Fi/VPN fallback, firewall change or elevation.
+Local staging rejects network drives, junctions and other reparse points.
+Windows uses a private stop marker for graceful eject. Builds without the
+wired helper keep native passive discovery only, with the verified
+[Windows receive-interface allowlist][winsock-iflist]; no sharing fallback.
 
-**Windows Share is not enabled.** The fork’s Windows prolink CLI reads files
-only. Its Unix-oriented live implementation needs separate, tested incoming
-and outgoing interface restrictions (including its TCP and file-service
-sockets), startup/ejection behavior and physical playback verification.
-One GUI still owns adapter choice and argument construction; no user types
-CLI flags for a supported GUI action. Comparable discovery latency, track
-load/seek stability and stop/eject time should be checked on all three
-operating systems using the same decks before calling the feature equivalent.
+**Linux/macOS:** select the adapter on an isolated link-local DJ Ethernet
+network. The helper uses that explicit adapter and requires UDP 111 to be
+available to the current user. The adapter list can include other link-local
+interfaces; do not choose a wireless or shared LAN interface.
+
+Native CI checks bundled executables and synthetic behavior. Compare actual
+discovery, load/seek and eject times on the same physical deck and firmware
+before claiming compatibility or performance parity.
 
 ### First run: find the decks before sharing anything
 

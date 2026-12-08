@@ -525,7 +525,7 @@ jobs:
           retention-days: 14
       - name: Check Windows LINK receiver interface restrictions on loopback
         if: runner.os == 'Windows'
-        run: python packaging/native_checks.py test pro_link_windows::tests
+        run: python packaging/native_checks.py test pro_link_windows::tests pro_link_tool::tests pro_link_share::tests
       - name: Check macOS CoreMIDI loopback and supported Metal tensor operations
         if: runner.os == 'macOS'
         shell: bash
@@ -553,10 +553,10 @@ jobs:
           --prolink-companion "${{ runner.temp }}/prolink-companion"
           --runtime-notice /usr/share/doc/libssl3/copyright
           --runtime-notice /usr/share/doc/libasound2/copyright
-      - name: Build and test the offline Windows prolink companion
+      - name: Build and test both Windows prolink companions
         if: runner.os == 'Windows'
         shell: bash
-        run: bash packaging/build_prolink_companion.sh --windows-offline "$(cygpath -u "$RUNNER_TEMP")/prolink-companion"
+        run: bash packaging/build_prolink_companion.sh --windows-wired "$(cygpath -u "$RUNNER_TEMP")/prolink-companion"
       - name: Create Windows portable ZIP
         if: runner.os == 'Windows'
         shell: pwsh
@@ -619,6 +619,8 @@ jobs:
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $linkCheck
           $linkExe = Join-Path (Join-Path $linkCheck $archives[0].BaseName) 'extras/prolink/prolink-offline.exe'
           python packaging/check_prolink_consume.py $linkExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/check_prolink_consume.py (Join-Path (Split-Path $linkExe) prolink.exe) --wired
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/smoke_app.py --archive $archives[0].FullName --output smoke --timeout 240 --windows-opengl-dir "$env:RECORDBOX_TEST_OPENGL_DIR"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -990,10 +992,10 @@ jobs:
         with:
           toolchain: 1.100.0
           targets: ${{ matrix.rust_target }}
-      - name: Build and test the offline Windows prolink companion
+      - name: Build and test both Windows prolink companions
         if: runner.os == 'Windows'
         shell: bash
-        run: bash packaging/build_prolink_companion.sh --windows-offline "$(cygpath -u "$RUNNER_TEMP")/prolink-companion"
+        run: bash packaging/build_prolink_companion.sh --windows-wired "$(cygpath -u "$RUNNER_TEMP")/prolink-companion"
       - name: Fetch pinned vcpkg
         shell: pwsh
         run: |
@@ -1092,7 +1094,7 @@ jobs:
         run: |
           rustc -vV
           $cargo = @('--manifest-path', 'app/Cargo.toml', '--locked', '--release', '--target', '${{ matrix.rust_target }}', '--features', '${{ matrix.features }}')
-          cargo test @cargo -- audio::output_error_tests:: audio::realtime_tests:: rt_guard:: midi::browser_transport_tests:: stems::provider_downloads::tests:: --test-threads=1
+          cargo test @cargo -- audio::output_error_tests:: audio::realtime_tests:: rt_guard:: midi::browser_transport_tests:: stems::provider_downloads::tests:: pro_link_tool::tests pro_link_share::tests --test-threads=1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build @cargo --bin recordbox
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -1135,6 +1137,8 @@ jobs:
             if (-not (Test-Path (Join-Path $bundle $required))) { throw "The ZIP is missing $required" }
           }
           python packaging/check_prolink_consume.py (Join-Path $bundle 'extras/prolink/prolink-offline.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/check_prolink_consume.py (Join-Path $bundle 'extras/prolink/prolink.exe') --wired
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $manifest = Get-Content -Raw (Join-Path $bundle 'runtime-manifest.json') | ConvertFrom-Json
           if ($manifest.target.architecture -ne '${{ matrix.arch }}' -or "$($manifest.target.audio)" -ne '${{ matrix.audio }}') { throw 'The manifest names the wrong target' }

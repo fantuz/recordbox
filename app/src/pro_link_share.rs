@@ -6,12 +6,14 @@ use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 const CATALOG: &str = "PIONEER/rekordbox/export.pdb";
 const MAX_CATALOG: u64 = 32 * 1024 * 1024;
@@ -45,6 +47,7 @@ fn media_path(raw: &str, scope: &Path) -> io::Result<PathBuf> {
     Ok(path.to_owned())
 }
 
+#[cfg(unix)]
 fn open_regular(root: &Path, rel: &Path) -> io::Result<File> {
     let mut path = root.to_owned();
     let mut parts = rel.components().peekable();
@@ -69,6 +72,88 @@ fn open_regular(root: &Path, rel: &Path) -> io::Result<File> {
         return Err(err("Not a regular export file"));
     }
     Ok(file)
+}
+
+#[cfg(windows)]
+fn open_regular(root: &Path, rel: &Path) -> io::Result<File> {
+    use std::os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    };
+    use std::path::Prefix;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let mut components = root.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(err("Choose an absolute path on a local Windows drive."));
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return Err(err(
+            "Network and device paths are not allowed for LINK export staging.",
+        ));
+    };
+    if components.next() != Some(Component::RootDir) {
+        return Err(err("Choose an absolute path on a local Windows drive."));
+    }
+    let drive_path = format!(r"{}:\", char::from(letter));
+    let drive: Vec<u16> = std::ffi::OsStr::new(&drive_path)
+        .encode_wide()
+        .chain([0])
+        .collect();
+    // Windows drive types: removable 2, fixed 3. Never open a network drive.
+    if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3) {
+        return Err(err(
+            "Choose an export on a fixed or removable local Windows drive.",
+        ));
+    }
+    // Verbatim syntax prevents Win32 from interpreting legacy device aliases
+    // in filenames such as NUL or CON.
+    let mut path = PathBuf::from(format!(r"\\?\{}", drive_path));
+    let mut parts = components.chain(rel.components()).peekable();
+    let mut parents = Vec::new();
+    while let Some(Component::Normal(name)) = parts.next() {
+        let name_text = name.to_string_lossy();
+        if name_text.ends_with([' ', '.']) || name_text.contains([':', '/', '\\']) {
+            return Err(err("The export contains an ambiguous Windows path."));
+        }
+        path.push(name);
+        let directory = parts.peek().is_some();
+        // Keep directory handles without DELETE sharing so a checked path
+        // cannot be replaced while a child is being opened.
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(if directory {
+                FILE_SHARE_READ | FILE_SHARE_WRITE
+            } else {
+                FILE_SHARE_READ
+            })
+            .custom_flags(
+                FILE_FLAG_OPEN_REPARSE_POINT
+                    | if directory {
+                        FILE_FLAG_BACKUP_SEMANTICS
+                    } else {
+                        0
+                    },
+            )
+            .open(&path)?;
+        let metadata = file.metadata()?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (directory && !metadata.is_dir())
+            || (!directory && !metadata.is_file())
+        {
+            return Err(err(
+                "The export contains a reparse point or non-regular file.",
+            ));
+        }
+        if !directory {
+            return Ok(file);
+        }
+        parents.push(file);
+    }
+    Err(err("Invalid export path"))
 }
 
 fn copy_bounded(input: File, path: &Path, remaining: &mut u64) -> io::Result<()> {
@@ -100,9 +185,11 @@ struct Snapshot {
 }
 
 fn prepare(root: PathBuf) -> io::Result<Snapshot> {
+    #[cfg(unix)]
     if !fs::symlink_metadata(&root)?.is_dir() {
         return Err(err("Choose the actual export folder, not a link."));
     }
+    #[cfg(unix)]
     let root = root.canonicalize()?;
     let mut catalog = Vec::new();
     open_regular(&root, Path::new(CATALOG))?
@@ -187,6 +274,8 @@ struct Output {
 struct Session {
     child: Child,
     snapshot: Snapshot,
+    #[cfg(windows)]
+    stop_marker: tempfile::TempDir,
     output: Arc<Mutex<Output>>,
     started: Instant,
     stopping: Option<Instant>,
@@ -202,6 +291,16 @@ impl Session {
         if cdj3000 {
             command.args(["--generation", "100"]);
         }
+        #[cfg(windows)]
+        let stop_marker = {
+            use std::os::windows::process::CommandExt;
+            let dir = tempfile::Builder::new()
+                .prefix("recordbox-link-stop-")
+                .tempdir()?;
+            command.arg("--stop-file").arg(dir.path().join("stop"));
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            dir
+        };
         let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -239,6 +338,8 @@ impl Session {
         Ok(Self {
             child,
             snapshot,
+            #[cfg(windows)]
+            stop_marker,
             output,
             started: Instant::now(),
             stopping: None,
@@ -251,6 +352,12 @@ impl Session {
             return;
         }
         if let Ok(None) = self.child.try_wait() {
+            #[cfg(windows)]
+            let _ = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(self.stop_marker.path().join("stop"));
+            #[cfg(unix)]
             if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
                 // The child has not been reaped, so its pid cannot have been reused.
                 unsafe {
@@ -368,7 +475,7 @@ impl SharePanel {
         idle: bool,
     ) {
         ui.separator();
-        ui.strong("Experimental: share a test export");
+        ui.strong("Share a test export");
         if let Some(session) = self.running.as_mut() {
             ui.label(if session.stopping.is_some() {
                 "Stopping and ejecting media…"
@@ -523,6 +630,14 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn local_snapshot_rejects_unc_and_drive_relative_without_opening_them() {
+        assert!(open_regular(Path::new(r"\\not-a-server\music"), Path::new(CATALOG)).is_err());
+        assert!(open_regular(Path::new(r"C:relative"), Path::new(CATALOG)).is_err());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn share_helper_stops_via_interrupt_without_network() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;

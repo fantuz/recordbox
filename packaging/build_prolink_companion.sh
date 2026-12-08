@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a standalone prolink CLI from a pinned revision.
 set -euo pipefail
-revision=33189329f3ae956d2194a52182297371282926b8
+revision=820a43a8911f3e0c34b34916dd462cde5cdcdd9b
 url=https://github.com/fantuz/prolink.git
 toolchain=1.100.0
 if [[ $# == 1 && "$1" == --print-revision ]]; then
@@ -9,12 +9,12 @@ if [[ $# == 1 && "$1" == --print-revision ]]; then
   exit
 fi
 windows=false
-if [[ "${1:-}" == --windows-offline ]]; then
+if [[ "${1:-}" == --windows-wired ]]; then
   windows=true
   shift
 fi
 if [[ $# != 1 || -e "$1" || -L "$1" ]]; then
-  echo "Usage: $0 [--windows-offline] NEW_OUTPUT_DIRECTORY" >&2
+  echo "Usage: $0 [--windows-wired] NEW_OUTPUT_DIRECTORY" >&2
   exit 2
 fi
 output="$(cd -- "$(dirname -- "$1")" && pwd -P)/$(basename -- "$1")"
@@ -47,6 +47,8 @@ git -C "$tmp/git" archive "$revision" -- . ':(exclude)captures' \
   cargo +"$toolchain" vendor --locked --versioned-dirs vendor > .cargo/config.toml
   cargo +"$toolchain" build --locked --offline --release -p prolink-cli "${build[@]}"
   if $windows; then
+    cargo +"$toolchain" build --locked --offline --release -p prolink-cli --bin prolink
+    cargo +"$toolchain" test --locked --offline -p prolink-win-net
     cargo +"$toolchain" test --locked --offline -p prolink-cli --no-default-features --test offline
     target/release/"$binary" pcap --help
     target/release/"$binary" doctor --help
@@ -61,6 +63,9 @@ git -C "$tmp/git" archive "$revision" -- . ':(exclude)captures' \
 # No binary, Cargo target cache, captures from test runs or Git metadata in source.
 mkdir -p "$output"
 install -m 0755 "$source/target/release/$binary" "$output/$binary"
+if $windows; then
+  install -m 0755 "$source/target/release/prolink.exe" "$output/prolink.exe"
+fi
 install -m 0644 "$source/LICENSE" "$output/COPYING"
 tar -czf "$output/prolink-source.tar.gz" --exclude=prolink-source/target -C "$tmp" prolink-source
 cat > "$output/README.txt" <<EOF
@@ -77,9 +82,11 @@ EOF
 if $windows; then
   cat >> "$output/README.txt" <<'EOF'
 
-Windows offline edition: source adaptations are included in the pinned fork.
-Use prolink-offline.exe pcap, tracks or doctor on local files. This edition
-cannot scan the network or serve media.
+Windows: prolink.exe interfaces lists eligible wired adapters. Use an explicit
+--interface for passive devices or serve --usb on an isolated Ethernet LAN.
+Use prolink-offline.exe for local pcap, tracks and doctor. To build the wired
+CLI from the same corresponding source: cargo build --locked --offline
+--release -p prolink-cli --bin prolink (use the pinned toolchain above).
 EOF
 else
   cat >> "$output/README.txt" <<'EOF'
