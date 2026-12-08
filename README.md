@@ -77,7 +77,24 @@ recordbox writes `logs/recordbox.log` in its data folder: `%APPDATA%\Recordbox` 
 
 ### Homebrew on macOS
 
-If you already use Homebrew and have the Xcode Command Line Tools, the formula builds the tagged release on your Mac and manages upgrades. A source install downloads the Rust toolchain and compiles the app, so allow several minutes. The verbose flag shows Cargo's progress. For a prebuilt app, use the ZIP above.
+If you already use Homebrew and have the Xcode Command Line Tools, the formula builds the tagged release on your Mac and manages upgrades. A source install downloads the Rust toolchain and compiles the app, so allow several minutes. The verbose flag shows Cargo's progress. The binary cask installs the official prebuilt app instead, without compiling Rust. Once the cask is available in the tap (starting with a verified 0.10.6 or newer release), install it with:
+
+```sh
+brew tap fantuz/recordbox https://github.com/fantuz/recordbox
+brew install --cask fantuz/recordbox/recordbox-app
+```
+
+The binary cask downloads the release ZIP for your Mac and installs `Recordbox.app` in Applications. It is ad-hoc signed, not notarized; the usual [macOS first-launch guidance](docs/MACOS-FIRST-LAUNCH.md) still applies.
+
+Already installed from a ZIP? If your app is identical to the cask's published bundle, use [Homebrew's adoption option](https://docs.brew.sh/Tips-and-Tricks#adopt-a-manually-installed-app-as-a-cask):
+
+```sh
+brew install --cask --adopt fantuz/recordbox/recordbox-app
+```
+
+If you have an older or changed bundle, quit Recordbox and move the app aside before installing the cask normally. Leave your separate Recordbox data folder, including the library, untouched.
+
+The source option remains available:
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox

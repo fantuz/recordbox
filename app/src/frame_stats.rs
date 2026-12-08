@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const QUEUE_LIMIT: usize = 1024;
 const SUMMARY_LIMIT: usize = 100_000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps,audio_callback_min_frames,audio_callback_max_frames,pointer_moves,raw_mouse_moves";
+const HEADER: &str = "t_s,interval_ms,update_ms,prev_cpu_ms,slowest_step,slowest_step_ms,transport_running,performance,audio_contended,audio_timeouts,deck_timeouts,sampler_timeouts,rack_timeouts,audio_over_budget,audio_load_pct,skipped_rows,audio_requested_frames,audio_callback_frames,audio_sample_rate_hz,analysis_save_count,analysis_save_total_ms,analysis_save_max_ms,analysis_commit_max_ms,playback_redraw_fps,audio_callback_min_frames,audio_callback_max_frames,pointer_moves,raw_mouse_moves,master_nonfinite_samples";
 
 #[derive(Default)]
 pub struct FrameStats {
@@ -32,6 +32,7 @@ pub struct Frame {
     /// Audio lock contentions, total timeouts, and timeouts by site.
     pub locks: [u64; 5],
     pub over_budget: u64,
+    pub master_nonfinite_samples: u64,
     pub audio_load_pct: Option<f32>,
     pub audio_requested_frames: Option<u32>,
     pub audio_callback_frames: Option<u32>,
@@ -88,7 +89,7 @@ impl AnalysisSaves {
 
 struct Capture {
     start: Instant,
-    last_row: Option<(Instant, [u64; 5], u64)>,
+    last_row: Option<(Instant, [u64; 5], u64, u64)>,
     skipped: u64,
     dropped: Arc<AtomicU64>,
     rows: SyncSender<Row>,
@@ -99,6 +100,7 @@ struct Row {
     interval_ms: Option<f32>,
     lock_deltas: [u64; 5],
     over_budget_delta: u64,
+    master_nonfinite_delta: u64,
     skipped: u64,
     frame: Frame,
 }
@@ -215,20 +217,22 @@ impl FrameStats {
         let Some(capture) = &mut self.capture else {
             return;
         };
-        let next = (at, frame.locks, frame.over_budget);
-        let (interval_ms, lock_deltas, over_budget_delta) = match capture.last_row {
-            Some((last, locks, over)) => (
+        let next = (at, frame.locks, frame.over_budget, frame.master_nonfinite_samples);
+        let (interval_ms, lock_deltas, over_budget_delta, master_nonfinite_delta) = match capture.last_row {
+            Some((last, locks, over, nonfinite)) => (
                 Some(at.saturating_duration_since(last).as_secs_f32() * 1000.0),
                 std::array::from_fn(|i| frame.locks[i].saturating_sub(locks[i])),
                 frame.over_budget.saturating_sub(over),
+                frame.master_nonfinite_samples.saturating_sub(nonfinite),
             ),
-            None => (None, [0; 5], 0),
+            None => (None, [0; 5], 0, 0),
         };
         let row = Row {
             elapsed_s: at.saturating_duration_since(capture.start).as_secs_f64(),
             interval_ms,
             lock_deltas,
             over_budget_delta,
+            master_nonfinite_delta,
             skipped: capture.skipped,
             frame,
         };
@@ -304,7 +308,7 @@ impl Row {
         let (min_callback, max_callback) = self.frame.audio_callback_frame_bounds.unzip();
         writeln!(
             out,
-            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{},{}",
+            "{:.4},{},{:.3},{},\"{}\",{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},{:.3},{},{},{},{},{},{},{}",
             self.elapsed_s,
             ms(self.interval_ms),
             self.frame.update_ms,
@@ -336,6 +340,7 @@ impl Row {
             count(max_callback),
             self.frame.pointer.window,
             self.frame.pointer.raw,
+            self.master_nonfinite_delta,
         )
     }
 }
@@ -371,6 +376,7 @@ mod tests {
             performance: false,
             locks: [10, 5, 3, 1, 1],
             over_budget: 7,
+            master_nonfinite_samples: 24,
             audio_load_pct: Some(45.2),
             audio_requested_frames: Some(256),
             audio_callback_frames: Some(480),
@@ -398,12 +404,15 @@ mod tests {
             ..Default::default()
         };
         stats.record(start, sample());
-        stats.record(start + Duration::from_millis(12), sample());
+        let mut skipped = sample();
+        skipped.master_nonfinite_samples += 1;
+        stats.record(start + Duration::from_millis(12), skipped);
         assert_eq!(dropped.load(Relaxed), 1);
         assert_eq!(queue.try_recv().unwrap().lock_deltas, [0; 5]);
         let mut frame = sample();
         frame.locks = [14, 7, 4, 2, 1];
         frame.over_budget = 1;
+        frame.master_nonfinite_samples += 3;
         frame.analysis_saves.record(Duration::from_millis(3), None);
         frame
             .analysis_saves
@@ -416,13 +425,14 @@ mod tests {
         assert_eq!(row.interval_ms, Some(24.0));
         assert_eq!(row.lock_deltas, [4, 2, 1, 1, 0]);
         assert_eq!(row.over_budget_delta, 0);
+        assert_eq!(row.master_nonfinite_delta, 3);
         assert_eq!(row.skipped, 1);
         let mut output = Vec::new();
         row.write(&mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains(r#""step(a, ""b"")""#));
         assert!(
-            output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30,240,512,0,0\n")
+            output.ends_with(",4,2,1,1,0,0,45.2,1,256,480,48000,3,20.000,9.000,6.000,30,240,512,0,0,3\n")
         );
     }
 
@@ -483,7 +493,7 @@ mod tests {
         let csv = std::fs::read_to_string(path).unwrap();
         let mut lines = csv.lines();
         assert_eq!(lines.next(), Some(HEADER));
-        for suffix in [",0,0.000,0.000,,0,240,512,1,2", ",0,0.000,0.000,,,,,0,0"] {
+        for suffix in [",0,0.000,0.000,,0,240,512,1,2,0", ",0,0.000,0.000,,,,,0,0,0"] {
             assert!(
                 lines.next().unwrap().ends_with(suffix),
                 "the CSV distinguishes display rate from an inactive deck schedule"

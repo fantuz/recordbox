@@ -1,7 +1,7 @@
 //! Playlist files: m3u / m3u8, pls and rekordbox's tab-separated playlist text
 //! ("Export a playlist to a file (*.txt)", UTF-16 with a header row), written and read.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// One playlist entry as the file formats carry it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -144,20 +144,28 @@ pub fn decode_text(bytes: &[u8]) -> String {
     }
 }
 
-/// A path written in a playlist: absolute as it is, `file://` URLs decoded, anything else
-/// relative to the playlist file's folder.
-pub fn resolve(base: &Path, raw: &str) -> String {
-    let raw = raw.trim();
-    if let Some(rest) = raw.strip_prefix("file://") {
-        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-        return percent_decode(rest);
+/// A path written in a playlist: preserve literal absolute spellings, decode
+/// explicit file URIs, and resolve only relative paths against the playlist.
+fn resolve(base: &Path, raw: &str) -> Option<String> {
+    let absolute = |path: &str| Path::new(path).is_absolute() || path.starts_with('/')
+        || crate::importer::is_drive_absolute(path) || path.starts_with(r"\\");
+    if raw.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
+        let path = crate::importer::decode_location(raw);
+        return absolute(&path).then_some(path);
     }
-    let p = PathBuf::from(raw);
-    if p.is_absolute() {
-        raw.to_string()
-    } else {
-        base.join(p).to_string_lossy().to_string()
+    if absolute(raw) {
+        return Some(raw.to_owned());
     }
+    // Streaming URLs are not local media; do not let their display titles
+    // fall through to the collection's title-and-artist matching.
+    if raw.trim_start().split_once("://").is_some_and(|(scheme, _)| {
+        let mut bytes = scheme.bytes();
+        bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+    }) {
+        return None;
+    }
+    (!raw.is_empty()).then(|| base.join(raw).to_string_lossy().into_owned())
 }
 
 pub fn percent_decode(s: &str) -> String {
@@ -190,19 +198,25 @@ pub fn parse_m3u(text: &str, base: &Path) -> Vec<Entry> {
     let mut out = vec![];
     let mut pending: Option<(f64, String)> = None;
     for line in text.lines() {
-        let l = line.trim();
-        if l.is_empty() {
+        let directive = line.trim_start();
+        if directive.is_empty() {
             continue;
         }
-        if let Some(info) = l.strip_prefix("#EXTINF:") {
+        if let Some(info) = directive.strip_prefix("#EXTINF:") {
             let (len, name) = info.split_once(',').unwrap_or((info, ""));
             pending = Some((len.trim().parse::<f64>().unwrap_or(0.0).max(0.0), name.to_string()));
             continue;
         }
-        if l.starts_with('#') {
+        if directive.starts_with('#') {
             continue;
         }
-        let mut e = Entry { path: resolve(base, l), ..Default::default() };
+        // A path row is not a directive: leading and trailing spaces are
+        // valid filename bytes, just like literal %20 in a plain path.
+        let Some(path) = resolve(base, line) else {
+            pending = None;
+            continue;
+        };
+        let mut e = Entry { path, ..Default::default() };
         if let Some((len, name)) = pending.take() {
             e.duration = len;
             (e.artist, e.title) = split_artist_title(&name);
@@ -220,7 +234,7 @@ pub fn parse_pls(text: &str, base: &Path) -> Vec<Entry> {
         let v = v.trim();
         let num = |prefix: &str| k.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok());
         if let Some(n) = num("file") {
-            map.entry(n).or_default().path = resolve(base, v);
+            map.entry(n).or_default().path = resolve(base, v).unwrap_or_default();
         } else if let Some(n) = num("title") {
             let e = map.entry(n).or_default();
             (e.artist, e.title) = split_artist_title(v);
@@ -325,6 +339,47 @@ mod tests {
         assert_eq!(e.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["/lists/one.mp3", "/lists/sub/two.mp3", "/Vol/My Music/three.mp3"]);
         // 0xE9 alone is not UTF-8: read as Latin-1.
         assert_eq!(decode_text(&[b'/', b'a', 0xE9, b'.', b'm', b'p', b'3']), "/aé.mp3");
+    }
+
+    #[test]
+    fn m3u_keeps_workbench_literal_names_and_decodes_only_explicit_file_uris() {
+        let text = concat!(
+            "\u{feff}#EXTM3U\r\n",
+            "C:\\Music\\First Mix.mp3\r\n",
+            "C:\\Music\\First%20Mix.mp3\r\n",
+            "FILE://localhost/C:/Music/Caf%C3%A9%2520Mix.mp3\r\n",
+            "\\\\nas\\share\\First%20Mix.mp3\r\n",
+            "file://nas/share/Caf%C3%A9%20Mix.mp3\r\n",
+            "#EXTINF:100,Remote Artist - Do not match\r\n",
+            "https://stream.invalid/track.mp3\r\n",
+            "#EXTINF:100,Bad authority - Do not match\r\n",
+            "file://bad@host/share/song.mp3\r\n",
+            " leading%20name .mp3 \r\n",
+            "Mix:Live.mp3\r\n",
+        );
+        let base = Path::new("playlist-dir");
+        let entries = parse(Format::M3u8, text.as_bytes(), base);
+        let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert!(entries.iter().all(|entry| entry.title.is_empty()));
+        let drive_url = if cfg!(windows) { r"C:\Music\Café%20Mix.mp3" } else { "C:/Music/Café%20Mix.mp3" };
+        let share_url = if cfg!(windows) { r"\\nas\share\Café Mix.mp3" } else { "//nas/share/Café Mix.mp3" };
+        let relative = base.join(" leading%20name .mp3 ");
+        let colon = base.join("Mix:Live.mp3");
+        assert_eq!(paths, [
+            r"C:\Music\First Mix.mp3", r"C:\Music\First%20Mix.mp3", drive_url,
+            r"\\nas\share\First%20Mix.mp3", share_url, relative.to_str().unwrap(), colon.to_str().unwrap(),
+        ]);
+    }
+
+    #[test]
+    fn pls_uses_the_same_file_uri_resolution() {
+        let text = "[playlist]\nFile1=file://nas/share/First%20Mix.mp3\nFile2=First%20Mix.mp3\nFile3=https://stream.invalid/track.mp3\nTitle3=Never match\nNumberOfEntries=3\nVersion=2\n";
+        let base = Path::new("playlist-dir");
+        let paths: Vec<_> = parse(Format::Pls, text.as_bytes(), base)
+            .into_iter().map(|entry| entry.path).collect();
+        let share = if cfg!(windows) { r"\\nas\share\First Mix.mp3" } else { "//nas/share/First Mix.mp3" };
+        let relative = base.join("First%20Mix.mp3");
+        assert_eq!(paths, [share, relative.to_str().unwrap()]);
     }
 
     #[test]

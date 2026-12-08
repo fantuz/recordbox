@@ -621,12 +621,40 @@ impl Db {
     }
 
     pub fn track_by_path_checked(&self, path: &str) -> rusqlite::Result<Option<i64>> {
-        self.conn.prepare_cached("SELECT id FROM tracks WHERE path=?1")?.query_row([path], |r| r.get(0)).optional()
+        self.track_by_path_for_platform(path, cfg!(windows))
+    }
+
+    fn track_by_path_for_platform(&self, path: &str, windows: bool) -> rusqlite::Result<Option<i64>> {
+        let mut stmt = self.conn.prepare_cached("SELECT id FROM tracks WHERE path=?1")?;
+        let exact = stmt.query_row([path], |r| r.get(0)).optional()?;
+        if exact.is_some() || !windows {
+            return Ok(exact);
+        }
+        // Probe only indexed, byte-exact alternatives. Do not infer case
+        // insensitivity for names, normalize Unicode, or touch existing rows.
+        let mut found = None;
+        for alias in windows_drive_spellings(path) {
+            if let Some(id) = stmt.query_row([alias], |r| r.get(0)).optional()? {
+                if found.is_some() {
+                    return Err(rusqlite::Error::InvalidParameterName(format!(
+                        "More than one library track matches Windows path {path:?}; use an exact path to choose a track"
+                    )));
+                }
+                found = Some(id);
+            }
+        }
+        Ok(found)
     }
 
     pub fn track_at_path(&self, path: &str) -> rusqlite::Result<Option<Track>> {
-        self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE path=?1"))?
-            .query_row([path], Self::row_to_track).optional()
+        let exact = self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE path=?1"))?
+            .query_row([path], Self::row_to_track).optional()?;
+        if exact.is_some() || !cfg!(windows) {
+            return Ok(exact);
+        }
+        let Some(id) = self.track_by_path_checked(path)? else { return Ok(None) };
+        self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"))?
+            .query_row([id], Self::row_to_track).optional()
     }
 
     pub fn set_track_path(&self, id: i64, path: &str) -> Result<()> {
@@ -707,6 +735,10 @@ impl Db {
 /// Move a track to the trash: its row, cues, grid, waveform, tags and playlist positions are
     /// kept so it can be restored with [`Db::restore_trash`].
     pub fn trash_track(&self, id: i64) -> Result<()> {
+        atomic_edit(&self.conn, || self.trash_track_in_savepoint(id))
+    }
+
+    fn trash_track_in_savepoint(&self, id: i64) -> Result<()> {
         let Some(track) = self.conn.query_row(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"), [id], Self::row_to_track).optional()? else { return Ok(()) };
         // Position in each playlist (rows before it), not the raw sequence number with its gaps.
         let mut st = self.conn.prepare("SELECT p.playlist_id, (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id = p.playlist_id AND q.seq < p.seq) FROM playlist_tracks p WHERE p.track_id=?1")?;
@@ -733,11 +765,14 @@ impl Db {
             cues: self.cues(id)?, grid: self.grid_checked(id)?, playlists, tags,
             xml_extra, vocal, peak, stamp, track: track.clone(),
         };
-        let wave: Option<(Vec<u8>, Vec<u8>)> = self.conn.query_row("SELECT data, preview FROM waves WHERE track_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        // Keep waveform payloads in SQLite rather than allocating and copying
+        // both blobs through Rust on every track removal.
         self.conn.execute(
-            "INSERT INTO trash(track_id,path,title,artist,removed_at,json,wave,preview) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![id, track.path, track.display_title(), track.artist, now, serde_json::to_string(&entry)?, wave.as_ref().map(|w| &w.0), wave.as_ref().map(|w| &w.1)],
+            "INSERT INTO trash(track_id,path,title,artist,removed_at,json,wave,preview)
+             SELECT ?1,?2,?3,?4,?5,?6,w.data,w.preview
+             FROM (SELECT ?1 AS track_id) input LEFT JOIN waves w USING (track_id)",
+            params![id, track.path, track.display_title(), track.artist, now, serde_json::to_string(&entry)?],
         )?;
         self.delete_track(id)
     }
@@ -752,16 +787,12 @@ impl Db {
     /// Put a trashed track back with everything it had (same id when still free). Returns the
     /// track id, or None when a track with the same file is in the collection again.
     pub fn restore_trash(&self, trash_id: i64) -> Result<Option<i64>> {
-        let (json, wave, preview): (String, Option<Vec<u8>>, Option<Vec<u8>>) = self.conn.query_row("SELECT json, wave, preview FROM trash WHERE id=?1", [trash_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let e: TrashEntry = serde_json::from_str(&json)?;
-        if self.track_by_path(&e.track.path).is_some() {
-            return Ok(None);
-        }
-        let own = self.conn.is_autocommit();
-        if own {
-            self.conn.execute_batch("BEGIN")?;
-        }
-        let r = (|| -> Result<i64> {
+        atomic_edit(&self.conn, || -> Result<Option<i64>> {
+            let json: String = self.conn.query_row("SELECT json FROM trash WHERE id=?1", [trash_id], |r| r.get(0))?;
+            let e: TrashEntry = serde_json::from_str(&json)?;
+            if self.track_by_path_checked(&e.track.path)?.is_some() {
+                return Ok(None);
+            }
             let mut id = self.insert_track(&e.track)?;
             if id != e.track.id && self.track(e.track.id).is_none() {
                 self.conn.execute("UPDATE tracks SET id=?1 WHERE id=?2", params![e.track.id, id])?;
@@ -781,9 +812,11 @@ impl Db {
             if let Some(st) = e.stamp {
                 self.set_media_stamp(id, st)?;
             }
-            if let (Some(w), Some(p)) = (wave, preview) {
-                self.conn.execute("INSERT OR REPLACE INTO waves(track_id,data,preview) VALUES(?1,?2,?3)", params![id, w, p])?;
-            }
+            self.conn.execute(
+                "INSERT OR REPLACE INTO waves(track_id,data,preview)
+                 SELECT ?1,wave,preview FROM trash WHERE id=?2 AND wave IS NOT NULL AND preview IS NOT NULL",
+                params![id, trash_id],
+            )?;
             for tag in &e.tags {
                 self.conn.execute("INSERT OR IGNORE INTO track_tags(track_id,tag_id) SELECT ?1, id FROM mytags WHERE id=?2", params![id, tag])?;
             }
@@ -796,12 +829,8 @@ impl Db {
                 }
             }
             self.conn.execute("DELETE FROM trash WHERE id=?1", [trash_id])?;
-            Ok(id)
-        })();
-        if own {
-            self.conn.execute_batch(if r.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-        }
-        r.map(Some)
+            Ok(Some(id))
+        })
     }
 
     /// Permanently drop trash entries removed before `before` (unix seconds); all when None.
@@ -1263,6 +1292,31 @@ struct TrashEntry {
     stamp: Option<(i64, i64)>,
 }
 
+/// Only known drive-root spellings, including the legacy XML prefix. A normal
+/// relative path, UNC path, or extended Windows device path is not an alias.
+fn windows_drive_spellings(path: &str) -> Vec<String> {
+    let drive = path.strip_prefix('/').unwrap_or(path);
+    if !matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()) {
+        return Vec::new();
+    }
+    let tail = &drive[2..];
+    let forward = tail.replace('\\', "/");
+    let backward = tail.replace('/', "\\");
+    let letter = drive.as_bytes()[0];
+    let mut aliases = Vec::with_capacity(8);
+    for letter in [letter.to_ascii_uppercase(), letter.to_ascii_lowercase()] {
+        let c = char::from(letter);
+        for spelling in [format!("{c}:{forward}"), format!("{c}:{backward}"),
+                         format!("/{c}:{forward}"), format!("/{c}:{backward}")] {
+            if spelling != path {
+                aliases.push(spelling);
+            }
+        }
+    }
+    aliases
+}
+
+
 #[cfg(test)]
 mod sqlcipher_tests;
 
@@ -1336,6 +1390,45 @@ mod schema_tests {
         let copy = db.create_playlist_with_tracks(parent, "Copy", &[second, first])?;
         assert_eq!(db.playlist_tracks(copy)?, [second, first]);
         assert_eq!(db.playlists()?.iter().find(|node| node.id == copy).map(|node| node.parent), Some(parent));
+        Ok(())
+    }
+
+    #[test]
+    fn trash_wave_transfer_is_atomic_and_keeps_exact_bytes() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let path = "wav-audio.mp3";
+        let live = db.insert_track(&Track { path: path.into(), ..Default::default() })?;
+        let wave = vec![0x5eu8; 262_144];
+        let preview = vec![0x42u8; 32_768];
+        db.conn.execute("INSERT INTO waves(track_id,data,preview) VALUES(?1,?2,?3)",
+                        params![live, wave, preview])?;
+        db.conn.execute_batch("CREATE TEMP TRIGGER fail_remove BEFORE DELETE ON tracks
+            BEGIN SELECT RAISE(ABORT, 'removal failed'); END;")?;
+        assert!(db.trash_track(live).is_err());
+        assert!(db.trash_list()?.is_empty());
+        assert_eq!(db.track_by_path_checked(path)?, Some(live));
+
+        db.conn.execute_batch("DROP TRIGGER fail_remove;")?;
+        db.trash_track(live)?;
+        assert_eq!(db.track_by_path_checked(path)?, None);
+        let trash = db.trash_list()?[0].0;
+        let removed: (Vec<u8>, Vec<u8>) = db.conn.query_row(
+            "SELECT wave,preview FROM trash WHERE id=?1", [trash], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert_eq!(removed, (wave.clone(), preview.clone()));
+
+        db.conn.execute_batch("BEGIN; CREATE TEMP TRIGGER fail_restore BEFORE DELETE ON trash
+            BEGIN SELECT RAISE(ABORT, 'restore failed'); END;")?;
+        assert!(db.restore_trash(trash).is_err());
+        assert!(!db.conn.is_autocommit());
+        assert_eq!(db.track_by_path_checked(path)?, None);
+        assert_eq!(db.trash_list()?.len(), 1);
+        db.conn.execute_batch("ROLLBACK;")?;
+
+        let restored = db.restore_trash(trash)?.expect("restored track");
+        let payload: (Vec<u8>, Vec<u8>) = db.conn.query_row(
+            "SELECT data,preview FROM waves WHERE track_id=?1", [restored], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert_eq!(payload, (wave, preview));
+        assert!(db.trash_list()?.is_empty());
         Ok(())
     }
 
@@ -1415,6 +1508,31 @@ mod schema_tests {
         let back = db.track(t.id).unwrap();
         assert_eq!((back.key_label(false), back.key_text.as_str()), ("Fm".to_string(), ""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_drive_path_lookup_preserves_exact_and_refuses_ambiguous_aliases() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let legacy = r"/C:/Music/À%20Mix.mp3";
+        let native = r"c:\Music\À%20Mix.mp3";
+        let legacy_id = db.insert_track(&Track { path: legacy.into(), ..Default::default() })?;
+        let parsed = crate::importer::decode_location("file://localhost/C:/Music/%C3%80%2520Mix.mp3");
+        assert_eq!(db.track_by_path_for_platform(&parsed, true)?, Some(legacy_id));
+        assert_eq!(db.track_by_path_for_platform(native, true)?, Some(legacy_id));
+        assert_eq!(db.track_by_path_for_platform(native, false)?, None);
+        assert_eq!(db.track_by_path_for_platform(r"C:\Music\À Mix.mp3", true)?, None);
+        assert_eq!(db.track_by_path_for_platform(r"C:\MUSIC\À%20Mix.mp3", true)?, None);
+        for path in [r"\\server\Music\mix.mp3", r"\\?\C:\Music\mix.mp3",
+                     r"C:mix.mp3", "/home/Music/a.mp3", "file:///C:/Music/a.mp3"] {
+            assert!(windows_drive_spellings(path).is_empty());
+        }
+        let native_id = db.insert_track(&Track { path: native.into(), ..Default::default() })?;
+        assert_eq!(db.track_by_path_for_platform(native, true)?, Some(native_id));
+        assert_eq!(db.track_by_path_for_platform(legacy, true)?, Some(legacy_id));
+        assert!(db.track_by_path_for_platform("c:/Music/À%20Mix.mp3", true).is_err());
+        assert_eq!(db.track(legacy_id).unwrap().path, legacy);
+        assert_eq!(db.track(native_id).unwrap().path, native);
+        Ok(())
     }
 
     #[test]

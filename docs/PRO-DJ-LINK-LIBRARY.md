@@ -1,0 +1,261 @@
+# PRO DJ LINK library sharing: scope and qualification
+
+**Native computer source: design only.** Recordbox does not advertise a shared
+library over Ethernet. The optional companion below is a separate
+player-source tool, not a native Recordbox sharing service.
+The [offline replay tool](../tools/pro-dj-link/README.md), USB MIDI and Mix Point Link
+do not let a hardware player browse or load tracks from the computer. No tests in this
+guide certify network playback on a physical player.
+
+## Two different source roles
+
+| What you want | How official gear does it | Recordbox today |
+| --- | --- | --- |
+| Browse a USB drive plugged into another player | Export to compatible media, plug it into one player, and select that player’s LINK source on the other. The source player serves its attached media. | [Device Sync Manager](USB-COMPATIBILITY.md) writes a classic Device Library to a physical drive. The players, not Recordbox, handle Ethernet sharing. Choose the catalog supported by your specific models and firmware; Recordbox does not write OneLibrary. |
+| Browse and load from a computer without moving a USB drive | The computer running AlphaTheta rekordbox appears as a LINK Export source. On CDJ-2000NXS, the computer and another player’s media have different source buttons; newer models may show a graphical Source screen. | Not implemented. This is the missing computer-source role, not an extension of the tempo follower. |
+
+Sources: [CDJ-2000NXS operating instructions, browse sources][nxs],
+[CDJ-3000X basic connections, USB Export and LINK Export][connections], and
+[rekordbox 7.3 manual, Export mode][rekordbox]. The source labels and connection
+methods in one model’s manual are not a compatibility promise for other models.
+
+### What the public research establishes
+
+- **Source presence** and **browsing** are separate. An observed device number
+  or beat packet does not register a browsable computer source.
+- **Metadata** is not **audio**. Deep Symmetry documents player-side catalog
+  contents and remote metadata queries, including the player and media slot
+  from which a track was loaded. Its export research also documents reading
+  exported media through a player’s NFS service. That evidence describes
+  behavior observed on supported hardware; it does not establish the full
+  computer-source handshake, file-delivery contract or firmware quirks.
+- A generic network file share or HTTP endpoint is not a confirmed CDJ input.
+  Do not infer that publishing a Device Library database, exposing a folder,
+  or making playlist titles visible means a deck can load and play a track.
+
+See [Deep Symmetry’s export research][exports] and [metadata research][metadata].
+Use public behavior and independently generated test assets, not bundled code
+from a proprietary application or someone else’s packet capture.
+
+## Candidate first implementation
+
+Prove the **computer as a source** on a single model and firmware on an isolated
+wired DJ LAN, using the official software as the baseline on the same rig.
+An operator would explicitly choose one playlist and approve the exact media
+to expose. A future service should be off by default, scoped to the selected
+interface and equipment, and able to stop without restarting the app.
+
+Make an immutable snapshot with opaque stable track IDs, ordered playlist entries
+(including repeats), and only the selected metadata, audio and optional matching
+analysis. Do not expose the desktop database, arbitrary filesystem paths, other
+playlists, or user preferences. Fail closed for missing media, unsupported media
+and changed files, rather than substituting a track. Keep export preparation and
+transfer away from the audio callback; bound requests, transfer lifetime and
+memory. A private ephemeral copy of the approved media is preferable to opening
+the live library directory. Document any compatibility limits where the peer
+protocol cannot authenticate clients; never assume an IP address authenticates
+a player. Do not enable discovery or a share on the operator's normal network.
+
+## Comparable implementations and model evidence
+
+These are upstream reports, not Recordbox test results.
+
+| Model | Evidence for a computer-hosted library |
+| --- | --- |
+| CDJ-2000 | Cyanbox reports a firmware-emulated 4.33 player mounting, browsing and loading. Physical confirmation still needed. |
+| CDJ-2000NXS | The Rust `usr-ein/prolink` project reports browsing, loading and playback from its server on two physical players running 1.44. Treat this reference as the legacy player-source case; do not assume the computer-source entry looks identical. |
+| CDJ-2000NXS2 | Cyanbox reports firmware-emulated 1.87 browse and playback tests. Physical confirmation still needed. |
+| CDJ-3000 | Cyanbox reports physical playback on 3.22 and a 1.5-hour set on a real system. rbxport separately reports physical Link Export tests on a CDJ-3000. |
+| CDJ-3000X | Cyanbox reports firmware-emulated 1.41 browse and load. This is not physical 3000X qualification. |
+
+[Cyanbox LINK architecture and evidence][cyanbox] is the first reference to review
+for the computer-source role. Its [BSD 2-Clause licence][cyanbox-license]
+makes it a useful permissive reference, subject to checking the relevant
+files and dependencies. [usr-ein/prolink][rust-prolink] is a Rust interoperability
+reference for real 2000NXS hardware, not a drop-in dependency for a
+permissively licensed component: it is GPL-3.0-only. [rbxport][rbxport] is
+independent CDJ-3000 evidence and is GPL-2.0-or-later.
+[Vynull][vynull] is a Linux source application that can also serve a prepared
+USB export; its GPLv3 implementation is useful for comparing source roles,
+not a Recordbox dependency. [DeckVolve][emulators] can supplement physical
+testing where its model actually supports LINK; booting or playing from USB
+in an emulator does not establish Link Export support.
+
+The first Recordbox compatibility target should be one physical CDJ-3000
+with a read-only approved playlist, then one physical CDJ-2000NXS with the
+legacy source role distinguished. Add emulated model cases where available,
+but list a model as supported only after a physical browse, load, audible
+play and seek on recorded firmware. Follow the test gates below rather than
+transplanting another application's broad compatibility claims.
+
+## Optional prolink companion
+
+| Download | Companion capability |
+| --- | --- |
+| Linux x86_64 (standard and CUDA) | `extras/prolink/prolink`: live passive discovery, player-source CLI and offline capture inspection. |
+| macOS (Intel and Apple Silicon) | Same modes, in `Recordbox.app/Contents/Resources/extras/prolink/`; the executable and outer bundle receive ad-hoc seals. |
+| Windows (x64 and Arm64) | `extras/prolink/prolink.exe` for wired discovery and sharing, plus `prolink-offline.exe` for local captures and USB export checks. |
+| Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
+
+The tools are separate processes, not linked into Recordbox, with no auto-start.
+
+Right-click a drive under **Devices**, or open its **Sync Manager**, and choose
+**Check USB export integrity…**. The checker uses that device directly without
+needing to select it again. To check an unlisted local copy, use the same
+command in **Preferences → DJ System → Others → PRO DJ LINK tools** and select
+the export root. The standalone helper works on Windows, Linux and macOS. It checks classic
+track and playlist references and can optionally validate analysis framing.
+OneLibrary is reported by filename only; its contents are not inspected. The
+check does not alter or share your export and does not qualify playback on a
+particular player or firmware. Homebrew source installs without the companion
+do not provide this check.
+
+**Copy Summary** copies only the format, check status and counts. **Save JSON…**
+writes the full report to a new file you choose and never replaces an existing
+file. Review the full report before sharing it; findings may include
+export-relative track paths.
+They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
+with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,
+including both Windows executables. Native release CI is required
+on all bundled targets; physical CDJ interoperability is not certified.
+
+Start with `prolink serve --help` (Windows: `prolink.exe serve --help`) in the companion directory. For a hardware trial, prepare a
+disposable classic Device Library export containing only the tracks you intend to
+expose. Connect only approved equipment on a physically isolated wired DJ network,
+and select the wired interface explicitly with `--interface`. Legacy `serve` needs UDP 111 and
+normally elevated privileges; do not change host-wide port policy, run Recordbox
+with elevation or use the house/work network to work around that requirement.
+Stop serving before reconnecting to another network. Never select a home folder,
+main music library or USB with unrelated files.
+
+The deck sees a virtual **player's USB/SD**, not a **computer LINK Export** source.
+The bundled build is checked with a synthetic loopback fixture and a package
+smoke test; Recordbox does not claim physical compatibility for it. Upstream
+reports a CDJ-2000NXS test on firmware 1.44. Keep other devices and firmware
+unqualified until tested individually.
+
+### Recordbox controls
+
+Open **Preferences → DJ System → Others → PRO DJ LINK tools**. On Linux, macOS or Windows
+choose **Find network adapters**, select the wired link-local adapter, then click
+**Find decks (listen only)** for a five-second scan. On all bundled platforms,
+**Inspect capture offline…** summarizes a local pcap/pcapng without sending
+network traffic. These controls launch the bundled CLI with fixed arguments
+outside the audio callback and never ask for elevation.
+
+On **Linux, macOS or Windows**, **Choose Device Library export…** prepares a test
+share from a small classic export. Use Device Sync Manager to export a test
+playlist into a new empty folder. The panel displays the folder, track count,
+playlist count, and selected Ethernet adapter before enabling **Start Sharing**.
+The separate helper is given a private temporary copy of the catalog and only
+its referenced tracks and available analysis/artwork (up to 128 tracks and 1 GiB).
+It never receives the main library folder. **Stop Sharing** requests a clean
+eject and stops the helper; if the helper stalls, it is terminated after a short
+timeout. Recordbox also stops it on exit. Don’t run sharing on a normal home,
+office, or venue network: the legacy source does not authenticate players.
+
+Start with the default compatibility mode; the separate CDJ-3000 option is
+experimental. When the tab says the helper is ready, press **LINK** on the
+player, choose the virtual player's USB source, browse, load, play and seek.
+These actions are deck-initiated; this feature does not send deck transport
+commands. If the helper cannot bind UDP 111 with its current permissions, the
+panel reports the startup failure. The GUI does not elevate the helper or
+change any system port, firewall or network settings.
+
+**Windows:** packaged builds use the wired helper’s adapter list for discovery
+and sharing, so the exact same adapter is selected for both. It must be an
+active physical Ethernet adapter with a 169.254.x.x/16 IPv4 address. No
+automatic selection, Wi-Fi/VPN fallback, firewall change or elevation.
+Local staging rejects network drives, junctions and other reparse points.
+Windows uses a private stop marker for graceful eject. Builds without the
+wired helper keep native passive discovery only, with the verified
+[Windows receive-interface allowlist][winsock-iflist]; no sharing fallback.
+
+**Linux/macOS:** select the adapter on an isolated link-local DJ Ethernet
+network. The helper uses that explicit adapter and requires UDP 111 to be
+available to the current user. The adapter list can include other link-local
+interfaces; do not choose a wireless or shared LAN interface.
+
+Native CI checks bundled executables and synthetic behavior. Compare actual
+discovery, load/seek and eject times on the same physical deck and firmware
+before claiming compatibility or performance parity.
+
+### First run: find the decks before sharing anything
+
+1. Plug the computer's Ethernet adapter and the CDJs into the same small
+   switch, with no uplink to the home, office or venue network. Use the
+   players' LINK Ethernet ports, not their USB controller ports. See the
+   manufacturer's [connection diagrams][connections].
+2. Power up the decks and let them boot. On a dedicated network without a
+   router assigning addresses, the decks normally choose IPv4 addresses
+   beginning with `169.254`. If the dedicated Linux Ethernet adapter does
+   not get an IPv4 address, select its **IPv4 link-local** mode; no address
+   needs to be typed, and no Internet connection is required.
+3. Click **Find network adapters**, choose the wired adapter, and click **Find
+   decks (listen only)**. On Linux/macOS the CLI equivalents are `prolink interfaces`
+   and `prolink devices --interface <wired-nic> --watch`. If the list stays
+   empty, check the cable, the adapter choice and whether the computer's
+   wired adapter has an IPv4 address on the same subnet. Repeat the passive
+   scan before attempting to serve. Do not change Wi-Fi, router, firewall
+   or system-wide port settings just to make discovery work.
+
+### Discovery and offline self-testing
+
+On an isolated DJ LAN, `prolink devices --interface <wired-nic> --watch`
+passively lists LINK peers and reports arrivals or departures. Without
+`--announce`, `prolink status --interface <wired-nic> --watch` sees broadcast
+tempo and beat phase. Track and master state may be unknown rather than absent.
+This is Ethernet discovery, not USB HID/MIDI detection or automatic deck assignment.
+Commands that announce or browse are not the passive scan.
+
+Without hardware, `prolink pcap <capture-file>` reads a capture offline. Release
+CI checks the packaged binary against a generated discovery keep-alive and
+separately checks that its client can browse and read an upstream synthetic
+share over loopback. Neither test validates a physical CDJ or starts a
+server on the LAN.
+
+## What to adapt from upstream
+
+| Piece | Reference | Recordbox approach |
+| --- | --- | --- |
+| Catalog and browsing | [Cyanbox catalog](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/catalog.c) and [bounded message codec](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/dbmsg.c) | Build menu rows from the approved snapshot, preserve playlist order and repeats, and cap message sizes. Keep the catalog independent of sockets and of Recordbox's live database. |
+| Audio delivery | [Cyanbox virtual tree](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/vtree.c) and [read-only file service](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/nfs.c) | Use an in-memory tree with snapshot-scoped handles, not direct access to the host filesystem. Begin with pre-generated 16-bit stereo PCM WAV, so browse, load and random reads can be checked without mixing in live transcoding. |
+| Source discovery | [Cyanbox presence state machine](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/presence.c) | Reuse the split between state, clock and network I/O as a design. Validate wire behavior independently against public protocol documentation and authorized device observations, rather than transcribing behavior attributed to proprietary decompilation. |
+| Repeatable testing | [Cyanbox LINK test layout](https://github.com/cyanreg/cyanbox/blob/5f54f5ab4c417997397796e9869269a074eb5554/src/link/meson.build), [rbxport][rbxport] and [usr-ein/prolink][rust-prolink] | Write original Rust fixtures for split messages, duplicate entries, non-ASCII names, stale handles, out-of-order reads and reconnects. Run the fake player on loopback before physical CDJ-3000 tests. Compare the 2000NXS legacy player-source workflow separately. |
+
+The pinned Cyanbox C files above carry BSD-2-Clause headers. Do not import
+the whole LINK library: its build also depends on Cyanbox's export and analysis
+stack. If any BSD code is adapted, record upstream author, file and revision,
+and retain the copyright notice, conditions and disclaimer in source and
+binary distributions. Use the GPL projects as behavior and test references for any native code. The standalone
+prolink distribution above does not change the native plan or its compatibility claims.
+
+## Validation gates
+
+| Gate | What counts as passing |
+| --- | --- |
+| Offline catalog | Generate synthetic audio and a small ordered playlist with a duplicate entry and non-ASCII title. Resolve exactly the approved tracks and their analysis. Refuse missing/changed media, unselected objects and references outside the snapshot. Repeat after restarting the prototype. No packets or listening sockets needed. |
+| Authorized reference | On equipment you control, record model, firmware, operating system, connection layout and source label. First establish official player-to-player USB browsing; then establish official computer LINK Export separately. Use disposable tracks and do not collect or publish unrelated traffic. |
+| Physical browse and load | On the same rig, select the prototype’s computer source, browse the selected playlist and load one known track with playback stopped. Check title, duration, expected cues/grid where implemented, then independently verify audible playback and seeking. A source icon or a successful metadata browse alone does not pass. |
+| Physical reliability | Check reconnects, missing media, interrupted delivery and ending the sharing session. Verify the second deck cannot browse unselected material and that a disconnected source does not silently send the deck to another track. Observe any behavior of buffered playback separately from new requests. |
+| Compatibility claims | Begin with a CDJ-3000 and record its exact firmware. Qualify CDJ-2000, CDJ-2000NXS, CDJ-2000NXS2 and CDJ-3000X separately before listing support. Do not assume support for both classic USB and OneLibrary just because one network source works. |
+
+**Without the Linux companion:** use [USB export](USB-COMPATIBILITY.md) to prepare media
+appropriate for the players, then use their documented player-to-player LINK
+workflow. With no physical player available to qualify a computer source, keep
+the sharing feature experimental and unpublished.
+
+[nxs]: https://downloads.support.alphatheta.com/manuals/CDJ_2000NXS_DRI1052_manual.pdf#page=31
+[connections]: https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000X/html/en/000_CDJ-3000X_IM_01_EN_DRI1956-A_en/Connections_%28basic_styles%29/Connections_%28basic_styles%29.htm
+[rekordbox]: https://cdn.rekordbox.com/files/20261125175011/rekordbox7.3.0_manual_EN.pdf#page=86
+[exports]: https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/exports.html
+[metadata]: https://djl-analysis.deepsymmetry.org/djl-analysis/track_metadata.html
+
+[cyanbox]: https://github.com/cyanreg/cyanbox/blob/main/docs/LINK.md
+[cyanbox-license]: https://github.com/cyanreg/cyanbox/blob/main/LICENSE.md
+[rust-prolink]: https://github.com/usr-ein/prolink#readme
+[rbxport]: https://rbxport.com/#link-export
+[vynull]: https://github.com/vynulldev/vynull#readme
+[emulators]: https://github.com/DeckVolve/emulators#readme
+
+[winsock-iflist]: https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options

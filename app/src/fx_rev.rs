@@ -246,7 +246,7 @@ impl RevLine {
 
     #[inline]
     fn write(&mut self, x: f32) {
-        self.buf[self.w as usize] = x;
+        self.buf[self.w as usize] = crate::fx::finite_feedback(x);
         self.valid = (self.valid + 1).min(self.size as usize);
         self.w += 1;
         if self.w == self.size { self.w = 0; }
@@ -400,7 +400,11 @@ impl DLine {
         while !xs.is_empty() {
             let end = (self.size as usize - self.w as usize).min(xs.len());
             let (part, rest) = xs.split_at(end);
-            self.buf[self.w as usize..self.w as usize + end].copy_from_slice(part);
+            for (target, &sample) in self.buf[self.w as usize..self.w as usize + end]
+                .iter_mut().zip(part)
+            {
+                *target = crate::fx::finite_feedback(sample);
+            }
             self.w += end as i64;
             if self.w == self.size { self.w = 0; }
             xs = rest;

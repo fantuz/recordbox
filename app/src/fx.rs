@@ -1089,7 +1089,13 @@ pub(crate) fn lagrange4(qm1: f32, q0: f32, q1: f32, q2: f32, t: f32) -> f32 {
 /// Keeps a delay line finite (64 = +36 dB over full scale; never reached by a track).
 #[inline]
 fn guard(x: f32) -> f32 {
-    x.clamp(-64.0, 64.0)
+    finite_feedback(x).clamp(-64.0, 64.0)
+}
+
+/// Keep invalid samples out of feedback history without altering finite values.
+#[inline]
+pub(crate) fn finite_feedback(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
 }
 
 #[inline]
@@ -1790,6 +1796,13 @@ impl Slot {
         let k = (part * len + self.w % len) * 2;
         self.delay[k] = guard(l);
         self.delay[k + 1] = guard(r);
+    }
+
+    // This ring has four equal parts. The last two physical stereo frames
+    // belong to the general delay's interpolation padding, not to any part.
+    #[inline]
+    fn advance_parts(&mut self) {
+        self.w = (self.w + 1) % (self.delay.len() / 8);
     }
 
     #[inline]
@@ -3400,7 +3413,7 @@ impl Slot {
                         el += tl2 * fxp_lvl[i];
                         er += tr2 * fxp_lvl[i];
                     }
-                    self.w = (self.w + 1) % delay_frames;
+                    self.advance_parts();
                     (ml + el * g, mr + er * g)
                 }
                 Noise => {
@@ -4136,6 +4149,33 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_part_delay_keeps_exact_repeat_offsets_across_nine_seconds() {
+        let mut slot = Slot::new();
+        let part_len = slot.delay.len() / 8;
+        let offsets = [127, 1003, 5909, part_len - 2];
+        for frame in 0..9 * part_len {
+            for (part, delay) in offsets.into_iter().enumerate() {
+                let expected = if frame >= delay {
+                    ((frame - delay) % 997) as f32 / 1000.0
+                } else { 0.0 };
+                assert_eq!(slot.part_tap(part, delay as f32, 0), expected, "frame {frame}, part {part}");
+                slot.part_put(part, (frame % 997) as f32 / 1000.0, 0.0);
+            }
+            slot.advance_parts();
+        }
+    }
+
+    #[test]
+    fn delay_write_guard_keeps_finite_values_and_silences_invalid_samples() {
+        for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(guard(x), 0.0);
+        }
+        assert_eq!(guard(-0.25), -0.25);
+        assert_eq!(guard(1000.0), 64.0);
+    }
+
 
     #[test]
     fn idle_slot_changes_preserve_the_same_samples_and_tails_as_eager_delay_resets() {

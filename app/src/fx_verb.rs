@@ -218,8 +218,8 @@ impl Comb {
         }
         let f0 = first(loop_c, &mut self.lp[0], fb[0]);
         let f1 = first(loop_c, &mut self.lp[1], fb[1]);
-        self.line[self.w] = x[0] + f1;
-        self.line[len + self.w] = x[1] + f0;
+        self.line[self.w] = crate::fx::finite_feedback(x[0] + f1);
+        self.line[len + self.w] = crate::fx::finite_feedback(x[1] + f0);
         self.w = (self.w + 1) % len;
         self.piece_left -= 1;
         self.call_left -= 1;
@@ -273,7 +273,7 @@ impl AllPass {
             let d = if self.piece_sb { 0.0 } else { read(&self.line[c * len..(c + 1) * len], self.rp[c], lerp) };
             self.rp[c] = wrap(self.rp[c] + 1.0, len);
             y[c] = d - self.g * x[c];
-            self.line[c * len + self.w] = x[c] + self.g * y[c];
+            self.line[c * len + self.w] = crate::fx::finite_feedback(x[c] + self.g * y[c]);
         }
         self.w = (self.w + 1) % len;
         self.piece_left -= 1;
@@ -597,7 +597,7 @@ impl VerbCore {
                 ap.piece_left = 0;
             }
         }
-        let mut x = [l * self.gin, r * self.gin];
+        let mut x = [l, r].map(|sample| crate::fx::finite_feedback(sample * self.gin));
         for c in 0..2 {
             x[c] = first(&self.c_lp, &mut self.in_lp[c], x[c]);
             x[c] = first(&self.c_hp, &mut self.in_hp[c], x[c]);
@@ -739,6 +739,22 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn reverb_input_filter_and_tail_recover_from_invalid_samples() {
+        let valid = |i| if i == 7000 { 0.5 } else { 0.0 };
+        let expected = run(&mut VerbCore::new(48000.0), 50, VerbLaw::Multi, 24000, valid);
+        let actual = run(&mut VerbCore::new(48000.0), 50, VerbLaw::Multi, 24000, |i| {
+            match i {
+                8000 => f32::NAN,
+                8100 => f32::INFINITY,
+                8200 => f32::NEG_INFINITY,
+                _ => valid(i),
+            }
+        });
+        assert_eq!(actual, expected);
+        assert!(actual[8201..].iter().any(|sample| sample.abs() > 0.00001));
     }
 
     #[test]

@@ -73,6 +73,9 @@ licence or expand rights granted by any third-party licence.
 - **Rasmus Andersson and the Inter Project Authors.** The supplied Inter
   4.001 font cuts use the [SIL Open Font License 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt).
   The supplied notice and full text are `Inter-NOTICE.txt` and `Inter-OFL.txt`.
+- **zbus contributors.** The Linux accessibility dependency uses a small
+  [MIT-licensed zbus_xml compatibility copy](https://github.com/fantuz/recordbox/tree/main/app/vendor/zbus_xml)
+  with its original notice and an updated XML parser dependency.
 - Other dependencies and optional runtimes keep their own terms.
   [Cargo.lock](https://github.com/fantuz/recordbox/blob/main/app/Cargo.lock)
   pins Rust dependencies; the archive manifest and `runtime-notices/`
@@ -122,3 +125,12 @@ Resolve #111's distribution decision before asserting an overall licence for
 those binaries. Do not bundle or mirror model weights on the strength of a
 source-code licence. Obtain applicable rights for the particular files and
 intended use before changing the model distribution policy.
+
+### Standalone prolink companion
+
+Download archives may include the [prolink CLI](https://github.com/usr-ein/prolink)
+by usr-ein and contributors, licensed GPL-3.0-only, built from a pinned commit of
+[Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink). The fork’s Windows edition disables live commands and omits their network dependencies. The
+companion is a separate executable, never linked to Recordbox or started automatically. It includes
+`COPYING`, the exact upstream revision, rebuild instructions and
+`prolink-source.tar.gz` with corresponding source and vendored dependencies and notices.
