@@ -239,7 +239,11 @@ fn preview_master_delay_uses_the_live_render_entry_without_heap_traffic() {
     render(&setup(), &mut wet, true, Some(&mut preview), &mut rec, &mut gain);
     let at = dry.iter().position(|v| v.abs() > 0.1).expect("dry impulse");
     let delay = (RATE / 50) as usize * 2;
-    assert!(wet[at].abs() > 0.0 && wet[at].abs() < dry[at].abs(), "wet mix attenuates dry impulse");
+    assert_eq!(
+        wet[at..at + 2],
+        dry[at..at + 2],
+        "an additive Master Delay keeps the original stereo impulse at unity"
+    );
     assert!(wet[at + delay].abs() > 0.1 && dry[at + delay] == 0.0, "an audible repeat reached the master mix");
 }
 
