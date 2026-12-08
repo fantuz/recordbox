@@ -64,6 +64,11 @@ pub(crate) fn sanitize(samples: &mut [f32]) -> u64 {
         if !sample.is_finite() {
             *sample = 0.0;
             invalid += 1;
+        } else if sample.is_subnormal() {
+            // Depending on platform, denormals entering a feedback loop can
+            // take a slow path. They are well below audible range and are not
+            // evidence of a failed bus.
+            *sample = sample.signum() * 0.0;
         }
     }
     invalid
@@ -72,6 +77,20 @@ pub(crate) fn sanitize(samples: &mut [f32]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subnormal_samples_do_not_enter_feedback_or_quarantine_the_bus() {
+        let tiny = f32::from_bits(1);
+        let mut samples = [tiny, -tiny, f32::MIN_POSITIVE, -0.0];
+        let health = FxHealth::new();
+        assert_eq!(health.process_bus(0, &mut samples, |out| {
+            assert_eq!(out[0].to_bits(), 0);
+            assert_eq!(out[1].to_bits(), (-0.0f32).to_bits());
+            out[0] = tiny;
+        }), 0);
+        assert_eq!(samples.map(f32::to_bits), [0, (-0.0f32).to_bits(), f32::MIN_POSITIVE.to_bits(), (-0.0f32).to_bits()]);
+        assert_eq!(health.quarantined(), 0);
+    }
 
     #[test]
     fn dirty_input_is_cleaned_before_it_enters_the_rack_without_blame() {

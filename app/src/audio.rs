@@ -2534,6 +2534,28 @@ mod master_gain_tests {
 /// Fill the master and optional stereo headphone buses. The headphone bus combines cued
 /// decks before their faders with the master mix, as the MIX knob balances them.
 fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
+    if channels != 2 || out.len() <= crate::fx::SCRATCH_SAMPLES {
+        render_cue_period(states, out, cue, channels, rate, recovery, activity, master_gain, master_delay);
+        return;
+    }
+    let mut master_delay = master_delay;
+    let mut cue = if cue.len() < out.len() {
+        cue.fill(0.0);
+        &mut [][..]
+    } else {
+        cue
+    };
+    for block in out.chunks_mut(crate::fx::SCRATCH_SAMPLES) {
+        let n = cue.len().min(block.len());
+        let (headphones, rest) = cue.split_at_mut(n);
+        cue = rest;
+        render_cue_period(states, block, headphones, channels, rate, recovery, activity, master_gain, master_delay.as_deref_mut());
+    }
+    cue.fill(0.0);
+}
+
+/// Render one stereo scratch-sized period (or the unsplit non-stereo path).
+fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -2621,9 +2643,6 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
             // on hidden decks, which must never advance another deck's FX history.
             let i = index;
             let mut buf = std::mem::take(&mut rack.scratch[i]);
-            if buf.len() < out.len() {
-                buf.resize(out.len(), 0.0);
-            }
             buf[..out.len()].iter_mut().for_each(|v| *v = 0.0);
             // Beat FX quantize: where the deck is on its grid as this buffer starts.
             if let (true, Some(g), Some(a)) = (s.playing && s.search == 0.0, &s.grid, &s.audio) {
@@ -2910,7 +2929,10 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     // Stored Color FX kind 4 is the live deck PITCH choice. Its renderer is
     // independent of the other Color FX engines and does not affect master or pads.
     let live_pitch = cfx_on && s.cfx_kind == 4;
-    if s.dsp.live_pitch_selected && !live_pitch { s.reset_live_pitch(); }
+    if s.dsp.live_pitch_selected && !live_pitch {
+        s.reset_live_pitch();
+        s.dsp.cfx.invalidate_selection();
+    }
     s.dsp.live_pitch_selected = live_pitch;
     if !stretch {
         s.dsp.st.active = false;
@@ -3092,8 +3114,18 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
                     d.snd = (d.snd + (s.search - 1.0) * grain as f64 * step).clamp(0.0, last);
                 }
             } else {
-                // SLICER: its roll, return and loop-mode jumps (pad_audio.rs).
-                s.pads.position(&mut d.snd, step * d.vel);
+                // SLICER: its roll, return and loop-mode jumps (pad_audio.rs), de-clicked
+                // like a loop's wrap.
+                if s.pads.position(&mut d.snd, step * d.vel) && smooth {
+                    d.since = 0;
+                }
+                if smooth && s.pads.slicer.on {
+                    if let Some(dist) = s.pads.slicer.frames_to_jump(d.snd, step * d.vel) {
+                        if dist < top as f64 {
+                            dip = dip.min(fade_curve(dist as usize));
+                        }
+                    }
+                }
                 // A quantized jump waiting for its place (sample exact, like a loop's wrap).
                 if let Some((exit, enter)) = s.dk.warp {
                     if (d.vel > 0.0 && d.snd >= exit) || (d.vel < 0.0 && d.snd <= exit) {

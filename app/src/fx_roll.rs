@@ -20,14 +20,38 @@ pub struct Hist<'a> {
     pub end: i64,
     /// The block's frames (rekordbox's `processSampleNum`).
     pub block: i64,
+    /// Physically available history in the same unwrapped coordinate system.
+    pub written: i64,
+    pub valid: usize,
 }
 
 impl Hist<'_> {
     #[inline]
     fn at(&self, i: i64) -> (f32, f32) {
+        if self.len == 0 {
+            return (0.0, 0.0);
+        }
+        // Source positions can span an earlier wrap; compare circular ages,
+        // not absolute indexes. An expired frame is silence, not old audio.
+        if self.valid < self.len
+            && (self.written - i - 1).rem_euclid(self.len as i64) as usize >= self.valid
+        {
+            return (0.0, 0.0);
+        }
         let k = i.rem_euclid(self.len as i64) as usize;
         (self.buf[k * 2], self.buf[k * 2 + 1])
     }
+}
+
+#[cfg(test)]
+#[test]
+fn partial_history_uses_circular_age_and_never_reads_an_expired_frame() {
+    let h = Hist { buf: &[0.1, 0.1, 0.8, 0.8, 0.9, 0.9, 0.2, 0.2], len: 4,
+        end: 1, block: 1, written: 1, valid: 2 };
+    assert_eq!(h.at(0), (0.1, 0.1));
+    assert_eq!(h.at(-1), (0.2, 0.2));
+    assert_eq!(h.at(3), (0.2, 0.2));
+    assert_eq!(h.at(2), (0.0, 0.0));
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -578,7 +602,7 @@ mod tests {
                 f.set_beat_time(100.0, 0.0);
             }
             f.set_block(at + 480, 480);
-            let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480 };
+            let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480, written: at + 480, valid: 48000 };
             f.process(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
             at += 480;
         }
@@ -611,7 +635,7 @@ mod tests {
             let mut l = vec![0.0f32; 512];
             let mut r = vec![0.0f32; 512];
             fx.set_block(48000 * 5 + 512, 512);
-            let hh = Hist { buf: &h, len, end: 48000 * 5 + 512, block: 512 };
+            let hh = Hist { buf: &h, len, end: 48000 * 5 + 512, block: 512, written: 48000 * 5 + 512, valid: len };
             fx.process(&mut rb, &hh, &mut l, &mut r);
             if sw < 0.0 {
                 // The first frame played is the sound at the start minus 100 ms.
@@ -643,7 +667,7 @@ mod tests {
                 f.set_beat_time(50.0, 0.0);
             }
             f.set_block(at + 480, 480);
-            let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480 };
+            let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480, written: at + 480, valid: 48000 };
             f.process(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
             at += 480;
         }
@@ -664,7 +688,7 @@ mod tests {
         let (mut l, mut r) = (vec![0.0f32; 960], vec![0.0f32; 960]);
         let at = 20000i64;
         f.set_block(at + 960, 960);
-        let h = Hist { buf: &hb, len: 48000, end: at + 960, block: 960 };
+        let h = Hist { buf: &hb, len: 48000, end: at + 960, block: 960, written: at + 960, valid: 48000 };
         f.process(&mut rb, &h, &mut l, &mut r);
         assert_eq!(l[0], 19999.0);
         assert_eq!(l[500], 19499.0);
