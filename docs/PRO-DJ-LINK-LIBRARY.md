@@ -136,12 +136,19 @@ unqualified until tested individually.
 
 ### Recordbox controls
 
-Open **Preferences → DJ System → Others → PRO DJ LINK tools**. On Linux, macOS or Windows
-choose **Find network adapters**, select the wired link-local adapter, then click
+Click **PRO DJ LINK** in the Export toolbar, or open the same console from
+**Preferences → DJ System → Others → Open PRO DJ LINK tools…**. No deck
+playback or Performance mode is needed for media sharing. Opening the console
+does not scan or transmit, and closing it does not stop a running share.
+On Linux, macOS or Windows choose **Find network adapters**, select the wired link-local adapter, then click
 **Find decks (listen only)** for a five-second scan. On all bundled platforms,
 **Inspect capture offline…** summarizes a local pcap/pcapng without sending
 network traffic. These controls launch the bundled CLI with fixed arguments
 outside the audio callback and never ask for elevation.
+
+The Export toolbar console is separate from upstream's Performance
+**LINK** placeholder (Ableton Link) and **LINK MONITOR** mixer headphone
+preview setting. It does not implement either or offer computer LINK Export.
 
 On **Linux, macOS or Windows**, **Choose Device Library export…** prepares a test
 share from a small classic export. Use Device Sync Manager to export a test
@@ -198,6 +205,34 @@ before claiming compatibility or performance parity.
    wired adapter has an IPv4 address on the same subnet. Repeat the passive
    scan before attempting to serve. Do not change Wi-Fi, router, firewall
    or system-wide port settings just to make discovery work.
+
+### Test sharing with your own decks
+
+Use a build that includes the sharing helper, and do the first trial away from
+a live set. On an isolated wired switch, start with one player and a fresh
+classic Device Library export of one small playlist, using tracks you can
+share on that network. Check it in Recordbox or Library Workbench first; a
+clean report checks file references, not actual deck playback.
+
+1. In **PRO DJ LINK**, find decks without transmitting. Confirm that the
+   intended player and Ethernet adapter are visible before doing anything else.
+2. Pick the folder containing `PIONEER`. Review the displayed track and
+   playlist counts. **Start Sharing** only when the counts and adapter match.
+3. On the CDJ, open **LINK** and pick the virtual **USB** source. Check
+   playlist order, load a track, hear it play on the deck, then seek near the
+   start and near the end. Finding the source alone does not count as a pass.
+4. If you have a second deck and a free player number, repeat the browse and
+   load while the first is playing. Try an unplug/reconnect only in a separate
+   idle test. Finish with **Stop Sharing** and check that the source disappears.
+   Closing the console alone does not stop sharing.
+
+Report the Recordbox build, OS, CDJ model and firmware, number of decks, and
+which of **discovery / browse / load / audible playback / seek / reconnect /
+eject** passed, failed or wasn’t tested. Include the exact error text and, if
+useful, how long the last successful step took. Do not post tracks, library
+databases, packet captures, or unredacted local paths, IP/MAC addresses or
+screenshots with private metadata. For a controlled comparison, use the
+[prolink deck qualification checklist](https://github.com/fantuz/prolink/blob/v0.5.0/docs/DECK-QUALIFICATION.md).
 
 ### Discovery and offline self-testing
 

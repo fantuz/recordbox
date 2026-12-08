@@ -1154,6 +1154,20 @@ pub(crate) fn live_strength(value: f32) -> f32 {
     value * value
 }
 
+/// Preserve the original track when the live effect adds a time-domain layer.
+/// Intentional replacement, cuts, modulation and transition variants keep
+/// their existing laws; an explicitly held echo freeze may still take over.
+fn live_additive_dry(kind: Kind, freeze_requested: bool, original: f32) -> f32 {
+    use Kind::*;
+    if !freeze_requested && matches!(kind, Delay | RevDelay | MtDelay | Echo | PitchEcho |
+        LowCutEcho | PingPong | Reverb)
+    {
+        1.0
+    } else {
+        original
+    }
+}
+
 /// One effect's state for one channel.
 pub(crate) struct Slot {
     /// Sample ramps for dry/wet gains, the live delta blend, and direct feedback loops.
@@ -2287,7 +2301,8 @@ impl Slot {
         {
             e.fb *= depth;
         }
-        let freeze_on = gated && e.freeze && p.on && self.filled;
+        let freeze_requested = gated && e.freeze;
+        let freeze_on = freeze_requested && p.on && self.filled;
         if gated {
             if freeze_on {
                 e.fb = 1.0;
@@ -2545,7 +2560,8 @@ impl Slot {
             mix.0 = self.rvk.down_dry();
         }
         if live {
-            for (smoother, value) in self.live_gains.iter_mut().zip([mix.0, mix.1, depth, e.fb]) {
+            let dry = live_additive_dry(kind, freeze_requested, mix.0);
+            for (smoother, value) in self.live_gains.iter_mut().zip([dry, mix.1, depth, e.fb]) {
                 smoother.set_rate(r);
                 if starting || made {
                     // The existing on/off gate handles startup; don't start the wet/dry
@@ -4426,6 +4442,52 @@ mod tests {
     }
 
     #[test]
+    fn live_additive_fx_preserve_dry_without_flattening_intentional_cuts() {
+        let additive = [
+            Kind::Delay, Kind::RevDelay, Kind::MtDelay, Kind::Echo, Kind::PitchEcho,
+            Kind::LowCutEcho, Kind::PingPong, Kind::Reverb,
+        ];
+        for p in &INFO {
+            let expected = if additive.contains(&p.kind) { 1.0 } else { 0.375 };
+            assert_eq!(live_additive_dry(p.kind, false, 0.375), expected, "{:?}", p.kind);
+            assert_eq!(live_additive_dry(p.kind, true, 0.375), 0.375, "{:?} freeze", p.kind);
+        }
+
+        for kind in additive {
+            for multi in [false, true] {
+                if kind == Kind::PitchEcho && multi {
+                    continue; // PITCH ECHO is single-mode only.
+                }
+                let mut rack = Rack::new();
+                rack.enabled = true;
+                let mut p = unit(kind, if kind == Kind::Reverb { 25.0 } else { 1.0 }, 1.0);
+                p.slots[0].time_ms = Some(25.0);
+                p.live_depth = Some(LiveDepthLimit::Full);
+                p.single = !multi;
+                p.one = p.slots[0];
+                rack.units[0].params = p;
+                rack.units[0].prepare(&p.assign);
+                rack.prepare_rev();
+
+                // Use silence to let the internal gates and delay clocks settle,
+                // then an isolated stereo impulse safely below full scale.
+                let start = 48_640 * 2;
+                let mut audio = vec![0.0; 144_000 * 2];
+                audio[start..start + 2].copy_from_slice(&[0.25, -0.125]);
+                for block in audio.chunks_mut(256) {
+                    rack.process(0, block, 48_000);
+                }
+                assert!((audio[start] - 0.25).abs() < 1e-6 &&
+                        (audio[start + 1] + 0.125).abs() < 1e-6,
+                        "{kind:?}, multi={multi}: dry impulse changed: {:?}", &audio[start..start + 2]);
+                assert!(audio[start + 2..].iter().any(|&v| v.abs() > 1e-6),
+                        "{kind:?}, multi={multi}: no wet signal after the impulse");
+                assert!(audio.iter().all(|v| v.is_finite()), "{kind:?}, multi={multi}");
+            }
+        }
+    }
+
+    #[test]
     fn live_depth_attenuates_then_preserves_the_delay_range() {
         // No controller-specific re-quantization: all adjacent 14-bit values remain distinct.
         assert!((1..=16_383).all(|n| live_strength((n - 1) as f32 / 16_383.0)
@@ -4439,18 +4501,21 @@ mod tests {
             rack.units[0].params = p;
             rack.units[0].prepare(&p.assign);
             rack.prepare_rev();
-            let dry = tone(9_600, 431.0);
-            let mut wet = dry.clone();
-            for chunk in wet.chunks_mut(128) {
+            // Compare only the wet repeat: at maximum level the legacy mixer
+            // replaces the dry impulse, whereas the live mixer keeps it.
+            let at = 4_096 * 2;
+            let mut audio = vec![0.0; 16_384 * 2];
+            audio[at..at + 2].copy_from_slice(&[0.5, -0.25]);
+            for chunk in audio.chunks_mut(128) {
                 rack.process(0, chunk, 48_000);
             }
-            let delta: Vec<_> = wet[9_600..].iter().zip(&dry[9_600..]).map(|(wet, dry)| wet - dry).collect();
-            (rms(&delta), delta.iter().map(|v| v.abs()).fold(0.0, f32::max))
+            let wet = &audio[at + 2..];
+            (rms(wet), wet.iter().map(|v| v.abs()).fold(0.0, f32::max))
         };
         for level in [0.25f32, 0.5, 1.0] {
             let old = measure(level, None);
             let live = measure(level, Some(LiveDepthLimit::Full));
-            assert!(old.0 > 0.01 && old.1 > 0.01);
+            assert!(old.0 > 0.0001 && old.1 > 0.01);
             assert!((live.0 / old.0 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
             assert!((live.1 / old.1 - level * level).abs() < 0.001, "level {level}: {old:?}, {live:?}");
         }

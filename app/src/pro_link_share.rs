@@ -5,7 +5,7 @@ use eframe::egui;
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Read},
+    io::{self, Read},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{mpsc, Arc, Mutex},
@@ -157,7 +157,8 @@ fn open_regular(root: &Path, rel: &Path) -> io::Result<File> {
 }
 
 fn copy_bounded(input: File, path: &Path, remaining: &mut u64) -> io::Result<()> {
-    let bytes = input.metadata()?.len();
+    let initial = input.metadata()?;
+    let bytes = initial.len();
     if bytes > *remaining {
         return Err(err("Test sharing is limited to a 1 GiB export."));
     }
@@ -165,9 +166,14 @@ fn copy_bounded(input: File, path: &Path, remaining: &mut u64) -> io::Result<()>
         path.parent()
             .ok_or_else(|| err("Missing snapshot directory"))?,
     )?;
-    let mut output = File::create(path)?;
-    let copied = io::copy(&mut input.take(bytes + 1), &mut output)?;
-    if copied != bytes {
+    let mut output = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut input = input;
+    let copied = io::copy(&mut input.by_ref().take(bytes + 1), &mut output)?;
+    let final_metadata = input.metadata()?;
+    if copied != bytes
+        || final_metadata.len() != bytes
+        || final_metadata.modified().ok() != initial.modified().ok()
+    {
         return Err(err(
             "An export file changed during preparation. Export a fresh copy.",
         ));
@@ -217,12 +223,32 @@ fn prepare(root: PathBuf) -> io::Result<Snapshot> {
             .and_then(|x| x.to_str())
             .is_some_and(|x| player_supported(&x.to_ascii_lowercase()))
         {
-            return Err(err("The export references an unsupported audio file."));
+            return Err(err(format!(
+                "The export references an unsupported audio file: {}",
+                audio.display()
+            )));
         }
         files.insert(audio);
         if !track.analyze_path.is_empty() {
-            let path = media_path(&track.analyze_path, Path::new("PIONEER/USBANLZ"))?;
-            optional.extend(["DAT", "EXT", "2EX"].map(|ext| path.with_extension(ext)));
+            let scope = if track.analyze_path.starts_with("/.PIONEER/USBANLZ/")
+                || track.analyze_path.starts_with(".PIONEER/USBANLZ/")
+            {
+                Path::new(".PIONEER/USBANLZ")
+            } else {
+                Path::new("PIONEER/USBANLZ")
+            };
+            let path = media_path(&track.analyze_path, scope)?;
+            let referenced = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default();
+            optional.extend(["DAT", "EXT", "2EX"].map(|ext| {
+                if referenced.eq_ignore_ascii_case(ext) {
+                    path.clone()
+                } else {
+                    path.with_extension(ext)
+                }
+            }));
         }
         if !track.artwork_path.is_empty() {
             optional.insert(media_path(
@@ -243,11 +269,15 @@ fn prepare(root: PathBuf) -> io::Result<Snapshot> {
     fs::write(&db, catalog)?;
     let mut available = MAX_COPY - catalog_size;
     for rel in files {
-        copy_bounded(
-            open_regular(&root, &rel)?,
-            &dir.path().join(&rel),
-            &mut available,
-        )?;
+        let file = open_regular(&root, &rel)
+            .map_err(|e| err(format!("Can't read export audio {}: {e}", rel.display())))?;
+        if file.metadata()?.len() == 0 {
+            return Err(err(format!(
+                "The export audio file is empty: {}",
+                rel.display()
+            )));
+        }
+        copy_bounded(file, &dir.path().join(&rel), &mut available)?;
     }
     for rel in optional {
         match open_regular(&root, &rel) {
@@ -265,10 +295,46 @@ fn prepare(root: PathBuf) -> io::Result<Snapshot> {
     })
 }
 
+const READY_LINE: &[u8] = b"press LINK on a CDJ; we should be listed as a source";
+
+fn read_readiness(mut input: impl Read, mut on_ready: impl FnMut()) {
+    let mut buf = [0u8; 2048];
+    let mut seen = 0;
+    let mut candidate = true;
+    let mut reported = false;
+    while let Ok(n) = input.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        if reported {
+            continue;
+        }
+        for &byte in &buf[..n] {
+            if byte == b'\n' {
+                if candidate && seen >= READY_LINE.len() {
+                    on_ready();
+                    reported = true;
+                    break;
+                }
+                seen = 0;
+                candidate = true;
+            } else if candidate {
+                candidate = READY_LINE
+                    .get(seen)
+                    .is_some_and(|&expected| expected == byte)
+                    || (seen == READY_LINE.len() && byte == b'\r');
+                if candidate {
+                    seen += 1;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Output {
     ready: bool,
-    error: String,
+    error: Vec<u8>,
 }
 
 struct Session {
@@ -279,6 +345,7 @@ struct Session {
     output: Arc<Mutex<Output>>,
     started: Instant,
     stopping: Option<Instant>,
+    forced_stop: bool,
     interface: String,
 }
 
@@ -311,14 +378,11 @@ impl Session {
         let stderr = child.stderr.take().expect("stderr was piped");
         let ready = Arc::clone(&output);
         std::thread::spawn(move || {
-            // Capture only the bundled CLI's readiness line. Keep draining after it.
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.starts_with("press LINK on a CDJ") {
-                    if let Ok(mut out) = ready.lock() {
-                        out.ready = true;
-                    }
+            read_readiness(stdout, || {
+                if let Ok(mut out) = ready.lock() {
+                    out.ready = true;
                 }
-            }
+            });
         });
         let errors = Arc::clone(&output);
         std::thread::spawn(move || {
@@ -329,9 +393,8 @@ impl Session {
                     break;
                 }
                 if let Ok(mut out) = errors.lock() {
-                    if out.error.len() < 8192 {
-                        out.error.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    }
+                    let remaining = 8192usize.saturating_sub(out.error.len());
+                    out.error.extend_from_slice(&buf[..n.min(remaining)]);
                 }
             }
         });
@@ -343,6 +406,7 @@ impl Session {
             output,
             started: Instant::now(),
             stopping: None,
+            forced_stop: false,
             interface: interface.to_owned(),
         })
     }
@@ -404,6 +468,10 @@ pub(crate) struct SharePanel {
 }
 
 impl SharePanel {
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     pub(crate) fn stop(&mut self) {
         if let Some(session) = self.running.as_mut() {
             session.signal_stop();
@@ -437,11 +505,11 @@ impl SharePanel {
                 && session.started.elapsed() > READY_WAIT
             {
                 session.signal_stop();
-                self.message = "The LINK helper didn’t become ready. Check the selected adapter and that UDP 111 is available.".into();
+                self.message = "The LINK helper didn’t become ready. Check the selected adapter and that UDP 111 and TCP 12523 are available.".into();
                 startup_timeout = true;
             }
-            if session.stopping.is_some_and(|t| t.elapsed() >= STOP_WAIT) {
-                let _ = session.child.kill();
+            if !session.forced_stop && session.stopping.is_some_and(|t| t.elapsed() >= STOP_WAIT) {
+                session.forced_stop = session.child.kill().is_ok();
             }
             if let Ok(Some(status)) = session.child.try_wait() {
                 let stopped = session.stopping.is_some();
@@ -449,15 +517,22 @@ impl SharePanel {
                     || (stopped && self.message.contains("didn’t become ready"))
                 {
                     self.message.clone()
-                } else if stopped || status.success() {
+                } else if session.forced_stop {
+                    "The helper stopped responding and was closed. Check that the USB source disappeared on each CDJ.".into()
+                } else if stopped && status.success() {
                     "Sharing stopped.".into()
                 } else {
                     let detail = session
                         .output
                         .lock()
-                        .map(|o| o.error.trim().to_owned())
+                        .map(|o| String::from_utf8_lossy(&o.error).trim().to_owned())
                         .unwrap_or_default();
-                    format!("Share didn’t stay active: {detail}\nCheck that UDP 111 is available to your user. Recordbox does not elevate privileges.")
+                    let reason = if detail.is_empty() {
+                        status.to_string()
+                    } else {
+                        detail
+                    };
+                    format!("Share didn’t stay active: {reason}\nCheck the selected adapter and availability of UDP 111 and TCP 12523. Recordbox does not elevate privileges.")
                 };
                 self.running = None;
             }
@@ -475,7 +550,7 @@ impl SharePanel {
         idle: bool,
     ) {
         ui.separator();
-        ui.strong("Share a test export");
+        ui.strong("3. Share a test export");
         if let Some(session) = self.running.as_mut() {
             ui.label(if session.stopping.is_some() {
                 "Stopping and ejecting media…"
@@ -630,6 +705,114 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn readiness_reports_only_the_exact_complete_line() {
+        let mut output = vec![b'x'; 64 * 1024];
+        output.extend_from_slice(b"\npress LINK on a CDJ but not ready\n");
+        output.extend_from_slice(READY_LINE);
+        output.extend_from_slice(b"\r\n");
+        output.extend_from_slice(READY_LINE);
+        output.extend_from_slice(b"\n");
+        let mut milestones = 0;
+        read_readiness(&output[..], || milestones += 1);
+        assert_eq!(milestones, 1);
+        read_readiness(READY_LINE, || {
+            panic!("an incomplete line cannot signal readiness")
+        });
+    }
+
+    #[test]
+    fn snapshot_rejects_broken_playlist_and_empty_audio_but_keeps_anlz_case() -> io::Result<()> {
+        use crate::export::usb::{build_export_pdb, DevNode, DevTrack, DeviceLibrary};
+        let root = tempfile::tempdir()?;
+        for name in ["PIONEER/rekordbox", "Contents", "PIONEER/USBANLZ"] {
+            fs::create_dir_all(root.path().join(name))?;
+        }
+        let audio = root.path().join("Contents/test.wav");
+        let analysis = ".PIONEER/USBANLZ/test.dat";
+        fs::create_dir_all(root.path().join(".PIONEER/USBANLZ"))?;
+        fs::write(&audio, [])?;
+        fs::write(root.path().join(analysis), b"fixture analysis")?;
+        let mut library = DeviceLibrary::default();
+        library.tracks.insert(
+            7,
+            DevTrack {
+                id: 7,
+                title: "Fixture".into(),
+                file_path: "/Contents/test.wav".into(),
+                analyze_path: format!("/{analysis}"),
+                file_type: 11,
+                ..Default::default()
+            },
+        );
+        library.nodes.push(DevNode {
+            id: 1,
+            parent: 0,
+            name: "Fixture".into(),
+            folder: false,
+            seq: 0,
+            entries: vec![17],
+        });
+        fs::write(root.path().join(CATALOG), build_export_pdb(&library))?;
+        let failure = prepare(root.path().to_owned()).err().unwrap();
+        assert!(
+            failure
+                .to_string()
+                .contains("unavailable track or playlist"),
+            "{failure}"
+        );
+        library.nodes[0].entries = vec![7, 7];
+        fs::write(root.path().join(CATALOG), build_export_pdb(&library))?;
+        let failure = prepare(root.path().to_owned()).err().unwrap();
+        assert!(
+            failure.to_string().contains("audio file is empty"),
+            "{failure}"
+        );
+        fs::remove_file(&audio)?;
+        let failure = prepare(root.path().to_owned()).err().unwrap();
+        assert!(
+            failure.to_string().contains("Contents") && failure.to_string().contains("test.wav"),
+            "{failure}"
+        );
+        fs::write(&audio, b"fixture audio")?;
+        let staged = prepare(root.path().to_owned())?;
+        assert_eq!(
+            fs::read(staged.dir.path().join(analysis))?,
+            b"fixture analysis"
+        );
+        assert_eq!(staged.tracks, 1);
+        assert_eq!(staged.playlists, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn share_catalog_flags_bad_parents_and_folder_cycles_before_staging() {
+        use crate::export::usb::{build_export_pdb, DevNode, DeviceLibrary};
+        let mut library = DeviceLibrary::default();
+        library.nodes.push(DevNode {
+            id: 1,
+            parent: 7,
+            name: "Set".into(),
+            folder: false,
+            seq: 0,
+            entries: vec![],
+        });
+        let bytes = build_export_pdb(&library);
+        assert!(parse_pdb(bytes)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("parent"));
+        library.nodes[0].folder = true;
+        library.nodes[0].parent = 1;
+        let bytes = build_export_pdb(&library);
+        assert!(parse_pdb(bytes)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cycle"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn local_snapshot_rejects_unc_and_drive_relative_without_opening_them() {
@@ -713,6 +896,17 @@ while :; do sleep 0.02; done
             &mut remaining,
         )?;
         assert_eq!(remaining, 1);
+        assert_eq!(fs::read(&leaf)?, b"fixture");
+        fs::write(root_path.join("test.wav"), b"changed")?;
+        let mut remaining = 100;
+        let err = copy_bounded(
+            open_regular(&root_path, Path::new("test.wav"))?,
+            &leaf,
+            &mut remaining,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(remaining, 100);
         assert_eq!(fs::read(leaf)?, b"fixture");
         Ok(())
     }

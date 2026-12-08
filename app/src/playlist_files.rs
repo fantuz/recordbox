@@ -77,9 +77,15 @@ fn time_text(secs: f64) -> String {
     format!("{:02}:{:02}", t / 60, t % 60)
 }
 
+fn nonnegative(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0)
+}
+
 fn parse_time(s: &str) -> f64 {
-    let parts: Vec<f64> = s.trim().split(':').map(|p| p.parse::<f64>().unwrap_or(0.0)).collect();
-    parts.iter().fold(0.0, |acc, p| acc * 60.0 + p)
+    s.trim().split(':').try_fold(0.0, |acc, p| {
+        let result = acc * 60.0 + nonnegative(p)?;
+        f64::is_finite(result).then_some(result)
+    }).unwrap_or(0.0)
 }
 
 /// The text of a rekordbox playlist file (tab-separated, CRLF lines).
@@ -156,6 +162,11 @@ fn resolve(base: &Path, raw: &str) -> Option<String> {
     if absolute(raw) {
         return Some(raw.to_owned());
     }
+    // A drive-relative reference does not identify a stable file and must
+    // not be joined to the imported playlist's directory.
+    if matches!(raw.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) {
+        return None;
+    }
     // Streaming URLs are not local media; do not let their display titles
     // fall through to the collection's title-and-artist matching.
     if raw.trim_start().split_once("://").is_some_and(|(scheme, _)| {
@@ -202,9 +213,11 @@ pub fn parse_m3u(text: &str, base: &Path) -> Vec<Entry> {
         if directive.is_empty() {
             continue;
         }
-        if let Some(info) = directive.strip_prefix("#EXTINF:") {
+        if let Some(info) = directive.get(..8)
+            .filter(|head| head.eq_ignore_ascii_case("#EXTINF:"))
+            .map(|_| &directive[8..]) {
             let (len, name) = info.split_once(',').unwrap_or((info, ""));
-            pending = Some((len.trim().parse::<f64>().unwrap_or(0.0).max(0.0), name.to_string()));
+            pending = Some((nonnegative(len).unwrap_or(0.0), name.to_string()));
             continue;
         }
         if directive.starts_with('#') {
@@ -229,17 +242,17 @@ pub fn parse_m3u(text: &str, base: &Path) -> Vec<Entry> {
 pub fn parse_pls(text: &str, base: &Path) -> Vec<Entry> {
     let mut map: std::collections::BTreeMap<usize, Entry> = Default::default();
     for line in text.lines() {
-        let Some((k, v)) = line.trim().split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else { continue };
         let k = k.trim().to_ascii_lowercase();
-        let v = v.trim();
-        let num = |prefix: &str| k.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok());
+        let num = |prefix: &str| k.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok())
+            .filter(|index| *index != 0);
         if let Some(n) = num("file") {
             map.entry(n).or_default().path = resolve(base, v).unwrap_or_default();
         } else if let Some(n) = num("title") {
             let e = map.entry(n).or_default();
             (e.artist, e.title) = split_artist_title(v);
         } else if let Some(n) = num("length") {
-            map.entry(n).or_default().duration = v.parse::<f64>().unwrap_or(0.0).max(0.0);
+            map.entry(n).or_default().duration = nonnegative(v).unwrap_or(0.0);
         }
     }
     map.into_values().filter(|e| !e.path.is_empty()).collect()
@@ -275,12 +288,12 @@ pub fn parse_txt(text: &str) -> Vec<Entry> {
         let f: Vec<&str> = l.split('\t').collect();
         let get = |i: Option<usize>| i.and_then(|i| f.get(i)).map(|s| s.trim().to_string()).unwrap_or_default();
         out.push(Entry {
-            path: get(loc),
+            path: loc.and_then(|i| f.get(i)).copied().unwrap_or_default().to_owned(),
             title: get(title),
             artist: get(artist),
             album: get(album),
             genre: get(genre),
-            bpm: get(bpm).parse().unwrap_or(0.0),
+            bpm: nonnegative(&get(bpm)).unwrap_or(0.0),
             rating: get(rating).chars().filter(|c| *c == '*' || *c == '★').count().min(5) as u8,
             duration: parse_time(&get(time)),
             key: get(key),
@@ -303,11 +316,17 @@ pub fn parse(format: Format, bytes: &[u8], base: &Path) -> Vec<Entry> {
 /// A file name safe on every file system for a playlist called `name`.
 pub fn safe_file_name(name: &str) -> String {
     let s: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '?' | '*' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();
-    let s = s.trim().trim_end_matches('.').to_string();
+    let s = s.trim_start().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
     if s.is_empty() {
         "Untitled Playlist".into()
+    } else if reserved {
+        format!("_{s}")
     } else {
-        s
+        s.to_owned()
     }
 }
 
@@ -411,6 +430,42 @@ mod tests {
         assert_eq!(e.len(), 1);
         assert_eq!((e[0].title.as_str(), e[0].artist.as_str(), e[0].bpm, e[0].duration, e[0].path.as_str()), ("Song", "Someone", 128.0, 370.0, ""));
         assert!(parse_txt("just some text\nmore").is_empty());
+    }
+
+    #[test]
+    fn m3u_accepts_lowercase_metadata_and_ignores_drive_relative_rows() {
+        let base = Path::new("lists");
+        let entries = parse_m3u("#extinf:5,Artist - Song\ntrack.wav\n#EXTINF:9,Not matched\nC:relative.wav\nnext.wav\n", base);
+        assert_eq!(entries.len(), 2);
+        assert_eq!((&*entries[0].artist, &*entries[0].title, entries[0].duration), ("Artist", "Song", 5.0));
+        assert!(entries[1].title.is_empty());
+    }
+
+    #[test]
+    fn pls_preserves_path_whitespace_and_excludes_invalid_zero_index() {
+        let base = Path::new("lists");
+        let entries = parse_pls("File0=zero.wav\nFile1= spaced.wav \nLength1=inf\n", base);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, base.join(" spaced.wav ").to_string_lossy());
+        assert_eq!(entries[0].duration, 0.0);
+    }
+
+    #[test]
+    fn txt_preserves_locations_and_rejects_bad_timing_numbers() {
+        let entries = parse_txt("Title\tLocation\tBPM\tTime\nSong\t /Music/song.wav \tNaN\t1:broken\n");
+        assert_eq!(entries[0].path, " /Music/song.wav ");
+        assert_eq!((entries[0].bpm, entries[0].duration), (0.0, 0.0));
+        assert_eq!(parse_time("01:02:03.5"), 3723.5);
+        assert_eq!(parse_time("1:inf"), 0.0);
+    }
+
+    #[test]
+    fn playlist_output_avoids_reserved_windows_names_and_trailing_space() {
+        for (raw, want) in [("con", "_con"), ("Lpt9.mix", "_Lpt9.mix"),
+            ("aux .mix", "_aux .mix"), ("COM¹", "_COM¹"), ("Night. . ", "Night"),
+            ("COM10", "COM10"), ("München", "München")] {
+            assert_eq!(safe_file_name(raw), want);
+        }
     }
 
     #[test]
