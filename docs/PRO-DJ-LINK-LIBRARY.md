@@ -99,9 +99,11 @@ transplanting another application's broad compatibility claims.
 
 The tools are separate processes, not linked into Recordbox, with no auto-start.
 
-In **Preferences → DJ System → Others → PRO DJ LINK tools**, choose **Check
-USB export** and select the USB root or a local copy. The same affordance works
-with the standalone helper on Windows, Linux and macOS. It checks classic
+Right-click a drive under **Devices**, or open its **Sync Manager**, and choose
+**Check USB export integrity…**. The checker uses that device directly without
+needing to select it again. To check an unlisted local copy, use the same
+command in **Preferences → DJ System → Others → PRO DJ LINK tools** and select
+the export root. The standalone helper works on Windows, Linux and macOS. It checks classic
 track and playlist references and can optionally validate analysis framing.
 OneLibrary is reported by filename only; its contents are not inspected. The
 check does not alter or share your export and does not qualify playback on a

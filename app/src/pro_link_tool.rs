@@ -351,6 +351,9 @@ pub(crate) struct ToolPanel {
     selected: Option<String>,
     pending: Option<(Action, Receiver<io::Result<ToolOutput>>)>,
     integrity: Option<IntegrityReport>,
+    integrity_root: Option<PathBuf>,
+    integrity_open: bool,
+    integrity_message: String,
     message: String,
 }
 
@@ -358,8 +361,10 @@ impl ToolPanel {
     pub(crate) fn tick(&mut self, ctx: &eframe::egui::Context) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.share.tick(ctx);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let _ = ctx;
+        self.poll_result();
+        if self.pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 
     pub(crate) fn stop_share(&mut self) {
@@ -373,7 +378,7 @@ impl ToolPanel {
         }
         let path = packaged_tool();
         if path.is_none() && action.uses_companion() {
-            self.message = "The standalone LINK tool is not in this build.".into();
+            *self.message_for(action) = "The standalone LINK tool is not in this build.".into();
             return;
         }
         let interface = self.selected.clone().unwrap_or_default();
@@ -388,10 +393,7 @@ impl ToolPanel {
             }) {
             Ok(_) => {
                 self.pending = Some((action, receive));
-                if action == Action::Doctor {
-                    self.integrity = None;
-                }
-                self.message = match action {
+                *self.message_for(action) = match action {
                     Action::Interfaces => "Checking adapters…",
                     Action::Scan => "Listening for CDJs…",
                     Action::Capture => "Reading capture offline…",
@@ -399,22 +401,89 @@ impl ToolPanel {
                 }
                 .into();
             }
-            Err(err) => self.message = err.to_string(),
+            Err(err) => *self.message_for(action) = err.to_string(),
         }
     }
 
-    pub(crate) fn ui(&mut self, ui: &mut eframe::egui::Ui) {
-        use eframe::egui;
-        ui.separator();
-        ui.strong("PRO DJ LINK tools");
+    fn message_for(&mut self, action: Action) -> &mut String {
+        if action == Action::Doctor {
+            &mut self.integrity_message
+        } else {
+            &mut self.message
+        }
+    }
 
-        let tool = packaged_tool();
-        if tool.is_none() && !cfg!(windows) {
-            ui.label("The standalone LINK tool is not included in this build.");
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            self.share.ui(ui, None, None, false);
+    fn open_integrity(&mut self, root: PathBuf) {
+        if self.pending.is_some() {
             return;
         }
+        self.integrity_root = Some(root.clone());
+        self.integrity_open = true;
+        self.integrity = None;
+        self.start(Action::Doctor, Some(root));
+    }
+
+    /// Entry point for the selected device's context menu and Sync Manager.
+    /// A read-only check does not depend on whether that device can be written.
+    pub(crate) fn device_integrity_button(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+        root: &Path,
+        exporting: bool,
+    ) -> bool {
+        use eframe::egui;
+        let disabled = if exporting {
+            Some("Wait for the export to finish before checking a device.")
+        } else if self.pending.is_some() {
+            Some("Wait for the current LINK tool operation to finish.")
+        } else if packaged_tool().is_none() {
+            Some("The standalone LINK tool is not included in this build.")
+        } else {
+            None
+        };
+        let response = ui
+            .add_enabled(
+                disabled.is_none(),
+                egui::Button::new("Check USB export integrity…"),
+            )
+            .on_disabled_hover_text(disabled.unwrap_or_default())
+            .on_hover_text("Check this device without sharing or changing its export.");
+        if response.clicked() {
+            self.open_integrity(root.to_path_buf());
+            ui.ctx().request_repaint();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn integrity_window(&mut self, ctx: &eframe::egui::Context) {
+        use eframe::egui;
+        if !self.integrity_open {
+            return;
+        }
+        egui::Window::new("USB export integrity")
+            .id(egui::Id::new("prolink-export-integrity"))
+            .open(&mut self.integrity_open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                if let Some(root) = &self.integrity_root {
+                    ui.label(root.display().to_string());
+                }
+                if !self.integrity_message.is_empty() {
+                    ui.label(&self.integrity_message);
+                }
+                if let Some(report) = &self.integrity {
+                    report.ui(ui);
+                }
+                if matches!(self.pending, Some((Action::Doctor, _))) {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            });
+    }
+
+    fn poll_result(&mut self) {
         let result = self
             .pending
             .as_ref()
@@ -431,7 +500,7 @@ impl ToolPanel {
                 self.interfaces.clear();
                 self.selected = None; // always require a fresh explicit choice
             }
-            self.message = match result {
+            let message = match result {
                 Ok(ToolOutput::Text(out)) if action == Action::Interfaces => {
                     #[cfg(windows)]
                     {
@@ -460,6 +529,21 @@ impl ToolPanel {
                 }
                 Err(err) => err.to_string(),
             };
+            *self.message_for(action) = message;
+        }
+    }
+
+    pub(crate) fn ui(&mut self, ui: &mut eframe::egui::Ui, exporting: bool) {
+        use eframe::egui;
+        ui.separator();
+        ui.strong("PRO DJ LINK tools");
+
+        let tool = packaged_tool();
+        if tool.is_none() && !cfg!(windows) {
+            ui.label("The standalone LINK tool is not included in this build.");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            self.share.ui(ui, None, None, false);
+            return;
         }
         let idle = self.pending.is_none();
         if cfg!(windows) {
@@ -528,9 +612,14 @@ impl ToolPanel {
         }
         if ui
             .add_enabled(
-                idle && tool.is_some(),
+                idle && tool.is_some() && !exporting,
                 egui::Button::new("Check USB export integrity…"),
             )
+            .on_disabled_hover_text(if exporting {
+                "Wait for the export to finish before checking a device."
+            } else {
+                "The standalone LINK tool must be available and idle."
+            })
             .on_hover_text(
                 "Choose the folder containing PIONEER. This check does not share or modify it.",
             )
@@ -540,14 +629,11 @@ impl ToolPanel {
                 .set_title("Choose the USB export root")
                 .pick_folder()
             {
-                self.start(Action::Doctor, Some(folder));
+                self.open_integrity(folder);
             }
         }
         if !self.message.is_empty() {
             ui.label(&self.message);
-        }
-        if let Some(report) = &self.integrity {
-            ui.group(|ui| report.ui(ui));
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.share
@@ -636,6 +722,35 @@ mod tests {
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
             eframe::egui::CentralPanel::default().show(ctx, |ui| report.ui(ui));
         });
+        assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn device_checker_finishes_and_renders_without_preferences() {
+        let (send, receive) = mpsc::channel();
+        let root = PathBuf::from("selected USB");
+        let mut panel = ToolPanel {
+            pending: Some((Action::Doctor, receive)),
+            integrity_root: Some(root.clone()),
+            integrity_open: true,
+            integrity_message: "Checking the export offline…".into(),
+            ..Default::default()
+        };
+        // Another menu invocation must not swap the selected drive mid-check.
+        panel.open_integrity(PathBuf::from("another USB"));
+        assert_eq!(panel.integrity_root.as_ref(), Some(&root));
+        let payload = example_report("both", true, 0).to_string();
+        let report = integrity_report(Some(0), payload.as_bytes()).unwrap();
+        assert!(send.send(Ok(ToolOutput::Integrity(report))).is_ok());
+
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            panel.tick(ctx);
+            panel.integrity_window(ctx);
+        });
+        assert!(panel.pending.is_none());
+        assert!(panel.integrity_message.is_empty());
+        assert!(panel.integrity.as_ref().unwrap().one_library_detected);
         assert!(!output.shapes.is_empty());
     }
 
