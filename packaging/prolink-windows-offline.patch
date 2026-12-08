@@ -1,0 +1,546 @@
+diff --git a/crates/prolink-cli/Cargo.toml b/crates/prolink-cli/Cargo.toml
+index da00331..86c43f0 100644
+--- a/crates/prolink-cli/Cargo.toml
++++ b/crates/prolink-cli/Cargo.toml
+@@ -21,17 +21,27 @@ path = "src/main.rs"
+ # directory, which `cargo doc --workspace` reports as a filename collision.
+ # The binary's documentation is its `--help`.
+ doc = false
++required-features = ["live"]
++
++[[bin]]
++name = "prolink-offline"
++path = "src/offline_main.rs"
++doc = false
++
++[features]
++default = ["live"]
++live = ["dep:prolink", "dep:tokio", "dep:tracing", "dep:tracing-subscriber"]
+
+ [dependencies]
+-prolink.workspace = true
++prolink = { workspace = true, optional = true }
+ prolink-capture.workspace = true
+ prolink-proto.workspace = true
+ prolink-rekordbox.workspace = true
+
+ clap.workspace = true
+-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
+-tracing.workspace = true
+-tracing-subscriber.workspace = true
++tokio = { workspace = true, optional = true, features = ["rt-multi-thread", "macros", "signal"] }
++tracing = { workspace = true, optional = true }
++tracing-subscriber = { workspace = true, optional = true }
+
+ [lints]
+ workspace = true
+diff --git a/crates/prolink-cli/src/main.rs b/crates/prolink-cli/src/main.rs
+index 5290e84..035d7d6 100644
+--- a/crates/prolink-cli/src/main.rs
++++ b/crates/prolink-cli/src/main.rs
+@@ -30,6 +30,10 @@ use prolink::{
+ };
+ use tracing_subscriber::EnvFilter;
+
++mod offline;
++
++use offline::{BoxedError, list_tracks, summarise_capture, truncate};
++
+ /// Browse and serve Pioneer Pro DJ Link media.
+ #[derive(Debug, Parser)]
+ #[command(name = "prolink", version, about, long_about = None)]
+@@ -304,8 +308,6 @@ fn init_tracing(verbosity: u8) {
+         .init();
+ }
+
+-type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+-
+ async fn run(cli: Cli) -> Result<(), BoxedError> {
+     match cli.command {
+         Command::Interfaces => list_interfaces(),
+@@ -623,165 +625,6 @@ async fn serve(
+     Ok(())
+ }
+
+-/// Read a rekordbox database and print what is on the medium.
+-fn list_tracks(
+-    path: &std::path::Path,
+-    playlists: bool,
+-    search: Option<&str>,
+-) -> Result<(), BoxedError> {
+-    let raw = std::fs::read(path)?;
+-    let library = prolink_rekordbox::Library::parse(&raw)?;
+-    let summary = library.summary();
+-    eprintln!(
+-        "{} tracks, {} artists, {} albums, {} genres, {} keys, {} playlists in {} folders",
+-        summary.tracks,
+-        summary.artists,
+-        summary.albums,
+-        summary.genres,
+-        summary.keys,
+-        summary.playlists,
+-        summary.folders,
+-    );
+-
+-    if playlists {
+-        print_playlists(&library, &library.root_playlists(), 0);
+-        return Ok(());
+-    }
+-
+-    let tracks = match search {
+-        Some(term) => library.search(term),
+-        None => library.track_list(),
+-    };
+-    for track in tracks {
+-        println!(
+-            "{:>8}  {:>6}  {:>6.1}  {:<4} {:<28}  {}",
+-            track.id,
+-            track.duration_text(),
+-            track.bpm(),
+-            track.key,
+-            truncate(&track.artist, 28),
+-            truncate(&track.title, 40),
+-        );
+-    }
+-    Ok(())
+-}
+-
+-fn print_playlists(
+-    library: &prolink_rekordbox::Library,
+-    playlists: &[&prolink_rekordbox::Playlist],
+-    depth: usize,
+-) {
+-    for playlist in playlists {
+-        let indent = "  ".repeat(depth);
+-        let marker = if playlist.is_folder { "[+]" } else { "   " };
+-        let count = if playlist.is_folder {
+-            String::new()
+-        } else {
+-            format!("  ({} tracks)", playlist.track_count())
+-        };
+-        println!(
+-            "{indent}{marker} {}{count}  #{}",
+-            playlist.name, playlist.id
+-        );
+-        let children: Vec<&prolink_rekordbox::Playlist> = playlist
+-            .children
+-            .iter()
+-            .filter_map(|id| library.playlists.get(id))
+-            .collect();
+-        print_playlists(library, &children, depth + 1);
+-    }
+-}
+-
+-fn truncate(text: &str, width: usize) -> String {
+-    if text.chars().count() <= width {
+-        return text.to_owned();
+-    }
+-    text.chars()
+-        .take(width.saturating_sub(1))
+-        .chain(std::iter::once('…'))
+-        .collect()
+-}
+-
+-/// Count the Pro DJ Link traffic in a capture.
+-///
+-/// Filters on the **destination** port throughout. The type byte at 0x0a is
+-/// shared across ports and the layouts behind it are not — 0x06 is a keep-alive
+-/// on 50000 and a media response on 50002 — so counting "either endpoint" would
+-/// attribute a tool's keep-alives, which it sends *from* 50002, to the wrong
+-/// protocol and decode them into confident nonsense.
+-fn summarise_capture(path: &std::path::Path) -> Result<(), BoxedError> {
+-    use std::collections::BTreeMap;
+-
+-    let capture = prolink_capture::Capture::open(path)?;
+-    eprintln!("{} ({:?})", path.display(), capture.format());
+-
+-    let mut per_port: BTreeMap<u16, usize> = BTreeMap::new();
+-    let mut djl_kinds: BTreeMap<String, usize> = BTreeMap::new();
+-    let mut status_kinds: BTreeMap<String, usize> = BTreeMap::new();
+-    let mut tcp_bytes = 0usize;
+-
+-    for packet in capture {
+-        let packet = packet?;
+-        let port = packet.destination.port();
+-        *per_port.entry(port).or_default() += 1;
+-        if packet.transport.is_tcp() {
+-            tcp_bytes += packet.payload.len();
+-            continue;
+-        }
+-
+-        match port {
+-            prolink_capture::DISCOVERY_PORT => {
+-                if let Ok(decoded) = prolink_proto::djl::Packet::decode(&packet.payload) {
+-                    let kind = decoded.kind();
+-                    let name = kind
+-                        .name()
+-                        .map_or_else(|| format!("{kind:?}"), str::to_owned);
+-                    *djl_kinds.entry(name).or_default() += 1;
+-                }
+-            }
+-            prolink_capture::STATUS_PORT => {
+-                if let Ok(decoded) = prolink_proto::status::decode(&packet.payload) {
+-                    let kind = decoded.kind();
+-                    let name = kind
+-                        .name()
+-                        .map_or_else(|| format!("{kind:?}"), str::to_owned);
+-                    *status_kinds.entry(name).or_default() += 1;
+-                }
+-            }
+-            _ => {}
+-        }
+-    }
+-
+-    println!("packets by destination port:");
+-    for (port, count) in &per_port {
+-        let label = match *port {
+-            prolink_capture::DISCOVERY_PORT => "  discovery",
+-            prolink_capture::BEAT_PORT => "  beat",
+-            prolink_capture::STATUS_PORT => "  status",
+-            111 => "  portmap",
+-            2049 => "  nfs",
+-            48276 => "  mountd",
+-            1051 => "  dbserver",
+-            12523 => "  dbserver port query",
+-            _ => "",
+-        };
+-        println!("  {port:>6}  {count:>8}{label}");
+-    }
+-    if tcp_bytes > 0 {
+-        println!("  TCP payload bytes: {tcp_bytes}");
+-    }
+-    for (title, counts) in [("UDP 50000", &djl_kinds), ("UDP 50002", &status_kinds)] {
+-        if counts.is_empty() {
+-            continue;
+-        }
+-        println!("{title} by kind:");
+-        for (kind, count) in counts {
+-            println!("  {kind:<20} {count:>8}");
+-        }
+-    }
+-    Ok(())
+-}
+-
+ fn choose_interface(name: Option<&str>) -> Result<Interface, BoxedError> {
+     let interface = match name {
+         Some(name) => Interface::named(name)?,
+diff --git a/crates/prolink-cli/src/offline.rs b/crates/prolink-cli/src/offline.rs
+new file mode 100644
+index 0000000..a5fc682
+--- /dev/null
++++ b/crates/prolink-cli/src/offline.rs
+@@ -0,0 +1,170 @@
++// Copyright (C) 2026 the prolink authors.
++//
++// This program is free software: you can redistribute it and/or modify it under
++// the terms of the GNU General Public License as published by the Free Software
++// Foundation, version 3.
++//
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Inspect existing local export or capture files without live LINK.
++
++pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
++
++/// Read a rekordbox database and print what is on the medium.
++pub(crate) fn list_tracks(
++    path: &std::path::Path,
++    playlists: bool,
++    search: Option<&str>,
++) -> Result<(), BoxedError> {
++    let raw = std::fs::read(path)?;
++    let library = prolink_rekordbox::Library::parse(&raw)?;
++    let summary = library.summary();
++    eprintln!(
++        "{} tracks, {} artists, {} albums, {} genres, {} keys, {} playlists in {} folders",
++        summary.tracks,
++        summary.artists,
++        summary.albums,
++        summary.genres,
++        summary.keys,
++        summary.playlists,
++        summary.folders,
++    );
++
++    if playlists {
++        print_playlists(&library, &library.root_playlists(), 0);
++        return Ok(());
++    }
++
++    let tracks = match search {
++        Some(term) => library.search(term),
++        None => library.track_list(),
++    };
++    for track in tracks {
++        println!(
++            "{:>8}  {:>6}  {:>6.1}  {:<4} {:<28}  {}",
++            track.id,
++            track.duration_text(),
++            track.bpm(),
++            track.key,
++            truncate(&track.artist, 28),
++            truncate(&track.title, 40),
++        );
++    }
++    Ok(())
++}
++
++fn print_playlists(
++    library: &prolink_rekordbox::Library,
++    playlists: &[&prolink_rekordbox::Playlist],
++    depth: usize,
++) {
++    for playlist in playlists {
++        let indent = "  ".repeat(depth);
++        let marker = if playlist.is_folder { "[+]" } else { "   " };
++        let count = if playlist.is_folder {
++            String::new()
++        } else {
++            format!("  ({} tracks)", playlist.track_count())
++        };
++        println!(
++            "{indent}{marker} {}{count}  #{}",
++            playlist.name, playlist.id
++        );
++        let children: Vec<&prolink_rekordbox::Playlist> = playlist
++            .children
++            .iter()
++            .filter_map(|id| library.playlists.get(id))
++            .collect();
++        print_playlists(library, &children, depth + 1);
++    }
++}
++
++pub(crate) fn truncate(text: &str, width: usize) -> String {
++    if text.chars().count() <= width {
++        return text.to_owned();
++    }
++    text.chars()
++        .take(width.saturating_sub(1))
++        .chain(std::iter::once('…'))
++        .collect()
++}
++
++/// Count the Pro DJ Link traffic in a capture.
++///
++/// Filters on the **destination** port throughout. The type byte at 0x0a is
++/// shared across ports and the layouts behind it are not — 0x06 is a keep-alive
++/// on 50000 and a media response on 50002 — so counting "either endpoint" would
++/// attribute a tool's keep-alives, which it sends *from* 50002, to the wrong
++/// protocol and decode them into confident nonsense.
++pub(crate) fn summarise_capture(path: &std::path::Path) -> Result<(), BoxedError> {
++    use std::collections::BTreeMap;
++
++    let capture = prolink_capture::Capture::open(path)?;
++    eprintln!("{} ({:?})", path.display(), capture.format());
++
++    let mut per_port: BTreeMap<u16, usize> = BTreeMap::new();
++    let mut djl_kinds: BTreeMap<String, usize> = BTreeMap::new();
++    let mut status_kinds: BTreeMap<String, usize> = BTreeMap::new();
++    let mut tcp_bytes = 0usize;
++
++    for packet in capture {
++        let packet = packet?;
++        let port = packet.destination.port();
++        *per_port.entry(port).or_default() += 1;
++        if packet.transport.is_tcp() {
++            tcp_bytes += packet.payload.len();
++            continue;
++        }
++
++        match port {
++            prolink_capture::DISCOVERY_PORT => {
++                if let Ok(decoded) = prolink_proto::djl::Packet::decode(&packet.payload) {
++                    let kind = decoded.kind();
++                    let name = kind
++                        .name()
++                        .map_or_else(|| format!("{kind:?}"), str::to_owned);
++                    *djl_kinds.entry(name).or_default() += 1;
++                }
++            }
++            prolink_capture::STATUS_PORT => {
++                if let Ok(decoded) = prolink_proto::status::decode(&packet.payload) {
++                    let kind = decoded.kind();
++                    let name = kind
++                        .name()
++                        .map_or_else(|| format!("{kind:?}"), str::to_owned);
++                    *status_kinds.entry(name).or_default() += 1;
++                }
++            }
++            _ => {}
++        }
++    }
++
++    println!("packets by destination port:");
++    for (port, count) in &per_port {
++        let label = match *port {
++            prolink_capture::DISCOVERY_PORT => "  discovery",
++            prolink_capture::BEAT_PORT => "  beat",
++            prolink_capture::STATUS_PORT => "  status",
++            111 => "  portmap",
++            2049 => "  nfs",
++            48276 => "  mountd",
++            1051 => "  dbserver",
++            12523 => "  dbserver port query",
++            _ => "",
++        };
++        println!("  {port:>6}  {count:>8}{label}");
++    }
++    if tcp_bytes > 0 {
++        println!("  TCP payload bytes: {tcp_bytes}");
++    }
++    for (title, counts) in [("UDP 50000", &djl_kinds), ("UDP 50002", &status_kinds)] {
++        if counts.is_empty() {
++            continue;
++        }
++        println!("{title} by kind:");
++        for (kind, count) in counts {
++            println!("  {kind:<20} {count:>8}");
++        }
++    }
++    Ok(())
++}
+diff --git a/crates/prolink-cli/src/offline_main.rs b/crates/prolink-cli/src/offline_main.rs
+new file mode 100644
+index 0000000..2690769
+--- /dev/null
++++ b/crates/prolink-cli/src/offline_main.rs
+@@ -0,0 +1,60 @@
++// Copyright (C) 2026 the prolink authors.
++//
++// This program is free software: you can redistribute it and/or modify it under
++// the terms of the GNU General Public License as published by the Free Software
++// Foundation, version 3.
++//
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! File-only CLI, built without the live LINK dependencies.
++
++use clap::{Parser, Subcommand};
++use std::path::PathBuf;
++use std::process::ExitCode;
++
++#[derive(Debug, Parser)]
++#[command(
++    name = "prolink-offline",
++    version,
++    about = "Inspect local PRO DJ LINK files offline"
++)]
++struct Cli {
++    #[command(subcommand)]
++    command: Command,
++}
++
++#[derive(Debug, Subcommand)]
++enum Command {
++    /// List tracks or playlists in a local rekordbox export.pdb.
++    Tracks {
++        file: PathBuf,
++        #[arg(long)]
++        playlists: bool,
++        #[arg(long)]
++        search: Option<String>,
++    },
++    /// Summarise PRO DJ LINK traffic in an existing local pcap or pcapng file.
++    Pcap { file: PathBuf },
++}
++
++mod offline;
++
++use offline::{list_tracks, summarise_capture};
++
++fn main() -> ExitCode {
++    let result = match Cli::parse().command {
++        Command::Tracks {
++            file,
++            playlists,
++            search,
++        } => list_tracks(&file, playlists, search.as_deref()),
++        Command::Pcap { file } => summarise_capture(&file),
++    };
++    match result {
++        Ok(()) => ExitCode::SUCCESS,
++        Err(error) => {
++            eprintln!("error: {error}");
++            ExitCode::FAILURE
++        }
++    }
++}
+diff --git a/crates/prolink-cli/tests/offline.rs b/crates/prolink-cli/tests/offline.rs
+new file mode 100644
+index 0000000..cf2b99b
+--- /dev/null
++++ b/crates/prolink-cli/tests/offline.rs
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! File-only command-line smoke tests. Never opens a live LINK socket.
++
++use std::process::{Command, Output};
++
++fn run(args: &[&str]) -> std::io::Result<Output> {
++    Command::new(env!("CARGO_BIN_EXE_prolink-offline"))
++        .args(args)
++        .output()
++}
++
++#[test]
++fn offline_help_and_dispatch_do_not_expose_live_commands() -> std::io::Result<()> {
++    let help = run(&["--help"])?;
++    assert!(help.status.success());
++    let text = String::from_utf8_lossy(&help.stdout);
++    assert!(text.contains("tracks") && text.contains("pcap"));
++    for command in [
++        "interfaces",
++        "devices",
++        "status",
++        "announce",
++        "media",
++        "rpcinfo",
++        "pull-db",
++        "browse",
++        "serve",
++        "--interface",
++    ] {
++        assert!(
++            !run(&[command])?.status.success(),
++            "unexpected live operation {command}"
++        );
++    }
++    Ok(())
++}
++
++#[test]
++fn local_pcap_parses_and_invalid_pdb_returns_an_error() -> std::io::Result<()> {
++    // Empty Ethernet pcap, version 2.4, 65535 byte snap length. Only a file;
++    // no adapter, Npcap installation, fixture corpus or privilege required.
++    let fixture = std::env::temp_dir().join(format!(
++        "prolink-offline-{}-fixture.pcap",
++        std::process::id()
++    ));
++    let bytes = [
++        0xd4u8, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 1, 0, 0, 0,
++    ];
++    std::fs::write(&fixture, bytes)?;
++    let pcap = Command::new(env!("CARGO_BIN_EXE_prolink-offline"))
++        .arg("pcap")
++        .arg(&fixture)
++        .output();
++    let invalid_pdb = Command::new(env!("CARGO_BIN_EXE_prolink-offline"))
++        .arg("tracks")
++        .arg(&fixture)
++        .output();
++    std::fs::remove_file(fixture)?;
++
++    let pcap = pcap?;
++    assert!(
++        pcap.status.success(),
++        "{}",
++        String::from_utf8_lossy(&pcap.stderr)
++    );
++    assert!(String::from_utf8_lossy(&pcap.stdout).contains("packets by destination port:"));
++    let invalid_pdb = invalid_pdb?;
++    assert!(!invalid_pdb.status.success());
++    assert!(String::from_utf8_lossy(&invalid_pdb.stderr).contains("error:"));
++    Ok(())
++}

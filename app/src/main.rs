@@ -94,6 +94,7 @@ mod pads_selftest;
 mod mpl;
 mod pro_link_follow;
 mod pro_link_packet;
+mod pro_link_tool;
 mod perf_selftest;
 mod sampler;
 mod sampler_ext;

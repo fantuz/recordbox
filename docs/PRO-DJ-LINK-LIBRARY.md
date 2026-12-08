@@ -1,7 +1,7 @@
 # PRO DJ LINK library sharing: scope and qualification
 
 **Native computer source: design only.** Recordbox does not advertise a shared
-library over Ethernet. The optional Linux companion below is a separate
+library over Ethernet. The optional companion below is a separate
 player-source tool, not a native Recordbox sharing service.
 The [offline replay tool](../tools/pro-dj-link/README.md), USB MIDI and Mix Point Link
 do not let a hardware player browse or load tracks from the computer. No tests in this
@@ -88,15 +88,21 @@ but list a model as supported only after a physical browse, load, audible
 play and seek on recorded firmware. Follow the test gates below rather than
 transplanting another application's broad compatibility claims.
 
-## Optional Linux x86_64 player-source companion
+## Optional prolink companion
 
-The standard and CUDA Linux x86_64 download archives carry the unmodified
-[prolink CLI][rust-prolink] under `extras/prolink/`, not linked to or started by the app.
-The directory includes its GPLv3 text and the exact buildable corresponding
-source (including vendored crate sources and notices). Windows, macOS and Homebrew
-builds do not include this companion. There is no GUI or background service.
+| Download | Companion capability |
+| --- | --- |
+| Linux x86_64 (standard and CUDA) | `extras/prolink/prolink`: live passive discovery, player-source CLI and offline capture inspection. |
+| macOS (Intel and Apple Silicon) | Same modes, in `Recordbox.app/Contents/Resources/extras/prolink/`; the executable and outer bundle receive ad-hoc seals. |
+| Windows (x64 and Arm64) | `extras/prolink/prolink-offline.exe`: local capture and Device Library inspection only, with no socket/discovery/serve commands. |
+| Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
 
-Start with `extras/prolink/prolink serve --help`. For a hardware trial, prepare a
+The tools are separate processes, not linked into Recordbox, with no auto-start.
+Their directories include GPLv3 text, exact buildable source, vendored dependencies,
+and, on Windows, the offline-edition source patch. Native release CI is required
+on all bundled targets; physical CDJ interoperability is not certified.
+
+On Linux or macOS, start with `prolink serve --help` in the companion directory. For a hardware trial, prepare a
 disposable classic Device Library export containing only the tracks you intend to
 expose. Connect only approved equipment on a physically isolated wired DJ network,
 and select the wired interface explicitly with `--interface`. Legacy `serve` needs UDP 111 and
@@ -111,7 +117,24 @@ smoke test; Recordbox does not claim physical compatibility for it. Upstream
 reports a CDJ-2000NXS test on firmware 1.44. Keep other devices and firmware
 unqualified until tested individually.
 
-### First run: find the decks before sharing anything
+### Recordbox controls
+
+Open **Preferences → DJ System → Others → PRO DJ LINK tools**. On Linux or macOS
+choose **Find network adapters**, select the wired link-local adapter, then click
+**Find decks (listen only)** for a five-second scan. On all bundled platforms,
+**Inspect capture offline…** summarizes a local pcap/pcapng without sending
+network traffic. These controls launch the bundled CLI with fixed arguments
+outside the audio callback and never ask for elevation.
+
+**Sharing is still CLI-only on Linux/macOS.** A future Share screen should require
+one disposable export folder, an explicitly selected adapter, a preview of the
+selected files, deliberate Start, an unambiguous live indicator, and graceful Stop.
+It must not elevate Recordbox, change global port policy, or start when the app opens.
+Do not enable it until privileges, interface confinement, ejection and physical
+playback have been qualified. It would still be a virtual player's USB/SD, not
+the native computer-source role.
+
+### First run: find the decks before sharing anything (Linux/macOS)
 
 1. Plug the computer's Ethernet adapter and the CDJs into the same small
    switch, with no uplink to the home, office or venue network. Use the

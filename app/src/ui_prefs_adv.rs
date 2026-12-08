@@ -538,6 +538,7 @@ pub fn dj_link_monitor(app: &mut App, ui: &mut Ui) {
             ui.label(format!("{source} · waiting for beats; local tempo is unchanged"));
         }
     }
+    app.link_tool.ui(ui);
 }
 
 // ------------------------------------------------------------------ Extensions > STEMS
