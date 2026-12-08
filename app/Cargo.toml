@@ -116,3 +116,8 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
+
+[patch.crates-io]
+# Keep Linux accessibility while replacing the legacy XML parser required
+# by zbus-lockstep. See vendor/zbus_xml/RECORD_BOX_PATCH.md.
+zbus_xml = { path = "vendor/zbus_xml" }
