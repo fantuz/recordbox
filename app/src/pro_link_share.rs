@@ -404,6 +404,10 @@ pub(crate) struct SharePanel {
 }
 
 impl SharePanel {
+    pub(crate) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     pub(crate) fn stop(&mut self) {
         if let Some(session) = self.running.as_mut() {
             session.signal_stop();
@@ -475,7 +479,7 @@ impl SharePanel {
         idle: bool,
     ) {
         ui.separator();
-        ui.strong("Share a test export");
+        ui.strong("3. Share a test export");
         if let Some(session) = self.running.as_mut() {
             ui.label(if session.stopping.is_some() {
                 "Stopping and ejecting media…"

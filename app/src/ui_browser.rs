@@ -268,6 +268,16 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
             }
         }
     });
+    // This is the media-sharing console, not the separate Ableton LINK tile.
+    // Leave room for the right-aligned Preferences gear on very narrow windows.
+    let link = Rect::from_min_size(pos2(r.min.x + 194.0, r.min.y + 4.0), vec2(102.0, 20.0));
+    if link.right() + 8.0 < r.right() - 272.0 {
+        let sharing = app.link_tool.sharing_in_progress();
+        let response = ui.put(link, egui::Button::new(egui::RichText::new("PRO DJ LINK").size(10.5)).selected(sharing));
+        if response.on_hover_text("Find CDJs and share a prepared USB export. Opening this window sends nothing.").clicked() {
+            app.link_tool.open_window();
+        }
+    }
     // Auto-analysis switch in the place of the original's circle mark: a 20 pt #282828 tile
     // at x 310–330, y 4–24 with a 13 pt ring and a 7 pt dot.
     let rec_r = Rect::from_min_size(pos2(r.min.x + 310.0, r.min.y + 4.0), vec2(20.0, 20.0));

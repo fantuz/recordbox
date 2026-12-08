@@ -136,12 +136,19 @@ unqualified until tested individually.
 
 ### Recordbox controls
 
-Open **Preferences → DJ System → Others → PRO DJ LINK tools**. On Linux, macOS or Windows
-choose **Find network adapters**, select the wired link-local adapter, then click
+Click **PRO DJ LINK** in the Export toolbar, or open the same console from
+**Preferences → DJ System → Others → Open PRO DJ LINK tools…**. No deck
+playback or Performance mode is needed for media sharing. Opening the console
+does not scan or transmit, and closing it does not stop a running share.
+On Linux, macOS or Windows choose **Find network adapters**, select the wired link-local adapter, then click
 **Find decks (listen only)** for a five-second scan. On all bundled platforms,
 **Inspect capture offline…** summarizes a local pcap/pcapng without sending
 network traffic. These controls launch the bundled CLI with fixed arguments
 outside the audio callback and never ask for elevation.
+
+The Export toolbar console is separate from upstream's Performance
+**LINK** placeholder (Ableton Link) and **LINK MONITOR** mixer headphone
+preview setting. It does not implement either or offer computer LINK Export.
 
 On **Linux, macOS or Windows**, **Choose Device Library export…** prepares a test
 share from a small classic export. Use Device Sync Manager to export a test

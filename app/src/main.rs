@@ -642,6 +642,7 @@ impl eframe::App for Gui {
             step!(library_panel(app, ctx));
         }
         step!(ui_prefs::prefs_window(app, ctx));
+        step!(app.link_tool.window(ctx, app.export_job.is_some()));
         step!(ui_package::notice(app, ctx));
         if app.library_window.is_none() {
             step!(ui_dialogs::library_dialogs(app, ctx));

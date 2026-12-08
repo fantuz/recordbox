@@ -417,6 +417,7 @@ fn run_tool(
 
 #[derive(Default)]
 pub(crate) struct ToolPanel {
+    window_open: bool,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     share: crate::pro_link_share::SharePanel,
     interfaces: Vec<(String, String)>,
@@ -431,6 +432,41 @@ pub(crate) struct ToolPanel {
 }
 
 impl ToolPanel {
+    /// Opening the console is UI-only: no helper, scan or share starts here.
+    pub(crate) fn open_window(&mut self) {
+        self.window_open = true;
+    }
+
+    pub(crate) fn sharing_in_progress(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            self.share.is_running()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            false
+        }
+    }
+
+    pub(crate) fn window(&mut self, ctx: &eframe::egui::Context, exporting: bool) {
+        if !self.window_open {
+            return;
+        }
+        let mut open = self.window_open;
+        eframe::egui::Window::new("PRO DJ LINK")
+            .id(eframe::egui::Id::new("pro-dj-link-console"))
+            .open(&mut open)
+            .default_width(540.0)
+            .resizable(true)
+            .scroll([false, true])
+            .show(ctx, |ui| {
+                ui.label("Share a prepared USB export to CDJs without playing audio on this computer.");
+                ui.weak("Closing this window does not stop sharing. Reopen it and use Stop Sharing before disconnecting.");
+                self.ui(ui, exporting);
+            });
+        self.window_open = open;
+    }
+
     pub(crate) fn tick(&mut self, ctx: &eframe::egui::Context) {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.share.tick(ctx);
@@ -645,10 +681,10 @@ impl ToolPanel {
         }
     }
 
-    pub(crate) fn ui(&mut self, ui: &mut eframe::egui::Ui, exporting: bool) {
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, exporting: bool) {
         use eframe::egui;
         ui.separator();
-        ui.strong("PRO DJ LINK tools");
+        ui.strong("1. Find decks");
 
         let tool = packaged_tool();
         if tool.is_none() && !cfg!(windows) {
@@ -709,6 +745,8 @@ impl ToolPanel {
                 self.start(Action::Scan, None);
             }
         }
+        ui.separator();
+        ui.strong("2. Check the export or inspect a capture (optional)");
         if ui
             .add_enabled(
                 idle && tool.is_some(),
@@ -768,6 +806,19 @@ impl ToolPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_link_console_does_not_scan_or_share() {
+        let mut panel = ToolPanel::default();
+        panel.open_window();
+        let ctx = eframe::egui::Context::default();
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| panel.window(ctx, false));
+        assert!(!output.shapes.is_empty());
+        assert!(panel.window_open);
+        assert!(panel.pending.is_none());
+        assert!(panel.selected.is_none());
+        assert!(!panel.sharing_in_progress());
+    }
 
     #[test]
     fn only_link_local_rows_are_choices() {
