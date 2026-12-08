@@ -1378,14 +1378,14 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             if delay.timing == Timing::Fixed {
                 ui.add(egui::Slider::new(&mut delay.time_ms, Controls::TIME_RANGE).text("Time").suffix(" ms"));
             }
-            ui.add(egui::Slider::new(&mut delay.mix_pct, 0..=100).text("Wet mix").suffix("%"));
+            ui.add(egui::Slider::new(&mut delay.mix_pct, 0..=100).text("Wet amount").suffix("%"));
             ui.add(egui::Slider::new(&mut delay.feedback_pct, Controls::FEEDBACK_RANGE).text("Feedback").suffix("%"));
         });
         if !performance {
             kit::note(ui, "Available in Performance mode only.");
         } else if delay.enabled {
             kit::note(ui, match crate::live_delay::status() {
-                Status::Active => "Ready on the master mix. Deck CUE is unchanged.",
+                Status::Active => "Echo is added to the dry master mix. Deck CUE is unchanged.",
                 Status::LegacyRackBusy => "Bypassed while the existing rack is in use. Clear FX assignments or let existing effects finish.",
                 Status::Bypassed => "Bypassed while the audio route is unavailable or FX safety is active.",
                 Status::Unavailable => "Delay storage is unavailable for this output stream; dry audio is unchanged.",

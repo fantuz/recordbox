@@ -176,6 +176,7 @@ pub struct Space {
     lpf: [f32; 5],
     hpf: [f32; 5],
     made: (f32, f32, f32, f32, u32),
+    params: Option<((i32, i32, u32), SpaceParams)>,
     zl: [f32; 2],
     zh: [f32; 2],
     ap: [Line; 4],
@@ -194,6 +195,7 @@ impl Space {
             lpf: [0.0; 5],
             hpf: [0.0; 5],
             made: (0.0, 0.0, 0.0, 0.0, 0),
+            params: None,
             zl: [0.0; 2],
             zh: [0.0; 2],
             ap: std::array::from_fn(|i| Line::new(AP_DARK_MS[i].max(AP_BRIGHT_MS[i]))),
@@ -208,6 +210,7 @@ impl Space {
     pub fn reset(&mut self, color: i32) {
         self.color = Shift { v: color.clamp(0, 255), acc: 0.0 };
         self.gain = 0.0;
+        self.params = None;
         self.zl = [0.0; 2];
         self.zh = [0.0; 2];
         self.ap.iter_mut().for_each(Line::clear);
@@ -234,7 +237,21 @@ impl Space {
         let mut n = 0;
         while n < frames {
             let len = self.color.span(color, r, frames - n);
-            let sp = space_params(self.color.v, param, rate);
+            let key = (self.color.v, param, rate);
+            let sp = match self.params {
+                Some((cached, sp)) if cached == key => sp,
+                _ => {
+                    let sp = space_params(key.0, key.1, key.2);
+                    for (k, a) in self.ap.iter_mut().enumerate() {
+                        a.set_ms(sp.ap_ms[k], r);
+                    }
+                    for (k, cb) in self.comb.iter_mut().enumerate() {
+                        cb.set_ms(sp.comb_ms[k], r);
+                    }
+                    self.params = Some((key, sp));
+                    sp
+                }
+            };
             if self.made != (sp.lpf, sp.hpf, sp.lp[0], sp.lp[1], rate) {
                 if (self.made.2, self.made.3) != (sp.lp[0], sp.lp[1]) {
                     // (`setLPFCutoffFrequency(.., true)` clears the loop filters.)
@@ -246,12 +263,6 @@ impl Space {
                 for k in 0..2 {
                     self.lp[k] = iir_1st(sp.lp[k].min(0.5 * r) as f64, r as f64, false);
                 }
-            }
-            for (k, a) in self.ap.iter_mut().enumerate() {
-                a.set_ms(sp.ap_ms[k], r);
-            }
-            for (k, cb) in self.comb.iter_mut().enumerate() {
-                cb.set_ms(sp.comb_ms[k], r);
             }
             let mut peak = 0.0f32;
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
@@ -628,6 +639,22 @@ impl GateComp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_cache_matches_recomputing_settings_for_every_frame() {
+        let mut cached = Space::new();
+        let mut reference = Space::new();
+        for (rate, color, param) in [(48_000, 100, 120), (48_000, 100, 220), (96_000, 180, 220)] {
+            for i in 0..4096 {
+                let mut actual = if i == 0 { [0.5; 2] } else { [0.0; 2] };
+                let mut expected = actual;
+                reference.params = None;
+                cached.process(&mut actual, color, param, rate);
+                reference.process(&mut expected, color, param, rate);
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            }
+        }
+    }
 
     #[test]
     fn cached_gate_laws_match_recalculation_on_deck_and_rack() {

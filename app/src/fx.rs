@@ -1086,6 +1086,19 @@ pub(crate) fn lagrange4(qm1: f32, q0: f32, q1: f32, q2: f32, t: f32) -> f32 {
     (qm1 * t2 + q0 * ((a - (t2 + t2)) + 2.0) - q1 * (t3 - (b + t2))) * 0.5 + -(qm1 * (t3 + b) - q2 * a) * 0.16667
 }
 
+#[inline]
+fn valid_fx_bpm(bpm: f32) -> f32 {
+    if bpm.is_finite() { bpm.clamp(20.0, 1000.0) } else { 120.0 }
+}
+
+#[inline]
+fn vinyl_echo_time(time_ms: Option<f32>, knob: f32, beat_secs: f32) -> f32 {
+    time_ms.filter(|ms| ms.is_finite()).map_or_else(
+        || vinyl_echo_beats(knob).unwrap_or(1.0) * beat_secs,
+        |ms| (ms * 0.001).clamp(0.001, 4.0),
+    )
+}
+
 /// Keeps a delay line finite (64 = +36 dB over full scale; never reached by a track).
 #[inline]
 fn guard(x: f32) -> f32 {
@@ -1919,7 +1932,7 @@ impl Slot {
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
             let e = start + (s + l) as i64;
             fx.set_block(e, l as i64);
-            let h = crate::fx_roll::Hist { buf: &ring.buf, len: ring.frames(), end: e, block: l as i64 };
+            let h = crate::fx_roll::Hist { buf: &ring.buf, len: ring.frames(), end: e, block: l as i64, written: ring.w as i64, valid: ring.valid };
             let p0 = fx.phase();
             fx.process(rb, &h, &mut gl[s..s + l], &mut gr[s..s + l]);
             let step = fx.phase_step();
@@ -1981,9 +1994,9 @@ impl Slot {
                 self.fresh = false;
             }
         }
-        // A fixed TIME period uses a constant internal clock. Moving the
-        // deck's BPM must not restart or retime a free-running repeat.
-        let bpm = if p.time_ms.is_some() { 120.0 } else { bpm.clamp(20.0, 1000.0) };
+        // Fixed TIME overrides the main period; secondary beat-based
+        // times still follow the live deck tempo.
+        let bpm = valid_fx_bpm(bpm);
         let beat_secs = 60.0 / bpm;
         let (table, _, percent) = beat_table(kind);
         // The effect's time: its beat value, or (no beat control) a beat.
@@ -2052,7 +2065,7 @@ impl Slot {
         }
         // Time the delay line runs at (rekordbox: 1 ms .. 4 s; SPIRAL 10 ms .. 3.99 s).
         let echo_secs = match kind {
-            VinylBrake => vinyl_echo_beats(if multi { 0.5 } else { k2 }).unwrap_or(1.0) * beat_secs,
+            VinylBrake => vinyl_echo_time(p.time_ms, if multi { 0.5 } else { k2 }, beat_secs),
             // FX+ NOISE: half a beat (10 ms .. 4 s).
             Noise => (0.5 * beat_secs).clamp(0.010, 4.0),
             // SPIRAL UP / DOWN: rekordbox's delay law (in their own line).
@@ -3520,6 +3533,7 @@ struct Release {
     start: usize,
     gate: f32,
     held: bool,
+    seconds: f32,
 }
 
 pub(crate) struct Channel {
@@ -3533,7 +3547,7 @@ impl Channel {
     fn new() -> Channel { Self::try_new_at(BASE_RATE).expect("FX storage") }
 
     fn try_new_at(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false } })
+        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 } })
     }
 
     /// A channel that only ever runs its first slot (PAD FX).
@@ -3542,7 +3556,7 @@ impl Channel {
     }
 
     fn try_without_slots(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false } })
+        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 } })
     }
 
     fn process(&mut self, p: &UnitParams, ch: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
@@ -3564,12 +3578,13 @@ impl Channel {
         // RELEASE FX: press and hold. The time is the beat value (rekordbox: VINYL BRAKE
         // 10 ms .. 12 s, ECHO 10 ms .. 4 s, BACK SPIN's stop time, with two beats as the
         // length it spins back over).
+        let held = p.release.is_some();
         if let Some((kind, beats)) = p.release {
             let beat_secs = 60.0 / p.bpm[ch].clamp(20.0, 1000.0);
             if !self.release.held {
                 // (The history already has this buffer: the brake starts at its first frame.)
                 let start = (self.ring.w + ring_frames - frames % ring_frames) % ring_frames;
-                self.release = Release { spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true };
+                self.release = Release { spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true, seconds: 0.0 };
                 if kind == 0 {
                     // (`ReleaseFxVinylBrake`: DECAY TIME 10 ms .. 12 s, the brake from the press.)
                     self.release.brake.set_decay((beats * beat_secs).clamp(0.010, 12.0) * 1000.0);
@@ -3580,7 +3595,13 @@ impl Channel {
                     self.release.spin.start(r, secs * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames);
                 }
             }
-            let secs = (beats * beat_secs).clamp(0.010, 12.0);
+            self.release.seconds = (beats * beat_secs).clamp(0.010, 12.0);
+        } else {
+            self.release.held = false;
+        }
+        // Keep rendering the departing effect while its wet gain fades.
+        if held || self.release.gate > 0.0 {
+            let secs = self.release.seconds;
             let total = secs * r;
             if self.release.kind == 2 {
                 self.release.spin.begin_call();
@@ -3599,7 +3620,10 @@ impl Channel {
             let gk = 1.0 / (SMOOTH_SECS * r);
             for n in 0..frames {
                 let rel = &mut self.release;
-                rel.gate = (rel.gate + gk).min(1.0);
+                rel.gate = (rel.gate + if held { gk } else { -gk }).clamp(0.0, 1.0);
+                if !held && rel.gate == 0.0 {
+                    break;
+                }
                 let (wl, wr) = match rel.kind {
                     1 => {
                         // ECHO (`ReleaseEcho`): for one echo time after the press the track
@@ -3644,18 +3668,6 @@ impl Channel {
                 let g = rel.gate;
                 buf[n * 2] = buf[n * 2] * (1.0 - g) + wl * g;
                 buf[n * 2 + 1] = buf[n * 2 + 1] * (1.0 - g) + wr * g;
-            }
-        } else {
-            self.release.held = false;
-            if self.release.gate > 0.0 {
-                // Let go: the track comes back over 3.33 ms.
-                let gk = 1.0 / (SMOOTH_SECS * r);
-                for n in 0..frames {
-                    self.release.gate = (self.release.gate - gk).max(0.0);
-                    let g = 1.0 - self.release.gate;
-                    buf[n * 2] *= g;
-                    buf[n * 2 + 1] *= g;
-                }
             }
         }
     }
@@ -3724,11 +3736,27 @@ struct PadChan {
     color: (u8, f32),
     /// Frames since anything was asked of it (it rests once its tails are over).
     idle: u32,
+    idle_limit: u32,
 }
 
 impl PadChan {
     fn try_new_at(rate: usize) -> Option<Self> {
-        Some(Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, ch: Channel::try_one_slot(rate)?, cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX })
+        Some(Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, ch: Channel::try_one_slot(rate)?, cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX, idle_limit: 20 * rate.min(MAX_FX_RATE) as u32 })
+    }
+
+    fn update_history_idle(&mut self, set: PadSet, rate: u32, frames: usize) {
+        self.idle_limit = 20 * rate.min(MAX_FX_RATE as u32);
+        if self.idle >= self.idle_limit && !set.rx3_input.record {
+            self.ch.ring.valid = 0;
+        }
+        if set.any() {
+            self.idle = 0;
+        } else {
+            self.idle = self.idle.saturating_add(frames as u32);
+            if self.idle >= self.idle_limit && !set.rx3_input.record {
+                self.ch.ring.valid = 0;
+            }
+        }
     }
 
     fn select_rx3(&mut self, set: PadSet, rate: u32) {
@@ -3822,7 +3850,7 @@ impl Rack {
     }
 
     fn pads_busy(&self) -> bool {
-        self.pads.iter().zip(&self.pad_set).any(|(p, s)| p.as_ref().is_some_and(|p| s.any() || s.rx3_input.record || p.idle < 20 * self.rate_capacity as u32))
+        self.pads.iter().zip(&self.pad_set).any(|(p, s)| p.as_ref().is_some_and(|p| s.any() || s.rx3_input.record || p.idle < p.idle_limit))
     }
 
     /// Something is assigned and switched on (or held, or still fading): the effects must run.
@@ -3869,14 +3897,10 @@ impl Rack {
             let set = self.pad_set[ch];
             if let Some(pc) = self.pads[ch].as_deref_mut() {
                 pc.select_rx3(set, rate);
-                if set.any() {
-                    pc.idle = 0;
-                } else {
-                    pc.idle = pc.idle.saturating_add((buf.len() / 2) as u32);
-                }
-                if pc.idle >= 20 * rate.min(MAX_FX_RATE as u32) && set.rx3_input.record {
+                pc.update_history_idle(set, rate, buf.len() / 2);
+                if pc.idle >= pc.idle_limit && set.rx3_input.record {
                     pc.ch.remember(buf);
-                } else if pc.idle < 20 * rate.min(MAX_FX_RATE as u32) {
+                } else if pc.idle < pc.idle_limit {
                     let bpm = self.pad_bpm[ch];
                     let step = f64::from(if bpm.is_finite() { bpm.clamp(20.0, 1000.0) } else { 120.0 }) / (60.0 * f64::from(rate.max(1)));
                     let beat = if self.pad_quantize[ch] { self.beat[ch] } else { None };
@@ -4149,6 +4173,50 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_echo_keeps_its_wet_signal_through_the_let_go_ramp() {
+        let mut c = Channel::try_without_slots(48_000).unwrap();
+        let mut p = UnitParams::new();
+        p.bpm = [120.0; CHANNELS];
+        p.release = Some((1, 0.0625));
+        for _ in 0..24 {
+            let mut b = [0.5; 256];
+            c.remember(&b);
+            c.process(&p, 0, &mut b, 48_000, None);
+        }
+        let mut before = [0.5; 64];
+        c.remember(&before);
+        c.process(&p, 0, &mut before, 48_000, None);
+        p.release = None;
+        let mut b = [0.5; 400];
+        c.remember(&b);
+        c.process(&p, 0, &mut b, 48_000, None);
+        assert!((b[0] - before[62]).abs() < 0.01);
+        assert_eq!(b[398], 0.5);
+        assert_eq!(c.release.gate, 0.0);
+    }
+
+    #[test]
+    fn pad_history_expires_without_clearing_or_replaying_old_samples() {
+        let mut p = PadChan::try_new_at(BASE_RATE).unwrap();
+        p.idle = 20 * 96_000 - 2;
+        p.ch.ring.buf[0] = 0.75;
+        p.update_history_idle(PadSet::NONE, 96_000, 2);
+        assert_eq!(p.ch.ring.valid, 0);
+        assert_eq!(p.ch.ring.buf[0], 0.75);
+        assert_eq!(p.idle, p.idle_limit);
+        p.ch.remember(&[0.25, -0.25]);
+        assert_eq!(p.ch.ring.valid, 1);
+    }
+
+    #[test]
+    fn fixed_vinyl_brake_time_overrides_the_default_period() {
+        assert_eq!(valid_fx_bpm(f32::NAN), 120.0);
+        assert_eq!(60.0 / valid_fx_bpm(90.0), 2.0 / 3.0);
+        assert!((vinyl_echo_time(Some(250.0), 1.0, 2.0 / 3.0) - 0.25).abs() < 1e-6);
+        assert!((vinyl_echo_time(None, 1.0, 0.5) - 1.0).abs() < 1e-6);
+    }
 
     #[test]
     fn four_part_delay_keeps_exact_repeat_offsets_across_nine_seconds() {

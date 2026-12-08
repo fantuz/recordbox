@@ -1085,6 +1085,7 @@ pub struct Cfx {
     lp: Bq,
     hp: Bq,
     band: Bq,
+    noise_coefficients: Option<((i32, i32, u32), [f32; 5], f32)>,
     seed: u32,
     hold: [f32; 2],
     hold_n: f32,
@@ -1123,7 +1124,7 @@ fn live_filter_color(color: f32) -> f32 {
 impl Cfx {
     pub fn new() -> Cfx {
         warm_tables();
-        Cfx { kind: 0, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
+        Cfx { kind: 0, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
     }
 
     fn reset(&mut self) {
@@ -1425,9 +1426,17 @@ impl Cfx {
                     // at the end up to 13 kHz near the centre; right: 155 Hz up to 20 kHz),
                     // added to the sound.
                     let (ci, pi) = ((c * 255.0) as i32, (p * 255.0) as i32);
-                    let (fc, q, fg) = noise_filter(ci);
-                    let level = noise_color_gain(ci) * pi as f32 * 0.0039216 * 1.0592537 * fg;
-                    let co = crate::fx_core::iir_bpf2(fc.min(0.45 * r) as f64, q as f64, r as f64);
+                    let key = (ci, pi, rate);
+                    let (co, level) = match self.noise_coefficients {
+                        Some((cached, co, level)) if cached == key => (co, level),
+                        _ => {
+                            let (fc, q, fg) = noise_filter(ci);
+                            let level = noise_color_gain(ci) * pi as f32 * 0.0039216 * 1.0592537 * fg;
+                            let co = crate::fx_core::iir_bpf2(fc.min(0.45 * r) as f64, q as f64, r as f64);
+                            self.noise_coefficients = Some((key, co, level));
+                            (co, level)
+                        }
+                    };
                     for f in buf[n * 2..end * 2].chunks_exact_mut(2) {
                         let x = self.noise();
                         let y = crate::fx_core::bq(&co, &mut self.band.z[0], x) * level;
@@ -1481,6 +1490,22 @@ mod tests {
         fx.process(kind, color, param, &mut x, 48000);
         let tail = &x[48000..];
         20.0 * ((tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt() / (0.5 * std::f32::consts::FRAC_1_SQRT_2)).log10()
+    }
+
+    #[test]
+    fn noise_cache_matches_recomputing_coefficients_for_every_frame() {
+        let mut cached = Cfx::new();
+        let mut reference = Cfx::new();
+        for (rate, color, param) in [(48_000, 0.8, 0.5), (48_000, 0.8, 0.6), (96_000, 0.3, 0.6)] {
+            for _ in 0..256 {
+                let mut actual = [0.1, -0.1];
+                let mut expected = actual;
+                reference.noise_coefficients = None;
+                cached.process(3, color, param, &mut actual, rate);
+                reference.process(3, color, param, &mut expected, rate);
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            }
+        }
     }
 
     #[test]
