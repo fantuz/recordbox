@@ -49,6 +49,69 @@ class Archives(unittest.TestCase):
              patch.object(package, "encode_macos_plist", side_effect=plistlib.dumps):
             return package.build_archive(self.binary, self.source, self.output, platform, architecture, self.commit, **kwargs)
 
+    def test_linux_prolink_companion_is_standalone_and_manifested(self):
+        companion = self.root / "prolink-build"
+        companion.mkdir()
+        for name in package.PROLINK_FILES:
+            (companion / name).write_bytes(name.encode())
+        result = self.build(platform="linux", architecture="x86_64", prolink_companion=companion)
+        files = {entry["path"]: entry for entry in result["manifest"]["files"]}
+        with tarfile.open(result["archive"], "r:gz") as archive:
+            for name, mode in package.PROLINK_FILES.items():
+                relative = f"extras/prolink/{name}"
+                member = archive.getmember(f"{Path(result['bundle']).name}/{relative}")
+                self.assertEqual(member.mode, mode)
+                self.assertEqual(archive.extractfile(member).read(), name.encode())
+                self.assertEqual(files[relative]["mode"], f"{mode:04o}")
+
+    def test_prolink_companion_rejects_missing_source_and_unexpected_or_linked_files(self):
+        companion = self.root / "prolink-build"
+        companion.mkdir()
+        for name in package.PROLINK_FILES.keys() - {"prolink-source.tar.gz"}:
+            (companion / name).write_text(name)
+        with self.assertRaisesRegex(package.PackageError, "Incomplete"):
+            package.copy_prolink_companion(companion, self.root / "staged")
+        (companion / "prolink-source.tar.gz").symlink_to(self.binary)
+        with self.assertRaisesRegex(package.PackageError, "Invalid prolink companion file"):
+            package.copy_prolink_companion(companion, self.root / "staged")
+        (companion / "prolink-source.tar.gz").unlink()
+        (companion / "prolink-source.tar.gz").write_bytes(b"source")
+        (companion / "other.txt").write_bytes(b"unrelated")
+        with self.assertRaisesRegex(package.PackageError, "unexpected"):
+            package.copy_prolink_companion(companion, self.root / "staged")
+        with self.assertRaisesRegex(package.PackageError, "requires both binaries to be signed"):
+            self.build(prolink_companion=companion)
+        with self.assertRaisesRegex(package.PackageError, "unavailable for this platform"):
+            self.build(platform="linux", architecture="arm64", prolink_companion=companion)
+
+    def test_windows_prolink_companion_uses_the_offline_name_and_machine(self):
+        companion = self.root / "prolink-build"
+        companion.mkdir()
+        for name in package.PROLINK_FILES:
+            actual = "prolink-offline.exe" if name == "prolink" else name
+            (companion / actual).write_bytes(actual.encode())
+        with self.assertRaisesRegex(package.PackageError, "wrong Windows architecture"):
+            self.build(platform="windows", architecture="x86_64", prolink_companion=companion,
+                       inspector=lambda path, _platform: package.BinaryInfo("arm64" if path.name == "prolink-offline.exe" else "x86_64"))
+        result = self.build(platform="windows", architecture="x86_64", prolink_companion=companion)
+        with zipfile.ZipFile(result["archive"]) as archive:
+            paths = {Path(name).name for name in archive.namelist()}
+            self.assertIn("prolink-offline.exe", paths)
+            self.assertNotIn("prolink.exe", paths)
+            self.assertIn("prolink-source.tar.gz", paths)
+
+    def test_macos_prolink_companion_rejects_mismatched_deployment_floor(self):
+        companion = self.root / "prolink-build"
+        companion.mkdir()
+        for name in package.PROLINK_FILES:
+            (companion / name).write_bytes(name.encode())
+        def inspect(path, _platform):
+            return package.BinaryInfo("arm64", {"/usr/lib/libSystem.B.dylib": "/usr/lib/libSystem.B.dylib"},
+                                      "15.0" if path.name == "prolink" else "11.0")
+        with self.assertRaisesRegex(package.PackageError, "deployment target does not match"):
+            self.build(prolink_companion=companion, macos_ad_hoc_sign=True,
+                       macos_minimum="11.0", inspector=inspect)
+
     def test_macos_bundle_zip_manifest_permissions_and_exclusions(self):
         result = self.build(); bundle = Path(result["bundle"])
         plist = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())

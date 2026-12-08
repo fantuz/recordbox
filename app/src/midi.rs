@@ -5610,6 +5610,18 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
         assert!(hub.decks[0].lock().dk.warp.is_some());
         hub.stop_deck(0);
         assert!(hub.decks[0].lock().dk.warp.is_none(), "stopping cannot leave a surprise jump armed");
+
+        // The Hot Cue preference supports sub-beat steps (not bars). Check it
+        // independently of a window frame on the same nonuniform grid.
+        hub.snap.lock().decks[0].hot_quantize = Some((crate::deck::QType::HotCue, 0.5));
+        reset(1.2, false, false);
+        press();
+        release();
+        {
+            let s = hub.decks[0].lock();
+            assert_eq!(s.pos, 1.2 * sr);
+            assert_eq!(s.dk.warp, Some(((1.3 * sr).round(), 3.0 * sr)));
+        }
     }
 
     #[test]

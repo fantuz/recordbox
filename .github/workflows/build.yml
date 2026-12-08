@@ -206,6 +206,13 @@ jobs:
           set -e
           echo "$status" > reports/cargo-audit.exit-code
           python packaging/check_advisories.py --audit reports/cargo-audit.json --audit-exit-code "$status" --report reports/advisories.md
+      - name: Audit the standalone prolink lockfile
+        shell: bash
+        run: |
+          revision="$(bash packaging/build_prolink_companion.sh --print-revision)"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://raw.githubusercontent.com/fantuz/prolink/$revision/Cargo.lock" -o reports/prolink.Cargo.lock
+          cargo audit --file reports/prolink.Cargo.lock | tee reports/prolink-audit.txt
       - name: Publish the full advisory report
         if: always()
         shell: bash
@@ -411,7 +418,7 @@ jobs:
           midi::rmx_hid::tests:: midi::x1_usb::tests::
           pads::tests::pad_templates_are_read_beside_the_installed_mappings
           pads::tests::pad_editor_assigns_saved_without_a_mode_list_get_the_defaults
-          midi::performance::tests:: groove::drum_beat_tests:: preview::tests::
+          midi::performance::tests:: groove::drum_beat_tests:: preview::tests:: pro_link_follow::tests::
       - name: Check native Linux MIDI loopback when the runner has an ALSA sequencer
         if: runner.os == 'Linux'
         shell: bash
@@ -450,6 +457,9 @@ jobs:
           analysis::rb_hp::net::tests:: analysis::rb_hp::focus2::tests:: analysis::rb_hp::class::tests::
           analysis::rb_hp::model_grid_tests:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
           edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests::
+          audio::realtime_tests:: rt_guard:: mix_point_ cue_and_track_gain_ramp
+          sampler::tests::looped_clip_callback_uses_no_heap_after_setup
+          recorder::tests::recorder_callback_rolls_into_capture_without_heap_activity
           fx::tests::roll_family_ fx_roll::tests::
           dry_history_matches_stereo_frame_writes idle_slot_changes_preserve
           resetting_jet_and_mobius pitch_reset_clears forward_and_reverse_line_cursors_wrap
@@ -478,6 +488,12 @@ jobs:
           jobs::analysis_pool_tests::playback_limits_new_dispatches_and_idle_resumes_waiting_work
           app::playback_pacing_tests::capped_playback_frames_keep_a_fixed_schedule
           recorder::tests::the_master_volume_comes_after_the_tap
+          windows_drive_path_lookup_preserves_exact_and_refuses_ambiguous_aliases
+          trash_wave_transfer_is_atomic_and_keeps_exact_bytes
+          sampler_mode_batch_rolls_back_when_a_later_track_fails
+      - name: Check named output recovery on Linux
+        if: runner.os == 'Linux'
+        run: python packaging/native_checks.py test resume_named_output_does_not_fall_back
       - name: Check bulk collection analysis on Windows
         if: runner.os == 'Windows'
         shell: bash
@@ -505,6 +521,9 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 14
+      - name: Check Windows LINK receiver interface restrictions on loopback
+        if: runner.os == 'Windows'
+        run: python packaging/native_checks.py test pro_link_windows::tests
       - name: Check macOS CoreMIDI loopback and supported Metal tensor operations
         if: runner.os == 'macOS'
         shell: bash
@@ -513,19 +532,29 @@ jobs:
         run: |
           python packaging/native_checks.py test --exact midi::tests::a_virtual_controller_plays_a_deck_moves_the_mixer_and_gets_its_leds
           python packaging/native_checks.py test --nocapture tensor_gemm_matches_reference_on_apple10
+      - name: Build and test the standalone prolink companion
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/build_prolink_companion.sh "$RUNNER_TEMP/prolink-companion"
       - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
         run: >-
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP"
           --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }}
           --macos-ad-hoc-sign --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist
+          --prolink-companion "${{ runner.temp }}/prolink-companion"
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" --vulkan
           --platform linux --arch x86_64 --source-commit ${{ github.sha }} --output dist
+          --prolink-companion "${{ runner.temp }}/prolink-companion"
           --runtime-notice /usr/share/doc/libssl3/copyright
           --runtime-notice /usr/share/doc/libasound2/copyright
+      - name: Build and test the offline Windows prolink companion
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash packaging/build_prolink_companion.sh --windows-offline "$(cygpath -u "$RUNNER_TEMP")/prolink-companion"
       - name: Create Windows portable ZIP
         if: runner.os == 'Windows'
         shell: pwsh
@@ -539,7 +568,7 @@ jobs:
           foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
             $options += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
           }
-          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP" --winml-runtime "$runtime" --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
+          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP" --winml-runtime "$runtime" --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --prolink-companion "$env:RUNNER_TEMP/prolink-companion" --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Prepare software OpenGL for the Windows CI display
         if: runner.os == 'Windows'
@@ -565,12 +594,23 @@ jobs:
           trap 'rm -rf -- "$unpacked"' EXIT
           /usr/bin/ditto -x -k "${archives[0]}" "$unpacked"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "$unpacked/Recordbox.app"
+          companion="$unpacked/Recordbox.app/Contents/Resources/extras/prolink"
+          /usr/bin/codesign --verify --strict "$companion/prolink"
+          "$companion/prolink" serve --help | grep -F -- --usb
+          python packaging/check_prolink_consume.py "$companion/prolink"
+          cmp "$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
+          cmp "$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
       - name: Smoke-test the extracted Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $archives = @(Get-ChildItem dist -Filter '*.zip')
           if ($archives.Count -ne 1) { throw 'Expected exactly one Windows archive' }
+          $linkCheck = Join-Path $env:RUNNER_TEMP 'recordbox-prolink-check'
+          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $linkCheck
+          $linkExe = Join-Path (Join-Path $linkCheck $archives[0].BaseName) 'extras/prolink/prolink-offline.exe'
+          python packaging/check_prolink_consume.py $linkExe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/smoke_app.py --archive $archives[0].FullName --output smoke --timeout 240 --windows-opengl-dir "$env:RECORDBOX_TEST_OPENGL_DIR"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the Windows x64 ZIP on Windows before 11 24H2, without a GPU or sound card
@@ -615,6 +655,14 @@ jobs:
         run: |
           archives=(dist/*.tar.gz)
           test "${#archives[@]}" -eq 1
+          companion="${archives[0]##*/}"
+          companion="${companion%.tar.gz}/extras/prolink"
+          extracted="$(mktemp -d)"
+          tar -xf "${archives[0]}" -C "$extracted" "$companion"
+          "$extracted/$companion/prolink" serve --help | grep -F -- --usb
+          python packaging/check_prolink_consume.py "$extracted/$companion/prolink"
+          cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
+          cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
           xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
       - name: Cache the public HTDemucs validation checkpoints
         if: runner.os == 'Windows'
@@ -723,6 +771,7 @@ jobs:
           python packaging/build_cuda12.py --target-dir app/target --output cuda-bin
           python packaging/build_archive.py --binary cuda-bin/recordbox-cuda12 --cuda12 \
             --platform linux --arch x86_64 --source-commit "$GITHUB_SHA" --output dist \
+            --prolink-companion "$RUNNER_TEMP/prolink-companion" \
             --runtime-notice /usr/share/doc/libssl3/copyright --runtime-notice /usr/share/doc/libasound2/copyright
       - name: Build the Windows CUDA 12 application with MSVC
         if: runner.os == 'Windows'
@@ -738,7 +787,7 @@ jobs:
           foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
             $options += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
           }
-          python packaging/build_archive.py --binary cuda-bin/recordbox-cuda12.exe --cuda12 --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
+          python packaging/build_archive.py --binary cuda-bin/recordbox-cuda12.exe --cuda12 --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --prolink-companion "$env:RUNNER_TEMP/prolink-companion" --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # The hosted runner has no NVIDIA driver. The CUDA ZIP delay-loads NVIDIA's libraries,
           # so it must still start, choose the CPU and point to the Windows x64 download.
@@ -893,6 +942,10 @@ jobs:
         with:
           toolchain: 1.100.0
           targets: ${{ matrix.rust_target }}
+      - name: Build and test the offline Windows prolink companion
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash packaging/build_prolink_companion.sh --windows-offline "$(cygpath -u "$RUNNER_TEMP")/prolink-companion"
       - name: Fetch pinned vcpkg
         shell: pwsh
         run: |
@@ -1021,7 +1074,7 @@ jobs:
             }
             $options += '--asio'
           }
-          python packaging/build_archive.py --binary "app/target/${{ matrix.rust_target }}/release/recordbox.exe" --platform windows --arch ${{ matrix.arch }} --source-commit $env:GITHUB_SHA --output windows-dist --runtime-dir "$env:RECORDBOX_OPENSSL/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
+          python packaging/build_archive.py --binary "app/target/${{ matrix.rust_target }}/release/recordbox.exe" --platform windows --arch ${{ matrix.arch }} --source-commit $env:GITHUB_SHA --output windows-dist --prolink-companion "$env:RUNNER_TEMP/prolink-companion" --runtime-dir "$env:RECORDBOX_OPENSSL/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Check that the ZIP starts on its own
         shell: pwsh
@@ -1033,6 +1086,8 @@ jobs:
           foreach ($required in 'recordbox.exe', 'vcruntime140.dll', 'LICENSE.txt', 'runtime-manifest.json', 'runtime-notices/LAME/LGPL-3.0.txt') {
             if (-not (Test-Path (Join-Path $bundle $required))) { throw "The ZIP is missing $required" }
           }
+          python packaging/check_prolink_consume.py (Join-Path $bundle 'extras/prolink/prolink-offline.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $manifest = Get-Content -Raw (Join-Path $bundle 'runtime-manifest.json') | ConvertFrom-Json
           if ($manifest.target.architecture -ne '${{ matrix.arch }}' -or "$($manifest.target.audio)" -ne '${{ matrix.audio }}') { throw 'The manifest names the wrong target' }
           if ($env:RECORDBOX_ASIO -and -not (Get-ChildItem (Join-Path $bundle 'runtime-notices') -Filter '*-COPYING-GPL-3.0.txt')) { throw 'The ASIO ZIP is missing its GPLv3 text' }

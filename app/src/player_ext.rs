@@ -775,13 +775,16 @@ impl App {
         let may_handover = automatic_master && perf && !smp_master;
         let mut master = self.px.master.min(count.saturating_sub(1));
         let mut eligible = [false; 4];
+        let mut link_playing = [false; 4];
         let mut bpms = [0.0; 4];
         let mut keys_at_deck = [-1; 4];
         for n in 0..count {
             let index = usize::from(n);
             let deck = self.deck_of(n);
             // While the output renders, its last record answers without the deck lock (#60).
-            let (position, can_take_over) = self.player.deck_reading(index).unwrap_or_else(|| {
+            let reading = self.player.deck_reading(index);
+            link_playing[index] = reading.is_some_and(|(_, playing)| playing);
+            let (position, can_take_over) = reading.unwrap_or_else(|| {
                 let state = self.player.decks[index].lock();
                 let can = state.playing && state.search == 0.0 && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse;
                 (state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr)), can)
@@ -799,6 +802,33 @@ impl App {
             }
         }
         crate::midi::before_push(self);
+        // Consume only fresh observations. This runs in the existing control
+        // hand-off, never on the network worker or audio callback.
+        if let Some((deck, bpm)) = self.link_follow.as_mut()
+            .and_then(|follower| follower.observation(std::time::Instant::now()))
+        {
+            if perf && deck < count {
+                let d = self.deck_of(deck);
+                // Do not change the local master underneath another synced
+                // deck or fight sync already enabled on the target.
+                let drives_other = deck == master && !smp_master
+                    && (0..count).any(|n| n != deck
+                        && self.deck_of(n).track.is_some() && self.deck_of(n).x.beat_sync);
+                if crate::pro_link_follow::may_drive(
+                    link_playing[usize::from(deck)],
+                    d.track.is_some(),
+                    d.x.beat_sync || drives_other,
+                    self.automix_processing() || self.mixx.mpl.any_linked(),
+                ) {
+                    let range = TEMPO_RANGES[(usize::from(d.x.tempo_range) + 1) % 4] / 100.0;
+                    if let Some(adjusted) = crate::pro_link_follow::adjustment(
+                        bpms[usize::from(deck)], bpm, range, d.x.tempo_adj,
+                    ) {
+                        self.deck_of_mut(deck).x.tempo_adj = adjusted;
+                    }
+                }
+            }
+        }
         let two = self.two_players();
         let dual = self.dual_player();
         let keys = self.key_controls();

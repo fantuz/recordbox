@@ -161,13 +161,14 @@ fn amx_state(app: &App) -> String {
 
 fn mpl_state(app: &App) -> String {
     let m = &app.mixx.mpl;
+    let (links, silent_mask) = crate::mpl::diagnostic_snapshot();
     let d = |n: usize| {
         let s = app.player.decks[n].lock();
         let pos = s.audio.as_ref().map(|a| s.pos / a.sr as f64 * 1000.0).unwrap_or(0.0);
         let bars = if m.link_set[n] && m.mix_in[n] != -1 { format!(" bars {}", crate::mpl::mix_point_bars(&app.deck_of(n as u8).beats, m.mix_in[n] as f64 / 1000.0, pos / 1000.0)) } else { String::new() };
-        format!("deck {} {} at {:.1} ms{} sync {}{} follows beats {}{}", n + 1, if s.playing { "playing" } else { "paused" }, pos, if s.muted { " muted" } else { "" }, app.deck_of(n as u8).x.beat_sync, if crate::mpl::bpm_sync_decks(app)[n] { " (BPM SYNC)" } else { "" }, s.sync_follow, bars)
+        format!("deck {} {} at {:.1} ms{} sync {}{} follows beats {}{}", n + 1, if s.playing { "playing" } else { "paused" }, pos, if s.muted { " muted" } else if silent_mask & (1 << n) != 0 { " link-silent" } else { "" }, app.deck_of(n as u8).x.beat_sync, if crate::mpl::bpm_sync_decks(app)[n] { " (BPM SYNC)" } else { "" }, s.sync_follow, bars)
     };
-    let l = crate::mpl::ENGINE.lock().links[1];
+    let l = links[1];
     format!(
         "shown {} mode {} selected {:?} | MIX IN {:?} MIX OUT {:?} | pair[1][2] {} link set {:?} started {:?} reached {:?} | silent {:?} edit {:?} end {:?} | guidance {} | {} | {} | engine: active {} start_out {:.1} waiting {} started_at {:.3} | toast {:?}",
         m.shown,

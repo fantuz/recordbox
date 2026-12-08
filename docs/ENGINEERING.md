@@ -137,8 +137,11 @@ rules.
   - four decks (resampling, tempo, keylock, a loop, EQ, Sound Color FX, headphones CUE);
   - hot cue jumps and pauses;
   - every Beat FX in multi and single mode, prepared the way the interface prepares them.
-- **Where they run.** The tests are part of the full Linux suite, and the native Windows on
-  Arm job runs them in release.
+  - sampler loop playback and both output sends, and the recorder tap through preroll and capture.
+- **Where they run.** The tests are part of the full Linux suite and run serially in the
+  native release test executables on macOS (Intel and Apple Silicon), Linux, and Windows
+  (x64 and Arm64). This covers the selected render paths without requiring physical audio
+  hardware; it does not replace device testing or a long-running soak.
 
 When adding a path to the callback, add it to these tests. If something must allocate on
 first use, do it during preparation, not lazily in `process`.
