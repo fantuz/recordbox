@@ -24,12 +24,14 @@ fn root_frame(gui: &mut Gui) {
 #[test]
 fn a_parked_deck_keeps_receiving_stems_as_modes_and_library_windows_change() -> Result<()> {
     isolated("modes::a_parked_deck_keeps_receiving_stems_as_modes_and_library_windows_change", |dir| {
+        // Use the production startup choice without changing saved graphics settings.
+        let (renderer_start, _) = crate::renderer::for_this_start(dir, &["--renderer".into(), "opengl".into()]);
         let mut gui = Gui {
             app: open_app(),
             pending_docked_size: None,
             shutdown: Default::default(),
             frame_stats: Default::default(),
-            renderer: crate::renderer::Renderer::OpenGl,
+            renderer_start,
             renderer_frames: 3,
         };
         let app = &mut gui.app;
