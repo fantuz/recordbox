@@ -317,9 +317,7 @@ pub(crate) struct DuplicatePlaylistReview {
 }
 
 impl DuplicatePlaylistReview {
-    fn new(playlist: i64, ids: &[i64], current: &[i64]) -> Option<Self> {
-        let members: HashSet<_> = current.iter().copied().collect();
-        let duplicates = ids.iter().filter(|id| members.contains(id)).count();
+    fn new(playlist: i64, ids: &[i64], duplicates: usize) -> Option<Self> {
         (duplicates != 0).then(|| Self { playlist, ids: ids.to_vec(), duplicates })
     }
 }
@@ -327,12 +325,12 @@ impl DuplicatePlaylistReview {
 #[cfg(test)]
 #[test]
 fn duplicate_playlist_review_freezes_the_display_count() {
-    let mut members = vec![1, 3, 3];
-    assert!(DuplicatePlaylistReview::new(8, &[2, 4], &members).is_none());
-    let review = DuplicatePlaylistReview::new(8, &[1, 2, 3, 3], &members).unwrap();
-    members.clear();
+    let mut selection = vec![1, 2, 3, 3];
+    assert!(DuplicatePlaylistReview::new(8, &[2, 4], 0).is_none());
+    let review = DuplicatePlaylistReview::new(8, &selection, 3).unwrap();
+    selection.fill(9);
     assert_eq!((review.playlist, review.duplicates, review.ids.len()), (8, 3, 4));
-    assert!(DuplicatePlaylistReview::new(8, &review.ids, &members).is_none());
+    assert_eq!(review.ids, [1, 2, 3, 3]);
 }
 
 pub struct LibExt {
@@ -920,25 +918,15 @@ impl App {
 
     /// Would adding `ids` to `pl` add tracks it already has? Then the question is put to the
     /// user and true is returned (nothing added yet).
-    pub fn dup_pending(&mut self, pl: i64, ids: &[i64], current: &[i64]) -> bool {
-        let Some(review) = DuplicatePlaylistReview::new(pl, ids, current) else { return false };
+    pub fn dup_pending(&mut self, pl: i64, ids: &[i64], duplicates: usize) -> bool {
+        let Some(review) = DuplicatePlaylistReview::new(pl, ids, duplicates) else { return false };
         self.ext.dup_confirm = Some(review);
         true
     }
     /// Answer to the duplicates question: add everything, or only the tracks not yet there.
     pub fn resolve_duplicates(&mut self, add_duplicates: bool) {
         let Some(DuplicatePlaylistReview { playlist: pl, ids, .. }) = self.ext.dup_confirm.take() else { return };
-        let ids: Vec<i64> = if add_duplicates {
-            ids
-        } else {
-            let Some(current) = self.playlist_tracks_for_edit(pl) else { return };
-            let cur: HashSet<i64> = current.into_iter().collect();
-            ids.into_iter().filter(|i| !cur.contains(i)).collect()
-        };
-        if ids.is_empty() {
-            return;
-        }
-        self.add_to_playlist_force(pl, &ids);
+        self.add_to_playlist_selection(pl, &ids, !add_duplicates);
     }
 
     pub fn palette_assign(&mut self, slot: usize, playlist: i64) {

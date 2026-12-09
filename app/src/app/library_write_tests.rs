@@ -27,8 +27,8 @@ fn rejected_playlist_and_tag_edits_keep_the_previous_state() -> anyhow::Result<(
             let tag = app.db.add_mytag(category, "Warm-up")?;
             app.reload_tags();
 
-            // An invalid track ID fails after the playlist has been deleted and partially reinserted.
-            app.add_to_playlist_force(playlist, &[i64::MAX]);
+            // An invalid track ID must leave the existing playlist intact.
+            app.add_to_playlist_selection(playlist, &[i64::MAX], false);
             assert_eq!(app.db.playlist_tracks(playlist)?, [track]);
             assert!(app.db.conn.is_autocommit());
             assert!(app

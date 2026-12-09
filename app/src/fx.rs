@@ -233,7 +233,7 @@ pub const RELEASE: [(&str, usize); 3] = [("VINYL BRAKE", 4), ("ECHO", 5), ("BACK
 pub const RELEASE_BEATS: [f32; 10] = [0.0625, 0.125, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0];
 
 /// What the interface sets for one slot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct SlotParams {
     pub kind: Kind,
     pub on: bool,
@@ -285,7 +285,7 @@ impl LiveDepthLimit {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct UnitParams {
     /// Decks 1 to 4, the master, the sampler.
     pub assign: [bool; CHANNELS],
@@ -963,12 +963,15 @@ pub fn fxplus_mix(kind: Kind, v: f32) -> (f32, f32) {
     }
 }
 
+#[path = "fx/lazy_stereo.rs"]
+pub(crate) mod lazy_stereo;
+
 const BASE_RATE: usize = 48_000;
 pub(crate) const MAX_FX_RATE: usize = 192_000;
 pub(crate) fn allocation_rate(rate: u32) -> usize {
     (rate as usize).clamp(BASE_RATE, MAX_FX_RATE)
 }
-// Hard bound on persistent rate-dependent f32 storage *above* the 48 kHz rack.
+// Hard bound on persistent rate-dependent storage *above* the 48 kHz rack.
 const EXTRA_FX_BYTES: usize = 192 * 1024 * 1024;
 fn extra_samples(rate: usize, linear: usize, slots: usize) -> usize {
     let frames = rate.saturating_sub(BASE_RATE);
@@ -977,7 +980,9 @@ fn extra_samples(rate: usize, linear: usize, slots: usize) -> usize {
 }
 
 fn extra_bytes(rate: usize, linear: usize, slots: usize) -> usize {
-    extra_samples(rate, linear, slots) * std::mem::size_of::<f32>()
+    let raw_history_bytes = lazy_stereo::History::bytes(4 * rate + 2)
+        .saturating_sub(lazy_stereo::History::bytes(4 * BASE_RATE + 2));
+    extra_samples(rate, linear, slots) * std::mem::size_of::<f32>() + slots * raw_history_bytes
 }
 
 fn extra_core_bytes(bits: u8, single: bool, rate: usize) -> usize {
@@ -1225,10 +1230,8 @@ pub(crate) struct Slot {
     delay_valid: usize,
     aux_valid: usize,
     parts_valid: usize,
-    // ROLL and HELIX use raw slices. Also track dirtiness across kinds so only
-    // those untracked writers can request a physical clear on activation.
-    delay_dirty: bool,
-    raw_delay_prepared: bool,
+    // ROLL and HELIX address the shared line sparsely, not as a moving delay tap.
+    raw_history: lazy_stereo::History,
     w: usize,
     /// Delay time in use (frames), moving toward the wanted time.
     time: f32,
@@ -1494,7 +1497,7 @@ impl Slot {
             st_pre: [[0.0; 2]; crate::fx_core::PitchShifter::BLOCK],
             st_i: 0,
             st_len: 0,
-            delay: try_fx_buffer((4 * rate + 2) * 2)?, ps: crate::fx_core::PitchShifter::new(48000.0), ej: crate::fx_core::EnigmaJet::new(), mob: crate::fx_core::Mobius::new(), aux: try_fx_buffer((rate + 4) * 2)?, ..Slot::empty() })
+            delay: try_fx_buffer((4 * rate + 2) * 2)?, raw_history: lazy_stereo::History::try_new(4 * rate + 2)?, ps: crate::fx_core::PitchShifter::new(48000.0), ej: crate::fx_core::EnigmaJet::new(), mob: crate::fx_core::Mobius::new(), aux: try_fx_buffer((rate + 4) * 2)?, ..Slot::empty() })
     }
 
     fn capacity_rate(&self) -> usize { ((self.delay.len() / 2).saturating_sub(2) / 4).max(BASE_RATE) }
@@ -1538,8 +1541,7 @@ impl Slot {
             delay_valid: 0,
             aux_valid: 0,
             parts_valid: 0,
-            delay_dirty: false,
-            raw_delay_prepared: false,
+            raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
         }
     }
@@ -1563,7 +1565,7 @@ impl Slot {
         self.delay_valid = 0;
         self.aux_valid = 0;
         self.parts_valid = 0;
-        self.raw_delay_prepared = false;
+        self.raw_history.reset();
         self.ps.reset();
         self.ej.reset();
         self.mob.reset(false);
@@ -1829,19 +1831,8 @@ impl Slot {
         self.delay[2 * i + c]
     }
 
-    fn prepare_raw_delay(&mut self) {
-        if !self.raw_delay_prepared {
-            if self.delay_dirty {
-                self.delay.fill(0.0);
-            }
-            self.raw_delay_prepared = true;
-        }
-        self.delay_dirty = true;
-    }
-
     #[inline]
     fn push(&mut self, l: f32, r: f32) {
-        self.delay_dirty = true;
         let len = self.delay.len() / 2;
         self.delay_valid = (self.delay_valid + 1).min(len);
         // rekordbox writes the sum as it is (`DelayModule::write`); the guard far above any
@@ -1862,7 +1853,6 @@ impl Slot {
 
     #[inline]
     fn part_put(&mut self, part: usize, l: f32, r: f32) {
-        self.delay_dirty = true;
         let len = self.delay.len() / 8;
         let k = (part * len + self.w % len) * 2;
         self.delay[k] = guard(l);
@@ -1987,16 +1977,15 @@ impl Slot {
     #[allow(clippy::too_many_arguments)]
     fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
         let frames = gl.len();
-        let nrb = self.roll.capacity();
-        self.prepare_raw_delay();
-        let (q, fx, rb) = (&mut self.tq, &mut self.roll, &mut self.delay[..nrb * 2]);
+        let (q, fx) = (&mut self.tq, &mut self.roll);
+        let mut rb = self.raw_history.view(&mut self.delay);
         let start = end - frames as i64;
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
             let e = start + (s + l) as i64;
             fx.set_block(e, l as i64);
             let h = crate::fx_roll::Hist { buf: &ring.buf, len: ring.frames(), end: e, block: l as i64, written: ring.w as i64, valid: ring.valid };
             let p0 = fx.phase();
-            fx.process(rb, &h, &mut gl[s..s + l], &mut gr[s..s + l]);
+            fx.process(&mut rb, &h, &mut gl[s..s + l], &mut gr[s..s + l]);
             let step = fx.phase_step();
             for (k, v) in ph[s..s + l].iter_mut().enumerate() {
                 *v = (p0 + k as f32 * step).fract();
@@ -2797,7 +2786,6 @@ impl Slot {
         // fx7b: HELIX's core for this block (`BeatFxHelix::processEffectConcrete`: turned on with
         // the effect, off once faded out; `HelixCore::updateParameter` first).
         if kind == Helix {
-            self.prepare_raw_delay();
             if (self.hxc.rate() - r).abs() > 0.5 {
                 self.hxc.set_rate(r);
             }
@@ -3095,7 +3083,6 @@ impl Slot {
                     }
                     o = self.spc.bpf(o);
                     // FourEcho owns its own history extent.
-                    self.delay_dirty = true;
                     let eo = self.rmx_echo.next(&mut self.delay, o, n);
                     mixed(o[0] + eo[0], o[1] + eo[1])
                 }
@@ -3305,7 +3292,8 @@ impl Slot {
                     // fx7b: `HelixCore` (crate::fx_helix): records the beat value, then lays
                     // the input over the loop (IN, KEEP); a new TIME plays the loop faster or
                     // slower in steps and records the new length from it.
-                    let mut y = self.hxc.frame(&mut self.delay, delay_frames / 2, [dl, dr], n + 1 == frames);
+                    let mut line = self.raw_history.view(&mut self.delay);
+                    let mut y = self.hxc.frame(&mut line, delay_frames / 2, [dl, dr], n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
                         let k = self.b3t.next(y).0;
@@ -4051,6 +4039,24 @@ impl Rack {
         self.capacity_reduction().map(|reduction| reduction.prepared)
     }
 
+    /// A stable UI snapshot can skip preparation only after every routed
+    /// channel and selected optional core actually exists. Memory pressure can
+    /// leave a request unfulfilled even when capacity_reduction is None.
+    pub(crate) fn beat_fx_prepared(&self, settings: &[UnitParams; 2]) -> bool {
+        self.units.iter().zip(settings).all(|(unit, p)| {
+            unit.channels.iter().zip(p.assign).all(|(channel, assigned)| {
+                !assigned || channel.as_deref().is_some_and(|channel| {
+                    if p.single {
+                        channel.slots[3].rev_needs(p.one.kind, true) == 0
+                    } else {
+                        channel.slots[..3].iter().zip(p.slots)
+                            .all(|(slot, params)| slot.rev_needs(params.kind, false) == 0)
+                    }
+                })
+            })
+        })
+    }
+
     pub(crate) fn capacity_reduction(&self) -> Option<CapacityReduction> {
         let fallback = self.rejected_rate.and_then(|requested| CapacityReduction::new(requested, self.rate_capacity));
         self.reduced_capacity.into_iter().chain(fallback).min_by_key(|pair| pair.order_key())
@@ -4749,9 +4755,9 @@ mod tests {
         params.on = true;
         let mut audio = [0.25; 512];
         slot.process(&params, 120.0, &mut audio, 48_000, &ring, None, true);
-        assert!(!slot.delay_dirty);
+        assert!(slot.delay.iter().all(|&value| value == 0.0));
         slot.push(0.5, -0.25);
-        assert!(slot.delay_dirty);
+        assert_eq!(slot.tap(1.0, 0), 0.5);
         slot.clear();
         assert_eq!(slot.tap(1.0, 0), 0.0);
         assert!(slot.delay.contains(&0.5), "reset must not scrub physical storage");
@@ -6754,13 +6760,40 @@ mod logical_delay_clear_tests {
     use super::*;
 
     #[test]
+    fn raw_kind_changes_only_touch_pages_written_in_the_first_callback() {
+        let rate = 192_000;
+        let frames = 128;
+        let stale = f32::from_bits(0x7fc0_0042);
+        let mut slot = Slot::try_new_at(rate).unwrap();
+        let mut ring = Ring::new();
+        let input = [0.25; 256];
+        ring.write(&input);
+        let mut out = input;
+        for kind in [Kind::Roll, Kind::RevRoll, Kind::SlipRoll, Kind::Helix] {
+            slot.delay.fill(stale);
+            let params = SlotParams { on: true, level: 0.7, time_ms: Some(30.0), ..SlotParams::new(kind) };
+            out.copy_from_slice(&input);
+            let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                slot.process(&params, 120.0, &mut out, rate as u32, &ring, None, true);
+            });
+            let touched = slot.delay.iter().filter(|v| v.to_bits() != stale.to_bits()).count();
+            assert_eq!(allocations, 0, "{kind:?} allocated in the callback");
+            assert!(out.iter().all(|v| v.is_finite()), "{kind:?} read expired history");
+            assert!(touched >= frames * 2, "{kind:?} wrote no real capture");
+            // Two writers may cross a page boundary in each direction; no
+            // callback may visit the other ~7 MiB of stale prepared memory.
+            assert!(touched <= (frames + 4 * 64) * 2, "{kind:?} touched {touched} samples");
+        }
+    }
+
+    #[test]
     fn clearing_history_hides_stale_samples_without_touching_storage() {
         let mut slot = Slot::new();
         slot.delay = vec![7.0; 32];
+        slot.raw_history = lazy_stereo::History::try_new(16).unwrap();
         slot.aux = vec![6.0; 16];
         slot.w = 9;
         slot.aux_w = 0;
-        slot.delay_dirty = true;
         slot.clear();
         assert!(slot.delay.iter().all(|&sample| sample == 7.0));
         assert!(slot.aux.iter().all(|&sample| sample == 6.0));
@@ -6777,10 +6810,10 @@ mod logical_delay_clear_tests {
         assert_eq!(slot.delay_at(16, 9, 1), -3.0);
         assert_eq!(slot.delay_at(16, 8, 0), 0.0);
         slot.clear();
-        slot.prepare_raw_delay();
-        assert!(slot.delay.iter().all(|&sample| sample == 0.0));
-        slot.delay[0] = 4.0;
-        slot.prepare_raw_delay();
-        assert_eq!(slot.delay[0], 4.0);
+        let mut raw = slot.raw_history.view(&mut slot.delay);
+        assert_eq!(raw.at(0), [0.0; 2]);
+        raw.put(0, [4.0, -4.0]);
+        assert_eq!(raw.at(0), [4.0, -4.0]);
+        assert_eq!(raw.at(1), [0.0; 2]);
     }
 }

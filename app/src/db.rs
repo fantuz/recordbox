@@ -1265,6 +1265,60 @@ impl Db {
             Ok(())
         })
     }
+    fn playlist_selection_membership(&self, id: i64, tracks: &[i64]) -> Result<Vec<bool>> {
+        let mut present = self.conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2)",
+        )?;
+        // Keep user-supplied order and repeats; the index does not scan or
+        // materialize all existing entries just to answer a small selection.
+        tracks.iter().map(|&track| {
+            Ok(present.query_row(params![id, track], |r| r.get(0))?)
+        }).collect()
+    }
+
+    pub(crate) fn playlist_duplicate_count(&self, id: i64, tracks: &[i64]) -> Result<usize> {
+        Ok(self.playlist_selection_membership(id, tracks)?.into_iter().filter(|v| *v).count())
+    }
+
+    /// Append instead of deleting and reinserting existing membership. For
+    /// Skip, compare against the *current* playlist once in this transaction;
+    /// repeated items in the new selection retain their original order.
+    pub(crate) fn append_playlist_selection(&self, id: i64, tracks: &[i64], skip_existing: bool) -> Result<usize> {
+        if tracks.is_empty() {
+            return Ok(0);
+        }
+        atomic_edit(&self.conn, || {
+            const LIMIT: usize = 10_000;
+            let kind: Option<i64> = self.conn.query_row(
+                "SELECT kind FROM playlists WHERE id=?1", [id], |r| r.get(0),
+            ).optional()?;
+            anyhow::ensure!(kind == Some(0), "The destination playlist is no longer available");
+            let existing = if skip_existing { Some(self.playlist_selection_membership(id, tracks)?) } else { None };
+            let append = existing.as_ref().map_or(tracks.len(), |values| values.iter().filter(|v| !**v).count());
+            if append == 0 {
+                return Ok(0);
+            }
+            let (count, max_seq): (i64, Option<i64>) = self.conn.query_row(
+                "SELECT COUNT(*),MAX(seq) FROM playlist_tracks WHERE playlist_id=?1", [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            anyhow::ensure!(append <= LIMIT.saturating_sub(usize::try_from(count)?), "Up to {LIMIT} tracks can be added in one playlist");
+            let mut seq = max_seq.unwrap_or(-1);
+            anyhow::ensure!(seq.checked_add(append as i64).is_some(), "The playlist order cannot accept more tracks");
+            let mut insert = self.conn.prepare_cached(
+                "INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)",
+            )?;
+            for (i, track) in tracks.iter().enumerate() {
+                if existing.as_ref().is_some_and(|values| values[i]) {
+                    continue;
+                }
+                seq += 1;
+                insert.execute(params![id, track, seq])?;
+            }
+            Ok(append)
+        })
+    }
+
     /// Append missing tracks without reordering existing entries and return the committed delta.
     pub(crate) fn append_missing_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<usize> {
         atomic_edit(&self.conn, || {
@@ -1898,6 +1952,51 @@ mod schema_tests {
         assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
         assert_eq!(db.import_playlist_count(playlist)?, Some(4));
         assert_eq!(db.playlist_tracks(other)?, [4]);
+        Ok(())
+    }
+
+    #[test]
+    fn playlist_selection_appends_without_rewrites_or_stale_duplicate_decisions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let playlist = db.create_node(0, "Dj set", NodeKind::Playlist, None)?;
+        let folder = db.create_node(0, "Not a playlist", NodeKind::Folder, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one'),(2,'two'),(3,'three'),(4,'four');
+            CREATE TEMP TRIGGER no_selection_rewrite BEFORE DELETE ON playlist_tracks
+            BEGIN SELECT RAISE(ABORT, 'retain original membership'); END;")?;
+        db.conn.execute("INSERT INTO playlist_tracks VALUES(?1, 1, 71),(?1, 1, 71)", [playlist])?;
+        assert_eq!(db.playlist_duplicate_count(playlist, &[1, 2, 1, 3, 3])?, 2);
+        assert_eq!(db.append_playlist_selection(playlist, &[2], false)?, 1);
+        // An intervening edit makes track 2 a duplicate. Intentional incoming
+        // repeats of 3 are retained exactly as on the original Skip path.
+        assert_eq!(db.append_playlist_selection(playlist, &[1, 2, 1, 3, 3], true)?, 2);
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 1, 2, 3, 3]);
+        assert_eq!(db.append_playlist_selection(playlist, &[3, 1], false)?, 2);
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 1, 2, 3, 3, 3, 1]);
+        assert!(db.append_playlist_selection(playlist, &[4, 999], false).is_err());
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 1, 2, 3, 3, 3, 1]);
+        assert!(db.append_playlist_selection(folder, &[4], false).is_err());
+        assert!(db.append_playlist_selection(-1, &[4], false).is_err());
+        assert_eq!(db.playlist_duplicate_count(playlist, &[4])?, 0);
+        let start: i64 = db.conn.query_row("SELECT MIN(seq) FROM playlist_tracks WHERE playlist_id=?1", [playlist], |r| r.get(0))?;
+        assert_eq!(start, 71);
+        Ok(())
+    }
+
+    #[test]
+    fn skip_at_playlist_limit_counts_only_the_rows_that_would_be_appended() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let playlist = db.create_node(0, "At limit", NodeKind::Playlist, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one'),(2,'two');")?;
+        db.conn.execute(
+            "WITH RECURSIVE rows(seq) AS (VALUES(1) UNION ALL SELECT seq+1 FROM rows WHERE seq<9999)
+             INSERT INTO playlist_tracks SELECT ?1,1,seq FROM rows", [playlist],
+        )?;
+        assert!(db.append_playlist_selection(playlist, &[1, 2], false).is_err());
+        assert_eq!(db.append_playlist_selection(playlist, &[1, 2], true)?, 1);
+        assert_eq!(db.append_playlist_selection(playlist, &[2, 1], true)?, 0);
+        assert_eq!(db.import_playlist_count(playlist)?, Some(10_000));
         Ok(())
     }
 

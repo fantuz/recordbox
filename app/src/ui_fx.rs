@@ -496,55 +496,36 @@ fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fre
     recovered
 }
 
-// Cache only updates that cannot require Beat FX DSP allocation. The rack's
-// preparation API can publish parameters while a new DSP core is still unavailable.
+// Cache pure mixer/Beat FX updates only after all requested DSP is prepared.
+// Held Release FX, Pad FX and Merge FX still follow their dynamic paths.
 #[derive(Clone, Copy, PartialEq)]
 enum RackUiState {
     Idle { performance: bool, rate: u32, decks: u8 },
-    ColorOnly {
+    Mixer {
         rate: u32,
         decks: u8,
-        master: u8,
-        units: [RackUnitKey; 2],
+        master_bpm: f32,
+        units: [UnitParams; 2],
         color: [(u8, f32, f32); 2],
     },
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct RackSlotKey {
-    kind: Kind,
-    on: bool,
-    level: f32,
-    value: f32,
-    time_ms: Option<f32>,
-    knob: [f32; 2],
-    btn: [bool; 2],
-}
-
-impl From<fx::SlotParams> for RackSlotKey {
-    fn from(s: fx::SlotParams) -> Self {
-        let fx::SlotParams { kind, on, level, value, time_ms, knob, btn } = s;
-        Self { kind, on, level, value, time_ms, knob, btn }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct RackUnitKey {
-    slots: [RackSlotKey; 3],
-    one: RackSlotKey,
-    single: bool,
-    live_depth: Option<LiveDepthLimit>,
-    bpm: [f32; fx::CHANNELS],
-    quantize: [bool; fx::CHANNELS],
-}
-
-impl RackUnitKey {
-    fn color_only(u: UnitParams) -> Option<Self> {
-        let UnitParams { assign, slots, one, single, live_depth, release, bpm, quantize } = u;
-        if assign.into_iter().any(|a| a) || release.is_some() {
+impl RackUiState {
+    #[allow(clippy::too_many_arguments)]
+    fn mixer(
+        rate: u32,
+        decks: u8,
+        master_bpm: f32,
+        units: [UnitParams; 2],
+        color: [(u8, f32, f32); 2],
+        master_release: bool,
+        pad_active: bool,
+        merge: bool,
+    ) -> Option<Self> {
+        if master_release || pad_active || merge || units.iter().any(|unit| unit.release.is_some()) {
             return None;
         }
-        Some(Self { slots: slots.map(RackSlotKey::from), one: one.into(), single, live_depth, bpm, quantize })
+        Some(Self::Mixer { rate, decks, master_bpm, units, color })
     }
 }
 
@@ -565,13 +546,14 @@ impl RackSyncCache {
 mod rack_sync_tests {
     use super::*;
 
+    fn mixer(units: [UnitParams; 2], bpm: f32, rate: u32) -> Option<RackUiState> {
+        RackUiState::mixer(rate, 2, bpm, units, [(0, 0.75, 0.5); 2], false, false, false)
+    }
+
     fn color(bpm: f32, rate: u32) -> Option<RackUiState> {
         let mut p = UnitParams::new();
         p.bpm[0] = bpm;
-        let key = RackUnitKey::color_only(p).unwrap();
-        Some(RackUiState::ColorOnly {
-            rate, decks: 2, master: 0, units: [key; 2], color: [(0, 0.75, 0.5); 2],
-        })
+        mixer([p; 2], bpm, rate)
     }
 
     #[test]
@@ -600,19 +582,55 @@ mod rack_sync_tests {
     }
 
     #[test]
-    fn release_and_assigned_beat_fx_keep_their_preparation_path() {
+    fn assigned_beat_fx_reuses_only_a_fully_prepared_snapshot() {
         let mut p = UnitParams::new();
-        assert!(RackUnitKey::color_only(p).is_some());
         p.assign[0] = true;
-        assert!(RackUnitKey::color_only(p).is_none());
-        p.assign[0] = false;
-        p.release = Some((0, 1.0));
-        assert!(RackUnitKey::color_only(p).is_none());
+        p.single = true;
+        p.one = fx::SlotParams::new(Kind::PitchEcho);
+        p.one.on = true;
+        let settings = [p, UnitParams::new()];
+        let snapshot = mixer(settings, 120.0, 48_000);
+        let shared = parking_lot::Mutex::new(None);
         let mut cache = RackSyncCache::default();
-        let old = color(120.0, 48_000);
-        cache.applied(old);
+        assert!(!fx::Rack::new().beat_fx_prepared(&settings));
+        assert!(!cache.matches(snapshot));
+        let rack = fx::lock_prepared(&shared, settings, [false; 4], [fx::PadSet::NONE; 4], false, false);
+        let mut different = settings;
+        different[0].one.kind = Kind::CrushEcho;
+        assert!(!rack.beat_fx_prepared(&different), "an allocated channel can still lack the selected core");
+        assert!(rack.beat_fx_prepared(&settings));
+        cache.applied(snapshot);
+        // This is the same readiness and comparison used by sync. An
+        // unchanged repaint can return even while the audio holds the rack.
+        for _ in 0..1000 {
+            assert!(cache.matches(snapshot));
+            assert!(shared.try_lock().is_none());
+        }
+        let changes: [fn(&mut UnitParams); 4] = [
+            |p: &mut UnitParams| p.one.level = 0.23,
+            |p: &mut UnitParams| p.assign[1] = true,
+            |p: &mut UnitParams| p.bpm[0] = 121.0,
+            |p: &mut UnitParams| p.quantize[0] = !p.quantize[0],
+        ];
+        for change in changes {
+            let mut changed = settings;
+            change(&mut changed[0]);
+            assert!(!cache.matches(mixer(changed, 120.0, 48_000)));
+        }
+        assert!(!cache.matches(mixer(settings, 121.0, 48_000)));
+        assert!(!cache.matches(mixer(settings, 120.0, 96_000)));
         cache.applied(None);
-        assert!(!cache.matches(old));
+        assert!(!cache.matches(snapshot));
+    }
+
+    #[test]
+    fn transient_effects_are_not_cached() {
+        let mut p = UnitParams::new();
+        p.release = Some((0, 1.0));
+        assert!(mixer([p; 2], 120.0, 48_000).is_none());
+        for (release, pad, merge) in [(true, false, false), (false, true, false), (false, false, true)] {
+            assert!(RackUiState::mixer(48_000, 2, 120.0, [UnitParams::new(); 2], [(0, 0.5, 0.5); 2], release, pad, merge).is_none());
+        }
     }
 }
 
@@ -777,13 +795,10 @@ pub fn sync(app: &mut App) {
         params.quantize = quantize;
         params
     });
-    let state = if !prepare_master_release && !pad_active && !merge && panic_reset.is_none() {
-        match settings.map(RackUnitKey::color_only) {
-            [Some(one), Some(two)] => Some(RackUiState::ColorOnly {
-                rate, decks, master: app.px.master, units: [one, two], color: [master_cfx, sampler_cfx],
-            }),
-            _ => None,
-        }
+    let master_bpm = if app.px.fx[0].auto { bpm[fx::MASTER] } else { app.px.fx[0].tap_bpm };
+    let state = if panic_reset.is_none() {
+        RackUiState::mixer(rate, decks, master_bpm, settings, [master_cfx, sampler_cfx],
+            prepare_master_release, pad_active, merge)
     } else {
         None
     };
@@ -801,7 +816,7 @@ pub fn sync(app: &mut App) {
             unit.params = params;
         }
         rack.master_release = release;
-        rack.master_bpm = if app.px.fx[0].auto { bpm[fx::MASTER] } else { app.px.fx[0].tap_bpm };
+        rack.master_bpm = master_bpm;
         for d in 0..4 {
             rack.pad_bpm[d] = bpm[d];
             rack.pad_quantize[d] = quantize[d];
@@ -810,7 +825,7 @@ pub fn sync(app: &mut App) {
         if merge || rack.merge.is_some() {
             crate::mfx::sync(app, &mut rack, &bpm, &mut samples)
         } else {
-            if app.px.fxx.limited_fx_capacity.is_none() {
+            if app.px.fxx.limited_fx_capacity.is_none() && rack.beat_fx_prepared(&settings) {
                 app.px.fxx.rack_sync.applied(state);
             }
             Vec::new()

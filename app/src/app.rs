@@ -5700,34 +5700,35 @@ impl App {
         if self.node(pl).map(|n| n.kind != NodeKind::Playlist).unwrap_or(true) {
             return;
         }
-        let Some(cur) = self.playlist_tracks_for_edit(pl) else { return };
-        if cur.len() + ids.len() > 10000 {
-            self.toast_err("Up to 10000 tracks can be added in one playlist");
-            return;
+        let duplicates = match self.db.playlist_duplicate_count(pl, ids) {
+            Ok(count) => count,
+            Err(error) => {
+                self.toast_err(format!("Could not read the playlist: {error:#}"));
+                return;
+            }
+        };
+        if !self.dup_pending(pl, ids, duplicates) {
+            self.add_to_playlist_selection(pl, ids, false);
         }
-        // "There are duplicates being added to the playlist.": asked first.
-        if self.dup_pending(pl, ids, &cur) {
-            return;
-        }
-        self.add_to_playlist_force(pl, ids);
     }
-    /// Add tracks to a playlist without asking about duplicates.
-    pub fn add_to_playlist_force(&mut self, pl: i64, ids: &[i64]) {
-        // (Advanced > Browse > Library Protection.)
+
+    pub(crate) fn add_to_playlist_selection(&mut self, pl: i64, ids: &[i64], skip_existing: bool) {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else { return };
-        if cur.len() + ids.len() > 10000 {
-            self.toast_err("Up to 10000 tracks can be added in one playlist");
+        let added = match self.db.append_playlist_selection(pl, ids, skip_existing) {
+            Ok(added) => added,
+            Err(error) => {
+                self.toast_err(format!("Could not save the playlist changes: {error:#}"));
+                return;
+            }
+        };
+        if added == 0 {
             return;
         }
-        cur.extend_from_slice(ids);
-        if !self.save_playlist_edit(pl, &cur) {
-            return;
-        }
+        self.reload_playlists();
         let name = self.node(pl).map(|n| n.name.clone()).unwrap_or_default();
-        self.toast(format!("Added {} track(s) to \"{name}\"", ids.len()));
+        self.toast(format!("Added {added} track(s) to \"{name}\""));
     }
     pub fn remove_from_playlist(&mut self, pl: i64, ids: &HashSet<i64>) {
         // (Advanced > Browse > Library Protection.)
