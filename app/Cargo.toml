@@ -1,6 +1,6 @@
 [package]
 name = "recordbox"
-version = "0.10.10"
+version = "0.10.11"
 edition = "2021"
 default-run = "recordbox"
 description = "Local DJ library, track analysis, set preparation and Pioneer-compatible USB export"
