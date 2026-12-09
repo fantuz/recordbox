@@ -5683,12 +5683,19 @@ impl App {
         }
     }
 
+    fn playlist_membership_changed(&mut self, playlist: i64, count: usize) {
+        // Membership does not change the tree or native menu structure. Keep
+        // list invalidation for views with playlist-dependent filters.
+        self.node_counts.insert(playlist, count);
+        self.list_dirty = true;
+    }
+
     fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
-        if let Err(error) = self.db.set_playlist_tracks(playlist, tracks) {
+        if let Err(error) = crate::db::try_ui_write(&self.db.conn, || self.db.set_playlist_tracks(playlist, tracks)) {
             self.toast_err(format!("Could not save the playlist changes: {error:#}"));
             return false;
         }
-        self.reload_playlists();
+        self.playlist_membership_changed(playlist, tracks.len());
         true
     }
 
@@ -5716,19 +5723,17 @@ impl App {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let added = match self.db.append_playlist_selection(pl, ids, skip_existing) {
-            Ok(added) => added,
+        let update = match self.db.append_playlist_selection(pl, ids, skip_existing) {
+            Ok(Some(update)) => update,
+            Ok(None) => return,
             Err(error) => {
                 self.toast_err(format!("Could not save the playlist changes: {error:#}"));
                 return;
             }
         };
-        if added == 0 {
-            return;
-        }
-        self.reload_playlists();
+        self.playlist_membership_changed(pl, update.total);
         let name = self.node(pl).map(|n| n.name.clone()).unwrap_or_default();
-        self.toast(format!("Added {added} track(s) to \"{name}\""));
+        self.toast(format!("Added {} track(s) to \"{name}\"", update.added));
     }
     pub fn remove_from_playlist(&mut self, pl: i64, ids: &HashSet<i64>) {
         // (Advanced > Browse > Library Protection.)
