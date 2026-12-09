@@ -27,4 +27,4 @@ A valid bundle seal confirms the files match the signature. Gatekeeper can still
 
 ## Homebrew installation
 
-The Homebrew formula builds the tagged source on your Mac and signs the resulting app **ad hoc**. That signature seals the local build’s contents. Apple-issued publisher identification and notarization require separate steps. [Homebrew installation instructions](../README.md#homebrew-on-macos)
+The Homebrew **cask** installs the same prebuilt, ad-hoc signed app as the GitHub ZIP. The **formula** builds tagged source on your Mac and signs that local build ad hoc. Neither route adds Apple notarization. Apple-issued publisher identification and notarization require separate steps. [Homebrew installation instructions](../README.md#homebrew-on-macos)

@@ -194,7 +194,7 @@ enum DecodeLimit {
 }
 
 /// One whole-track load may retain at most 1 GiB of interleaved stereo f32 PCM.
-const WHOLE_PCM_BYTES: usize = 1024 * 1024 * 1024;
+pub(crate) const WHOLE_PCM_BYTES: usize = 1024 * 1024 * 1024;
 const WHOLE_PCM_FRAMES: usize = WHOLE_PCM_BYTES / (2 * std::mem::size_of::<f32>());
 const WHOLE_PCM_LIMIT_ERROR: &str = "Track exceeds the 1 GiB decoded PCM limit; split it into shorter files before loading";
 

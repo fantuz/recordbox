@@ -455,7 +455,7 @@ impl Hub {
             }
         }
         if let Some(dev) = device {
-            dev.map.lock().reset_dual();
+            dev.map.lock().reset_transient_input();
             *dev.scan.lock() = Default::default();
             for jog in dev.jog.lock().iter_mut() {
                 jog.reset();
@@ -505,7 +505,7 @@ pub(crate) fn change_mode(app: &mut App, mode: u8) {
             hub.release_holds(&mut route, None);
             for dev in hub.devices.lock().iter() {
                 dev.clear_button_feedback();
-                dev.map.lock().reset_dual();
+                dev.map.lock().reset_transient_input();
                 *dev.scan.lock() = Default::default();
                 for jog in dev.jog.lock().iter_mut() {
                     jog.reset();
@@ -538,6 +538,12 @@ pub(crate) fn change_mode(app: &mut App, mode: u8) {
     *hub.snap.lock() = snapshot(app);
     if route.performance != performance {
         hub.mode_epoch.fetch_add(1, Relaxed);
+        // MIDI reports are still decoded outside Performance (for example to
+        // use Browse). Do not pair a fine fader move with a coarse report
+        // received while the Performance binding was inactive.
+        for dev in hub.devices.lock().iter() {
+            dev.map.lock().reset_transient_input();
+        }
     }
     route.performance = performance;
 }
@@ -598,6 +604,33 @@ mod tests {
         hub.set_learning(&dev, false);
         hub.set_learning(&dev, true);
         assert!(!dev.learning_at(current));
+    }
+
+    #[test]
+    fn returning_from_learn_drops_pre_learn_coarse_fader_state() {
+        let (hub, rx) = hub();
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 4;
+        let rows = b"@file,1,Test\nChannelFader,,KnobSliderHiRes,,B00A,,,,,,,,,,\n";
+        let map = MidiMap::load("Test", None, Some(rows)).unwrap();
+        let dev = Device::mapped("Test", "port".into(), map, false, None);
+        let coarse = [0xb0, 0x0a, 64];
+        let fine = [0xb0, 0x2a, 5];
+        hub.input_message(&dev, coarse, 0.0, 0, 0);
+        assert!(rx.try_recv().is_err());
+        hub.input_message(&dev, fine, 0.0, 0, 0);
+        assert!(matches!(rx.try_recv(),
+            Ok(UiEvent::Control { val, .. }) if val.position14() == Some(8197)));
+
+        hub.set_learning(&dev, true);
+        hub.set_learning(&dev, false);
+        let epoch = dev.input_epoch.load(Relaxed);
+        hub.input_message(&dev, fine, 0.0, 0, epoch);
+        assert!(rx.try_recv().is_err(), "the old coarse byte cannot leave Learn with the same map");
+        hub.input_message(&dev, coarse, 0.0, 0, epoch);
+        hub.input_message(&dev, fine, 0.0, 0, epoch);
+        assert!(matches!(rx.try_recv(),
+            Ok(UiEvent::Control { val, .. }) if val.position14() == Some(8197)));
     }
 
     #[test]

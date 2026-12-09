@@ -277,7 +277,7 @@ pub struct FxExtra {
     pub pending: Option<std::time::Instant>,
     logged_beat_fx: [Option<BeatFxLogState>; 2],
     independent_delay: crate::live_delay::Controls,
-    limited_fx_capacity: Option<usize>,
+    limited_fx_capacity: Option<fx::CapacityReduction>,
     panic_reset: Option<crate::fx_health::PanicEpoch>,
     rack_sync: RackSyncCache,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
@@ -726,7 +726,7 @@ pub fn sync(app: &mut App) {
         let state = Some(RackUiState::Idle { performance: perf, rate, decks });
         if app.px.fxx.rack_sync.matches(state) { return; }
         if let Some(mut g) = fx::RACK.try_lock() {
-            app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.limited_capacity());
+            app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.capacity_reduction());
             if let Some(r) = g.as_mut() {
                 r.enabled = false;
                 r.pad_set = [fx::PadSet::NONE; 4];
@@ -792,7 +792,7 @@ pub fn sync(app: &mut App) {
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
         let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate);
-        app.px.fxx.limited_fx_capacity = rack.limited_capacity();
+        app.px.fxx.limited_fx_capacity = rack.capacity_reduction();
         rack.performance = perf;
         rack.enabled = on;
         rack.master_cfx_set = master_cfx;
@@ -1551,10 +1551,11 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             }
         });
     }
-    if let Some(rate) = app.px.fxx.limited_fx_capacity {
+    if let Some(capacity) = app.px.fxx.limited_fx_capacity {
         kit::card(ui, "FX buffer capacity", |ui| {
             kit::note(ui, &format!(
-                "Some FX buffers were prepared for {rate} Hz to fit memory limits. Long effect times may be shorter; your audio device sample rate has not changed."
+                "Most limited FX buffer: {} Hz requested, {} Hz prepared. Long effect times may be shorter; your audio device sample rate has not changed.",
+                capacity.requested, capacity.prepared
             ));
         });
     }

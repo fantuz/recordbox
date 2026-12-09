@@ -5,7 +5,7 @@ Run from the repository root:
 ```sh
 RECORDBOX_FX_RENDER_REPORT_DIR="$PWD/reports/fx-render" \
   cargo test --locked --manifest-path app/Cargo.toml --bin recordbox \
-  fx_render_signal_matrix -- --test-threads=1
+  fx_render -- --test-threads=1
 ```
 
 The test exercises the production Performance Beat FX rack on Deck 1 with a dry
@@ -32,3 +32,20 @@ currently guaranteed sample-identical across block sizes. These tests do not
 cover every effect, route or controller. The separate ignored
 `performance_fx_callback_latency` test measures the simulated callback on the
 machine that runs it; shared runner timings are not used as a release threshold.
+
+## Master Release Echo
+
+The application test suite also runs `fx_render_master_release_echo_seams`.
+The same command above selects both offline render tests. It exercises the
+dedicated held Master Release ECHO path, not the regular deck Beat FX echo.
+A stereo ramp creates a deliberate hard loop edge, and the press and release
+are deliberately not aligned with the tested block sizes. Six cases at 48,
+96 and 192 kHz verify unchanged dry samples before the press, an unchanged
+capture period, exact repeat timing and decay, bounded sample steps at both
+repeats and after releasing the button, and bit-identical output for 64-
+and 512-frame blocks.
+
+When exporting artifacts, this test writes an additional
+`fx-release-render-v1.json` and one short 48 kHz IEEE float WAV. The original
+`fx-render-v1.json` schema and file are unchanged. These are synthetic
+signal checks, not hardware results, listening scores or a vendor comparison.

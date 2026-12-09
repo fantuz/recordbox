@@ -12,7 +12,7 @@
   <a href="app/Cargo.toml"><img src="https://img.shields.io/badge/built%20with-Rust-555555?logo=rust" alt="Built with Rust" height="20"></a>
   <a href="#running-it"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-507269" alt="macOS, Windows and Linux packages" height="20"></a>
   <br>
-  <a href="#homebrew-on-macos"><img src="https://img.shields.io/badge/Homebrew-source%20install-FBB040?logo=homebrew" alt="Install recordbox using Homebrew" height="20"></a>
+  <a href="#homebrew-on-macos"><img src="https://img.shields.io/badge/Homebrew-cask%20%7C%20formula-FBB040?logo=homebrew" alt="Install recordbox using Homebrew" height="20"></a>
   <a href="docs/USB-COMPATIBILITY.md"><img src="https://img.shields.io/badge/USB-export%20compatibility-365aa2" alt="Check USB export compatibility with your player" height="20"></a>
   <a href="docs/studies/midi-replay/README.md"><img src="https://img.shields.io/badge/MIDI-replay%20benchmarks-507269" alt="MIDI input and controller feedback benchmarks" height="20"></a>
   <a href="https://github.com/fantuz/recordbox/issues"><img src="https://img.shields.io/github/issues/fantuz/recordbox" alt="Open issues in fantuz/recordbox" height="20"></a>
@@ -77,7 +77,7 @@ recordbox writes `logs/recordbox.log` in its data folder: `%APPDATA%\Recordbox` 
 
 ### Homebrew on macOS
 
-If you already use Homebrew and have the Xcode Command Line Tools, the formula builds the tagged release on your Mac and manages upgrades. A source install downloads the Rust toolchain and compiles the app, so allow several minutes. The verbose flag shows Cargo's progress. The binary cask installs the official prebuilt app instead, without compiling Rust. Once the cask is available in the tap (starting with a verified 0.10.6 or newer release), install it with:
+For a prebuilt app, install the binary cask. It does not require compiling Rust:
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox
@@ -94,7 +94,9 @@ brew install --cask --adopt fantuz/recordbox/recordbox-app
 
 If you have an older or changed bundle, quit Recordbox and move the app aside before installing the cask normally. Leave your separate Recordbox data folder, including the library, untouched.
 
-The source option remains available:
+The tap can briefly offer an older build than GitHub while both Mac install checks run. To see the version the tap currently offers, run `brew update` and `brew info --cask fantuz/recordbox/recordbox-app`. If the cask has not caught up, the [verified GitHub ZIP](https://github.com/fantuz/recordbox/releases/latest) is available separately.
+
+If you prefer to build from source, install the Xcode Command Line Tools and use the formula. Allow time for the first build: it downloads the pinned Rust toolchain and compiles the app.
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox

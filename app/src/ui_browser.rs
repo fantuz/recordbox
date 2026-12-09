@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod edit_timing;
 mod explorer_io;
+mod footer_layout;
 
 /// Track list row pitch, as measured in the original (15 pt).
 pub const ROW_H: f32 = 15.0;
@@ -425,6 +427,22 @@ pub fn open_export(app: &mut App, playlists: Vec<i64>, tracks: Vec<i64>) {
 }
 
 // ------------------------------------------------------------------------------------ footer
+pub(crate) fn footer_operation(
+    ui: &Ui, area: Rect, description: &str, button: &str, id: &str, tooltips: bool,
+) -> bool {
+    let (description_area, action) = footer_layout::FooterLayout::with_action(area);
+    let inset = Rect::from_min_max(
+        pos2((description_area.min.x + 8.0).min(description_area.max.x), description_area.min.y),
+        description_area.max,
+    );
+    footer_layout::text(ui, inset, "footer_status", description, rb(11.5), TEXT.c(), Align2::LEFT_CENTER, tooltips);
+    if !action.is_positive() { return false; }
+    let stop = ui.interact(action, ui.id().with(id), Sense::click());
+    footer_layout::text(ui, action, id, button, rb(11.0), BLUE.c(), Align2::CENTER_CENTER, false);
+    let stop = if tooltips { stop.on_hover_text(button) } else { stop };
+    stop.clicked()
+}
+
 pub fn footer(app: &mut App, ui: &mut Ui) {
     let r = ui.max_rect();
     let p = ui.painter().clone();
@@ -434,6 +452,7 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
     // and their baseline 8 pt above the window's foot (0.169 pt per logo unit).
     crate::brand::paint_logo(ui, Rect::from_min_size(pos2(r.min.x + 9.66, r.max.y - 19.7), vec2(104.1, 14.0)), WHITE.c());
     // totals
+    let tooltips = app.prefs.tooltips;
     let device_label;
     let total = match &app.view {
         View::Device { root, .. } | View::DeviceHistory { root, .. } => {
@@ -444,32 +463,38 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         }
         _ => app.list_totals_label(),
     };
-    p.text(pos2(r.max.x - 34.5, r.center().y), Align2::RIGHT_CENTER, total, rb_bold(11.5), DIM.c());
-    // status / messages
-    let mid = Rect::from_min_max(pos2(r.min.x + 120.0, r.min.y + 3.0), pos2(r.max.x - 300.0, r.max.y - 3.0));
-    app.toasts.retain(|t| t.until > std::time::Instant::now());
+    let layout = footer_layout::FooterLayout::new(r);
+    footer_layout::text(ui, layout.total, "footer_total", total, rb_bold(11.5), DIM.c(), Align2::RIGHT_CENTER, tooltips);
+    // Status / messages. Keep the hover target and paint within the same lane.
+    let mid = layout.status;
+    let message = |ui: &Ui, area: Rect, text: &str, color: Color32| {
+        let inset = Rect::from_min_max(pos2((area.min.x + 8.0).min(area.max.x), area.min.y), area.max);
+        footer_layout::text(ui, inset, "footer_status", text, rb(11.5), color, Align2::LEFT_CENTER, tooltips);
+    };
+    let now = Instant::now();
+    app.toasts.retain(|t| t.until > now);
     if let Some(t) = app.toasts.last() {
         if t.error {
             p.rect_filled(mid, 0.0, CAUTION_BG);
-            p.text(pos2(mid.min.x + 8.0, mid.center().y), Align2::LEFT_CENTER, &t.text, rb(11.5), CAUTION_TX);
+            message(ui, mid, &t.text, CAUTION_TX);
         } else {
             let a = crate::ui_feel::toast_in(&t.text);
-            p.text(pos2(mid.min.x + 8.0, mid.center().y), Align2::LEFT_CENTER, &t.text, rb(11.5), crate::motion::fade(TEXT.c(), a));
+            message(ui, mid, &t.text, crate::motion::fade(TEXT.c(), a));
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-    } else if crate::ui_stem_export::footer(app, ui, &p, mid) {
+        // The toast animation schedules its own frames. Wake only when the
+        // visible notice expires, rather than polling static notices twice a second.
+        ui.ctx().request_repaint_after(footer_layout::toast_repaint(now, t.until));
+    } else if crate::ui_stem_export::footer(app, ui, mid) {
     } else if let Some(job) = &app.export_job {
         let (d, t, txt) = &job.last;
-        p.text(pos2(mid.min.x + 8.0, mid.center().y), Align2::LEFT_CENTER, format!("Exporting {}/{} · {}", d, t, txt), rb(11.5), TEXT.c());
+        message(ui, mid, &format!("Exporting {d}/{t} · {txt}"), TEXT.c());
     } else if app.analysis_total > 0 {
-        p.text(pos2(mid.min.x + 8.0, mid.center().y), Align2::LEFT_CENTER, format!("Analyzing… {} of {}", app.analysis_done, app.analysis_total), rb(11.5), TEXT.c());
-        let stop = ui.interact(Rect::from_min_size(pos2(mid.max.x - 120.0, mid.min.y), vec2(110.0, mid.height())), ui.id().with("stopan"), Sense::click());
-        p.text(pos2(mid.max.x - 64.0, mid.center().y), Align2::CENTER_CENTER, "Stop Analyzing", rb(11.0), BLUE.c());
-        if stop.clicked() {
+        if footer_operation(ui, mid, &format!("Analyzing… {} of {}", app.analysis_done, app.analysis_total),
+                            "Stop Analyzing", "stopan", tooltips) {
             app.pool.stop();
         }
     } else if app.importing.is_some() {
-        p.text(pos2(mid.min.x + 8.0, mid.center().y), Align2::LEFT_CENTER, format!("Importing… {}", app.import_count), rb(11.5), TEXT.c());
+        message(ui, mid, &format!("Importing… {}", app.import_count), TEXT.c());
     } else if let Some((id, _)) = app.stem.separating {
         let title = app.track(id).map(|t| t.display_title()).unwrap_or_default();
         let text = if app.stem.cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -477,16 +502,16 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         } else {
             format!("{} · {title}", app.stem.separation_status().unwrap_or_else(|| "Preparing stems".into()))
         };
-        p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, text, rb(11.5), TEXT.c());
+        message(ui, mid, &text, TEXT.c());
     } else if let Some((done, total)) = app.stem.downloading {
         let text = if total > 0 { format!("Downloading stem model · {:.0}%", 100.0 * done as f64 / total as f64) } else { "Downloading stem model…".to_owned() };
-        p.text(mid.left_center(), Align2::LEFT_CENTER, text, rb(11.5), TEXT.c());
+        message(ui, mid, &text, TEXT.c());
     } else if app.stem.reading_cache() {
-        p.text(mid.left_center(), Align2::LEFT_CENTER, "Reading cached stems…", rb(11.5), TEXT.c());
+        message(ui, mid, "Reading cached stems…", TEXT.c());
     } else if let Some(status) = app.dialogs.library_sync_review.as_ref().and_then(|review| review.status()) {
-        p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, status, rb(11.5), TEXT.c());
+        message(ui, mid, status, TEXT.c());
     } else if app.rb_job.is_some() {
-        p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, "Reading the AlphaTheta Rekordbox library…", rb(11.5), TEXT.c());
+        message(ui, mid, "Reading the AlphaTheta Rekordbox library…", TEXT.c());
     } else if mid.width() > 0.0 {
         let path = app.db.active_library_path();
         p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, "Active recordbox library", rb(11.5), DIM.c());
@@ -2567,7 +2592,6 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                             // then a double-click edits instead.)
                             c if crate::library_ext::editable(c) && was_sole && !cmd && !shift && !app.prefs.rb.inline_edit_dblclick => {
                                 app.ext.edit_pending = Some((id, c, now));
-                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(360));
                             }
                             _ => {}
                         }
@@ -2683,7 +2707,9 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
     // A single click on a selected row's cell becomes an edit once it was not a double-click.
     if let Some((id, c, t0)) = app.ext.edit_pending {
         let now = ui.input(|i| i.time);
-        if now - t0 > 0.33 {
+        if let Some(wait) = edit_timing::inline_edit_wait(t0, now) {
+            ui.ctx().request_repaint_after(wait);
+        } else {
             app.ext.edit_pending = None;
             if app.selected.len() == 1 && app.selected.contains(&id) && app.drag.is_none() {
                 if let Some(t) = app.track(id) {
@@ -2693,8 +2719,6 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
                     ui.ctx().request_repaint();
                 }
             }
-        } else {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
         }
     }
     // Keys of the list (not while a text field is being typed in): Esc ends a preview, Delete

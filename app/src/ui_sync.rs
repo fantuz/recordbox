@@ -14,6 +14,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+mod cue_guidance;
+
 const DETAIL_COLUMNS_MIN_WIDTH: f32 = 700.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -916,6 +918,15 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: 
         return;
     }
 
+    // This notice sits outside the horizontally scrolling table and appears
+    // only on pages showing a Cue timing block. It neither selects changes
+    // nor invokes the XML export on the reviewer's behalf.
+    if let Some(help) = page.rows().find_map(|index| {
+        let row = &plan.rows[index];
+        cue_guidance::blocked_row_help(row.field, row.reason.as_deref()?)
+    }) {
+        ui.add(egui::Label::new(help).selectable(true).wrap());
+    }
     let reset_scroll = page.shown.replace((page.index, page.size)) != Some((page.index, page.size));
     egui::ScrollArea::horizontal().id_salt("writeback_horizontal").auto_shrink(false).show(ui, |ui| {
         // Smaller windows can pan the entire table, including its column headings.

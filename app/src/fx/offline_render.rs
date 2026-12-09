@@ -472,3 +472,185 @@ fn routed_freeze_and_trans_retain_their_intentional_dry_reduction() {
         );
     }
 }
+
+#[derive(Serialize)]
+struct ReleaseEchoReport {
+    schema_version: u8,
+    processor: &'static str,
+    fixture: &'static str,
+    cases: Vec<ReleaseEchoMetrics>,
+}
+
+#[derive(Serialize)]
+struct ReleaseEchoMetrics {
+    sample_rate_hz: u32,
+    block_frames: usize,
+    press_frame: usize,
+    release_frame: usize,
+    period_frames: usize,
+    first_repeat_max_sample_step: f32,
+    second_repeat_max_sample_step: f32,
+    switch_off_max_sample_step: f32,
+    repeat_probe_left: [f32; 2],
+    prefix_dry_max_error: f32,
+    block_comparison_max_error: f32,
+}
+
+fn master_release_echo(
+    rate: u32,
+    block: usize,
+    input: &[f32],
+    press: usize,
+    off: usize,
+) -> Vec<f32> {
+    let shared = Mutex::new(None);
+    let mut rack = lock_prepared_at(
+        &shared,
+        [UnitParams::new(), UnitParams::new()],
+        [false; 4],
+        [PadSet::NONE; 4],
+        true,
+        false,
+        rate,
+    );
+    assert_eq!(rack.limited_capacity(), None);
+    rack.enabled = true;
+    rack.master_bpm = 120.0;
+    let mut out = input.to_vec();
+    for (start, end, command) in [
+        (0, press, None),
+        (press, off, Some((1, 0.25))),
+        (off, out.len() / 2, None),
+    ] {
+        rack.master_release = command;
+        // Split at button boundaries so both partitions get the same event timeline.
+        for chunk in out[start * 2..end * 2].chunks_mut(block * 2) {
+            rack.process(super::MASTER, chunk, rate);
+        }
+    }
+    out
+}
+
+#[test]
+fn fx_render_master_release_echo_seams() {
+    let mut report = ReleaseEchoReport {
+        schema_version: 1,
+        processor: "performance_master_release_echo",
+        fixture: "stereo_capture_ramp_with_hard_loop_edge",
+        cases: Vec::new(),
+    };
+    let dir = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR").map(std::path::PathBuf::from);
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for rate in RATES {
+        let period = rate as usize / 8; // 1/4 beat at 120 BPM
+        let press = period + 37; // explicitly off callback-block alignment
+        let off = press + 3 * period + period / 4;
+        let input: Vec<_> = (0..off + period)
+            .flat_map(|i| {
+                let left = if i < press {
+                    0.1875
+                } else if i < press + period {
+                    // A ramp from +0.25 to -0.25: an unspliced wrap would make a large step.
+                    0.25 - 0.5 * (i - press) as f32 / (period - 1) as f32
+                } else {
+                    0.0
+                };
+                [left, -0.5 * left]
+            })
+            .collect();
+        let [a, b] = BLOCKS.map(|block| master_release_echo(rate, block, &input, press, off));
+        let max_error = |x: &[f32], y: &[f32]| {
+            x.iter()
+                .zip(y)
+                .map(|(&a, &b)| (a - b).abs())
+                .fold(0.0_f32, f32::max)
+        };
+        let partition_error = max_error(&a, &b);
+        assert_eq!(
+            partition_error, 0.0,
+            "{rate}: Release Echo depends on block size"
+        );
+        for (block, output) in BLOCKS.into_iter().zip([&a, &b]) {
+            let label = (rate, block);
+            assert!(output.iter().all(|v| v.is_finite()), "{label:?}: nonfinite");
+            let dry_error = max_error(&input[..press * 2], &output[..press * 2]);
+            assert_eq!(dry_error, 0.0, "{label:?}: pre-press dry changed");
+            let first_capture_end = (press + period) * 2;
+            assert!(
+                max_error(
+                    &input[press * 2..first_capture_end],
+                    &output[press * 2..first_capture_end]
+                ) < 1e-7,
+                "{label:?}: capture changed before its first repeat"
+            );
+            let max_step = |frame: usize| {
+                let n = rate as usize / 250; // 4 ms covers the entire splice
+                let lo = (frame - 1) * 2;
+                let hi = (frame + n) * 2;
+                max_error(&output[lo..hi - 2], &output[lo + 2..hi])
+            };
+            let first_repeat_max_sample_step = max_step(press + period);
+            let second_repeat_max_sample_step = max_step(press + 2 * period);
+            let switch_off_max_sample_step = max_step(off);
+            assert!(
+                output[(off - 1) * 2].abs() > 0.04,
+                "{label:?}: switch-off fixture must still have meaningful wet signal"
+            );
+            // 0.012 is generous for the worst (48 kHz) slew, but far below the
+            // fixture's immediate hard-wrap step (>= 0.29) at either repeat.
+            for step in [
+                first_repeat_max_sample_step,
+                second_repeat_max_sample_step,
+                switch_off_max_sample_step,
+            ] {
+                assert!(step < 0.012, "{label:?}: echo seam step {step}");
+            }
+            let source_at = press + period / 4;
+            let repeat_probe_left = [1, 2].map(|turn| output[(source_at + turn * period) * 2]);
+            for (i, &v) in repeat_probe_left.iter().enumerate() {
+                let expected = input[source_at * 2] * 0.7_f32.powi((i + 1) as i32);
+                assert_eq!(
+                    v.to_bits(),
+                    expected.to_bits(),
+                    "{label:?}: repeat timing/level"
+                );
+            }
+            assert!(
+                output[(off + rate as usize / 250) * 2..]
+                    .iter()
+                    .all(|&v| v == 0.0),
+                "{label:?}: output did not return to the dry path after OFF"
+            );
+            report.cases.push(ReleaseEchoMetrics {
+                sample_rate_hz: rate,
+                block_frames: block,
+                press_frame: press,
+                release_frame: off,
+                period_frames: period,
+                first_repeat_max_sample_step,
+                second_repeat_max_sample_step,
+                switch_off_max_sample_step,
+                repeat_probe_left,
+                prefix_dry_max_error: dry_error,
+                block_comparison_max_error: partition_error,
+            });
+        }
+        if rate == 48_000 {
+            if let Some(dir) = &dir {
+                write_wav(
+                    &dir.join("master-release-echo-48000-64-seams.wav"),
+                    rate,
+                    &a,
+                )
+                .unwrap();
+            }
+        }
+    }
+    if let Some(dir) = dir {
+        let mut file = tempfile::NamedTempFile::new_in(&dir).unwrap();
+        serde_json::to_writer_pretty(file.as_file_mut(), &report).unwrap();
+        file.persist(dir.join("fx-release-render-v1.json")).unwrap();
+    }
+}

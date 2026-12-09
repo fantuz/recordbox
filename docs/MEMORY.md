@@ -25,8 +25,10 @@ Across the rack’s 12 possible Beat FX unit/channel combinations, four pad path
 master and MERGE FX, persistent sample-buffer growth above 48 kHz is capped at 192 MiB.
 This is incremental, not the entire rack size: the 48 kHz baseline and its selected cores
 also remain in the budget. Channels and optional cores that cannot fit the remaining
-high-rate budget keep their ordinary 48 kHz-sized storage, so their longest taps can
-still shorten on faster devices rather than using unbounded memory. At device-rate
+high-rate budget can keep smaller storage, so their longest taps can
+still shorten on faster devices rather than using unbounded memory. In FX Preferences,
+the capacity notice shows the requested and prepared sizes for the same most-limited
+path. They're reported in rate-equivalent Hz, not as changes to your audio device. At device-rate
 changes a new rack is prepared before replacing the old one, which can briefly retain
 both; failed reservations keep the old rack or the baseline fallback active. The rack
 does not pin its pages in RAM. The above is not a single process-wide budget and

@@ -343,7 +343,7 @@ impl FourEcho {
         if self.fbk.is_empty() || line.len() < self.len * 8 {
             return [0.0; 2];
         }
-        let j = j % self.cap;
+        let j = if j < self.cap { j } else { j % self.cap };
         let mut out = [0.0f32; 2];
         for i in 0..4 {
             let g = self.ig[i].next();
@@ -354,8 +354,9 @@ impl FourEcho {
             let d = self.delay[i];
             let k = d as usize;
             let t = d - k as f32;
-            let at = |n: usize| (self.w + self.len - n) % self.len;
-            let (a, b) = (at(k), at(k + 1));
+            // Both offsets are at most len - 1 (setup caps the primary tap at len - 2).
+            let a = if self.w >= k { self.w - k } else { self.len - (k - self.w) };
+            let b = if a == 0 { self.len - 1 } else { a - 1 };
             let read = |frame, channel| {
                 if frame < self.valid { line[(base + frame) * 2 + channel] } else { 0.0 }
             };
@@ -369,7 +370,8 @@ impl FourEcho {
                 out[c] += y;
             }
         }
-        self.w = (self.w + 1) % self.len;
+        self.w += 1;
+        if self.w == self.len { self.w = 0; }
         self.valid = (self.valid + 1).min(self.len);
         out
     }
@@ -490,6 +492,32 @@ mod tests {
                     }
                     assert_eq!(lazy_line, eager_line);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn four_echo_conditional_wrap_matches_modulo_reference() {
+        for len in [2_usize, 17, 31, 129] {
+            let mut next = FourEcho::new(len, 64);
+            let step = len.saturating_sub(2) as f32;
+            next.delay = [0.0, step / 7.0, step / 3.0, step];
+            let mut line: Vec<_> = (0..len * 8).map(|i| (i % 73) as f32 / 100.0).collect();
+            next.valid = len;
+            for j in 0..(3 * len) {
+                let mut expected = [0.0; 2];
+                for i in 0..4 {
+                    let d = next.delay[i];
+                    let k = d as usize;
+                    let a = (i * len + (next.w + len - k) % len) * 2;
+                    let b = (i * len + (next.w + len - k - 1) % len) * 2;
+                    for c in 0..2 {
+                        expected[c] += (line[a + c] + (line[b + c] - line[a + c]) * (d - k as f32))
+                            * 0.70795;
+                    }
+                }
+                let got = next.next(&mut line, [0.075, -0.125], j);
+                assert_eq!(got.map(f32::to_bits), expected.map(f32::to_bits), "{len}/{j}");
             }
         }
     }

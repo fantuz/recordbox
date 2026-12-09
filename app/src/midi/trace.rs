@@ -3,12 +3,13 @@ use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const FILE_LIMIT: u64 = 5 * 1024 * 1024;
 const CAPACITY: usize = 1024;
+const UI_BACKLOG_FIRST_BAND: usize = 128;
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 
 enum Entry {
@@ -21,6 +22,7 @@ struct Trace {
     tx: Sender<Entry>,
     dropped: Arc<AtomicU64>,
     active: Arc<AtomicBool>,
+    ui_backlog_band: AtomicUsize,
 }
 
 static TRACE: OnceLock<Option<Trace>> = OnceLock::new();
@@ -68,6 +70,14 @@ pub(super) fn record(line: impl FnOnce() -> String) {
     }
 }
 
+/// Sample once before a UI drain. No queue inspection occurs unless the
+/// existing MIDI trace is on. A sample can miss peaks between UI frames.
+pub(super) fn observe_ui_backlog(depth: impl FnOnce() -> usize) {
+    if let Some(Some(trace)) = TRACE.get() {
+        trace.observe_ui_backlog(depth);
+    }
+}
+
 /// Drain the last packets on normal exit, within a fixed time if the filesystem stalls.
 pub(crate) fn finish() {
     if let Some(Some(trace)) = TRACE.get() {
@@ -76,6 +86,30 @@ pub(crate) fn finish() {
 }
 
 impl Trace {
+    fn observe_ui_backlog(&self, depth: impl FnOnce() -> usize) {
+        if !self.active.load(Relaxed) {
+            return;
+        }
+        let queued = depth();
+        if queued < UI_BACKLOG_FIRST_BAND {
+            return;
+        }
+        // Report only new doubling bands, not every drain under sustained load.
+        // The UI thread is the only caller, so no compare-and-swap is needed.
+        let band = 1usize << (usize::BITS - 1 - queued.leading_zeros());
+        if band <= self.ui_backlog_band.load(Relaxed) || self.tx.is_full() {
+            return;
+        }
+        if self.tx.try_send(Entry::Line(
+            SystemTime::now(),
+            format!("UI backlog: observed {queued} queued MIDI events at drain start (new band {band}+)")
+        )).is_ok() {
+            self.ui_backlog_band.store(band, Relaxed);
+        }
+        // A busy trace writer does not consume this band. A later UI drain
+        // can report another sample in that band once the sink has room.
+    }
+
     fn finish(&self) {
         if !self.active.swap(false, Relaxed) {
             return;
@@ -108,6 +142,7 @@ fn start(path: PathBuf) -> io::Result<Trace> {
         tx,
         dropped,
         active,
+        ui_backlog_band: AtomicUsize::new(0),
     })
 }
 
@@ -175,6 +210,38 @@ fn write_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backlog_samples_report_only_new_bands_and_retry_when_trace_is_full() {
+        let (tx, rx) = bounded(1);
+        let trace = Trace {
+            path: PathBuf::new(),
+            tx,
+            dropped: Arc::new(AtomicU64::new(0)),
+            active: Arc::new(AtomicBool::new(true)),
+            ui_backlog_band: AtomicUsize::new(0),
+        };
+        trace.observe_ui_backlog(|| 127);
+        assert!(rx.is_empty());
+        trace.observe_ui_backlog(|| 190);
+        // This next sample has a new band but the writer has one older line waiting.
+        trace.observe_ui_backlog(|| 257);
+        match rx.try_recv().unwrap() {
+            Entry::Line(_, line) => assert!(line.contains("190 queued") && line.contains("128+")),
+            _ => panic!("expected backlog sample"),
+        }
+        trace.observe_ui_backlog(|| 219);
+        assert!(rx.is_empty(), "not every large drain needs a line");
+        trace.observe_ui_backlog(|| 260);
+        match rx.try_recv().unwrap() {
+            Entry::Line(_, line) => assert!(line.contains("260 queued") && line.contains("256+")),
+            _ => panic!("expected a once-retried backlog band"),
+        }
+        trace.observe_ui_backlog(|| 250);
+        assert!(rx.is_empty());
+        trace.active.store(false, Relaxed);
+        trace.observe_ui_backlog(|| panic!("disabled tracing must not sample the queue"));
+    }
 
     #[test]
     fn normal_exit_writes_queued_feedback_before_returning() {

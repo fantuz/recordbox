@@ -868,10 +868,9 @@ impl SmoothF {
     }
 }
 
-/// rekordbox's `SmoothShiftInteger` (setValue 0x10297d58c, processSamples 0x10297d6d8,
-/// setShiftingTime 0x10297d210): an integer that moves one step toward its target every
-/// `per` = (int)(ms x 0.001 x fs) frames. A new value equal to the current one while it is still
-/// moving elsewhere is ignored, as in rekordbox.
+/// Moves an integer parameter one step toward its target every `per` frames.
+/// Asking for the current value interrupts a pending glide instead of leaving
+/// the old target active.
 #[derive(Clone, Copy)]
 pub struct ShiftInt {
     pub cur: i32,

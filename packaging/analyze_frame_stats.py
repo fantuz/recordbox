@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass
+import json
 import math
 from pathlib import Path
 import sys
@@ -101,7 +102,10 @@ def collect(stream, *, gap_spacing=None, long_gap_ms=40.0):
                     last_gap = None
                 if current.interval > long_gap_ms:
                     if last_gap is not None:
-                        gap_spacing[group].append((current.time - last_gap) * 1000.0)
+                        spacing_ms = (current.time - last_gap) * 1000.0
+                        if not math.isfinite(spacing_ms):
+                            raise ValueError(f"CSV line {reader.line_num}: gap spacing overflows milliseconds")
+                        gap_spacing[group].append(spacing_ms)
                     last_gap = current.time
         else:
             last_gap = None
@@ -153,6 +157,58 @@ def print_gap_spacing(gap_spacing, long_gap_ms, output):
               f"{min(spacings):.2f}/{p50:.2f}/{p95:.2f}/{largest:.2f} ms", file=output)
 
 
+def comparison_rows(before, after, long_gap_ms, min_rows):
+    for group in sorted(before.keys() | after.keys()):
+        a, b = before.get(group, ()), after.get(group, ())
+        row = {"baseline_intervals": len(a), "candidate_intervals": len(b)}
+        if not a or not b:
+            row["status"] = "unmatched"
+        elif min(len(a), len(b)) < min_rows:
+            row["status"] = "insufficient_samples"
+        else:
+            old_p95, new_p95 = percentiles(a)[1], percentiles(b)[1]
+            old_gaps = sum(v > long_gap_ms for v in a) / len(a)
+            new_gaps = sum(v > long_gap_ms for v in b) / len(b)
+            row.update(status="matched", baseline_p95_ms=old_p95, candidate_p95_ms=new_p95,
+                       p95_delta_ms=new_p95 - old_p95, baseline_long_gap_share=old_gaps,
+                       candidate_long_gap_share=new_gaps, long_gap_delta_percentage_points=100 * (new_gaps - old_gaps))
+        yield group, row
+
+
+def json_report(candidate, baseline, spacing, long_gap_ms, min_rows):
+    def key(group):
+        performance, fps, pointer = group
+        return {"mode": "performance" if performance else "standard", "redraw_fps": fps or None,
+                "pointer_activity": pointer}
+
+    def describe(result):
+        groups, excluded = result
+        rows = []
+        for group, values in sorted(groups.items()):
+            p50, p95, p99, largest = percentiles(values)
+            rows.append({**key(group), "intervals": len(values), "p50_ms": p50, "p95_ms": p95,
+                         "p99_ms": p99, "max_ms": largest, "long_gaps": sum(v > long_gap_ms for v in values)})
+        return {"excluded": dict(sorted(excluded.items())), "groups": rows}
+
+    report = {"schema_version": 1, "measurement": "app_update_interval_ms",
+              "pointer_activity_is_observational": True, "long_gap_threshold_ms": long_gap_ms,
+              "candidate": describe(candidate)}
+    if baseline is not None:
+        report["baseline"] = describe(baseline)
+        report["minimum_group_intervals"] = min_rows
+        report["comparison"] = [
+            {**key(group), **metrics}
+            for group, metrics in comparison_rows(baseline[0], candidate[0], long_gap_ms, min_rows)
+        ]
+    if spacing is not None:
+        report["gap_spacing"] = []
+        for group, values in sorted(spacing.items()):
+            p50, p95, _, largest = percentiles(values)
+            report["gap_spacing"].append({**key(group), "spacings": len(values), "min_ms": min(values),
+                                          "p50_ms": p50, "p95_ms": p95, "max_ms": largest})
+    return report
+
+
 def print_comparison(baseline, candidate, long_gap_ms, min_rows, output):
     before, before_excluded = baseline
     after, after_excluded = candidate
@@ -163,23 +219,20 @@ def print_comparison(baseline, candidate, long_gap_ms, min_rows, output):
     print(f"Excluded baseline: {exclusions_line(before_excluded)}", file=output)
     print(f"Excluded candidate: {exclusions_line(after_excluded)}", file=output)
     matched = False
-    for group in sorted(before.keys() | after.keys()):
-        a, b = before.get(group, ()), after.get(group, ())
+    for group, row in comparison_rows(before, after, long_gap_ms, min_rows):
         label = group_name(group)
-        if not a or not b:
-            print(f"{label}: unmatched (baseline n={len(a)}, candidate n={len(b)})", file=output)
-        elif min(len(a), len(b)) < min_rows:
-            print(f"{label}: insufficient samples (baseline n={len(a)}, candidate n={len(b)}, "
+        old_n, new_n = row["baseline_intervals"], row["candidate_intervals"]
+        if row["status"] == "unmatched":
+            print(f"{label}: unmatched (baseline n={old_n}, candidate n={new_n})", file=output)
+        elif row["status"] == "insufficient_samples":
+            print(f"{label}: insufficient samples (baseline n={old_n}, candidate n={new_n}, "
                   f"need {min_rows} each)", file=output)
         else:
             matched = True
-            old_p95, new_p95 = percentiles(a)[1], percentiles(b)[1]
-            old_gaps = sum(v > long_gap_ms for v in a) / len(a)
-            new_gaps = sum(v > long_gap_ms for v in b) / len(b)
-            print(f"{label}: n={len(a)}->{len(b)}; p95 {old_p95:.2f}->{new_p95:.2f} ms "
-                  f"({new_p95 - old_p95:+.2f} ms); >{long_gap_ms:g} ms: "
-                  f"{old_gaps:.1%}->{new_gaps:.1%} ({100 * (new_gaps - old_gaps):+.1f} pp)",
-                  file=output)
+            print(f"{label}: n={old_n}->{new_n}; p95 {row['baseline_p95_ms']:.2f}->{row['candidate_p95_ms']:.2f} ms "
+                  f"({row['p95_delta_ms']:+.2f} ms); >{long_gap_ms:g} ms: "
+                  f"{row['baseline_long_gap_share']:.1%}->{row['candidate_long_gap_share']:.1%} "
+                  f"({row['long_gap_delta_percentage_points']:+.1f} pp)", file=output)
     if not matched:
         print("No comparable groups met the sample minimum.", file=output)
 
@@ -191,12 +244,14 @@ def main(argv=None):
     parser.add_argument("--baseline", type=Path, help="compare against a second capture without pooling different conditions")
     parser.add_argument("--min-group-rows", type=int, default=120, help="minimum intervals per comparison group in both captures")
     parser.add_argument("--gap-spacing", action="store_true", help="report recurrence of long gaps in the candidate capture")
+    parser.add_argument("--json", action="store_true", help="print a versioned aggregate JSON report")
     args = parser.parse_args(argv)
     if not math.isfinite(args.long_gap_ms) or args.long_gap_ms <= 0:
         parser.error("--long-gap-ms must be finite and positive")
     if not 1 <= args.min_group_rows <= MAX_ROWS:
         parser.error(f"--min-group-rows must be in 1..{MAX_ROWS}")
     spacing = defaultdict(list) if args.gap_spacing else None
+    baseline = None
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as stream:
             groups, excluded = collect(stream, gap_spacing=spacing, long_gap_ms=args.long_gap_ms)
@@ -205,7 +260,11 @@ def main(argv=None):
                 baseline = collect(stream)
     except (OSError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
-    if args.baseline:
+    if args.json:
+        print(json.dumps(json_report((groups, excluded), baseline, spacing, args.long_gap_ms, args.min_group_rows),
+                         indent=2, allow_nan=False))
+        return
+    if baseline is not None:
         print_comparison(baseline, (groups, excluded), args.long_gap_ms, args.min_group_rows, sys.stdout)
     else:
         print_report(groups, excluded, args.long_gap_ms, sys.stdout)

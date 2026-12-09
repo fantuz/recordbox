@@ -52,7 +52,7 @@ For the downloadable Mac ZIP, see the [checksum and first-launch instructions](M
 
 ## Homebrew on macOS
 
-The fork’s tap builds the tagged Rust source on the Mac where you install it. Install the Xcode Command Line Tools and Homebrew before building the app.
+The tap offers two installation routes: the **binary cask** installs the prebuilt GitHub app, and the **source formula** builds the tagged Rust source on your Mac. Only the source formula needs the Xcode Command Line Tools. For cask installation and upgrades, see the [README](../README.md#homebrew-on-macos).
 
 ```sh
 brew tap fantuz/recordbox https://github.com/fantuz/recordbox
@@ -69,7 +69,7 @@ The installed app uses macOS system libraries. The formula signs it ad hoc after
 
 The recordbox formula pins both the release tag and the full merge commit. Projects that pin only a version, such as OneTagger, can prepare their formula at the version bump. For recordbox, the release identifies the final commit after merge. Once published, the Homebrew workflow checks the tag, release notes and source `VERSION`, then tests the formula update on Apple Silicon and Intel. It advances the tap by that exact tested commit if the default branch still has the same parent. Users can then run `brew update` and `brew upgrade fantuz/recordbox/recordbox`. [Homebrew formula](../Formula/recordbox.rb) · [Native install checks](../.github/workflows/homebrew.yml)
 
-To replay after an interrupted run, select **Actions → Pin Homebrew to the published release → Run workflow** on `main`. A matching pin finishes immediately. The workflow records the release, candidate and result in its job summary. A newer release or a default-branch change gets a fresh reconciliation. If repository protection blocks the update, the summary links to the tested, formula-only change for normal pull-request review. [Publication workflow](../.github/workflows/homebrew-pin.yml)
+To replay after an interrupted run, select **Actions → Pin Homebrew to the published release → Run workflow** on `main`. A matching pin finishes immediately. The workflow records the release, candidate and result in its job summary. A newer release or a default-branch change gets a fresh reconciliation. If repository protection blocks the update, the summary links to the tested tap change for normal pull-request review. [Publication workflow](../.github/workflows/homebrew-pin.yml)
 
 ## Distributing a macOS app to DJs
 
@@ -86,8 +86,9 @@ and a secure timestamp, then submit it to Apple using `notarytool`. After
 Apple accepts it, staple the ticket to the app, validate it, and package that
 exact app for download. Generate the release hashes from the final archive
 and test a fresh browser download on a Mac with Gatekeeper enabled. This
-route distributes directly from GitHub. A Homebrew **cask** could then
-install the same prebuilt app. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
+route would distribute the notarized app from GitHub and through the existing
+Homebrew **cask**. The cask already installs the published prebuilt app; it does
+not change its signature or add notarization. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew cask documentation](https://docs.brew.sh/Cask-Cookbook)
 
 The release process seals the finished macOS bundle with an ad-hoc signature
 and verifies it after extraction. Release notes report the verified executable's
