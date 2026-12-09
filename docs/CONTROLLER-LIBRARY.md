@@ -1,6 +1,6 @@
 # Built-in controller library
 
-The source manifest lists 91 entries (80 device profiles and 11 templates), separate from the hand-made profiles below.
+The source manifest lists 92 entries (81 device profiles and 11 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -36,6 +36,8 @@ DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagree
 See [FLX2, XDJ-AZ and T10 qualification](studies/FLX2-XDJ-AZ-T10.md) for USB maps and hardware checks.
 
 See [CDJ USB MIDI profiles](CDJ-MIDI.md) for the separately authored player maps and limits.
+
+See [Pioneer DJM-750](DJM-750-MIDI.md) for mixer setup, the original-model map and its limits.
 
 **Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
 keyboards, phone apps). They are never chosen automatically, because their port names
@@ -176,3 +178,4 @@ hand-made profiles with Mixxx's mappings for the same models
 | VCI-400 | VCI-400, Vestax VCI-400 | Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider | GPL-2.0-or-later |
 | Wireless DJ App | template (applied by hand) | Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman | GPL-2.0-or-later |
 | Yaeltex MiniMixxx | Yaeltex MiniMixxx | Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams | GPL-2.0-or-later |
+| DJM-750 | DJM-750, Pioneer DJM-750, Pioneer DJ DJM-750, DJM-750 MIDI, Pioneer DJM-750 MIDI | Recordbox, from Pioneer DJM-750 operating instructions DRI1125A | MIT |

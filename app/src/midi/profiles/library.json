@@ -1093,6 +1093,21 @@
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams",
       "tip": "Connect the Yaeltex MiniMixxx by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+    },
+    {
+      "model": "DJM-750",
+      "labels": [
+        "DJM-750",
+        "Pioneer DJM-750",
+        "Pioneer DJ DJM-750",
+        "DJM-750 MIDI",
+        "Pioneer DJM-750 MIDI"
+      ],
+      "file": "authored/DJM-750.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJM-750 operating instructions DRI1125A",
+      "tip": "Original DJM-750, not MK2. Use USB, MIDI ON, channel 1 and MIDI BT = TRG for cue buttons. Select four-deck Performance. Keep audio output separate from the mapped hardware strips to avoid applying controls twice. USB audio and physical control direction are not hardware-verified."
     }
   ]
 }

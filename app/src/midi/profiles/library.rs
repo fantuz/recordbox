@@ -839,4 +839,13 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         licence: "GPL-2.0-or-later",
         template: false,
     },
+    LibraryProfile {
+        model: "DJM-750",
+        labels: &["DJM-750", "Pioneer DJM-750", "Pioneer DJ DJM-750", "DJM-750 MIDI", "Pioneer DJM-750 MIDI"],
+        data: ProfileData::Authored(include_bytes!("authored/DJM-750.csv")),
+        tip: "Original DJM-750, not MK2. Use USB, MIDI ON, channel 1 and MIDI BT = TRG for cue buttons. Select four-deck Performance. Keep audio output separate from the mapped hardware strips to avoid applying controls twice. USB audio and physical control direction are not hardware-verified.",
+        source: "Recordbox, from Pioneer DJM-750 operating instructions DRI1125A",
+        licence: "MIT",
+        template: false,
+    },
 ];
