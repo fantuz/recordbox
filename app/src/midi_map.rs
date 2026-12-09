@@ -1783,6 +1783,113 @@ mod tests {
     }
 
     #[test]
+    fn djm_family_maps_each_model_and_never_claims_secondary_or_unrelated_ports() {
+        use crate::midi_csv::trial_profile;
+
+        for (model, aliases) in [
+            ("DJM-750", &["DJM-750-K", "DJM-750-S"][..]),
+            ("DJM-750MK2", &["DJM-750 MK2"][..]),
+            ("DJM-850", &["DJM-850-W", "DJM-850-K", "DJM-850-S"][..]),
+            ("DJM-900NXS", &["DJM-900nexus", "DJM-900NXS-M", "DJM-900NXS-W"][..]),
+            ("DJM-900NXS2", &["DJM-900nexus2", "DJM-900 NXS2"][..]),
+            ("DJM-250MK2", &["DJM-250 MK2"][..]),
+            ("DJM-450", &[][..]),
+        ] {
+            let profile = trial_profile(model).unwrap();
+            assert_eq!(profile.model(), model);
+            for port in [format!("MIDIIN (Pioneer {model})"), format!("Pioneer DJ {model}:{model} MIDI 1 32:0")] {
+                assert_eq!(trial_profile(&port), Some(profile), "{port}");
+            }
+            for &alias in aliases {
+                assert_eq!(trial_profile(alias), Some(profile), "{alias}");
+            }
+            for port in [format!("MIDIIN2 ({model})"), format!("MIDIOUT ({model})"), format!("{model}:{model} MIDI 1 32:1")] {
+                assert_eq!(trial_profile(&port), None, "{port}");
+            }
+        }
+        for unknown in ["DJM-250", "DJM-350", "DJM-450MK2", "DJM-750MK3", "DJM-900SRT", "DJM-900NXS20", "DJM-A9", "DJM-V10-LF"] {
+            assert_eq!(trial_profile(unknown), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn djm_family_replays_each_mixer_table_without_matching_source_selector_notes() {
+        use crate::midi::{mapped_input_acts, registry};
+        use crate::midi_csv::trial_profile;
+
+        for (model, strips, master_cue, expected_inputs) in [
+            ("DJM-750MK2", 4, true, 33),
+            ("DJM-850", 4, true, 33),
+            ("DJM-900NXS", 4, true, 33),
+            ("DJM-900NXS2", 4, true, 33),
+            ("DJM-250MK2", 2, false, 16),
+            ("DJM-450", 2, true, 17),
+        ] {
+            let profile = trial_profile(model).unwrap();
+            let csv = CsvFile::parse(profile.csv()).unwrap();
+            assert!(csv.rows().all(|row| mapped_input_acts(model, row)), "{model}");
+            let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
+            map.tag_inputs(|name| registry().tag(name));
+            assert_eq!(map.rejected, 0, "{model}");
+            assert_eq!(map.live_inputs().count(), expected_inputs, "{model}");
+            assert!(map.outputs.is_empty(), "{model}");
+
+            let mut send = |cc, value, action, deck| {
+                let event = map.handle(&[0xb0, cc, value], 1.0)
+                    .unwrap_or_else(|| panic!("{model}: unmapped CC {cc:02X}"));
+                let tag = registry().tag(action);
+                assert_ne!(tag, 0, "{action}");
+                assert_eq!((event.tag, event.deck), (tag, deck), "{model}: CC {cc:02X}");
+                event.val
+            };
+            for (deck, cc) in [
+                (1, [0x01, 0x02, 0x03, 0x04, 0x11, 0x46, 0x41]),
+                (2, [0x06, 0x07, 0x08, 0x09, 0x12, 0x47, 0x42]),
+                (3, [0x0c, 0x0e, 0x0f, 0x15, 0x13, 0x48, 0x43]),
+                (4, [0x50, 0x51, 0x5c, 0x52, 0x14, 0x49, 0x44]),
+            ].into_iter().take(strips) {
+                for (number, action) in cc.into_iter().zip(["Gain", "EQHigh", "EQMid", "EQLow", "ChannelFader"]) {
+                    assert_eq!(send(number, 0, action, deck).unit(), Some(0.0));
+                    assert_eq!(send(number, 127, action, deck).unit(), Some(1.0));
+                }
+                for value in [127, 0, 127, 0] {
+                    assert_eq!(send(cc[5], value, "HeadphoneCue", deck), Val::On(value != 0, value));
+                }
+                if strips == 4 {
+                    assert_eq!(send(cc[6], 0, "CrossfaderAssign", deck).unit(), Some(0.0));
+                    let mid = send(cc[6], 64, "CrossfaderAssign", deck).unit().unwrap();
+                    assert!((0.25..0.75).contains(&mid));
+                    assert_eq!(send(cc[6], 127, "CrossfaderAssign", deck).unit(), Some(1.0));
+                }
+            }
+            for (cc, action) in [(0x0b, "CrossFader"), (0x18, "MasterLevel"), (0x1a, "HeadphonesVolume"), (0x1b, "HeadphonesMix")] {
+                assert_eq!(send(cc, 0, action, 0).unit(), Some(0.0));
+                assert_eq!(send(cc, 127, action, 0).unit(), Some(1.0));
+            }
+            if master_cue {
+                assert_eq!(send(0x4a, 127, "MasterCue", 0), Val::On(true, 127));
+                assert_eq!(send(0x4a, 0, "MasterCue", 0), Val::On(false, 0));
+            } else {
+                assert!(map.handle(&[0xb0, 0x4a, 127], 2.0).is_none());
+            }
+            if strips == 2 {
+                for cc in [0x13, 0x14, 0x41, 0x42, 0x48, 0x49] {
+                    assert!(map.handle(&[0xb0, cc, 127], 2.0).is_none(), "{model}: CC {cc:02X}");
+                }
+            }
+            for note in [0x35, 0x46, 0x47, 0x48, 0x49, 0x4a] {
+                assert!(map.handle(&[0x90, note, 127], 2.0).is_none(), "{model}: note {note:02X}");
+            }
+            for msg in [[0xb1, 0x46, 127], [0xb0, 0x72, 127], [0xb0, 0x73, 127]] {
+                assert!(map.handle(&msg, 2.0).is_none(), "{model}: {msg:02x?}");
+            }
+            for status in [0xf8, 0xfa, 0xfc] {
+                assert!(map.handle(&[status], 2.0).is_none(), "{model}: {status:02X}");
+            }
+        }
+    }
+
+    #[test]
     fn cdj_profiles_replay_model_specific_input_without_channel_aliases() {
         use crate::midi::{Act, mapped_input_acts, registry};
         use crate::midi_csv::{Opts, trial_profile};

@@ -1,7 +1,9 @@
 # Pioneer DJM-750 USB MIDI
 
 This built-in profile is for the original four-channel DJM-750, not the
-DJM-750MK2. It maps the physical mixer controls to Recordbox's software
+DJM-750MK2. The original black DJM-750-K and silver DJM-750-S use this
+profile; the MK2 uses its own [DJM series profile](DJM-MIDI.md). It maps
+the physical mixer controls to Recordbox's software
 mixer; the two mixers otherwise work independently.
 
 1. Connect the mixer's USB port. Set **USER SETUP → MIDI CH** to **1** and

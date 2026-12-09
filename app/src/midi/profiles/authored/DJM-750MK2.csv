@@ -1,0 +1,17 @@
+@file,1,DJM-750MK2
+# SPDX-License-Identifier: MIT
+# Recordbox-authored USB MIDI map, based on Pioneer DJM-750MK2 List of MIDI Messages v1.00: https://www.music-center-shop.fr/pdf_mcf_sono/pioneer_pdfsono/pioneer_djm750k_mk2_midi_uk.pdf
+# MIDI channel 1; set Trigger for cue buttons. Input-only; no MIDI output rows.
+# Software mixer controls only. Hardware DSP and audio routes are not changed.
+Gain,Trim,KnobSlider,,B001,B006,B00C,B050,,,,,,,
+EQHigh,High EQ,KnobSlider,,B002,B007,B00E,B051,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B003,B008,B00F,B05C,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B004,B009,B015,B052,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B011,B012,B013,B014,,,,,,Fast;,
+CrossfaderAssign,Crossfader assignment,KnobSlider,,B041,B042,B043,B044,,,,,,,
+HeadphoneCue,Channel cue,Button,,B046,B047,B048,B049,,,,,,,
+CrossFader,Crossfader,KnobSlider,B00B,,,,,,,,,,Fast;,
+MasterLevel,Master level,KnobSlider,B018,,,,,,,,,,,
+MasterCue,Master cue,Button,B04A,,,,,,,,,,,
+HeadphonesVolume,Headphones level,KnobSlider,B01A,,,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,B01B,,,,,,,,,,,

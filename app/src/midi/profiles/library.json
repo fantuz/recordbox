@@ -1101,7 +1101,11 @@
         "Pioneer DJM-750",
         "Pioneer DJ DJM-750",
         "DJM-750 MIDI",
-        "Pioneer DJM-750 MIDI"
+        "Pioneer DJM-750 MIDI",
+        "DJM-750-K",
+        "DJM-750-S",
+        "Pioneer DJM-750-K",
+        "Pioneer DJM-750-S"
       ],
       "file": "authored/DJM-750.csv",
       "origin": "authored",
@@ -1118,6 +1122,102 @@
       "source": "Recordbox layout based on Korg SQ-1 MIDI Implementation and SQ-1 FAQ",
       "tip": "USB MIDI input only. Set lane A to channel 1 (B is 2), use the SQ-1 internal clock, and tune steps to MIDI notes 48–55. Lane A triggers sampler slots 1–8, lane B 9–16. Use SLOT 16 for both lanes; no MIDI clock sync.",
       "template": true
+    },
+    {
+      "model": "DJM-750MK2",
+      "labels": [
+        "DJM-750MK2",
+        "Pioneer DJM-750MK2",
+        "Pioneer DJ DJM-750MK2",
+        "DJM-750MK2 MIDI",
+        "DJM-750 MK2"
+      ],
+      "file": "authored/DJM-750MK2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJM-750MK2 List of MIDI Messages v1.00",
+      "tip": "USB, MIDI channel 1 and MIDI BUTTON TYPE = TRIGGER. This is the MK2, not the original DJM-750. Software mixer only; use a separate audio output to avoid applying both mixers’ controls."
+    },
+    {
+      "model": "DJM-850",
+      "labels": [
+        "DJM-850",
+        "Pioneer DJM-850",
+        "Pioneer DJ DJM-850",
+        "DJM-850 MIDI",
+        "DJM-850-K",
+        "DJM-850-S",
+        "DJM-850-W"
+      ],
+      "file": "authored/DJM-850.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJM-850 Operating Instructions, MIDI Messages (pp. 22–23)",
+      "tip": "USB and MIDI ON, channel 1, MIDI BT = TRG (Trigger). The K/S/W finishes share the DJM-850 mapping. Software mixer only; use a separate audio output to avoid applying both mixers’ controls."
+    },
+    {
+      "model": "DJM-900NXS",
+      "labels": [
+        "DJM-900NXS",
+        "Pioneer DJM-900NXS",
+        "Pioneer DJ DJM-900NXS",
+        "DJM-900NXS MIDI",
+        "DJM-900nexus",
+        "Pioneer DJM-900nexus",
+        "DJM-900NXS-M",
+        "DJM-900NXS-W"
+      ],
+      "file": "authored/DJM-900NXS.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJM-900NXS Operating Instructions, MIDI Messages (pp. 21–22)",
+      "tip": "USB and MIDI ON, channel 1, Trigger for cue buttons. This is the original nexus, not NXS2 or SRT. Software mixer only; use a separate audio output to avoid applying both mixers’ controls."
+    },
+    {
+      "model": "DJM-900NXS2",
+      "labels": [
+        "DJM-900NXS2",
+        "Pioneer DJM-900NXS2",
+        "Pioneer DJ DJM-900NXS2",
+        "DJM-900NXS2 MIDI",
+        "DJM-900 NXS2",
+        "DJM-900nexus2",
+        "Pioneer DJM-900nexus2"
+      ],
+      "file": "authored/DJM-900NXS2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJM-900NXS2 List of MIDI Messages v1.00",
+      "tip": "Computer USB port, MIDI ON, channel 1 and BUTTON TYPE = TRIGGER. Source-select notes and LINK CUE are not mapped. Software mixer only; use a separate audio output to avoid applying both mixers’ controls."
+    },
+    {
+      "model": "DJM-250MK2",
+      "labels": [
+        "DJM-250MK2",
+        "Pioneer DJM-250MK2",
+        "Pioneer DJ DJM-250MK2",
+        "DJM-250MK2 MIDI",
+        "DJM-250 MK2"
+      ],
+      "file": "authored/DJM-250MK2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJM-250MK2 List of MIDI Messages v1.00",
+      "tip": "USB, MIDI channel 1 and MIDI BUTTON TYPE = TRIGGER. This two-channel mixer has no separate Master CUE button. Software mixer only; use a separate audio output to avoid applying both mixers’ controls."
+    },
+    {
+      "model": "DJM-450",
+      "labels": [
+        "DJM-450",
+        "Pioneer DJM-450",
+        "Pioneer DJ DJM-450",
+        "DJM-450 MIDI"
+      ],
+      "file": "authored/DJM-450.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJM-450 List of MIDI Messages v1.00",
+      "tip": "USB, MIDI channel 1 and MIDI BUTTON TYPE = TRIGGER. Select a two-deck layout. Software mixer only; use a separate audio output to avoid applying both mixers’ controls."
     }
   ]
 }

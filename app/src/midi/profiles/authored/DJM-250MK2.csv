@@ -1,0 +1,15 @@
+@file,1,DJM-250MK2
+# SPDX-License-Identifier: MIT
+# Recordbox-authored USB MIDI map, based on Pioneer DJM-250MK2 List of MIDI Messages v1.00: https://www.recordcase.de/media/pdf/a8/f9/de/Pioneer-DJM-250-MK2-Addendum-EN.pdf
+# MIDI channel 1; set Trigger for cue buttons. Input-only; no MIDI output rows.
+# Software mixer controls only. Hardware DSP and audio routes are not changed.
+Gain,Trim,KnobSlider,,B001,B006,,,,,,,,,
+EQHigh,High EQ,KnobSlider,,B002,B007,,,,,,,,Fast;,
+EQMid,Mid EQ,KnobSlider,,B003,B008,,,,,,,,Fast;,
+EQLow,Low EQ,KnobSlider,,B004,B009,,,,,,,,Fast;,
+ChannelFader,Channel fader,KnobSlider,,B011,B012,,,,,,,,Fast;,
+HeadphoneCue,Channel cue,Button,,B046,B047,,,,,,,,,
+CrossFader,Crossfader,KnobSlider,B00B,,,,,,,,,,Fast;,
+MasterLevel,Master level,KnobSlider,B018,,,,,,,,,,,
+HeadphonesVolume,Headphones level,KnobSlider,B01A,,,,,,,,,,,
+HeadphonesMix,Headphones mix,KnobSlider,B01B,,,,,,,,,,,
