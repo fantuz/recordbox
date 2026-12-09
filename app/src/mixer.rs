@@ -193,9 +193,15 @@ impl Eq3 {
     /// if they moved. `frames`: the block's length, for the speed of the move.
     pub fn prepare(&mut self, rate: u32, knobs: [f32; 3], frames: usize) {
         // A full sweep of a knob takes about 20 ms.
+        // An invalid controller/state value must not poison the smoothed knob
+        // (and its filter coefficients) for every later track.
+        let rate = rate.max(1);
         let step = (frames as f32 / (0.02 * rate as f32)).min(1.0);
         for (c, k) in self.cur.iter_mut().zip(knobs) {
-            *c += (k - *c).clamp(-step, step);
+            if !c.is_finite() { *c = 0.5; }
+            if k.is_finite() {
+                *c += (k.clamp(0.0, 1.0) - *c).clamp(-step, step);
+            }
         }
         if self.made != (self.cur, rate) || self.made_nxs != self.nxs {
             self.made = (self.cur, rate);
@@ -225,6 +231,24 @@ impl Eq3 {
         let x = self.bands[1].run(ch, x);
         self.bands[2].run(ch, x)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state() {
+    let mut eq = Eq3::new();
+    let mut clean = Eq3::new();
+    eq.prepare(48_000, [0.3, f32::NAN, 0.6], 1_024);
+    clean.prepare(48_000, [0.3, 0.5, 0.6], 1_024);
+    for i in 0..128 {
+        let x = (i as f32 * 0.03125).sin();
+        assert_eq!(eq.run(0, x), clean.run(0, x));
+        assert_eq!(eq.run(1, -x), clean.run(1, -x));
+    }
+    eq.cur[1] = f32::INFINITY;
+    eq.prepare(48_000, [0.3, 0.8, 0.6], 1_024);
+    assert_eq!(eq.cur, [0.3, 0.8, 0.6]);
+    assert!(eq.run(0, 0.4).is_finite());
 }
 
 /// The master peak limiter, as rekordbox's `Limitter`: stereo-linked, sample by sample, no

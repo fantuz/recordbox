@@ -153,6 +153,10 @@ pub fn decode_until(path: &str, cancelled: impl Fn() -> bool) -> Result<Decoded>
     decode_with_timeline(path, mp3_timeline(), cancelled)
 }
 
+pub(crate) fn decode_for_deck(path: &str, reserved_bytes: usize, cancelled: impl Fn() -> bool) -> Result<Decoded> {
+    decode_with_budget(path, mp3_timeline(), cancelled, DecodeLimit::Deck(reserved_bytes))
+}
+
 fn decode_with_timeline(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() -> bool) -> Result<Decoded> {
     decode_with_budget(path, timeline, cancelled, DecodeLimit::Whole)
 }
@@ -188,6 +192,7 @@ fn oversized_track_packet_is_rejected_before_reserving_pcm() {
 #[derive(Clone, Copy)]
 enum DecodeLimit {
     Whole,
+    Deck(usize),
     Prefix(usize),
     Optional(usize),
     Analysis(u64),
@@ -197,11 +202,13 @@ enum DecodeLimit {
 pub(crate) const WHOLE_PCM_BYTES: usize = 1024 * 1024 * 1024;
 const WHOLE_PCM_FRAMES: usize = WHOLE_PCM_BYTES / (2 * std::mem::size_of::<f32>());
 const WHOLE_PCM_LIMIT_ERROR: &str = "Track exceeds the 1 GiB decoded PCM limit; split it into shorter files before loading";
+const DECK_PCM_LIMIT_ERROR: &str = "This track exceeds the PCM memory currently available for deck loading. Free memory or finish another deck load, then try again.";
 
 impl DecodeLimit {
     fn frames(self, sr: u32, trim: usize) -> usize {
         match self {
             Self::Whole => WHOLE_PCM_FRAMES,
+            Self::Deck(bytes) => (bytes / (2 * std::mem::size_of::<f32>())).min(WHOLE_PCM_FRAMES),
             Self::Prefix(seconds) | Self::Optional(seconds) => {
                 // 256 MiB stereo PCM, even for unusually high source sample rates.
                 seconds.saturating_mul(sr as usize).min(32 * 1024 * 1024) + trim
@@ -222,6 +229,8 @@ impl DecodeLimit {
                 Self::Analysis(_) => return Err(crate::analysis::AnalysisMemoryLimit.into()),
                 Self::Prefix(_) => {}
                 Self::Whole => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
+                Self::Deck(bytes) if bytes >= WHOLE_PCM_BYTES => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
+                Self::Deck(_) => anyhow::bail!(DECK_PCM_LIMIT_ERROR),
                 Self::Optional(_) => anyhow::bail!("audio exceeds the optional decode limit"),
             }
         }
@@ -244,13 +253,14 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     // Save the background worker from decoding up to the cap for fixed-width
     // files whose payload is already known to exceed it. Tags and container
     // duration estimates are deliberately not used to reject a deck load.
-    if matches!(limit, DecodeLimit::Whole) {
+    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck(_)) {
         let exact_frames = match aiff {
             Some(bounds) => Some(bounds.frames as u64),
             None => wav_bounds::frame_count(&mut file)?,
         };
-        if exact_frames.is_some_and(|frames| frames > WHOLE_PCM_FRAMES as u64) {
-            anyhow::bail!(WHOLE_PCM_LIMIT_ERROR);
+        let allowed = limit.frames(0, 0);
+        if exact_frames.is_some_and(|frames| frames > allowed as u64) {
+            anyhow::bail!(if allowed == WHOLE_PCM_FRAMES { WHOLE_PCM_LIMIT_ERROR } else { DECK_PCM_LIMIT_ERROR });
         }
     }
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -277,6 +287,9 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
         .clone();
     let track_id = track.id;
     let mut sr = track.codec_params.sample_rate.unwrap_or(44100);
+    if matches!(limit, DecodeLimit::Deck(_)) && lead > limit.frames(sr, 0) {
+        anyhow::bail!(DECK_PCM_LIMIT_ERROR);
+    }
     let mut out = vec![0.0; lead * 2];
     let declared_frames = aiff.map(|b| b.frames as u64).or(track.codec_params.n_frames);
     let time_base = track.codec_params.time_base;
@@ -758,6 +771,7 @@ pub struct Player {
     stream: Option<cpal::Stream>,
     output_enabled: bool,
     buffer_load: Arc<CallbackTiming>,
+    output_diagnostics: OutputDiagnostics,
     requested_buffer_frames: Option<u32>,
     idle_since: Option<std::time::Instant>,
     parked: bool,
@@ -773,6 +787,7 @@ struct CallbackTiming {
     frame_bounds: AtomicU64,
     peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
+    driver_xruns: AtomicU64,
     /// What this stream's callback last saw of each deck's transport.
     decks: DeckActivity,
 }
@@ -1010,6 +1025,51 @@ impl CallbackTiming {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OutputObservation {
+    bounds: Option<(u32, u32)>,
+    over_budget: u64,
+    xruns: u64,
+}
+
+#[derive(Default)]
+struct OutputDiagnostics {
+    last: Option<(std::time::Instant, OutputObservation)>,
+}
+
+impl OutputDiagnostics {
+    fn observe(&mut self, now: std::time::Instant, observation: OutputObservation) -> bool {
+        if self.last.is_none() && observation.bounds.is_none() && observation.xruns == 0 {
+            return false;
+        }
+        if self.last.is_some_and(|(prior, old)| {
+            old == observation || now.saturating_duration_since(prior) < std::time::Duration::from_secs(10)
+        }) {
+            return false;
+        }
+        self.last = Some((now, observation));
+        true
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn output_health_reports_first_frames_and_coalesces_xruns() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let mut diagnostics = OutputDiagnostics::default();
+    let waiting = OutputObservation { bounds: None, over_budget: 0, xruns: 0 };
+    assert!(!diagnostics.observe(now, waiting));
+    let started = OutputObservation { bounds: Some((256, 256)), ..waiting };
+    assert!(diagnostics.observe(now, started));
+    assert!(!diagnostics.observe(now + Duration::from_secs(11), started));
+    let xrun = OutputObservation { bounds: Some((128, 256)), over_budget: 2, xruns: 7 };
+    assert!(!diagnostics.observe(now + Duration::from_secs(1), xrun));
+    assert!(diagnostics.observe(now + Duration::from_secs(10), xrun));
+    assert!(!diagnostics.observe(now + Duration::from_secs(20), xrun));
+    assert!(OutputDiagnostics::default().observe(now, xrun));
+}
+
 pub(crate) struct OutputTiming {
     pub(crate) sample_rate_hz: u32,
     pub(crate) requested_frames: Option<u32>,
@@ -1132,14 +1192,14 @@ fn startup_with_a_saved_device_defers_opening_until_the_selected_route_is_resolv
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn parked_named_device_queues_a_nonblocking_route_reopen() {
+fn parked_output_queues_a_nonblocking_route_reopen() {
     use std::sync::atomic::Ordering::Acquire;
     let mut player = Player::with_device(Some("a selected route, not system default"), true);
     player.lost.store(false, std::sync::atomic::Ordering::Relaxed);
     player.invalidated.store(false, std::sync::atomic::Ordering::Relaxed);
     player.parked = true;
     player.decks[1].lock().playing = true;
-    assert_eq!(player.service_output(false, true, Some("same named route")).unwrap(), Some(std::time::Duration::ZERO));
+    assert_eq!(player.service_output(false, true), Some(std::time::Duration::ZERO));
     assert!(player.stream.is_none());
     assert!(!player.parked);
     assert!(player.lost.load(Acquire));
@@ -1164,7 +1224,7 @@ impl Player {
         // needs to be stopped, so preference recovery may start silently.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
-        let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
+        let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
         if !deferred {
             if let Err(e) = player.switch_device(device) {
                 player.error = Some(e.to_string());
@@ -1229,6 +1289,7 @@ impl Player {
             Arc::clone(&buffer_load),
         )?;
         self.buffer_load = buffer_load;
+        self.output_diagnostics = OutputDiagnostics::default();
         self.requested_buffer_frames = requested_buffer_frames;
         self.lost = lost;
         self.invalidated = invalidated;
@@ -1338,34 +1399,30 @@ impl Player {
     /// Linux ALSA plugins can keep servicing a silent stream after the decks stop.
     /// Keep a short cue/resume window before actually releasing the device.
     #[cfg(target_os = "linux")]
-    pub fn service_output(&mut self, keep_ready: bool, running: bool, device: Option<&str>) -> Result<Option<std::time::Duration>> {
+    pub fn service_output(&mut self, keep_ready: bool, running: bool) -> Option<std::time::Duration> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         use std::time::{Duration, Instant};
-        if !self.output_enabled || self.lost.load(std::sync::atomic::Ordering::Acquire) { return Ok(None); }
+        if !self.output_enabled || self.lost.load(Acquire) { return None; }
         if keep_ready || running {
             self.idle_since = None;
             if self.parked || (running && self.stream.is_none()) {
-                // A parked release is not consent to route the set through speakers or HDMI.
-                // If its interface disappeared, use the existing named-device recovery path.
+                // Both named and system-default routes go through the bounded,
+                // off-thread finder. The app resolves only the configured route.
                 self.parked = false;
-                if device.is_some() {
-                    // Resume a named route through the bounded, off-thread
-                    // finder. Keep transport pending unless that route fails.
-                    self.invalidated.store(true, std::sync::atomic::Ordering::Relaxed);
-                    self.lost.store(true, std::sync::atomic::Ordering::Release);
-                    return Ok(Some(Duration::ZERO));
-                }
-                self.switch_device(None)?;
+                self.invalidated.store(true, Relaxed);
+                self.lost.store(true, Release);
+                return Some(Duration::ZERO);
             }
-            return Ok(None);
+            return None;
         }
-        if self.stream.is_none() { return Ok(None); }
+        self.stream.as_ref()?;
         let since = self.idle_since.get_or_insert_with(Instant::now);
         let remaining = Duration::from_secs(2).saturating_sub(since.elapsed());
-        if !remaining.is_zero() { return Ok(Some(remaining)); }
+        if !remaining.is_zero() { return Some(remaining); }
         self.stream = None;
         self.parked = true;
-        HP_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
-        Ok(None)
+        HP_ACTIVE.store(false, Relaxed);
+        None
     }
 
     /// Elapsed time in the most recent output callback as a percentage of its buffer period.
@@ -1377,6 +1434,26 @@ impl Player {
     pub fn buffer_load_history(&self) -> (f32, u64) {
         use std::sync::atomic::Ordering::Relaxed;
         (f32::from_bits(self.buffer_load.peak.load(Relaxed)), self.buffer_load.over_budget.load(Relaxed))
+    }
+
+    /// Hand off aggregate diagnostics from UI context; the callback only updates atomics.
+    pub(crate) fn report_output_diagnostics(&mut self, now: std::time::Instant) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.stream.is_none() { return; }
+        let observed = OutputObservation {
+            bounds: self.buffer_load.frame_bounds(),
+            over_budget: self.buffer_load.over_budget.load(Relaxed),
+            xruns: self.buffer_load.driver_xruns.load(Relaxed),
+        };
+        if self.output_diagnostics.observe(now, observed) {
+            let bounds = observed.bounds.map_or_else(|| "not yet observed".to_owned(), |(lo, hi)| {
+                if lo == hi { lo.to_string() } else { format!("{lo}–{hi}") }
+            });
+            crate::applog::try_info(format!(
+                "Audio output timing · delivered frames {bounds} · driver XRUNs {} · over-budget callbacks {}",
+                observed.xruns, observed.over_budget,
+            ));
+        }
     }
 
     pub(crate) fn output_timing(&self) -> Option<OutputTiming> {
@@ -1393,7 +1470,7 @@ impl Player {
 
     /// Start a resolved device. Recovery passes only the real selected route.
     fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>)> {
-        use cpal::traits::StreamTrait;
+        use cpal::traits::{DeviceTrait, StreamTrait};
         // Sample rate, buffer size and output channel pair from Preferences > Audio.
         let (cfg, config, first_ch) = crate::prefs_ext::stream_config(&dev)?;
         let requested_buffer_frames = match config.buffer_size {
@@ -1403,6 +1480,7 @@ impl Player {
         let rate = cfg.sample_rate();
         let channels = cfg.channels() as usize;
         let activity = Arc::clone(&buffer_load);
+        let errors = Arc::clone(&buffer_load);
         let record_time = move |start: std::time::Instant, samples: usize| {
             buffer_load.record(start.elapsed(), samples / channels, rate);
         };
@@ -1427,9 +1505,8 @@ impl Player {
             }
         };
         let on_error = move |e: cpal::Error| match e.kind() {
-            // CPAL 0.18 reports every underrun; printing each one from the audio thread under
-            // load would only add to the next.
-            cpal::ErrorKind::Xrun => {}
+            // Keep only the count here: formatting or printing under load can induce more overruns.
+            cpal::ErrorKind::Xrun => { errors.driver_xruns.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
             cpal::ErrorKind::DeviceNotAvailable => {
                 lost.store(true, std::sync::atomic::Ordering::Release);
             }
@@ -1445,8 +1522,9 @@ impl Player {
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
         crate::applog::info(format!(
-            "audio output opened: {} · {rate} Hz · {channels} ch · first channel {first_ch} · buffer {}",
+            "audio output opened: {} · {} · {rate} Hz · {channels} ch · first channel {first_ch} · buffer {}",
             device_label(&dev).unwrap_or_default(),
+            dev.id().ok().map_or("unknown host", |id| id.host().name()),
             requested_buffer_frames.map_or_else(|| "default".to_string(), |frames| format!("{frames} frames")),
         ));
         HP_ACTIVE.store(phones.is_some(), std::sync::atomic::Ordering::Relaxed);
@@ -2963,23 +3041,36 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     // A change of type fades the old one out and the new one in, 3.3 ms each (`EqIso`); the
     // DJM-900NXS type follows its knobs in filter steps (deck.rs).
     let want_strip = s.strip;
+    let eq_pos = s.eq_pos.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 });
+    let eq_gain = s.eq_gain.map(|v| if v.is_finite() { v } else { 1.0 });
+    // Repair the persistent mix state at block boundaries; valid gains take the
+    // same per-sample ramp. Do not feed a bad control packet into it.
+    for state in [&mut s.dsp.trim, &mut s.dsp.ch_fader, &mut s.dsp.fader] {
+        if !state.is_finite() { *state = 1.0; }
+    }
+    for gain in &mut s.dsp.eq.g {
+        if !gain.is_finite() { *gain = 1.0; }
+    }
+    let trim = if s.trim.is_finite() { s.trim } else { s.dsp.trim };
+    let ch_fader = if s.ch_fader.is_finite() { s.ch_fader } else { s.dsp.ch_fader };
+    let fader = if s.fader.is_finite() { s.fader } else { s.dsp.fader };
     let mut strip = s.dk.eqsw.begin(want_strip, rate);
     let mut eq_on = s.eq_on || strip == 2;
     if eq_on {
         s.dsp.eq.prepare(rate);
     }
     let eq_knobs = if strip == 3 {
-        s.dk.nxs.advance(s.eq_pos, n_out, rate)
+        s.dk.nxs.advance(eq_pos, n_out, rate)
     } else {
         s.dk.nxs.ready = false;
-        s.eq_pos
+        eq_pos
     };
     if strip == 1 || strip == 3 {
         s.dsp.eq3.nxs = strip == 3;
         s.dsp.eq3.prepare(rate, eq_knobs, n_out);
     }
     let iso_of = |strip: u8, pos: [f32; 3], gain: [f32; 3]| if strip == 2 { [stem_iso_gain(pos[0]), stem_iso_gain(pos[1]), stem_iso_gain(pos[2])] } else { gain };
-    let mut iso_gain = iso_of(strip, s.eq_pos, s.eq_gain);
+    let mut iso_gain = iso_of(strip, eq_pos, eq_gain);
     let mut peak = [0.0f32; 2];
     let cfx_on = strip != 0;
     // Stored Color FX kind 4 is the live deck PITCH choice. Its renderer is
@@ -3300,7 +3391,7 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
             r = d.eq.run(1, r);
         }
         if strip != 0 {
-            d.trim += (s.trim - d.trim) * fader_k;
+            d.trim += (trim - d.trim) * fader_k;
             l *= d.trim;
             r *= d.trim;
             if strip == 1 || strip == 3 {
@@ -3317,9 +3408,9 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
                 d.eq3 = crate::mixer::Eq3::new();
                 d.eq3.nxs = strip == 3;
                 s.dk.nxs.ready = false;
-                let k = if strip == 3 { s.dk.nxs.advance(s.eq_pos, 0, rate) } else { s.eq_pos };
+                let k = if strip == 3 { s.dk.nxs.advance(eq_pos, 0, rate) } else { eq_pos };
                 d.eq3.prepare(rate, k, n_out);
-                iso_gain = iso_of(strip, s.eq_pos, s.eq_gain);
+                iso_gain = iso_of(strip, eq_pos, eq_gain);
             }
             l *= eg;
             r *= eg;
@@ -3342,11 +3433,11 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
         }
         // ACT. CENSR: the effect inside a censored region (pad_audio.rs).
         s.pads.sound(p, &mut l, &mut r, rate);
-        d.ch_fader += (s.ch_fader - d.ch_fader) * fader_k;
+        d.ch_fader += (ch_fader - d.ch_fader) * fader_k;
         let xf = if route_on {
             d.xfade.next() * d.assign.next()
         } else {
-            d.fader += (s.fader - d.fader) * fader_k;
+            d.fader += (fader - d.fader) * fader_k;
             d.fader
         };
         // The safety gate is immediate even when an ordinary track level is ramping.
@@ -3696,7 +3787,7 @@ mod deck_mix_tests {
         assert!(player.buffer_load_percent().is_none());
         player.switch_device(None).unwrap();
         #[cfg(target_os = "linux")]
-        assert!(player.service_output(true, true, None).unwrap().is_none());
+        assert!(player.service_output(true, true).is_none());
         assert!(player.stream.is_none());
         assert!(player.buffer_load_percent().is_none());
         assert!(player.output_timing().is_none());
@@ -4503,17 +4594,19 @@ mod smooth_tests {
             raw_frames: 44100 * 4, damaged: 0, truncated: false });
         player.decks[1].lock().audio = Some(audio.clone());
         player.decks[1].lock().pos = 4410.0;
-        let keep = player.service_output(false, false, None).unwrap().unwrap();
+        let keep = player.service_output(false, false).unwrap();
         assert!(keep > Duration::ZERO);
         player.idle_since = Some(Instant::now() - Duration::from_secs(3));
-        player.service_output(false, false, None).unwrap();
+        assert!(player.service_output(false, false).is_none());
         assert!(player.parked && player.stream.is_none());
         assert_eq!(player.decks[1].lock().pos, 4410.0);
         player.decks[1].lock().playing = true;
         let running = player.transport_running();
         assert!(running);
-        player.service_output(false, running, None).unwrap();
-        assert!(player.stream.is_some() && !player.parked);
+        assert_eq!(player.service_output(false, running), Some(Duration::ZERO));
+        assert!(player.stream.is_none() && !player.parked);
+        player.open_resolved_output(Player::recovery_device(None).unwrap()).unwrap();
+        assert!(player.stream.is_some());
         let until = Instant::now() + Duration::from_secs(3);
         while player.decks[1].lock().pos == 4410.0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
@@ -4527,7 +4620,7 @@ mod smooth_tests {
         assert!(player.transport_running());
         player.decks[1].lock().search = 0.0;
         player.idle_since = Some(Instant::now() - Duration::from_secs(3));
-        player.service_output(true, false, None).unwrap();
+        assert!(player.service_output(true, false).is_none());
         assert!(player.stream.is_some() && !player.parked);
     }
 

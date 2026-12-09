@@ -3513,6 +3513,7 @@ impl App {
         }
         use audio_output_probe::Outcome;
         let now = Instant::now();
+        self.player.report_output_diagnostics(now);
         if !self.player.lost.load(Acquire) {
             self.audio_retry = None;
             // Free terminated workers without allowing a late result to replace a live stream.
@@ -4756,21 +4757,8 @@ impl App {
                 edit.main.playing || edit.any_pal_playing()
             };
             let keep_ready = self.performance() || crate::sampler::SAMPLER.lock().is_some() || editor_playing || self.rec.recording();
-            match self.player.service_output(keep_ready, running, self.prefs.audio_device.as_deref()) {
-                Ok(Some(delay)) => ctx.request_repaint_after_secs(delay.as_secs_f32() + ctx.input(|i| i.predicted_dt)),
-                Err(error) => {
-                    self.player.error = Some(error.to_string());
-                    self.player.lost.store(true, std::sync::atomic::Ordering::Relaxed);
-                    for deck in &self.player.decks {
-                        let mut s = deck.lock();
-                        s.playing = false;
-                        s.search = 0.0;
-                    }
-                    self.pool.set_playback_active(false);
-                    ctx.request_repaint();
-                    return (false, None);
-                }
-                Ok(None) => {}
+            if let Some(delay) = self.player.service_output(keep_ready, running) {
+                ctx.request_repaint_after_secs(delay.as_secs_f32() + ctx.input(|i| i.predicted_dt));
             }
         }
         self.pool.set_playback_active(running);

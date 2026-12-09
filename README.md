@@ -69,6 +69,19 @@ The macOS downloads currently ship without Developer ID signing or Apple notariz
 | Windows on Arm | Run `recordbox.exe` from the extracted ARM64 ZIP. | The ARM64 ZIP uses the CPU. An x64 ZIP started on an Arm PC points you to this one. |
 | Linux x64 | Run `./recordbox` from the extracted tarball. | The Linux x64 tarball uses Vulkan alongside the CPU where a Vulkan GPU is present, and the CPU otherwise. The CUDA 12 tarball uses compatible NVIDIA GPUs. [CUDA setup](docs/CUDA12.md) · [Vulkan setup](docs/VULKAN.md) · [Help benchmark STEMS](docs/STEMS-BENCHMARKS.md) |
 
+### Linux first launch (including Xubuntu)
+
+Use the **standard Linux x64 TAR.GZ** first unless you know you need the NVIDIA CUDA build. In the extracted directory, open a terminal and run:
+
+```sh
+./recordbox --linux-runtime-check
+./recordbox
+```
+
+The first command checks linked libraries and reports when no desktop session is visible. It does not open your library or test the GPU, audio device or file chooser. Keep the entire extracted directory together and run the top-level launcher, not `bin/recordbox`. If Linux reports a missing runtime or GLIBC version, compare the message with the linked requirements in `runtime-manifest.json` and the [Linux runtime notes](docs/BUILD-AND-PACKAGING.md#package-a-build). Do not copy a system library from another distribution to get around a GLIBC mismatch.
+
+If the Downloads table offers a Debian package for your version, verify its checksum and install the downloaded file with `sudo apt install ./Recordbox-<version>-linux-amd64.deb` (replace `<version>`). If no Debian package is published, the TAR.GZ is the portable download. For a launch report, include the archive name, Xubuntu version, desktop session type and the exact first error from the terminal, with personal paths removed.
+
 On Linux, `./recordbox --disable-load` disables deck loading for the session. Use `./recordbox --disable-play` to browse and load tracks with audio playback and previews disabled. [Playback and analysis guide](docs/PLAYBACK-PERFORMANCE.md)
 
 ### App log
@@ -141,7 +154,7 @@ Desktop sync reads the original audio files without modifying them. Use the sync
   Resize the review window and its columns for long paths. Choose 20, 50 or 100 changes per page. Review can include eligible changes selected on several pages. Hide blocked rows to focus on eligible edits. A blocked ANLZ sidecar shows the native registration fields that need attention. The local grid stays in recordbox.
   Close AlphaTheta Rekordbox and its agent before applying changes. Each write-back preview starts with **Keep a recovery backup** checked. You can clear it for that operation. The final review shows the destination, the selected changes and whether a recovery copy will be kept. For newly created or retimed cues, use collection XML export. [Supported edits, limits and recovery](docs/LIBRARY-SYNC.md) · [ANLZ import compatibility](docs/ANLZ-IMPORT-INTEGRITY.md)
 
-For **USB export**, use **Device Sync Manager**. It writes the classic Device Library catalog, music and analysis files to the selected drive.
+For **USB export**, use **Device Sync Manager**. It writes the classic Device Library catalog, music and analysis files to the selected drive. Select tracks or a playlist in the collection and choose **Export to USB Device…**, or drag that selection onto a writable device in the sidebar. If the drive is mounted but missing from Devices, right-click **Devices → Add a folder as a device…** and choose its root, not the PIONEER directory itself. Wait for export to finish before ejecting; on Windows and Linux, eject through the operating system.
 On a drive with both catalogs, recordbox updates the classic library. To inspect OneLibrary playlists, right-click the device and choose **Inspect OneLibrary playlists…**. The optional reader can compare the two catalogs’ track order. Use AlphaTheta Rekordbox to update OneLibrary. [Reader setup](docs/USB-COMPATIBILITY.md#inspect-onelibrary-playlists)
 Check the player model and firmware when choosing a format. [USB formats and player compatibility](docs/USB-COMPATIBILITY.md)
 

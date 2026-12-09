@@ -1396,6 +1396,14 @@ fn windows_path_spellings(path: &str) -> Vec<String> {
         return Vec::new();
     }
     let tail = &drive[2..];
+    // Apply the same conservative exclusions as the UNC path and Cleanup audit.
+    // An exact stored spelling still wins; never generate aliases for dot segments,
+    // missing file names, extra separators or NTFS alternate data streams.
+    if tail[1..].split(['/', '\\']).any(|p| {
+        p.is_empty() || matches!(p, "." | "..") || p.contains(['?', ':', '\0'])
+    }) {
+        return Vec::new();
+    }
     let forward = tail.replace('\\', "/");
     let backward = tail.replace('/', "\\");
     let letter = drive.as_bytes()[0];
@@ -1721,6 +1729,26 @@ mod schema_tests {
         assert!(db.track_by_path_for_platform("c:/Music/À%20Mix.mp3", true).is_err());
         assert_eq!(db.track(legacy_id).unwrap().path, legacy);
         assert_eq!(db.track(native_id).unwrap().path, native);
+        Ok(())
+    }
+
+    #[test]
+    fn windows_drive_paths_with_special_components_are_exact_only() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        for (stored, alias) in [
+            ("C:/Music/../sound.wav", r"c:\Music\..\sound.wav"),
+            ("C:/Music/./sound.wav", r"c:\Music\.\sound.wav"),
+            ("C:/Music//sound.wav", r"c:\Music\\sound.wav"),
+            ("C:/Music/sound.wav:cover", r"c:\Music\sound.wav:cover"),
+            ("C:/Music/", r"c:\Music\"),
+            ("C:/Music/wha?t.wav", r"c:\Music\wha?t.wav"),
+        ] {
+            let id = db.insert_track_for_platform(&Track { path: stored.into(), ..Default::default() }, false)?;
+            assert!(windows_path_spellings(stored).is_empty(), "{stored}");
+            assert!(windows_path_spellings(alias).is_empty(), "{alias}");
+            assert_eq!(db.track_by_path_for_platform(stored, true)?, Some(id));
+            assert_eq!(db.track_by_path_for_platform(alias, true)?, None);
+        }
         Ok(())
     }
 

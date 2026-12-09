@@ -1027,7 +1027,7 @@ struct PendingParam {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
-    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, capture_at: Option<crate::groove::capture::Edge> },
+    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, transport_origin: Option<TransportOrigin>, capture_at: Option<crate::groove::capture::Edge> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
     /// A device came or went.
@@ -1044,6 +1044,22 @@ fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: imp
         Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
         | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
     )).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
+}
+
+pub struct TransportOrigin {
+    device: std::sync::Weak<Device>,
+    epoch: u64,
+}
+
+impl TransportOrigin {
+    fn capture(device: &Arc<Device>) -> Self {
+        Self { device: Arc::downgrade(device), epoch: device.input_epoch.load(Relaxed) }
+    }
+
+    fn current(&self) -> bool {
+        self.device.upgrade().is_some_and(|dev|
+            dev.alive.load(Relaxed) && self.epoch == dev.input_epoch.load(Relaxed))
+    }
 }
 
 fn deferred_transport_expired(expires: Option<Instant>, now: Instant) -> bool {
@@ -1678,6 +1694,7 @@ pub struct Hub {
     pub devices: Mutex<Vec<Arc<Device>>>,
     pub decks: [Arc<Mutex<PlayState>>; 4],
     pub snap: Mutex<Snapshot>,
+    // One latest update per physical UI parameter; chronological by sequence.
     // A worker holds this from its engine write through recording the pending value.
     // The UI holds it through publishing one deck. Both take the deck lock second.
     overlay: Mutex<VecDeque<PendingParam>>,
@@ -2190,7 +2207,7 @@ impl Hub {
         self.deliver(route, dev, ev);
     }
 
-    fn deliver(&self, route: &mut Routing, dev: &Arc<Device>, ev: Event) {
+    fn deliver(&self, route: &mut Routing, dev: &Arc<Device>, mut ev: Event) {
         let seq = self.seq.fetch_add(1, Relaxed);
         let func = registry().get(ev.tag);
         let done = ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq));
@@ -2198,16 +2215,23 @@ impl Hub {
             let name = registry().get(ev.tag).map(|f| f.name.as_str()).unwrap_or("unknown");
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
         });
-        // A jog tick or touch that changed the engine has no UI-side action. Keep
+        // An engine-only jog, touch or master-level update has no UI-side action. Keep
         // a coalesced wake for paused playheads, without allocating and queueing
         // thousands of no-op control messages while a window is hidden.
-        if done && func.is_some_and(|f| matches!(f.act, Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch)) {
+        if done && func.is_some_and(|f| matches!(f.act, Act::Jog(_) | Act::JogSearch | Act::JogSeek | Act::JogTouch | Act::MasterLevel)) {
             self.ui_wake.request(wake::Priority::Fast);
             return;
         }
         let rx3 = func.filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
         let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
         let expires = func.and_then(|f| deferred_transport_deadline(f.act, ev.val, done, Instant::now));
+        let transport_origin = if expires.is_some() {
+            // A shared control owns the deck selected at the physical press,
+            // not whichever deck has the UI focus when the queue drains.
+            let Some(deck) = self.deck_ix(ev.deck) else { return; };
+            ev.deck = deck as u8 + 1;
+            Some(TransportOrigin::capture(dev))
+        } else { None };
         if expires.is_some() || func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _))) {
             if let Some(n) = self.deck_ix(ev.deck) {
                 route.deferred_transport[n] = seq;
@@ -2219,7 +2243,12 @@ impl Hub {
                 crate::groove::capture::Edge::read(deck, &player)
             })
         } else { None };
-        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires, capture_at }, priority);
+        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires, transport_origin, capture_at }, priority);
+    }
+
+    fn pending_param(&self, n: u8, p: Param, seq: u64) -> Option<PendingParam> {
+        self.overlay.lock().iter().copied().find(|entry|
+            (p == Param::CrossFader || entry.deck == n) && entry.param == p && entry.seq == seq)
     }
 
     fn acknowledge_overlay(&self, seq: u64) {
@@ -2483,10 +2512,15 @@ impl Hub {
         if !applied && param != Param::Tempo {
             return false;
         }
-        overlay.push_back(PendingParam {
+        let update = PendingParam {
             deck: n as u8, param, value: pos, seq,
             stem_iso: matches!(param, Param::Eq(_)) && snap.decks[n].stem_iso_on,
-        });
+        };
+        // Only the latest engine value for each physical UI parameter is needed.
+        // EQ and stem ISO keep separate values across a layout switch.
+        overlay.retain(|old| !(old.param == param &&
+            (param == Param::CrossFader || (old.deck == update.deck && old.stem_iso == update.stem_iso))));
+        overlay.push_back(update);
         applied
     }
 
@@ -3293,8 +3327,10 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                     crate::ui_midi::learn_message(app, &d.name, msg);
                 }
             }
-            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, capture_at } => {
-                if !deferred_transport_expired(expires, Instant::now()) {
+            UiEvent::Control { device, tag, deck, val, fast_done, seq, rx3, expires, transport_origin, capture_at } => {
+                if !deferred_transport_expired(expires, Instant::now())
+                    && transport_origin.as_ref().is_none_or(TransportOrigin::current)
+                {
                     if let Some(f) = registry().get(tag) {
                         app.midi.handled += 1;
                         apply_event(app, hub, &device, f, deck, val, fast_done, seq, rx3.as_ref(), capture_at.as_ref(), true);
@@ -3699,8 +3735,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             let adj = if fast_done {
                 // The engine can already have received the next controller event. Mirror
                 // exactly this event, unless a newer software edit invalidated its value.
-                hub.overlay.lock().iter().find(|entry|
-                    entry.deck == n && entry.param == Param::Tempo && entry.seq == seq).map(|entry| f64::from(entry.value))
+                hub.pending_param(n, Param::Tempo, seq).map(|entry| f64::from(entry.value))
             } else {
                 hub.tempo_slider(ni, raw)
             };
@@ -4176,7 +4211,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::Trim => {
-            if let Some(p) = unit {
+            let value = if fast_done { hub.pending_param(n, Param::Trim, seq).map(|entry| entry.value) } else { unit };
+            if let Some(p) = value {
                 app.px.mix[ni].trim = p;
             }
             hub.acknowledge_overlay(seq);
@@ -4187,8 +4223,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                 let param = Param::Eq(b as u8);
                 let stem_iso = if fast_done {
                     // An accepted event keeps the knob meaning it had when the worker applied it.
-                    hub.overlay.lock().iter().find(|entry| entry.deck == n && entry.param == param && entry.seq == seq)
-                        .map(|entry| entry.stem_iso)
+                    hub.pending_param(n, param, seq).map(|entry| entry.stem_iso)
                 } else {
                     let snap = *hub.snap.lock();
                     hub.set_param(ni, param, p, &snap).then_some(snap.decks[ni].stem_iso_on)
@@ -4211,7 +4246,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::ChFader => {
-            if let Some(p) = unit {
+            let value = if fast_done { hub.pending_param(n, Param::ChFader, seq).map(|entry| entry.value) } else { unit };
+            if let Some(p) = value {
                 app.px.mix[ni].fader = p;
             }
             hub.acknowledge_overlay(seq);
@@ -4227,7 +4263,8 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::CrossFader => {
-            if let Some(p) = unit {
+            let value = if fast_done { hub.pending_param(n, Param::CrossFader, seq).map(|entry| entry.value) } else { unit };
+            if let Some(p) = value {
                 app.px.crossfader = p;
             }
             hub.acknowledge_overlay(seq);
@@ -5249,7 +5286,7 @@ mod tests {
         let send = |seq, tag, val, expires| {
             hub.deliver_ui(UiEvent::Control {
                 device: "test controller".into(), tag, deck: 1, val, fast_done: false,
-                seq, rx3: None, expires, capture_at: None,
+                seq, rx3: None, expires, transport_origin: None, capture_at: None,
             }, wake::Priority::Urgent);
         };
         let flood = 384;

@@ -26,6 +26,8 @@ Choose **Import into recordbox** and read the result in the review. A source wit
 | Recordbox’s data folder | The snapshot is staged here. Confirming sync commits tracks, cues, grids, My Tags, imported playlists and sync state together in Recordbox’s collection. A database write failure rolls back the merge. Reading embedded artwork can also create a local artwork cache entry. |
 | USB devices and cloud accounts | Device exports have their own Sync Manager. Desktop discovery uses local folders and cloud-client metadata, without a provider account login. It skips files the operating system marks as online-only. |
 
+For controlled import testing, launch Recordbox with the environment variable `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32`. It suggests a 32 MiB page cache for the full integrity check on the private snapshot connection only. Leave the variable unset for normal use. This is not a memory ceiling and does not change the live AlphaTheta database, import writes, or the default check.
+
 ### What happens to existing Recordbox work?
 
 - **Tracks** are matched by the audio path used in recordbox, including the new local path when you map a music folder. Recordbox remembers the source content ID and a fingerprint of source changes. New local tracks are added. A changed source track can replace local metadata, except for an accepted file rating that still matches the local choice. An unchanged source generally preserves local edits, while absent cues or a missing grid can be filled in. A path previously removed from Recordbox is skipped.

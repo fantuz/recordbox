@@ -1220,8 +1220,15 @@ pub(crate) struct Slot {
     kind: Kind,
     /// Stereo delay line (interleaved) and its write position (frames).
     delay: Vec<f32>,
-    /// An active callback has used this slot since its shared delay buffers were last cleared.
-    delay_buffers_used: bool,
+    // Each access pattern has its own logical extent. Freshly selected and drained
+    // slots see silence without clearing their physical storage.
+    delay_valid: usize,
+    aux_valid: usize,
+    parts_valid: usize,
+    // ROLL and HELIX use raw slices. Also track dirtiness across kinds so only
+    // those untracked writers can request a physical clear on activation.
+    delay_dirty: bool,
+    raw_delay_prepared: bool,
     w: usize,
     /// Delay time in use (frames), moving toward the wanted time.
     time: f32,
@@ -1528,7 +1535,11 @@ impl Slot {
             mt: None,
             fxp: None,
             dpan: crate::fx_echo::DelayPan::new(48000.0),
-            delay_buffers_used: false,
+            delay_valid: 0,
+            aux_valid: 0,
+            parts_valid: 0,
+            delay_dirty: false,
+            raw_delay_prepared: false,
             drain_frames: 0,
         }
     }
@@ -1549,11 +1560,10 @@ impl Slot {
         self.stf.clear();
         self.stg.reset(1.0);
         self.st_cnt = -1.0;
-        if self.delay_buffers_used {
-            self.delay.fill(0.0);
-            self.aux.fill(0.0);
-            self.delay_buffers_used = false;
-        }
+        self.delay_valid = 0;
+        self.aux_valid = 0;
+        self.parts_valid = 0;
+        self.raw_delay_prepared = false;
         self.ps.reset();
         self.ej.reset();
         self.mob.reset(false);
@@ -1789,7 +1799,10 @@ impl Slot {
         let pos = (self.w as f64 - back).rem_euclid(len as f64);
         let i = pos as usize % len;
         let t = (pos - pos.floor()) as f32;
-        let at = |k: usize| self.delay[(k % len) * 2 + c];
+        let at = |k: usize| {
+            let i = k % len;
+            self.delay_at(len, i, c)
+        };
         lagrange4(at(i + len - 1), at(i), at(i + 1), at(i + 2), t)
     }
 
@@ -1800,15 +1813,37 @@ impl Slot {
         let f = frames.clamp(1.0, (len - 2) as f32);
         let i = f as usize;
         let t = f - i as f32;
-        let a = self.delay[((self.w + len - i) % len) * 2 + c];
-        let b = self.delay[((self.w + len - i - 1) % len) * 2 + c];
+        let a = self.delay_at(len, (self.w + len - i) % len, c);
+        let b = self.delay_at(len, (self.w + len - i - 1) % len, c);
         a + (b - a) * t
     }
 
     #[inline]
+    fn delay_at(&self, len: usize, i: usize, c: usize) -> f32 {
+        if self.delay_valid < len {
+            let age = if i < self.w { self.w - 1 - i } else { self.w + len - 1 - i };
+            if age >= self.delay_valid {
+                return 0.0;
+            }
+        }
+        self.delay[2 * i + c]
+    }
+
+    fn prepare_raw_delay(&mut self) {
+        if !self.raw_delay_prepared {
+            if self.delay_dirty {
+                self.delay.fill(0.0);
+            }
+            self.raw_delay_prepared = true;
+        }
+        self.delay_dirty = true;
+    }
+
+    #[inline]
     fn push(&mut self, l: f32, r: f32) {
-        self.delay_buffers_used = true;
+        self.delay_dirty = true;
         let len = self.delay.len() / 2;
+        self.delay_valid = (self.delay_valid + 1).min(len);
         // rekordbox writes the sum as it is (`DelayModule::write`); the guard far above any
         // level a track reaches only keeps a runaway line finite.
         self.delay[self.w * 2] = guard(l);
@@ -1822,12 +1857,12 @@ impl Slot {
         let len = self.delay.len() / 8;
         let i = (frames as usize).clamp(1, len - 1);
         let w = self.w % len;
-        self.delay[(part * len + (w + len - i) % len) * 2 + c]
+        if i > self.parts_valid { 0.0 } else { self.delay[(part * len + (w + len - i) % len) * 2 + c] }
     }
 
     #[inline]
     fn part_put(&mut self, part: usize, l: f32, r: f32) {
-        self.delay_buffers_used = true;
+        self.delay_dirty = true;
         let len = self.delay.len() / 8;
         let k = (part * len + self.w % len) * 2;
         self.delay[k] = guard(l);
@@ -1838,7 +1873,9 @@ impl Slot {
     // belong to the general delay's interpolation padding, not to any part.
     #[inline]
     fn advance_parts(&mut self) {
-        self.w = (self.w + 1) % (self.delay.len() / 8);
+        let len = self.delay.len() / 8;
+        self.parts_valid = (self.parts_valid + 1).min(len);
+        self.w = (self.w + 1) % len;
     }
 
     #[inline]
@@ -1850,8 +1887,8 @@ impl Slot {
         let f = frames.clamp(1.0, (len - 2) as f32);
         let i = f as usize;
         let t = f - i as f32;
-        let a = self.aux[((self.aux_w + len - i) % len) * 2 + c];
-        let b = self.aux[((self.aux_w + len - i - 1) % len) * 2 + c];
+        let a = if i <= self.aux_valid { self.aux[((self.aux_w + len - i) % len) * 2 + c] } else { 0.0 };
+        let b = if i < self.aux_valid { self.aux[((self.aux_w + len - i - 1) % len) * 2 + c] } else { 0.0 };
         a + (b - a) * t
     }
 
@@ -1861,7 +1898,7 @@ impl Slot {
         if self.aux.is_empty() {
             return;
         }
-        self.delay_buffers_used = true;
+        self.aux_valid = (self.aux_valid + 1).min(len);
         self.aux[self.aux_w * 2] = guard(l);
         self.aux[self.aux_w * 2 + 1] = guard(r);
         self.aux_w = (self.aux_w + 1) % len;
@@ -1951,7 +1988,7 @@ impl Slot {
     fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
         let frames = gl.len();
         let nrb = self.roll.capacity();
-        self.delay_buffers_used = true;
+        self.prepare_raw_delay();
         let (q, fx, rb) = (&mut self.tq, &mut self.roll, &mut self.delay[..nrb * 2]);
         let start = end - frames as i64;
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
@@ -2716,9 +2753,9 @@ impl Slot {
             self.spc.setup(r, mode, !multi);
             if starting && self.spc.turn_on() {
                 if kind == Spiral {
-                    self.delay.iter_mut().for_each(|v| *v = 0.0);
+                    self.delay_valid = 0;
                 } else {
-                    self.aux.iter_mut().for_each(|v| *v = 0.0);
+                    self.aux_valid = 0;
                 }
                 self.ps.reset();
             }
@@ -2760,6 +2797,7 @@ impl Slot {
         // fx7b: HELIX's core for this block (`BeatFxHelix::processEffectConcrete`: turned on with
         // the effect, off once faded out; `HelixCore::updateParameter` first).
         if kind == Helix {
+            self.prepare_raw_delay();
             if (self.hxc.rate() - r).abs() > 0.5 {
                 self.hxc.set_rate(r);
             }
@@ -2949,12 +2987,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 pe_t = pe_ms(sync.beat_ms[ei]);
                             }
-                            c.set(pe_t, e.fb, pe_pct);
+                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            c.set(pe_t, e.fb, pe_pct);
+                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3056,7 +3094,8 @@ impl Slot {
                         o = [a, b];
                     }
                     o = self.spc.bpf(o);
-                    self.delay_buffers_used = true;
+                    // FourEcho owns its own history extent.
+                    self.delay_dirty = true;
                     let eo = self.rmx_echo.next(&mut self.delay, o, n);
                     mixed(o[0] + eo[0], o[1] + eo[1])
                 }
@@ -3266,7 +3305,6 @@ impl Slot {
                     // fx7b: `HelixCore` (crate::fx_helix): records the beat value, then lays
                     // the input over the loop (IN, KEEP); a new TIME plays the loop faster or
                     // slower in steps and records the new length from it.
-                    self.delay_buffers_used = true;
                     let mut y = self.hxc.frame(&mut self.delay, delay_frames / 2, [dl, dr], n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
@@ -4711,11 +4749,12 @@ mod tests {
         params.on = true;
         let mut audio = [0.25; 512];
         slot.process(&params, 120.0, &mut audio, 48_000, &ring, None, true);
-        assert!(!slot.delay_buffers_used);
+        assert!(!slot.delay_dirty);
         slot.push(0.5, -0.25);
-        assert!(slot.delay_buffers_used);
+        assert!(slot.delay_dirty);
         slot.clear();
-        assert!(slot.delay.iter().all(|v| *v == 0.0));
+        assert_eq!(slot.tap(1.0, 0), 0.0);
+        assert!(slot.delay.contains(&0.5), "reset must not scrub physical storage");
     }
 
     #[test]
@@ -4755,13 +4794,16 @@ mod tests {
             let mut audio = tone(frames, 445.0);
             let mut reference = audio.clone();
             ring.write(&audio);
-            eager.delay_buffers_used = true;
+            // The reference repeats the old physical clear at each kind change.
+            if eager.kind != kind {
+                eager.delay.fill(0.0);
+                eager.aux.fill(0.0);
+            }
             eager.process(&controls, 123., &mut reference, 48_000, &ring, None, true);
             slot.process(&controls, 123., &mut audio, 48_000, &ring, None, true);
             assert!(audio.iter().zip(&reference).all(|(actual, want)| actual.to_bits() == want.to_bits()));
             if !on && slot.gate <= 0.0 {
-                assert!(!slot.delay_buffers_used);
-                assert!(slot.delay.iter().chain(&slot.aux).all(|sample| sample.to_bits() == 0));
+                assert_eq!((slot.delay_valid, slot.aux_valid, slot.parts_valid), (0, 0, 0));
             }
         }
     }
@@ -6706,3 +6748,39 @@ mod tests {
 #[cfg(test)]
 #[path = "fx/offline_render.rs"]
 mod offline_render;
+
+#[cfg(test)]
+mod logical_delay_clear_tests {
+    use super::*;
+
+    #[test]
+    fn clearing_history_hides_stale_samples_without_touching_storage() {
+        let mut slot = Slot::new();
+        slot.delay = vec![7.0; 32];
+        slot.aux = vec![6.0; 16];
+        slot.w = 9;
+        slot.aux_w = 0;
+        slot.delay_dirty = true;
+        slot.clear();
+        assert!(slot.delay.iter().all(|&sample| sample == 7.0));
+        assert!(slot.aux.iter().all(|&sample| sample == 6.0));
+        for i in 0..16 {
+            assert_eq!(slot.delay_at(16, i, 0), 0.0);
+        }
+        assert_eq!(slot.part_tap(3, 2.0, 1), 0.0);
+        assert_eq!(slot.aux_tap(1.5, 0), 0.0);
+        slot.aux_push(2.0, -2.0);
+        assert_eq!(slot.aux_tap(1.5, 0), 1.0);
+        assert_eq!(slot.aux_tap(1.5, 1), -1.0);
+        slot.push(4.0, -3.0);
+        assert_eq!(slot.delay_at(16, 9, 0), 4.0);
+        assert_eq!(slot.delay_at(16, 9, 1), -3.0);
+        assert_eq!(slot.delay_at(16, 8, 0), 0.0);
+        slot.clear();
+        slot.prepare_raw_delay();
+        assert!(slot.delay.iter().all(|&sample| sample == 0.0));
+        slot.delay[0] = 4.0;
+        slot.prepare_raw_delay();
+        assert_eq!(slot.delay[0], 4.0);
+    }
+}

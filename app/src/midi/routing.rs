@@ -585,6 +585,57 @@ mod tests {
     }
 
     #[test]
+    fn queued_loop_press_keeps_its_original_deck_and_rejects_retired_controller_epochs() {
+        let (hub, rx) = hub();
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 4;
+        hub.snap.lock().active = 2;
+        let dev = controller("old");
+        press(&hub, &dev, "LoopIn", 0, true);
+        let Ok(UiEvent::Control { deck, transport_origin: Some(origin), expires: Some(_), .. }) =
+            rx.try_recv() else { panic!("expected a queued loop press") };
+        assert_eq!(deck, 3, "a shared control belongs to the deck focused at the physical edge");
+        assert!(origin.current());
+        hub.set_learning(&dev, true);
+        assert!(!origin.current());
+        hub.set_learning(&dev, false);
+        press(&hub, &dev, "LoopIn", 0, true);
+        let Ok(UiEvent::Control { transport_origin: Some(origin), .. }) = rx.try_recv()
+            else { panic!("expected a fresh loop press") };
+        assert!(origin.current());
+        dev.alive.store(false, Relaxed);
+        let replacement = controller("old");
+        assert!(replacement.alive.load(Relaxed));
+        assert!(!origin.current(), "the same name must not transfer an old press");
+    }
+
+    #[test]
+    fn keyboard_disconnect_releases_the_final_controller_on_the_original_deck() {
+        let (hub, rx) = hub();
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 4;
+        let (a, b) = (controller("Keys A"), controller("Keys B"));
+        let tag = registry().tag("PAD1_Keyboard");
+        assert_ne!(tag, 0);
+        press(&hub, &a, "PAD1_Keyboard", 1, true);
+        press(&hub, &b, "PAD1_Keyboard", 1, true);
+        assert!(matches!(rx.try_recv(), Ok(UiEvent::Control {
+            tag: seen, deck: 1, val: Val::On(true, _), ..
+        }) if seen == tag));
+        assert!(rx.try_recv().is_err());
+        a.alive.store(false, Relaxed);
+        hub.release_device(&a);
+        assert!(rx.try_recv().is_err(), "one keyboard still owns the held pad");
+        hub.snap.lock().active = 3;
+        b.alive.store(false, Relaxed);
+        hub.release_device(&b);
+        assert!(matches!(rx.try_recv(), Ok(UiEvent::Control {
+            tag: seen, deck: 1, val: Val::On(false, 0), ..
+        }) if seen == tag));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn a_learn_packet_queued_for_an_old_row_or_closed_session_cannot_bind_a_new_row() {
         let (hub, rx) = hub();
         let dev = controller("A");
@@ -1279,6 +1330,40 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
     }
 
     #[test]
+    fn fast_master_level_moves_the_engine_without_queuing_inert_ui_messages() {
+        let (hub, rx) = hub();
+        hub.routing.lock().performance = true;
+        let dev = controller("master");
+        let tag = registry().tag("MasterLevel");
+        assert_ne!(tag, 0);
+        for value in 0..=127 {
+            hub.dispatch(&mut hub.routing.lock(), &dev, Event {
+                entry: 0, tag, deck: 1, fast: true,
+                val: Val::Abs { v: value, lo: 0, mid: 64, hi: 127 },
+            });
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(hub.decks.iter().all(|deck| deck.lock().volume == 1.0));
+    }
+
+    #[test]
+    fn mixer_mirror_keeps_separate_eq_meanings_but_one_global_crossfader() {
+        let (hub, _) = hub();
+        for seq in 0..1000 {
+            assert!(hub.set_pending_param(0, Param::Eq(0), 0.25, seq));
+        }
+        hub.snap.lock().decks[0].stem_iso_on = true;
+        assert!(hub.set_pending_param(0, Param::Eq(0), 0.75, 1000));
+        assert!(hub.set_pending_param(0, Param::CrossFader, 0.25, 1001));
+        assert!(hub.set_pending_param(1, Param::CrossFader, 0.75, 1002));
+        assert_eq!(hub.overlay.lock().len(), 3);
+        assert!(!hub.pending_param(0, Param::Eq(0), 999).unwrap().stem_iso);
+        assert!(hub.pending_param(0, Param::Eq(0), 1000).unwrap().stem_iso);
+        assert!(hub.pending_param(0, Param::CrossFader, 1001).is_none());
+        assert_eq!(hub.pending_param(0, Param::CrossFader, 1002).unwrap().value, 0.75);
+    }
+
+    #[test]
     fn acknowledging_faders_preserves_later_writes_from_both_ports() {
         let (hub, ui) = hub();
         hub.routing.lock().performance = true;
@@ -1301,10 +1386,15 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
         }).collect();
         assert_eq!(sent.len(), 128);
         assert!(sent.windows(2).all(|pair| pair[0].seq < pair[1].seq));
-        assert!(hub.overlay.lock().iter().eq(&sent));
-        for (ack_index, remaining) in [(63, 64), (17, 64), (63, 64), (100, 101), (127, 128)] {
+        let latest: Vec<_> = sent.iter().filter(|e|
+            !sent.iter().any(|new| new.deck == e.deck && new.seq > e.seq)).copied().collect();
+        assert_eq!(latest.len(), 2);
+        assert!(hub.overlay.lock().iter().eq(&latest));
+        assert!(hub.pending_param(sent[0].deck, Param::ChFader, sent[0].seq).is_none());
+        for ack_index in [63, 17, 63, 100, 127] {
             hub.acknowledge_overlay(sent[ack_index].seq);
-            assert!(hub.overlay.lock().iter().eq(&sent[remaining..]));
+            let max_ack = if ack_index == 17 { 63 } else { ack_index };
+            assert!(hub.overlay.lock().iter().eq(latest.iter().filter(|entry| entry.seq > sent[max_ack].seq)));
         }
     }
 

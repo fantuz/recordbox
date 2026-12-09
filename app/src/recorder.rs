@@ -614,6 +614,7 @@ pub fn wav_header(data_bytes: u64, rate: u32) -> Vec<u8> {
 pub struct WavWriter {
     file: std::io::BufWriter<std::fs::File>,
     pub frames: u64,
+    clipped_samples: u64,
     rate: u32,
 }
 
@@ -624,15 +625,18 @@ impl WavWriter {
     fn from_file(file: std::fs::File, rate: u32) -> std::io::Result<Self> {
         let mut file = std::io::BufWriter::with_capacity(1 << 16, file);
         file.write_all(&wav_header(0, rate))?;
-        Ok(WavWriter { file, frames: 0, rate })
+        Ok(WavWriter { file, frames: 0, clipped_samples: 0, rate })
     }
     pub fn write(&mut self, interleaved: &[f32]) -> std::io::Result<()> {
         let mut bytes = [0u8; 4096];
         for part in interleaved.chunks(2048) {
+            let mut clipped = 0;
             for (i, s) in part.iter().enumerate() {
+                clipped += u64::from(s.abs() > 1.0);
                 bytes[i * 2..i * 2 + 2].copy_from_slice(&to_i16(*s).to_le_bytes());
             }
             self.file.write_all(&bytes[..part.len() * 2])?;
+            self.clipped_samples = self.clipped_samples.saturating_add(clipped);
         }
         self.frames += (interleaved.len() / 2) as u64;
         Ok(())
@@ -645,6 +649,23 @@ impl WavWriter {
         f.sync_all()?;
         Ok(self.frames)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn recording_writer_counts_actual_pcm_overs_without_changing_quantization() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("take.wav");
+    let mut writer = WavWriter::create(&dest, 44_100).unwrap();
+    let input = [0.0, 1.0, -1.0, 1.25, -1.2, 0.25];
+    writer.write(&input[..4]).unwrap();
+    writer.write(&input[4..]).unwrap();
+    assert_eq!(writer.clipped_samples, 2);
+    assert_eq!(writer.finish().unwrap(), 3);
+    let disk = std::fs::read(dest).unwrap();
+    let decoded = disk[WAV_HEADER as usize..].chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>();
+    assert_eq!(decoded, input.map(to_i16));
 }
 
 /// A WAV file's format and where its audio is: (rate, channels, bits, data offset, data bytes).
@@ -761,6 +782,8 @@ pub struct Recorded {
     pub error: Option<RecError>,
     /// Frames lost because the writer did not keep up (0 unless the disk stalls).
     pub dropped: u64,
+    /// PCM channel samples whose magnitude exceeded full scale after the recording resampler.
+    pub clipped_samples: u64,
 }
 
 impl Recorded {
@@ -828,7 +851,7 @@ impl Session {
     pub fn finish(mut self, engine: &Engine) -> Recorded {
         self.request_stop(engine);
         let wav = self.wav.clone();
-        self.handle.take().and_then(|h| h.join().ok()).unwrap_or(Recorded { file: wav, frames: 0, splits: vec![], auto_stopped: false, error: Some(RecError::Write), dropped: 0 })
+        self.handle.take().and_then(|h| h.join().ok()).unwrap_or(Recorded { file: wav, frames: 0, splits: vec![], auto_stopped: false, error: Some(RecError::Write), dropped: 0, clipped_samples: 0 })
     }
 }
 
@@ -924,6 +947,7 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
         }
     }
     let dropped = engine.dropped.load(Relaxed);
+    let clipped_samples = writer.clipped_samples;
     let (frames, file) = match writer.finish() {
         Ok(0) if error.is_none() => {
             // Discard an empty take before publishing it, on the writer thread.
@@ -944,7 +968,7 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
             (0, tmp)
         }
     };
-    Recorded { file, frames, splits, auto_stopped, error, dropped }
+    Recorded { file, frames, splits, auto_stopped, error, dropped, clipped_samples }
 }
 
 // ------------------------------------------------------------------------- after recording

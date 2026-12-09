@@ -203,7 +203,21 @@ impl PitchEchoCore {
     /// The parameters as `processEffect` takes them at its start: the delay (ms, both lines),
     /// the feedback, the pitch percent (truncated to a whole percent).
     pub fn set(&mut self, ms: f32, fb: f32, pct: f32) {
-        if (ms - self.line[0].ms).abs() >= EPS {
+        self.set_controls(ms, fb, pct, false);
+    }
+
+    pub fn set_live(&mut self, ms: f32, fb: f32, pct: f32) {
+        self.set_controls(ms, fb, pct, true);
+    }
+
+    fn set_controls(&mut self, ms: f32, fb: f32, pct: f32, live: bool) {
+        if live {
+            // Both lines keep the same tap transition. Always update the request:
+            // returning to the current tap must also cancel a queued change.
+            for line in &mut self.line {
+                line.set_live_delay(ms);
+            }
+        } else if (ms - self.line[0].ms).abs() >= EPS {
             self.line[0].set_delay(ms, true);
             self.line[1].set_delay(ms, true);
         }
@@ -840,6 +854,36 @@ mod tests {
             }
         }
         assert_eq!(e.line[0].ms.to_bits(), 30.0_f32.to_bits());
+    }
+
+    #[test]
+    fn pitch_echo_live_retime_preserves_stereo_repeat_energy() {
+        let mut live = PitchEchoCore::new();
+        let mut legacy = PitchEchoCore::new();
+        for core in [&mut live, &mut legacy] {
+            core.reset(10.0, 0.0, 0.0);
+        }
+        let mut live_floor = 1.0_f32;
+        let mut legacy_floor = 1.0_f32;
+        for block in 0..60 {
+            let ms = if block < 30 { 10.0 } else { 20.0 };
+            live.set_live(ms, 0.0, 0.0);
+            legacy.set(ms, 0.0, 0.0);
+            live.call(128);
+            legacy.call(128);
+            for _ in 0..128 {
+                let (l, r) = live.next(0.5, -0.25);
+                let (legacy_l, _) = legacy.next(0.5, -0.25);
+                if block >= 30 {
+                    live_floor = live_floor.min(l);
+                    legacy_floor = legacy_floor.min(legacy_l);
+                    assert!((l + 2.0 * r).abs() < 1e-6, "stereo tap times differ");
+                }
+            }
+        }
+        assert!(live_floor > 0.45, "live wet floor: {live_floor}");
+        assert!(legacy_floor < 0.1, "expected old wet dip: {legacy_floor}");
+        assert_eq!(live.line[0].ms, 20.0);
     }
 
     /// `ThreeBandSeparate`'s sections are not pre-warped: the high-pass "4649 Hz" is -3 dB at
