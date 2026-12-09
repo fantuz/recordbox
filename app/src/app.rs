@@ -1684,6 +1684,7 @@ pub struct Dialogs {
     /// The download recommendation: None until checked, then whether its window is open.
     pub package_notice: Option<bool>,
     pub match_lookup: Option<crate::ui_dialogs::MatchLookupDialog>,
+    pub(crate) file_ratings: Option<crate::ui_file_ratings::Review>,
     /// Chosen by the user in this session. An imported library cannot supply an executable.
     pub onetagger_cli: Option<std::path::PathBuf>,
     pub(crate) lookup_services: crate::ui_dialogs::LookupServices,
@@ -5877,6 +5878,24 @@ impl App {
             crate::prefs_ext::sync_mytag_comments(self, ids);
         }
         self.list_dirty = true;
+    }
+
+    pub(crate) fn apply_file_ratings(&mut self, changes: &crate::file_ratings::Validated) -> anyhow::Result<()> {
+        let before = changes.proposals().iter().map(|p| {
+            self.track(p.target.id)
+                .filter(|t| t.path == p.target.path && t.rating == p.target.before)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("The library track or rating changed for {}. Review again.", p.target.title))
+        }).collect::<anyhow::Result<Vec<_>>>()?;
+        crate::file_ratings::apply(&self.db.conn, changes)?;
+        for (p, before) in changes.proposals().iter().zip(before) {
+            if let Some(t) = self.track_mut(p.target.id) {
+                t.rating = p.rating.stars;
+            }
+            self.record(Edit::Track { before });
+        }
+        self.list_dirty = true;
+        Ok(())
     }
 
     pub fn reload_tags_from_files(&mut self, ids: &[i64]) {

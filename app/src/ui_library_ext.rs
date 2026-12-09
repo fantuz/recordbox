@@ -687,6 +687,10 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, sel: &[i64]) {
         app.tag_list_add(sel);
         ui.close_menu();
     }
+    if ui.button("Review file ratings…").clicked() {
+        crate::ui_file_ratings::open(app, sel);
+        ui.close_menu();
+    }
     if ui.button(if one { "Reload Tag" } else { "Reload Tags" }).clicked() {
         app.reload_tags_from_files(sel);
         ui.close_menu();

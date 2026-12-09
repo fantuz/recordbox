@@ -416,6 +416,14 @@ impl Db {
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider TEXT NOT NULL,
                 path TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, mix_name TEXT NOT NULL, evidence TEXT NOT NULL,
                 PRIMARY KEY(track_id,provider));
+            CREATE TABLE IF NOT EXISTS file_rating_history(
+                id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                path TEXT NOT NULL, previous_rating INTEGER NOT NULL CHECK(previous_rating BETWEEN 0 AND 5),
+                imported_rating INTEGER NOT NULL CHECK(imported_rating BETWEEN 1 AND 5),
+                source TEXT NOT NULL, raw_value INTEGER NOT NULL CHECK(raw_value BETWEEN 1 AND 255),
+                other_owners INTEGER NOT NULL CHECK(other_owners IN (0,1)),
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE INDEX IF NOT EXISTS frh_track ON file_rating_history(track_id,id);
             CREATE TABLE IF NOT EXISTS native_edit_baseline(
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, field TEXT NOT NULL,
                 source TEXT NOT NULL, native_id TEXT NOT NULL, uuid TEXT NOT NULL, path TEXT NOT NULL,

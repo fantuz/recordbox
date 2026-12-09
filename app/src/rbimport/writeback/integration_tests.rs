@@ -497,3 +497,65 @@ fn published_v6_catalog_keeps_native_anlz_registrations_in_sync() -> Result<()> 
     );
     Ok(())
 }
+
+fn accept_reviewed_audio_stars(f: &Libraries, rb: &Db, native_baseline: bool) -> Result<i64> {
+    use crate::file_ratings as ratings;
+    let audio = Path::new(&f.audio);
+    ratings::tests::waveform(audio)?;
+    ratings::tests::write_popm(audio, 204)?;
+    let track = rb.track_at_path(&f.audio)?.unwrap();
+    assert_eq!(ratings::has_native_rating_baseline(&rb.conn, track.id, &track.path)?, native_baseline);
+    let proposed = ratings::scan(ratings::Target {
+        id: track.id,
+        path: track.path,
+        title: track.title,
+        before: track.rating,
+        native_baseline,
+    }).map_err(|(_, e)| anyhow::anyhow!("{e}"))?;
+    ratings::apply(&rb.conn, &ratings::validate(vec![proposed])?)?;
+    Ok(track.id)
+}
+
+#[test]
+fn reviewed_file_ratings_survive_native_metadata_changes_and_hold_native_rating_conflicts() -> Result<()> {
+    let f = Libraries::new()?;
+    let rb = Db::open(&f.local)?;
+    let master = f.source.join("master.db");
+    let id = accept_reviewed_audio_stars(&f, &rb, true)?;
+
+    native(&master)?.execute("UPDATE djmdContent SET Title='New title',updated_at='title edit' WHERE ID='10'", [])?;
+    rbimport::merge::apply(&rb, &rbimport::load_from(&f.source, f.local.parent().unwrap())?)?;
+    let track = rb.track(id).unwrap();
+    assert_eq!((track.title.as_str(), track.rating), ("New title", 4));
+    let plan = preview(&f.local, &f.source)?;
+    let ready = plan.rows.iter().find(|r| r.field == Field::Rating).unwrap();
+    assert_eq!((ready.current.as_str(), ready.proposed.as_str(), &ready.reason), ("2/5", "4/5", &None));
+
+    native(&master)?.execute("UPDATE djmdContent SET Rating=5,updated_at='independent stars' WHERE ID='10'", [])?;
+    rbimport::merge::apply(&rb, &rbimport::load_from(&f.source, f.local.parent().unwrap())?)?;
+    assert_eq!(rb.track(id).unwrap().rating, 4);
+    let plan = preview(&f.local, &f.source)?;
+    let (index, held) = plan.rows.iter().enumerate().find(|(_,r)| r.field == Field::Rating).unwrap();
+    assert_eq!((held.current.as_str(), held.proposed.as_str()), ("5/5", "4/5"));
+    assert!(held.reason.as_deref().unwrap().contains("native field changed since import"));
+    assert!(apply(&f.local, &f.source, &plan, &[index]).is_err());
+    assert_eq!(f.state(&master)?.0, 5);
+    Ok(())
+}
+
+#[test]
+fn reviewed_file_ratings_without_a_baseline_stay_local() -> Result<()> {
+    let f = Libraries::new()?;
+    let rb = Db::open(&f.local)?;
+    rb.conn.execute("DELETE FROM native_edit_baseline WHERE field='Rating'", [])?;
+    let id = accept_reviewed_audio_stars(&f, &rb, false)?;
+
+    let master = f.source.join("master.db");
+    native(&master)?.execute("UPDATE djmdContent SET Title='New title',updated_at='another revision' WHERE ID='10'", [])?;
+    rbimport::merge::apply(&rb, &rbimport::load_from(&f.source, f.local.parent().unwrap())?)?;
+    assert_eq!(rb.track(id).unwrap().rating, 4);
+    assert!(!crate::file_ratings::has_native_rating_baseline(&rb.conn, id, &f.audio)?);
+    assert!(!preview(&f.local, &f.source)?.rows.iter().any(|r| r.field == Field::Rating));
+    assert_eq!(f.state(&master)?.0, 2);
+    Ok(())
+}

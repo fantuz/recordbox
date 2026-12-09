@@ -123,6 +123,7 @@ pub const COMMANDS: &[(&str, &str, bool)] = &[
     ("stop_analysis", "Stop Analyzing", false),
     ("export_tracks", "Export Track", false),
     ("reload_tags", "Reload Tag", false),
+    ("review_file_ratings", "Review file ratings…", false),
     ("relocate", "Relocate", false),
     ("auto_relocate", "Auto Relocate", false),
     ("show_finder", "Show in Finder", false),
@@ -232,6 +233,7 @@ fn layout(mode: u8) -> Vec<(&'static str, Vec<It>)> {
         Sep,
         Sub("add_to_playlist"),
         C("reload_tags"),
+        C("review_file_ratings"),
         C("write_tags"),
         C("write_tags_auto"),
         Sub("export_track"),
@@ -565,6 +567,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "write_tags" => (has_sel && !app.ext.tag_writer.busy(), false),
             "write_tags_auto" => (true, app.prefs.write_tags_to_files),
             "analyze" | "analyze_missing" | "analyze_key" | "export_tracks" | "reload_tags" | "remove_collection" => (has_sel, false),
+            "review_file_ratings" => (has_sel, false),
             "look_up_match_tags" => (has_sel || !app.match_enrichment_status().is_empty(), false),
             "analysis_lock" => (has_sel, locked),
             "lock_on" => (has_sel && !locked, false),
@@ -982,6 +985,7 @@ pub fn handle(app: &mut App, id: &str) {
             }
         }
         "reload_tags" => app.reload_tags_from_files(&sel),
+        "review_file_ratings" => crate::ui_file_ratings::open(app, &sel),
         "write_tags" => {
             if !crate::prefs_bridge::library_protected(app) {
                 crate::tagwrite::queue(app, &sel, &crate::tagwrite::FIELDS);

@@ -28,7 +28,7 @@ Choose **Import into recordbox** and read the result in the review. A source wit
 
 ### What happens to existing Recordbox work?
 
-- **Tracks** are matched by the audio path used in recordbox, including the new local path when you map a music folder. Recordbox remembers the source content ID and a fingerprint of source changes. New local tracks are added. A changed source track can replace local metadata, including a rating. An unchanged source generally preserves local edits, while absent cues or a missing grid can be filled in. A path previously removed from Recordbox is skipped.
+- **Tracks** are matched by the audio path used in recordbox, including the new local path when you map a music folder. Recordbox remembers the source content ID and a fingerprint of source changes. New local tracks are added. A changed source track can replace local metadata, except for an accepted file rating that still matches the local choice. An unchanged source generally preserves local edits, while absent cues or a missing grid can be filled in. A path previously removed from Recordbox is skipped.
 - **Cues and grids** on a changed track can be replaced by source values. An empty source cue list preserves existing cues. A locked local grid keeps its tempo and timing. Changes to source My Tag assignments can update tags in Recordbox.
 - **Playlists and histories** are rebuilt in the imported `rekordbox` folder on each sync. Local edits inside that mirror can be lost. Create your own playlists outside it. Unsupported intelligent-playlist rules are skipped.
 - **Analysis** is a separate preference. Adding tracks can queue automatic analysis of locally available tracks that still need it.
@@ -43,6 +43,16 @@ $env:PREPDECK_DATA = Join-Path $env:TEMP ("Recordbox-test-" + [guid]::NewGuid())
 ```
 
 On Linux, run `PREPDECK_DATA="$(mktemp -d)" ./recordbox`. Both examples keep the test Recordbox collection in the temporary folder after Recordbox exits. **The override changes the Recordbox data folder only.** For a write-back test, use an operating-system account with a disposable AlphaTheta desktop library and check the `master.db` path in the chooser.
+
+## Import stars from audio files
+
+Select up to 50 existing collection tracks and choose **Track → Review file ratings…** (also in the track context menu). The review shows the existing Recordbox rating, proposed stars, and the source field and numeric value. Nothing is selected automatically. **Select unrated only** fills gaps without marking tracks that already have stars. For a disagreement, check the individual track only if you want to replace its recorded rating.
+
+The reader supports conventional OneTagger ratings: the ID3 POPM owner `no@email` in MP3, WAV and AIFF; Vorbis `RATING` in FLAC, Ogg Vorbis and Opus; and MP4 `rate` in M4A/MP4. It treats nonstandard scales and disagreeing values as unknown. Ratings from other POPM owners are not silently used; the Windows Media Player compatibility mirror is not used. No rating, an unreadable file, and zero cannot erase a library rating. Online-only, linked and redirected files are not opened by this review.
+
+**Apply to Recordbox** rereads the chosen files and checks that the track, path and previous rating still match. The new stars and the old rating, source and raw value are saved together in the local collection. **Edit → Undo** can restore a prior rating in the current session; the local history retains the import record. Closing the review without applying does not save ratings. **Reload Tag** continues to keep existing library stars.
+
+This import never modifies audio or AlphaTheta's database. To send the accepted stars to AlphaTheta, import that desktop library first to establish the native track association, then use the separate write-back review below. A rating accepted before a matching native baseline remains local-only; a later import does not create agreement where the ratings differ. Reimporting desktop metadata preserves an accepted file rating while it still matches the local choice. If the native rating changed independently, the write-back review shows the disagreement rather than overwriting it. Try the round trip with a disposable AlphaTheta profile first.
 
 ## Write reviewed changes to AlphaTheta Rekordbox
 

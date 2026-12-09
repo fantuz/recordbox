@@ -41,6 +41,7 @@ pub fn library_dialogs(app: &mut App, ctx: &Context) {
     crate::ui_prefs::extra_windows(app, ctx);
     crate::ui_sync::show(app, ctx);
     match_lookup_window(app, ctx);
+    crate::ui_file_ratings::show(app, ctx);
     info_window(app, ctx);
     smart_window(app, ctx);
     export_window(app, ctx);
