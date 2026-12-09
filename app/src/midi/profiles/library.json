@@ -1108,6 +1108,16 @@
       "licence": "MIT",
       "source": "Recordbox, from Pioneer DJM-750 operating instructions DRI1125A",
       "tip": "Original DJM-750, not MK2. Use USB, MIDI ON, channel 1 and MIDI BT = TRG for cue buttons. Select four-deck Performance. Keep audio output separate from the mapped hardware strips to avoid applying controls twice. USB audio and physical control direction are not hardware-verified."
+    },
+    {
+      "model": "Korg SQ-1",
+      "labels": [],
+      "file": "authored/Korg SQ-1.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox layout based on Korg SQ-1 MIDI Implementation and SQ-1 FAQ",
+      "tip": "USB MIDI input only. Set lane A to channel 1 (B is 2), use the SQ-1 internal clock, and tune steps to MIDI notes 48–55. Lane A triggers sampler slots 1–8, lane B 9–16. Use SLOT 16 for both lanes; no MIDI clock sync.",
+      "template": true
     }
   ]
 }

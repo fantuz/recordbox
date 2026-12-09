@@ -124,7 +124,7 @@ pub(super) fn momentary(act: Act) -> bool {
             | Act::Keyboard(keyboard::Action::Pad(_))
             | Act::Search(_)
             | Act::PitchBend(_)
-            | Act::SamplerPad(..)
+            | Act::SamplerPad(..) | Act::SequenceSamplerPad(_)
             | Act::FxReleaseOn(_)
             | Act::DrumRelease
             | Act::DrumBeat(_)
@@ -146,6 +146,8 @@ struct Held {
 pub(super) struct Routing {
     pub(super) performance: bool,
     held: Vec<Held>,
+    // A note-off (including disconnect) belongs to the bank its note-on started.
+    sequence_banks: [Option<usize>; crate::sampler::PADS],
     jog_owner: [Option<Arc<Device>>; 4],
     // Received entry on the physical connection that last moved each deck's tempo.
     pub(super) tempo_sources: [Option<(std::sync::Weak<Device>, usize)>; 4],
@@ -155,6 +157,27 @@ pub(super) struct Routing {
 }
 
 impl Routing {
+    pub(super) fn sequence_sample_edge(
+        &mut self, engine: Option<&mut crate::sampler::Engine>, pad: usize,
+        bank: Option<usize>, val: Val,
+    ) -> bool {
+        let (Some(held), Val::On(on, _)) = (self.sequence_banks.get_mut(pad), val) else { return false };
+        if on {
+            let (Some(engine), Some(bank)) = (engine, bank) else { return false };
+            if engine.clip(pad, bank).is_none() { return false; }
+            *held = Some(bank);
+            // A sequencer note is always playback, never a sampler MUTE/ERASE editor gesture.
+            // Use the sampler's native timing and gate/one-shot behavior.
+            engine.launch(pad, bank, 1.0);
+            true
+        } else if let (Some(engine), Some(original)) = (engine, held.take()) {
+            engine.stop(pad, original, false);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn jog_held(&self, deck: u8) -> bool {
         self.held.iter().any(|h| h.event.deck == deck && registry().get(h.event.tag).is_some_and(|f| f.act == Act::JogTouch))
     }
@@ -582,6 +605,40 @@ mod tests {
             val: Val::On(down, if down { 127 } else { 0 }),
         };
         h.dispatch(&mut h.routing.lock(), d, ev);
+    }
+
+    #[test]
+    fn sq1_release_keeps_the_note_on_bank_and_preserves_one_shots() {
+        use crate::sampler::{Clip, Engine, MODE_GATE};
+
+        let mut engine = Engine::new();
+        let clip = Clip {
+            audio: Arc::new(crate::audio::Decoded {
+                sr: 44100, samples: vec![0.25; 8000], raw_frames: 4000,
+                damaged: 0, truncated: false,
+            }),
+            mode: MODE_GATE, gain: 1.0, sync: false, mt: false,
+            bpm: 0.0, offset_ms: 0.0, mute: false,
+        };
+        engine.set_test_clip(8, 1, clip.clone());
+        engine.set_test_clip(8, 2, clip.clone());
+        engine.set_test_clip(9, 1, Clip { mode: 0, ..clip });
+        engine.quantize = true;
+        let mut route = Routing::default();
+        let down = Val::On(true, 64);
+        let up = Val::On(false, 0);
+
+        assert!(route.sequence_sample_edge(Some(&mut engine), 8, Some(1), down));
+        assert!(engine.slot_pending(8, 1));
+        assert!(route.sequence_sample_edge(Some(&mut engine), 8, Some(2), up));
+        assert!(!engine.slot_pending(8, 1), "release cancelled the original bank's gate");
+        assert!(!route.sequence_sample_edge(Some(&mut engine), 8, None, up), "one release per note");
+
+        assert!(route.sequence_sample_edge(Some(&mut engine), 9, Some(1), down));
+        assert!(route.sequence_sample_edge(Some(&mut engine), 9, None, up));
+        assert!(engine.slot_pending(9, 1), "one-shot should continue");
+        assert!(!route.sequence_sample_edge(Some(&mut engine), 8, None, down), "hidden slots cannot start");
+        assert!(!route.sequence_sample_edge(Some(&mut engine), 16, Some(1), down), "no slot wrap");
     }
 
     #[test]

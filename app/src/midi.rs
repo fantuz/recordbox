@@ -333,7 +333,7 @@ pub fn act_accepts(a: Act, c: InClass) -> bool {
 
 /// Buttons whose light shows the button held (they have no state to show).
 pub fn echo_led(a: Act) -> bool {
-    act_accepts(a, InClass::Press) && !matches!(a, Act::Controller(action) if action.reports()) && !act_has_led(a) && !matches!(a, Act::Shift | Act::JogTouch | Act::DrumRelease | Act::DrumReleaseSelect | Act::Stub(Stub::Reverse))
+    act_accepts(a, InClass::Press) && !matches!(a, Act::Controller(action) if action.reports()) && !act_has_led(a) && !matches!(a, Act::Shift | Act::JogTouch | Act::DrumRelease | Act::DrumReleaseSelect | Act::SequenceSamplerPad(_) | Act::Stub(Stub::Reverse))
 }
 
 /// The actions whose state `leds` sends to an output row.
@@ -471,6 +471,7 @@ pub enum Act {
     CfxColor(u8),
     CfxSelect(i32),
     SamplerPad(u8, bool),
+    SequenceSamplerPad(u8),
     SamplerPadStop(u8),
     SamplerBank(i32),
     SamplerGain,
@@ -934,6 +935,10 @@ fn build_registry() -> Vec<Func> {
     flx_controls::register(&mut add);
     keyboard::register(&mut add);
     opus_controls::register(&mut add);
+    // Transport-free, fixed sampler slots for the input-only sequencer template.
+    for slot in 0..crate::sampler::PADS {
+        add(Tab::None, "", "", &format!("SequenceSamplerPad{}", slot + 1), b, false, A::SequenceSamplerPad(slot as u8));
+    }
     v
 }
 
@@ -2210,6 +2215,20 @@ impl Hub {
     fn deliver(&self, route: &mut Routing, dev: &Arc<Device>, mut ev: Event) {
         let seq = self.seq.fetch_add(1, Relaxed);
         let func = registry().get(ev.tag);
+        if let Some(Act::SequenceSamplerPad(pad)) = func.map(|f| f.act) {
+            let pad = usize::from(pad);
+            let bank = if matches!(ev.val, Val::On(true, _)) {
+                let snap = *self.snap.lock();
+                (self.playback_enabled && snap.perf && pad < usize::from(snap.smp_pads))
+                    .then_some(usize::from(snap.bank))
+            } else {
+                None
+            };
+            if route.sequence_sample_edge(crate::sampler::SAMPLER.lock().as_deref_mut(), pad, bank, ev.val) {
+                self.ui_wake.request(wake::Priority::Fast);
+            }
+            return;
+        }
         let done = ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq));
         trace::record(|| {
             let name = registry().get(ev.tag).map(|f| f.name.as_str()).unwrap_or("unknown");
@@ -4166,6 +4185,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                 }
             }
         }
+        Act::SequenceSamplerPad(_) => {} // handled at MIDI delivery, never by the UI
         Act::SamplerPadStop(pad) => {
             if press {
                 let pad = pad as usize + if n % 2 == 1 && app.sampler_pads() > 8 { 8 } else { 0 };

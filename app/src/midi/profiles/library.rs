@@ -848,4 +848,13 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         licence: "MIT",
         template: false,
     },
+    LibraryProfile {
+        model: "Korg SQ-1",
+        labels: &[],
+        data: ProfileData::Authored(include_bytes!("authored/Korg SQ-1.csv")),
+        tip: "USB MIDI input only. Set lane A to channel 1 (B is 2), use the SQ-1 internal clock, and tune steps to MIDI notes 48–55. Lane A triggers sampler slots 1–8, lane B 9–16. Use SLOT 16 for both lanes; no MIDI clock sync.",
+        source: "Recordbox layout based on Korg SQ-1 MIDI Implementation and SQ-1 FAQ",
+        licence: "MIT",
+        template: true,
+    },
 ];
