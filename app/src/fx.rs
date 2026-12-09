@@ -3951,11 +3951,28 @@ impl PadChan {
     }
 }
 
+/// Requested and prepared rates for the same limited FX path, not the output device rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CapacityReduction {
+    pub requested: usize,
+    pub prepared: usize,
+}
+
+impl CapacityReduction {
+    fn new(requested: usize, prepared: usize) -> Option<Self> {
+        (prepared < requested).then_some(Self { requested, prepared })
+    }
+
+    fn order_key(self) -> (usize, std::cmp::Reverse<usize>) {
+        (self.prepared, std::cmp::Reverse(self.requested))
+    }
+}
+
 /// Both FX units and the scratch buffers the decks are rendered into on their way through them.
 pub struct Rack {
     rate_capacity: usize,
     rejected_rate: Option<usize>,
-    reduced_capacity: Option<usize>,
+    reduced_capacity: Option<CapacityReduction>,
     expanded_bytes: usize,
     pub units: [Unit; 2],
     pub scratch: [Vec<f32>; 4],
@@ -3991,16 +4008,19 @@ impl Rack {
     pub fn new() -> Rack { Self::new_at(BASE_RATE) }
 
     /// Lowest prepared capacity if at least one path could not use its requested rate.
+    #[cfg(test)]
     pub(crate) fn limited_capacity(&self) -> Option<usize> {
-        let fallback = self.rejected_rate.filter(|rate| *rate > self.rate_capacity)
-            .map(|_| self.rate_capacity);
-        self.reduced_capacity.into_iter().chain(fallback).min()
+        self.capacity_reduction().map(|reduction| reduction.prepared)
+    }
+
+    pub(crate) fn capacity_reduction(&self) -> Option<CapacityReduction> {
+        let fallback = self.rejected_rate.and_then(|requested| CapacityReduction::new(requested, self.rate_capacity));
+        self.reduced_capacity.into_iter().chain(fallback).min_by_key(|pair| pair.order_key())
     }
 
     fn note_capacity(&mut self, requested: usize, prepared: usize) {
-        if prepared < requested {
-            self.reduced_capacity = Some(self.reduced_capacity.map_or(prepared, |old| old.min(prepared)));
-        }
+        self.reduced_capacity = self.reduced_capacity.into_iter()
+            .chain(CapacityReduction::new(requested, prepared)).min_by_key(|pair| pair.order_key());
     }
 
     fn new_at(rate_capacity: usize) -> Rack {
@@ -6428,6 +6448,28 @@ mod tests {
         assert!(used <= EXTRA_FX_BYTES);
         assert_eq!(budgeted_rate(EXTRA_FX_BYTES, rate, channel), BASE_RATE);
         assert!(try_fx_buffer(usize::MAX).is_none());
+    }
+
+    #[test]
+    fn reduced_capacity_keeps_both_rates_from_one_path() {
+        let mut rack = Rack::new_at(96_000);
+        rack.note_capacity(96_000, 96_000);
+        assert_eq!(rack.capacity_reduction(), None);
+
+        rack.note_capacity(192_000, 96_000);
+        rack.note_capacity(96_000, 48_000);
+        // The most limited path's rates belong together, not the maximum
+        // requested rate from a different path plus the minimum prepared rate.
+        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(96_000, 48_000));
+        rack.rejected_rate = Some(192_000);
+        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(96_000, 48_000));
+
+        rack.note_capacity(192_000, 48_000);
+        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(192_000, 48_000));
+        assert_eq!(rack.limited_capacity(), Some(48_000));
+
+        rack.reduced_capacity = None;
+        assert_eq!(rack.capacity_reduction(), CapacityReduction::new(192_000, 96_000));
     }
 
     #[test]

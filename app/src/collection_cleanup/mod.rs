@@ -37,6 +37,8 @@ pub(crate) struct Row {
     pub candidate: Option<Candidate>,
     /// A matching local file was found, although each distinct set of track metadata needs a keeper.
     pub same_file_group: bool,
+    /// A lexical match only, never evidence allowing cleanup or merging.
+    legacy_windows_spelling: bool,
     metadata: [u8; 32],
     canonical: Option<PathBuf>,
     bytes: Option<u64>,
@@ -51,7 +53,9 @@ impl Row {
             || !matches!(self.status, PathStatus::Present | PathStatus::Missing)
     }
     pub(crate) fn explanation(&self) -> &'static str {
-        if self.native {
+        if self.legacy_windows_spelling && self.candidate.is_none() {
+            "Possible Windows path spelling match; no files were merged"
+        } else if self.native {
             "Imported or unconfirmed source; kept"
         } else if self.protected_metadata {
             "Saved library data or relationships; kept"
@@ -201,9 +205,19 @@ fn scan(
     scope: Option<&BTreeSet<i64>>,
     cancelled: &AtomicBool,
 ) -> Result<Report> {
+    let inspector = PathInspector::current();
+    scan_with_inspector(db, compare_bytes, scope, cancelled, |path| inspector.inspect(path, false))
+}
+
+fn scan_with_inspector(
+    db: &Db,
+    compare_bytes: bool,
+    scope: Option<&BTreeSet<i64>>,
+    cancelled: &AtomicBool,
+    inspect: impl Fn(&str) -> PathFinding,
+) -> Result<Report> {
     let library = std::fs::canonicalize(db.active_library_path())
         .context("Locate the active Recordbox collection")?;
-    let inspector = PathInspector::current();
     // Revalidation may already run under the store's IMMEDIATE transaction.
     let snapshot = db
         .conn
@@ -221,16 +235,18 @@ fn scan(
             .collect::<Result<Vec<_>>>()?,
         None => db.all_tracks()?,
     };
+    // End only this scan's snapshot before potentially slow filesystem calls.
+    // Selected-row revalidation may still be owned by the caller's transaction.
+    if let Some(snapshot) = snapshot {
+        snapshot.commit()?;
+    }
     let mut rows = Vec::with_capacity(tracks.len());
     for track in tracks {
         ensure!(!cancelled.load(Ordering::Relaxed), "Scan cancelled");
         let native = protected.native.contains(&track.id);
         let prepared = protected.is_prepared(&track);
-        let finding = inspector.inspect(&track.path, false);
+        let finding = inspect(&track.path);
         rows.push(row_from(track, finding, native, prepared)?);
-    }
-    if let Some(snapshot) = snapshot {
-        snapshot.commit()?;
     }
     let can_apply = cfg!(any(windows, target_os = "macos"));
     let mut report = Report {
@@ -253,7 +269,7 @@ fn scan(
             cancelled,
             |row, remaining, used| {
                 hash_local(
-                    |path| inspector.inspect(path, false),
+                    &inspect,
                     row,
                     &mut buffer,
                     remaining,
@@ -264,6 +280,9 @@ fn scan(
         )?;
     }
     assign_candidates(&mut report);
+    if scope.is_none() {
+        mark_legacy_windows_spellings(&mut report.rows, cancelled)?;
+    }
     Ok(report)
 }
 
@@ -284,12 +303,54 @@ fn row_from(mut track: Track, finding: PathFinding, native: bool, prepared: bool
         protected_metadata: prepared,
         candidate: None,
         same_file_group: false,
+        legacy_windows_spelling: false,
         metadata,
         canonical: finding.local_identity,
         bytes: finding.bytes,
         modified: finding.modified,
         digest: None,
     })
+}
+
+/// An audit key only; it deliberately does not resolve filesystem identity,
+/// fold directory/file case or Unicode, or accept relative/device paths.
+fn windows_spelling_key(path: &str) -> Option<String> {
+    fn ordinary(components: &[&str]) -> bool {
+        components.iter().all(|part| {
+            !part.is_empty() && !matches!(*part, "." | "..") && !part.contains(['?', ':', '\0'])
+        })
+    }
+    if let Some(unc) = path.strip_prefix(r"\\").or_else(|| path.strip_prefix("//")) {
+        let components: Vec<_> = unc.split(['/', '\\']).collect();
+        return (components.len() >= 3 && ordinary(&components))
+            .then(|| format!("//{}", components.join("/")));
+    }
+    let drive = path.strip_prefix('/').unwrap_or(path);
+    let [letter, b':', b'/' | b'\\', ..] = drive.as_bytes() else {
+        return None;
+    };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    let components: Vec<_> = drive[3..].split(['/', '\\']).collect();
+    ordinary(&components).then(|| format!("{}:/{}", char::from(letter.to_ascii_uppercase()), components.join("/")))
+}
+
+fn mark_legacy_windows_spellings(rows: &mut [Row], cancelled: &AtomicBool) -> Result<()> {
+    let mut first = HashMap::<String, usize>::new();
+    for i in 0..rows.len() {
+        ensure!(!cancelled.load(Ordering::Relaxed), "Scan cancelled");
+        let Some(key) = windows_spelling_key(&rows[i].path) else { continue };
+        if let Some(&previous) = first.get(&key) {
+            if rows[i].path != rows[previous].path {
+                rows[i].legacy_windows_spelling = true;
+                rows[previous].legacy_windows_spelling = true;
+            }
+        } else {
+            first.insert(key, i);
+        }
+    }
+    Ok(())
 }
 
 fn hash_matches<F>(

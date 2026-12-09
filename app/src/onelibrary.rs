@@ -245,6 +245,8 @@ pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     Ok(())
 }
 
+mod inspector_notice;
+
 #[derive(Default)]
 pub struct Inspector {
     visible: bool,
@@ -263,7 +265,7 @@ impl Inspector {
                 self.running.is_none(),
                 egui::Button::new("Inspect OneLibrary playlists…"),
             )
-            .on_hover_text("Read playlist order on a closed catalog copy.")
+            .on_hover_text("Read-only: compare playlist order on closed catalog copies.")
             .clicked()
         {
             self.root = root.into();
@@ -323,6 +325,7 @@ impl Inspector {
             .default_width(570.0)
             .show(ctx, |ui| {
                 ui.label(self.root.display().to_string());
+                inspector_notice::scope(ui);
                 if self.running.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -389,7 +392,6 @@ impl Inspector {
                         };
                         ui.label(format!("{kind} {} differing positions, starting at row {first}.", preview.differing_positions));
                     }
-                    ui.label("Resolved catalog entries only. No USB changes are made.");
                 }
                 if let Some(tracks) = &report.one_tracks {
                     let mut ordered = vec![("OneLibrary", tracks)];

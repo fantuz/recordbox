@@ -3270,6 +3270,7 @@ pub fn poll(app: &mut App) {
 
 fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
     let Some(queue) = app.midi.rx.clone() else { return };
+    trace::observe_ui_backlog(|| queue.len());
     hub.ui_wake.drain(&queue, |ev| {
         match ev {
             UiEvent::Ports { removed, paused } => {

@@ -103,6 +103,7 @@ const SETTINGS: &[(u8, &str, &str)] = &[
     (5, "Configuration", "Driver"),
     (5, "Configuration", "Sample Rate"),
     (5, "Configuration", "Buffer size"),
+    (5, "Configuration", "Loaded deck PCM"),
     (5, "Configuration", "Metronome"),
     (5, "Configuration", "Click Sound"),
     (5, "Configuration", "Metronome Volume"),
@@ -733,6 +734,8 @@ fn page_view(app: &mut App, ui: &mut Ui, tab: usize) {
 
 // ------------------------------------------------------------------ Audio
 
+mod output_status;
+
 fn apply_audio(app: &mut App) {
     crate::prefs_ext::set_stream_opts(&app.prefs);
     if let Err(e) = app.player.switch_device(app.prefs.audio_device.as_deref()) {
@@ -824,6 +827,8 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
     AudioInfo { state, devices, caps, list_id, caps_id }
 }
 
+mod deck_pcm;
+
 fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     let info = audio_info(app, ui);
     let mode = prefs_mode(app);
@@ -880,15 +885,11 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         }
         // The original leaves 32 pt free under the dropdown; Recordbox says there what is
         // running, and anything that went wrong.
-        let dev = caps.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-        let (status, warn) = match (&state, &current) {
-            (_, Some(d)) if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) => (format!("Waiting for selected audio output \"{d}\". No other output will be used."), true),
-            (_, None) if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) => ("Waiting for the system's default audio output.".to_string(), true),
-            (None, _) => ("Looking for audio devices…".to_string(), false),
-            (Some(None), _) => ("The audio device list timed out. No output was changed.".to_string(), true),
-            (Some(Some(_)), Some(d)) if !devices.contains(d) => (format!("\"{d}\" is not in the latest audio device list. Refresh to check again."), true),
-            _ => (format!("Running at {} Hz{}.", app.player.device_rate, if dev.is_empty() { String::new() } else { format!(" on {dev}") }), false),
-        };
+        let dev = caps.as_ref().map_or("", |caps| caps.name.as_str());
+        let (status, warn) = output_status::label(
+            app.player.lost.load(std::sync::atomic::Ordering::Relaxed), &state,
+            current.as_deref(), dev, app.player.device_rate,
+        );
         kit::row_at(ui, kit::Kind::Note, 18.0, 52.0, |ui| {
             ui.label(kit::text(status, 11.0).color(if warn { CAUTION_TX } else { DIM.c() }));
             ui.add_space(10.0);
@@ -987,6 +988,7 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     if mode == Mode::Performance {
         preview_and_device(app, ui);
     }
+    card(ui, "Loaded deck PCM", |ui| deck_pcm::panel(ui, &app.player));
 }
 
 /// Audio > Configuration, Performance mode only: Preview Volume and Control Device Information.
