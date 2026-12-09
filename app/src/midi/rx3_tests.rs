@@ -576,9 +576,11 @@ fn backspin_reads_the_current_track_and_each_release_pad_can_retrigger_immediate
     rack.pad_set[0].release = Some((1, 1.0));
     let mut echo = vec![0.125; 8_000 * 2];
     render(&mut rack, &mut echo);
+    const FADE_FRAMES: usize = 160;
+    assert_eq!(echo[..2], spin[spin.len() - 2..], "re-press has no boundary step");
     assert!(
-        echo.iter().all(|&sample| (sample - 0.125).abs() < 0.00001),
-        "a direct switch starts Echo Out on its own input"
+        echo[FADE_FRAMES * 2..].iter().all(|&sample| (sample - 0.125).abs() < 0.00001),
+        "after the bounded crossfade, Echo Out uses only its own input"
     );
 
     rack.pad_set[0].rx3_input = Input {
@@ -589,8 +591,12 @@ fn backspin_reads_the_current_track_and_each_release_pad_can_retrigger_immediate
     rack.pad_set[0].release = Some((2, 0.5));
     let mut replacement = vec![0.0; 4_800 * 2];
     render(&mut rack, &mut replacement);
+    assert_eq!(
+        replacement[..2], echo[echo.len() - 2..],
+        "track change has no boundary step"
+    );
     assert!(
-        replacement.iter().all(|&sample| sample.abs() < 0.00001),
+        replacement[FADE_FRAMES * 2..].iter().all(|&sample| sample.abs() < 0.00001),
         "a new track cannot replay the old track's ring"
     );
 }

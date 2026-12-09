@@ -38,6 +38,8 @@ pub struct HelixCore {
     /// Which half of the line is loop A; read (a double, as `RingBuffer`'s) and write places.
     a_half: usize,
     a_r: f64,
+    splice: crate::fx::RepeatSplice,
+    splice_next: bool,
     a_w: usize,
     b_w: usize,
     /// Speed (152), its step factor (156), frames per step (160) and left of the step (164).
@@ -56,7 +58,7 @@ pub struct HelixCore {
 
 impl HelixCore {
     pub fn new(rate: f32) -> HelixCore {
-        let mut h = HelixCore { rate, state: 0, last_ms: 10.0, a_ms: 10.0, a_len: 1, a_written: 0, b_ms: 10.0, b_len: 1, b_written: 0, a_half: 0, a_r: 0.0, a_w: 0, b_w: 0, speed: 1.0, mult: 1.0, mult_set: false, step: 16, step_left: 0, keep: Sf::new(rate), inp: Sf::new(rate), gate: crate::fx_rev::new_gate(rate), keep_v: 0.0, v: 0.5 };
+        let mut h = HelixCore { rate, state: 0, last_ms: 10.0, a_ms: 10.0, a_len: 1, a_written: 0, b_ms: 10.0, b_len: 1, b_written: 0, a_half: 0, a_r: 0.0, splice: Default::default(), splice_next: false, a_w: 0, b_w: 0, speed: 1.0, mult: 1.0, mult_set: false, step: 16, step_left: 0, keep: Sf::new(rate), inp: Sf::new(rate), gate: crate::fx_rev::new_gate(rate), keep_v: 0.0, v: 0.5 };
         h.set_rate(rate);
         h
     }
@@ -95,6 +97,8 @@ impl HelixCore {
         self.b_ms = ms;
         self.b_len = self.a_len;
         self.a_r = 0.0;
+        self.splice = Default::default();
+        self.splice_next = false;
         self.a_w = 0;
         self.b_w = 0;
         self.a_written = 0;
@@ -168,6 +172,14 @@ impl HelixCore {
     /// delay line (two halves of `half` frames, stereo interleaved).
     #[inline]
     pub fn frame(&mut self, line: &mut [f32], half: usize, x: [f32; 2], last: bool) -> [f32; 2] {
+        let join = std::mem::take(&mut self.splice_next);
+        let next = self.frame_inner(line, half, x, last);
+        let fade = if join { crate::fx::splice_frames(self.rate, self.a_len) } else { 0 };
+        self.splice.frame(next, fade)
+    }
+
+    #[inline]
+    fn frame_inner(&mut self, line: &mut [f32], half: usize, x: [f32; 2], last: bool) -> [f32; 2] {
         if half < 4 || line.len() < half * 4 {
             return x;
         }
@@ -186,6 +198,7 @@ impl HelixCore {
                 self.a_written += 1;
                 if self.a_written >= self.a_len {
                     self.state = 2;
+                    self.splice_next = true;
                 }
                 x
             }
@@ -200,6 +213,7 @@ impl HelixCore {
                 let k = (base + self.a_w) * 2;
                 line[k] = y[0];
                 line[k + 1] = y[1];
+                self.splice_next = i + 1 == self.a_len;
                 self.a_r = ((i + 1) % self.a_len) as f64;
                 self.a_w = (self.a_w + 1) % self.a_len;
                 y
@@ -210,7 +224,7 @@ impl HelixCore {
                     self.mult_set = true;
                     if self.speed == target {
                         self.to_record_b();
-                        return self.frame(line, half, x, last);
+                        return self.frame_inner(line, half, x, last);
                     }
                     let (dir, k) = if self.speed < target { (1.0f32, 1.78f32) } else { (-1.0, 1.38) };
                     self.mult = (dir / (((self.v * k + 0.01) * self.rate.trunc()) / self.step as f32).round()).exp2();
@@ -256,6 +270,7 @@ impl HelixCore {
                         self.a_written = self.b_written;
                         self.b_written = 0;
                         self.a_r = 0.0;
+                        self.splice_next = true;
                         self.a_w = 0;
                         self.b_w = 0;
                         self.speed = 1.0;
@@ -279,6 +294,7 @@ impl HelixCore {
     fn advance_read(&mut self) {
         self.a_r += self.speed as f64;
         if self.a_r >= self.a_len as f64 {
+            self.splice_next = true;
             self.a_r -= self.a_len as f64;
         }
     }
@@ -287,6 +303,27 @@ impl HelixCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loop_wrap_preserves_the_boundary_sample_then_reaches_the_loop_head() {
+        for rate in [48_000, 96_000] {
+            let mut core = HelixCore::new(rate as f32);
+            let frames = rate / 100;
+            let half = frames * 2;
+            let mut storage = vec![0.0; half * 4];
+            core.turn_on(10.0, 1.0, 0.0, half);
+            let out: Vec<_> = (0..frames * 4).map(|i| {
+                core.begin(10.0, 1.0, 0.0, 0.5, half);
+                let x = if i < frames / 2 { 0.8 } else if i < frames { -0.8 } else { 0.0 };
+                core.frame(&mut storage, half, [x, -x], true)
+            }).collect();
+            for at in [frames, 2 * frames, 3 * frames] {
+                assert_eq!(out[at - 1], out[at], "no seam step at {at}");
+            }
+            let in_head = 2 * frames + crate::fx::splice_frames(rate as f32, frames) + 1;
+            assert!(out[in_head][0] > 0.4, "retains a positive loop head: {:?}", out[in_head]);
+        }
+    }
 
     /// Recording passes the sound, the loop then mixes KEEP x loop + IN x input and writes it
     /// back; a new TIME plays the loop faster in 16-frame steps and records the new length.

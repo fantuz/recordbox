@@ -5,12 +5,13 @@ use std::sync::atomic::{
     Ordering::{AcqRel, Acquire, Relaxed},
 };
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub(super) enum Priority {
     Fast = 1,
-    Urgent = 2,
+    Backlog = 2,
+    Urgent = 3,
 }
 
 #[derive(Default)]
@@ -19,13 +20,23 @@ struct State {
     playback_fps: AtomicU8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Repaint {
+    Now,
+    Backlog,
+    Playback(u8),
+}
+
 impl State {
-    /// No outstanding request, immediate repaint (0), or an active playback cap.
-    fn repaint_fps(&self) -> Option<u8> {
+    fn repaint(&self) -> Option<Repaint> {
         match self.pending.load(Acquire) {
             0 => None,
-            p if p == Priority::Fast as u8 => Some(self.playback_fps.load(Relaxed)),
-            _ => Some(0),
+            p if p == Priority::Fast as u8 => match self.playback_fps.load(Relaxed) {
+                0 => Some(Repaint::Now),
+                fps => Some(Repaint::Playback(fps)),
+            },
+            p if p == Priority::Backlog as u8 => Some(Repaint::Backlog),
+            _ => Some(Repaint::Now),
         }
     }
 }
@@ -59,10 +70,11 @@ impl UiWake {
             .spawn(move || {
                 let root = ViewportId::ROOT;
                 while rx.recv().is_ok() {
-                    match state.repaint_fps() {
+                    match state.repaint() {
                         None => continue, // The UI already started draining these events.
-                        Some(0) => repaint.request_repaint_of(root),
-                        Some(fps) => {
+                        Some(Repaint::Now) => repaint.request_repaint_of(root),
+                        Some(Repaint::Backlog) => request_backlog_repaint(&repaint, root),
+                        Some(Repaint::Playback(fps)) => {
                             // Match the transport's repaint delay, including egui's predicted time.
                             let delay =
                                 1.0 / f32::from(fps) + repaint.input_for(root, |i| i.predicted_dt);
@@ -83,7 +95,10 @@ impl UiWake {
     pub(super) fn request(&self, priority: Priority) {
         let Some(notify) = &self.notify else {
             if let Some(ctx) = &self.fallback {
-                ctx.request_repaint_of(ViewportId::ROOT);
+                match priority {
+                    Priority::Backlog => request_backlog_repaint(ctx, ViewportId::ROOT),
+                    _ => ctx.request_repaint_of(ViewportId::ROOT),
+                }
             }
             return;
         };
@@ -91,6 +106,17 @@ impl UiWake {
         if self.state.pending.fetch_max(priority, AcqRel) < priority {
             // A full channel already owes the waker a read of the current priority.
             let _ = notify.try_send(());
+        }
+    }
+
+    pub(super) fn drain<T>(&self, queue: &Receiver<T>, apply: impl FnMut(T)) {
+        self.begin_drain();
+        let started = Instant::now();
+        if drain_batch(queue, || started.elapsed(), apply) {
+            // Continue even if the producer stops now. The next queued event
+            // can be a release, so use a short yield, independent of the FPS
+            // cap. A new urgent input still upgrades this to an immediate wake.
+            self.request(Priority::Backlog);
         }
     }
 
@@ -104,9 +130,125 @@ impl UiWake {
     }
 }
 
+// Check time *between* commands: an individual command can run longer than
+// this, but a burst cannot keep the UI in one drain indefinitely. Count also
+// bounds cheap/no-op work and preserves FIFO across consecutive frames.
+const UI_EVENT_LIMIT: usize = 128;
+const UI_EVENT_TIME: Duration = Duration::from_millis(2);
+const UI_BACKLOG_DELAY: Duration = Duration::from_millis(4);
+
+fn request_backlog_repaint(ctx: &Context, viewport: ViewportId) {
+    // egui subtracts its predicted frame duration. Without compensation a
+    // 4 ms request would be delivered as immediate at ordinary refresh rates.
+    let prediction = ctx.input_for(viewport, |input| input.predicted_dt);
+    let frame = Duration::try_from_secs_f32(prediction).unwrap_or_default();
+    ctx.request_repaint_after_for(UI_BACKLOG_DELAY.saturating_add(frame), viewport);
+}
+
+fn drain_batch<T>(
+    queue: &Receiver<T>,
+    elapsed: impl Fn() -> Duration,
+    mut apply: impl FnMut(T),
+) -> bool {
+    for index in 0..UI_EVENT_LIMIT {
+        // Guarantee forward progress even if the UI was just preempted.
+        if index != 0 && elapsed() >= UI_EVENT_TIME {
+            break;
+        }
+        let Ok(event) = queue.try_recv() else {
+            // A producer racing this probe still requests its own wake, since
+            // begin_drain cleared the coalesced pending flag before the batch.
+            return false;
+        };
+        apply(event);
+    }
+    !queue.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_continuous_producer_cannot_extend_a_batch_or_reorder_a_release() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum Event {
+            Press,
+            Absolute(usize),
+            Relative(i8),
+            Release,
+        }
+        use Event::*;
+        let (tx, queue) = crossbeam_channel::unbounded();
+        tx.send(Press).unwrap();
+        for i in 0..UI_EVENT_LIMIT + 20 {
+            tx.send(Absolute(i)).unwrap();
+        }
+        tx.send(Relative(-1)).unwrap();
+        tx.send(Release).unwrap();
+
+        let mut observed = Vec::new();
+        assert!(drain_batch(
+            &queue,
+            || Duration::ZERO,
+            |event| {
+                observed.push(event);
+                tx.send(Absolute(999)).unwrap();
+            }
+        ));
+        assert_eq!(observed.len(), UI_EVENT_LIMIT);
+        assert_eq!(observed.first(), Some(&Press));
+
+        while drain_batch(&queue, || Duration::ZERO, |event| observed.push(event)) {}
+        let mut expected = vec![Press];
+        expected.extend((0..UI_EVENT_LIMIT + 20).map(Absolute));
+        expected.extend([Relative(-1), Release]);
+        expected.extend((0..UI_EVENT_LIMIT).map(|_| Absolute(999)));
+        assert_eq!(observed, expected);
+    }
+
+    #[test]
+    fn time_limit_does_not_pop_the_next_event_and_always_makes_progress() {
+        let (tx, queue) = bounded(2);
+        tx.send(1).unwrap();
+        tx.send(2).unwrap();
+        let mut observed = Vec::new();
+        assert!(drain_batch(
+            &queue,
+            || UI_EVENT_TIME,
+            |event| observed.push(event)
+        ));
+        assert_eq!(observed, [1]);
+        assert!(!drain_batch(
+            &queue,
+            || UI_EVENT_TIME,
+            |event| observed.push(event)
+        ));
+        assert_eq!(observed, [1, 2]);
+    }
+
+    #[test]
+    fn a_batch_with_remaining_input_rearms_without_any_more_sends() {
+        let (tx, queue) = crossbeam_channel::unbounded();
+        for i in 0..=UI_EVENT_LIMIT {
+            tx.send(i).unwrap();
+        }
+
+        let (wake, notifications) = UiWake::channel();
+        wake.set_playback_fps(15);
+        wake.request(Priority::Fast);
+        notifications.try_recv().unwrap();
+        let mut observed = Vec::new();
+        wake.drain(&queue, |event| observed.push(event));
+        assert!(!observed.is_empty() && observed.len() <= UI_EVENT_LIMIT);
+        notifications.try_recv().unwrap();
+        assert_eq!(wake.state.repaint(), Some(Repaint::Backlog));
+        wake.request(Priority::Fast);
+        assert!(notifications.is_empty());
+        wake.request(Priority::Urgent);
+        notifications.try_recv().unwrap();
+        assert_eq!(wake.state.repaint(), Some(Repaint::Now));
+    }
 
     #[test]
     fn fast_wakes_coalesce_and_an_urgent_event_upgrades_them() {
@@ -146,24 +288,49 @@ mod tests {
         let (wake, notifications) = UiWake::channel();
         wake.request(Priority::Fast);
         notifications.try_recv().unwrap();
-        assert_eq!(wake.state.repaint_fps(), Some(0));
+        assert_eq!(wake.state.repaint(), Some(Repaint::Now));
 
         wake.begin_drain();
         wake.set_playback_fps(15);
         wake.request(Priority::Fast);
         notifications.try_recv().unwrap();
-        assert_eq!(wake.state.repaint_fps(), Some(15));
+        assert_eq!(wake.state.repaint(), Some(Repaint::Playback(15)));
         // Upgrade after the waker has already read the fast request.
         wake.request(Priority::Urgent);
         notifications.try_recv().unwrap();
-        assert_eq!(wake.state.repaint_fps(), Some(0));
+        assert_eq!(wake.state.repaint(), Some(Repaint::Now));
 
         wake.begin_drain();
         wake.set_playback_fps(0);
-        assert_eq!(wake.state.repaint_fps(), None);
+        assert_eq!(wake.state.repaint(), None);
         wake.request(Priority::Fast);
         notifications.try_recv().unwrap();
-        assert_eq!(wake.state.repaint_fps(), Some(0));
+        assert_eq!(wake.state.repaint(), Some(Repaint::Now));
+    }
+
+    #[test]
+    fn backlog_repaint_reaches_egui_as_a_short_nonzero_delay() {
+        let ctx = Context::default();
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |_| {});
+        }
+        let (repaints, received) = crossbeam_channel::unbounded();
+        ctx.set_request_repaint_callback(move |info| {
+            let _ = repaints.send(info);
+        });
+        let wake = UiWake::start(ctx);
+        wake.set_playback_fps(15);
+        wake.request(Priority::Backlog);
+        let timeout = Duration::from_secs(5);
+        let continued = received.recv_timeout(timeout).unwrap();
+        assert_eq!(continued.viewport_id, ViewportId::ROOT);
+        assert!(continued.delay.abs_diff(UI_BACKLOG_DELAY) < Duration::from_millis(1));
+
+        wake.request(Priority::Urgent);
+        assert_eq!(
+            received.recv_timeout(timeout).unwrap().delay,
+            Duration::ZERO
+        );
     }
 
     #[test]

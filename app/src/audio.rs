@@ -755,9 +755,6 @@ pub struct Player {
     /// Set with `lost` when the device is still there but changed its format under the stream
     /// (a sample-rate change, an ASIO driver reset): the chosen output opens again (#61).
     pub invalidated: Arc<std::sync::atomic::AtomicBool>,
-    /// The chosen output was missing when the stream last opened, so the system's default
-    /// output plays instead (#61).
-    pub fell_back: bool,
     stream: Option<cpal::Stream>,
     output_enabled: bool,
     buffer_load: Arc<CallbackTiming>,
@@ -1091,30 +1088,53 @@ pub(crate) fn output_failure(error: cpal::Error) -> anyhow::Error {
 }
 
 fn select_output<T>(
-    name: Option<&str>, allow_named_fallback: bool,
-    find: impl FnOnce(&str) -> Option<T>, default: impl FnOnce() -> Option<T>,
-) -> Option<(T, bool)> {
+    name: Option<&str>,
+    find: impl FnOnce(&str) -> Option<T>,
+    default: impl FnOnce() -> Option<T>,
+) -> Option<T> {
     match name {
-        None => default().map(|output| (output, false)),
-        Some(name) => find(name).map(|output| (output, false)).or_else(|| {
-            if allow_named_fallback {
-                default().map(|output| (output, true))
-            } else {
-                None
-            }
-        }),
+        Some(name) => find(name),
+        None => default(),
     }
 }
 
 #[cfg(test)]
 #[test]
-fn resume_named_output_does_not_fall_back_to_speakers() {
-    assert_eq!(select_output(Some("mixer"), false, |_| None, || -> Option<&str> {
-        panic!("strict resume must not query the default output")
+fn missing_named_output_does_not_query_system_default() {
+    assert_eq!(select_output(Some("mixer"), |_| None, || -> Option<&str> {
+        panic!("a missing named output must not query the system default")
     }), None);
-    assert_eq!(select_output(Some("mixer"), false, |name| Some(name.len()), || None), Some((5, false)));
-    assert_eq!(select_output(None, false, |_| None, || Some("default")), Some(("default", false)));
-    assert_eq!(select_output(Some("mixer"), true, |_| None, || Some("default")), Some(("default", true)));
+    assert_eq!(select_output(Some("mixer"), |name| Some(name.len()), || None), Some(5));
+    assert_eq!(select_output(None, |_| None, || Some("default")), Some("default"));
+}
+
+#[cfg(test)]
+#[test]
+fn startup_with_a_saved_device_defers_opening_until_the_selected_route_is_resolved() {
+    use std::sync::atomic::Ordering::Acquire;
+    let player = Player::with_device(Some("a selected route, not system default"), true);
+    assert!(player.stream.is_none());
+    assert!(player.lost.load(Acquire));
+    assert!(player.invalidated.load(Acquire));
+    assert!(player.error.is_none());
+    assert!(player.decks.iter().all(|deck| !deck.lock().playing));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn parked_named_device_queues_a_nonblocking_route_reopen() {
+    use std::sync::atomic::Ordering::Acquire;
+    let mut player = Player::with_device(Some("a selected route, not system default"), true);
+    player.lost.store(false, std::sync::atomic::Ordering::Relaxed);
+    player.invalidated.store(false, std::sync::atomic::Ordering::Relaxed);
+    player.parked = true;
+    player.decks[1].lock().playing = true;
+    assert_eq!(player.service_output(false, true, Some("same named route")).unwrap(), Some(std::time::Duration::ZERO));
+    assert!(player.stream.is_none());
+    assert!(!player.parked);
+    assert!(player.lost.load(Acquire));
+    assert!(player.invalidated.load(Acquire));
+    assert!(player.decks[1].lock().playing);
 }
 
 impl Player {
@@ -1123,17 +1143,22 @@ impl Player {
         Self::with_device(None, true)
     }
 
-    /// Open the named output device (None: the system's default output).
+    /// Open the system default, or send the named device through asynchronous recovery.
     pub fn with_device(device: Option<&str>, output_enabled: bool) -> Player {
         let decks: [Arc<Mutex<PlayState>>; 4] = std::array::from_fn(|index| {
             Arc::new(Mutex::new(PlayState { deck_no: index as u8, ..PlayState::default() }))
         });
         let state = decks[0].clone();
-        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut player = Player { state, decks, lost, invalidated, fell_back: false, stream: None, output_enabled, buffer_load: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
-        if let Err(e) = player.switch_device(device) {
-            player.error = Some(e.to_string());
+        let deferred = output_enabled && device.is_some();
+        // Use the off-thread selected-route path at startup too. No prior transport
+        // needs to be stopped, so preference recovery may start silently.
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
+        let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
+        let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
+        if !deferred {
+            if let Err(e) = player.switch_device(device) {
+                player.error = Some(e.to_string());
+            }
         }
         player
     }
@@ -1164,34 +1189,26 @@ impl Player {
 
     /// Switch to another output device, keeping what is loaded and playing.
     pub fn switch_device(&mut self, device: Option<&str>) -> Result<()> {
-        self.switch_output(device, true)
-    }
-
-    fn switch_output(&mut self, device: Option<&str>, allow_named_fallback: bool) -> Result<()> {
         if !self.output_enabled { return Ok(()); }
-        let (output, fell_back) = select_output(
-            device, allow_named_fallback,
+        let output = select_output(
+            device,
             |want| Self::find_device(want, std::time::Duration::from_secs(3)),
             || Self::recovery_device(None),
-        ).ok_or_else(|| if device.is_some() && !allow_named_fallback {
-            anyhow!("Selected audio output is no longer available")
+        ).ok_or_else(|| if device.is_some() {
+            anyhow!("Selected audio output is not available; reconnect it or select another explicitly.")
         } else {
             anyhow!("no audio output device")
         })?;
-        self.open_resolved_output(output, fell_back)
+        self.open_resolved_output(output)
     }
 
-    /// Hardware discovery for recovery runs on a worker. Loss recovery never substitutes the
-    /// default for a named route; None here means the user selected the system default.
+    /// Blocking hardware discovery. Never substitute the default for a named route.
     pub(crate) fn recovery_device(device: Option<&str>) -> Option<cpal::Device> {
         use cpal::traits::HostTrait;
-        match device {
-            Some(name) => output_device(name),
-            None => cpal::default_host().default_output_device(),
-        }
+        select_output(device, output_device, || cpal::default_host().default_output_device())
     }
 
-    pub(crate) fn open_resolved_output(&mut self, device: cpal::Device, fell_back: bool) -> Result<()> {
+    pub(crate) fn open_resolved_output(&mut self, device: cpal::Device) -> Result<()> {
         if !self.output_enabled { return Ok(()); }
         let buffer_load = Arc::default();
         // Callbacks from the previous stream must not mark its replacement lost.
@@ -1199,19 +1216,41 @@ impl Player {
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (s, rate, requested_buffer_frames) = Self::open_stream(
             self.decks.clone(), device, Arc::clone(&lost), Arc::clone(&invalidated),
-            Arc::clone(&buffer_load), fell_back,
+            Arc::clone(&buffer_load),
         )?;
         self.buffer_load = buffer_load;
         self.requested_buffer_frames = requested_buffer_frames;
-        self.fell_back = fell_back;
         self.lost = lost;
         self.invalidated = invalidated;
         self.stream = Some(s);
         self.parked = false;
         self.idle_since = None;
         self.device_rate = rate;
+        self.prepare_censor_history(rate);
         self.error = None;
         Ok(())
+    }
+
+    /// Called on the device owner, not in audio. Check and fill one enabled
+    /// deck at a time so a rate change never prepares four new rings together.
+    fn prepare_censor_history(&self, rate: u32) {
+        for deck in &self.decks {
+            let needs = {
+                let state = deck.lock();
+                let censor = &state.pads.censor;
+                censor.on && !censor.regions.is_empty() && censor.needs_history(rate)
+            };
+            if !needs {
+                continue;
+            }
+            if let Some(ring) = crate::pad_audio::CensorAudio::new_ring(rate) {
+                let retired = {
+                    let mut state = deck.lock();
+                    state.pads.censor.replace_history(ring)
+                };
+                drop(retired);
+            }
+        }
     }
 
     /// Retire an invalid stream before retrying, including exclusive-mode streams.
@@ -1291,14 +1330,21 @@ impl Player {
     #[cfg(target_os = "linux")]
     pub fn service_output(&mut self, keep_ready: bool, running: bool, device: Option<&str>) -> Result<Option<std::time::Duration>> {
         use std::time::{Duration, Instant};
-        if !self.output_enabled { return Ok(None); }
+        if !self.output_enabled || self.lost.load(std::sync::atomic::Ordering::Acquire) { return Ok(None); }
         if keep_ready || running {
             self.idle_since = None;
-            if self.parked || (running && self.stream.is_none() && !self.lost.load(std::sync::atomic::Ordering::Relaxed)) {
+            if self.parked || (running && self.stream.is_none()) {
                 // A parked release is not consent to route the set through speakers or HDMI.
                 // If its interface disappeared, use the existing named-device recovery path.
                 self.parked = false;
-                self.switch_output(device, false)?;
+                if device.is_some() {
+                    // Resume a named route through the bounded, off-thread
+                    // finder. Keep transport pending unless that route fails.
+                    self.invalidated.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.lost.store(true, std::sync::atomic::Ordering::Release);
+                    return Ok(Some(Duration::ZERO));
+                }
+                self.switch_device(None)?;
             }
             return Ok(None);
         }
@@ -1336,7 +1382,7 @@ impl Player {
     }
 
     /// Start a resolved device. Recovery passes only the real selected route.
-    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, fell_back: bool) -> Result<(cpal::Stream, u32, Option<u32>)> {
+    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>)> {
         use cpal::traits::StreamTrait;
         // Sample rate, buffer size and output channel pair from Preferences > Audio.
         let (cfg, config, first_ch) = crate::prefs_ext::stream_config(&dev)?;
@@ -1389,7 +1435,7 @@ impl Player {
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
         crate::applog::info(format!(
-            "audio output opened: {} · {rate} Hz · {channels} ch · first channel {first_ch} · buffer {} · fallback {fell_back}",
+            "audio output opened: {} · {rate} Hz · {channels} ch · first channel {first_ch} · buffer {}",
             device_label(&dev).unwrap_or_default(),
             requested_buffer_frames.map_or_else(|| "default".to_string(), |frames| format!("{frames} frames")),
         ));
@@ -1507,7 +1553,7 @@ impl Drop for MmcssRegistration {
 #[derive(Clone, Copy)]
 pub(crate) struct OutputFaults<'a> {
     panics: &'a AtomicU64,
-    bypass: Option<&'a std::sync::atomic::AtomicBool>,
+    bypass: Option<&'a crate::fx_health::FxPanicLatch>,
 }
 
 impl OutputFaults<'_> {
@@ -1643,8 +1689,8 @@ fn fill_guarded(fill: &mut impl FnMut(&mut [f32]), data: &mut [f32], faults: Out
     let _fp = crate::rt_fp::DenormalsFlushed::enter();
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(data))).is_err() {
         data.fill(0.0);
+        if let Some(bypass) = faults.bypass { bypass.record_fault(); }
         faults.panics.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(bypass) = faults.bypass { bypass.store(true, std::sync::atomic::Ordering::Relaxed); }
     }
 }
 
@@ -2223,9 +2269,9 @@ pub(crate) static GROOVE_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 /// Output callbacks that panicked. Each such buffer was silenced instead of unwinding into
 /// the driver's callback, which aborts the app on macOS and ends the WASAPI thread on Windows.
 pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
-/// Set once an output callback has panicked: the effects rack is bypassed from then on, so a
-/// faulty effect cannot fail every following buffer.
-pub static FX_BYPASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Bypass the effects rack after a master output callback panic until an
+/// explicit fresh-rack rebuild acknowledges that exact fault generation.
+pub(crate) static FX_BYPASSED: crate::fx_health::FxPanicLatch = crate::fx_health::FxPanicLatch::new();
 
 // Retain short retries on brief UI holds. Multiple contended deck/rack/sampler locks
 // share at most half of this output period; each successful immediate lock is free.
@@ -4785,11 +4831,11 @@ mod live_pitch_routing_tests {
 #[cfg(test)]
 mod callback_guard_tests {
     use super::{fill_guarded, OutputFaults};
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
     #[test]
     fn a_panicking_callback_is_silenced_counted_and_bypasses_effects() {
-        let (panics, bypass) = (AtomicU64::new(0), AtomicBool::new(false));
+        let (panics, bypass) = (AtomicU64::new(0), crate::fx_health::FxPanicLatch::new());
         let faults = OutputFaults { panics: &panics, bypass: Some(&bypass) };
         let mut ok = |out: &mut [f32]| out.fill(0.5);
         let mut data = [0.0f32; 8];

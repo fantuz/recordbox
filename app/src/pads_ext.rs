@@ -774,19 +774,29 @@ impl App {
                 (r.a, r.b, (r.beat(kind) * beat) as f32)
             })
             .collect();
-        // The censor's 2.3 MB ring is made before the deck lock is taken: the audio thread
-        // waits on that lock for at most 250 us before it renders the buffer without it.
-        let need_ring = on && !spans.is_empty() && !self.player.state.lock().pads.censor.armed();
-        let ring = if need_ring { crate::pad_audio::CensorAudio::new_ring() } else { None };
-        let mut st = self.player.state.lock();
-        let sr = st.audio.as_ref().map(|a| a.sr as f64).unwrap_or(44100.0);
-        let c = &mut st.pads.censor;
-        if let Some(ring) = ring {
-            c.arm_with(ring);
-        }
-        c.kind = kind as u8;
-        c.regions = Arc::new(spans.into_iter().map(|(a, b, beat_secs)| CensorSpan { a: a * sr, b: b * sr, beat_secs }).collect());
-        c.on = on;
+        // Allocate and drop outside the deck lock, including region storage
+        // and any replaced ring. Neither operation belongs in the mixer.
+        let rate = self.player.device_rate;
+        let (sr, need_ring) = {
+            let st = self.player.state.lock();
+            let sr = st.audio.as_ref().map(|a| a.sr as f64).unwrap_or(44100.0);
+            (sr, on && !spans.is_empty() && st.pads.censor.needs_history(rate))
+        };
+        let ring = if need_ring { crate::pad_audio::CensorAudio::new_ring(rate) } else { None };
+        let regions = Arc::new(spans.into_iter().map(|(a, b, beat_secs)| CensorSpan {
+            a: a * sr,
+            b: b * sr,
+            beat_secs,
+        }).collect());
+        let retired = {
+            let mut st = self.player.state.lock();
+            let c = &mut st.pads.censor;
+            let ring = ring.and_then(|ring| c.replace_history(ring));
+            c.kind = kind as u8;
+            c.on = on;
+            (ring, std::mem::replace(&mut c.regions, regions))
+        };
+        drop(retired);
     }
 
     /// Pads 1..4: the effect used inside the regions.

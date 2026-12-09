@@ -70,7 +70,7 @@ def exclusion(prev, current):
     return None
 
 
-def collect(stream):
+def collect(stream, *, gap_spacing=None, long_gap_ms=40.0):
     reader = csv.DictReader(stream, strict=True)
     header = reader.fieldnames or []
     missing = [key for key in COLUMNS if key not in header]
@@ -79,6 +79,7 @@ def collect(stream):
     if len(header) != len(set(header)):
         raise ValueError("duplicate frame-stats column")
     groups, excluded, prev = defaultdict(list), Counter(), None
+    last_gap = None
     for seen, row in enumerate(reader, 1):
         if seen > MAX_ROWS:
             raise ValueError(f"capture exceeds {MAX_ROWS:,} rows; use shorter captures")
@@ -90,8 +91,20 @@ def collect(stream):
             raise ValueError(f"CSV line {reader.line_num}: {exc}") from exc
         reason = exclusion(prev, current)
         if reason is None:
-            groups[(current.performance, current.fps, current.pointer)].append(current.interval)
+            group = (current.performance, current.fps, current.pointer)
+            groups[group].append(current.interval)
+            if gap_spacing is not None:
+                # Only compare gaps within an uninterrupted stretch of the same
+                # mode, cap and observed pointer activity. t_s is app-update
+                # entry time; this is not GPU presentation timing.
+                if group != (prev.performance, prev.fps, prev.pointer):
+                    last_gap = None
+                if current.interval > long_gap_ms:
+                    if last_gap is not None:
+                        gap_spacing[group].append((current.time - last_gap) * 1000.0)
+                    last_gap = current.time
         else:
+            last_gap = None
             excluded[reason] += 1
         prev = current
     return groups, excluded
@@ -127,6 +140,17 @@ def print_report(groups, excluded, long_gap_ms, output):
         print(f"{group_name(group)}: n={n}; "
               f"p50/p95/p99/max {p50:.2f}/{p95:.2f}/{p99:.2f}/{largest:.2f} ms; "
               f">{long_gap_ms:g} ms: {long}/{n} ({long / n:.1%})", file=output)
+
+
+def print_gap_spacing(gap_spacing, long_gap_ms, output):
+    print(f"Spacings between consecutive app-update gaps >{long_gap_ms:g} ms "
+          "under unchanged observed conditions (not presentation timing):", file=output)
+    if not gap_spacing:
+        print("No repeated gaps in uninterrupted matching conditions.", file=output)
+    for group, spacings in sorted(gap_spacing.items()):
+        p50, p95, _, largest = percentiles(spacings)
+        print(f"{group_name(group)}: n={len(spacings)}; min/p50/p95/max "
+              f"{min(spacings):.2f}/{p50:.2f}/{p95:.2f}/{largest:.2f} ms", file=output)
 
 
 def print_comparison(baseline, candidate, long_gap_ms, min_rows, output):
@@ -166,14 +190,16 @@ def main(argv=None):
     parser.add_argument("--long-gap-ms", type=float, default=40.0, help="report intervals over this threshold")
     parser.add_argument("--baseline", type=Path, help="compare against a second capture without pooling different conditions")
     parser.add_argument("--min-group-rows", type=int, default=120, help="minimum intervals per comparison group in both captures")
+    parser.add_argument("--gap-spacing", action="store_true", help="report recurrence of long gaps in the candidate capture")
     args = parser.parse_args(argv)
     if not math.isfinite(args.long_gap_ms) or args.long_gap_ms <= 0:
         parser.error("--long-gap-ms must be finite and positive")
     if not 1 <= args.min_group_rows <= MAX_ROWS:
         parser.error(f"--min-group-rows must be in 1..{MAX_ROWS}")
+    spacing = defaultdict(list) if args.gap_spacing else None
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as stream:
-            groups, excluded = collect(stream)
+            groups, excluded = collect(stream, gap_spacing=spacing, long_gap_ms=args.long_gap_ms)
         if args.baseline:
             with args.baseline.open(encoding="utf-8-sig", newline="") as stream:
                 baseline = collect(stream)
@@ -183,6 +209,8 @@ def main(argv=None):
         print_comparison(baseline, (groups, excluded), args.long_gap_ms, args.min_group_rows, sys.stdout)
     else:
         print_report(groups, excluded, args.long_gap_ms, sys.stdout)
+    if spacing is not None:
+        print_gap_spacing(spacing, args.long_gap_ms, sys.stdout)
 
 
 if __name__ == "__main__":

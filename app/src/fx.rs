@@ -1229,6 +1229,8 @@ pub(crate) struct Slot {
     spiral: crate::fx_core::SpiralMotion,
     /// Wet gain in use (0 off .. 1 on).
     gate: f32,
+    /// Remaining frames before an additive Beat FX tail ramps to bypass.
+    drain_frames: usize,
     lfo: f32,
     f1: [[f32; 2]; 2],
     f2: [[f32; 2]; 2],
@@ -1526,10 +1528,12 @@ impl Slot {
             fxp: None,
             dpan: crate::fx_echo::DelayPan::new(48000.0),
             delay_buffers_used: false,
+            drain_frames: 0,
         }
     }
 
     fn clear(&mut self) {
+        self.drain_frames = 0;
         // fx7b
         self.spc.selected();
         self.rmx_echo.clear();
@@ -2031,7 +2035,11 @@ impl Slot {
         let (b1, b2) = (p.btn[0], p.btn[1]);
         let frames = buf.len() / 2;
         let starting = p.on && !self.was_on;
+        let stopping = !p.on && self.was_on;
         self.was_on = p.on;
+        if p.on {
+            self.drain_frames = 0;
+        }
         let lfo_step = 1.0 / (secs * r);
         // Beat FX quantize: the LFO's phase is the deck's place in the beat value.
         let grid = beat.map(|b| (b / beats as f64).rem_euclid(1.0) as f32);
@@ -2510,6 +2518,20 @@ impl Slot {
         // gives this buffer.
         let rv_times = |ms: f32| { let t = ms.clamp(1.0, 4000.0); if kind == RevDelay { [t * e.ml, t * e.mr] } else { [(t * e.ml).max(10.0), (t * e.mr).max(10.0)] } };
         let rv_ms = rv_times(t_ms);
+        if stopping && live && !e.freeze {
+            // Preserve ordinary tails, not time/pitch modulation or deliberate
+            // cuts. Account for the longer stereo tap and bound even unity-
+            // feedback settings. Pad FX have no live-depth setting.
+            let seconds = match kind {
+                Delay | RevDelay | MtDelay | Echo | PitchEcho | LowCutEcho | PingPong => {
+                    (8.0 * rv_ms[0].max(rv_ms[1]) * 0.001).clamp(0.0, 32.0)
+                }
+                Spiral => (8.0 * echo_secs).clamp(0.0, 32.0),
+                Reverb => 8.0,
+                _ => 0.0,
+            };
+            self.drain_frames = (seconds * r) as usize;
+        }
         let rv_fb = if kind == RevDelay { [0.0; 2] } else { [e.fb; 2] };
         let rs = !p.on;
         let rv_self = if kind == RevDelay && !multi { [rs || lr_zone >= 5, rs || lr_zone <= 3] } else { [rs; 2] };
@@ -2770,7 +2792,14 @@ impl Slot {
             }
             // (TRANS / PAN come in when the quantizer starts them, on the beat or half beat.)
             let target = if p.on && (!lfo_kind || self.tq.running()) { 1.0 } else { 0.0 };
-            self.gate += (target - self.gate).clamp(-gate_k, gate_k);
+            // Cut input immediately, but continue to mix the delay/reverb's
+            // existing output. Keep the last gain while feedback decays, then
+            // use the existing sample ramp to reach bypass.
+            if self.drain_frames > 0 {
+                self.drain_frames -= 1;
+            } else {
+                self.gate += (target - self.gate).clamp(-gate_k, gate_k);
+            }
             let g = self.gate;
             if g <= 0.0 && !p.on {
                 // Off and faded out: the rest of the buffer is the dry sound, untouched.
@@ -3539,10 +3568,67 @@ impl Ring {
     }
 }
 
+/// De-click the join between repeating pieces without changing the repeat's
+/// length, playback position or feedback law. Hold the last rendered stereo
+/// frame at the first frame of the splice, then return to the new signal.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RepeatSplice {
+    last: Option<[f32; 2]>,
+    from: [f32; 2],
+    remaining: usize,
+    total: usize,
+}
+
+impl RepeatSplice {
+    #[inline]
+    pub(crate) fn frame(&mut self, mut next: [f32; 2], frames: usize) -> [f32; 2] {
+        if frames > 0 {
+            if let Some(last) = self.last {
+                self.from = last;
+                self.total = frames;
+                self.remaining = frames;
+            }
+        }
+        if self.remaining != 0 {
+            if self.remaining == self.total {
+                next = self.from;
+            } else {
+                let keep = self.remaining as f32 / self.total as f32;
+                for (sample, from) in next.iter_mut().zip(self.from) {
+                    *sample += (from - *sample) * keep;
+                }
+            }
+            self.remaining -= 1;
+        }
+        self.last = next.iter().all(|sample| sample.is_finite()).then_some(next);
+        next
+    }
+
+    /// Apply at most the remaining splice to a block, and retain its final
+    /// stereo frame so a selection can change cleanly at the next block.
+    pub(crate) fn block(&mut self, audio: &mut [f32], start: usize) {
+        let active = if start > 0 && self.last.is_some() { start } else { self.remaining };
+        for (i, pair) in audio.chunks_exact_mut(2).take(active).enumerate() {
+            let out = self.frame([pair[0], pair[1]], if i == 0 { start } else { 0 });
+            pair.copy_from_slice(&out);
+        }
+        if let Some(pair) = audio.chunks_exact(2).last() {
+            self.last = pair.iter().all(|sample| sample.is_finite()).then(|| [pair[0], pair[1]]);
+        }
+    }
+}
+
+/// Cover at most a quarter of a short loop so each repeat still has an
+/// untouched section; on longer loops fall back to the usual 3.33 ms edge.
+pub(crate) fn splice_frames(rate: f32, loop_frames: usize) -> usize {
+    ((SMOOTH_SECS * rate).ceil() as usize).min(loop_frames / 4)
+}
+
 /// RELEASE FX state for one channel.
 struct Release {
     // fx7b
     /// BACK SPIN's core and VINYL BRAKE's (`crate::fx_spin`), the latter's speeds for the buffer.
+    echo_splice: RepeatSplice,
     spin: crate::fx_spin::BackSpin,
     brake: crate::fx_spin::VinylCore,
     kind: u8,
@@ -3562,13 +3648,15 @@ pub(crate) struct Channel {
     slots: [Slot; 4],
     ring: Ring,
     release: Release,
+    /// Last applied routed settings, for fades/tails after a route is removed.
+    last_route: Option<UnitParams>,
 }
 
 impl Channel {
     fn new() -> Channel { Self::try_new_at(BASE_RATE).expect("FX storage") }
 
     fn try_new_at(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 } })
+        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None })
     }
 
     /// A channel that only ever runs its first slot (PAD FX).
@@ -3577,7 +3665,12 @@ impl Channel {
     }
 
     fn try_without_slots(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 } })
+        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None })
+    }
+
+    fn has_routed_tail(&self) -> bool {
+        self.last_route.is_some()
+            && (self.release.gate > 0.0 || self.slots.iter().any(|slot| slot.gate > 0.0))
     }
 
     fn process(&mut self, p: &UnitParams, ch: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
@@ -3606,7 +3699,7 @@ impl Channel {
             if !self.release.held {
                 // (The history already has this buffer: the brake starts at its first frame.)
                 let start = (self.ring.w + ring_frames - frames % ring_frames) % ring_frames;
-                self.release = Release { spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true, seconds };
+                self.release = Release { echo_splice: RepeatSplice::default(), spin: self.release.spin, brake: self.release.brake, kind, t: 0.0, pos: 0.0, speed: 1.0, start, gate: self.release.gate, held: true, seconds };
                 if kind == 0 {
                     // (`ReleaseFxVinylBrake`: DECAY TIME 10 ms .. 12 s, the brake from the press.)
                     self.release.brake.set_decay(seconds * 1000.0);
@@ -3657,13 +3750,16 @@ impl Channel {
                         let len = (total.min(4.0 * r) as usize).clamp(1, ring_frames - 1);
                         let i = rel.t as usize;
                         let turn = i / len;
-                        if turn == 0 {
-                            (buf[n * 2], buf[n * 2 + 1])
+                        let next = if turn == 0 {
+                            [buf[n * 2], buf[n * 2 + 1]]
                         } else {
                             let k = (rel.start + i % len) % ring_frames;
                             let a = 0.7f32.powi(turn as i32);
-                            (self.ring.buf[k * 2] * a, self.ring.buf[k * 2 + 1] * a)
-                        }
+                            [self.ring.buf[k * 2] * a, self.ring.buf[k * 2 + 1] * a]
+                        };
+                        let fade = if turn > 0 && i % len == 0 { splice_frames(r, len) } else { 0 };
+                        let [l, r] = rel.echo_splice.frame(next, fade);
+                        (l, r)
                     }
                     2 => {
                         // BACK SPIN (`crate::fx_spin`): the sound before the press read
@@ -3756,6 +3852,11 @@ pub(crate) mod rx3_release;
 struct PadChan {
     rx3: rx3_release::Processor,
     rx3_input: rx3_release::Input,
+    /// The only old-track state allowed into a reset is one rendered stereo
+    /// frame, blended out over the same short envelope as an ordinary release.
+    rx3_last: Option<[f32; 2]>,
+    rx3_fade: Option<([f32; 2], usize, usize)>,
+    selection_splice: RepeatSplice,
     ch: Channel,
     cfx: crate::cfx::Cfx,
     /// The last Beat FX, kept so it can fade out, and the colour effect in use.
@@ -3768,7 +3869,7 @@ struct PadChan {
 
 impl PadChan {
     fn try_new_at(rate: usize) -> Option<Self> {
-        Some(Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, ch: Channel::try_one_slot(rate)?, cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX, idle_limit: 20 * rate.min(MAX_FX_RATE) as u32 })
+        Some(Self { rx3: Default::default(), rx3_input: rx3_release::Input::NONE, rx3_last: None, rx3_fade: None, selection_splice: Default::default(), ch: Channel::try_one_slot(rate)?, cfx: crate::cfx::Cfx::new(), last: SlotParams::new(Kind::Delay), color: (0, 0.5), idle: u32::MAX, idle_limit: 20 * rate.min(MAX_FX_RATE) as u32 })
     }
 
     fn update_history_idle(&mut self, set: PadSet, rate: u32, frames: usize) {
@@ -3791,12 +3892,20 @@ impl PadChan {
         let track_changed = input.track != 0 && input.track != self.rx3_input.track;
         let pressed = input.press != 0 && input.press != self.rx3_input.press;
         let build_up = set.rx3 == Some(rx3_release::Effect::BuildUp);
+        let replacing = (pressed || track_changed) && self.rx3_last.is_some();
+        if replacing {
+            // Reset the old readers now: continuing them after regaining a
+            // track or after another press could play stale history. Crossfade
+            // out the last output frame instead without holding another ring.
+            let frames = (SMOOTH_SECS * rate.max(1) as f32).ceil().max(1.0) as usize;
+            self.rx3_fade = self.rx3_last.map(|last| (last, frames, frames));
+        }
         if track_changed {
             self.ch.ring.valid = 0;
-            if self.rx3_input.press != 0 { self.ch.release.gate = 0.0; }
         }
-        if pressed || track_changed && self.rx3_input.press != 0 {
+        if pressed || replacing {
             self.ch.release.held = false;
+            self.ch.release.gate = 0.0;
             if self.rx3.effect == Some(rx3_release::Effect::BuildUp) || build_up {
                 // A rapid second press can arrive before the audio callback sees OFF.
                 let slot = &mut self.ch.slots[0];
@@ -3808,6 +3917,33 @@ impl PadChan {
         }
         self.rx3.select(set.rx3, pressed || track_changed);
         self.rx3_input = input;
+    }
+
+    fn blend_rx3_reset(&mut self, audio: &mut [f32]) {
+        if let Some((from, total, remaining)) = &mut self.rx3_fade {
+            for pair in audio.chunks_exact_mut(2).take(*remaining) {
+                if *remaining == *total {
+                    pair.copy_from_slice(from);
+                } else {
+                    let gain = *remaining as f32 / *total as f32;
+                    for (sample, from) in pair.iter_mut().zip(*from) {
+                        *sample += (from - *sample) * gain;
+                    }
+                }
+                *remaining -= 1;
+            }
+            if *remaining == 0 {
+                self.rx3_fade = None;
+            }
+        }
+        let rx3_fading = self.rx3_last.is_some()
+            && (self.ch.release.gate > 0.0
+                || self.last.kind == Kind::Roll && self.ch.slots[0].gate > 0.0);
+        self.rx3_last = (self.rx3_input.press != 0 || self.rx3_fade.is_some() || rx3_fading)
+            .then(|| audio.chunks_exact(2).last())
+            .flatten()
+            .map(|pair| [pair[0], pair[1]])
+            .filter(|last| last.iter().all(|sample| sample.is_finite()));
     }
 }
 
@@ -3864,8 +4000,12 @@ impl Rack {
     }
 
     fn new_at(rate_capacity: usize) -> Rack {
+        Self::with_scratch(rate_capacity, std::array::from_fn(|_| vec![0.0; SCRATCH_SAMPLES]))
+    }
+
+    fn with_scratch(rate_capacity: usize, scratch: [Vec<f32>; 4]) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch: std::array::from_fn(|_| vec![0.0; SCRATCH_SAMPLES]), enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
     }
 
     #[cfg(test)]
@@ -3896,12 +4036,13 @@ impl Rack {
 
     /// Something is assigned and switched on (or held, or still fading): the effects must run.
     pub fn active(&self) -> bool {
-        self.performance && (self.enabled && (self.units.iter().any(|u| u.params.assign.iter().any(|a| *a)) || (self.master_cfx_set.1 - 0.5).abs() > 0.011 || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011) || self.pads_busy() || self.merge.as_ref().is_some_and(|m| m.busy()) || self.master_rel.as_ref().is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
+        self.performance && (self.units.iter().any(|u| u.channels.iter().flatten().any(|c| c.has_routed_tail())) || self.enabled && (self.units.iter().any(|u| u.params.assign.iter().any(|a| *a)) || (self.master_cfx_set.1 - 0.5).abs() > 0.011 || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011) || self.pads_busy() || self.merge.as_ref().is_some_and(|m| m.busy()) || self.master_rel.as_ref().is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
     }
 
     /// The sampler's mix has to come through here (a unit is assigned to it, or its CFX is on).
     pub fn sampler_in_use(&self) -> bool {
-        self.enabled && (self.units.iter().any(|u| u.params.assign[SAMPLER]) || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011)
+        self.units.iter().any(|u| u.channels[SAMPLER].as_ref().is_some_and(|c| c.has_routed_tail()))
+            || self.enabled && (self.units.iter().any(|u| u.params.assign[SAMPLER]) || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011)
     }
 
     /// Run one channel's audio (stereo interleaved) through what is assigned to it.
@@ -3968,25 +4109,42 @@ impl Rack {
                         up.slots[2].on = false;
                         up.release = set.release;
                         up.bpm = [bpm; CHANNELS];
+                        let pad_changes_kind = set.rx3_input.press == 0
+                            && up.slots[0].on
+                            && pc.ch.slots[0].gate > 0.0
+                            && up.slots[0].kind != pc.ch.slots[0].kind;
                         pc.ch.process(&up, ch, chunk, rate, beat.map(|b| b + offset as f64 * step));
+                        let fade = if pad_changes_kind { splice_frames(rate as f32, usize::MAX) } else { 0 };
+                        pc.selection_splice.block(chunk, fade);
                         pc.rx3.finish(chunk, step, rate);
+                        pc.blend_rx3_reset(chunk);
                         offset += count;
                     }
                 }
             }
         }
+        for u in self.units.iter_mut() {
+            let Some(c) = u.channels[ch].as_deref_mut() else { continue };
+            if self.enabled && u.params.assign[ch] {
+                let p = u.params;
+                c.last_route = Some(p);
+                c.remember(buf);
+                let beat = if p.quantize[ch] { self.beat[ch] } else { None };
+                c.process(&p, ch, buf, rate, beat);
+            } else if c.has_routed_tail() {
+                // An unassigned route can no longer take new signal or get
+                // new settings. Keep the old effect sounding while it drains.
+                let mut p = c.last_route.unwrap();
+                p.slots.iter_mut().for_each(|s| s.on = false);
+                p.one.on = false;
+                p.release = None;
+                c.process(&p, ch, buf, rate, None);
+            } else {
+                c.last_route = None;
+            }
+        }
         if !self.enabled {
             return;
-        }
-        for u in self.units.iter_mut() {
-            if u.params.assign[ch] {
-                let p = u.params;
-                if let Some(c) = u.channels[ch].as_deref_mut() {
-                    c.remember(buf);
-                    let beat = if p.quantize[ch] { self.beat[ch] } else { None };
-                    c.process(&p, ch, buf, rate, beat);
-                }
-            }
         }
         // (fx9: CFX after the Beat FX, slot 4.)
         if ch == MASTER {
@@ -4131,6 +4289,46 @@ pub fn lock_prepared_at(
     MutexGuard::map(guard, rack)
 }
 
+/// Prepare a complete replacement for explicit panic recovery. Never use
+/// the published rack, which may have lost scratch or DSP state on unwind.
+pub(crate) fn prepare_recovery_at(
+    settings: [UnitParams; 2],
+    pads: [bool; 4],
+    pad_sets: [PadSet; 4],
+    master_release: bool,
+    merge: bool,
+    output_rate: u32,
+) -> Option<Box<Rack>> {
+    let rate = allocation_rate(output_rate);
+    let mut scratch = std::array::from_fn(|_| Vec::new());
+    for channel in &mut scratch {
+        channel.try_reserve_exact(SCRATCH_SAMPLES).ok()?;
+        channel.resize(SCRATCH_SAMPLES, 0.0);
+    }
+    // Populate using an unpublished mutex. The audio thread never waits for
+    // buffer reservation or zeroing, and a partial build is not installed.
+    let fresh = Mutex::new(Some(Box::new(Rack::with_scratch(rate, scratch))));
+    populate_rack(&mut fresh.lock(), settings, pads, pad_sets, master_release, merge, rate)?;
+    fresh.into_inner()
+}
+
+#[cfg(test)]
+#[test]
+fn panic_recovery_prepares_its_own_complete_zeroed_scratch() {
+    let mut damaged = Rack::new();
+    damaged.scratch[0].clear();
+    let mut rebuilt = prepare_recovery_at(
+        [UnitParams::new(); 2], [false; 4], [PadSet::NONE; 4], false, false, 96_000,
+    ).expect("fresh rack");
+    assert_eq!(rebuilt.rate_capacity, 96_000);
+    for buffer in &mut rebuilt.scratch {
+        assert_eq!(buffer.len(), SCRATCH_SAMPLES);
+        assert!(buffer.iter().all(|&sample| sample == 0.0));
+        buffer[0] = 1.0;
+    }
+    assert!(damaged.scratch[0].is_empty(), "the old rack was not reused or repaired in place");
+}
+
 fn rack(slot: &mut Option<Box<Rack>>) -> &mut Rack {
     slot.as_deref_mut().expect("rack initialized")
 }
@@ -4223,6 +4421,107 @@ impl Tap {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_echo_drains_on_off_unassign_and_rack_disable() {
+        use super::*;
+        for rate in [48_000, 96_000] {
+            for end in 0..3 {
+                let mut rack = Rack::new_at(rate);
+                let mut p = UnitParams::new();
+                p.live_depth = Some(LiveDepthLimit::Full);
+                p.assign[0] = true;
+                p.slots = [SlotParams::new(Kind::Echo); 3];
+                p.slots[0].on = true;
+                p.slots[0].level = 0.6;
+                p.slots[0].time_ms = Some(25.0);
+                rack.units[0].params = p;
+                rack.units[0].channels[0] = Some(Box::new(Channel::try_new_at(rate).unwrap()));
+                rack.enabled = true;
+                let mut warm = vec![0.0; 2 * rate / 20];
+                rack.process(0, &mut warm, rate as u32);
+
+                let mut burst = [0.5; 64];
+                rack.process(0, &mut burst, rate as u32);
+                assert_eq!(burst, [0.5; 64], "live echo keeps dry at unity");
+                match end {
+                    0 => rack.units[0].params.slots[0].on = false,
+                    1 => rack.units[0].params.assign[0] = false,
+                    _ => rack.enabled = false,
+                }
+                assert!(rack.active(), "an unassigned effect needs its drain callbacks");
+                let mut tail = vec![0.0f32; 2 * rate * 3 / 10];
+                for chunk in tail.chunks_mut(128) {
+                    rack.process(0, chunk, rate as u32);
+                }
+                let from = 2 * (rate / 40 - 32);
+                let until = 2 * (rate / 40 + 32);
+                assert!(tail[from..until].iter().any(|sample| sample.abs() > 0.01),
+                    "impact after OFF: rate {rate}, exit {end}");
+                assert!(tail[2 * rate / 4..].iter().all(|sample| *sample == 0.0),
+                    "draining is time-bounded: rate {rate}, exit {end}");
+                if end != 0 {
+                    assert!(!rack.active(), "a drained route can sleep");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pad_fx_selection_starts_at_the_old_sample_then_reaches_the_new_effect() {
+        for rate in [48_000, 96_000] {
+            let mut rack = Rack::new_at(rate as usize);
+            rack.pads[0] = Some(Box::new(PadChan::try_new_at(rate as usize).unwrap()));
+            let mut p = SlotParams::new(Kind::Trans);
+            p.on = true;
+            p.value = 1.0;
+            p.level = 1.0;
+            rack.pad_bpm[0] = 120.0;
+            rack.pad_set[0].beat = Some(p);
+            let mut old = [0.5; 128];
+            let last = (0..rate / 64).find_map(|_| {
+                old.fill(0.5);
+                rack.process(0, &mut old, rate);
+                (old[126].abs() < 0.1).then_some(old[126])
+            }).expect("TRANS uses its closed section to make the transition audible");
+            rack.pad_set[0].beat = Some(SlotParams { on: true, level: 0.0, ..SlotParams::new(Kind::Delay) });
+            let mut new = [0.5; 1024];
+            for piece in new.chunks_mut(64) {
+                rack.process(0, piece, rate);
+            }
+            assert_eq!(new[0], last);
+            assert_eq!(new[1022], 0.5);
+        }
+    }
+
+    #[test]
+    fn rx3_repress_disposes_history_but_crossfades_the_last_rendered_frame() {
+        use super::*;
+        for rate in [48_000, 96_000] {
+            let mut rack = Rack::new_at(rate as usize);
+            let pc = PadChan::try_new_at(rate as usize).unwrap();
+            rack.pads[0] = Some(Box::new(pc));
+            let mut set = PadSet::NONE;
+            set.rx3_input = rx3_release::Input { track: 1, press: 1, record: true };
+            set.rx3 = Some(rx3_release::Effect::Mute);
+            rack.pad_set[0] = set;
+            let mut muted = [0.5; 1024];
+            rack.process(0, &mut muted, rate);
+            assert_eq!(muted[1022..], [0.0; 2]);
+
+            set.rx3_input.track = 2;
+            set.rx3_input.press = 2;
+            set.rx3 = Some(rx3_release::Effect::BuildUp);
+            rack.pad_set[0] = set;
+            let mut next = [0.25; 1024];
+            for buf in next.chunks_mut(128) {
+                rack.process(0, buf, rate);
+            }
+            assert_eq!(next[..2], muted[1022..], "no boundary step");
+            assert_eq!(next[1022..], [0.25; 2], "new source replaces the old source");
+            assert!(rack.pads[0].as_ref().unwrap().rx3_fade.is_none());
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -4246,6 +4545,38 @@ mod tests {
         assert!((b[0] - before[62]).abs() < 0.01);
         assert_eq!(b[398], 0.5);
         assert_eq!(c.release.gate, 0.0);
+    }
+
+    #[test]
+    fn release_echo_splices_the_first_repeat_and_every_wrap() {
+        for rate in [48_000, 96_000] {
+            let render = |block: usize| {
+                let period = rate as usize / 32;
+                let mut c = Channel::try_without_slots(rate as usize).unwrap();
+                let mut p = UnitParams::new();
+                p.release = Some((1, 0.0625));
+                let mut audio = Vec::new();
+                for first in (0..period * 3).step_by(block) {
+                    let mut chunk: Vec<_> = (first..(first + block).min(period * 3))
+                        .flat_map(|n| {
+                            let x = if n % period < period / 2 { 0.5 } else { -0.5 };
+                            [x, -x]
+                        }).collect();
+                    c.remember(&chunk);
+                    c.process(&p, 0, &mut chunk, rate, None);
+                    audio.extend(chunk);
+                }
+                audio
+            };
+            let audio = render(127);
+            let period = rate as usize / 32;
+            for join in [period, period * 2] {
+                assert_eq!(audio[(join - 1) * 2..join * 2], audio[join * 2..join * 2 + 2]);
+            }
+            let after = (period + splice_frames(rate as f32, period) + 1) * 2;
+            assert!((audio[after] - 0.35).abs() < 0.00001);
+            assert_eq!(audio, render(256), "splice duration doesn't depend on block size");
+        }
     }
 
     #[test]

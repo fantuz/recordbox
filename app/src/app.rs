@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub(crate) mod device_history;
+mod audio_output_probe;
 mod hardware_setup;
 mod match_enrichment;
 pub(crate) mod lookup_query;
@@ -1870,7 +1871,9 @@ impl Drop for CappedRedrawTimer {
 
 struct AudioRecovery {
     next_try: Instant,
-    probe: Option<(Option<String>, crossbeam_channel::Receiver<Option<cpal::Device>>)>,
+    stream_lost: Arc<std::sync::atomic::AtomicBool>,
+    generation: u64,
+    route: Option<String>,
     paused: bool,
 }
 
@@ -2001,6 +2004,8 @@ pub struct App {
     pub key_job: Option<(Receiver<(i64, i32)>, usize, usize)>,
     /// Last attempt to reopen a lost audio device, and whether the loss was reported.
     audio_retry: Option<AudioRecovery>,
+    audio_probes: audio_output_probe::OutputProbes<cpal::Device>,
+    audio_recovery_generation: u64,
     audio_panics_seen: u64,
     /// Folder scan for Relocate Missing Files: file names (folded) to paths.
     pub relocate_rx: Option<RelocationSearch>,
@@ -2182,7 +2187,7 @@ impl App {
         let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let _ = db.purge_trash(Some(now - 30 * 86_400));
+        crate::db::logged(db.purge_trash(Some(now - 30 * 86_400)), "purge expired removed tracks");
         // Unreadable saved preferences are kept under another key (not silently replaced).
         let raw_prefs = db.setting("prefs");
         let prefs: Prefs = match raw_prefs.as_deref().map(serde_json::from_str::<Prefs>) {
@@ -2303,6 +2308,8 @@ impl App {
             grid_requested: HashMap::new(),
             relocate_rx: None,
             audio_retry: None,
+            audio_probes: Default::default(),
+            audio_recovery_generation: 0,
             audio_panics_seen: crate::audio::AUDIO_PANICS.load(std::sync::atomic::Ordering::Relaxed),
             dialogs: Dialogs::default(),
             toasts: vec![],
@@ -2339,8 +2346,6 @@ impl App {
         app.reload_library_ext();
         if let Some(e) = app.player.error.clone() {
             app.toast_err(format!("Audio output unavailable: {e}"));
-        } else if let (true, Some(want)) = (app.player.fell_back, app.prefs.audio_device.clone()) {
-            app.toast_err(format!("The chosen audio output \"{want}\" is not connected, so the system's default output plays. Reconnect it, then choose it again in Preferences > Audio."));
         }
         // First start: add original demo loops (like the bundled demo tracks of the original).
         let discovery = app.prefs.import_rekordbox_at_startup.then(crate::rbimport::discovery::discover_installed);
@@ -3500,58 +3505,61 @@ impl App {
         let panics = crate::audio::AUDIO_PANICS.load(Relaxed);
         if panics != self.audio_panics_seen {
             if self.audio_panics_seen == 0 {
-                self.toast_err("Audio briefly stopped after an internal error. FX have been bypassed; save your work and restart Recordbox.");
+                self.toast_err("Audio briefly stopped after an internal error. FX are bypassed. You can rebuild the rack in Preferences → Controller → Effect; if it happens again, save your work and restart.");
                 crate::applog::warn("Output callback panicked; the failed buffer was silenced and FX bypassed.");
             }
             self.audio_panics_seen = panics;
         }
+        use audio_output_probe::Outcome;
+        let now = Instant::now();
         if !self.player.lost.load(Acquire) {
             self.audio_retry = None;
+            // Free terminated workers without allowing a late result to replace a live stream.
+            self.audio_probes.poll(now, None);
             return;
         }
-        if self.audio_retry.is_none() {
+        if self.audio_retry.as_ref().is_none_or(|retry| !Arc::ptr_eq(&retry.stream_lost, &self.player.lost)) {
             let invalidated = self.player.invalidated.swap(false, Relaxed);
             self.player.retire_lost_output();
-            self.audio_retry = Some(AudioRecovery { next_try: Instant::now(), probe: None, paused: !invalidated });
+            self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
+            self.audio_retry = Some(AudioRecovery {
+                next_try: now,
+                stream_lost: Arc::clone(&self.player.lost),
+                generation: self.audio_recovery_generation,
+                route: self.prefs.audio_device.clone(),
+                paused: !invalidated,
+            });
             if !invalidated {
                 self.pause_for_output_loss();
                 self.toast_err("Audio output disconnected. Playback paused; waiting for the selected output.");
             }
         }
 
-        let route = self.prefs.audio_device.clone();
         let Some(recovery) = self.audio_retry.as_mut() else { return };
-        let mut candidate = None;
-        let mut missing = false;
-        if let Some((selection, result)) = &recovery.probe {
-            match result.try_recv() {
-                Ok(output) => {
-                    if selection == &route {
-                        candidate = output;
-                        missing = candidate.is_none();
-                    }
-                    recovery.probe = None;
-                }
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    missing = true;
-                    recovery.probe = None;
-                }
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
-            }
+        if recovery.route != self.prefs.audio_device {
+            self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
+            recovery.generation = self.audio_recovery_generation;
+            recovery.route.clone_from(&self.prefs.audio_device);
+            recovery.next_try = now;
         }
-        if let Some(device) = candidate {
+        let outcome = self.audio_probes.poll(now, Some(recovery.generation));
+        let mut missing = matches!(outcome, Some(Outcome::Unavailable | Outcome::TimedOut));
+        if matches!(outcome, Some(Outcome::TimedOut)) {
+            crate::applog::try_info("Selected audio output discovery timed out; the driver query is still held against the retry limit.".to_owned());
+        }
+        if let Some(Outcome::Ready(device)) = outcome {
             let paused = recovery.paused;
             if paused {
                 // A player or sampler action may have been queued during the outage.
                 self.pause_for_output_loss();
             }
-            match self.player.open_resolved_output(device, false) {
+            match self.player.open_resolved_output(device) {
                 Ok(()) => {
                     self.audio_retry = None;
                     self.toast(if paused {
-                        "Selected audio output reconnected. Press Play to resume."
+                        "Selected audio output ready. Press Play to resume."
                     } else {
-                        "Audio output restarted after the device changed its format."
+                        "Selected audio output ready."
                     });
                     return;
                 }
@@ -3565,17 +3573,16 @@ impl App {
         if missing && !recovery.paused {
             recovery.paused = true;
             self.pause_for_output_loss();
-            self.toast_err("The selected audio output did not reopen. Playback paused.");
+            self.toast_err("The selected audio output is unavailable. Playback paused; waiting for that output.");
         }
         let Some(recovery) = self.audio_retry.as_mut() else { return };
-        if recovery.probe.is_none() && Instant::now() >= recovery.next_try {
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let want = route.clone();
-            recovery.next_try = Instant::now() + Duration::from_secs(2);
-            if std::thread::Builder::new().name("audio-output-probe".into()).spawn(move || {
-                let _ = tx.send(crate::audio::Player::recovery_device(want.as_deref()));
-            }).is_ok() {
-                recovery.probe = Some((route, rx));
+        if now >= recovery.next_try {
+            let want = recovery.route.clone();
+            recovery.next_try = now + Duration::from_secs(2);
+            if let Err(error) = self.audio_probes.start(now, recovery.generation, move || {
+                crate::audio::Player::recovery_device(want.as_deref())
+            }) {
+                crate::applog::try_info(format!("could not start audio output discovery: {error}"));
             }
         }
         self.ctx.request_repaint_after(Duration::from_millis(250));
@@ -5887,25 +5894,17 @@ impl App {
 
     /// Put trashed tracks back, with their cues, grids, tags and playlist positions.
     pub fn restore_removed(&mut self, trash_ids: &[i64]) {
-        let list = self.db.trash_list().unwrap_or_default();
-        let mut removed: HashSet<String> = self.db.setting("rb_removed_paths").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let (mut ok, mut dup, mut err) = (0, 0, None);
         // Newest removal first, so each track goes back into the playlist positions it had.
         let mut trash_ids = trash_ids.to_vec();
         trash_ids.sort_by(|a, b| b.cmp(a));
         for id in &trash_ids {
             match self.db.restore_trash(*id) {
-                Ok(Some(_)) => {
-                    ok += 1;
-                    if let Some(e) = list.iter().find(|e| e.0 == *id) {
-                        removed.remove(&e.3);
-                    }
-                }
+                Ok(Some(_)) => ok += 1,
                 Ok(None) => dup += 1,
                 Err(e) => err = Some(e),
             }
         }
-        self.db.set_setting("rb_removed_paths", &serde_json::to_string(&removed).unwrap_or_default());
         self.reload_all();
         if let Some(e) = err {
             self.toast_err(format!("Restored {ok} track(s); some could not be restored ({e})."));

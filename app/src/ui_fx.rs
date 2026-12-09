@@ -278,6 +278,7 @@ pub struct FxExtra {
     logged_beat_fx: [Option<BeatFxLogState>; 2],
     independent_delay: crate::live_delay::Controls,
     limited_fx_capacity: Option<usize>,
+    panic_reset: Option<crate::fx_health::PanicEpoch>,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
     pub cfx_bypassed: bool,
@@ -293,7 +294,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -471,6 +472,29 @@ fn reset_faulted_rack() -> bool {
     true
 }
 
+fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fresh: Option<Box<fx::Rack>>) -> bool {
+    let Some(fresh) = fresh else {
+        app.toast_err("Could not prepare a new FX rack. FX are still bypassed; close unused apps or restart Recordbox.");
+        return false;
+    };
+    let Some(mut published) = fx::RACK.try_lock() else {
+        app.toast_err("FX rack is busy. FX are still bypassed; try resetting again.");
+        return false;
+    };
+    let (recovered, discard) = crate::audio::FX_BYPASSED.publish_rebuilt(epoch, &mut published, fresh);
+    if recovered {
+        crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
+    }
+    drop(published);
+    drop(discard);
+    if recovered {
+        app.toast("FX rack rebuilt. Interrupted FX tails were cleared.");
+    } else {
+        app.toast_err("Another audio fault arrived. FX are still bypassed; try resetting again.");
+    }
+    recovered
+}
+
 /// Hand the active controller or panel settings and channel tempos to the audio thread.
 pub fn sync(app: &mut App) {
     let faults = crate::fx_health::RACK_HEALTH.take_new_faults();
@@ -572,7 +596,8 @@ pub fn sync(app: &mut App) {
     let mut pad_sets = if perf { app.px.fxx.pad.sets(&app.prefs.fx.padfx) } else { [fx::PadSet::NONE; 4] };
     crate::midi::rx3_controls::release_fx(app, &mut pad_wanted, &mut pad_sets);
     let merge = perf && app.prefs.fx.mfx.enabled;
-    if !on && !merge && !pad_wanted.iter().any(|w| *w) {
+    let panic_reset = app.px.fxx.panic_reset.take();
+    if panic_reset.is_none() && !on && !merge && !pad_wanted.iter().any(|w| *w) {
         if let Some(mut g) = fx::RACK.try_lock() {
             app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.limited_capacity());
             if let Some(r) = g.as_mut() {
@@ -608,9 +633,17 @@ pub fn sync(app: &mut App) {
             app.px.fxx.mfx.playing[n as usize] = app.with_deck(n, |a| a.player.state.lock().playing);
         }
     }
+    let prepare_master_release = panel && master_release || release.is_some();
+    if let Some(epoch) = panic_reset {
+        if !rebuild_panicked_rack(app, epoch, fx::prepare_recovery_at(
+            settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate,
+        )) {
+            return;
+        }
+    }
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
-        let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, panel && master_release || release.is_some(), merge, app.player.device_rate);
+        let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate);
         app.px.fxx.limited_fx_capacity = rack.limited_capacity();
         rack.performance = perf;
         rack.enabled = on;
@@ -1345,12 +1378,21 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
     use crate::ui_kit as kit;
     let mut changed = false;
     let faults = crate::fx_health::RACK_HEALTH.quarantined();
-    if faults != 0 {
+    let panicked = crate::audio::FX_BYPASSED.pending();
+    if faults != 0 || panicked.is_some() {
         kit::card(ui, "FX recovery", |ui| {
-            ui.label(format!("Bypassed after invalid output: {}", fx_bus_names(faults)));
+            if panicked.is_some() {
+                ui.label("FX bypassed after an audio callback fault.");
+            }
+            if faults != 0 {
+                ui.label(format!("Bypassed after invalid output: {}", fx_bus_names(faults)));
+            }
             kit::note(ui, "Reset recreates the FX rack and clears its live tails. Your routing and settings are kept.");
             if ui.button("Reset FX rack").clicked() {
-                if reset_faulted_rack() {
+                if let Some(epoch) = panicked {
+                    app.px.fxx.panic_reset = Some(epoch);
+                    app.ctx.request_repaint();
+                } else if reset_faulted_rack() {
                     app.px.fxx.limited_fx_capacity = None;
                     app.toast("FX rack reset. Any interrupted FX tails were cleared.");
                 } else {

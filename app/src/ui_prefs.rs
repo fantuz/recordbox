@@ -882,9 +882,11 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         // running, and anything that went wrong.
         let dev = caps.as_ref().map(|c| c.name.clone()).unwrap_or_default();
         let (status, warn) = match (&state, &current) {
+            (_, Some(d)) if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) => (format!("Waiting for selected audio output \"{d}\". No other output will be used."), true),
+            (_, None) if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) => ("Waiting for the system's default audio output.".to_string(), true),
             (None, _) => ("Looking for audio devices…".to_string(), false),
-            (Some(None), _) => ("The audio device list timed out. The system's default output is used.".to_string(), true),
-            (Some(Some(_)), Some(d)) if !devices.contains(d) => (format!("\"{d}\" is not connected; the system's default output is used."), true),
+            (Some(None), _) => ("The audio device list timed out. No output was changed.".to_string(), true),
+            (Some(Some(_)), Some(d)) if !devices.contains(d) => (format!("\"{d}\" is not in the latest audio device list. Refresh to check again."), true),
             _ => (format!("Running at {} Hz{}.", app.player.device_rate, if dev.is_empty() { String::new() } else { format!(" on {dev}") }), false),
         };
         kit::row_at(ui, kit::Kind::Note, 18.0, 52.0, |ui| {

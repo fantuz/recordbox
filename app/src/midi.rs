@@ -3267,9 +3267,8 @@ pub fn poll(app: &mut App) {
 }
 
 fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
-    hub.ui_wake.begin_drain();
-    let events: Vec<UiEvent> = app.midi.rx.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
-    for ev in events {
+    let Some(queue) = app.midi.rx.clone() else { return };
+    hub.ui_wake.drain(&queue, |ev| {
         match ev {
             UiEvent::Ports { removed, paused } => {
                 if paused.iter().any(|name| !app.midi.paused_inputs.contains(name)) {
@@ -3301,7 +3300,7 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                 hub.ui_transport_ack.fetch_max(seq, std::sync::atomic::Ordering::Release);
             }
         }
-    }
+    });
 }
 
 /// Publish software tempo targets before changing the engine or replaying fast controls.
@@ -5216,6 +5215,54 @@ mod tests {
         }
         assert_eq!(deferred_transport_deadline(Act::Cue, Val::On(true, 127), false, || at), None);
         assert_eq!(deferred_transport_deadline(Act::Tempo, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
+    }
+
+    #[test]
+    fn midi_backlog_expires_a_deferred_press_but_consumes_its_release_in_order() {
+        const CHILD: &str = "RECORDBOX_MIDI_DRAIN_REPLAY";
+        const TEST: &str = "midi::tests::midi_backlog_expires_a_deferred_press_but_consumes_its_release_in_order";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1").env("PREPDECK_DATA", profile.path()).output().unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+            return;
+        }
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), true);
+        app.midi.rx = Some(rx);
+        *hub.snap.lock() = snapshot(&app);
+        let sampler_gain = registry().tag("SamplerGain");
+        let loop_in = registry().tag("LoopIn");
+        assert!(sampler_gain != 0 && loop_in != 0);
+        let send = |seq, tag, val, expires| {
+            hub.deliver_ui(UiEvent::Control {
+                device: "test controller".into(), tag, deck: 1, val, fast_done: false,
+                seq, rx3: None, expires, capture_at: None,
+            }, wake::Priority::Urgent);
+        };
+        let flood = 384;
+        for seq in 1..=flood {
+            send(seq, sampler_gain, Val::Abs { v: 64, lo: 0, mid: 64, hi: 127 }, None);
+        }
+        let press = Val::On(true, 127);
+        let deadline = deferred_transport_deadline(Act::LoopIn, press, false, || Instant::now() - Duration::from_secs(1));
+        assert!(deadline.is_some());
+        send(flood + 1, loop_in, press, deadline);
+        send(flood + 2, loop_in, Val::On(false, 0), None);
+
+        apply_pending(&mut app, &hub);
+        assert!(app.midi.handled > 0 && app.midi.handled < flood);
+        assert_eq!(hub.ui_transport_ack.load(Relaxed), app.midi.handled);
+        for _ in 0..=flood + 2 {
+            if app.midi.rx.as_ref().unwrap().is_empty() { break; }
+            apply_pending(&mut app, &hub);
+        }
+        assert!(app.midi.rx.as_ref().unwrap().is_empty());
+        assert_eq!(app.midi.handled, flood + 1, "release retained but stale press not replayed");
+        assert_eq!(hub.ui_transport_ack.load(Relaxed), flood + 2, "even the expired event advances the FIFO acknowledgement");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+from collections import defaultdict
 import io
 from pathlib import Path
 import subprocess
@@ -48,6 +49,28 @@ class FrameStatsReportTests(unittest.TestCase):
         self.assertIn("pointer=raw: n=1; p50/p95/p99/max 40.00/40.00/40.00/40.00 ms; >40 ms: 0/1",
                       report.getvalue())
         self.assertNotIn("1200", report.getvalue())
+
+    def test_gap_spacing_never_bridges_dropped_rows_pointer_or_transport_changes(self):
+        spacing = defaultdict(list)
+        analyzer.collect(capture(
+            "0,,1,1,0,0,0,0",
+            ".050,50,1,1,0,0,0,0",
+            ".167,16,1,1,0,0,0,0",
+            ".217,50,1,1,0,0,0,0",  # 167 ms spacing
+            ".334,16,1,1,0,0,0,0",
+            ".384,50,1,1,0,0,0,0",  # 167 ms spacing
+            ".434,50,1,1,0,0,2,0",
+            ".484,50,1,1,0,0,0,0",  # A changed condition starts a new run.
+            ".634,150,1,1,1,0,0,0",
+            ".684,50,1,1,0,0,0,0",
+            ".734,50,0,1,0,0,0,0",
+            ".784,50,1,1,0,0,0,0",
+            ".834,50,1,1,0,0,0,0",
+        ), gap_spacing=spacing)
+        report = io.StringIO()
+        analyzer.print_gap_spacing(spacing, 40, report)
+        self.assertIn("not presentation timing", report.getvalue())
+        self.assertIn("pointer=none: n=2; min/p50/p95/max 167.00/167.00/167.00/167.00 ms", report.getvalue())
 
     def test_csv_quoting_and_future_optional_columns(self):
         stream = io.StringIO(",".join(analyzer.COLUMNS) + ",slowest_step,master_nonfinite_samples\n"
