@@ -463,6 +463,15 @@ impl Hub {
         }
     }
 
+    pub(crate) fn drop_keyboard_holds(&self, deck: u8) -> u64 {
+        let mut route = self.routing.lock();
+        route.held.retain(|hold| {
+            hold.event.deck != deck + 1 || !registry().get(hold.event.tag)
+                .is_some_and(|f| matches!(f.act, Act::Keyboard(keyboard::Action::Pad(_))))
+        });
+        self.seq.load(Relaxed)
+    }
+
     pub(super) fn release_device(&self, dev: &Arc<Device>) {
         self.release_holds(&mut self.routing.lock(), Some(dev));
     }
@@ -507,6 +516,14 @@ pub(crate) fn change_mode(app: &mut App, mode: u8) {
     if app.performance() != performance {
         apply_pending(app, &hub);
         if !performance {
+            // The bounded UI drain may not reach all synthetic note-offs during
+            // this frame; releases in Export mode are intentionally ignored.
+            for n in 0..4 {
+                app.with_deck(n, |a| {
+                    a.forget_keyboard_midi_route();
+                    a.end_keyboard_midi_preview();
+                });
+            }
             // The confirmed mode change stops transport. A queued press may have
             // been issued after the header's initial stop and before the gate closed.
             for deck in &app.player.decks {

@@ -52,7 +52,11 @@ impl Action {
         let Val::On(down, _) = value else { return };
         let straight = port_scale(port).unwrap_or_else(|| app.key_scale1());
         match self {
-            Self::Pad(slot) => app.with_deck(n, |a| a.keyboard_midi_note(slot, down, straight)),
+            Self::Pad(slot) => app.with_deck(n, |a| {
+                if !down || a.pad_mode() == PadMode::Keyboard {
+                    a.keyboard_midi_note(slot, down, straight);
+                }
+            }),
             _ if !down => {}
             Self::Mode => app.with_deck(n, |a| { a.set_pad_mode(PadMode::Keyboard); }),
             Self::Delete(slot) => app.with_deck(n, |a| {

@@ -124,6 +124,36 @@ fn native_catalog_only_opt_out_applies_reviewed_delta_without_a_recovery_copy() 
 }
 
 #[test]
+fn local_write_contention_is_reported_before_native_backup_and_preserves_other_edits() -> Result<()> {
+    let f = Libraries::new()?;
+    f.edit()?;
+    let plan = preview(&f.local, &f.source)?;
+    let row = plan.rows.iter().position(|r| r.reason.is_none() && r.field == Field::Rating).unwrap();
+    let master = f.source.join("master.db");
+    let before = f.state(&master)?;
+
+    let mut writer = Connection::open(&f.local)?;
+    let locked = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    locked.execute("UPDATE tracks SET title='Concurrent local edit'", [])?;
+    let error = apply_with_backup(&f.local, &f.source, &plan, &[row], true).err().expect("a held writer must block admission");
+    assert!(error.to_string().contains("library is busy. No selected edits were applied"));
+    assert_eq!(f.state(&master)?, before);
+    assert!(!backup_root(&f.local)?.exists());
+    assert!(!storage::pending(&f.source));
+    locked.commit()?;
+
+    let refreshed = preview(&f.local, &f.source)?;
+    let row = refreshed.rows.iter().position(|r| r.reason.is_none() && r.field == Field::Rating).unwrap();
+    let receipt = apply_with_backup(&f.local, &f.source, &refreshed, &[row], true)?;
+    assert_eq!(receipt.applied, 1);
+    assert_eq!(f.state(&master)?.0, 4);
+    assert_eq!(f.state(&receipt.backup.unwrap().join("master.db"))?, before);
+    let title: String = writer.query_row("SELECT title FROM tracks", [], |r| r.get(0))?;
+    assert_eq!(title, "Concurrent local edit");
+    Ok(())
+}
+
+#[test]
 fn import_preview_and_write_selected_native_fields_once() -> Result<()> {
     let f = Libraries::new()?;
     let master = f.source.join("master.db");

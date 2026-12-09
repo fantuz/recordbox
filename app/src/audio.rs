@@ -1100,12 +1100,22 @@ fn select_output<T>(
 
 #[cfg(test)]
 #[test]
-fn missing_named_output_does_not_query_system_default() {
-    assert_eq!(select_output(Some("mixer"), |_| None, || -> Option<&str> {
-        panic!("a missing named output must not query the system default")
+fn resume_named_output_does_not_fall_back_to_speakers() {
+    // The same selector is used by Player::recovery_device for a parked or
+    // lost stream. Exercise both explicit route choices without opening audio.
+    let named = Some("selected mixer");
+    assert_eq!(select_output(named, |name| {
+        assert_eq!(name, "selected mixer");
+        None
+    }, || -> Option<&str> {
+        panic!("resuming a missing named output must not query the system default")
     }), None);
-    assert_eq!(select_output(Some("mixer"), |name| Some(name.len()), || None), Some(5));
-    assert_eq!(select_output(None, |_| None, || Some("default")), Some("default"));
+    assert_eq!(select_output(named, |name| Some(name.len()), || -> Option<usize> {
+        panic!("a found named route must not query the system default either")
+    }), Some("selected mixer".len()));
+    assert_eq!(select_output(None, |_| -> Option<&str> {
+        panic!("an explicitly selected System Default must not query a named route")
+    }, || Some("default")), Some("default"));
 }
 
 #[cfg(test)]

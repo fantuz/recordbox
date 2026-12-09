@@ -198,7 +198,7 @@ struct Gui {
     shutdown: shutdown::Shutdown,
     frame_stats: frame_stats::FrameStats,
     /// The graphics API of this session, and frames drawn until a Direct3D 12 trial is kept.
-    renderer: renderer::Renderer,
+    renderer_start: renderer::Start,
     renderer_frames: u8,
 }
 
@@ -447,7 +447,7 @@ impl eframe::App for Gui {
         if self.renderer_frames < 3 {
             self.renderer_frames += 1;
             if self.renderer_frames == 3 {
-                renderer::confirm_first_frame(&db::shared_data_dir(), self.renderer);
+                self.renderer_start.confirm_window_updates(&db::shared_data_dir());
             }
         }
         self.app.link_tool.tick(ctx);
@@ -1441,7 +1441,8 @@ fn main() -> eframe::Result<()> {
     }
     let mut options = eframe::NativeOptions { viewport, ..Default::default() };
     // OpenGL, or Direct3D 12 on Windows when chosen in Preferences → View → Graphics (#97).
-    let (graphics, graphics_note) = renderer::for_this_start(&data, &args[1..]);
+    let (renderer_start, graphics_note) = renderer::for_this_start(&data, &args[1..]);
+    let graphics = renderer_start.renderer;
     #[cfg(windows)]
     if graphics == renderer::Renderer::Direct3D12 {
         options.renderer = eframe::Renderer::Wgpu;
@@ -1492,14 +1493,13 @@ fn main() -> eframe::Result<()> {
             pending_docked_size: None,
             shutdown: Default::default(),
             frame_stats: Default::default(),
-            renderer: graphics,
+            renderer_start,
             renderer_frames: 0,
         }))
     }));
+    renderer_start.finish(&data, result.is_err());
     if let Err(error) = &result {
-        // The next start uses OpenGL if Direct3D 12 could not open the window.
-        renderer::failed_to_start(&data, graphics);
-        applog::error(format!("renderer: {} could not start: {error}", graphics.label()));
+        applog::error(format!("renderer: {} window returned an error: {error}", graphics.label()));
     }
     result
 }

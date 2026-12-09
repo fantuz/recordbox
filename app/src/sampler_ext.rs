@@ -448,8 +448,7 @@ impl App {
             }
             SmpAct::SeqLoad(d) => self.sampler_sequence_load(d),
             SmpAct::PadMode(m) => {
-                let n = self.px.active.min(3) as usize;
-                self.px.pad_mode[n] = m;
+                self.switch_pad_mode_code(m);
             }
         }
         self.save_prefs();

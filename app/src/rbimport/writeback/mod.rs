@@ -324,6 +324,21 @@ fn local_db(path: &Path, write: bool) -> Result<Db> {
     Ok(Db { conn })
 }
 
+/// The write-back worker has its own timeout. Never change the UI connection's
+/// timeout or automatically retry the reviewed edit against different data.
+fn begin_local_apply(conn: &Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(|error| {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        let busy = matches!(&error, rusqlite::Error::SqliteFailure(code, _)
+            if matches!(code.code, DatabaseBusy | DatabaseLocked));
+        anyhow::Error::new(error).context(if busy {
+            "The recordbox library is busy. No selected edits were applied. Let other library work finish, then compare and apply again."
+        } else {
+            "Could not reserve the recordbox library for write-back"
+        })
+    })
+}
+
 const READ_BASELINES:&str="SELECT track_id,native_id,uuid,path,value,proof FROM native_edit_baseline WHERE source=? ORDER BY track_id,field";
 fn read_baseline(r: &rusqlite::Row<'_>) -> Result<Baseline> {
     let stored_value: String = r.get(4)?;
@@ -890,7 +905,16 @@ pub(crate) fn apply_with_backup(
             );
         }
     }
+    ensure!(
+        !storage::pending(source_dir),
+        "previous write-back needs recovery; use Recover interrupted write-back first"
+    );
     let db = local_db(local_db_path, true)?;
+    // Fail before occupying the native writer or making a recovery copy when
+    // the local writer is already busy. This is admission only, not a lock
+    // held during preparation; the commit path still rechecks all reviewed edits.
+    begin_local_apply(&db.conn)?;
+    db.conn.execute_batch("ROLLBACK").context("Releasing the local write-back admission probe")?;
     let recovery = if retain_backup {
         storage::RecoveryCopy::Keep
     } else if rows.iter().any(|r| r.field == Field::Grid) {
@@ -935,7 +959,7 @@ pub(crate) fn apply_with_backup(
         // The native patches and any required recovery copy have been prepared.
         // Hold the local writer slot only for final validation and commit. Individual
         // lookups use (track_id,field), even in a collection with millions of records.
-        db.conn.execute_batch("BEGIN IMMEDIATE")?;
+        begin_local_apply(&db.conn)?;
         let source_json = serde_json::to_string(&plan.source)?;
         let mut check=db.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM native_edit_baseline WHERE
             track_id=?1 AND field=?2 AND source=?3 AND native_id=?4 AND uuid=?5 AND path=?6 AND value=?7 AND proof=?8)")?;

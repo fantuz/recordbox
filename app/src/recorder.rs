@@ -453,76 +453,129 @@ impl SilenceJudge {
 
 // ----------------------------------------------------------------------------- resampling
 
-/// Streaming sample-rate converter (windowed sinc, 32 taps), device rate to the file's.
+/// Writer-thread polyphase SRC. The kernel spans an approximately fixed number of
+/// output samples, so higher device rates do not widen the transition band in Hz.
 pub struct Resampler {
-    step: f64,
-    pos: f64,
+    advance: u64,
+    phases: u64,
+    table_phases: usize,
+    pos: u64,
+    half: usize,
+    input_frames: u64,
+    emitted: u64,
     hist: Vec<f32>,
     table: Vec<f32>,
     bypass: bool,
 }
 
-const RS_HALF: usize = 16;
-const RS_OVER: usize = 256;
+const RS_HALF: usize = 24;
+const RS_MAX_HALF: usize = 128;
+const RS_MAX_PHASES: usize = 256;
 
 impl Resampler {
     pub fn new(from: u32, to: u32) -> Resampler {
-        let step = from as f64 / to as f64;
-        // Low-pass at the lower of the two Nyquist frequencies.
-        let cut = (1.0 / step).min(1.0) * 0.97;
-        let n = RS_HALF * RS_OVER;
-        let bessel = |x: f64| {
-            let (mut s, mut t, mut k) = (1.0, 1.0, 1.0);
-            while t > 1e-12 * s {
-                t *= (x / (2.0 * k)) * (x / (2.0 * k));
-                s += t;
-                k += 1.0;
-            }
-            s
+        let (from, to) = (u64::from(from.max(1)), u64::from(to.max(1)));
+        let (mut a, mut b) = (from, to);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let (advance, phases) = (from / a, to / a);
+        let bypass = advance == phases;
+        let half = if bypass { 0 } else {
+            ((RS_HALF as u64 * advance.max(phases)).div_ceil(phases) as usize).min(RS_MAX_HALF)
         };
-        let beta = 9.0;
-        let table = (0..=n)
-            .map(|i| {
-                let x = i as f64 / RS_OVER as f64;
-                let w = bessel(beta * (1.0 - (x / RS_HALF as f64).powi(2)).max(0.0).sqrt()) / bessel(beta);
-                let s = if x == 0.0 { 1.0 } else { (std::f64::consts::PI * x * cut).sin() / (std::f64::consts::PI * x * cut) };
-                (s * cut * w) as f32
-            })
-            .collect();
-        Resampler { step, pos: 0.0, hist: vec![0.0; RS_HALF * 2 * 2], table, bypass: from == to }
+        // Exact phase tables for common clock ratios; keep exotic ratios bounded.
+        let table_phases = (phases as usize).min(RS_MAX_PHASES);
+        let mut table = Vec::with_capacity(table_phases * 2 * half);
+        if !bypass {
+            let cut = (phases as f64 / advance as f64).min(1.0) * 0.97;
+            let bessel = |x: f64| {
+                let (mut s, mut t, mut k) = (1.0, 1.0, 1.0);
+                while t > 1e-12 * s {
+                    t *= (x / (2.0 * k)).powi(2);
+                    s += t;
+                    k += 1.0;
+                }
+                s
+            };
+            let beta = 9.0;
+            let norm = bessel(beta);
+            for phase in 0..table_phases {
+                let frac = phase as f64 / table_phases as f64;
+                let start = table.len();
+                let mut sum = 0.0_f64;
+                for k in 0..2 * half {
+                    let x = k as f64 + 1.0 - half as f64 - frac;
+                    let w = bessel(beta * (1.0 - (x / half as f64).powi(2)).max(0.0).sqrt()) / norm;
+                    let p = std::f64::consts::PI * x * cut;
+                    let weight = if p == 0.0 { cut * w } else { cut * w * p.sin() / p };
+                    table.push(weight as f32);
+                    sum += weight;
+                }
+                for weight in &mut table[start..] {
+                    *weight = (f64::from(*weight) / sum) as f32;
+                }
+            }
+        }
+        Resampler {
+            advance, phases, table_phases, pos: 0, half, input_frames: 0, emitted: 0,
+            hist: vec![0.0; 2 * half], table, bypass,
+        }
     }
 
     /// Interleaved stereo in, interleaved stereo appended to `out`.
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        debug_assert_eq!(input.len() % 2, 0);
         if self.bypass {
             out.extend_from_slice(input);
             return;
         }
+        self.input_frames += (input.len() / 2) as u64;
         self.hist.extend_from_slice(input);
+        self.render(out, u64::MAX);
+    }
+
+    fn render(&mut self, out: &mut Vec<f32>, limit: u64) {
+        let taps = 2 * self.half;
         let frames = self.hist.len() / 2;
-        // `pos` is where the next output frame lies, in input frames from the start of `hist`
-        // less the RS_HALF frames of history kept before it.
-        while self.pos + (2 * RS_HALF) as f64 <= (frames - 1) as f64 {
-            let centre = self.pos + RS_HALF as f64;
-            let i0 = centre.floor() as usize;
-            let frac = centre - i0 as f64;
-            let (mut l, mut r) = (0f32, 0f32);
-            for k in 0..2 * RS_HALF {
-                let idx = i0 + k + 1 - RS_HALF;
-                let d = ((k as f64 + 1.0 - RS_HALF as f64) - frac).abs() * RS_OVER as f64;
-                let ti = d as usize;
-                let w = if ti >= self.table.len() - 1 { 0.0 } else { self.table[ti] + (self.table[ti + 1] - self.table[ti]) * (d - ti as f64) as f32 };
-                l += self.hist[idx * 2] * w;
-                r += self.hist[idx * 2 + 1] * w;
+        while self.emitted < limit {
+            // Hist starts with `half` frames of silence, accounting for only the
+            // unavailable past. Phase and sample positions are exact integers.
+            let first = (self.pos / self.phases) as usize + 1;
+            if first + taps > frames {
+                break;
             }
-            out.push(l);
-            out.push(r);
-            self.pos += self.step;
+            let phase = ((self.pos % self.phases) * self.table_phases as u64 / self.phases) as usize;
+            let weights = &self.table[phase * taps..(phase + 1) * taps];
+            let samples = &self.hist[first * 2..(first + taps) * 2];
+            let mut l = 0.0;
+            let mut r = 0.0;
+            for (frame, w) in samples.chunks_exact(2).zip(weights) {
+                l += frame[0] * w;
+                r += frame[1] * w;
+            }
+            out.extend([l, r]);
+            self.pos += self.advance;
+            self.emitted += 1;
         }
-        // Keep what the next call still reads.
-        let drop = (self.pos.floor() as usize).min(frames);
+        let drop = ((self.pos / self.phases) as usize).min(frames);
         self.hist.drain(..drop * 2);
-        self.pos -= drop as f64;
+        self.pos -= drop as u64 * self.phases;
+    }
+
+    /// Zero-pad just the missing right-side lookahead, never emit samples at or
+    /// beyond the end of the captured input timeline. Calling twice is a no-op.
+    fn finish(&mut self, out: &mut Vec<f32>) {
+        if self.bypass {
+            return;
+        }
+        let frames = (u128::from(self.input_frames) * u128::from(self.phases))
+            .div_ceil(u128::from(self.advance)) as u64;
+        if self.emitted < frames {
+            self.hist.resize(self.hist.len() + 2 * self.half, 0.0);
+            self.render(out, frames);
+            debug_assert_eq!(self.emitted, frames);
+        }
     }
 }
 
@@ -812,7 +865,15 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
             continue;
         }
         let now = engine.rate.load(Relaxed).max(1);
-        if now != rate {
+        if now != rate && error.is_none() {
+            // Finish the previous SRC segment before resetting its clock.
+            conv.clear();
+            rs.finish(&mut conv);
+            if writer.write(&conv).is_err() {
+                error = Some(RecError::Write);
+                engine.recording.store(false, SeqCst);
+                ended.store(true, SeqCst);
+            }
             rate = now;
             rs = Resampler::new(rate, REC_RATE);
         }
@@ -853,6 +914,13 @@ fn write_loop(engine: &Engine, mut writer: WavWriter, tmp: PathBuf, wav: PathBuf
                 engine.recording.store(false, SeqCst);
                 ended.store(true, SeqCst);
             }
+        }
+    }
+    if error.is_none() {
+        conv.clear();
+        rs.finish(&mut conv);
+        if writer.write(&conv).is_err() {
+            error = Some(RecError::Write);
         }
     }
     let dropped = engine.dropped.load(Relaxed);
@@ -1980,8 +2048,9 @@ mod tests {
             for part in x.chunks(1234 * 2) {
                 rs.process(part, &mut out);
             }
+            rs.finish(&mut out);
             let frames = out.len() / 2;
-            assert!((frames as i64 - 88200).abs() <= 40, "{from}: {frames} frames");
+            assert_eq!(frames, 88200, "{from}: {frames} frames");
             // The middle second: a 1 kHz tone of the same level.
             let mid = &out[44100..44100 * 3];
             let peak = mid.iter().fold(0f32, |m, v| m.max(v.abs()));
@@ -1997,6 +2066,91 @@ mod tests {
     }
 
     #[test]
+    fn recorder_src_keeps_18khz_without_aliasing_30khz() {
+        fn amplitude(data: &[f32], channel: usize, hz: f64) -> f64 {
+            let middle = &data[REC_RATE as usize / 10 * 2..REC_RATE as usize * 4 / 10 * 2];
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, f) in middle.chunks_exact(2).enumerate() {
+                let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(REC_RATE);
+                let (sin, cos) = phase.sin_cos();
+                re += f64::from(f[channel]) * cos;
+                im += f64::from(f[channel]) * sin;
+            }
+            4.0 * re.hypot(im) / middle.len() as f64
+        }
+        for rate in [96_000_u32, 192_000] {
+            let input: Vec<_> = (0..rate / 2).flat_map(|i| {
+                let t = std::f64::consts::TAU * f64::from(i) / f64::from(rate);
+                [(0.25 * (18_000.0 * t).sin()) as f32, (0.25 * (30_000.0 * t).sin()) as f32]
+            }).collect();
+            let mut converter = Resampler::new(rate, REC_RATE);
+            let mut out = Vec::new();
+            for part in input.chunks(512 * 2) {
+                converter.process(part, &mut out);
+            }
+            converter.finish(&mut out);
+            let pass_db = 20.0 * (amplitude(&out, 0, 18_000.0) / 0.25).log10();
+            let alias_db = 20.0 * (amplitude(&out, 1, 14_100.0) / 0.25).log10();
+            eprintln!("{rate} Hz: 18 kHz retention {pass_db:.3} dB, 30→14.1 kHz alias {alias_db:.1} dB");
+            assert!(pass_db.abs() < 0.5, "{rate} Hz passband {pass_db} dB");
+            assert!(alias_db < -70.0, "{rate} Hz alias {alias_db} dB");
+        }
+    }
+
+    #[test]
+    fn recorder_src_drain_is_partition_independent_and_keeps_short_takes() {
+        for rate in [32_000_u32, 44_100, 48_000, 88_200, 96_000, 192_000] {
+            for frames in [0_usize, 1, 63, 257, 6149] {
+                let input: Vec<_> = (0..frames).flat_map(|i| {
+                    let left = if i + 1 == frames { 0.5 } else { (i % 29) as f32 / 64.0 };
+                    [left, -0.5 * left]
+                }).collect();
+                let mut reference = Resampler::new(rate, REC_RATE);
+                let mut other = Resampler::new(rate, REC_RATE);
+                let mut a = Vec::new();
+                let mut b = Vec::new();
+                reference.process(&input, &mut a);
+                reference.finish(&mut a);
+                for part in input.chunks(17 * 2) {
+                    other.process(part, &mut b);
+                }
+                other.finish(&mut b);
+                other.finish(&mut b);
+                let expect = (frames * REC_RATE as usize).div_ceil(rate as usize);
+                assert_eq!(a.len(), expect * 2, "{rate} Hz, {frames} input frames");
+                assert!(a.iter().zip(&b).all(|(a,b)| a.to_bits() == b.to_bits()));
+                assert_eq!(b.len(), a.len());
+                if rate == REC_RATE {
+                    assert_eq!(a, input);
+                } else if frames > 0 {
+                    assert!(a.iter().any(|&v| v.abs() > 0.01), "short take lost: {rate} Hz, {frames} frames");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recorder_writer_drains_high_rate_lookahead_into_the_wav() {
+        let dir = tmp("short192");
+        let frames = 257;
+        let r = record(&dir, settings(), 192_000, false, |e, start| {
+            start();
+            let mut samples = vec![0.0; frames * 2];
+            let end = samples.len() - 2;
+            samples[end..].copy_from_slice(&[0.5, -0.5]);
+            for part in samples.chunks(31 * 2) {
+                e.tap(part, 2, 192_000);
+            }
+        });
+        assert_eq!(r.error, None);
+        assert_eq!(r.frames, (frames as u64 * u64::from(REC_RATE)).div_ceil(192_000));
+        let (rate, samples) = read_all(&r.file);
+        assert_eq!(rate, REC_RATE);
+        assert_eq!(samples.len() as u64, r.frames * 2);
+        assert!(samples.iter().rev().take(8).any(|&v| v.unsigned_abs() > 32), "final transient lost");
+    }
+
+    #[test]
     fn a_48_khz_device_gives_a_44_1_khz_file_of_the_same_length() {
         let d = tmp("rate48");
         let x = tone(48000, 3.0, 0.4);
@@ -2008,7 +2162,7 @@ mod tests {
         });
         let (rate, s) = read_all(&r.file);
         assert_eq!(rate, 44100);
-        assert!((r.frames as i64 - 132300).abs() <= 40, "{} frames", r.frames);
+        assert_eq!(r.frames, 132300);
         let peak = s[44100..88200].iter().map(|v| v.unsigned_abs()).max().unwrap() as f32 / 32768.0;
         assert!((peak - 0.4).abs() < 0.01, "{peak}");
     }

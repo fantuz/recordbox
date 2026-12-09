@@ -5,8 +5,8 @@
 //! Direct3D 12 does not share. The choice lives in a small file in the data folder because it
 //! must be known before the window, and with it the library, opens.
 //!
-//! Switching to Direct3D 12 starts as a trial. If recordbox does not reach its first frame on
-//! Direct3D 12, the next start goes back to OpenGL and says so.
+//! A saved Direct3D 12 choice starts as a trial. An interrupted trial or a reported
+//! window failure schedules a fallback to OpenGL on the next normal start.
 
 use std::path::Path;
 
@@ -30,8 +30,42 @@ const OPENGL: &str = "opengl";
 const D3D12: &str = "d3d12";
 /// Chosen in Preferences, not started yet.
 const D3D12_TRIAL: &str = "d3d12-trial";
-/// Started once and not yet confirmed by a first frame.
+/// Started once and not yet confirmed by early UI updates.
 const D3D12_STARTING: &str = "d3d12-starting";
+/// A saved Direct3D 12 run reported a window error; explain the fallback on next start.
+const D3D12_FAILED: &str = "d3d12-failed";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Preference {
+    LeaveAlone,
+    SavedDirect3D,
+    ArmedTrial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub renderer: Renderer,
+    preference: Preference,
+}
+
+impl Start {
+    pub fn confirm_window_updates(self, data: &Path) {
+        if self.preference == Preference::ArmedTrial && read(data) == D3D12_STARTING {
+            write(data, D3D12);
+            crate::applog::info("renderer: Direct3D 12 confirmed after early UI updates");
+        }
+    }
+
+    pub fn finish(self, data: &Path, window_error: bool) {
+        if self.preference == Preference::LeaveAlone { return; }
+        match (self.preference, window_error, read(data).as_str()) {
+            (_, true, D3D12) | (Preference::ArmedTrial, true, D3D12_STARTING) => write(data, D3D12_FAILED),
+            // A clean early close did not prove this renderer failed or worked.
+            (Preference::ArmedTrial, false, D3D12_STARTING) => write(data, D3D12_TRIAL),
+            _ => {} // Respect a new preference saved while the window was open.
+        }
+    }
+}
 
 /// Whether this build can draw with Direct3D 12.
 pub const fn direct3d12_available() -> bool {
@@ -66,49 +100,45 @@ pub fn save(data: &Path, renderer: Renderer) {
     }
 }
 
-/// What this start uses, and a note when an unconfirmed Direct3D 12 trial was abandoned.
+/// What this start uses, and a note when a saved Direct3D 12 run needs fallback.
 /// `--renderer opengl|d3d12` (or `RECORDBOX_RENDERER`) overrides the saved choice for one
-/// session without changing it.
-pub fn for_this_start(data: &Path, args: &[String]) -> (Renderer, Option<String>) {
+/// session without changing it, even if that session succeeds or fails.
+pub fn for_this_start(data: &Path, args: &[String]) -> (Start, Option<String>) {
+    for_platform_start(data, args, std::env::var("RECORDBOX_RENDERER").ok(), direct3d12_available())
+}
+
+fn for_platform_start(
+    data: &Path, args: &[String], env_override: Option<String>, d3d12_available: bool,
+) -> (Start, Option<String>) {
     let requested = args.iter().position(|a| a == "--renderer").and_then(|i| args.get(i + 1).cloned())
-        .or_else(|| std::env::var("RECORDBOX_RENDERER").ok());
+        .or(env_override);
+    let opengl = Start { renderer: Renderer::OpenGl, preference: Preference::LeaveAlone };
+    let direct3d = |preference| Start { renderer: Renderer::Direct3D12, preference };
     if let Some(name) = requested {
-        let renderer = match name.trim().to_ascii_lowercase().as_str() {
-            "d3d12" | "dx12" | "direct3d12" if direct3d12_available() => Renderer::Direct3D12,
-            _ => Renderer::OpenGl,
+        return match name.trim().to_ascii_lowercase().as_str() {
+            "d3d12" | "dx12" | "direct3d12" if d3d12_available => (direct3d(Preference::LeaveAlone), None),
+            _ => (opengl, None),
         };
-        return (renderer, None);
     }
-    if !direct3d12_available() {
-        return (Renderer::OpenGl, None);
-    }
-    match read(data).as_str() {
-        D3D12 => (Renderer::Direct3D12, None),
+    if !d3d12_available { return (opengl, None); }
+    let state = read(data);
+    match state.as_str() {
+        D3D12 => (direct3d(Preference::SavedDirect3D), None),
         D3D12_TRIAL => {
             write(data, D3D12_STARTING);
-            (Renderer::Direct3D12, None)
+            (direct3d(Preference::ArmedTrial), None)
         }
-        D3D12_STARTING => {
+        D3D12_STARTING | D3D12_FAILED => {
             write(data, OPENGL);
-            crate::applog::warn("renderer: the last Direct3D 12 start did not draw a frame; back to OpenGL");
-            (Renderer::OpenGl, Some("Direct3D 12 did not start last time, so recordbox is drawing with OpenGL again. You can choose Direct3D 12 again in Preferences → View → Graphics.".into()))
+            let reason = if state == D3D12_STARTING {
+                "The last Direct3D 12 trial was interrupted"
+            } else {
+                "The last Direct3D 12 session reported a window error"
+            };
+            crate::applog::warn(format!("renderer: {reason}; falling back to OpenGL"));
+            (opengl, Some(format!("{reason}, so Recordbox is drawing with OpenGL. You can try Direct3D 12 again in Preferences → View → Graphics.")))
         }
-        _ => (Renderer::OpenGl, None),
-    }
-}
-
-/// The first Direct3D 12 frame was drawn: keep the choice.
-pub fn confirm_first_frame(data: &Path, renderer: Renderer) {
-    if renderer == Renderer::Direct3D12 && read(data) == D3D12_STARTING {
-        write(data, D3D12);
-        crate::applog::info("renderer: Direct3D 12 confirmed by its first frame");
-    }
-}
-
-/// Starting the window failed: the next start uses OpenGL.
-pub fn failed_to_start(data: &Path, renderer: Renderer) {
-    if renderer == Renderer::Direct3D12 {
-        write(data, OPENGL);
+        _ => (opengl, None),
     }
 }
 
@@ -116,41 +146,88 @@ pub fn failed_to_start(data: &Path, renderer: Renderer) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_direct3d12_trial_that_never_draws_returns_to_opengl() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path();
-        assert_eq!(for_this_start(data, &[]), (Renderer::OpenGl, None), "OpenGL by default");
-        save(data, Renderer::Direct3D12);
-        if !direct3d12_available() {
-            assert_eq!(saved(data), Renderer::OpenGl);
-            assert_eq!(for_this_start(data, &[]).0, Renderer::OpenGl);
-            return;
-        }
-        assert_eq!(saved(data), Renderer::Direct3D12);
-        assert_eq!(for_this_start(data, &[]), (Renderer::Direct3D12, None));
-        // The trial start crashed before a frame: the next start falls back and says so.
-        let (renderer, note) = for_this_start(data, &[]);
-        assert_eq!(renderer, Renderer::OpenGl);
-        assert!(note.unwrap().contains("Direct3D 12 did not start"));
-        assert_eq!(saved(data), Renderer::OpenGl);
-        // A confirmed trial sticks.
-        save(data, Renderer::Direct3D12);
-        assert_eq!(for_this_start(data, &[]).0, Renderer::Direct3D12);
-        confirm_first_frame(data, Renderer::Direct3D12);
-        assert_eq!(for_this_start(data, &[]), (Renderer::Direct3D12, None));
-        assert_eq!(for_this_start(data, &[]), (Renderer::Direct3D12, None));
-        failed_to_start(data, Renderer::Direct3D12);
-        assert_eq!(saved(data), Renderer::OpenGl);
+    fn default_windows(data: &Path) -> (Start, Option<String>) {
+        for_platform_start(data, &[], None, true)
     }
 
     #[test]
-    fn the_command_line_overrides_for_one_session() {
+    fn interrupted_trial_falls_back_once_on_the_next_normal_start() {
         let dir = tempfile::tempdir().unwrap();
-        let args = |v: &str| vec!["--renderer".to_owned(), v.to_owned()];
-        let expected = if direct3d12_available() { Renderer::Direct3D12 } else { Renderer::OpenGl };
-        assert_eq!(for_this_start(dir.path(), &args("d3d12")).0, expected);
-        assert_eq!(for_this_start(dir.path(), &args("opengl")).0, Renderer::OpenGl);
-        assert_eq!(read(dir.path()), "", "an override is not saved");
+        let data = dir.path();
+        assert_eq!(default_windows(data).0.renderer, Renderer::OpenGl);
+        write(data, D3D12_TRIAL);
+        assert_eq!(default_windows(data).0.renderer, Renderer::Direct3D12);
+        assert_eq!(read(data), D3D12_STARTING);
+        let (fallback, note) = default_windows(data);
+        assert_eq!(fallback.renderer, Renderer::OpenGl);
+        assert!(note.unwrap().contains("trial was interrupted"));
+        assert_eq!(read(data), OPENGL);
+        assert!(default_windows(data).1.is_none());
+    }
+
+    #[test]
+    fn a_confirmed_saved_run_sticks_on_clean_close_and_explains_a_window_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        write(data, D3D12_TRIAL);
+        let run = default_windows(data).0;
+        run.confirm_window_updates(data);
+        run.finish(data, false);
+        assert_eq!(read(data), D3D12);
+        let run = default_windows(data).0;
+        assert_eq!(run.renderer, Renderer::Direct3D12);
+        run.finish(data, true);
+        assert_eq!(read(data), D3D12_FAILED);
+        let (fallback, note) = default_windows(data);
+        assert_eq!(fallback.renderer, Renderer::OpenGl);
+        assert!(note.unwrap().contains("reported a window error"));
+    }
+
+    #[test]
+    fn early_clean_close_keeps_trial_and_errors_respect_a_new_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        write(data, D3D12_TRIAL);
+        default_windows(data).0.finish(data, false);
+        assert_eq!(read(data), D3D12_TRIAL);
+        let run = default_windows(data).0;
+        save(data, Renderer::OpenGl);
+        run.confirm_window_updates(data);
+        run.finish(data, true);
+        assert_eq!(read(data), OPENGL);
+        assert!(default_windows(data).1.is_none());
+    }
+
+    #[test]
+    fn overrides_do_not_commit_trials_or_evict_preferences_on_any_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        for state in [OPENGL, D3D12_TRIAL, D3D12_STARTING, D3D12, D3D12_FAILED] {
+            write(data, state);
+            for is_cli in [true, false] {
+                let args = if is_cli { vec!["--renderer".into(), "d3d12".into()] } else { vec![] };
+                let env = if is_cli { "opengl" } else { "d3d12" };
+                let (run, note) = for_platform_start(data, &args, Some(env.into()), true);
+                assert_eq!(run.renderer, Renderer::Direct3D12);
+                assert!(note.is_none());
+                run.confirm_window_updates(data);
+                run.finish(data, false);
+                run.finish(data, true);
+                assert_eq!(read(data), state);
+            }
+        }
+    }
+
+    #[test]
+    fn non_windows_leaves_direct3d_preferences_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        write(data, D3D12_TRIAL);
+        let (run, note) = for_platform_start(data, &[], Some("DX12".into()), false);
+        assert_eq!(run.renderer, Renderer::OpenGl);
+        assert!(note.is_none());
+        run.confirm_window_updates(data);
+        run.finish(data, true);
+        assert_eq!(read(data), D3D12_TRIAL);
     }
 }

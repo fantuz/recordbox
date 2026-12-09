@@ -4848,6 +4848,7 @@ impl App {
                 }
             }
         }
+        self.forget_keyboard_midi_route();
         let (old_pos, old_gain, previous_audio, previous_metronome) = {
             let mut s = self.player.state.lock();
             let (old_pos, old_gain) = (s.pos, s.gain);
@@ -4873,7 +4874,12 @@ impl App {
         let panel = self.deck.panel_tab;
         let metronome = self.deck.metronome;
         let x = self.deck.x.carried();
-        let old = std::mem::replace(&mut self.deck, Deck { ctrl_tab: ctrl, panel_tab: panel, metronome, x, ..Deck::default() });
+        let mut old = std::mem::replace(&mut self.deck, Deck { ctrl_tab: ctrl, panel_tab: panel, metronome, x, ..Deck::default() });
+        if old.keyboard.take_midi_held() {
+            // A failed load can restore the old track, not a momentary note
+            // whose release may have arrived while the new track was loading.
+            old.hot_preview = None;
+        }
         // Keep the last successfully loaded deck (not a deck that is itself still loading).
         if old.audio.is_some() {
             self.deck_backup = Some((old, old_pos, old_gain));

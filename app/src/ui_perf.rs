@@ -575,25 +575,25 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
     let stems_on = app.prefs.show_stems;
     crate::ui_browser::dropdown(ui, &resp, "padmodepop", |ui| {
         if ui.selectable_label(mode == 0, "HOT CUE").clicked() {
-            app.px.pad_mode[n as usize] = 0;
+            app.with_deck(n, |a| a.switch_pad_mode_code(0));
             ui.memory_mut(|m| m.close_popup());
         }
         if ui.add_enabled(stems_on, egui::SelectableLabel::new(mode == 1, "STEMS")).on_disabled_hover_text("Enable the STEMS Function in Preferences > Extensions > STEMS.").clicked() {
-            app.px.pad_mode[n as usize] = 1;
+            app.with_deck(n, |a| a.switch_pad_mode_code(1));
             ui.memory_mut(|m| m.close_popup());
         }
         for (m, name) in [(2u8, "BEAT JUMP"), (3, "BEAT LOOP")] {
             if ui.selectable_label(mode == m, name).clicked() {
-                app.px.pad_mode[n as usize] = m;
+                app.with_deck(n, |a| a.switch_pad_mode_code(m));
                 ui.memory_mut(|m| m.close_popup());
             }
         }
         if ui.selectable_label(mode == PAD_SEQ_CALL, "SEQ. CALL").clicked() {
-            app.px.pad_mode[n as usize] = PAD_SEQ_CALL;
+            app.with_deck(n, |a| a.switch_pad_mode_code(PAD_SEQ_CALL));
             ui.memory_mut(|m| m.close_popup());
         }
         if ui.selectable_label(mode == crate::ui_padfx::PAD_FX, "PAD FX").clicked() {
-            app.px.pad_mode[n as usize] = crate::ui_padfx::PAD_FX;
+            app.with_deck(n, |a| a.switch_pad_mode_code(crate::ui_padfx::PAD_FX));
             ui.memory_mut(|m| m.close_popup());
         }
         for name in ["SLICER", "KEYBOARD", "KEY SHIFT", "ACT. CENSR", "MEMORY CUE"] {
@@ -603,7 +603,7 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
         // controller pads yet, so it is offered here.)
         ui.separator();
         if ui.selectable_label(mode == PAD_SAMPLER, "SAMPLER").clicked() {
-            app.px.pad_mode[n as usize] = PAD_SAMPLER;
+            app.with_deck(n, |a| a.switch_pad_mode_code(PAD_SAMPLER));
             ui.memory_mut(|m| m.close_popup());
         }
     });

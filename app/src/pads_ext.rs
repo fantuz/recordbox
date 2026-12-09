@@ -88,6 +88,11 @@ impl KeyboardState {
     pub fn midi_held(&self) -> bool {
         self.midi_notes != 0
     }
+
+    /// Clear Gate Cue ownership without losing the track's selected key cue.
+    pub(crate) fn take_midi_held(&mut self) -> bool {
+        std::mem::take(&mut self.midi_notes) != 0
+    }
 }
 
 impl Deck {
@@ -179,14 +184,39 @@ impl App {
                 return false;
             }
         }
-        let n = (self.px.active as usize).min(3);
-        self.px.pad_mode[n] = mode.code();
+        self.switch_pad_mode_code(mode.code());
         if mode == PadMode::Keyboard {
             // Shift + HOT CUE reopens the picker even when Keyboard is already active.
             self.deck.keyboard.edit = true;
         }
         self.pads_tick();
         true
+    }
+
+    /// Leaving the physical pad bank can suppress its original note-off.
+    pub(crate) fn switch_pad_mode_code(&mut self, code: u8) {
+        let deck = self.px.active.min(3);
+        if self.px.pad_mode[usize::from(deck)] == PadMode::Keyboard.code()
+            && code != PadMode::Keyboard.code()
+        {
+            self.forget_keyboard_midi_route();
+            self.end_keyboard_midi_preview();
+        }
+        self.px.pad_mode[usize::from(deck)] = code;
+    }
+
+    pub(crate) fn forget_keyboard_midi_route(&mut self) {
+        let deck = self.px.active.min(3);
+        if let Some(hub) = &self.midi.hub {
+            self.midi.keyboard_pressed_since[usize::from(deck)] = hub.drop_keyboard_holds(deck);
+        }
+    }
+
+    pub(crate) fn end_keyboard_midi_preview(&mut self) {
+        if self.deck.keyboard.take_midi_held() {
+            // hot_cue_up stops a momentary Gate Cue preview, not deliberate PLAY.
+            self.pad_keyboard_up();
+        }
     }
 
     /// The GRV6 and XDJ-AN have physical performance pads, including in Auto layout.

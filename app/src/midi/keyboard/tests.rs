@@ -160,6 +160,79 @@ fn notes_choose_retrigger_and_gate_the_selected_cue_at_the_audible_pitch() {
     app.with_deck(1, |a| a.set_hot(0, 1.5, Some(2.0)));
     click(&mut app, PAD, 0x40);
     assert_eq!(app.deck_of(1).keyboard.cue, Some(0));
+
+    // The routing ledger owns a shared gate for duplicate physical pads.
+    // Detaching one connection cannot release the same held pad on the other.
+    let peer = Device::mapped("Test GRV6 peer", "peer".into(),
+        MidiMap::load("Test GRV6 peer", Some(PROFILE), None).unwrap(), true, None);
+    hub.devices.lock().push(peer.clone());
+    edge(&mut app, PAD, 0x47, 127);
+    hub.input_message(&peer, [PAD, 0x47, 127], 0.0, 0, 0);
+    apply_pending(&mut app, &hub);
+    peer.alive.store(false, Relaxed);
+    hub.release_device(&peer);
+    apply_pending(&mut app, &hub);
+    assert!(app.deck_of(1).keyboard.midi_held() && app.player.decks[1].lock().playing);
+    edge(&mut app, PAD, 0x47, 0);
+    assert!(!app.deck_of(1).keyboard.midi_held() && !app.player.decks[1].lock().playing);
+
+    app.midi.hub = Some(hub.clone());
+    hub.input_message(&device, [PAD, 0x47, 127], 0.0, 0, 0);
+    app.with_deck(1, |a| {
+        a.switch_pad_mode_code(PadMode::HotCue.code());
+        a.switch_pad_mode_code(PadMode::Keyboard.code());
+    });
+    apply_pending(&mut app, &hub);
+    assert!(!app.deck_of(1).keyboard.midi_held() && !app.player.decks[1].lock().playing,
+        "an already-queued press from before the mode change belongs to the old bank");
+    edge(&mut app, PAD, 0x47, 127);
+    assert!(app.deck_of(1).keyboard.midi_held());
+    app.with_deck(1, |a| assert!(a.set_pad_mode(PadMode::HotCue)));
+    assert!(!app.deck_of(1).keyboard.midi_held() && !app.player.decks[1].lock().playing);
+    assert_eq!(app.deck_of(1).keyboard.cue, Some(0));
+    assert_eq!(app.player.decks[1].lock().pos, 1.5 * f64::from(RATE));
+
+    // Some controllers change the pad wire with the mode and never send OFF.
+    // Returning to the bank must accept a new press even without that OFF.
+    app.with_deck(1, |a| a.switch_pad_mode_code(PadMode::Keyboard.code()));
+    app.with_deck(1, |a| a.set_playing(true));
+    edge(&mut app, PAD, 0x47, 127);
+    assert!(app.deck_of(1).keyboard.midi_held());
+    app.with_deck(1, |a| assert!(a.set_pad_mode(PadMode::HotCue)));
+    assert!(!app.deck_of(1).keyboard.midi_held() && app.player.decks[1].lock().playing,
+        "leaving the pad mode must not stop ordinary PLAY");
+
+    // The load failure restores the old deck, but a note-off during loading
+    // must not resurrect the old note or its momentary preview.
+    app.with_deck(1, |a| {
+        a.set_playing(false);
+        a.switch_pad_mode_code(PadMode::Keyboard.code());
+    });
+    edge(&mut app, PAD, 0x47, 127);
+    assert!(app.deck_of(1).keyboard.midi_held());
+    let invalid_path = crate::db::data_dir().join("not-a-wave.wav");
+    std::fs::write(&invalid_path, b"not a wave file").unwrap();
+    let invalid_track = app.db.insert_track(&crate::model::Track {
+        path: invalid_path.to_string_lossy().into_owned(), duration: 1.0, ..Default::default()
+    }).unwrap();
+    app.reload_tracks();
+    app.deck_options.disable_load = false;
+    app.prefs.deck_load_lock = false;
+    app.with_deck(1, |a| a.load_track_here(invalid_track));
+    assert_eq!(app.deck_of(1).track, Some(invalid_track));
+    edge(&mut app, PAD, 0x47, 0);
+    app.with_deck(1, |a| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while a.deck.loading.is_some() {
+            assert!(std::time::Instant::now() < deadline, "invalid fixture never failed");
+            a.poll_load();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    assert_eq!(app.deck_of(1).track, Some(id));
+    assert_eq!(app.deck_of(1).keyboard.cue, Some(0));
+    assert!(!app.deck_of(1).keyboard.midi_held() && app.deck_of(1).hot_preview.is_none());
+    assert!(!app.player.decks[1].lock().playing);
     app.prefs.rb.gate_cue = false;
     click(&mut app, PAD, 0x41);
     assert!(app.player.decks[1].lock().playing);

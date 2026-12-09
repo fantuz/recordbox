@@ -2990,6 +2990,8 @@ pub struct MidiState {
     started: bool,
     /// Messages that were mapped, for the scripted check.
     pub handled: u64,
+    /// Old queued Keyboard presses cannot cross a track or pad bank change.
+    pub(crate) keyboard_pressed_since: [u64; 4],
     /// Physical Drum Release levers, independent of each deck's on-screen button.
     pub(crate) drum_release: [bool; crate::groove::DECKS],
     /// FX1 / FX2 TapBeatWithLongPress held since (a second makes it AUTO).
@@ -3001,7 +3003,7 @@ pub struct MidiState {
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
+        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, keyboard_pressed_since: [0; 4], drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
     }
 }
 
@@ -3543,7 +3545,13 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                 hub.snap.lock().decks[ni].beat_jump_page = app.prefs.pads.beat_jump_page[ni];
             }
         }
-        Act::Keyboard(action) => action.apply(app, n, val, device),
+        Act::Keyboard(action) => {
+            if !from_midi || !press || !matches!(action, keyboard::Action::Pad(_))
+                || seq >= app.midi.keyboard_pressed_since[ni]
+            {
+                action.apply(app, n, val, device);
+            }
+        }
         Act::Opus(action) => action.apply(app, n, val),
         Act::Rx3(action) => action.apply(app, hub, rx3, n, val, fast_done),
         Act::PlayPause => {
@@ -3837,7 +3845,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::PadMode(m) => {
             if press {
-                app.px.pad_mode[ni] = m;
+                app.with_deck(n, |a| a.switch_pad_mode_code(m));
             }
         }
         Act::MemoryStep(dir) => {

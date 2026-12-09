@@ -811,3 +811,7 @@ mod tests {
         assert!(x.iter().zip(&sig[..4096]).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 }
+
+#[cfg(test)]
+#[path = "cfx_space/gate_phase.rs"]
+mod gate_phase;
