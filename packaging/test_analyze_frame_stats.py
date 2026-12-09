@@ -1,5 +1,6 @@
 from collections import defaultdict
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -133,6 +134,41 @@ class FrameStatsReportTests(unittest.TestCase):
             one = subprocess.run(command, check=True, capture_output=True, encoding="utf-8")
             self.assertIn("p50/p95/p99/max 33.00/33.00/33.00/33.00", one.stdout)
             self.assertNotIn("Baseline", one.stdout)
+
+    def test_json_cli_exposes_matched_groups_without_paths_or_raw_rows(self):
+        before = capture("0,,1,1,0,0,0,0", ".060,60,1,1,0,0,0,0", ".120,60,1,1,0,0,0,0",
+                         ".150,30,1,1,0,0,0,1", ".200,50,1,1,2,0,0,0").getvalue()
+        after = capture("0,,1,1,0,0,0,0", ".035,35,1,1,0,0,0,0", ".085,50,1,1,0,0,0,0",
+                        ".135,50,1,1,0,0,0,0", ".155,20,1,1,0,0,0,1",
+                        ".175,20,1,1,0,0,0,1", ".195,20,1,1,0,0,1,0").getvalue()
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = Path(directory) / "private baseline.csv"
+            candidate = Path(directory) / "private candidate.csv"
+            baseline.write_text(before, encoding="utf-8")
+            candidate.write_text(after, encoding="utf-8")
+            command = [sys.executable, analyzer.__file__, str(candidate), "--json", "--gap-spacing"]
+            result = subprocess.run([*command, "--baseline", str(baseline), "--min-group-rows", "2"],
+                                    check=True, capture_output=True, encoding="utf-8")
+            self.assertNotIn("private", result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["schema_version"], 1)
+            self.assertEqual(report["measurement"], "app_update_interval_ms")
+            self.assertIs(report["pointer_activity_is_observational"], True)
+            self.assertEqual(report["baseline"]["excluded"], {"dropped-row gap": 1, "no interval": 1})
+            rows = {row["pointer_activity"]: row for row in report["comparison"]}
+            self.assertEqual(rows["none"]["p95_delta_ms"], -10)
+            self.assertIsNone(rows["none"]["redraw_fps"])
+            self.assertEqual(rows["raw"]["status"], "insufficient_samples")
+            self.assertEqual(rows["window"]["status"], "unmatched")
+            self.assertNotIn("p95_delta_ms", rows["raw"])
+            self.assertAlmostEqual(report["gap_spacing"][0]["p50_ms"], 50)
+            single = json.loads(subprocess.run(command, check=True, capture_output=True, encoding="utf-8").stdout)
+            self.assertNotIn("comparison", single)
+
+    def test_gap_spacing_rejects_an_unrepresentable_delta_before_reporting(self):
+        with self.assertRaisesRegex(ValueError, "overflows milliseconds"):
+            analyzer.collect(capture("0,,1,1,0,30,0,0", "1,41,1,1,0,30,0,0",
+                                     "1e307,41,1,1,0,30,0,0"), gap_spacing=defaultdict(list))
 
     def test_comparison_never_claims_result_without_minimum(self):
         stream = capture("0,,1,1,0,30,0,0", ".030,30,1,1,0,30,0,0")

@@ -67,7 +67,9 @@ impl SlicerAudio {
                 if *pos >= b {
                     *pos = a + (*pos - b) % len;
                 } else if *pos < a {
-                    *pos = b - (a - *pos) % len;
+                    // Domain end is exclusive, including an exact multiple before start.
+                    let wrapped = b - (a - *pos) % len;
+                    *pos = if wrapped < b { wrapped } else { a };
                 }
             }
         }
@@ -76,12 +78,23 @@ impl SlicerAudio {
         }
     }
 
-    /// Output frames until the next jump `position` will make, when playing forward at `adv`
-    /// source frames per output frame: lets the deck fade out before the join, as it does
-    /// before a loop's wrap.
+    /// Output frames until the next jump `position` will make, at `adv` source frames
+    /// per output frame: lets the deck fade out before the join, as before a loop's wrap.
     pub fn frames_to_jump(&self, pos: f64, adv: f64) -> Option<f64> {
-        if !self.on || adv <= 0.0 {
+        if !self.on || adv == 0.0 || !adv.is_finite() {
             return None;
+        }
+        if adv < 0.0 {
+            // A backward SLICER LOOP pass folds to its end after crossing the start.
+            // Other Slicer jumps are forward-only and retain their existing timing.
+            let (a, b) = (self.b[0], self.b[8]);
+            return if self.loop_mode && self.pending.is_none() && self.roll.is_none()
+                && b - a > 1.0 && pos >= a && pos < b
+            {
+                Some((pos - a) / -adv)
+            } else {
+                None
+            };
         }
         let mut next: Option<f64> = None;
         let mut take = |d: f64| {
@@ -108,6 +121,49 @@ impl SlicerAudio {
     /// A roll is sounding or waiting.
     pub fn rolling(&self) -> bool {
         self.roll.is_some() || self.pending.is_some()
+    }
+}
+
+#[cfg(test)]
+mod slicer_seam_tests {
+    use super::{DeckPads, SlicerAudio};
+
+    #[test]
+    fn slicer_loop_folds_into_half_open_domain_in_both_directions() {
+        let b = std::array::from_fn(|i| 4000.0 + i as f64 * 1000.0);
+        let mut slicer = SlicerAudio { on: true, loop_mode: true, b, ..Default::default() };
+        for (old, want) in [(4000.0, 4000.0), (12000.0, 4000.0), (20000.0, 4000.0),
+                            (-4000.0, 4000.0), (-12000.0, 4000.0), (3999.5, 11999.5),
+                            (-3999.5, 4000.5)] {
+            let mut at = old;
+            slicer.position(&mut at, -0.5);
+            assert_eq!(at, want, "fold of {old}");
+        }
+    }
+
+    #[test]
+    fn slicer_reverse_loop_predicts_the_pre_fade_without_changing_other_modes() {
+        let b = std::array::from_fn(|i| 4000.0 + i as f64 * 1000.0);
+        let mut pads = DeckPads {
+            slicer: SlicerAudio { on: true, loop_mode: true, b, ..Default::default() },
+            ..Default::default()
+        };
+        for adv in [-0.5, -1.0, -2.0] {
+            let mut at = b[0] + 95.0 * -adv;
+            for frames in (0..=95).rev() {
+                assert_eq!(pads.slicer.frames_to_jump(at, adv), Some(f64::from(frames)));
+                assert!(!pads.position(&mut at, adv));
+                at += adv;
+            }
+            assert!(pads.position(&mut at, adv));
+            assert_eq!(at, b[8] + adv);
+        }
+        pads.slicer.loop_mode = false;
+        assert_eq!(pads.slicer.frames_to_jump(4001.0, -1.0), None);
+        pads.slicer.loop_mode = true;
+        pads.slicer.roll = Some((8000.0, 8500.0));
+        assert_eq!(pads.slicer.frames_to_jump(8001.0, -1.0), None);
+        assert_eq!(pads.slicer.frames_to_jump(8490.0, 1.0), Some(10.0));
     }
 }
 

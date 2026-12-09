@@ -779,8 +779,14 @@ impl Db {
 
     fn trash_track_in_savepoint(&self, id: i64) -> Result<()> {
         let Some(track) = self.conn.query_row(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"), [id], Self::row_to_track).optional()? else { return Ok(()) };
-        // Position in each playlist (rows before it), not the raw sequence number with its gaps.
-        let mut st = self.conn.prepare("SELECT p.playlist_id, (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id = p.playlist_id AND q.seq < p.seq) FROM playlist_tracks p WHERE p.track_id=?1 ORDER BY p.playlist_id, p.seq, p.rowid")?;
+        // Use the same stable order as playlist_tracks, including older
+        // databases where different membership rows have equal sequence values.
+        let mut st = self.conn.prepare(
+            "SELECT p.playlist_id,
+               (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id=p.playlist_id AND q.seq<p.seq)
+               + (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id=p.playlist_id AND q.seq=p.seq AND q.rowid<p.rowid)
+             FROM playlist_tracks p WHERE p.track_id=?1 ORDER BY p.playlist_id, p.seq, p.rowid",
+        )?;
         let playlists = st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut st = self.conn.prepare("SELECT tag_id FROM track_tags WHERE track_id=?1")?;
         let tags = st.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1172,14 +1178,12 @@ impl Db {
         Ok(())
     }
     pub fn move_node(&self, id: i64, parent: i64, seq: i64) -> Result<()> {
-        let transaction = self.conn.is_autocommit().then(|| self.conn.unchecked_transaction()).transpose()?;
-        self.conn.execute("UPDATE playlists SET seq=seq+1 WHERE parent=?1 AND seq>=?2", params![parent, seq])?;
-        let updated = self.conn.execute("UPDATE playlists SET parent=?2, seq=?3 WHERE id=?1", params![id, parent, seq])?;
-        anyhow::ensure!(updated == 1, "The playlist or folder is no longer in the library");
-        if let Some(transaction) = transaction {
-            transaction.commit()?;
-        }
-        Ok(())
+        atomic_edit(&self.conn, || {
+            self.conn.execute("UPDATE playlists SET seq=seq+1 WHERE parent=?1 AND seq>=?2", params![parent, seq])?;
+            let updated = self.conn.execute("UPDATE playlists SET parent=?2, seq=?3 WHERE id=?1", params![id, parent, seq])?;
+            anyhow::ensure!(updated == 1, "The playlist or folder is no longer in the library");
+            Ok(())
+        })
     }
     /// Keep the destination order consistent if a tree move or its renumbering fails.
     pub(crate) fn move_node_in_order(&self, id: i64, parent: i64, seq: i64) -> Result<()> {
@@ -1208,22 +1212,34 @@ impl Db {
         Ok(())
     }
     pub fn delete_node(&self, id: i64) -> Result<()> {
-        atomic_edit(&self.conn, || self.delete_node_recursive(id))
-    }
-    fn delete_node_recursive(&self, id: i64) -> Result<()> {
-        let kids: Vec<i64> = {
-            let mut st = self.conn.prepare("SELECT id FROM playlists WHERE parent=?1")?;
-            let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            v
-        };
-        for k in kids {
-            self.delete_node_recursive(k)?;
-        }
-        self.conn.execute("DELETE FROM playlists WHERE id=?1", [id])?;
-        Ok(())
+        atomic_edit(&self.conn, || {
+            let exists = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1)", [id], |r| r.get::<_, bool>(0))?;
+            if !exists {
+                return Ok(());
+            }
+            // Validate the whole reachable subtree before deleting it, without
+            // recursive stack growth on old or externally modified libraries.
+            let mut select = self.conn.prepare_cached("SELECT id FROM playlists WHERE parent=?1")?;
+            let mut pending = vec![id];
+            let mut order = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            while let Some(current) = pending.pop() {
+                anyhow::ensure!(seen.insert(current), "Cannot remove a cyclic playlist folder");
+                order.push(current);
+                for child in select.query_map([current], |row| row.get::<_, i64>(0))? {
+                    pending.push(child?);
+                }
+            }
+            let mut delete = self.conn.prepare_cached("DELETE FROM playlists WHERE id=?1")?;
+            for current in order.into_iter().rev() {
+                let count = delete.execute([current])?;
+                anyhow::ensure!(count == 1, "The playlist or folder could not be removed");
+            }
+            Ok(())
+        })
     }
     pub fn playlist_tracks(&self, id: i64) -> Result<Vec<i64>> {
-        let mut st = self.conn.prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id=?1 ORDER BY seq")?;
+        let mut st = self.conn.prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id=?1 ORDER BY seq,rowid")?;
         let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         Ok(v)
     }
@@ -1769,6 +1785,59 @@ mod schema_tests {
         for (table, id) in [("playlists", child), ("mytags", tag_child)] {
             assert_eq!(db.conn.query_row(&format!("SELECT count(*) FROM {table} WHERE id=?1"), [id], |row| row.get::<_, i64>(0))?, 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_nested_playlist_move_does_not_shift_destination_siblings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let folder = db.create_node(0, "Destination", NodeKind::Folder, None)?;
+        let child = db.create_node(folder, "Keep order", NodeKind::Playlist, None)?;
+        let outer = db.conn.unchecked_transaction()?;
+        let unrelated = db.create_node(0, "Separate edit", NodeKind::Playlist, None)?;
+        assert!(db.move_node(-1, folder, 0).is_err());
+        outer.commit()?;
+        let nodes = db.playlists()?;
+        assert_eq!(nodes.iter().find(|n| n.id == child).unwrap().seq, 0);
+        assert!(nodes.iter().any(|n| n.id == unrelated));
+        Ok(())
+    }
+
+    #[test]
+    fn trash_restore_retains_positions_when_legacy_playlist_sequences_are_tied() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let playlist = db.create_node(0, "Older order", NodeKind::Playlist, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'before.mp3'),(2,'removed.mp3'),(3,'after.mp3');")?;
+        for track in [1, 2, 3, 2] {
+            db.conn.execute("INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,7)", params![playlist, track])?;
+        }
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 2, 3, 2]);
+        db.trash_track(2)?;
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 3]);
+        let restored = db.restore_trash(db.trash_list()?[0].0)?.unwrap();
+        assert_eq!(db.playlist_tracks(playlist)?, [1, restored, 3, restored]);
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_a_playlist_fails_safely_on_cycles_and_ignores_a_stale_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let folder = db.create_node(0, "Older folder", NodeKind::Folder, None)?;
+        let nested = db.create_node(folder, "Nested", NodeKind::Folder, None)?;
+        let orphan = db.create_node(999, "Keep orphan", NodeKind::Playlist, None)?;
+        db.delete_node(999)?;
+        let ids: std::collections::HashSet<_> = db.playlists()?.into_iter().map(|n| n.id).collect();
+        assert_eq!(ids, [folder, nested, orphan].into_iter().collect());
+        db.conn.execute("UPDATE playlists SET parent=?2 WHERE id=?1", params![folder, nested])?;
+        assert!(db.delete_node(folder).unwrap_err().to_string().contains("cyclic playlist folder"));
+        assert_eq!(db.playlists()?.len(), 3);
+        db.conn.execute("UPDATE playlists SET parent=0 WHERE id=?1", [folder])?;
+        db.delete_node(folder)?;
+        assert_eq!(db.playlists()?[0].id, orphan);
+        assert_eq!(db.playlists()?.len(), 1);
         Ok(())
     }
 

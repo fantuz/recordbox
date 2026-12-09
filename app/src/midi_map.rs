@@ -586,6 +586,9 @@ impl MidiMap {
             }
             Kind::RawValue => Val::Raw(b),
             Kind::KnobSliderHiRes | Kind::Slider | Kind::Knob => {
+                // Both halves are MIDI data bytes. A malformed MSB must not
+                // poison the position used by later, valid fine-only updates.
+                if b >= 0x80 { return None; }
                 if !lsb {
                     // The MSB alone is kept and not passed on.
                     inp.coarse = Some((b as u16) << 7);
@@ -684,9 +687,13 @@ impl MidiMap {
         Some(mirrored)
     }
 
-    pub fn reset_dual(&mut self) {
+    /// Clear input state that cannot be carried across a routing boundary.
+    pub fn reset_transient_input(&mut self) {
         self.mirrored_presses.clear();
         self.dual_on = [false; 2];
+        for input in self.inputs.iter_mut().flatten() {
+            input.coarse = None;
+        }
     }
 
     /// The DDJ-RX's deck and DUAL DECK switches, seen before the lookup.
@@ -2200,6 +2207,42 @@ mod tests {
         assert_eq!(m.handle(&packet(0xB0, 0x29, 9), 4.0).unwrap().val.position14(), Some(8201));
         let mut new_map = map(&entries);
         assert!(new_map.handle(&packet(0xB0, 0x29, 9), 5.0).is_none());
+    }
+
+    #[test]
+    fn malformed_hires_packets_cannot_mutate_a_paired_control() {
+        let mut m = map(&["TempoSlider,Tempo,Slider,B009,,,,,,,,,,,"]);
+        let mut send = |cc, value| m.handle(&[0xB0, cc, value], 0.0);
+        assert!(send(0x09, 255).is_none());
+        assert!(send(0x29, 12).is_none(), "invalid MSB cannot start a pair");
+        assert!(send(0x09, 64).is_none());
+        assert!(send(0x29, 255).is_none());
+        assert_eq!(send(0x29, 3).unwrap().val.position14(), Some(8195));
+        assert!(send(0x09, 128).is_none());
+        assert_eq!(send(0x29, 127).unwrap().val.position14(), Some(8319));
+    }
+
+    #[test]
+    fn input_reset_requires_a_new_coarse_byte_without_erasing_mappings() {
+        let mut m = map(&[
+            "TempoSlider,Tempo,Slider,B009,,,,,,,,,,,",
+            "ChannelFader,Fader,KnobSliderHiRes,B10A,,,,,,,,,,,",
+            "CrossFader,Crossfader,KnobSlider,B015,,,,,,,,,,,",
+        ]);
+        m.tag_inputs(|name| match name { "TempoSlider" => 1, "ChannelFader" => 2, _ => 3 });
+        assert!(m.handle(&[0xB0, 0x09, 120], 0.0).is_none());
+        assert!(m.handle(&[0xB1, 0x0A, 1], 0.0).is_none());
+        assert_eq!(m.handle(&[0xB1, 0x2A, 127], 1.0).unwrap().val.position14(), Some(255));
+        m.reset_transient_input();
+        assert!(m.handle(&[0xB0, 0x29, 63], 2.0).is_none());
+        assert!(m.handle(&[0xB1, 0x2A, 63], 2.0).is_none());
+        assert_eq!(m.handle(&[0xB0, 0x15, 64], 2.0).unwrap().tag, 3,
+            "a seven-bit control still reports without a partner byte");
+        assert!(m.handle(&[0xB0, 0x09, 64], 3.0).is_none());
+        let event = m.handle(&[0xB0, 0x29, 9], 4.0).unwrap();
+        assert_eq!(event.tag, 1);
+        assert_eq!(event.val.position14(), Some(8201));
+        assert!(m.handle(&[0xB1, 0x2A, 9], 4.0).is_none(), "rows own their coarse state");
     }
 
     #[test]

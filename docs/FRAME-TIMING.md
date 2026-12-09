@@ -29,3 +29,8 @@ same playback mode, redraw rate and pointer-event group. Unmatched or sparse
 groups are shown without a delta (default: at least 120 intervals in each
 capture). A negative delta means the candidate took less time or had fewer
 long gaps; it is not proof of what caused the difference.
+
+Add `--json` to export a versioned summary for comparison in scripts. It contains
+aggregate interval counts, matched deltas and exclusions, not filenames or raw
+frame rows. `redraw_fps: null` means Display rate. The measurement is time between
+application updates, not frames presented by the GPU.
