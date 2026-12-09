@@ -418,8 +418,9 @@ struct UnitEng {
     comps: [u8; 4],
     cancel: u32,
     knob: f32,
-    /// The release on the deck: where the caught beat starts in the history, the gate.
+    /// The write position and beat length captured when RELEASE begins.
     rel_start: usize,
+    rel_beat: usize,
     gate: f32,
     brake: (f32, f64),
     /// Sounds beside the deck: the repeating build sample, the release sample and the drop
@@ -452,7 +453,7 @@ struct UnitEng {
 
 impl UnitEng {
     fn try_new_at(rate: usize) -> Option<UnitEng> {
-        let mut e = UnitEng { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], cfx: [Cfx::new(), Cfx::new()], cfx_last: [(0, 0.5); 2], ring: Ring::try_new_at(rate)?, phase: Phase::Idle, t: 0, rel_len: 0, comps: [NONE; 4], cancel: 0, knob: 0.0, rel_start: 0, gate: 0.0, brake: (1.0, 0.0), build: Voice::default(), hit: [Voice::default(); 2], osc: [0.0; 6], sweep: 0.0, seed: 0x1357_9BDF, nz: [0.0; 2], clock: 0.0, dry: 1.0, npb: 0, grid0: 0.0, att: crate::mfx_att::Attenuator::new(48000.0, 1.0), att_rate: 48000.0, pitch: Cfx::new(), sbuf: vec![0.0; SBUF * 2], pe_line: crate::fx::try_fx_buffer((4 * rate + 1024) * 2)?, pe_w: 0, pe_ps: crate::fx_core::PitchShifter::new(48000.0) };
+        let mut e = UnitEng { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], cfx: [Cfx::new(), Cfx::new()], cfx_last: [(0, 0.5); 2], ring: Ring::try_new_at(rate)?, phase: Phase::Idle, t: 0, rel_len: 0, comps: [NONE; 4], cancel: 0, knob: 0.0, rel_start: 0, rel_beat: 1, gate: 0.0, brake: (1.0, 0.0), build: Voice::default(), hit: [Voice::default(); 2], osc: [0.0; 6], sweep: 0.0, seed: 0x1357_9BDF, nz: [0.0; 2], clock: 0.0, dry: 1.0, npb: 0, grid0: 0.0, att: crate::mfx_att::Attenuator::new(48000.0, 1.0), att_rate: 48000.0, pitch: Cfx::new(), sbuf: vec![0.0; SBUF * 2], pe_line: crate::fx::try_fx_buffer((4 * rate + 1024) * 2)?, pe_w: 0, pe_ps: crate::fx_core::PitchShifter::new(48000.0) };
         // (Made by the interface: the echo cores of the slots, so that MERGE FX runs rekordbox's
         // echo and not the old shared line.)
         for s in e.slots.iter_mut() {
@@ -588,8 +589,10 @@ impl Engine {
             let releasing = e.phase == Phase::Release && (24..=28).contains(&rel);
             let gk = 1.0 / (0.0033333 * r);
             if releasing || e.gate > 0.0 {
-                let beat_frames = (60.0 / cmd.bpm.clamp(20.0, 1000.0) * r) as usize;
-                let len = beat_frames.clamp(480, 4 * 48000);
+                let len = e.rel_beat;
+                // rel_start is the write position, so the captured beat is immediately before
+                // it, not three beats ahead (the history ring spans fifteen seconds).
+                let repeat_at = (e.rel_start + e.ring.frames() - len) % e.ring.frames();
                 for n in 0..frames {
                     e.gate = (e.gate + if releasing { gk } else { -gk }).clamp(0.0, 1.0);
                     let i = (e.t as usize).saturating_add(n);
@@ -638,7 +641,7 @@ impl Engine {
                         27 => {
                             // REVERB OUT: the input is shut and the last beat rings out, fading.
                             let a = 0.5f32.powf(i as f32 / len as f32);
-                            let (x, y) = e.ring.at((e.rel_start + len * 4 - len + i % len) as f64);
+                            let (x, y) = e.ring.at((repeat_at + i % len) as f64);
                             (x * a * 0.6, y * a * 0.6)
                         }
                         _ => {
@@ -646,7 +649,7 @@ impl Engine {
                             let turn = i / len;
                             let fb = 0.7f32;
                             let pos = i % len;
-                            let (x, y) = e.ring.at((e.rel_start + len * 4 - len + pos) as f64);
+                            let (x, y) = e.ring.at((repeat_at + pos) as f64);
                             let a = fb.powi(turn as i32 + 1);
                             (x * a, y * a)
                         }
@@ -691,6 +694,14 @@ impl Engine {
                     e.t = 0;
                     e.rel_len = (drop_secs(e.comps[2], cmd.bpm) * r) as u64;
                     e.rel_start = e.ring.w;
+                    let beat = (60.0 / cmd.bpm.clamp(20.0, 1000.0) * r) as usize;
+                    let cap = (4 * rate as usize).min(e.ring.frames() - 1);
+                    let cap = if matches!(e.comps[2], 25 | 26) {
+                        cap.min(e.pe_line.len() / 2 - 1)
+                    } else {
+                        cap
+                    };
+                    e.rel_beat = beat.clamp(1, cap.max(1));
                     e.brake = (1.0, 0.0);
                     e.pe_line.iter_mut().for_each(|v| *v = 0.0);
                     e.pe_w = 0;
@@ -1467,6 +1478,41 @@ mod tests {
         let wav = fixture(8192);
         assert!(read_factory_wav(&wav[..], MAX_FACTORY_WAV + 1, FACTORY_FLOATS).is_none());
         assert!(read_factory_wav(&wav[..], wav.len() as u64 - 1, FACTORY_FLOATS).is_none());
+    }
+
+    #[test]
+    fn release_echo_and_reverb_loop_the_actual_preceding_beat_at_native_rate() {
+        // At 20 BPM the captured beat lasts 3 seconds, longer than the old clamp
+        // at 96/192 kHz. A marked stereo frame finds wrong direction and wrong time.
+        for rate in [48_000, 96_000, 192_000] {
+            let mut engine = Engine::try_new_at(rate).unwrap();
+            for release in [24, 27] {
+                let rate = rate as u32;
+                engine.cmd[0].comps[2] = release;
+                engine.cmd[0].bpm = 20.0;
+                engine.cmd[0].on = true;
+                engine.units[0].phase = Phase::Idle;
+                engine.master(&mut [], rate);
+                let beat = 3 * rate as usize;
+                let ring = &mut engine.units[0].ring;
+                // Use a nonzero origin that crosses the ring's wrap in the captured beat.
+                ring.w = 97;
+                let sample = (ring.w + ring.frames() - beat + 193) % ring.frames();
+                ring.buf[2 * sample] = 0.5;
+                ring.buf[2 * sample + 1] = -0.25;
+                engine.cmd[0].on = false;
+                engine.master(&mut [], rate);
+                assert_eq!(engine.units[0].rel_beat, beat);
+                engine.units[0].gate = 1.0;
+                // A later controller tempo change must not move the captured loop.
+                engine.cmd[0].bpm = 100.0;
+                let mut playback = [0.0; 392];
+                engine.deck(0, &mut playback, rate, None);
+                assert!(playback[..386].iter().all(|&x| x == 0.0));
+                let gain = if release == 24 { 0.7 } else { 0.5f32.powf(193.0 / beat as f32) * 0.6 };
+                assert_eq!(&playback[386..388], &[0.5 * gain, -0.25 * gain]);
+            }
+        }
     }
 
     #[test]

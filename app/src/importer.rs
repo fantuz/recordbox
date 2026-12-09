@@ -1,6 +1,8 @@
 //! Reading track metadata and artwork from audio files (read-only) and importing a rekordbox
 //! XML collection export (read-only).
 
+pub(crate) mod xml_collection;
+
 use crate::model::*;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::prelude::{Accessor, ItemKey};

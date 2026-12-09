@@ -263,10 +263,37 @@ fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
         signal[20_000..20_002].fill(1.0);
         for chunk in signal.chunks_mut(480*2) { rack.process(0, chunk, 48000); }
         assert!(signal[(34_480-3)*2..(34_480+4)*2].iter().any(|v| v.abs() > 0.1), "510 ms repeat from a hidden panel");
+
+        // Put a distinct burst directly before OFF. Its first repeat is still
+        // one delay period away and cannot be mistaken for a release click.
+        let mut burst = [0.5; 64];
+        rack.process(0, &mut burst, 48_000);
+        assert_eq!(burst, [0.5; 64], "the live Echo remains additive");
     }
     send(&mut app, [0xB4, 0x72, 127]);
     crate::ui_fx::sync(&mut app);
-    assert!(!crate::fx::RACK.lock().as_ref().unwrap().active());
+    assert!(!app.px.fx[0].params.slots[0].on, "physical OFF updates the mapped slot immediately");
+    assert!(!app.px.fx[0].hardware_slots[0], "hardware no longer owns the hidden slot");
+    {
+        let mut shared = crate::fx::RACK.lock();
+        let rack = shared.as_mut().unwrap();
+        assert!(!rack.enabled, "OFF deactivates the hidden rack for new input");
+        assert!(rack.active(), "previously recorded Echo still needs drain callbacks");
+
+        let mut tail = vec![0.0; 6 * 48_000 * 2];
+        // A dry marker immediately after OFF arrives before any old repeat.
+        tail[..2].copy_from_slice(&[0.125, -0.0625]);
+        for block in tail.chunks_mut(480 * 2) {
+            rack.process(0, block, 48_000);
+        }
+        assert_eq!(&tail[..2], &[0.125, -0.0625], "dry audio stays at unity");
+        assert!(tail.iter().all(|v| v.is_finite()));
+        let repeat = 24_480;
+        assert!(tail[2 * (repeat - 36)..2 * (repeat + 4)].iter().any(|v| v.abs() > 0.01),
+            "the existing 510 ms repeat must survive a physical OFF");
+        assert!(tail[5 * 48_000 * 2..].iter().all(|&v| v == 0.0), "the tail reaches silence");
+        assert!(!rack.active(), "the hidden rack sleeps once the bounded tail drains");
+    }
     assert!(app.px.fx[1].params.slots[0].on, "the visible slot will resume when the GUI panel is reopened");
     send(&mut app, [0xB4, 0x05, 127]);
     assert_eq!(crate::ui_fx::routed_color(&app, 0).1, 1.0);

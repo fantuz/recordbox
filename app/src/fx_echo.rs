@@ -86,6 +86,15 @@ impl EchoCore {
         }
     }
 
+    pub(crate) fn set_live(&mut self, ms: [f32; 2], fb: [f32; 2]) {
+        for c in 0..2 {
+            self.line[c].set_live_delay(ms[c]);
+            if (fb[c] - self.fb[c].target).abs() >= EPS {
+                self.fb[c].set_target(fb[c]);
+            }
+        }
+    }
+
     /// `reset` 0x1029b70e0 (`onCalledMakeSelected`): the parameters, then the lines cleared at
     /// the delay asked for and the smoothers where they are going.
     pub fn reset(&mut self, ms: [f32; 2], fb: [f32; 2]) {
@@ -780,6 +789,57 @@ mod tests {
         assert!((f.fb[0].target - 0.5).abs() < 1e-6 && f.fb[0].cur.abs() < 1e-6, "feedback glides from 0");
         let steps = (0..400).take_while(|_| { f.fb[0].take(); f.fb[0].on }).count();
         assert!((150..=170).contains(&steps), "feedback glide {steps} frames (3.3333 ms = 160)");
+    }
+
+    #[test]
+    fn live_retime_has_fixed_taps_and_bit_exact_endpoints_across_short_blocks() {
+        fn render(rate: usize, block: usize) -> Vec<(f32, f32)> {
+            let mut e = EchoCore::try_new_at(rate).unwrap();
+            e.setup(rate as f32);
+            e.reset([10.0; 2], [0.0; 2]);
+            let at = rate / 10;
+            let old = rate / 100;
+            let new = rate / 50;
+            let fade = (rate as f32 / 300.0).round() as usize;
+            let n = at + fade + 8;
+            let mut rendered = Vec::with_capacity(n);
+            for (lo, hi, ms) in [(0, at, 10.0), (at, at + 5, 20.0), (at + 5, n, 40.0)] {
+                for start in (lo..hi).step_by(block) {
+                    e.set_live([ms; 2], [0.0; 2]);
+                    let end = (start + block).min(hi);
+                    e.call(end - start);
+                    for i in start..end {
+                        let l = if i == at - old || i == at + fade - old { 0.75 } else { 0.0 };
+                        let r = if i == at - new || i == at + fade - new { -0.625 } else { 0.0 };
+                        rendered.push(e.next(l, r));
+                    }
+                }
+            }
+            assert_eq!(rendered[at], (0.75, 0.0));
+            assert_eq!(rendered[at + fade], (0.0, -0.625));
+            assert!(rendered[at + 1..at + fade].iter().all(|y| *y == (0.0, 0.0)));
+            rendered
+        }
+        for rate in [48_000, 96_000, 192_000] {
+            assert_eq!(render(rate, 17), render(rate, 127));
+        }
+    }
+
+    #[test]
+    fn live_retime_waits_for_valid_history_without_a_wet_hole() {
+        let mut e = EchoCore::new();
+        e.reset([2.0; 2], [0.0; 2]);
+        for i in 0..1800 {
+            if i >= 480 {
+                e.set_live([30.0; 2], [0.0; 2]);
+            }
+            e.call(1);
+            let y = e.next(0.5, -0.25);
+            if i >= 480 {
+                assert_eq!(y, (0.5, -0.25), "frame {i}");
+            }
+        }
+        assert_eq!(e.line[0].ms.to_bits(), 30.0_f32.to_bits());
     }
 
     /// `ThreeBandSeparate`'s sections are not pre-warped: the high-pass "4649 Hz" is -3 dB at

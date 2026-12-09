@@ -109,6 +109,8 @@ jobs:
           python -m unittest discover -s packaging -p 'test_*.py' -v
           python -m unittest discover -s packaging/windows_installer -p 'test_*.py' -v
       - name: Application tests
+        env:
+          RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-render
         run: python packaging/run_tests.py --output reports
       - name: Replay opt-in controller diagnostic fixtures
         run: |
@@ -692,6 +694,25 @@ jobs:
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
           xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+      - name: Capture pull-request UI review gallery
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          WINIT_X11_SCALE_FACTOR: '1'
+        run: |
+          archives=(dist/*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          xvfb-run -a -s '-screen 0 2048x1200x24 -dpi 96' python packaging/smoke_app.py --archive "${archives[0]}" --output ui-review --timeout 45 --ui-review
+      - name: Preserve pull-request UI review gallery
+        if: always() && runner.os == 'Linux' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-review-linux-x86_64-${{ github.sha }}
+          path: ui-review/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
       - name: Build Debian package preview from the smoke-tested Linux archive
         if: runner.os == 'Linux' && !startsWith(github.ref, 'refs/tags/')
         shell: bash

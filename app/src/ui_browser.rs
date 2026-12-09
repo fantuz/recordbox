@@ -2642,10 +2642,10 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
             }
         });
         if n == 0 {
-            let hint = if !app.search.trim().is_empty() || app.filter_open {
-                "No matching tracks. Try clearing the search or filters."
-            } else if matches!(app.view, View::Collection) && app.tracks.is_empty() {
+            let hint = if matches!(app.view, View::Collection) && app.tracks.is_empty() {
                 "No tracks yet. Drag music files here to import them."
+            } else if !app.search.trim().is_empty() || app.filter_open {
+                "No matching tracks. Try clearing the search or filters."
             } else {
                 "No tracks in this view."
             };
@@ -2653,7 +2653,14 @@ pub(crate) fn track_list(app: &mut App, ui: &mut Ui) {
             if hint_rect.is_positive() {
                 let painter = ui.painter().with_clip_rect(hint_rect);
                 let galley = painter.layout_job(one_line_job(hint.to_owned(), rb(11.5), DIM.c(), hint_rect.width()));
-                painter.galley(hint_rect.left_top() + vec2(0.0, 9.0), galley, DIM.c());
+                let at = hint_rect.left_top() + vec2(0.0, 9.0);
+                if galley.elided {
+                    let line = Rect::from_min_size(at, galley.size()).intersect(hint_rect);
+                    if line.is_positive() {
+                        ui.interact(line, scroll_id.with("empty_hint"), Sense::hover()).on_hover_text(hint);
+                    }
+                }
+                painter.galley(at, galley, DIM.c());
             }
         }
         vstate = Some((vout.inner_rect, vout.state.offset.y, vout.content_size.y));

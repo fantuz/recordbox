@@ -112,7 +112,50 @@ def windows_opengl_override(bundle: Path, directory: Path, architecture: str) ->
     return {"temporary_override": True, "requested_renderer": "Mesa llvmpipe", "files": files, "system_dependencies": sorted(system)}
 
 
-def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | None = None) -> dict:
+UI_REVIEW_SIZES = ((1280, 800), (1920, 1080))
+UI_REVIEW_VIEWS = (
+    ("export", ""),
+    ("performance", "performance"),
+    ("preferences", "prefs"),
+    ("notice", "about"),
+)
+
+
+def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, timeout: int) -> dict:
+    shots = {}
+    for expected in UI_REVIEW_SIZES:
+        size = f"{expected[0]}x{expected[1]}"
+        hashes = set()
+        for name, view in UI_REVIEW_VIEWS:
+            stem = f"{name}-{size}"
+            shot = output / f"{stem}.png"
+            if shot.exists():
+                raise PackageError(f"UI review capture {stem} would overwrite an existing PNG")
+            profile = root / f"profile-{stem}"
+            variables = dict(env, PREPDECK_DATA=str(profile), PREPDECK_SHOT_SIZE=size,
+                             PREPDECK_SHOT_VIEW=view)
+            with (output / f"{stem}.log").open("wb") as log:
+                try:
+                    result = subprocess.run([str(executable), "--screenshot", str(shot)], cwd=root,
+                                            env=variables, stdout=log, stderr=subprocess.STDOUT,
+                                            timeout=timeout, check=False)
+                except subprocess.TimeoutExpired as exc:
+                    raise PackageError(f"UI review capture {stem} exceeded {timeout} seconds") from exc
+            if result.returncode != 0 or not (profile / "library.db").is_file():
+                raise PackageError(f"UI review capture {stem} did not finish with a synthetic profile")
+            actual = png_dimensions(shot)
+            if actual != expected:
+                raise PackageError(f"UI review capture {stem} has size {actual}; expected {expected}")
+            digest = sha256(shot)
+            if digest in hashes:
+                raise PackageError(f"UI review capture {stem} duplicates an earlier view")
+            hashes.add(digest)
+            shots[stem] = {"width": actual[0], "height": actual[1], "sha256": digest}
+    return shots
+
+
+def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | None = None,
+          *, ui_review: bool = False) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     report = {"archive": archive.name, "archive_sha256": sha256(archive), "status": "failed", "synthetic_data_only": True}
     started = time.monotonic()
@@ -161,6 +204,12 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                     environment.update(GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="1")
                 windows_dll_preflight(bundle, sorted(set(dlls)), environment, output)
                 report["bundled_dll_load_preflight"] = "passed"
+            if ui_review:
+                if expected_platform != "linux":
+                    raise PackageError("UI review captures require the fixed-scale Linux Xvfb runner")
+                report.update(ui_review=capture_ui_review(executable, output, root, environment, timeout),
+                              status="passed", source_commit=manifest["source"]["commit"], target=manifest["target"])
+                return report
             environment["PREPDECK_DATA"] = str(root / "synthetic-data")
             with (output / "application.log").open("wb") as log:
                 try:
@@ -193,9 +242,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True); parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--windows-opengl-dir", type=Path, help="Pinned x64 Mesa driver directory; temporary smoke copy only")
+    parser.add_argument("--ui-review", action="store_true", help="Collect fixed Linux Xvfb views for pull-request review")
     parser.add_argument("--timeout", type=int, default=180); args = parser.parse_args()
     if args.timeout < 1: parser.error("--timeout must be positive")
-    try: result = smoke(args.archive.resolve(), args.output.resolve(), args.timeout, args.windows_opengl_dir)
+    try: result = smoke(args.archive.resolve(), args.output.resolve(), args.timeout, args.windows_opengl_dir, ui_review=args.ui_review)
     except (PackageError, OSError, KeyError, ValueError) as error: parser.exit(1, f"Smoke failed: {error}\n")
     print(json.dumps(result, indent=2))
 

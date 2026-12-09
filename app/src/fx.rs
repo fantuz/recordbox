@@ -1331,6 +1331,7 @@ pub(crate) struct Slot {
     /// `DelayModule`s: `crate::fx_echo`), made by the interface (`ensure_rev`); a slot without
     /// it runs the line above.
     ec: Option<Box<crate::fx_echo::EchoCore>>,
+    ec_live: bool,
     /// The band split (`EffectFrequencyModule`) of single DELAY / REV DELAY and LOW CUT ECHO.
     b3: crate::fx_echo::Bands3,
     /// UP ECHO / DOWN ECHO / PITCH ECHO's core (`PitchEchoCore`, with its own pitch shifter),
@@ -1521,7 +1522,7 @@ impl Slot {
             st_len: 0,
             kind: Kind::Delay, delay: Vec::new(), w: 0, time: 0.0, spiral: crate::fx_core::SpiralMotion::new(48000.0, 0), gate: 0.0, lfo: 0.0, f1: [[0.0; 2]; 2], f2: [[0.0; 2]; 2], f3: [[0.0; 2]; 2], lp: [0.0; 2], ap: [[0.0; 60]; 2], fb: [0.0; 2], lf: [[0.0; 13]; 2], lfb: [[0.0; 129]; 2], lfb_made: (0, false), roll: crate::fx_roll::RollFx::new(crate::fx_roll::RollKind::Roll, 48000.0), was_on: false, odd: false, ps: crate::fx_core::PitchShifter::empty(), ps_rate: 48000, ej: crate::fx_core::EnigmaJet::empty(), mob: crate::fx_core::Mobius::empty(), pk: 0.0, aux: Vec::new(), aux_w: 0, taps: [0.0; 8], rob: [1.0, 0.177778, 0.0, 0.0], ga: [0.75, 0.75], vb_state: 0, vb: [0.0; 6], rv: None, fresh: false, bg: [crate::fx_rev::new_gate(48000.0); 3], filled: false, fill_n: 0, flo: [crate::fx_lfo::Lfo::new(48000.0, crate::fx_lfo::Wave::TRI); 2], fgate: crate::fx_rev::new_gate(48000.0), fplay: false, fclose: false, fpend: false, fpend_ms: 10.0, seed: 0x2468_ACE1, hold: [0.0; 2], hold_n: 0.0, lag: 0.0, t: 0.0, speed: 1.0, osc: [0.0; 6], env: 0.0, lfo2: 0.0, dg: [crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0); 2], dpend: 0.0, dfill: 0.0, gv: [1.0; 2], ifl: [crate::cfx::InstFilter::new(crate::cfx::InstKind::Hpf), crate::cfx::InstFilter::new(crate::cfx::InstKind::Lpf)], fl: FL_INIT, tq: crate::fx_lfo::Quant::new(), trans: crate::fx_lfo::TransFx::new(48000.0, crate::fx_lfo::Wave::SQUARE), pan: crate::fx_lfo::PanFx::new(48000.0), bf: crate::fx_sweep::BeatFilter::new(48000.0), bp: crate::fx_sweep::BeatPhaser::new(48000.0), qms: 0.0,
             // fx7a
-            ec: None,
+            ec: None, ec_live: true,
             b3: crate::fx_echo::Bands3::new(),
             pe: None,
             mt: None,
@@ -1741,6 +1742,8 @@ impl Slot {
     }
 
     pub(crate) fn try_ensure_merge_cores(&mut self) -> Option<()> {
+        // MERGE's compound presets keep their established read-gate response.
+        self.ec_live = false;
         self.try_ensure_rev(Kind::LowCutEcho, true)?;
         self.try_ensure_rev(Kind::PitchEcho, true)
     }
@@ -2723,8 +2726,9 @@ impl Slot {
             if kind != Spiral {
                 self.rmx_ig.set(if p.on { rmx.0 } else { 0.0 }, r, 0.66667);
                 if (self.rmx_echo.rate() - r).abs() > 0.5 {
+                    // On this rate refit only FourEcho uses the shared line. Its setup
+                    // invalidates the old samples without clearing megabytes in audio.
                     self.rmx_echo.setup(r);
-                    self.delay.iter_mut().for_each(|v| *v = 0.0);
                 }
                 // (ECHO MIX is the first knob, `SUB PARAM1`.)
                 self.rmx_echo.set_mix(multi, k1);
@@ -2931,12 +2935,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 ec_ms = fwd_ms(sync.beat_ms[ei]);
                             }
-                            c.set(ec_ms, ec_fb);
+                            if self.ec_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            c.set(ec_ms, ec_fb);
+                            if self.ec_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -4628,6 +4632,38 @@ mod tests {
         assert_eq!(60.0 / valid_fx_bpm(90.0), 2.0 / 3.0);
         assert!((vinyl_echo_time(Some(250.0), 1.0, 2.0 / 3.0) - 0.25).abs() < 1e-6);
         assert!((vinyl_echo_time(None, 1.0, 0.5) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spiral_up_down_rate_refit_avoids_full_line_write_without_changing_audio() {
+        for rate in [48_000_usize, 96_000, 192_000] {
+            for kind in [Kind::SpiralUp, Kind::SpiralDown] {
+                for frames in [64, 512] {
+                    let mut lazy = Slot::try_new_at(rate).unwrap();
+                    let mut eager = Slot::try_new_at(rate).unwrap();
+                    let ring = Ring::new();
+                    let mut a = vec![0.125; 2 * frames];
+                    let mut b = a.clone();
+                    let p = SlotParams { on: true, level: 0.6, ..SlotParams::new(kind) };
+                    lazy.process(&p, 120.0, &mut a, 44_100, &ring, None, true);
+                    eager.process(&p, 120.0, &mut b, 44_100, &ring, None, true);
+                    // Nonzero stale data makes a clear distinguishable from ordinary writes.
+                    let stale = 0.375_f32;
+                    lazy.delay.fill(stale);
+                    eager.delay.fill(0.0);
+                    a.fill(0.125);
+                    b.fill(0.125);
+                    let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                        lazy.process(&p, 120.0, &mut a, rate as u32, &ring, None, true);
+                    });
+                    eager.process(&p, 120.0, &mut b, rate as u32, &ring, None, true);
+                    assert_eq!(heap, 0, "{kind:?}, {rate} Hz, {frames} frames");
+                    assert_eq!(a, b, "{kind:?}, {rate} Hz, {frames} frames");
+                    assert_eq!(lazy.delay.iter().filter(|&&v| v != stale).count(), 8 * frames);
+                    assert_eq!(lazy.delay.len() * size_of::<f32>(), (4 * rate + 2) * 8);
+                }
+            }
+        }
     }
 
     #[test]
@@ -6624,3 +6660,7 @@ mod tests {
         assert_eq!(slot.delay.as_ptr(), delay_line);
     }
 }
+
+#[cfg(test)]
+#[path = "fx/offline_render.rs"]
+mod offline_render;

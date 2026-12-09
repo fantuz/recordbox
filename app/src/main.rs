@@ -1417,7 +1417,17 @@ fn main() -> eframe::Result<()> {
     };
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1).cloned());
     let shot_mode = screenshot.is_some();
-    let mut viewport = egui::ViewportBuilder::default().with_title("recordbox").with_inner_size([1512.0, 921.0]).with_min_inner_size(MAIN_MIN_SIZE);
+    // Fixed review captures only; do not change the desktop window or saved preferences.
+    let inner_size = if shot_mode {
+        match std::env::var("PREPDECK_SHOT_SIZE").as_deref() {
+            Ok("1280x800") => [1280.0, 800.0],
+            Ok("1920x1080") => [1920.0, 1080.0],
+            _ => [1512.0, 921.0],
+        }
+    } else {
+        [1512.0, 921.0]
+    };
+    let mut viewport = egui::ViewportBuilder::default().with_title("recordbox").with_inner_size(inner_size).with_min_inner_size(MAIN_MIN_SIZE);
     // The recordbox mark as the window and Dock icon.
     if let Some(icon) = brand::app_icon(brand::system_dark()) {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));

@@ -1708,23 +1708,6 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
 }
 
 // ------------------------------------------------------------------------------------ information window
-fn artwork_large(app: &mut App, path: &str) -> Option<egui::TextureHandle> {
-    if path.is_empty() {
-        return None;
-    }
-    let key = format!("large:{path}");
-    if let Some(t) = app.textures.get(&key) {
-        return t.clone();
-    }
-    let tex = image::open(path).ok().map(|img| {
-        let small = img.thumbnail(480, 480).to_rgba8();
-        let ci = egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], &small);
-        app.ctx.load_texture(&key, ci, egui::TextureOptions::LINEAR)
-    });
-    app.textures.insert(key, tex.clone());
-    tex
-}
-
 /// "Add Artwork": copy a chosen picture into the library's artwork folder for these tracks.
 /// The audio files are not touched.
 pub fn add_artwork(app: &mut App, ids: &[i64]) {
@@ -1933,11 +1916,11 @@ pub fn info_panel(app: &mut App, ui: &mut Ui, r: Rect) {
             let line_right = cr.max.x;
             let ar = Rect::from_min_size(pos2(l + 9.5, t + 42.0), vec2(111.0, 111.0));
             p.rect_filled(ar, 0.0, gy(0x101010));
-            match artwork_large(app, &art) {
-                Some(tex) => {
+            match crate::artwork_thumbs::detail(app, &art) {
+                crate::artwork_thumbs::Cover::Ready(tex) => {
                     p.image(tex.id(), ar.shrink(1.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                 }
-                None => {
+                _ => {
                     // The original's "no artwork" record.
                     p.circle_filled(ar.center(), 48.5, gy(0x1E1E1E));
                     p.circle_filled(ar.center(), 14.0, gy(0x101010));
@@ -2081,14 +2064,21 @@ pub fn info_panel(app: &mut App, ui: &mut Ui, r: Rect) {
                 let size = (ui.available_width() - 4.0).min(250.0);
                 let (ar, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
                 ui.painter().rect_filled(ar, 0.0, BG);
-                match artwork_large(app, &art) {
-                    Some(tex) => {
+                match crate::artwork_thumbs::detail(app, &art) {
+                    crate::artwork_thumbs::Cover::Ready(tex) => {
                         let ts = tex.size_vec2();
                         let scale = (ar.width() / ts.x).min(ar.height() / ts.y);
                         ui.painter().image(tex.id(), Rect::from_center_size(ar.center(), ts * scale), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
-                    None => {
-                        ui.painter().text(ar.center(), Align2::CENTER_CENTER, if art.is_empty() { "No Artwork" } else { "Artwork File Not Found" }, FontId::proportional(11.5), DIM.c());
+                    state => {
+                        let label = if art.is_empty() {
+                            "No Artwork"
+                        } else if matches!(state, crate::artwork_thumbs::Cover::Pending) {
+                            "Loading Artwork…"
+                        } else {
+                            "Could Not Read Artwork"
+                        };
+                        ui.painter().text(ar.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.5), DIM.c());
                     }
                 }
                 ui.add_space(6.0);

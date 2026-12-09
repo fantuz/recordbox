@@ -3726,8 +3726,15 @@ impl App {
             // library, once per frame of a long import (#65).
             self.append_tracks(&inserted);
             if let Some(pl) = self.import_to_playlist {
-                crate::db::logged(self.db.append_missing_playlist_tracks(pl, &added), "append_missing_playlist_tracks");
-                self.reload_playlists();
+                if let Some(appended) = crate::db::logged(
+                    self.db.append_missing_playlist_tracks(pl, &added), "append_missing_playlist_tracks",
+                ) {
+                    if appended != 0 {
+                        let count = self.node_counts.entry(pl).or_default();
+                        *count = count.saturating_add(appended);
+                        self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
+                    }
+                }
             }
             if self.prefs.auto_analysis {
                 let todo: Vec<i64> = added.iter().copied().filter(|id| self.track(*id).map(|t| t.analyzed == 0).unwrap_or(false)).collect();
@@ -3736,6 +3743,20 @@ impl App {
         }
         if finished {
             self.importing = None;
+            // Only the destination can change in this job. Reconcile its badge once,
+            // without scanning every playlist, hashing the menu tree, or repainting
+            // an unchanged track list on each duplicate-only batch (#127).
+            if let Some(pl) = self.import_to_playlist.take() {
+                match crate::db::logged(self.db.import_playlist_count(pl), "import_playlist_count") {
+                    Some(Some(count)) if self.node_counts.get(&pl).copied().unwrap_or(0) != count => {
+                        self.node_counts.insert(pl, count);
+                        self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
+                    }
+                    // A destination removed outside this view must not leave a stale tree entry.
+                    Some(None) if self.node(pl).is_some() => self.reload_playlists(),
+                    _ => {}
+                }
+            }
             let n = self.import_count;
             self.toast(format!("{n} track(s) added to the collection"));
             if let Some(p) = self.load_after_import.take() {
@@ -4329,102 +4350,14 @@ impl App {
             Ok(l) => l,
             Err(e) => return self.toast_err(format!("This is not a readable collection file: {e}")),
         };
-        // All or nothing: any track, cue, grid or playlist failure rolls back
-        // the whole import. Never publish a success toast before commit.
-        let saved = (|| -> anyhow::Result<(usize, usize)> {
-            let tx = self.db.conn.unchecked_transaction()?;
-            let mut idmap = HashMap::new();
-            let mut added = 0;
-            for xt in lib.tracks {
-                let id = match self.db.track_by_path_checked(&xt.track.path)? {
-                    Some(id) => id,
-                    None => {
-                        let mut t = xt.track;
-                        let real = crate::importer::read_track(std::path::Path::new(&t.path));
-                        if real.sample_rate > 0 {
-                            t.sample_rate = real.sample_rate;
-                            t.bit_depth = real.bit_depth;
-                            t.artwork = real.artwork;
-                            if t.duration <= 0.0 {
-                                t.duration = real.duration;
-                            }
-                        }
-                        if t.date_added.is_empty() {
-                            t.date_added = real.date_added;
-                        }
-                        let id = self.db.insert_track(&t)?;
-                        added += 1;
-                        id
-                    }
-                };
-                if let Some(g) = &xt.grid {
-                    self.db.save_grid(id, g)?;
-                }
-                if !xt.cues.is_empty() {
-                    self.db.replace_cues(id, &xt.cues)?;
-                }
-                self.db.protect_imported_track(id)?;
-                // Remember what the imported TEMPO/POSITION_MARK elements became
-                // so an export can tell whether they have since been edited.
-                let mut extra = xt.extra;
-                extra.grid_fp = crate::importer::grid_fingerprint(&self.db.grid_checked(id)?);
-                extra.cues_fp = crate::importer::cues_fingerprint(&self.db.cues(id)?);
-                if xt.grid.is_none() {
-                    extra.tempo.clear();
-                }
-                if xt.cues.is_empty() {
-                    extra.marks.clear();
-                }
-                self.db.set_xml_extra(id, &extra)?;
-                idmap.insert(xt.xml_id, id);
-            }
-
-            fn add_nodes(
-                db: &Db,
-                parent: i64,
-                nodes: &[crate::importer::XmlNode],
-                idmap: &HashMap<String, i64>,
-                missing: &mut usize,
-            ) -> anyhow::Result<()> {
-                for node in nodes {
-                    let kind = if node.folder { NodeKind::Folder } else { NodeKind::Playlist };
-                    let id = db.create_node(parent, &node.name, kind, None)?;
-                    if node.folder {
-                        add_nodes(db, id, &node.children, idmap, missing)?;
-                    } else {
-                        let mut tracks = Vec::with_capacity(node.track_keys.len());
-                        for key in &node.track_keys {
-                            let track = if node.by_location {
-                                db.track_by_path_checked(key)?
-                            } else {
-                                idmap.get(key).copied()
-                            };
-                            if let Some(track) = track {
-                                tracks.push(track);
-                            } else {
-                                *missing += 1;
-                            }
-                        }
-                        db.set_playlist_tracks(id, &tracks)?;
-                    }
-                }
-                Ok(())
-            }
-
-            let mut missing = 0;
-            if !lib.playlists.is_empty() {
-                let root = self.db.create_node(0, "Imported collection", NodeKind::Folder, None)?;
-                add_nodes(&self.db, root, &lib.playlists, &idmap, &mut missing)?;
-            }
-            tx.commit()?;
-            Ok((added, missing))
-        })();
+        let crate::importer::XmlLibrary { tracks, playlists, warnings } = lib;
+        let saved = crate::importer::xml_collection::import(&self.db, tracks, &playlists);
         let (added, missing_refs) = match saved {
             Ok(saved) => saved,
             Err(e) => return self.toast_err(format!("The collection could not be imported ({e}). Nothing was changed.")),
         };
         self.reload_all();
-        let mut notes = lib.warnings.clone();
+        let mut notes = warnings;
         if missing_refs > 0 {
             notes.push(format!("{missing_refs} playlist entr{} referred to tracks not in the collection and were left out", if missing_refs == 1 { "y" } else { "ies" }));
         }
@@ -6682,6 +6615,64 @@ mod track_list_cache_tests {
             app.db.rename_node(node, "Closing")?;
             app.reload_playlists();
             assert_ne!(app.menu_playlists_signature, opening);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn import_batches_only_invalidate_the_playlist_that_gained_members() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::import_batches_only_invalidate_the_playlist_that_gained_members"), |dir| {
+            let mut app = App::open_library(&Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true });
+            app.prefs.auto_analysis = false;
+            let target = app.db.create_node(0, "Target", super::NodeKind::Playlist, None)?;
+            let other = app.db.create_node(0, "Other", super::NodeKind::Playlist, None)?;
+            let first = Track { path: dir.join("first.wav").to_string_lossy().into_owned(), ..Default::default() };
+            let second = Track { path: dir.join("second.wav").to_string_lossy().into_owned(), ..Default::default() };
+            let third = Track { path: dir.join("third.wav").to_string_lossy().into_owned(), ..Default::default() };
+            let first_id = app.db.insert_track(&first)?;
+            let second_id = app.db.insert_track(&second)?;
+            let third_id = app.db.insert_track(&third)?;
+            app.db.set_playlist_tracks(target, &[first_id, first_id])?;
+            app.db.set_playlist_tracks(other, &[second_id])?;
+            app.reload_tracks();
+            app.reload_playlists();
+            app.import_to_playlist = Some(target);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            app.importing = Some(rx);
+            app.view = super::View::Playlist(target);
+            app.list_dirty = false;
+            let signature = app.menu_playlists_signature;
+
+            tx.send(Some(first.clone()))?;
+            app.poll_import();
+            assert!(!app.list_dirty, "duplicate-only import should not rebuild the visible list");
+            assert_eq!(app.node_counts[&target], 2);
+            app.list_dirty = true;
+            tx.send(Some(first))?;
+            app.poll_import();
+            assert!(app.list_dirty, "a duplicate batch must not clear another change");
+
+            app.view = super::View::Playlist(other);
+            app.list_dirty = false;
+            tx.send(Some(second))?;
+            app.poll_import();
+            assert!(!app.list_dirty, "membership did not change in the visible playlist");
+            assert_eq!(app.node_counts[&target], 3);
+            app.view = super::View::Playlist(target);
+            tx.send(Some(third))?;
+            app.poll_import();
+            assert!(app.list_dirty);
+            assert_eq!(app.node_counts[&target], 4);
+            assert_eq!(app.node_counts[&other], 1);
+            assert_eq!(app.menu_playlists_signature, signature);
+            assert_eq!(app.db.playlist_tracks(target)?, [first_id, first_id, second_id, third_id]);
+
+            app.list_dirty = false;
+            tx.send(None)?;
+            app.poll_import();
+            assert!(!app.list_dirty);
+            assert!(app.import_to_playlist.is_none());
             Ok(())
         })
     }

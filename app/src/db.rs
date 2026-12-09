@@ -1241,17 +1241,29 @@ impl Db {
             Ok(())
         })
     }
-    /// Imports append missing tracks without replacing or reordering existing entries.
-    pub(crate) fn append_missing_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
+    /// Append missing tracks without reordering existing entries and return the committed delta.
+    pub(crate) fn append_missing_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<usize> {
         atomic_edit(&self.conn, || {
             let mut insert = self.conn.prepare_cached(
                 "INSERT INTO playlist_tracks(playlist_id,track_id,seq)
                  SELECT ?1,?2,COALESCE((SELECT MAX(seq) FROM playlist_tracks WHERE playlist_id=?1),-1)+1
                  WHERE NOT EXISTS (SELECT 1 FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2)"
             )?;
-            for track in tracks { insert.execute(params![id, track])?; }
-            Ok(())
+            let mut appended = 0;
+            for track in tracks {
+                appended += insert.execute(params![id, track])?;
+            }
+            Ok(appended)
         })
+    }
+
+    /// Count only the import destination; an absent playlist differs from an empty one.
+    pub(crate) fn import_playlist_count(&self, id: i64) -> Result<Option<usize>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id=?1)
+             FROM playlists WHERE id=?1",
+        )?;
+        Ok(statement.query_row([id], |row| row.get::<_, i64>(0)).optional()?.map(|count| count as usize))
     }
 
     pub fn playlist_counts(&self) -> Result<std::collections::HashMap<i64, usize>> {
@@ -1768,11 +1780,19 @@ mod schema_tests {
         db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one.mp3'),(2,'two.mp3'),(3,'three.mp3'),(4,'four.mp3');
             CREATE TEMP TRIGGER no_playlist_rewrite BEFORE DELETE ON playlist_tracks
             BEGIN SELECT RAISE(ABORT, 'retain original membership'); END;")?;
+        let other = db.create_node(0, "Unaffected", NodeKind::Playlist, None)?;
+        assert_eq!(db.import_playlist_count(other)?, Some(0));
+        assert_eq!(db.import_playlist_count(-1)?, None);
+        db.set_playlist_tracks(other, &[4])?;
         db.set_playlist_tracks(playlist, &[2, 2, 1])?;
-        db.append_missing_playlist_tracks(playlist, &[1, 3, 3, 2])?;
+        assert_eq!(db.append_missing_playlist_tracks(playlist, &[1, 3, 3, 2])?, 1);
         assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
+        assert_eq!(db.append_missing_playlist_tracks(playlist, &[1, 2, 3])?, 0);
+        assert_eq!(db.append_missing_playlist_tracks(playlist, &[])?, 0);
         assert!(db.append_missing_playlist_tracks(playlist, &[4, 999]).is_err());
         assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
+        assert_eq!(db.import_playlist_count(playlist)?, Some(4));
+        assert_eq!(db.playlist_tracks(other)?, [4]);
         Ok(())
     }
 

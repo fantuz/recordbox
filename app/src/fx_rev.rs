@@ -253,6 +253,12 @@ impl RevLine {
     }
 }
 
+struct DelayRetime {
+    ms: f32,
+    frames: i32,
+    step: i32,
+}
+
 /// rekordbox's `DelayModule` on one channel (whole frames; the read gate shuts for a new
 /// delay time, the time is taken once it is shut, and it opens once a delay has been read).
 pub struct DLine {
@@ -272,6 +278,10 @@ pub struct DLine {
     ready: bool,
     full: bool,
     written: i32,
+    retime: Option<DelayRetime>,
+    request: Option<(f32, i32)>,
+    steps: i32,
+    step_gain: f32,
 }
 
 impl DLine {
@@ -280,7 +290,8 @@ impl DLine {
 
     pub(crate) fn try_new_at(rate: usize) -> Option<DLine> {
         let capacity = 4 * rate + 2500;
-        Some(DLine { buf: crate::fx::try_fx_buffer(capacity)?, valid: 0, size: capacity as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, gate: new_gate(48000.0), ready: false, full: false, written: 0 })
+        Some(DLine { buf: crate::fx::try_fx_buffer(capacity)?, valid: 0, size: capacity as i64, w: 0, rd: 0, rate: 48000.0, ms: 50.0, frames: 2400, pend: false, p_ms: 50.0, p_frames: 2400, gate: new_gate(48000.0), ready: false, full: false, written: 0,
+            retime: None, request: None, steps: 160, step_gain: 1.0 / 160.0 })
     }
 
     pub(crate) fn setup(&mut self, rate: f32) {
@@ -291,6 +302,8 @@ impl DLine {
         self.p_ms = self.ms;
         self.p_frames = self.frames;
         self.gate = new_gate(rate);
+        self.steps = (rate / 300.0).round().max(1.0) as i32;
+        self.step_gain = 1.0 / self.steps as f32;
         self.reset();
     }
 
@@ -301,6 +314,8 @@ impl DLine {
             self.frames = self.p_frames;
             self.pend = false;
         }
+        self.retime = None;
+        self.request = None;
         self.valid = 0;
         self.w = 0;
         self.set_read_delay(self.frames as f32);
@@ -345,9 +360,32 @@ impl DLine {
         }
     }
 
+    /// Do not replace the start gate when a line has yet to produce wet signal.
+    /// Once it opens, coalesce updates behind one fixed, bounded tap pair.
+    pub(crate) fn set_live_delay(&mut self, ms: f32) {
+        if !(ms > 0.0 && (ms < MAX_MS || (ms - MAX_MS).abs() < EPS)) {
+            return;
+        }
+        if self.pend || self.gate.target == 0.0 {
+            self.set_delay(ms, true);
+            return;
+        }
+        let ms = ms.min(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)));
+        let frames = frames_of(ms, self.rate).max(1);
+        let target = self.retime.as_ref().map_or(self.frames, |t| t.frames);
+        self.request = (frames != target).then_some((ms, frames));
+    }
+
     /// `getMaxAudioCallbackBlockSize` 0x10298ff24.
     pub(crate) fn max_block(&self) -> i32 {
-        if self.pend { self.frames.min(self.p_frames) } else { self.frames }
+        let mut n = if self.pend { self.frames.min(self.p_frames) } else { self.frames };
+        if let Some(t) = &self.retime {
+            n = n.min(t.frames);
+        }
+        if let Some((_, frames)) = self.request {
+            n = n.min(frames);
+        }
+        n
     }
 
     /// `read` 0x10298ff44: `out.len()` frames through the gate.
@@ -362,12 +400,52 @@ impl DLine {
                 lim = self.gate.left;
             }
             let c = lim.min(left).max(1);
-            for out in &mut out[o..o + c as usize] {
-                let k = self.rd as usize;
-                let sample = if k < self.valid { self.buf[k] } else { 0.0 };
-                *out = sample * self.gate.take();
-                self.rd += 1;
-                if self.rd == self.size { self.rd = 0; }
+            let part = &mut out[o..o + c as usize];
+            if self.retime.is_none() && self.request.is_none() {
+                for out in part {
+                    let k = self.rd as usize;
+                    let sample = if k < self.valid { self.buf[k] } else { 0.0 };
+                    *out = sample * self.gate.take();
+                    self.rd += 1;
+                    if self.rd == self.size { self.rd = 0; }
+                }
+            } else {
+                for (j, out) in part.iter_mut().enumerate() {
+                    let at = (o + j) as i64;
+                    if self.retime.is_none() {
+                        if let Some((ms, frames)) = self.request {
+                            // The pre-read piece is no longer than either tap, so history
+                            // must already exist when the new tap first becomes audible.
+                            if self.valid as i64 + at >= i64::from(frames) {
+                                self.request = None;
+                                self.retime = Some(DelayRetime { ms, frames, step: 0 });
+                            }
+                        }
+                    }
+                    let k = self.rd as usize;
+                    let old = if k < self.valid { self.buf[k] } else { 0.0 };
+                    let mut sample = old;
+                    if let Some(t) = &mut self.retime {
+                        let mut k = self.w + at - i64::from(t.frames);
+                        if k < 0 { k += self.size; }
+                        if k >= self.size { k -= self.size; }
+                        if t.step == self.steps {
+                            sample = self.buf[k as usize];
+                            self.rd = k;
+                            self.ms = t.ms;
+                            self.frames = t.frames;
+                            self.retime = None;
+                        } else {
+                            if t.step > 0 {
+                                sample += (self.buf[k as usize] - sample) * (t.step as f32 * self.step_gain);
+                            }
+                            t.step += 1;
+                        }
+                    }
+                    *out = sample * self.gate.take();
+                    self.rd += 1;
+                    if self.rd == self.size { self.rd = 0; }
+                }
             }
             if !self.full {
                 // (rekordbox counts the whole call's length here, once a piece.)

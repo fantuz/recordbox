@@ -279,6 +279,7 @@ pub struct FxExtra {
     independent_delay: crate::live_delay::Controls,
     limited_fx_capacity: Option<usize>,
     panic_reset: Option<crate::fx_health::PanicEpoch>,
+    rack_sync: RackSyncCache,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
     pub cfx_bypassed: bool,
@@ -294,7 +295,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -495,10 +496,131 @@ fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fre
     recovered
 }
 
+// Cache only updates that cannot require Beat FX DSP allocation. The rack's
+// preparation API can publish parameters while a new DSP core is still unavailable.
+#[derive(Clone, Copy, PartialEq)]
+enum RackUiState {
+    Idle { performance: bool, rate: u32, decks: u8 },
+    ColorOnly {
+        rate: u32,
+        decks: u8,
+        master: u8,
+        units: [RackUnitKey; 2],
+        color: [(u8, f32, f32); 2],
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RackSlotKey {
+    kind: Kind,
+    on: bool,
+    level: f32,
+    value: f32,
+    time_ms: Option<f32>,
+    knob: [f32; 2],
+    btn: [bool; 2],
+}
+
+impl From<fx::SlotParams> for RackSlotKey {
+    fn from(s: fx::SlotParams) -> Self {
+        let fx::SlotParams { kind, on, level, value, time_ms, knob, btn } = s;
+        Self { kind, on, level, value, time_ms, knob, btn }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RackUnitKey {
+    slots: [RackSlotKey; 3],
+    one: RackSlotKey,
+    single: bool,
+    live_depth: Option<LiveDepthLimit>,
+    bpm: [f32; fx::CHANNELS],
+    quantize: [bool; fx::CHANNELS],
+}
+
+impl RackUnitKey {
+    fn color_only(u: UnitParams) -> Option<Self> {
+        let UnitParams { assign, slots, one, single, live_depth, release, bpm, quantize } = u;
+        if assign.into_iter().any(|a| a) || release.is_some() {
+            return None;
+        }
+        Some(Self { slots: slots.map(RackSlotKey::from), one: one.into(), single, live_depth, bpm, quantize })
+    }
+}
+
+#[derive(Default)]
+struct RackSyncCache(Option<RackUiState>);
+
+impl RackSyncCache {
+    fn matches(&self, state: Option<RackUiState>) -> bool {
+        state.is_some() && self.0 == state
+    }
+
+    fn applied(&mut self, state: Option<RackUiState>) {
+        self.0 = state;
+    }
+}
+
+#[cfg(test)]
+mod rack_sync_tests {
+    use super::*;
+
+    fn color(bpm: f32, rate: u32) -> Option<RackUiState> {
+        let mut p = UnitParams::new();
+        p.bpm[0] = bpm;
+        let key = RackUnitKey::color_only(p).unwrap();
+        Some(RackUiState::ColorOnly {
+            rate, decks: 2, master: 0, units: [key; 2], color: [(0, 0.75, 0.5); 2],
+        })
+    }
+
+    #[test]
+    fn duplicate_rack_updates_do_not_take_another_lock_but_edits_do() {
+        let mut cache = RackSyncCache::default();
+        let shared = std::sync::Mutex::new(());
+        let mut acquisitions = 0;
+        let idle = Some(RackUiState::Idle { performance: false, rate: 48_000, decks: 2 });
+        let mut attempt = |state| {
+            if !cache.matches(state) {
+                if let Ok(_lock) = shared.try_lock() {
+                    acquisitions += 1;
+                    cache.applied(state);
+                }
+            }
+        };
+        let held = shared.lock().unwrap();
+        attempt(idle); // failed acquisition: the identical next request must retry
+        drop(held);
+        for state in [idle, color(120.0, 48_000), color(128.0, 48_000), color(128.0, 96_000)] {
+            for _ in 0..1000 { attempt(state); }
+        }
+        for _ in 0..5 { attempt(None); } // dynamic paths always apply, including unchanged settings
+        for _ in 0..1000 { attempt(color(128.0, 96_000)); }
+        assert_eq!(acquisitions, 10);
+    }
+
+    #[test]
+    fn release_and_assigned_beat_fx_keep_their_preparation_path() {
+        let mut p = UnitParams::new();
+        assert!(RackUnitKey::color_only(p).is_some());
+        p.assign[0] = true;
+        assert!(RackUnitKey::color_only(p).is_none());
+        p.assign[0] = false;
+        p.release = Some((0, 1.0));
+        assert!(RackUnitKey::color_only(p).is_none());
+        let mut cache = RackSyncCache::default();
+        let old = color(120.0, 48_000);
+        cache.applied(old);
+        cache.applied(None);
+        assert!(!cache.matches(old));
+    }
+}
+
 /// Hand the active controller or panel settings and channel tempos to the audio thread.
 pub fn sync(app: &mut App) {
     let faults = crate::fx_health::RACK_HEALTH.take_new_faults();
     if faults != 0 {
+        app.px.fxx.rack_sync.applied(None);
         let buses = fx_bus_names(faults);
         crate::applog::try_info(format!("Bypassed FX after invalid output on {buses}"));
         app.toast_err(format!("FX bypassed on {buses}. Reset FX via Preferences → Controller → Effect."));
@@ -597,7 +719,12 @@ pub fn sync(app: &mut App) {
     crate::midi::rx3_controls::release_fx(app, &mut pad_wanted, &mut pad_sets);
     let merge = perf && app.prefs.fx.mfx.enabled;
     let panic_reset = app.px.fxx.panic_reset.take();
-    if panic_reset.is_none() && !on && !merge && !pad_wanted.iter().any(|w| *w) {
+    let pad_active = pad_wanted.iter().any(|w| *w);
+    let rate = app.player.device_rate;
+    let decks = app.deck_count();
+    if panic_reset.is_none() && !on && !merge && !pad_active {
+        let state = Some(RackUiState::Idle { performance: perf, rate, decks });
+        if app.px.fxx.rack_sync.matches(state) { return; }
         if let Some(mut g) = fx::RACK.try_lock() {
             app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.limited_capacity());
             if let Some(r) = g.as_mut() {
@@ -609,6 +736,7 @@ pub fn sync(app: &mut App) {
                 }
                 r.performance = perf;
             }
+            app.px.fxx.rack_sync.applied(state);
         }
         return;
     }
@@ -635,12 +763,32 @@ pub fn sync(app: &mut App) {
     }
     let prepare_master_release = panel && master_release || release.is_some();
     if let Some(epoch) = panic_reset {
+        app.px.fxx.rack_sync.applied(None);
         if !rebuild_panicked_rack(app, epoch, fx::prepare_recovery_at(
             settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate,
         )) {
             return;
         }
     }
+    let settings = std::array::from_fn(|i| {
+        let mut params = settings[i];
+        let ui = &app.px.fx[i];
+        params.bpm = if ui.auto { bpm } else { [ui.tap_bpm; fx::CHANNELS] };
+        params.quantize = quantize;
+        params
+    });
+    let state = if !prepare_master_release && !pad_active && !merge && panic_reset.is_none() {
+        match settings.map(RackUnitKey::color_only) {
+            [Some(one), Some(two)] => Some(RackUiState::ColorOnly {
+                rate, decks, master: app.px.master, units: [one, two], color: [master_cfx, sampler_cfx],
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if app.px.fxx.rack_sync.matches(state) { return; }
+    app.px.fxx.rack_sync.applied(None);
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
         let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate);
@@ -649,9 +797,7 @@ pub fn sync(app: &mut App) {
         rack.enabled = on;
         rack.master_cfx_set = master_cfx;
         rack.sampler_cfx_set = sampler_cfx;
-        for ((unit, ui), mut params) in rack.units.iter_mut().zip(&app.px.fx).zip(settings) {
-            params.bpm = if ui.auto { bpm } else { [ui.tap_bpm; fx::CHANNELS] };
-            params.quantize = quantize;
+        for (unit, params) in rack.units.iter_mut().zip(settings) {
             unit.params = params;
         }
         rack.master_release = release;
@@ -664,6 +810,9 @@ pub fn sync(app: &mut App) {
         if merge || rack.merge.is_some() {
             crate::mfx::sync(app, &mut rack, &bpm, &mut samples)
         } else {
+            if app.px.fxx.limited_fx_capacity.is_none() {
+                app.px.fxx.rack_sync.applied(state);
+            }
             Vec::new()
         }
     };
@@ -1389,6 +1538,7 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             }
             kit::note(ui, "Reset recreates the FX rack and clears its live tails. Your routing and settings are kept.");
             if ui.button("Reset FX rack").clicked() {
+                app.px.fxx.rack_sync.applied(None);
                 if let Some(epoch) = panicked {
                     app.px.fxx.panic_reset = Some(epoch);
                     app.ctx.request_repaint();
