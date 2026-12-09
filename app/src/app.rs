@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub(crate) mod device_history;
+mod audio_output_probe;
 mod hardware_setup;
 mod match_enrichment;
 pub(crate) mod lookup_query;
@@ -1870,7 +1871,9 @@ impl Drop for CappedRedrawTimer {
 
 struct AudioRecovery {
     next_try: Instant,
-    probe: Option<(Option<String>, crossbeam_channel::Receiver<Option<cpal::Device>>)>,
+    stream_lost: Arc<std::sync::atomic::AtomicBool>,
+    generation: u64,
+    route: Option<String>,
     paused: bool,
 }
 
@@ -2001,6 +2004,8 @@ pub struct App {
     pub key_job: Option<(Receiver<(i64, i32)>, usize, usize)>,
     /// Last attempt to reopen a lost audio device, and whether the loss was reported.
     audio_retry: Option<AudioRecovery>,
+    audio_probes: audio_output_probe::OutputProbes<cpal::Device>,
+    audio_recovery_generation: u64,
     audio_panics_seen: u64,
     /// Folder scan for Relocate Missing Files: file names (folded) to paths.
     pub relocate_rx: Option<RelocationSearch>,
@@ -2182,7 +2187,7 @@ impl App {
         let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let _ = db.purge_trash(Some(now - 30 * 86_400));
+        crate::db::logged(db.purge_trash(Some(now - 30 * 86_400)), "purge expired removed tracks");
         // Unreadable saved preferences are kept under another key (not silently replaced).
         let raw_prefs = db.setting("prefs");
         let prefs: Prefs = match raw_prefs.as_deref().map(serde_json::from_str::<Prefs>) {
@@ -2303,6 +2308,8 @@ impl App {
             grid_requested: HashMap::new(),
             relocate_rx: None,
             audio_retry: None,
+            audio_probes: Default::default(),
+            audio_recovery_generation: 0,
             audio_panics_seen: crate::audio::AUDIO_PANICS.load(std::sync::atomic::Ordering::Relaxed),
             dialogs: Dialogs::default(),
             toasts: vec![],
@@ -2339,8 +2346,6 @@ impl App {
         app.reload_library_ext();
         if let Some(e) = app.player.error.clone() {
             app.toast_err(format!("Audio output unavailable: {e}"));
-        } else if let (true, Some(want)) = (app.player.fell_back, app.prefs.audio_device.clone()) {
-            app.toast_err(format!("The chosen audio output \"{want}\" is not connected, so the system's default output plays. Reconnect it, then choose it again in Preferences > Audio."));
         }
         // First start: add original demo loops (like the bundled demo tracks of the original).
         let discovery = app.prefs.import_rekordbox_at_startup.then(crate::rbimport::discovery::discover_installed);
@@ -3500,58 +3505,61 @@ impl App {
         let panics = crate::audio::AUDIO_PANICS.load(Relaxed);
         if panics != self.audio_panics_seen {
             if self.audio_panics_seen == 0 {
-                self.toast_err("Audio briefly stopped after an internal error. FX have been bypassed; save your work and restart Recordbox.");
+                self.toast_err("Audio briefly stopped after an internal error. FX are bypassed. You can rebuild the rack in Preferences → Controller → Effect; if it happens again, save your work and restart.");
                 crate::applog::warn("Output callback panicked; the failed buffer was silenced and FX bypassed.");
             }
             self.audio_panics_seen = panics;
         }
+        use audio_output_probe::Outcome;
+        let now = Instant::now();
         if !self.player.lost.load(Acquire) {
             self.audio_retry = None;
+            // Free terminated workers without allowing a late result to replace a live stream.
+            self.audio_probes.poll(now, None);
             return;
         }
-        if self.audio_retry.is_none() {
+        if self.audio_retry.as_ref().is_none_or(|retry| !Arc::ptr_eq(&retry.stream_lost, &self.player.lost)) {
             let invalidated = self.player.invalidated.swap(false, Relaxed);
             self.player.retire_lost_output();
-            self.audio_retry = Some(AudioRecovery { next_try: Instant::now(), probe: None, paused: !invalidated });
+            self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
+            self.audio_retry = Some(AudioRecovery {
+                next_try: now,
+                stream_lost: Arc::clone(&self.player.lost),
+                generation: self.audio_recovery_generation,
+                route: self.prefs.audio_device.clone(),
+                paused: !invalidated,
+            });
             if !invalidated {
                 self.pause_for_output_loss();
                 self.toast_err("Audio output disconnected. Playback paused; waiting for the selected output.");
             }
         }
 
-        let route = self.prefs.audio_device.clone();
         let Some(recovery) = self.audio_retry.as_mut() else { return };
-        let mut candidate = None;
-        let mut missing = false;
-        if let Some((selection, result)) = &recovery.probe {
-            match result.try_recv() {
-                Ok(output) => {
-                    if selection == &route {
-                        candidate = output;
-                        missing = candidate.is_none();
-                    }
-                    recovery.probe = None;
-                }
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    missing = true;
-                    recovery.probe = None;
-                }
-                Err(crossbeam_channel::TryRecvError::Empty) => {}
-            }
+        if recovery.route != self.prefs.audio_device {
+            self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
+            recovery.generation = self.audio_recovery_generation;
+            recovery.route.clone_from(&self.prefs.audio_device);
+            recovery.next_try = now;
         }
-        if let Some(device) = candidate {
+        let outcome = self.audio_probes.poll(now, Some(recovery.generation));
+        let mut missing = matches!(outcome, Some(Outcome::Unavailable | Outcome::TimedOut));
+        if matches!(outcome, Some(Outcome::TimedOut)) {
+            crate::applog::try_info("Selected audio output discovery timed out; the driver query is still held against the retry limit.".to_owned());
+        }
+        if let Some(Outcome::Ready(device)) = outcome {
             let paused = recovery.paused;
             if paused {
                 // A player or sampler action may have been queued during the outage.
                 self.pause_for_output_loss();
             }
-            match self.player.open_resolved_output(device, false) {
+            match self.player.open_resolved_output(device) {
                 Ok(()) => {
                     self.audio_retry = None;
                     self.toast(if paused {
-                        "Selected audio output reconnected. Press Play to resume."
+                        "Selected audio output ready. Press Play to resume."
                     } else {
-                        "Audio output restarted after the device changed its format."
+                        "Selected audio output ready."
                     });
                     return;
                 }
@@ -3565,17 +3573,16 @@ impl App {
         if missing && !recovery.paused {
             recovery.paused = true;
             self.pause_for_output_loss();
-            self.toast_err("The selected audio output did not reopen. Playback paused.");
+            self.toast_err("The selected audio output is unavailable. Playback paused; waiting for that output.");
         }
         let Some(recovery) = self.audio_retry.as_mut() else { return };
-        if recovery.probe.is_none() && Instant::now() >= recovery.next_try {
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            let want = route.clone();
-            recovery.next_try = Instant::now() + Duration::from_secs(2);
-            if std::thread::Builder::new().name("audio-output-probe".into()).spawn(move || {
-                let _ = tx.send(crate::audio::Player::recovery_device(want.as_deref()));
-            }).is_ok() {
-                recovery.probe = Some((route, rx));
+        if now >= recovery.next_try {
+            let want = recovery.route.clone();
+            recovery.next_try = now + Duration::from_secs(2);
+            if let Err(error) = self.audio_probes.start(now, recovery.generation, move || {
+                crate::audio::Player::recovery_device(want.as_deref())
+            }) {
+                crate::applog::try_info(format!("could not start audio output discovery: {error}"));
             }
         }
         self.ctx.request_repaint_after(Duration::from_millis(250));
@@ -3719,8 +3726,15 @@ impl App {
             // library, once per frame of a long import (#65).
             self.append_tracks(&inserted);
             if let Some(pl) = self.import_to_playlist {
-                crate::db::logged(self.db.append_missing_playlist_tracks(pl, &added), "append_missing_playlist_tracks");
-                self.reload_playlists();
+                if let Some(appended) = crate::db::logged(
+                    self.db.append_missing_playlist_tracks(pl, &added), "append_missing_playlist_tracks",
+                ) {
+                    if appended != 0 {
+                        let count = self.node_counts.entry(pl).or_default();
+                        *count = count.saturating_add(appended);
+                        self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
+                    }
+                }
             }
             if self.prefs.auto_analysis {
                 let todo: Vec<i64> = added.iter().copied().filter(|id| self.track(*id).map(|t| t.analyzed == 0).unwrap_or(false)).collect();
@@ -3729,6 +3743,20 @@ impl App {
         }
         if finished {
             self.importing = None;
+            // Only the destination can change in this job. Reconcile its badge once,
+            // without scanning every playlist, hashing the menu tree, or repainting
+            // an unchanged track list on each duplicate-only batch (#127).
+            if let Some(pl) = self.import_to_playlist.take() {
+                match crate::db::logged(self.db.import_playlist_count(pl), "import_playlist_count") {
+                    Some(Some(count)) if self.node_counts.get(&pl).copied().unwrap_or(0) != count => {
+                        self.node_counts.insert(pl, count);
+                        self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
+                    }
+                    // A destination removed outside this view must not leave a stale tree entry.
+                    Some(None) if self.node(pl).is_some() => self.reload_playlists(),
+                    _ => {}
+                }
+            }
             let n = self.import_count;
             self.toast(format!("{n} track(s) added to the collection"));
             if let Some(p) = self.load_after_import.take() {
@@ -4322,102 +4350,14 @@ impl App {
             Ok(l) => l,
             Err(e) => return self.toast_err(format!("This is not a readable collection file: {e}")),
         };
-        // All or nothing: any track, cue, grid or playlist failure rolls back
-        // the whole import. Never publish a success toast before commit.
-        let saved = (|| -> anyhow::Result<(usize, usize)> {
-            let tx = self.db.conn.unchecked_transaction()?;
-            let mut idmap = HashMap::new();
-            let mut added = 0;
-            for xt in lib.tracks {
-                let id = match self.db.track_by_path_checked(&xt.track.path)? {
-                    Some(id) => id,
-                    None => {
-                        let mut t = xt.track;
-                        let real = crate::importer::read_track(std::path::Path::new(&t.path));
-                        if real.sample_rate > 0 {
-                            t.sample_rate = real.sample_rate;
-                            t.bit_depth = real.bit_depth;
-                            t.artwork = real.artwork;
-                            if t.duration <= 0.0 {
-                                t.duration = real.duration;
-                            }
-                        }
-                        if t.date_added.is_empty() {
-                            t.date_added = real.date_added;
-                        }
-                        let id = self.db.insert_track(&t)?;
-                        added += 1;
-                        id
-                    }
-                };
-                if let Some(g) = &xt.grid {
-                    self.db.save_grid(id, g)?;
-                }
-                if !xt.cues.is_empty() {
-                    self.db.replace_cues(id, &xt.cues)?;
-                }
-                self.db.protect_imported_track(id)?;
-                // Remember what the imported TEMPO/POSITION_MARK elements became
-                // so an export can tell whether they have since been edited.
-                let mut extra = xt.extra;
-                extra.grid_fp = crate::importer::grid_fingerprint(&self.db.grid_checked(id)?);
-                extra.cues_fp = crate::importer::cues_fingerprint(&self.db.cues(id)?);
-                if xt.grid.is_none() {
-                    extra.tempo.clear();
-                }
-                if xt.cues.is_empty() {
-                    extra.marks.clear();
-                }
-                self.db.set_xml_extra(id, &extra)?;
-                idmap.insert(xt.xml_id, id);
-            }
-
-            fn add_nodes(
-                db: &Db,
-                parent: i64,
-                nodes: &[crate::importer::XmlNode],
-                idmap: &HashMap<String, i64>,
-                missing: &mut usize,
-            ) -> anyhow::Result<()> {
-                for node in nodes {
-                    let kind = if node.folder { NodeKind::Folder } else { NodeKind::Playlist };
-                    let id = db.create_node(parent, &node.name, kind, None)?;
-                    if node.folder {
-                        add_nodes(db, id, &node.children, idmap, missing)?;
-                    } else {
-                        let mut tracks = Vec::with_capacity(node.track_keys.len());
-                        for key in &node.track_keys {
-                            let track = if node.by_location {
-                                db.track_by_path_checked(key)?
-                            } else {
-                                idmap.get(key).copied()
-                            };
-                            if let Some(track) = track {
-                                tracks.push(track);
-                            } else {
-                                *missing += 1;
-                            }
-                        }
-                        db.set_playlist_tracks(id, &tracks)?;
-                    }
-                }
-                Ok(())
-            }
-
-            let mut missing = 0;
-            if !lib.playlists.is_empty() {
-                let root = self.db.create_node(0, "Imported collection", NodeKind::Folder, None)?;
-                add_nodes(&self.db, root, &lib.playlists, &idmap, &mut missing)?;
-            }
-            tx.commit()?;
-            Ok((added, missing))
-        })();
+        let crate::importer::XmlLibrary { tracks, playlists, warnings } = lib;
+        let saved = crate::importer::xml_collection::import(&self.db, tracks, &playlists);
         let (added, missing_refs) = match saved {
             Ok(saved) => saved,
             Err(e) => return self.toast_err(format!("The collection could not be imported ({e}). Nothing was changed.")),
         };
         self.reload_all();
-        let mut notes = lib.warnings.clone();
+        let mut notes = warnings;
         if missing_refs > 0 {
             notes.push(format!("{missing_refs} playlist entr{} referred to tracks not in the collection and were left out", if missing_refs == 1 { "y" } else { "ies" }));
         }
@@ -4908,6 +4848,7 @@ impl App {
                 }
             }
         }
+        self.forget_keyboard_midi_route();
         let (old_pos, old_gain, previous_audio, previous_metronome) = {
             let mut s = self.player.state.lock();
             let (old_pos, old_gain) = (s.pos, s.gain);
@@ -4933,7 +4874,12 @@ impl App {
         let panel = self.deck.panel_tab;
         let metronome = self.deck.metronome;
         let x = self.deck.x.carried();
-        let old = std::mem::replace(&mut self.deck, Deck { ctrl_tab: ctrl, panel_tab: panel, metronome, x, ..Deck::default() });
+        let mut old = std::mem::replace(&mut self.deck, Deck { ctrl_tab: ctrl, panel_tab: panel, metronome, x, ..Deck::default() });
+        if old.keyboard.take_midi_held() {
+            // A failed load can restore the old track, not a momentary note
+            // whose release may have arrived while the new track was loading.
+            old.hot_preview = None;
+        }
         // Keep the last successfully loaded deck (not a deck that is itself still loading).
         if old.audio.is_some() {
             self.deck_backup = Some((old, old_pos, old_gain));
@@ -5887,25 +5833,17 @@ impl App {
 
     /// Put trashed tracks back, with their cues, grids, tags and playlist positions.
     pub fn restore_removed(&mut self, trash_ids: &[i64]) {
-        let list = self.db.trash_list().unwrap_or_default();
-        let mut removed: HashSet<String> = self.db.setting("rb_removed_paths").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let (mut ok, mut dup, mut err) = (0, 0, None);
         // Newest removal first, so each track goes back into the playlist positions it had.
         let mut trash_ids = trash_ids.to_vec();
         trash_ids.sort_by(|a, b| b.cmp(a));
         for id in &trash_ids {
             match self.db.restore_trash(*id) {
-                Ok(Some(_)) => {
-                    ok += 1;
-                    if let Some(e) = list.iter().find(|e| e.0 == *id) {
-                        removed.remove(&e.3);
-                    }
-                }
+                Ok(Some(_)) => ok += 1,
                 Ok(None) => dup += 1,
                 Err(e) => err = Some(e),
             }
         }
-        self.db.set_setting("rb_removed_paths", &serde_json::to_string(&removed).unwrap_or_default());
         self.reload_all();
         if let Some(e) = err {
             self.toast_err(format!("Restored {ok} track(s); some could not be restored ({e})."));
@@ -6683,6 +6621,64 @@ mod track_list_cache_tests {
             app.db.rename_node(node, "Closing")?;
             app.reload_playlists();
             assert_ne!(app.menu_playlists_signature, opening);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn import_batches_only_invalidate_the_playlist_that_gained_members() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::import_batches_only_invalidate_the_playlist_that_gained_members"), |dir| {
+            let mut app = App::open_library(&Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true });
+            app.prefs.auto_analysis = false;
+            let target = app.db.create_node(0, "Target", super::NodeKind::Playlist, None)?;
+            let other = app.db.create_node(0, "Other", super::NodeKind::Playlist, None)?;
+            let first = Track { path: dir.join("first.wav").to_string_lossy().into_owned(), ..Default::default() };
+            let second = Track { path: dir.join("second.wav").to_string_lossy().into_owned(), ..Default::default() };
+            let third = Track { path: dir.join("third.wav").to_string_lossy().into_owned(), ..Default::default() };
+            let first_id = app.db.insert_track(&first)?;
+            let second_id = app.db.insert_track(&second)?;
+            let third_id = app.db.insert_track(&third)?;
+            app.db.set_playlist_tracks(target, &[first_id, first_id])?;
+            app.db.set_playlist_tracks(other, &[second_id])?;
+            app.reload_tracks();
+            app.reload_playlists();
+            app.import_to_playlist = Some(target);
+            let (tx, rx) = crossbeam_channel::unbounded();
+            app.importing = Some(rx);
+            app.view = super::View::Playlist(target);
+            app.list_dirty = false;
+            let signature = app.menu_playlists_signature;
+
+            tx.send(Some(first.clone()))?;
+            app.poll_import();
+            assert!(!app.list_dirty, "duplicate-only import should not rebuild the visible list");
+            assert_eq!(app.node_counts[&target], 2);
+            app.list_dirty = true;
+            tx.send(Some(first))?;
+            app.poll_import();
+            assert!(app.list_dirty, "a duplicate batch must not clear another change");
+
+            app.view = super::View::Playlist(other);
+            app.list_dirty = false;
+            tx.send(Some(second))?;
+            app.poll_import();
+            assert!(!app.list_dirty, "membership did not change in the visible playlist");
+            assert_eq!(app.node_counts[&target], 3);
+            app.view = super::View::Playlist(target);
+            tx.send(Some(third))?;
+            app.poll_import();
+            assert!(app.list_dirty);
+            assert_eq!(app.node_counts[&target], 4);
+            assert_eq!(app.node_counts[&other], 1);
+            assert_eq!(app.menu_playlists_signature, signature);
+            assert_eq!(app.db.playlist_tracks(target)?, [first_id, first_id, second_id, third_id]);
+
+            app.list_dirty = false;
+            tx.send(None)?;
+            app.poll_import();
+            assert!(!app.list_dirty);
+            assert!(app.import_to_playlist.is_none());
             Ok(())
         })
     }

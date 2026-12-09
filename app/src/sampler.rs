@@ -63,6 +63,7 @@ struct Voice {
     /// Fade envelope and where it is heading.
     level: f32,
     target: f32,
+    clip_gain: crate::deck::Ramp,
     velocity: f32,
     /// A launch waiting for its quantize point (bank, velocity, beat of the sampler clock).
     pending: Option<(usize, f32, f64)>,
@@ -77,7 +78,7 @@ struct Voice {
 
 impl Voice {
     fn new() -> Voice {
-        Voice { clips: [None, None, None, None], bank: 0, pos: 0.0, playing: false, level: 0.0, target: 0.0, velocity: 1.0, pending: None, restart: None, sched: [Sched { frame: 0, bank: 0, on: false, vel: 0.0 }; SCHED_MAX], nsched: 0, reader: ClipReader::new(), peak: 0.0 }
+        Voice { clips: [None, None, None, None], bank: 0, pos: 0.0, playing: false, level: 0.0, target: 0.0, clip_gain: crate::deck::Ramp::at(0.0), velocity: 1.0, pending: None, restart: None, sched: [Sched { frame: 0, bank: 0, on: false, vel: 0.0 }; SCHED_MAX], nsched: 0, reader: ClipReader::new(), peak: 0.0 }
     }
 
     fn start(&mut self, bank: usize, velocity: f32) {
@@ -87,6 +88,7 @@ impl Voice {
         self.playing = true;
         self.level = 1.0;
         self.target = 1.0;
+        self.clip_gain = crate::deck::Ramp::at(0.0);
         self.velocity = velocity.clamp(0.0, 1.0);
         self.restart = None;
         self.reader.reset();
@@ -214,7 +216,7 @@ pub fn phase_diff(own: f64, master: f64) -> f64 {
 
 impl Engine {
     pub fn new() -> Engine {
-        Engine { voices: (0..PADS).map(|_| Voice::new()).collect(), gain: 1.0, volume: 1.0, cue_gain: 0.0, bpm: 120.0, quantize: false, q_beats: 1.0, clock: 0.0, buf: vec![0.0; 8192], peak: [0.0; 2], seq: Sequencer::new(), click: Arc::new(default_click()), click_gain: METRONOME_GAINS[1], click_pos: None, click_at: [0; 4], nclick: 0, sounding: false, silent: false, follow: false, direct: true, route: 0 }
+        Engine { voices: (0..PADS).map(|_| Voice::new()).collect(), gain: 1.0, volume: 1.0, cue_gain: 0.0, bpm: 120.0, quantize: false, q_beats: 1.0, clock: 0.0, buf: vec![0.0; crate::fx::SCRATCH_SAMPLES], peak: [0.0; 2], seq: Sequencer::new(), click: Arc::new(default_click()), click_gain: METRONOME_GAINS[1], click_pos: None, click_at: [0; 4], nclick: 0, sounding: false, silent: false, follow: false, direct: true, route: 0 }
     }
 
     /// The metronome's sound (stereo).
@@ -288,11 +290,9 @@ impl Engine {
     }
 
     /// The sampler's mix of the last buffer when it was not sent out directly: (master part,
-    /// headphones part), both already at their levels.
+    /// headphones part), before the rack and output gains. The mix callback splits
+    /// its output at `fx::SCRATCH_SAMPLES`, the size reserved when the engine was made.
     pub fn mix_mut(&mut self, n: usize) -> &mut [f32] {
-        if self.buf.len() < n * 2 {
-            self.buf.resize(n * 2, 0.0);
-        }
         if !self.sounding {
             self.buf[..n * 2].iter_mut().for_each(|v| *v = 0.0);
         }
@@ -423,6 +423,18 @@ impl Engine {
 
     /// Add the sampler to `out` (interleaved stereo) and, with CUE on, to the headphones.
     pub fn process(&mut self, out: &mut [f32], cue: &mut [f32], rate: u32) {
+        // The audio mixer already splits both routes at this bound. Also keep
+        // direct rendering safe for callers that provide a whole offline buffer.
+        if self.direct && out.len() > self.buf.len() {
+            let cap = self.buf.len();
+            let cue = if cue.len() >= out.len() { cue } else { &mut [] };
+            for (i, block) in out.chunks_mut(cap).enumerate() {
+                let start = i * cap;
+                let cue_part = cue.get_mut(start..start + block.len()).unwrap_or(&mut []);
+                self.process(block, cue_part, rate);
+            }
+            return;
+        }
         let n = out.len() / 2;
         if n == 0 {
             return;
@@ -472,14 +484,11 @@ impl Engine {
     }
 
     fn render_voices(&mut self, out: &mut [f32], cue: &mut [f32], rate: u32, n: usize) {
-        if self.buf.len() < n * 2 {
-            // (Only when the device asks for a larger buffer than was foreseen.)
-            self.buf.resize(n * 2, 0.0);
-        }
         let (g, cue_g) = self.out_gains();
         let buf = &mut self.buf[..n * 2];
         buf.iter_mut().for_each(|v| *v = 0.0);
-        let fade_k = 1.0 / (FADE_SECS * rate as f32);
+        let fade_frames = (FADE_SECS * rate as f32).round().max(1.0);
+        let fade_k = fade_frames.recip();
         let hop = ((rate as usize) / 50).clamp(64, 4096);
         let bpm = self.bpm;
         for v in self.voices.iter_mut() {
@@ -516,7 +525,17 @@ impl Engine {
                 let step = ratio * speed;
                 let pitch_step = if c.mt { ratio } else { step };
                 let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop);
-                let g = if c.mute { 0.0 } else { c.gain * v.velocity * v.level };
+                let target = if !c.mute && c.gain.is_finite() { c.gain } else { 0.0 };
+                v.clip_gain.set(target, fade_frames);
+                // The ordinary one-shot stops at the same source position. Approach
+                // that cutoff over the last 3 ms of output, even when rates differ.
+                // Leave loop wraps and scheduled/gate stops to their existing logic.
+                let tail = if looped {
+                    1.0
+                } else {
+                    (((frames - 1) as f64 - v.pos) / (step * fade_frames as f64)).clamp(0.0, 1.0) as f32
+                };
+                let g = v.clip_gain.next() * v.velocity * v.level * tail;
                 let (l, r) = (l * g, r * g);
                 buf[i * 2] += l;
                 buf[i * 2 + 1] += r;
@@ -712,6 +731,87 @@ mod tests {
         run(&mut e, 22050);
         // Half speed: after half a second it is a quarter of the way through.
         assert!((e.slot_state(0, 0).1 - 0.25).abs() < 0.01, "{}", e.slot_state(0, 0).1);
+    }
+
+    #[test]
+    fn max_mixer_block_needs_no_heap_with_direct_and_fx_routes() {
+        let samples = crate::fx::SCRATCH_SAMPLES;
+        for direct in [false, true] {
+            let mut e = Engine::new();
+            e.direct = direct;
+            e.set_clip(0, 0, Some(clip(48_000, 0)));
+            e.bpm = 120.0;
+            e.voices[0].pending = Some((0, 1.0, 0.25)); // 6000 frames at 48 kHz
+            let mut out = vec![0.0; samples];
+            let mut cue = vec![0.0; samples];
+            let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                e.process(&mut out, &mut cue, 48_000);
+                if !direct {
+                    out.copy_from_slice(e.mix_mut(samples / 2));
+                }
+            });
+            assert_eq!(heap, 0);
+            assert!(out[..12_000].iter().all(|&v| v == 0.0));
+            assert!(out[12_320] > 0.45);
+
+            e.voices[0].playing = false;
+            let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                e.process(&mut out, &mut cue, 48_000);
+                assert!(e.mix_mut(samples / 2).iter().all(|&v| v == 0.0));
+            });
+            assert_eq!(heap, 0);
+        }
+    }
+
+    #[test]
+    fn clip_gain_and_mute_ramp_to_exact_endpoints_across_buffers() {
+        fn changed(rate: u32, split: usize) -> Vec<f32> {
+            let frames = (FADE_SECS * rate as f32).round() as usize;
+            let mut e = Engine::new();
+            e.set_clip(0, 0, Some(clip(2000, MODE_LOOP)));
+            e.launch(0, 0, 1.0);
+            let mut out = vec![0.0; frames * 2 * 5];
+            for (block, target) in out.chunks_mut(2 * frames).zip([Some(1.0), Some(2.0), None, Some(0.5), Some(0.5)]) {
+                let clip = e.clip_mut(0, 0).unwrap();
+                clip.mute = target.is_none();
+                clip.gain = target.unwrap_or(2.0);
+                for chunk in block.chunks_mut(split * 2) {
+                    e.process(chunk, &mut [], rate);
+                }
+            }
+            assert!(out[0] > 0.0 && out[0] < 0.01);
+            for (block, target) in out.chunks(2 * frames).zip([0.5, 1.0, 0.0, 0.25, 0.25]) {
+                assert_eq!(&block[block.len() - 2..], &[target; 2]);
+                assert!(block.chunks_exact(2).all(|s| s[0] == s[1]));
+            }
+            assert!(out[4 * frames] > 0.98); // mute is not a hard cut
+            out
+        }
+        for rate in [48_000, 96_000] {
+            assert_eq!(changed(rate, 1), changed(rate, 37));
+        }
+    }
+
+    #[test]
+    fn one_shot_end_has_a_rate_scaled_taper_at_the_unchanged_cutoff() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut e = Engine::new();
+            e.set_clip(0, 0, Some(clip(4411, 0))); // exactly 100 ms before the cutoff
+            e.launch(0, 0, 1.0);
+            let end = rate as usize / 10;
+            let fade = (FADE_SECS * rate as f32).round() as usize;
+            let mut out = vec![0.0; (end + 2) * 2];
+            for block in out.chunks_mut(61 * 2) {
+                e.process(block, &mut [], rate);
+            }
+            assert_eq!(out[(end - fade - 2) * 2], 0.5);
+            assert!((out[(end - fade / 2) * 2] - 0.25).abs() < 0.005);
+            assert!(out[(end - 1) * 2].abs() < 0.005);
+            // Fractional source positions can accrue rounding smaller than a sample.
+            assert!(out[end * 2..end * 2 + 2].iter().all(|v| v.abs() < 1e-8));
+            assert!(out[end * 2 + 2..].iter().all(|&v| v == 0.0));
+            assert!(!e.slot_state(0, 0).0);
+        }
     }
 
     #[test]

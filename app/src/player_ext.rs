@@ -1395,6 +1395,7 @@ impl App {
 
     /// Empty the active deck (click on the artwork).
     pub fn unload_track(&mut self) {
+        self.forget_keyboard_midi_route();
         self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
         let previous = {
             let mut s = self.player.state.lock();

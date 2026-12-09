@@ -158,9 +158,16 @@ impl Biquad {
         let x = x as f64;
         let z = &mut self.z[ch];
         let y = self.b0 * x + z[0];
-        z[0] = self.b1 * x + z[1] - self.a1 * y;
-        z[1] = self.b2 * x - self.a2 * y;
-        y as f32
+        let next = [self.b1 * x + z[1] - self.a1 * y, self.b2 * x - self.a2 * y];
+        let sample = y as f32;
+        if sample.is_finite() && next[0].is_finite() && next[1].is_finite() {
+            *z = next;
+            sample
+        } else {
+            // Don't latch a fault into the recursive filter, or discard the other channel.
+            *z = [0.0; 2];
+            0.0
+        }
     }
 }
 
@@ -221,7 +228,8 @@ impl Eq3 {
 }
 
 /// The master peak limiter, as rekordbox's `Limitter`: stereo-linked, sample by sample, no
-/// look-ahead. Gain falls with a 3 ms time constant while the output is over full scale, holds
+/// look-ahead. An immediate sample-peak ceiling protects each overloaded frame; the slower gain
+/// envelope falls with a 3 ms time constant while the output is over full scale, holds
 /// for 50 ms, and recovers with a 600 ms time constant once the output is 3 dB under.
 pub struct Limiter {
     gain: f32,
@@ -254,6 +262,12 @@ impl Limiter {
                 p = p.max(v.abs());
             }
             if enabled && p > 1.0 {
+                // Correct the current frame as well as updating the next frame's envelope.
+                // A post-mix stereo ratio stays intact even if only one side peaks. This is
+                // sample-peak protection, not a true-peak limiter or a delayed audio path.
+                for v in f {
+                    *v /= p;
+                }
                 self.gain *= self.attack;
                 self.hold = self.hold_len;
             } else if p <= 0.70795 || !enabled {
@@ -342,6 +356,40 @@ mod tests {
     }
 
     #[test]
+    fn equalizer_fault_recovers_on_the_next_clean_sample_without_resetting_the_other_channel() {
+        for rate in [44100, 48000, 96000] {
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut actual = Eq3::new();
+                let mut reference = Eq3::new();
+                for eq in [&mut actual, &mut reference] {
+                    eq.prepare(rate, [0.7, 0.2, 0.9], rate as usize);
+                    for _ in 0..64 {
+                        eq.run(1, 0.25);
+                    }
+                }
+                assert_eq!(actual.run(0, invalid), 0.0);
+                for x in [0.25, 0.0, -0.25, 0.0, 0.0] {
+                    assert_eq!(actual.run(0, x), reference.run(0, x));
+                    assert_eq!(actual.run(1, x), reference.run(1, x));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn biquad_checks_feedback_before_it_can_escape_on_the_next_frame() {
+        let mut section = Biquad::unity();
+        section.z[0][1] = f64::INFINITY;
+        assert_eq!(section.run(0, 0.25), 0.0);
+        assert_eq!(section.run(0, 0.25), 0.25);
+        assert_eq!(section.run(1, -0.25), -0.25);
+        // Finite doubles can still overflow at the actual f32 audio boundary.
+        section.z[0][0] = f64::MAX;
+        assert_eq!(section.run(0, 0.25), 0.0);
+        assert_eq!(section.run(0, 0.25), 0.25);
+    }
+
+    #[test]
     fn limiter_holds_the_output_at_full_scale() {
         let mut lim = Limiter::new();
         let mut buf: Vec<f32> = (0..48000 * 2).map(|i| ((i / 2) as f32 * 0.05).sin() * 2.0).collect();
@@ -355,6 +403,25 @@ mod tests {
         let want = quiet.clone();
         lim.process(&mut quiet, 2, 48000, true);
         assert_eq!(quiet, want);
+    }
+
+    #[test]
+    fn limiter_bounds_the_first_transient_without_extra_latency() {
+        for rate in [44100, 48000, 96000] {
+            let mut limiter = Limiter::new();
+            let mut samples = [2.0, -0.5, 0.5, 0.25, -2.0, 0.75];
+            limiter.process(&mut samples, 2, rate, true);
+            assert_eq!(&samples[..2], &[1.0, -0.25]);
+            assert!(samples[2] > 0.49 && samples[2] < 0.5);
+            assert_eq!(samples[3], samples[2] * 0.5);
+            assert_eq!(samples[4], -1.0);
+            assert!((samples[5] - 0.375).abs() < 1e-6);
+
+            let mut limiter = Limiter::new();
+            let mut export = [2.0, -0.5];
+            limiter.process(&mut export, 2, rate, false);
+            assert_eq!(export, [2.0, -0.5]); // Export uses the independent device soft knee.
+        }
     }
 
     #[test]

@@ -271,6 +271,9 @@ pub struct FourEcho {
     /// write place, and per echo the block before's output x feedback.
     len: usize,
     w: usize,
+    // All four lines write the same sequential frame. After clear, unread slots
+    // are logically zero until the first wrap; both interpolation neighbours use this bound.
+    valid: usize,
     fbk: Vec<f32>,
     cap: usize,
     ig: [GainSm; 4],
@@ -286,13 +289,13 @@ impl FourEcho {
     /// For lines of `len` frames each and audio buffers up to `cap` frames (made off the audio
     /// thread).
     pub fn new(len: usize, cap: usize) -> FourEcho {
-        let mut e = FourEcho { rate: 0.0, len, w: 0, fbk: vec![0.0; cap * 2 * 4], cap, ig: [GainSm::new(1.0); 4], og: [GainSm::new(0.70795); 4], delay: [0.0; 4] };
+        let mut e = FourEcho { rate: 0.0, len, w: 0, valid: 0, fbk: vec![0.0; cap * 2 * 4], cap, ig: [GainSm::new(1.0); 4], og: [GainSm::new(0.70795); 4], delay: [0.0; 4] };
         e.setup(48000.0);
         e
     }
 
     pub fn empty() -> FourEcho {
-        FourEcho { rate: 48000.0, len: 2, w: 0, fbk: Vec::new(), cap: 1, ig: [GainSm::new(1.0); 4], og: [GainSm::new(0.70795); 4], delay: [0.0; 4] }
+        FourEcho { rate: 48000.0, len: 2, w: 0, valid: 0, fbk: Vec::new(), cap: 1, ig: [GainSm::new(1.0); 4], og: [GainSm::new(0.70795); 4], delay: [0.0; 4] }
     }
 
     /// `setSamplingRateHz`: the delays for `rate`, the lines cleared.
@@ -308,10 +311,11 @@ impl FourEcho {
         self.rate
     }
 
-    /// `MultiOrderEcho::init` (the caller clears its lines).
+    /// Reset this effect's logical history. The caller may retain the line storage.
     pub fn clear(&mut self) {
         self.fbk.iter_mut().for_each(|v| *v = 0.0);
         self.w = 0;
+        self.valid = 0;
     }
 
     /// `RmxSpiral::updateParameter`: single mode sets the input gains from ECHO MIX
@@ -350,10 +354,15 @@ impl FourEcho {
             let d = self.delay[i];
             let k = d as usize;
             let t = d - k as f32;
-            let at = |n: usize| (base + (self.w + self.len - n) % self.len) * 2;
+            let at = |n: usize| (self.w + self.len - n) % self.len;
             let (a, b) = (at(k), at(k + 1));
-            for c in 0..2 {
-                let y = (line[a + c] + (line[b + c] - line[a + c]) * t) * o;
+            let read = |frame, channel| {
+                if frame < self.valid { line[(base + frame) * 2 + channel] } else { 0.0 }
+            };
+            let (left_a, right_a) = (read(a, 0), read(a, 1));
+            let (left_b, right_b) = (read(b, 0), read(b, 1));
+            for (c, (a, b)) in [(left_a, left_b), (right_a, right_b)].into_iter().enumerate() {
+                let y = (a + (b - a) * t) * o;
                 let wv = x[c] * g + self.fbk[fb + c];
                 line[(base + self.w) * 2 + c] = wv.clamp(-64.0, 64.0);
                 self.fbk[fb + c] = y * 0.75;
@@ -361,6 +370,7 @@ impl FourEcho {
             }
         }
         self.w = (self.w + 1) % self.len;
+        self.valid = (self.valid + 1).min(self.len);
         out
     }
 }
@@ -436,6 +446,52 @@ mod tests {
         s.turn_on();
         assert!((s.thr - (1.5 * a).min(1.0)).abs() < 1e-7);
         assert_eq!((pitch_percent(0.509 * 200.0 - 100.0), pitch_percent(-0.9), pitch_percent(250.0)), (1, 0, 200));
+    }
+
+    #[test]
+    fn four_echo_logical_reset_matches_eager_clear_through_wrap() {
+        for rate in [48_000_usize, 96_000, 192_000] {
+            for block in [64, 512] {
+                let mut lazy = FourEcho::new(rate, block);
+                let mut eager = FourEcho::new(rate, block);
+                let mut lazy_line = vec![0.75; rate * 8];
+                let mut eager_line = vec![0.0; rate * 8];
+                for (phase, previous_rate) in [(0, rate), (1, 44_100), (2, rate)] {
+                    for e in [&mut lazy, &mut eager] {
+                        e.setup(previous_rate as f32);
+                    }
+                    for f in 0..(rate / 5) {
+                        let x = [0.125, -0.25];
+                        lazy.next(&mut lazy_line, x, f % block);
+                        eager.next(&mut eager_line, x, f % block);
+                    }
+                    if phase == 1 {
+                        lazy.setup(rate as f32);
+                        eager.setup(rate as f32);
+                    } else {
+                        lazy.clear();
+                        eager.clear();
+                    }
+                    eager_line.fill(0.0);
+                    // Let the reference treat every frame as readable, just as eager zeroes
+                    // did. Test fractional taps even though the production table uses integers.
+                    eager.valid = rate;
+                    lazy.delay[1] += 0.5;
+                    eager.delay[1] += 0.5;
+                    lazy.set_mix(false, 0.31);
+                    eager.set_mix(false, 0.31);
+                    for frame in 0..(rate + 513) {
+                        let left = if frame % 479 == 17 { 0.25 } else { 0.0 };
+                        let x = [left, -0.375 * left];
+                        let a = lazy.next(&mut lazy_line, x, frame % block);
+                        let b = eager.next(&mut eager_line, x, frame % block);
+                        assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits),
+                            "{rate} Hz, {block} frames, phase {phase}, frame {frame}");
+                    }
+                    assert_eq!(lazy_line, eager_line);
+                }
+            }
+        }
     }
 
     /// `RmxFourOrderEcho`: echoes at 125 / 250 / 375 / 500 ms whatever the tempo, at 0.70795,

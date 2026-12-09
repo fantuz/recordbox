@@ -21,6 +21,12 @@ def row(advisory="RUSTSEC-2026-0001", package="example", version="1.2.3", kind="
     return value
 
 
+def yanked():
+    value = row(package="serde", version="1.0.229")
+    value.update(kind="yanked", advisory=None, affected=None, versions=None)
+    return value
+
+
 def report(rows=None, warnings=None):
     rows = [] if rows is None else rows
     return {"database": {"last-commit": "a" * 40}, "lockfile": {"dependency-count": 620},
@@ -81,6 +87,43 @@ class AdvisoryGateTests(unittest.TestCase):
         result = gate.assess(report(warnings={"unsound": [row(kind="unsound")]}),
                              {"schema_version": 1, "findings": []}, 0)
         self.assertEqual(result["new"][0]["kind"], "unsound")
+
+    def test_yanked_is_always_blocking_without_a_rustsec_advisory(self):
+        audit = report(warnings={"yanked": [yanked()]})
+        baseline = {"schema_version": 1, "findings": []}
+        for status in (0, 1):
+            result = gate.assess(audit, baseline, status)
+            self.assertTrue(gate.fails(result))
+            self.assertFalse(result["known"] or result["informational"])
+            rendered = gate.render(result)
+            self.assertIn("gate: FAIL", rendered)
+            self.assertIn("| — | serde | 1.0.229 | yanked |", rendered)
+        # A matching package/version/source in the advisory baseline cannot mask a yank.
+        baseline["findings"].append({"advisory_id": "RUSTSEC-2026-9999",
+                                    "package": "serde", "version": "1.0.229",
+                                    "source": yanked()["package"]["source"], "reason": "Fixture"})
+        result = gate.assess(audit, baseline, 0)
+        self.assertTrue(result["yanked"] and result["stale"])
+        self.assertFalse(result["known"])
+
+    def test_invalid_or_duplicate_yanked_rows_fail_closed(self):
+        baseline = {"schema_version": 1, "findings": []}
+        invalid = [[yanked(), yanked()], [None], {}]
+        for key in ("advisory", "affected", "versions", "package"):
+            missing = yanked()
+            del missing[key]
+            invalid.append([missing])
+        for key in ("advisory", "affected", "versions"):
+            invalid.append([{**yanked(), key: {}}])
+        for key, value in (("name", ""), ("version", "unknown"),
+                           ("source", "git+https://example.org/package")):
+            bad_package = yanked()
+            bad_package["package"][key] = value
+            invalid.append([bad_package])
+        invalid.append([{**yanked(), "kind": "unmaintained"}])
+        for entries in invalid:
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                gate.assess(report(warnings={"yanked": entries}), baseline, 0)
 
     def test_unmaintained_and_notice_remain_visible(self):
         warnings = {kind: [row(advisory=f"RUSTSEC-2026-{i:04}", kind=kind)]

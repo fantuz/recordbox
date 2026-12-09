@@ -2990,6 +2990,8 @@ pub struct MidiState {
     started: bool,
     /// Messages that were mapped, for the scripted check.
     pub handled: u64,
+    /// Old queued Keyboard presses cannot cross a track or pad bank change.
+    pub(crate) keyboard_pressed_since: [u64; 4],
     /// Physical Drum Release levers, independent of each deck's on-screen button.
     pub(crate) drum_release: [bool; crate::groove::DECKS],
     /// FX1 / FX2 TapBeatWithLongPress held since (a second makes it AUTO).
@@ -3001,7 +3003,7 @@ pub struct MidiState {
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
+        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, keyboard_pressed_since: [0; 4], drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
     }
 }
 
@@ -3267,9 +3269,8 @@ pub fn poll(app: &mut App) {
 }
 
 fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
-    hub.ui_wake.begin_drain();
-    let events: Vec<UiEvent> = app.midi.rx.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
-    for ev in events {
+    let Some(queue) = app.midi.rx.clone() else { return };
+    hub.ui_wake.drain(&queue, |ev| {
         match ev {
             UiEvent::Ports { removed, paused } => {
                 if paused.iter().any(|name| !app.midi.paused_inputs.contains(name)) {
@@ -3301,7 +3302,7 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
                 hub.ui_transport_ack.fetch_max(seq, std::sync::atomic::Ordering::Release);
             }
         }
-    }
+    });
 }
 
 /// Publish software tempo targets before changing the engine or replaying fast controls.
@@ -3544,7 +3545,13 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
                 hub.snap.lock().decks[ni].beat_jump_page = app.prefs.pads.beat_jump_page[ni];
             }
         }
-        Act::Keyboard(action) => action.apply(app, n, val, device),
+        Act::Keyboard(action) => {
+            if !from_midi || !press || !matches!(action, keyboard::Action::Pad(_))
+                || seq >= app.midi.keyboard_pressed_since[ni]
+            {
+                action.apply(app, n, val, device);
+            }
+        }
         Act::Opus(action) => action.apply(app, n, val),
         Act::Rx3(action) => action.apply(app, hub, rx3, n, val, fast_done),
         Act::PlayPause => {
@@ -3838,7 +3845,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::PadMode(m) => {
             if press {
-                app.px.pad_mode[ni] = m;
+                app.with_deck(n, |a| a.switch_pad_mode_code(m));
             }
         }
         Act::MemoryStep(dir) => {
@@ -5216,6 +5223,54 @@ mod tests {
         }
         assert_eq!(deferred_transport_deadline(Act::Cue, Val::On(true, 127), false, || at), None);
         assert_eq!(deferred_transport_deadline(Act::Tempo, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
+    }
+
+    #[test]
+    fn midi_backlog_expires_a_deferred_press_but_consumes_its_release_in_order() {
+        const CHILD: &str = "RECORDBOX_MIDI_DRAIN_REPLAY";
+        const TEST: &str = "midi::tests::midi_backlog_expires_a_deferred_press_but_consumes_its_release_in_order";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = tempfile::tempdir().unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1").env("PREPDECK_DATA", profile.path()).output().unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+            return;
+        }
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+        let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), true);
+        app.midi.rx = Some(rx);
+        *hub.snap.lock() = snapshot(&app);
+        let sampler_gain = registry().tag("SamplerGain");
+        let loop_in = registry().tag("LoopIn");
+        assert!(sampler_gain != 0 && loop_in != 0);
+        let send = |seq, tag, val, expires| {
+            hub.deliver_ui(UiEvent::Control {
+                device: "test controller".into(), tag, deck: 1, val, fast_done: false,
+                seq, rx3: None, expires, capture_at: None,
+            }, wake::Priority::Urgent);
+        };
+        let flood = 384;
+        for seq in 1..=flood {
+            send(seq, sampler_gain, Val::Abs { v: 64, lo: 0, mid: 64, hi: 127 }, None);
+        }
+        let press = Val::On(true, 127);
+        let deadline = deferred_transport_deadline(Act::LoopIn, press, false, || Instant::now() - Duration::from_secs(1));
+        assert!(deadline.is_some());
+        send(flood + 1, loop_in, press, deadline);
+        send(flood + 2, loop_in, Val::On(false, 0), None);
+
+        apply_pending(&mut app, &hub);
+        assert!(app.midi.handled > 0 && app.midi.handled < flood);
+        assert_eq!(hub.ui_transport_ack.load(Relaxed), app.midi.handled);
+        for _ in 0..=flood + 2 {
+            if app.midi.rx.as_ref().unwrap().is_empty() { break; }
+            apply_pending(&mut app, &hub);
+        }
+        assert!(app.midi.rx.as_ref().unwrap().is_empty());
+        assert_eq!(app.midi.handled, flood + 1, "release retained but stale press not replayed");
+        assert_eq!(hub.ui_transport_ack.load(Relaxed), flood + 2, "even the expired event advances the FIFO acknowledgement");
     }
 
     #[test]

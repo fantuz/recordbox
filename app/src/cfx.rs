@@ -1080,6 +1080,8 @@ pub fn pitch_law(c: i32, p: i32) -> Option<f32> {
 /// One channel's Sound Color FX.
 pub struct Cfx {
     kind: u8,
+    selection_splice: crate::fx::RepeatSplice,
+    was_audible: bool,
     /// COLOR in use, moving toward the knob.
     color: f32,
     lp: Bq,
@@ -1124,7 +1126,7 @@ fn live_filter_color(color: f32) -> f32 {
 impl Cfx {
     pub fn new() -> Cfx {
         warm_tables();
-        Cfx { kind: 0, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
+        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
     }
 
     fn reset(&mut self) {
@@ -1286,6 +1288,10 @@ impl Cfx {
     /// selection through the usual reset instead of resuming a stale tail.
     pub(crate) fn invalidate_selection(&mut self) {
         self.kind = u8::MAX;
+        // The external Pitch engine owns what was last rendered. Our old
+        // selection cannot seed the next transition when it gives us back control.
+        self.selection_splice = Default::default();
+        self.was_audible = false;
     }
 
     /// Live deck Sound Color FILTER has a gentler bipolar knob. Its existing internal
@@ -1302,6 +1308,17 @@ impl Cfx {
 
     fn process_inner(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32, live: bool) {
         if rate == 0 || buf.len() < 2 { return; }
+        let at = (buf.len() / 2 - 1) * 2;
+        let dry = [buf[at], buf[at + 1]];
+        let engaged = (color - 0.5).abs() > 0.011;
+        let changed = kind != self.kind && (self.was_audible || engaged);
+        self.render_selection(kind, color, param, buf, rate, live);
+        self.was_audible = engaged || [buf[at], buf[at + 1]] != dry;
+        let fade = if changed { crate::fx::splice_frames(rate as f32, usize::MAX) } else { 0 };
+        self.selection_splice.block(buf, fade);
+    }
+
+    fn render_selection(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32, live: bool) {
         let ci = (color.clamp(0.0, 1.0) * 255.0).round() as i32;
         let pi = (param.clamp(0.0, 1.0) * 255.0).round() as i32;
         if kind != self.kind {
@@ -1489,6 +1506,36 @@ impl Cfx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cfx_type_switch_crossfades_from_the_audible_state_but_leaves_dry_switches_exact() {
+        for rate in [48_000, 96_000] {
+            let mut c = Cfx::new();
+            let mut dry = [0.25; 1024];
+            c.process_live(0, 0.5, 0.5, &mut dry, rate);
+            c.process_live(5, 0.5, 0.5, &mut dry, rate);
+            assert_eq!(dry, [0.25; 1024], "dry-to-dry switches must not modify audio");
+
+            let mut filtered = [0.25; 1024];
+            for _ in 0..16 {
+                filtered.fill(0.25);
+                c.process_live(0, 0.95, 0.5, &mut filtered, rate);
+            }
+            let last = filtered[1022];
+            assert!((last - 0.25).abs() > 0.1, "old selection must be distinctly audible");
+            let mut next = [0.25; 1024];
+            for piece in next.chunks_mut(64) {
+                c.process_live(5, 0.5, 0.5, piece, rate);
+            }
+            assert_eq!(next[0], last, "new selection begins without a one-sample step");
+            assert_eq!(next[1022], 0.25, "fade is finished at the chosen sample rate");
+
+            c.invalidate_selection();
+            let mut next = [0.125; 32];
+            c.process_live(0, 0.5, 0.5, &mut next, rate);
+            assert_eq!(next, [0.125; 32], "no stale CFX transition after external Pitch");
+        }
+    }
 
     #[test]
     fn returning_from_live_pitch_restarts_the_space_state() {

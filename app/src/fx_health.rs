@@ -4,7 +4,58 @@
 //! after replacing the rack under its existing mutex. No callback allocation,
 //! log output or additional lock is needed.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+/// One atomic owns both the fault generation and its bypass bit. A separate
+/// counter and boolean would let a reset erase a newer callback fault.
+pub(crate) struct FxPanicLatch(AtomicU64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PanicEpoch(u64);
+
+impl FxPanicLatch {
+    const BYPASSED: u64 = 1;
+
+    pub(crate) const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    pub(crate) fn load(&self, ordering: Ordering) -> bool {
+        self.0.load(ordering) & Self::BYPASSED != 0
+    }
+
+    pub(crate) fn record_fault(&self) {
+        let mut seen = self.0.load(Ordering::Relaxed);
+        loop {
+            let next = seen.wrapping_add(2) | Self::BYPASSED;
+            match self.0.compare_exchange_weak(seen, next, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(current) => seen = current,
+            }
+        }
+    }
+
+    pub(crate) fn pending(&self) -> Option<PanicEpoch> {
+        let state = self.0.load(Ordering::Acquire);
+        (state & Self::BYPASSED != 0).then_some(PanicEpoch(state))
+    }
+
+    /// Caller holds the rack lock; only a freshly prepared replacement should
+    /// be supplied. Return the obsolete rack (or the unused replacement) so
+    /// its destruction can happen after the lock is released.
+    pub(crate) fn publish_rebuilt<T>(&self, epoch: PanicEpoch, rack: &mut Option<T>, fresh: T) -> (bool, Option<T>) {
+        if self.pending() != Some(epoch) {
+            return (false, Some(fresh));
+        }
+        let displaced = rack.replace(fresh);
+        // Race with newly faulting native streams: if a new fault won, the new
+        // rack may be installed but continues to be bypassed until retried.
+        let cleared = self.0.compare_exchange(
+            epoch.0, epoch.0 & !Self::BYPASSED, Ordering::AcqRel, Ordering::Acquire,
+        ).is_ok();
+        (cleared, displaced)
+    }
+}
 
 pub(crate) static RACK_HEALTH: FxHealth = FxHealth::new();
 
@@ -77,6 +128,40 @@ pub(crate) fn sanitize(samples: &mut [f32]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_successful_fresh_rack_publication_clears_a_panic() {
+        let latch = FxPanicLatch::new();
+        assert!(latch.pending().is_none());
+        latch.record_fault();
+        let epoch = latch.pending().unwrap();
+        let mut rack = Some(Vec::<f32>::new()); // missing scratch after unwinding
+        assert!(latch.load(Ordering::Acquire));
+        assert!(rack.as_ref().unwrap().is_empty()); // failed preparation didn't publish
+        let (cleared, displaced) = latch.publish_rebuilt(epoch, &mut rack, vec![0.0; 4]);
+        assert!(cleared);
+        assert!(displaced.unwrap().is_empty());
+        assert_eq!(rack, Some(vec![0.0; 4]));
+        assert!(!latch.load(Ordering::Acquire));
+        assert!(!latch.publish_rebuilt(epoch, &mut rack, vec![1.0; 4]).0);
+        assert_eq!(rack, Some(vec![0.0; 4]), "reset permits are single use");
+    }
+
+    #[test]
+    fn an_older_rebuild_cannot_clear_a_new_fault() {
+        let latch = FxPanicLatch::new();
+        latch.record_fault();
+        let prior = latch.pending().unwrap();
+        latch.record_fault();
+        let current = latch.pending().unwrap();
+        let mut rack = Some("old scratch");
+        assert_eq!(latch.publish_rebuilt(prior, &mut rack, "first rebuild"), (false, Some("first rebuild")));
+        assert_eq!(rack, Some("old scratch"));
+        assert_eq!(latch.pending().map(|epoch| epoch.0), Some(current.0));
+        assert_eq!(latch.publish_rebuilt(current, &mut rack, "second rebuild"), (true, Some("old scratch")));
+        latch.record_fault();
+        assert!(latch.pending().is_some(), "a subsequent panic still enables bypass");
+    }
 
     #[test]
     fn subnormal_samples_do_not_enter_feedback_or_quarantine_the_bus() {

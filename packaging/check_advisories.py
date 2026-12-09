@@ -44,6 +44,26 @@ def finding(value, kind):
     return result
 
 
+def yanked_package(value):
+    """cargo-audit's registry finding has no advisory or patched-version metadata."""
+    require(isinstance(value.get("package"), dict), "Missing yanked registry package")
+    require(all(k in value and value[k] is None for k in ("advisory", "affected", "versions")),
+            "Yanked registry warning must not carry advisory or version metadata")
+    p = value["package"]
+    name, version, source = (field(p.get(k), f"yanked package {k}")
+                             for k in ("name", "version", "source"))
+    require(re.fullmatch(r"[A-Za-z0-9_-]+", name) is not None, "Invalid yanked package name")
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?", version) is not None,
+            "Invalid yanked package version")
+    require(re.fullmatch(r"(?:registry|sparse)\+(?:https?://|file://)\S+", source) is not None,
+            "Yanked package source is not a registry")
+    return {"package": name, "version": version, "source": source, "kind": "yanked",
+            "title": "Yanked in the registry index; resolve to a non-yanked version"}
+
+
+def fails(result):
+    return bool(result["new"] or result["stale"] or result["yanked"])
+
 def assess(audit, baseline, exit_code):
     require(type(exit_code) is int and exit_code in (0, 1), f"cargo audit failed with exit status {exit_code}")
     require(isinstance(audit, dict) and "error" not in audit, "Invalid audit report or diagnostic error")
@@ -73,16 +93,23 @@ def assess(audit, baseline, exit_code):
             "Vulnerability count or found flag disagrees with the list")
     blocking = [finding(row, "vulnerability") for row in rows]
     informational = []
+    yanked = []
     for kind, entries in warnings.items():
-        require(kind in INFORMATIONAL and isinstance(entries, list), f"Unknown or invalid warning category: {kind}")
+        require((kind in INFORMATIONAL or kind == "yanked") and isinstance(entries, list),
+                f"Unknown or invalid warning category: {kind}")
         for row in entries:
             require(isinstance(row, dict) and row.get("kind") == kind, "Warning category disagrees with its section")
+            if kind == "yanked":
+                yanked.append(yanked_package(row))
+                continue
             parsed = finding(row, kind)
             (blocking if kind == "unsound" else informational).append(parsed)
     keys = [identity(row) for row in blocking + informational]
     require(len(keys) == len(set(keys)), "Duplicate audit finding")
+    yanked_keys = {(row["package"], row["version"], row["source"]) for row in yanked}
+    require(len(yanked) == len(yanked_keys), "Duplicate yanked package")
     require(exit_code != 0 or not rows, "cargo audit exited successfully despite reported vulnerabilities")
-    require(exit_code != 1 or bool(blocking), "cargo audit failed without blocking findings")
+    require(exit_code != 1 or bool(blocking or yanked), "cargo audit failed without blocking findings")
 
     require(isinstance(baseline, dict) and type(baseline.get("schema_version")) is int
             and baseline["schema_version"] == 1 and isinstance(baseline.get("findings"), list), "Invalid advisory baseline schema")
@@ -96,7 +123,7 @@ def assess(audit, baseline, exit_code):
     return dict(known=[row for key, row in current.items() if key in expected],
                 new=[row for key, row in current.items() if key not in expected],
                 stale=[row for key, row in expected.items() if key not in current],
-                informational=informational, database=audit["database"]["last-commit"])
+                informational=informational, yanked=yanked, database=audit["database"]["last-commit"])
 
 
 def cell(value):
@@ -104,13 +131,14 @@ def cell(value):
 
 
 def render(result):
-    failed = bool(result["new"] or result["stale"])
-    lines = [f"# Dependency advisory gate: {'FAIL' if failed else 'PASS'}", "",
+    lines = [f"# Dependency advisory gate: {'FAIL' if fails(result) else 'PASS'}", "",
              f"{len(result['known'])} existing blocking findings remain unresolved; "
-             f"{len(result['new'])} new blocking findings; {len(result['stale'])} stale baseline entries.", "",
+             f"{len(result['new'])} new blocking findings; {len(result['stale'])} stale baseline entries; "
+             f"{len(result['yanked'])} yanked packages.", "",
              f"Advisory database revision: {cell(result['database'])}."]
     for key, heading in (("known", "Existing unresolved findings"), ("new", "New blocking findings"),
                          ("stale", "Stale baseline entries — remove these explicitly"),
+                         ("yanked", "Blocking yanked packages — not eligible for the advisory baseline"),
                          ("informational", "Other advisories — reported without blocking this gate")):
         lines.extend(["", f"## {heading}", ""])
         rows = result[key]
@@ -119,7 +147,8 @@ def render(result):
             continue
         lines.extend(["| Advisory | Package | Version | Kind | Source | Detail |", "| --- | --- | --- | --- | --- | --- |"])
         for row in rows:
-            values = [row.get(k, "baseline") for k in ("advisory_id", "package", "version", "kind", "source")]
+            values = [row.get(k, "baseline" if key != "yanked" else "—")
+                      for k in ("advisory_id", "package", "version", "kind", "source")]
             values.append(row.get("title", row.get("reason", "")))
             lines.append("| " + " | ".join(cell(value) for value in values) + " |")
     lines.extend(["", "A passing gate means no new blocking findings; it does not certify an advisory-free dependency tree.", ""])
@@ -151,7 +180,7 @@ def main(argv=None):
     try:
         result = assess(load_json(args.audit), load_json(args.baseline), args.audit_exit_code)
         report = render(result)
-        status = 1 if result["new"] or result["stale"] else 0
+        status = 1 if fails(result) else 0
     except (OSError, ValueError) as error:
         report = f"# Dependency advisory gate: ERROR\n\n{cell(error)}\n\nNo trustworthy audit result was established.\n"
         status = 2

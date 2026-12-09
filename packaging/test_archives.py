@@ -19,10 +19,10 @@ import build_archive as package
 import smoke_app
 
 
-def png():
+def png(width=1, height=1, red=255):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0\xff")) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([red, 0, 0, 255]) * width) * height)) + chunk(b"IEND", b"")
 
 
 class Archives(unittest.TestCase):
@@ -689,6 +689,48 @@ build_archive.main()
         self.assertFalse(report["database_created"])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "The fixture launcher is a Linux script")
+    def test_ui_review_uses_two_fixed_sizes_and_distinct_profiles(self):
+        self.output.mkdir()
+        calls = []
+
+        def render(argv, *, cwd, env, **kwargs):
+            shot = Path(argv[-1])
+            self.assertEqual(cwd, self.root)
+            profile = Path(env["PREPDECK_DATA"])
+            profile.mkdir()
+            (profile / "library.db").touch()
+            size = tuple(map(int, env["PREPDECK_SHOT_SIZE"].split("x")))
+            view = env["PREPDECK_SHOT_VIEW"]
+            calls.append((size, view, profile))
+            shot.write_bytes(png(*size, red=len(calls)))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(smoke_app.subprocess, "run", side_effect=render):
+            shots = smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
+        self.assertEqual([(size, view) for size, view, _ in calls],
+                         [(size, view) for size in ((1280, 800), (1920, 1080))
+                          for view in ("", "performance", "prefs", "about")])
+        self.assertEqual(len({profile for _, _, profile in calls}), 8)
+        self.assertEqual(shots["preferences-1280x800"]["width"], 1280)
+        self.assertEqual(shots["performance-1920x1080"]["height"], 1080)
+        self.assertEqual(len(list(self.output.glob("*.log"))), 8)
+        with self.assertRaisesRegex(package.PackageError, "overwrite"):
+            smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
+
+    def test_ui_review_rejects_wrong_size(self):
+        self.output.mkdir()
+
+        def render(argv, *, env, **kwargs):
+            profile = Path(env["PREPDECK_DATA"])
+            profile.mkdir()
+            (profile / "library.db").touch()
+            Path(argv[-1]).write_bytes(png())
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(smoke_app.subprocess, "run", side_effect=render):
+            with self.assertRaisesRegex(package.PackageError, "expected"):
+                smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
+
     def test_smoke_runs_extracted_entrypoint_with_isolated_data(self):
         self.binary.write_text("#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\nassert 'PREPDECK_SHOT_SYNC' not in os.environ\nassert 'PREPDECK_SHOT_STEMS' not in os.environ\np=Path(os.environ['PREPDECK_DATA']);p.mkdir();(p/'synthetic.db').write_text('fixture')\nPath(sys.argv[2]).write_bytes(" + repr(png()) + ")\n")
         result = self.build("linux", "x86_64")

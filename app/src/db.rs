@@ -633,7 +633,7 @@ impl Db {
         // Probe only indexed, byte-exact alternatives. Do not infer case
         // insensitivity for names, normalize Unicode, or touch existing rows.
         let mut found = None;
-        for alias in windows_drive_spellings(path) {
+        for alias in windows_path_spellings(path) {
             if let Some(id) = stmt.query_row([alias], |r| r.get(0)).optional()? {
                 if found.is_some() {
                     return Err(rusqlite::Error::InvalidParameterName(format!(
@@ -657,14 +657,49 @@ impl Db {
             .query_row([id], Self::row_to_track).optional()
     }
 
+    // Keep the alias check and write on the same SQLite snapshot. The UNIQUE
+    // column alone only catches identical bytes; existing rows remain untouched.
+    fn with_available_windows_path<T>(
+        &self,
+        path: &str,
+        owner: Option<i64>,
+        windows: bool,
+        write: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        if !windows {
+            return write();
+        }
+        atomic_edit(&self.conn, || {
+            if let Some(existing) = self.track_by_path_for_platform(path, true)? {
+                anyhow::ensure!(Some(existing) == owner,
+                    "That Windows file is already in the collection under another path spelling.");
+            }
+            write()
+        })
+    }
+
     pub fn set_track_path(&self, id: i64, path: &str) -> Result<()> {
-        let changed = self.conn.execute("UPDATE tracks SET path=?1 WHERE id=?2", params![path, id])?;
-        anyhow::ensure!(changed == 1, "The track is no longer in the collection");
-        Ok(())
+        self.set_track_path_for_platform(id, path, cfg!(windows))
+    }
+
+    fn set_track_path_for_platform(&self, id: i64, path: &str, windows: bool) -> Result<()> {
+        self.with_available_windows_path(path, Some(id), windows, || {
+            let changed = self.conn.execute("UPDATE tracks SET path=?1 WHERE id=?2", params![path, id])?;
+            anyhow::ensure!(changed == 1, "The track is no longer in the collection");
+            Ok(())
+        })
     }
 
     /// Insert a track; returns its new id.
     pub fn insert_track(&self, t: &Track) -> Result<i64> {
+        self.insert_track_for_platform(t, cfg!(windows))
+    }
+
+    fn insert_track_for_platform(&self, t: &Track, windows: bool) -> Result<i64> {
+        self.with_available_windows_path(&t.path, None, windows, || self.insert_track_row(t))
+    }
+
+    fn insert_track_row(&self, t: &Track) -> Result<i64> {
         // Allocate inside the INSERT so concurrent importers cannot choose the same ID.
         // Only a legacy ID at SQLite's exact ceiling requires checking for a free gap.
         self.conn.prepare_cached("WITH RECURSIVE ceiling(n) AS (SELECT max(coalesce((SELECT max(id) FROM tracks),0),
@@ -705,6 +740,10 @@ impl Db {
     }
 
     pub fn update_track(&self, t: &Track) -> Result<()> {
+        self.with_available_windows_path(&t.path, Some(t.id), cfg!(windows), || self.update_track_row(t))
+    }
+
+    fn update_track_row(&self, t: &Track) -> Result<()> {
         self.conn.prepare_cached("UPDATE tracks SET title=?2,artist=?3,album=?4,album_artist=?5,genre=?6,label=?7,remixer=?8,original_artist=?9,composer=?10,lyricist=?11,mix_name=?12,comment=?13,grouping=?14,message=?15,year=?16,track_no=?17,disc_no=?18,release_date=?19,duration=?20,sample_rate=?21,bitrate=?22,bit_depth=?23,file_size=?24,file_type=?25,bpm=?26,key=?27,rating=?28,color=?29,date_added=?30,date_created=?31,play_count=?32,analyzed=?33,grid_locked=?34,autoload_hotcue=?35,gain_db=?36,artwork=?37,path=?38,raw_samples=?39,key_manual=?40,key_text=?41 WHERE id=?1")?.execute(params![
                 t.id, t.title, t.artist, t.album, t.album_artist, t.genre, t.label, t.remixer, t.original_artist, t.composer,
                 t.lyricist, t.mix_name, t.comment, t.grouping, t.message, t.year, t.track_no, t.disc_no, t.release_date,
@@ -741,7 +780,7 @@ impl Db {
     fn trash_track_in_savepoint(&self, id: i64) -> Result<()> {
         let Some(track) = self.conn.query_row(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"), [id], Self::row_to_track).optional()? else { return Ok(()) };
         // Position in each playlist (rows before it), not the raw sequence number with its gaps.
-        let mut st = self.conn.prepare("SELECT p.playlist_id, (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id = p.playlist_id AND q.seq < p.seq) FROM playlist_tracks p WHERE p.track_id=?1")?;
+        let mut st = self.conn.prepare("SELECT p.playlist_id, (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id = p.playlist_id AND q.seq < p.seq) FROM playlist_tracks p WHERE p.track_id=?1 ORDER BY p.playlist_id, p.seq, p.rowid")?;
         let playlists = st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut st = self.conn.prepare("SELECT tag_id FROM track_tags WHERE track_id=?1")?;
         let tags = st.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -826,6 +865,15 @@ impl Db {
                     let mut list = self.playlist_tracks(*pl)?;
                     list.insert((*seq as usize).min(list.len()), id);
                     self.set_playlist_tracks(*pl, &list)?;
+                }
+            }
+            // Re-enable desktop sync for the restored path in the same
+            // savepoint: a failed or invalid settings write must not report
+            // a successful restore or overwrite other exclusion entries.
+            if let Some(json) = self.setting_checked("rb_removed_paths")? {
+                let mut removed: std::collections::BTreeSet<String> = serde_json::from_str(&json)?;
+                if removed.remove(&e.track.path) {
+                    self.set_setting_checked("rb_removed_paths", &serde_json::to_string(&removed)?)?;
                 }
             }
             self.conn.execute("DELETE FROM trash WHERE id=?1", [trash_id])?;
@@ -1180,32 +1228,42 @@ impl Db {
         Ok(v)
     }
     pub fn set_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
-        // Inside a caller's transaction (e.g. the rekordbox sync) write directly; otherwise
-        // make the replacement atomic on its own.
-        let transaction = self.conn.is_autocommit().then(|| self.conn.unchecked_transaction()).transpose()?;
-        self.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [id])?;
-        {
-            let mut insert = self.conn.prepare("INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)")?;
+        // Even a caller that handles the error and continues its own
+        // transaction must not commit a deleted or partially replaced list.
+        atomic_edit(&self.conn, || {
+            self.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [id])?;
+            let mut insert = self.conn.prepare_cached(
+                "INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)",
+            )?;
             for (i, track) in tracks.iter().enumerate() {
                 insert.execute(params![id, track, i as i64])?;
             }
-        }
-        if let Some(transaction) = transaction {
-            transaction.commit()?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
-    /// Imports append missing tracks without replacing or reordering existing entries.
-    pub(crate) fn append_missing_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
+    /// Append missing tracks without reordering existing entries and return the committed delta.
+    pub(crate) fn append_missing_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<usize> {
         atomic_edit(&self.conn, || {
             let mut insert = self.conn.prepare_cached(
                 "INSERT INTO playlist_tracks(playlist_id,track_id,seq)
                  SELECT ?1,?2,COALESCE((SELECT MAX(seq) FROM playlist_tracks WHERE playlist_id=?1),-1)+1
                  WHERE NOT EXISTS (SELECT 1 FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2)"
             )?;
-            for track in tracks { insert.execute(params![id, track])?; }
-            Ok(())
+            let mut appended = 0;
+            for track in tracks {
+                appended += insert.execute(params![id, track])?;
+            }
+            Ok(appended)
         })
+    }
+
+    /// Count only the import destination; an absent playlist differs from an empty one.
+    pub(crate) fn import_playlist_count(&self, id: i64) -> Result<Option<usize>> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id=?1)
+             FROM playlists WHERE id=?1",
+        )?;
+        Ok(statement.query_row([id], |row| row.get::<_, i64>(0)).optional()?.map(|count| count as usize))
     }
 
     pub fn playlist_counts(&self) -> Result<std::collections::HashMap<i64, usize>> {
@@ -1292,9 +1350,23 @@ struct TrashEntry {
     stamp: Option<(i64, i64)>,
 }
 
-/// Only known drive-root spellings, including the legacy XML prefix. A normal
-/// relative path, UNC path, or extended Windows device path is not an alias.
-fn windows_drive_spellings(path: &str) -> Vec<String> {
+/// Only safe Windows spelling aliases, not filesystem canonicalization. Never
+/// fold directory/file case or Unicode, interpret device namespaces, or
+/// resolve dot segments.
+fn windows_path_spellings(path: &str) -> Vec<String> {
+    if let Some(unc) = path.strip_prefix(r"\\").or_else(|| path.strip_prefix("//")) {
+        let components: Vec<_> = unc.split(['/', '\\']).collect();
+        // Require a server, a share and a file name. Device namespaces,
+        // relative components and malformed UNC paths are not aliases.
+        if components.len() < 3 || components.iter().any(|p| {
+            p.is_empty() || matches!(*p, "." | "..") || p.contains(['?', ':', '\0'])
+        }) {
+            return Vec::new();
+        }
+        let forward = format!("//{}", components.join("/"));
+        let backward = format!(r"\\{}", components.join(r"\"));
+        return [forward, backward].into_iter().filter(|alias| alias != path).collect();
+    }
     let drive = path.strip_prefix('/').unwrap_or(path);
     if !matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()) {
         return Vec::new();
@@ -1350,6 +1422,28 @@ mod schema_tests {
         let tags = db.track_tags()?;
         assert!(!tags.contains_key(&ids[0]));
         assert!(tags[&ids[1]].contains(&tag));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_playlist_replacement_can_be_caught_inside_an_outer_commit() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let make = |path: &str| db.insert_track(&Track { path: path.into(), ..Default::default() });
+        let old = make("/old.wav")?;
+        let first = make("/first.wav")?;
+        let second = make("/second.wav")?;
+        let list = db.create_node(0, "Original", NodeKind::Playlist, None)?;
+        db.set_playlist_tracks(list, &[old])?;
+        db.conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_second_member BEFORE INSERT ON playlist_tracks
+             WHEN new.seq=1 BEGIN SELECT RAISE(ABORT, 'second insert failed'); END;",
+        )?;
+        let tx = db.conn.unchecked_transaction()?;
+        db.set_setting_checked("unrelated", "keep this edit")?;
+        assert!(db.set_playlist_tracks(list, &[first, second]).is_err());
+        tx.commit()?;
+        assert_eq!(db.playlist_tracks(list)?, vec![old]);
+        assert_eq!(db.setting_checked("unrelated")?.as_deref(), Some("keep this edit"));
         Ok(())
     }
 
@@ -1429,6 +1523,75 @@ mod schema_tests {
             "SELECT data,preview FROM waves WHERE track_id=?1", [restored], |r| Ok((r.get(0)?, r.get(1)?)))?;
         assert_eq!(payload, (wave, preview));
         assert!(db.trash_list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn restore_trash_and_sync_exclusion_are_one_edit() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let path = "/restored.wav";
+        let id = db.insert_track(&Track { path: path.into(), ..Default::default() })?;
+        db.trash_track(id)?;
+        let trash = db.trash_list()?[0].0;
+        let original = r#"["/restored.wav","/unrelated.wav"]"#;
+        db.set_setting_checked("rb_removed_paths", original)?;
+        db.conn.execute_batch(
+            "CREATE TEMP TRIGGER fail_clear_exclusion BEFORE INSERT ON settings
+             WHEN new.key='rb_removed_paths'
+             BEGIN SELECT RAISE(ABORT, 'settings unavailable'); END;",
+        )?;
+        assert!(db.restore_trash(trash).is_err());
+        assert_eq!(db.track_by_path_checked(path)?, None);
+        assert_eq!(db.trash_list()?[0].0, trash);
+        assert_eq!(db.setting_checked("rb_removed_paths")?.as_deref(), Some(original));
+        db.conn.execute_batch("DROP TRIGGER fail_clear_exclusion;")?;
+        assert_eq!(db.restore_trash(trash)?, Some(id));
+        assert!(db.trash_list()?.is_empty());
+        assert_eq!(
+            db.setting_checked("rb_removed_paths")?.as_deref(),
+            Some(r#"["/unrelated.wav"]"#),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn restore_trash_does_not_replace_an_invalid_sync_exclusion_list() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let path = "/restored.wav";
+        let id = db.insert_track(&Track { path: path.into(), ..Default::default() })?;
+        db.trash_track(id)?;
+        let trash = db.trash_list()?[0].0;
+        db.set_setting_checked("rb_removed_paths", "invalid JSON")?;
+        assert!(db.restore_trash(trash).is_err());
+        assert_eq!(db.track_by_path_checked(path)?, None);
+        assert_eq!(db.trash_list()?[0].0, trash);
+        assert_eq!(
+            db.setting_checked("rb_removed_paths")?.as_deref(),
+            Some("invalid JSON"),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn trash_restore_preserves_repeated_playlist_positions_in_sequence_order() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let add = |path: &str| db.insert_track(&Track { path: path.into(), ..Default::default() });
+        let first = add("/first.wav")?;
+        let repeated = add("/repeat.wav")?;
+        let middle = add("/middle.wav")?;
+        let last = add("/last.wav")?;
+        let playlist = db.create_node(0, "Set", NodeKind::Playlist, None)?;
+        // Deliberately store the later repeat first in physical row order.
+        for (id, sequence) in [(repeated, 30), (first, 0), (middle, 20), (repeated, 10), (last, 40)] {
+            db.conn.execute(
+                "INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)",
+                params![playlist,id,sequence],
+            )?;
+        }
+        db.trash_track(repeated)?;
+        let trash = db.trash_list()?[0].0;
+        assert_eq!(db.restore_trash(trash)?, Some(repeated));
+        assert_eq!(db.playlist_tracks(playlist)?, vec![first, repeated, middle, repeated, last]);
         Ok(())
     }
 
@@ -1522,16 +1685,44 @@ mod schema_tests {
         assert_eq!(db.track_by_path_for_platform(native, false)?, None);
         assert_eq!(db.track_by_path_for_platform(r"C:\Music\À Mix.mp3", true)?, None);
         assert_eq!(db.track_by_path_for_platform(r"C:\MUSIC\À%20Mix.mp3", true)?, None);
-        for path in [r"\\server\Music\mix.mp3", r"\\?\C:\Music\mix.mp3",
+        for path in [r"\\?\C:\Music\mix.mp3",
                      r"C:mix.mp3", "/home/Music/a.mp3", "file:///C:/Music/a.mp3"] {
-            assert!(windows_drive_spellings(path).is_empty());
+            assert!(windows_path_spellings(path).is_empty());
         }
-        let native_id = db.insert_track(&Track { path: native.into(), ..Default::default() })?;
+        // Existing libraries can contain both exact spellings. New inserts are
+        // guarded; seed the historical conflict directly for this lookup test.
+        let native_id = db.insert_track_for_platform(&Track { path: native.into(), ..Default::default() }, false)?;
         assert_eq!(db.track_by_path_for_platform(native, true)?, Some(native_id));
         assert_eq!(db.track_by_path_for_platform(legacy, true)?, Some(legacy_id));
         assert!(db.track_by_path_for_platform("c:/Music/À%20Mix.mp3", true).is_err());
         assert_eq!(db.track(legacy_id).unwrap().path, legacy);
         assert_eq!(db.track(native_id).unwrap().path, native);
+        Ok(())
+    }
+
+    #[test]
+    fn windows_path_writes_reject_split_identity_with_no_automatic_merge() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let item = |path: &str| Track { path: path.into(), ..Default::default() };
+        let drive = db.insert_track_for_platform(&item(r"C:\Music\mix.wav"), true)?;
+        let unc = db.insert_track_for_platform(&item(r"\\nas\Share\À%20Mix.wav"), true)?;
+        let xml = crate::importer::decode_location("file://nas/Share/%C3%80%2520Mix.wav");
+        assert_eq!(db.track_by_path_for_platform(&xml, true)?, Some(unc));
+        assert_eq!(db.track_by_path_for_platform(r"//nas/Share/À%20Mix.wav", false)?, None);
+        assert!(db.insert_track_for_platform(&item("/c:/Music/mix.wav"), true).is_err());
+        assert!(db.insert_track_for_platform(&item(&xml), true).is_err());
+        assert!(db.set_track_path_for_platform(drive, &xml, true).is_err());
+        assert_eq!(db.track(drive).unwrap().path, r"C:\Music\mix.wav");
+        assert_eq!(db.track(unc).unwrap().path, r"\\nas\Share\À%20Mix.wav");
+        // Re-spelling the same row is allowed, and does not replace its ID.
+        db.set_track_path_for_platform(unc, "//nas/Share/À%20Mix.wav", true)?;
+        assert_eq!(db.track_by_path_for_platform(r"\\nas\Share\À%20Mix.wav", true)?, Some(unc));
+        assert_eq!(db.track_by_path_for_platform("//nas/Share/À Mix.wav", true)?, None);
+        assert_eq!(db.track_by_path_for_platform("//nas/share/À%20Mix.wav", true)?, None);
+        for malformed in [r"\\?\UNC\nas\Share\mix.wav", r"\\.\Share\mix.wav",
+            "//nas/share", r"\\nas\Share\..\file.wav", "///nas/share/file.wav"] {
+            assert!(windows_path_spellings(malformed).is_empty());
+        }
         Ok(())
     }
 
@@ -1589,11 +1780,19 @@ mod schema_tests {
         db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one.mp3'),(2,'two.mp3'),(3,'three.mp3'),(4,'four.mp3');
             CREATE TEMP TRIGGER no_playlist_rewrite BEFORE DELETE ON playlist_tracks
             BEGIN SELECT RAISE(ABORT, 'retain original membership'); END;")?;
+        let other = db.create_node(0, "Unaffected", NodeKind::Playlist, None)?;
+        assert_eq!(db.import_playlist_count(other)?, Some(0));
+        assert_eq!(db.import_playlist_count(-1)?, None);
+        db.set_playlist_tracks(other, &[4])?;
         db.set_playlist_tracks(playlist, &[2, 2, 1])?;
-        db.append_missing_playlist_tracks(playlist, &[1, 3, 3, 2])?;
+        assert_eq!(db.append_missing_playlist_tracks(playlist, &[1, 3, 3, 2])?, 1);
         assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
+        assert_eq!(db.append_missing_playlist_tracks(playlist, &[1, 2, 3])?, 0);
+        assert_eq!(db.append_missing_playlist_tracks(playlist, &[])?, 0);
         assert!(db.append_missing_playlist_tracks(playlist, &[4, 999]).is_err());
         assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
+        assert_eq!(db.import_playlist_count(playlist)?, Some(4));
+        assert_eq!(db.playlist_tracks(other)?, [4]);
         Ok(())
     }
 

@@ -122,8 +122,9 @@ pub struct CensorSpan {
 
 /// Seconds of sound the censor keeps (what REV ROLL plays backwards and ECHO repeats).
 const RING_SECS: usize = 6;
-const RING_RATE: usize = 48000;
-const RING_FRAMES: usize = RING_SECS * RING_RATE;
+fn history_frames(rate: u32) -> usize {
+    RING_SECS * crate::fx::allocation_rate(rate)
+}
 /// The censor's effects are rekordbox's PAD FX and RELEASE FX layers at level 0.5
 /// (`ActiveCensorView::prepareFxUnit`, `onActiveCensorEffectChanged`: REV ROLL = Beat FX 11,
 /// TRANS = Beat FX 4, ECHO = RELEASE FX 1, V.BRAKE = RELEASE FX 0). Their laws are the FX
@@ -150,9 +151,11 @@ pub struct CensorAudio {
     /// Next frame to write, and frames written so far (up to the ring's length).
     w: usize,
     filled: usize,
+    history_rate: u32,
     /// Output frames since the region was entered, and the ring position at that moment.
     k: usize,
     entry: usize,
+    echo_splice: crate::fx::RepeatSplice,
     /// V.BRAKE: where it reads (frames after `entry`) and its speed; TRANS's gate.
     brake_pos: f64,
     brake_speed: f32,
@@ -163,37 +166,46 @@ pub struct CensorAudio {
 
 impl Default for CensorAudio {
     fn default() -> CensorAudio {
-        CensorAudio { on: false, kind: 0, regions: Arc::new(Vec::new()), active: None, last: None, ring: None, w: 0, filled: 0, k: 0, entry: 0, brake_pos: 0.0, brake_speed: 1.0, gate: 0.0, mix: 0.0 }
+        CensorAudio { on: false, kind: 0, regions: Arc::new(Vec::new()), active: None, last: None, ring: None, w: 0, filled: 0, history_rate: 0, k: 0, entry: 0, echo_splice: Default::default(), brake_pos: 0.0, brake_speed: 1.0, gate: 0.0, mix: 0.0 }
     }
 }
 
 impl CensorAudio {
-    /// A buffer for `arm_with`, allocated and written once by the caller before it takes the
-    /// deck lock, so neither the allocation nor its first-touch page faults happen while the
-    /// audio thread may be waiting on that lock. None if the memory is not available.
-    pub fn new_ring() -> Option<Box<[f32]>> {
-        crate::fx::try_fx_buffer(RING_FRAMES * 2).map(Vec::into_boxed_slice)
+    /// Allocate outside the deck lock and the audio callback. History is
+    /// bounded to six seconds at the supported 48–192 kHz capacities.
+    pub(crate) fn new_ring(rate: u32) -> Option<Box<[f32]>> {
+        crate::fx::try_fx_buffer(history_frames(rate) * 2).map(Vec::into_boxed_slice)
     }
 
-    /// Give the censor its buffer, unless it has one already.
-    pub fn arm_with(&mut self, ring: Box<[f32]>) {
-        if self.ring.is_none() && ring.len() == RING_FRAMES * 2 {
-            self.ring = Some(ring);
-            self.w = 0;
-            self.filled = 0;
+    pub(crate) fn needs_history(&self, rate: u32) -> bool {
+        self.ring.as_ref().is_none_or(|ring| ring.len() < history_frames(rate) * 2)
+    }
+
+    /// Install a larger preallocated ring; return whichever buffer is not
+    /// installed to let the caller release it outside the deck lock.
+    pub(crate) fn replace_history(&mut self, ring: Box<[f32]>) -> Option<Box<[f32]>> {
+        if self.ring.as_ref().is_some_and(|existing| existing.len() >= ring.len()) {
+            return Some(ring);
         }
+        self.invalidate_history();
+        self.ring.replace(ring)
     }
 
-    /// Give the censor its buffer (tests and tools that hold no lock the audio thread needs).
+    fn invalidate_history(&mut self) {
+        self.active = None;
+        self.last = None;
+        self.w = 0;
+        self.filled = 0;
+        self.mix = 0.0;
+        self.echo_splice = Default::default();
+    }
+
+    /// Give the censor its buffer (tests and tools that hold no lock the callback needs).
     #[cfg(test)]
     pub fn arm(&mut self) {
-        if let Some(ring) = Self::new_ring() {
-            self.arm_with(ring);
+        if let Some(ring) = Self::new_ring(48_000) {
+            drop(self.replace_history(ring));
         }
-    }
-
-    pub fn armed(&self) -> bool {
-        self.ring.is_some()
     }
 
     /// Called once per output frame with the frame the deck read at `pos` (source frames).
@@ -203,6 +215,12 @@ impl CensorAudio {
             self.active = None;
             self.mix = 0.0;
             return;
+        }
+        if self.history_rate != rate {
+            // The stored positions and repeat periods belong to the old
+            // output clock. Discard them in O(1), without freeing the ring.
+            self.invalidate_history();
+            self.history_rate = rate;
         }
         let Some(ring) = self.ring.as_mut() else { return };
         let n = ring.len() / 2;
@@ -224,6 +242,7 @@ impl CensorAudio {
                     self.active = Some(i);
                     self.last = Some(i);
                     self.k = 0;
+                    self.echo_splice = Default::default();
                     self.entry = self.w;
                     self.brake_pos = 0.0;
                     self.brake_speed = 1.0;
@@ -292,7 +311,11 @@ impl CensorAudio {
                 let rep = (k / d) as i32 + 1;
                 let g = ECHO_FEEDBACK.powi(rep);
                 let (el, er) = at(ring, self.entry + n - d.min(n) + k % d);
-                (el * g, er * g)
+                let fade = if k > 0 && k % d == 0 {
+                    crate::fx::splice_frames(rate as f32, d)
+                } else { 0 };
+                let [l, r] = self.echo_splice.frame([el * g, er * g], fade);
+                (l, r)
             }
             // V.BRAKE (RELEASE FX): `brake_step` slows the sound in a straight line to a stop
             // over the beat value (under 1/8 at 0.20559 per second), the level following the
@@ -350,6 +373,74 @@ impl DeckPads {
     pub fn sound(&mut self, pos: f64, l: &mut f32, r: &mut f32, rate: u32) {
         if self.censor.on {
             self.censor.sound(pos, l, r, rate);
+        }
+    }
+}
+
+#[cfg(test)]
+mod seam_tests {
+    use super::*;
+
+    #[test]
+    fn censor_history_scales_on_the_control_side_and_recovers_from_a_rate_change() {
+        let mut censor = CensorAudio::default();
+        assert!(censor.needs_history(48_000));
+        assert!(censor.needs_history(96_000));
+        let base = CensorAudio::new_ring(48_000).unwrap();
+        assert_eq!(base.len(), 6 * 48_000 * 2);
+        assert!(censor.replace_history(base).is_none());
+        assert!(!censor.needs_history(48_000));
+        assert!(censor.needs_history(96_000));
+        let larger = CensorAudio::new_ring(96_000).unwrap();
+        assert_eq!(larger.len(), 6 * 96_000 * 2);
+        let ring = censor.replace_history(larger).expect("old ring is returned to the caller");
+        assert_eq!(ring.len(), 6 * 48_000 * 2);
+        assert!(censor.replace_history(ring).is_some(), "a smaller allocation can't replace a larger one");
+        assert!(!censor.needs_history(96_000));
+        assert_eq!(history_frames(u32::MAX), 6 * 192_000);
+
+        let start = 4 * 96_000 + 2400;
+        censor.on = true;
+        censor.kind = 2;
+        censor.regions = Arc::new(vec![CensorSpan { a: start as f64, b: (start + 2000) as f64, beat_secs: 4.0 }]);
+        let mut last = 0.0;
+        for frame in 0..start + 500 {
+            let mut l = if frame < 96_000 { 0.5 } else { 0.0 };
+            let mut r = -l;
+            censor.sound(f64::from(frame), &mut l, &mut r, 96_000);
+            last = l;
+        }
+        assert!((last - 0.35).abs() < 1e-6, "a four-second echo reads the original history at 96 kHz");
+
+        let (mut l, mut r) = (0.0, 0.0);
+        censor.sound(f64::from(start + 500), &mut l, &mut r, 48_000);
+        assert_eq!((l, r), (0.0, 0.0), "a new output clock cannot resurrect old-rate samples");
+        assert!(!censor.needs_history(96_000), "callback reused the prepared allocation");
+    }
+
+    #[test]
+    fn censor_echo_smooths_each_repeat_boundary_without_lengthening_the_loop() {
+        for rate in [48_000, 96_000] {
+            let period = rate / 32;
+            let mut censor = CensorAudio::default();
+            censor.arm();
+            censor.on = true;
+            censor.kind = 2;
+            censor.regions = Arc::new(vec![CensorSpan {
+                a: (period + 1) as f64,
+                b: (period * 5) as f64,
+                beat_secs: 0.03125,
+            }]);
+            let out: Vec<f32> = (0..period * 4 + 1).map(|n| {
+                let mut l = if n % period < period / 2 { 0.5 } else { -0.5 };
+                let mut r = -l;
+                censor.sound(n as f64, &mut l, &mut r, rate);
+                l
+            }).collect();
+            let join = (period * 2 + 1) as usize;
+            assert_eq!(out[join - 1], out[join]);
+            let after = join + crate::fx::splice_frames(rate as f32, period as usize) + 1;
+            assert!((out[after] - 0.245).abs() < 0.00001);
         }
     }
 }
