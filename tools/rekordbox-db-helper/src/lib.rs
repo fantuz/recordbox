@@ -1,0 +1,991 @@
+//! Inspect, verify and optimize a rekordbox 6/7 `master.db` without changing its tables.
+//!
+//! rekordbox keeps its collection in an SQLCipher 4 database. Real libraries ship
+//! without query-planner statistics while most tables carry indexes on flag columns
+//! (`rb_local_deleted`, `rb_data_status`, ...) that hold one value for nearly every row.
+//! Without statistics SQLite assumes any indexed equality narrows a search to about ten
+//! rows, so it regularly walks a flag index instead of the real lookup index. The
+//! `optimize` command records statistics for those flag indexes only, compacts the file,
+//! proves the content is unchanged and swaps the result in with a verified backup.
+//!
+//! Every command that only reads works on a private copy or opens the file immutable,
+//! so the live library is never locked or written while inspecting it.
+
+use rusqlite::{types::ValueRef, Connection, OpenFlags};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// The SQLCipher passphrase of rekordbox 6/7 `master.db` (the same value recordbox uses).
+pub const MASTER_DB_KEY: &str = "402fd482c38817c35ffa8ffb8c7d93143b749e7d315df7a81732a1ff43608497";
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn fail<T>(msg: impl Into<String>) -> Result<T> {
+    Err(msg.into().into())
+}
+
+// ---------------------------------------------------------------------------------------
+// Opening
+
+/// A `file:` URI for `path`, so SQLite options such as `immutable=1` can be passed.
+pub fn file_uri(path: &Path, query: &str) -> Result<String> {
+    let abs = fs::canonicalize(path)?;
+    let mut s = abs.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    let mut out = String::from("file:");
+    if s.as_bytes().get(1) == Some(&b':') {
+        out.push('/');
+    }
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out.push('?');
+    out.push_str(query);
+    Ok(out)
+}
+
+fn keyed(conn: Connection) -> Result<Connection> {
+    conn.pragma_update(None, "key", MASTER_DB_KEY)?;
+    // Fails here, not later, when the key or the file is wrong.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(conn)
+}
+
+/// Read-only and immutable: no locks, no `-wal`/`-shm` files created next to `path`.
+/// Only for files nothing else is writing (copies, backups, a library whose program is closed).
+pub fn open_immutable(path: &Path) -> Result<Connection> {
+    let uri = file_uri(path, "mode=ro&immutable=1")?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    keyed(Connection::open_with_flags(uri, flags)?)
+}
+
+/// Read-write, for working copies only.
+pub fn open_rw(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    keyed(Connection::open_with_flags(path, flags)?)
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// `-wal`, `-shm` and `-journal` files that exist next to `path`.
+pub fn sidecars(path: &Path) -> Vec<PathBuf> {
+    ["-wal", "-shm", "-journal"]
+        .iter()
+        .map(|s| sidecar(path, s))
+        .filter(|p| p.exists())
+        .collect()
+}
+
+/// Copies `src` (and its `-wal`, if any) into `dir` and returns the copy's path.
+/// SQLite replays the copied WAL when the copy is opened read-write.
+pub fn snapshot(src: &Path, dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let dst = dir.join("master.db");
+    fs::copy(src, &dst)?;
+    let wal = sidecar(src, "-wal");
+    if wal.exists() {
+        fs::copy(&wal, sidecar(&dst, "-wal"))?;
+        // Fold the WAL into the copy so it can then be opened immutable.
+        let c = open_rw(&dst)?;
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
+    Ok(dst)
+}
+
+/// The usual location of `master.db` for the current user, when there is one.
+pub fn default_master_db() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("APPDATA").map(|a| {
+            PathBuf::from(a)
+                .join("Pioneer")
+                .join("rekordbox")
+                .join("master.db")
+        })
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join("Library/Pioneer/rekordbox/master.db"))
+    } else {
+        None
+    }
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut f = fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex(&h.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The first 16 bytes of an SQLCipher file: its key-derivation salt.
+pub fn salt(path: &Path) -> Result<[u8; 16]> {
+    let mut s = [0u8; 16];
+    fs::File::open(path)?.read_exact(&mut s)?;
+    Ok(s)
+}
+
+// ---------------------------------------------------------------------------------------
+// Inspection
+
+fn text(c: &Connection, sql: &str) -> String {
+    c.query_row(sql, [], |r| {
+        Ok(match r.get_ref(0)? {
+            ValueRef::Null => String::new(),
+            ValueRef::Integer(i) => i.to_string(),
+            ValueRef::Real(f) => f.to_string(),
+            ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+            ValueRef::Blob(b) => hex(b),
+        })
+    })
+    .unwrap_or_default()
+}
+
+/// An integer result; SQLCipher answers some pragmas (`page_size`, ...) as text.
+fn int(c: &Connection, sql: &str) -> i64 {
+    c.query_row(sql, [], |r| {
+        Ok(match r.get_ref(0)? {
+            ValueRef::Integer(i) => i,
+            ValueRef::Text(t) => String::from_utf8_lossy(t).trim().parse().unwrap_or(-1),
+            ValueRef::Real(f) => f as i64,
+            _ => -1,
+        })
+    })
+    .unwrap_or(-1)
+}
+
+fn strings(c: &Connection, sql: &str) -> Result<Vec<String>> {
+    let mut st = c.prepare(sql)?;
+    let v = st
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(v)
+}
+
+/// Encryption parameters that must stay identical, or rekordbox cannot open the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CipherSettings {
+    pub page_size: String,
+    pub kdf_iter: String,
+    pub hmac: String,
+    pub kdf: String,
+}
+
+pub fn cipher_settings(c: &Connection) -> CipherSettings {
+    CipherSettings {
+        page_size: text(c, "PRAGMA cipher_page_size"),
+        kdf_iter: text(c, "PRAGMA kdf_iter"),
+        hmac: text(c, "PRAGMA cipher_hmac_algorithm"),
+        kdf: text(c, "PRAGMA cipher_kdf_algorithm"),
+    }
+}
+
+#[derive(Debug)]
+pub struct Inventory {
+    pub page_size: i64,
+    pub page_count: i64,
+    pub freelist: i64,
+    pub journal_mode: String,
+    pub tables: i64,
+    pub indexes: i64,
+    pub stats_tables: Vec<String>,
+    pub stat1_rows: i64,
+    pub tracks: i64,
+    pub cipher: CipherSettings,
+}
+
+pub fn inventory(c: &Connection) -> Result<Inventory> {
+    Ok(Inventory {
+        page_size: int(c, "PRAGMA page_size"),
+        page_count: int(c, "PRAGMA page_count"),
+        freelist: int(c, "PRAGMA freelist_count"),
+        journal_mode: text(c, "PRAGMA journal_mode"),
+        tables: int(
+            c,
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+        ),
+        indexes: int(c, "SELECT count(*) FROM sqlite_master WHERE type='index'"),
+        stats_tables: strings(
+            c,
+            "SELECT name FROM sqlite_master WHERE name LIKE 'sqlite_stat%' ORDER BY name",
+        )?,
+        stat1_rows: int(c, "SELECT count(*) FROM sqlite_stat1"),
+        tracks: int(
+            c,
+            "SELECT count(*) FROM djmdContent WHERE rb_local_deleted = 0",
+        ),
+        cipher: cipher_settings(c),
+    })
+}
+
+/// Most distinct values a leading index column may hold and still count as a flag.
+/// Real lookup columns (IDs, UUIDs, artist IDs) have thousands.
+pub const FLAG_MAX_VALUES: i64 = 20;
+
+/// Indexes whose leading column holds at most [`FLAG_MAX_VALUES`] distinct values, measured
+/// directly (no statistics needed). These are the indexes that mislead the planner.
+pub fn unselective_indexes(c: &Connection) -> Result<Vec<(String, String, i64, i64)>> {
+    let mut out = vec![];
+    let idx: Vec<(String, String)> = {
+        let mut st = c.prepare("SELECT name, tbl_name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_autoindex_%'")?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        v
+    };
+    for (name, table) in idx {
+        let col: Option<String> = c
+            .query_row(
+                &format!(
+                    "SELECT name FROM pragma_index_info('{}') ORDER BY seqno LIMIT 1",
+                    name.replace('\'', "''")
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        let Some(col) = col else { continue };
+        let rows = int(c, &format!("SELECT count(*) FROM \"{table}\""));
+        if rows < 100 {
+            continue;
+        }
+        let distinct = int(
+            c,
+            &format!("SELECT count(DISTINCT \"{col}\") FROM \"{table}\""),
+        );
+        if (0..=FLAG_MAX_VALUES).contains(&distinct) {
+            out.push((table, name, rows, distinct));
+        }
+    }
+    Ok(out)
+}
+
+/// A digest of every user table's rows and of the user schema. Two files with the same
+/// digest hold the same rekordbox data, whatever their page layout or planner statistics.
+pub fn logical_digest(c: &Connection) -> Result<String> {
+    let tables = strings(c, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?;
+    let mut all = Sha256::new();
+    for name in tables {
+        let cols = strings(
+            c,
+            &format!(
+                "SELECT name FROM pragma_table_info('{}') ORDER BY cid",
+                name.replace('\'', "''")
+            ),
+        )?;
+        let order: Vec<String> = cols
+            .iter()
+            .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+            .collect();
+        let mut st = c.prepare(&format!(
+            "SELECT * FROM \"{name}\" ORDER BY {}",
+            order.join(",")
+        ))?;
+        let n = st.column_count();
+        let mut q = st.query([])?;
+        let mut h = Sha256::new();
+        let mut count = 0u64;
+        while let Some(r) = q.next()? {
+            count += 1;
+            for i in 0..n {
+                match r.get_ref(i)? {
+                    ValueRef::Null => h.update([0u8]),
+                    ValueRef::Integer(v) => {
+                        h.update([1u8]);
+                        h.update(v.to_le_bytes())
+                    }
+                    ValueRef::Real(v) => {
+                        h.update([2u8]);
+                        h.update(v.to_le_bytes())
+                    }
+                    ValueRef::Text(v) => {
+                        h.update([3u8]);
+                        h.update((v.len() as u64).to_le_bytes());
+                        h.update(v)
+                    }
+                    ValueRef::Blob(v) => {
+                        h.update([4u8]);
+                        h.update((v.len() as u64).to_le_bytes());
+                        h.update(v)
+                    }
+                }
+            }
+        }
+        all.update(name.as_bytes());
+        all.update(count.to_le_bytes());
+        all.update(h.finalize());
+    }
+    for s in strings(c, "SELECT type || '|' || name || '|' || coalesce(sql,'') FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")? {
+        all.update(s.as_bytes());
+    }
+    Ok(hex(&all.finalize()))
+}
+
+pub struct Checks {
+    pub integrity: Vec<String>,
+    pub cipher_integrity: Vec<String>,
+    pub millis: u128,
+}
+
+/// `full`: `integrity_check` plus `cipher_integrity_check`. Otherwise `quick_check` only.
+pub fn checks(c: &Connection, full: bool) -> Result<Checks> {
+    let t = Instant::now();
+    let integrity = strings(
+        c,
+        if full {
+            "PRAGMA integrity_check"
+        } else {
+            "PRAGMA quick_check"
+        },
+    )?;
+    let cipher_integrity = if full {
+        strings(c, "PRAGMA cipher_integrity_check")?
+    } else {
+        vec![]
+    };
+    Ok(Checks {
+        integrity,
+        cipher_integrity,
+        millis: t.elapsed().as_millis(),
+    })
+}
+
+impl Checks {
+    pub fn ok(&self) -> bool {
+        self.integrity == ["ok"] && self.cipher_integrity.is_empty()
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Optimizing
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    /// Statistics only for flag indexes (an average of at least 1/20 of the table per value
+    /// of the leading column, i.e. at most about 20 distinct values), then compaction. The default:
+    /// it fixes the misleading flag indexes and leaves every other estimate as before.
+    Flags,
+    /// Statistics for every index (`sqlite_stat1` only), then compaction.
+    Full,
+    /// Compaction only, no statistics (removes any existing statistics).
+    VacuumOnly,
+}
+
+impl Profile {
+    pub fn parse(s: &str) -> Option<Profile> {
+        match s {
+            "flags" => Some(Profile::Flags),
+            "full" => Some(Profile::Full),
+            "vacuum" => Some(Profile::VacuumOnly),
+            _ => None,
+        }
+    }
+}
+
+/// Applies `profile` to a working copy opened read-write.
+pub fn apply_profile(c: &Connection, profile: Profile) -> Result<()> {
+    if profile == Profile::VacuumOnly {
+        c.execute_batch("DROP TABLE IF EXISTS sqlite_stat1; DROP TABLE IF EXISTS sqlite_stat4;")?;
+    } else {
+        // stat4 is left out on purpose: rekordbox's own SQLite build may ignore it, and
+        // the measurements behind this tool were taken with stat1 alone.
+        c.execute_batch("ANALYZE; DROP TABLE IF EXISTS sqlite_stat4;")?;
+        if profile == Profile::Flags {
+            c.execute_batch(
+                "WITH p AS (SELECT rowid r, CAST(stat AS INTEGER) n, \
+                 CAST(substr(stat, instr(stat, ' ') + 1) AS INTEGER) k FROM sqlite_stat1 WHERE idx IS NOT NULL) \
+                 DELETE FROM sqlite_stat1 WHERE rowid IN (SELECT r FROM p WHERE k * 20 < n);",
+            )?;
+        }
+    }
+    c.execute_batch("VACUUM;")?;
+    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(())
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Options {
+    pub profile: Option<Profile>,
+    pub dry_run: bool,
+    /// Tests turn this off; real runs always refuse while rekordbox or recordbox runs.
+    pub skip_process_check: bool,
+}
+
+#[derive(Debug)]
+pub struct OptimizeReport {
+    pub before_sha256: String,
+    pub after_sha256: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub digest: String,
+    pub stat1_rows: i64,
+    pub backup: Option<PathBuf>,
+    pub integrity_millis: u128,
+    pub replaced: bool,
+}
+
+/// Names of running programs that may hold the library open (this helper excluded).
+pub fn library_programs_running() -> Vec<String> {
+    let me = std::process::id().to_string();
+    let out = if cfg!(windows) {
+        Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+    } else {
+        Command::new("ps").args(["-A", "-o", "pid=,comm="]).output()
+    };
+    let Ok(out) = out else { return vec![] };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut found: Vec<String> = text
+        .lines()
+        .filter_map(|l| {
+            // tasklist: "name.exe","1234",...   ps: "1234 /path/to/name"
+            let (name, pid) = if cfg!(windows) {
+                let f = csv_fields(l.trim());
+                (f.first()?.clone(), f.get(1)?.clone())
+            } else {
+                let (pid, name) = l.trim().split_once(char::is_whitespace)?;
+                (name.trim().to_string(), pid.to_string())
+            };
+            let name = name.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+            let lower = name.to_ascii_lowercase();
+            ((lower.starts_with("rekordbox") || lower.starts_with("recordbox")) && pid != me)
+                .then_some(name)
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn guard(live: &Path, opts: &Options) -> Result<()> {
+    if !opts.skip_process_check {
+        let running = library_programs_running();
+        if !running.is_empty() {
+            return fail(format!(
+                "close these first (rekordboxAgent too, from the tray): {}",
+                running.join(", ")
+            ));
+        }
+    }
+    let side = sidecars(live);
+    if !side.is_empty() {
+        return fail(format!(
+            "{} exists: rekordbox has not finished writing. Open and close rekordbox once, then try again.",
+            side[0].display()
+        ));
+    }
+    Ok(())
+}
+
+/// `dir/base`, or `dir/base-2`, `-3`, ... so an existing backup is never overwritten.
+pub fn unused_name(dir: &Path, base: &str) -> PathBuf {
+    let mut p = dir.join(base);
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("{base}-{n}"));
+        n += 1;
+    }
+    p
+}
+
+/// A UTC timestamp `YYYYMMDD-HHMMSS` for backup names.
+pub fn stamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Optimizes `live` in place: copy, change the copy, prove it holds the same data with the
+/// same encryption, back up the original, then swap. Nothing touches `live` before the swap,
+/// and the swap only happens if `live` is still byte-identical to what was copied.
+pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
+    let profile = opts.profile.unwrap_or(Profile::Flags);
+    guard(live, opts)?;
+    let dir = live.parent().ok_or("master.db has no parent folder")?;
+    let before_sha256 = sha256_file(live)?;
+    let before_bytes = fs::metadata(live)?.len();
+
+    let work = dir.join("master.db.rekordbox-db-helper-work");
+    let _ = fs::remove_file(&work);
+    fs::copy(live, &work)?;
+    let cleanup = |e: Box<dyn std::error::Error>| -> Box<dyn std::error::Error> {
+        let _ = fs::remove_file(sidecar(&work, "-wal"));
+        let _ = fs::remove_file(sidecar(&work, "-shm"));
+        let _ = fs::remove_file(&work);
+        e
+    };
+    if sha256_file(&work)? != before_sha256 {
+        return Err(cleanup(
+            "the copy does not match master.db; nothing was changed".into(),
+        ));
+    }
+
+    // Original content and settings, read from the untouched copy before changing it.
+    let (digest, cipher, salt_before) = {
+        let c = open_immutable(&work).map_err(cleanup)?;
+        let pre = checks(&c, false).map_err(cleanup)?;
+        if !pre.ok() {
+            return Err(cleanup(
+                format!(
+                    "master.db fails quick_check ({:?}); not optimizing a damaged library",
+                    pre.integrity
+                )
+                .into(),
+            ));
+        }
+        (
+            logical_digest(&c).map_err(cleanup)?,
+            cipher_settings(&c),
+            salt(&work).map_err(cleanup)?,
+        )
+    };
+
+    {
+        let c = open_rw(&work).map_err(cleanup)?;
+        let mode = text(&c, "PRAGMA journal_mode");
+        apply_profile(&c, profile).map_err(cleanup)?;
+        if text(&c, "PRAGMA journal_mode") != mode {
+            return Err(cleanup(
+                format!("journal mode changed from {mode}; nothing was changed").into(),
+            ));
+        }
+    }
+    for s in ["-wal", "-shm"] {
+        let p = sidecar(&work, s);
+        if p.exists() && fs::metadata(&p)?.len() == 0 {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    let (stat1_rows, integrity_millis) = {
+        let c = open_immutable(&work).map_err(cleanup)?;
+        let ck = checks(&c, true).map_err(cleanup)?;
+        if !ck.ok() {
+            return Err(cleanup(
+                format!(
+                    "optimized copy failed its checks: {:?} {:?}",
+                    ck.integrity, ck.cipher_integrity
+                )
+                .into(),
+            ));
+        }
+        if logical_digest(&c).map_err(cleanup)? != digest {
+            return Err(cleanup(
+                "optimized copy holds different data; nothing was changed".into(),
+            ));
+        }
+        if cipher_settings(&c) != cipher || salt(&work).map_err(cleanup)? != salt_before {
+            return Err(cleanup(
+                "optimized copy has different encryption settings; nothing was changed".into(),
+            ));
+        }
+        (int(&c, "SELECT count(*) FROM sqlite_stat1"), ck.millis)
+    };
+    let after_sha256 = sha256_file(&work)?;
+    let after_bytes = fs::metadata(&work)?.len();
+
+    if opts.dry_run {
+        let _ = fs::remove_file(&work);
+        return Ok(OptimizeReport {
+            before_sha256,
+            after_sha256,
+            before_bytes,
+            after_bytes,
+            digest,
+            stat1_rows,
+            backup: None,
+            integrity_millis,
+            replaced: false,
+        });
+    }
+
+    // Last look before touching the live file.
+    guard(live, opts).map_err(cleanup)?;
+    if sha256_file(live)? != before_sha256 {
+        return Err(cleanup(
+            "master.db changed while it was being optimized; nothing was replaced".into(),
+        ));
+    }
+    let backup = unused_name(dir, &format!("master.db.before-optimize-{}", stamp()));
+    fs::copy(live, &backup)?;
+    if sha256_file(&backup)? != before_sha256 {
+        return Err(cleanup(
+            format!(
+                "the backup at {} does not match; nothing was replaced",
+                backup.display()
+            )
+            .into(),
+        ));
+    }
+    fs::rename(&work, live)?;
+    if sha256_file(live)? != after_sha256 {
+        fs::copy(&backup, live)?;
+        return fail("the swapped file did not verify; the original was put back");
+    }
+    Ok(OptimizeReport {
+        before_sha256,
+        after_sha256,
+        before_bytes,
+        after_bytes,
+        digest,
+        stat1_rows,
+        backup: Some(backup),
+        integrity_millis,
+        replaced: true,
+    })
+}
+
+/// Puts `backup` back in place of `live`.
+pub fn restore(live: &Path, backup: &Path, opts: &Options) -> Result<String> {
+    if !opts.skip_process_check {
+        let running = library_programs_running();
+        if !running.is_empty() {
+            return fail(format!("close these first: {}", running.join(", ")));
+        }
+    }
+    for s in ["-wal", "-journal"] {
+        let p = sidecar(live, s);
+        if p.exists() && fs::metadata(&p)?.len() > 0 {
+            return fail(format!(
+                "{} still holds data; open and close rekordbox once, then try again",
+                p.display()
+            ));
+        }
+    }
+    {
+        let c = open_immutable(backup)?;
+        let ck = checks(&c, false)?;
+        if !ck.ok() {
+            return fail(format!("the backup fails quick_check: {:?}", ck.integrity));
+        }
+    }
+    let sha = sha256_file(backup)?;
+    let dir = live.parent().ok_or("master.db has no parent folder")?;
+    let staged = dir.join("master.db.rekordbox-db-helper-restore");
+    fs::copy(backup, &staged)?;
+    if sha256_file(&staged)? != sha {
+        let _ = fs::remove_file(&staged);
+        return fail("the staged copy of the backup does not match it");
+    }
+    for s in ["-wal", "-shm"] {
+        let p = sidecar(live, s);
+        if p.exists() {
+            fs::remove_file(p)?;
+        }
+    }
+    fs::rename(&staged, live)?;
+    if sha256_file(live)? != sha {
+        return fail("the restored file does not match the backup; the backup itself is intact");
+    }
+    Ok(sha)
+}
+
+// ---------------------------------------------------------------------------------------
+// Measuring
+
+/// `(name, sql)` pairs from a file of `-- name` headers followed by one statement each.
+pub fn parse_queries(text: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let mut name: Option<String> = None;
+    let mut sql = String::new();
+    let mut flush = |name: &mut Option<String>, sql: &mut String| {
+        if let Some(n) = name.take() {
+            let s = sql.trim().trim_end_matches(';').trim().to_string();
+            if !s.is_empty() {
+                out.push((n, s));
+            }
+        }
+        sql.clear();
+    };
+    for line in text.lines() {
+        if let Some(n) = line.strip_prefix("-- ") {
+            flush(&mut name, &mut sql);
+            name = Some(n.trim().to_string());
+        } else {
+            sql.push_str(line);
+            sql.push('\n');
+        }
+    }
+    flush(&mut name, &mut sql);
+    out
+}
+
+pub fn run_query(c: &Connection, sql: &str) -> Result<usize> {
+    let mut st = c.prepare(sql)?;
+    let n = st.column_count();
+    let mut q = st.query([])?;
+    let mut rows = 0;
+    while let Some(r) = q.next()? {
+        for i in 0..n {
+            let _ = r.get_ref(i)?;
+        }
+        rows += 1;
+    }
+    Ok(rows)
+}
+
+pub fn query_plan(c: &Connection, sql: &str) -> Result<String> {
+    let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+    let v = st
+        .query_map([], |r| r.get::<_, String>(3))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(v.join(" ; "))
+}
+
+/// Median milliseconds of each query on a fresh connection, `reps` times.
+pub fn bench(
+    db: &Path,
+    queries: &[(String, String)],
+    reps: usize,
+) -> Result<Vec<(String, f64, usize)>> {
+    let mut out = vec![];
+    for (name, sql) in queries {
+        let mut times = vec![];
+        let mut rows = 0;
+        for _ in 0..reps.max(1) {
+            let c = open_immutable(db)?;
+            let t = Instant::now();
+            rows = run_query(&c, sql)?;
+            times.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(|a, b| a.total_cmp(b));
+        out.push((name.clone(), times[times.len() / 2], rows));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// Process Monitor traces
+
+/// Splits one CSV line with double-quoted fields.
+pub fn csv_fields(line: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(ch),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// `Offset: 1,234,567, Length: 4,096` from a Process Monitor Detail column.
+pub fn offset_length(detail: &str) -> Option<(u64, u64)> {
+    let num = |key: &str| -> Option<u64> {
+        let start = detail.find(key)? + key.len();
+        let digits: String = detail[start..]
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.' || *c == '\'')
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse().ok()
+    };
+    Some((num("Offset:")?, num("Length:")?))
+}
+
+#[derive(Debug, Default)]
+pub struct PageMap {
+    /// Pages read per table or index of the main file, most first.
+    pub objects: Vec<(String, u64)>,
+    pub main_reads: u64,
+    pub wal_reads: u64,
+    pub unknown_pages: u64,
+}
+
+/// Attributes every `ReadFile` on `master.db` in a Process Monitor CSV export to the table
+/// or index that owns the page, using `dbstat` on `db` (which must be the same file version
+/// the trace was taken on). Reads of `master.db-wal` are counted but not attributed.
+pub fn pagemap(db: &Path, trace: &str) -> Result<PageMap> {
+    let c = open_immutable(db)?;
+    let page_size = int(&c, "PRAGMA page_size").max(512) as u64;
+    let mut owner: HashMap<u64, String> = HashMap::new();
+    {
+        let mut st = c.prepare("SELECT pageno, name FROM dbstat")?;
+        let mut q = st.query([])?;
+        while let Some(r) = q.next()? {
+            owner.insert(r.get::<_, i64>(0)? as u64, r.get(1)?);
+        }
+    }
+    let mut lines = trace.lines();
+    let header = csv_fields(lines.next().unwrap_or("").trim_start_matches('\u{feff}'));
+    let col = |n: &str| header.iter().position(|h| h.eq_ignore_ascii_case(n));
+    let (op, path, detail) = match (col("Operation"), col("Path"), col("Detail")) {
+        (Some(a), Some(b), Some(c)) => (a, b, c),
+        _ => return fail("the trace needs Operation, Path and Detail columns (Process Monitor: File > Save > CSV)"),
+    };
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    let mut pm = PageMap::default();
+    for line in lines {
+        let f = csv_fields(line);
+        let (Some(o), Some(p), Some(d)) = (f.get(op), f.get(path), f.get(detail)) else {
+            continue;
+        };
+        if o != "ReadFile" {
+            continue;
+        }
+        let lower = p.to_ascii_lowercase();
+        if lower.ends_with("master.db-wal") {
+            pm.wal_reads += 1;
+            continue;
+        }
+        if !lower.ends_with("master.db") {
+            continue;
+        }
+        let Some((off, len)) = offset_length(d) else {
+            continue;
+        };
+        pm.main_reads += 1;
+        let first = off / page_size + 1;
+        let last = (off + len.max(1) - 1) / page_size + 1;
+        for page in first..=last {
+            match owner.get(&page) {
+                Some(n) => *counts.entry(n.clone()).or_default() += 1,
+                None => pm.unknown_pages += 1,
+            }
+        }
+    }
+    let mut v: Vec<(String, u64)> = counts.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    pm.objects = v;
+    Ok(pm)
+}
+
+// ---------------------------------------------------------------------------------------
+// Track locations
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    Cloud,
+    Present,
+    /// Missing at its path, but the same file exists after applying a `--remap`.
+    FoundAt(String),
+    Missing,
+}
+
+/// `FROM=TO` prefix replacements, compared case-insensitively with `/` separators.
+pub fn remap(path: &str, remaps: &[(String, String)]) -> Option<String> {
+    let p = path.replace('\\', "/");
+    for (from, to) in remaps {
+        let f = from.replace('\\', "/");
+        if p.len() >= f.len() && p[..f.len()].eq_ignore_ascii_case(&f) {
+            return Some(format!("{}{}", to.replace('\\', "/"), &p[f.len()..]));
+        }
+    }
+    None
+}
+
+pub fn locate(path: &str, cloud: bool, remaps: &[(String, String)]) -> Location {
+    if cloud {
+        return Location::Cloud;
+    }
+    if !path.is_empty() && Path::new(path).is_file() {
+        return Location::Present;
+    }
+    match remap(path, remaps) {
+        Some(alt) if Path::new(&alt).is_file() => Location::FoundAt(alt),
+        _ => Location::Missing,
+    }
+}
+
+/// `(id, title, artist, path, location)` for one collection entry.
+pub type LocationRow = (String, String, String, String, Location);
+
+/// One row per active collection entry.
+pub fn locations(db: &Path, remaps: &[(String, String)]) -> Result<Vec<LocationRow>> {
+    let c = open_immutable(db)?;
+    let mut st = c.prepare(
+        "SELECT c.ID, coalesce(c.Title,''), coalesce(a.Name,''), coalesce(c.FolderPath,''), coalesce(c.ServiceID,0) \
+         FROM djmdContent c LEFT JOIN djmdArtist a ON a.ID = c.ArtistID WHERE coalesce(c.rb_local_deleted,0) = 0 ORDER BY c.Title",
+    )?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, t, a, p, svc)| {
+            let loc = locate(&p, svc == 2, remaps);
+            (id, t, a, p, loc)
+        })
+        .collect())
+}
+
+pub fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Removes a scratch directory, ignoring a missing one.
+pub fn remove_dir(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}

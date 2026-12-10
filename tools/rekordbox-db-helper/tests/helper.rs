@@ -1,0 +1,335 @@
+//! End-to-end checks on a generated, encrypted library shaped like rekordbox's.
+
+use rekordbox_db_helper as h;
+use rusqlite::Connection;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A small encrypted WAL-mode library with the flag-index pattern of a real `master.db`:
+/// `contentFile` has separate single-column indexes on `ContentID` and on a flag that is
+/// the same for every row.
+fn fixture(dir: &Path, audio_root: &Path) -> PathBuf {
+    let path = dir.join("master.db");
+    let c = Connection::open(&path).unwrap();
+    c.pragma_update(None, "key", h::MASTER_DB_KEY).unwrap();
+    c.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE djmdArtist (ID VARCHAR(255) PRIMARY KEY, Name VARCHAR(255));
+         CREATE TABLE djmdContent (ID VARCHAR(255) PRIMARY KEY, FolderPath VARCHAR(255), Title VARCHAR(255),
+             ArtistID VARCHAR(255), ServiceID INTEGER DEFAULT 0, rb_local_deleted TINYINT(1) DEFAULT 0);
+         CREATE INDEX djmd_content_rb_local_deleted ON djmdContent(rb_local_deleted);
+         CREATE INDEX djmd_content__artist_i_d ON djmdContent(ArtistID);
+         CREATE TABLE contentFile (ID VARCHAR(255) PRIMARY KEY, ContentID VARCHAR(255), Path VARCHAR(255),
+             rb_local_deleted TINYINT(1) DEFAULT 0);
+         CREATE INDEX content_file__content_i_d ON contentFile(ContentID);
+         CREATE INDEX content_file_rb_local_deleted ON contentFile(rb_local_deleted);",
+    )
+    .unwrap();
+    let tx = c.unchecked_transaction().unwrap();
+    for a in 0..200 {
+        tx.execute(
+            "INSERT INTO djmdArtist VALUES (?1, ?2)",
+            (format!("a{a}"), format!("Artist {a}")),
+        )
+        .unwrap();
+    }
+    for i in 0..2000 {
+        let folder = match i % 4 {
+            0 => audio_root
+                .join(format!("t{i}.mp3"))
+                .to_string_lossy()
+                .replace('\\', "/"),
+            1 => format!("Q:/old drive/t{i}.mp3"),
+            2 => format!("/contents_1/unknownartist/unknownalbum/t{i}.mp3"),
+            _ => audio_root
+                .join(format!("gone{i}.mp3"))
+                .to_string_lossy()
+                .replace('\\', "/"),
+        };
+        let service = if i % 4 == 2 { 2 } else { 0 };
+        tx.execute(
+            "INSERT INTO djmdContent (ID, FolderPath, Title, ArtistID, ServiceID) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (i.to_string(), folder, format!("Track {i}"), format!("a{}", i % 200), service),
+        )
+        .unwrap();
+        for f in 0..4 {
+            tx.execute(
+                "INSERT INTO contentFile (ID, ContentID, Path) VALUES (?1, ?2, ?3)",
+                (
+                    format!("{i}-{f}"),
+                    i.to_string(),
+                    format!("/PIONEER/USBANLZ/{i}/ANLZ000{f}.DAT"),
+                ),
+            )
+            .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    // Leave free pages behind, as a long-lived library does.
+    c.execute_batch("CREATE TABLE scratch AS SELECT * FROM contentFile; DROP TABLE scratch;")
+        .unwrap();
+    drop(c);
+    for s in ["-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{s}", path.display()));
+        if p.exists() {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    path
+}
+
+fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("rekordbox");
+    let audio = tmp.path().join("Music");
+    fs::create_dir_all(&lib).unwrap();
+    fs::create_dir_all(&audio).unwrap();
+    let db = fixture(&lib, &audio);
+    (tmp, db, audio)
+}
+
+fn opts() -> h::Options {
+    h::Options {
+        skip_process_check: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn optimize_keeps_content_and_encryption_and_fixes_the_flag_index_plan() {
+    let (_tmp, db, _) = setup();
+    let before_sha = h::sha256_file(&db).unwrap();
+    let before_salt = h::salt(&db).unwrap();
+    let (digest, cipher) = {
+        let c = h::open_immutable(&db).unwrap();
+        (h::logical_digest(&c).unwrap(), h::cipher_settings(&c))
+    };
+
+    let r = h::optimize(&db, &opts()).unwrap();
+    assert!(r.replaced);
+    assert_eq!(r.before_sha256, before_sha);
+    assert!(
+        r.after_bytes < r.before_bytes,
+        "compaction drops the free pages"
+    );
+
+    let backup = r.backup.unwrap();
+    assert_eq!(
+        h::sha256_file(&backup).unwrap(),
+        before_sha,
+        "backup is the untouched original"
+    );
+    assert_eq!(h::salt(&db).unwrap(), before_salt);
+    assert!(h::sidecars(&db).is_empty(), "no -wal/-shm left behind");
+
+    let c = h::open_immutable(&db).unwrap();
+    assert_eq!(h::logical_digest(&c).unwrap(), digest);
+    assert_eq!(h::cipher_settings(&c), cipher);
+    let stats: Vec<String> = c
+        .prepare("SELECT idx FROM sqlite_stat1 WHERE idx IS NOT NULL ORDER BY idx")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        stats,
+        [
+            "content_file_rb_local_deleted",
+            "djmd_content_rb_local_deleted"
+        ],
+        "only flag indexes get statistics"
+    );
+    let stat4: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat4'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stat4, 0);
+
+    let plan = h::query_plan(
+        &c,
+        "SELECT Path FROM contentFile WHERE ContentID = '7' AND rb_local_deleted = 0",
+    )
+    .unwrap();
+    assert!(plan.contains("content_file__content_i_d"), "{plan}");
+    drop(c);
+
+    // A WAL-mode library stays WAL-mode.
+    let rw = h::open_rw(&db).unwrap();
+    let mode: String = rw
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn optimize_refuses_while_rekordbox_has_unfinished_writes() {
+    let (_tmp, db, _) = setup();
+    let sha = h::sha256_file(&db).unwrap();
+    fs::write(format!("{}-wal", db.display()), b"pending").unwrap();
+    let err = h::optimize(&db, &opts()).unwrap_err().to_string();
+    assert!(err.contains("-wal"), "{err}");
+    assert_eq!(h::sha256_file(&db).unwrap(), sha);
+    assert!(fs::read_dir(db.parent().unwrap()).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .contains("rekordbox-db-helper")));
+}
+
+#[test]
+fn dry_run_verifies_without_touching_the_library() {
+    let (_tmp, db, _) = setup();
+    let sha = h::sha256_file(&db).unwrap();
+    let r = h::optimize(
+        &db,
+        &h::Options {
+            dry_run: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(!r.replaced && r.backup.is_none());
+    assert_eq!(h::sha256_file(&db).unwrap(), sha);
+    let names: Vec<String> = fs::read_dir(db.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["master.db"]);
+}
+
+#[test]
+fn vacuum_profile_removes_statistics_and_restore_puts_the_original_back() {
+    let (_tmp, db, _) = setup();
+    let original = h::sha256_file(&db).unwrap();
+    let first = h::optimize(&db, &opts()).unwrap();
+    let r = h::optimize(
+        &db,
+        &h::Options {
+            profile: Some(h::Profile::VacuumOnly),
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.stat1_rows, -1, "no sqlite_stat1 table any more");
+
+    let sha = h::restore(&db, first.backup.as_ref().unwrap(), &opts()).unwrap();
+    assert_eq!(sha, original);
+    assert_eq!(h::sha256_file(&db).unwrap(), original);
+}
+
+#[test]
+fn restore_refuses_over_a_write_ahead_log_with_data() {
+    let (_tmp, db, _) = setup();
+    let r = h::optimize(&db, &opts()).unwrap();
+    let now = h::sha256_file(&db).unwrap();
+    fs::write(format!("{}-wal", db.display()), b"frames").unwrap();
+    assert!(h::restore(&db, r.backup.as_ref().unwrap(), &opts()).is_err());
+    assert_eq!(h::sha256_file(&db).unwrap(), now);
+}
+
+#[test]
+fn unselective_indexes_are_found_without_statistics() {
+    let (_tmp, db, _) = setup();
+    let c = h::open_immutable(&db).unwrap();
+    let names: Vec<String> = h::unselective_indexes(&c)
+        .unwrap()
+        .into_iter()
+        .map(|(_, i, ..)| i)
+        .collect();
+    assert!(names.contains(&"content_file_rb_local_deleted".to_string()));
+    assert!(!names.contains(&"content_file__content_i_d".to_string()));
+}
+
+#[test]
+fn locations_tell_present_cloud_missing_and_remapped_entries_apart() {
+    let (tmp, db, audio) = setup();
+    for i in (0..2000).step_by(4) {
+        fs::write(audio.join(format!("t{i}.mp3")), b"x").unwrap();
+    }
+    let moved = tmp.path().join("moved");
+    fs::create_dir_all(&moved).unwrap();
+    for i in (1..2000).step_by(4).take(10) {
+        fs::write(moved.join(format!("t{i}.mp3")), b"x").unwrap();
+    }
+    let remaps = vec![(
+        "q:/old drive/".to_string(),
+        format!("{}/", moved.to_string_lossy().replace('\\', "/")),
+    )];
+    let rows = h::locations(&db, &remaps).unwrap();
+    let count = |want: fn(&h::Location) -> bool| rows.iter().filter(|r| want(&r.4)).count();
+    assert_eq!(count(|l| *l == h::Location::Present), 500);
+    assert_eq!(count(|l| *l == h::Location::Cloud), 500);
+    assert_eq!(count(|l| matches!(l, h::Location::FoundAt(_))), 10);
+    assert_eq!(count(|l| *l == h::Location::Missing), 990);
+}
+
+#[test]
+fn pagemap_attributes_procmon_reads_to_tables_and_indexes() {
+    let (_tmp, db, _) = setup();
+    let c = h::open_immutable(&db).unwrap();
+    let (page, name): (i64, String) = c
+        .query_row(
+            "SELECT pageno, name FROM dbstat WHERE name = 'content_file_rb_local_deleted' LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    drop(c);
+    let off = (page as u64 - 1) * 4096;
+    let trace = format!(
+        "\u{feff}\"Time of Day\",\"Process Name\",\"PID\",\"Operation\",\"Path\",\"Result\",\"Detail\"\n\
+         \"18:01:02.1\",\"rekordbox.exe\",\"42\",\"ReadFile\",\"C:\\Users\\x\\AppData\\Roaming\\Pioneer\\rekordbox\\master.db\",\"SUCCESS\",\"Offset: {}, Length: 4,096, Priority: Normal\"\n\
+         \"18:01:02.2\",\"rekordbox.exe\",\"42\",\"ReadFile\",\"C:\\Users\\x\\AppData\\Roaming\\Pioneer\\rekordbox\\master.db-wal\",\"SUCCESS\",\"Offset: 32, Length: 4,120\"\n\
+         \"18:01:02.3\",\"rekordbox.exe\",\"42\",\"WriteFile\",\"C:\\Users\\x\\AppData\\Roaming\\Pioneer\\rekordbox\\master.db\",\"SUCCESS\",\"Offset: 0, Length: 4,096\"\n",
+        group(off)
+    );
+    let pm = h::pagemap(&db, &trace).unwrap();
+    assert_eq!((pm.main_reads, pm.wal_reads), (1, 1));
+    assert_eq!(pm.objects, vec![(name, 1)]);
+}
+
+/// `1234567` -> `1,234,567`, as Process Monitor writes offsets.
+fn group(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[test]
+fn queries_file_and_csv_helpers_parse_what_they_write() {
+    let q = h::parse_queries("-- one\nSELECT 1;\n-- two\nSELECT\n  2;\n");
+    assert_eq!(
+        q,
+        vec![
+            ("one".into(), "SELECT 1".into()),
+            ("two".into(), "SELECT\n  2".into())
+        ]
+    );
+    assert_eq!(
+        h::csv_fields(r#""a, b","c ""q""",d"#),
+        ["a, b", "c \"q\"", "d"]
+    );
+    assert_eq!(
+        h::offset_length("Offset: 1,234, Length: 4.096"),
+        Some((1234, 4096))
+    );
+    assert_eq!(
+        h::remap(
+            "D:/MAX/x.mp3",
+            &[("d:/".into(), "C:/Users/u/Music/".into())]
+        )
+        .as_deref(),
+        Some("C:/Users/u/Music/MAX/x.mp3")
+    );
+    assert_eq!(h::stamp().len(), 15);
+}
