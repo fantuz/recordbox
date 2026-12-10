@@ -1,5 +1,5 @@
 //! Optional playlist inspection on closed USB catalog copies.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -123,14 +123,18 @@ fn read_output(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn read_copy(dir: &Path, python: &Path, one: Option<i64>, classic: Option<i64>) -> Result<Report> {
+fn read_copy<T: serde::de::DeserializeOwned>(
+    dir: &Path,
+    python: &Path,
+    args: impl IntoIterator<Item = String>,
+) -> Result<T> {
     let stdout = dir.join("report.json");
     let stderr = dir.join("reader.log");
     let mut command = Command::new(python);
     command
         .args(["-I", "-X", "utf8", "-c", HELPER])
         .arg(dir)
-        .args([one, classic].map(|id| id.map(|v| v.to_string()).unwrap_or_else(|| "-".into())))
+        .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(File::create(&stdout)?)
@@ -203,7 +207,8 @@ fn inspect(root: &Path, one: Option<i64>, classic_id: Option<i64>) -> Result<Rep
         crate::export::inspect_onelibrary_files(&root)? == files,
         "USB catalog layout changed while taking the snapshot"
     );
-    let report = read_copy(temp.path(), &python, one, classic_id)?;
+    let args = [one, classic_id].map(|id| id.map(|v| v.to_string()).unwrap_or_else(|| "-".into()));
+    let report = read_copy(temp.path(), &python, args)?;
     for ((source, _), original) in sources.iter().zip(stamps) {
         ensure!(
             stream(source, std::io::sink())? == original,
@@ -215,6 +220,56 @@ fn inspect(root: &Path, one: Option<i64>, classic_id: Option<i64>) -> Result<Rep
         "USB catalog layout changed during inspection"
     );
     Ok(report)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UsbPayload {
+    pub(crate) tracks: Vec<UsbTrack>,
+    pub(crate) orphan_cues: usize,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UsbTrack {
+    pub(crate) path: String,
+    pub(crate) cues: usize,
+    pub(crate) unknown_cues: usize,
+}
+
+/// Reuse the installed, opt-in 0.3.1 reader only. No runtime installation,
+/// network lookup, or open of the original catalog by the interpreter.
+pub(crate) fn usb_payload_if_configured(root: &Path) -> Result<Option<UsbPayload>> {
+    let python = match interpreter() {
+        Ok(python) => python,
+        Err(error) if std::env::var_os("RECORDBOX_ONELIBRARY_PYTHON").is_some() => {
+            return Err(error);
+        }
+        Err(_) => return Ok(None),
+    };
+    let root = std::path::absolute(root)?;
+    let file = crate::export::inspect_onelibrary_files(&root)?.0;
+    let temp = snapshot_dir(&root)?;
+    let stamp = stream(
+        &file,
+        File::create_new(temp.path().join("exportLibrary.db"))?,
+    )?;
+    ensure!(
+        crate::export::inspect_onelibrary_files(&root)?.0 == file,
+        "OneLibrary layout changed during inspection"
+    );
+    let report: UsbPayload = read_copy(temp.path(), &python, ["--usb-readiness".into()])?;
+    ensure!(
+        report.tracks.len() <= 50_000,
+        "OneLibrary track count exceeds the read limit"
+    );
+    ensure!(
+        crate::export::inspect_onelibrary_files(&root)?.0 == file,
+        "OneLibrary layout changed during inspection"
+    );
+    ensure!(
+        stream(&file, std::io::sink())? == stamp,
+        "Source catalog changed during inspection. Close Rekordbox and retry."
+    );
+    Ok(Some(report))
 }
 
 pub fn cli(mut args: impl Iterator<Item = OsString>) -> Result<()> {

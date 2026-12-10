@@ -1,6 +1,6 @@
 use crate::{app::App, midi, midi_csv::TrialProfile};
 use eframe::egui;
-use std::{path::PathBuf, sync::mpsc};
+use std::{path::PathBuf, sync::{mpsc, Arc}, sync::atomic::Ordering::Relaxed, time::{Duration, Instant}};
 
 type Inventory = Result<Vec<midi::setup::FolderEntry>, String>;
 
@@ -11,9 +11,14 @@ pub(super) struct State {
     choice_error: Option<String>,
     pending: Option<mpsc::Receiver<Inventory>>,
     result: Option<Inventory>,
+    checked: Option<Arc<midi::Device>>,
 }
 
 impl State {
+    fn stop_check(&mut self) {
+        if let Some(device) = self.checked.take() { device.stop_input_check(); }
+    }
+
     fn scan(&mut self, path: Option<PathBuf>, ctx: &egui::Context) {
         self.requested = path.clone();
         self.pending = None;
@@ -33,9 +38,67 @@ impl State {
     }
 }
 
+impl Drop for State {
+    fn drop(&mut self) {
+        self.stop_check();
+    }
+}
+
+fn check_status(mapped: bool, observed: bool) -> &'static str {
+    match (mapped, observed) {
+        (_, true) => "Seen",
+        (true, false) => "Not seen",
+        (false, false) => "Not mapped",
+    }
+}
+
+fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
+    let report = dev.input_check_report();
+    let remaining = report.remaining(Instant::now());
+    let connected = dev.alive.load(Relaxed);
+    ui.strong(format!("Input check · {}", dev.name));
+    if !connected {
+        ui.label("Input disconnected. Reconnect, then check the new connection.");
+    } else if remaining.is_zero() {
+        ui.label("Check ended. “Not seen” does not mean unsupported.");
+    } else {
+        ui.label(format!("{} s left. Press Play and Cue; turn both ways; touch and lift off.", remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)));
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+    }
+    ui.label(format!("Input packets seen: {}", report.packets));
+    if !report.decks.iter().any(|d| d.any_mapped()) {
+        ui.label("The selected mapping has no supported deck transport or jog rows to check.");
+        return;
+    }
+    for (index, d) in report.decks.into_iter().enumerate().filter(|(_, d)| d.any_mapped()) {
+        ui.label(format!("Deck {}", index + 1));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Play: {}", check_status(d.play_mapped, d.play)));
+            ui.label(format!("Cue: {}", check_status(d.cue_mapped, d.cue)));
+            let mut show_rotation = |label: &str, motion: midi::input_check::RotationCheck| {
+                ui.label(format!("{label} +: {}", check_status(motion.mapped, motion.positive)));
+                ui.label(format!("{label} −: {}", check_status(motion.mapped, motion.negative)));
+            };
+            match (d.rim.mapped, d.platter.mapped) {
+                (true, true) => {
+                    show_rotation("Rim", d.rim);
+                    show_rotation("Platter", d.platter);
+                }
+                (true, false) => show_rotation("Jog", d.rim),
+                _ => show_rotation("Jog", d.platter),
+            }
+            ui.label(format!("Touch: {}", check_status(d.touch_mapped, d.touch)));
+            ui.label(format!("Release: {}", check_status(d.touch_mapped, d.release)));
+        });
+    }
+}
+
 pub(super) fn window(app: &mut App, ctx: &egui::Context) {
+    #[cfg(test)]
+    let positions = &mut app.midi.win.at;
     let state = &mut app.midi.win.setup;
     if !state.open {
+        state.stop_check();
         return;
     }
     let prefs = &mut app.prefs.midi;
@@ -120,16 +183,36 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                     hub.retry_midi_ports();
                 }
                 let devices = hub.devices.lock().clone();
+                if !devices.is_empty() {
+                    ui.label("Input checks listen without editing mappings or sending test messages. The controls still operate normally; use a stopped or empty setup.");
+                }
                 if devices.is_empty() { ui.label("No MIDI controllers connected."); }
                 for dev in devices {
                     ui.label(&dev.name);
                     ui.label(dev.mapping_summary());
                     if dev.needs_auth { ui.label("The native application uses a hardware handshake. Consult the controller manual for generic MIDI operation."); }
+                    let button = ui.push_id(Arc::as_ptr(&dev), |ui| ui.button("Check this input")).inner;
+                    #[cfg(test)]
+                    positions.insert(format!("check_input:{}", dev.name), button.rect.center());
+                    if button.clicked() {
+                        state.stop_check();
+                        dev.start_input_check();
+                        state.checked = Some(dev);
+                    }
+                }
+                if let Some(dev) = state.checked.clone() {
+                    ui.separator();
+                    show_check(ui, &dev);
+                    let remaining = dev.input_check_report().remaining(Instant::now());
+                    if dev.alive.load(Relaxed) && !remaining.is_zero() && ui.button("Stop check").clicked() {
+                        dev.stop_input_check();
+                    }
                 }
                 for name in &app.midi.paused_inputs { ui.label(format!("{name} · paused because multiple inputs share this name")); }
             } else { ui.label("MIDI input is inactive."); }
         });
     state.open = open;
+    if !open { state.stop_check(); }
     if changed {
         if let Some(hub) = &app.midi.hub {
             hub.set_auto_setup(&app.prefs.midi);

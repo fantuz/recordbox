@@ -58,7 +58,7 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
 
     // New session with one primary port. Only the OS connection is simulated.
     app.midi.win = Default::default();
-    let factory = b"@file,1,Setup test controller\r\nQuantize,Quantize,Button,,9012,,,,,,,,,,\r\n";
+    let factory = b"@file,1,Setup test controller\r\nQuantize,Quantize,Button,,9012,,,,,,,,,,\r\nPlayPause,,Button,,9000,,,,,,,,,,\r\nCue,,Button,,9001,,,,,,,,,,\r\nJogScratch,,JogRotate,,B006,,,,,,,,JogSignedSplit=100;,\r\nJogTouch,,JogTouch,,9006,,,,,,,,,\r\n";
     let dev = Device::mapped(NAME, "primary port".into(), MidiMap::load(NAME, Some(factory), None).unwrap(), true, None);
     hub.devices.lock().push(dev.clone());
     hub.tx.send(UiEvent::Ports { removed: vec![], paused: vec![] }).unwrap();
@@ -66,7 +66,8 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     draw(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, "MIDI");
     assert!(app.midi.win.open && app.midi.win.device == NAME);
-    click(&ctx, &mut app, "row:0");
+    let row = app.midi.win.rows[0].iter().position(|row| row.name == "Quantize").unwrap();
+    click(&ctx, &mut app, &format!("row:{row}"));
     click(&ctx, &mut app, "LEARN");
     assert!(app.midi.win.learn);
     let prior = app.prefs.quantize;
@@ -90,5 +91,22 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     assert!(!app.midi.win.open);
     click(&ctx, &mut app, "MIDI");
     assert!(app.midi.win.open && !app.midi.win.learn);
-    assert_eq!(app.midi.win.rows[0][0].input, Some(0x9035));
+    assert!(app.midi.win.rows[0].iter().any(|row| row.name == "Quantize" && row.input == Some(0x9035)));
+
+    // Exercise the actual Controller Setup button, active-port input worker, and
+    // mapping with the just-saved user overlay. The check never persists settings.
+    click(&ctx, &mut app, "auto_setup");
+    click(&ctx, &mut app, &format!("check_input:{NAME}"));
+    for bytes in [[0x90, 0, 127], [0x90, 1, 127], [0x90, 6, 127],
+                  [0xb0, 6, 99], [0xb0, 6, 100], [0x80, 6, 64]] {
+        receive(bytes);
+    }
+    let report = dev.input_check_report();
+    let d = report.decks[0];
+    assert_eq!(report.packets, 6);
+    assert!(d.play && d.cue && d.platter.positive && d.platter.negative && d.touch && d.release);
+    let frame = draw(&ctx, &mut app, vec![]);
+    assert!(frame.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text() == "Jog −: Seen")));
+    assert_eq!(std::fs::read(hub.user_file(NAME)).unwrap(), saved);
 }

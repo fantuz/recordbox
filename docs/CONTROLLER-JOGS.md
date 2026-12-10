@@ -49,6 +49,50 @@ centre)** or **Seek (signed 7-bit)** in the same Jog Wheel menu on an
 unassigned control. That uses Recordbox's jog-search action. It is an
 alternative mapping for the wheel, not a second simultaneous assignment.
 
+### Check the connected input
+
+In **PERFORMANCE → MIDI → Controller setup**, find the connected input and
+choose **Check this input**. In the 45-second window, press Play and Cue,
+turn each wheel both ways and, where available, touch and release the top.
+Recordbox reports the mapped deck and decoded jog signs, not an audio or
+physical latency measurement. “Not seen” means no matching control was
+observed; “Not mapped” means the effective mapping had no such binding.
+The check does not reopen ports, send test messages, save a capture or
+change assignments. Normal controls still work, so use an empty or stopped
+setup, not a live set. Audio routing, LEDs and DVS need separate verification.
+
+The existing Hercules **DJControl Inpulse 500** profile has separate rim and
+touch-sensitive platter rotation on both decks. The check reports their
+signs separately. Turn the outside rim without touching the top, then
+touch and turn the top and lift off. Only the normal rim/platter CCs and
+Note touch are qualified by replay; alternate touch and Shift messages do
+not count as a pass.
+
+### Denon MC7000
+
+The bundled MC7000 map keeps its existing transport, mixer and Play/Cue
+feedback and adds normal jog rotation, platter touch and the VINYL button
+on all four deck channels. The primary MIDI port must match the exact
+model. A user map can override the bundled bindings. In a four-deck
+PERFORMANCE layout, repeat the check after switching the controller sides
+to decks 3 and 4. Then load disposable tracks and separately check bend
+without touch, scratch with touch and release/disconnect behavior.
+
+[Mixxx's pinned XML](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Denon-MC7000.midi.xml)
+supplies the four per-deck note and CC addresses.
+[Its matching script](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Denon-MC7000-scripts.js)
+uses 894 ticks per turn and treats bytes 100–127 as reverse
+(`JogSignedSplit=100`), rather than the standard signed cutoff of 64.
+Recordbox reuses its own audio transport and does not load the Mixxx
+script. The MC4000 mapping and calibration are unchanged.
+
+This does not add Mixxx's shifted search, jog-ring or Vinyl LED behavior,
+or qualify USB audio, ASIO or DVS. Denon documents MC7000 DVS for **Serato**
+separately from MIDI; that is not a Recordbox compatibility claim.
+See the [Denon MC7000 Download and User Guide index](https://www.denondj.com/downloads)
+and [Denon's MC7000 product details](https://www.denondj.com/professional-dj-controller-for-serato-mc7000xus.html).
+The checks here replay MIDI; firmware and physical response remain unverified.
+
 ### Original Hercules DJ Console Rmx
 
 The [Hercules MIDI chart](https://ts.hercules.com/download/sound/manuals/Rmx/01_DJ%20Console%20Rmx_eng.pdf#page=25)
@@ -110,7 +154,7 @@ compatible.
 | Backend | Scope | Evidence and remaining check |
 | --- | --- | --- |
 | MIDI, AlphaTheta/Pioneer | DDJ-SB2 normal platter, rim, and touch added to its built-in profile. Existing factory and hand-authored mappings (including OPUS-QUAD) remain separate. | Replay tests for the added rows; check both sides and vinyl modes on hardware. |
-| MIDI, other vendors | Denon MC4000, Hercules DJControl Inpulse 500, Roland DJ-505 and Numark Mixtrack Platinum FX get normal jog rotation and touch rows. The Inpulse 500 maps its separate rim/platter rotation and the Note touch from the pinned Mixxx map; alternate CC touch and Shift modes are not enabled. Other controllers can use Learn if they expose suitable MIDI. | Replay tests; physical speed, deck switches, and Shift behavior still need device testing. |
+| MIDI, other vendors | Denon MC4000/MC7000, Hercules DJControl Inpulse 500, Roland DJ-505 and Numark Mixtrack Platinum FX get normal jog rotation and touch rows. The Inpulse 500 maps its separate rim/platter rotation and the Note touch from the pinned Mixxx map; alternate CC touch and Shift modes are not enabled. Other controllers can use Learn if they expose suitable MIDI. | Replay tests; physical speed, deck switches, and Shift behavior still need device testing. |
 | USB HID | Existing original Hercules DJ Console Rmx direct input supports jog bend via the same deck engine, without a MIDI port. Its fixed layout has no platter-touch binding. | Synthetic reports check both wheel counters, wraparound and idle release. Other HID models require their own report layouts and hardware validation. |
 | Direct USB / WinUSB | The existing first-generation Traktor Kontrol X1 backend illustrates the driver path, not a platter: the X1 has encoders but no jog wheels. | [X1 driver instructions](studies/TRAKTOR-KONTROL-X1.md). No generic WinUSB jog decoder is provided. |
 

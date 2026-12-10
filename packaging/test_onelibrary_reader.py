@@ -16,6 +16,32 @@ spec.loader.exec_module(reader)
 
 
 class OneLibraryReaderTests(unittest.TestCase):
+    def test_usb_payload_distinguishes_empty_known_and_unknown_cues(self):
+        one = SimpleNamespace(
+            get_properties=lambda: [SimpleNamespace(db_version=1000)],
+            get_contents=lambda: [
+                SimpleNamespace(id=1, path="/Contents/Café.mp3"),
+                SimpleNamespace(id=2, path="/Contents/empty.mp3"),
+                SimpleNamespace(id=3, path="/Contents/unknown.mp3"),
+            ],
+            get_cues=lambda: [
+                SimpleNamespace(content_id=1, kind=0, in_usec=0, in150_frame_per_sec=None),
+                SimpleNamespace(content_id=1, kind=3, in_usec=None, in150_frame_per_sec=20),
+                SimpleNamespace(content_id=3, kind=None, in_usec=4, in150_frame_per_sec=None),
+                SimpleNamespace(content_id=42, kind=0, in_usec=0, in150_frame_per_sec=None),
+            ],
+        )
+        rbox = SimpleNamespace(OneLibrary=SimpleNamespace(from_path=lambda path: one))
+        with patch.dict(sys.modules, rbox=rbox):
+            self.assertEqual(reader.read_payload(Path("private")), {
+                "tracks": [
+                    {"path": "/Contents/Café.mp3", "cues": 2, "unknown_cues": 0},
+                    {"path": "/Contents/empty.mp3", "cues": 0, "unknown_cues": 0},
+                    {"path": "/Contents/unknown.mp3", "cues": 0, "unknown_cues": 1},
+                ],
+                "orphan_cues": 1,
+            })
+
     def test_unqualified_version_declines_before_querying_playlists(self):
         for properties in ([], [SimpleNamespace(db_version=1001)],
                            [SimpleNamespace(db_version=1000), SimpleNamespace(db_version=999)]):

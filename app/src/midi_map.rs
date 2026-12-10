@@ -613,6 +613,8 @@ impl MidiMap {
                     // Known physical wheel, even if an older user row was
                     // labelled "40h centre" on a different MIDI channel.
                     signed_steps()?
+                } else if o.jog_signed_split != 0 {
+                    i32::from(b) - if b >= o.jog_signed_split { 128 } else { 0 }
                 } else if o.jog_signed {
                     i32::from(b & 0x3f) - i32::from(b & 0x40)
                 } else {
@@ -1212,6 +1214,8 @@ pub fn jog_counts(device: &str) -> f64 {
         Some(crate::midi_csv::TrialProfile::Inpulse200) => return 248.0,
         // Start with Mixxx's scratch calibration until the physical platter is measured.
         Some(crate::midi_csv::TrialProfile::MixtrackProFx) => return 1024.0,
+        // The pinned Mixxx MC7000 mapping uses 894 ticks per physical revolution.
+        Some(profile) if profile.model() == "MC7000" => return 894.0,
         _ => {}
     }
     let d = device.to_ascii_uppercase();
@@ -2481,6 +2485,7 @@ mod tests {
         for (port, decks, jog, touch, positive, negative, counts) in [
             ("DDJ-SB2", 4, 0x22, 0x36, 65, 63, 720.0),
             ("Denon MC4000", 2, 6, 6, 1, 127, 605.0),
+            ("Denon MC7000", 4, 6, 6, 1, 127, 894.0),
             ("Numark Mixtrack Platinum FX", 4, 6, 6, 1, 127, 1024.0),
             ("Roland DJ-505", 4, 6, 6, 65, 63, 512.0),
         ] {
@@ -2502,6 +2507,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mc7000_replays_mixxx_signed_boundary_touch_vinyl_and_feedback_per_deck() {
+        let name = "Denon MC7000";
+        let profile = crate::midi_csv::trial_profile(name).unwrap();
+        let mut map = MidiMap::load(name, Some(profile.csv()), None).unwrap();
+        assert_eq!(map.rejected, 0);
+        for ch in 0..4 {
+            for (wire, delta) in [(0, 0), (64, 64), (99, 99), (100, -28), (127, -1)] {
+                let event = map.handle(&[0xb0 + ch, 6, wire], 42.).unwrap();
+                assert_eq!((event.deck, event.val), (ch + 1, Val::Jog { delta, t_ms: 42. }));
+            }
+            assert!(map.handle(&[0xb0 + ch, 6, 128], 42.).is_none());
+            for (value, expected) in [(127, true), (64, false), (0, false)] {
+                let event = map.handle(&[0x90 + ch, 6, value], 42.).unwrap();
+                assert_eq!((event.deck, event.val), (ch + 1, Val::On(expected, value)));
+            }
+            let event = map.handle(&[0x90 + ch, 7, 127], 42.).unwrap();
+            assert_eq!(event.deck, ch + 1);
+            assert_eq!(map.input_at(u16::from_be_bytes([0x90 + ch, 7])).unwrap().name, "Vinyl");
+            for (note, name) in [(0, "PlayPause"), (1, "Cue")] {
+                let rows = map.outputs_at(u16::from_be_bytes([0x90 + ch, note]));
+                assert_eq!(rows.len(), 1);
+                assert_eq!((rows[0].deck, rows[0].name.as_str()), (ch + 1, name));
+                assert_eq!(map.led_message(&rows[0], 127), [0x90 + ch, note, 127]);
+            }
+        }
+        assert!(map.handle(&[0xb4, 6, 1], 42.).is_none());
+        assert!(map.handle(&[0x94, 6, 127], 42.).is_none());
+        assert!(map.outputs_at(0x9006).is_empty()); // No platter LED guesses.
+        assert!(map.outputs_at(0x9007).is_empty()); // Vinyl's device-specific LED is not mapped.
+        assert_eq!(jog_counts("MC700000"), 2048.0);
     }
 
     #[test]

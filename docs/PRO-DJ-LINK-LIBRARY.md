@@ -104,15 +104,30 @@ Right-click a drive under **Devices**, or open its **Sync Manager**, and choose
 needing to select it again. To check an unlisted local copy, use the same
 command in **Preferences → DJ System → Others → PRO DJ LINK tools** and select
 the export root. The standalone helper works on Windows, Linux and macOS. It checks classic
-track and playlist references and can optionally validate analysis framing.
-OneLibrary is reported by filename only; its contents are not inspected. The
-check does not alter or share your export and does not qualify playback on a
-particular player or firmware. Homebrew source installs without the companion
-do not provide this check.
+track and playlist references and validates analysis framing. Recordbox reports
+the supported cue sections it can read in track-matched classic analysis files.
+Missing, unreadable and not-checked sidecars are not counted as tracks without
+cues.
 
-**Copy Summary** copies only the format, check status and counts. **Save JSON…**
-writes the full report to a new file you choose and never replaces an existing
-file. Review the full report before sharing it; findings may include
+The report lists the exact deck models and required catalog formats from
+[AlphaTheta's USB compatibility table](https://alphatheta.com/en/information/important-notice-rekordbox-ver-7-3-0-automatically-sync-the-libraries-on-your-usb-storage-devices/).
+The CDJ-3000 uses classic Device Library; the CDJ-3000X uses OneLibrary. The
+two catalogs on a mixed drive may describe different tracks or cues. A model
+not listed is unassessed, not declared incompatible. A format match does not
+check the drive's filesystem, firmware, codec support, or actual playback.
+
+OneLibrary detection alone does not check the catalog. If your
+[optional pinned OneLibrary reader](USB-COMPATIBILITY.md#inspect-onelibrary-playlists)
+is already installed, the checker also counts readable nonempty audio files
+and tracks with readable cue rows for that catalog on a closed snapshot. It
+does not use classic results as a substitute, match the two catalogs, or
+verify how the deck renders a cue. The check does not alter or share the
+export. Homebrew source installs without the companion do not provide it.
+
+**Copy Summary** copies only formats, model names, status and counts. **Save
+JSON…** keeps the helper's versioned fields and adds deck compatibility and
+file evidence. The report goes to a new file you choose and never replaces an
+existing file. Review it before sharing; helper findings may include
 export-relative track paths.
 They are built from a pinned revision of the [project fork](https://github.com/fantuz/prolink),
 with the original upstream credited. Their directories include GPLv3 text, exact buildable source, vendored dependencies,

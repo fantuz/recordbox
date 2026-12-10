@@ -426,14 +426,65 @@ pub fn page_pending(ui: &mut Ui, name: &'static str) {
 
 // ------------------------------------------------------------------ DVS
 
-/// Preferences > DVS as rekordbox shows it with no DVS audio interface connected: the
-/// function switch, and the four items greyed.
+/// A WAV check lives only in this UI session. The worker owns file I/O; there is
+/// no audio-device access, file path in the report or persisted calibration.
+fn dvs_recording_check(ui: &mut Ui) {
+    use std::sync::{Arc, OnceLock};
+    type Check = Arc<OnceLock<Result<String, String>>>;
+    let id = egui::Id::new("dvs_recording_check");
+    let mut pending = ui.ctx().data(|d| d.get_temp::<Check>(id));
+    ui.label("Check a stereo control vinyl or control CD recording. Live timecode cannot control Recordbox decks yet.");
+    let running = pending.as_ref().is_some_and(|job| job.get().is_none());
+    ui.horizontal_wrapped(|ui| {
+        if ui.add_enabled(!running, egui::Button::new("Check DVS recording…")).clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Choose a 16-bit stereo PCM WAV recording")
+                .add_filter("PCM WAV", &["wav"])
+                .pick_file()
+            {
+                let next: Check = Arc::new(OnceLock::new());
+                let state = next.clone();
+                let ctx = ui.ctx().clone();
+                if let Err(err) = std::thread::Builder::new().name("dvs-check".into()).spawn(move || {
+                    let report = crate::dvs_check::inspect(&path).map_err(|err| err.to_string());
+                    let _ = state.set(report);
+                    ctx.request_repaint();
+                }) {
+                    let _ = next.set(Err(format!("Could not start the input check: {err}")));
+                }
+                pending = Some(next);
+            }
+        }
+        if running {
+            ui.spinner();
+            ui.label("Checking recording…");
+        } else if pending.as_ref().is_some_and(|job| job.get().is_some())
+            && ui.button("Clear result").clicked()
+        {
+            pending = None;
+        }
+    });
+    if let Some(job) = &pending {
+        match job.get() {
+            Some(Ok(text)) => { ui.label(text.as_str()); }
+            Some(Err(err)) => { ui.label(format!("DVS input check failed: {err}")); }
+            None => {}
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(id, job.clone()));
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<Check>(id));
+    }
+}
+
+/// Live DVS controls remain disabled. The recording check only inspects a WAV.
 pub fn page_dvs(app: &mut App, ui: &mut Ui) {
+    dvs_recording_check(ui);
     let mut changed = false;
     let p = &mut app.prefs;
-    let why = "recordbox has no DVS (control vinyl / control CD) input.";
+    let why = "Live DVS input and deck control are not available. Use the recording check above to inspect the signal.";
     changed |= item_bare(ui, "DVSFunction", 39.0, |it| {
-        it.hint(format!("{why} {STORED}"));
+        it.en = false;
+        it.hint(why);
         it.pill(20.0, 20.0, &mut p.rb.dvs_enable, "Enable DVS Function");
         it.changed
     });
