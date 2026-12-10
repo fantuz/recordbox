@@ -225,6 +225,11 @@ mod tests {
 
     #[test]
     fn tensor_gemm_matches_reference_on_apple10() -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if !crate::stems::backend::metal_runtime_available() {
+            eprintln!("Metal tensor hardware check skipped: macOS 15 or newer is required by this build");
+            return Ok(());
+        }
         let Ok(Device::Metal(dev)) = Device::new_metal(0) else {
             eprintln!("Metal tensor hardware check skipped: no Metal device on this runner");
             return Ok(());
