@@ -792,7 +792,7 @@ fn apply<T>(
     backup_root: &Path,
     under_lock: impl FnOnce(&Connection) -> Result<(T, Vec<FileChange>)>,
 ) -> Result<(T, PathBuf)> {
-    let (result, directory) = apply_with_policy(source_dir, backup_root, RecoveryCopy::Keep, under_lock)?;
+    let (result, directory, _) = apply_with_policy(source_dir, backup_root, RecoveryCopy::Keep, under_lock)?;
     Ok((result, directory.backup.context("missing requested recovery backup")?))
 }
 
@@ -808,7 +808,7 @@ pub(super) fn apply_with_policy<T>(
     backup_root: &Path,
     policy: RecoveryCopy,
     under_lock: impl FnOnce(&Connection) -> Result<(T, Vec<FileChange>)>,
-) -> Result<(T, RecoveryFiles)> {
+) -> Result<(T, RecoveryFiles, std::time::Duration)> {
     let source = source_dir.canonicalize()?;
     let _guard = operation_lock(&source, false)?;
     let identity = native_id(&source.join("master.db"))?;
@@ -844,8 +844,8 @@ pub(super) fn apply_with_policy<T>(
         let (result, grids) = under_lock(&tx)?;
         ensure!(grids.is_empty(), "a native analysis-file edit requires a recovery journal");
         verify_before_commit()?;
-        tx.commit().context("committing the native database transaction")?;
-        return Ok((result, RecoveryFiles::default()));
+        let elapsed = timed_commit(tx).context("committing the native database transaction")?;
+        return Ok((result, RecoveryFiles::default(), elapsed));
     }
 
     let root = backup_parent(&source, backup_root)?;
@@ -888,18 +888,18 @@ pub(super) fn apply_with_policy<T>(
     // yields its committed, pre-edit state, including the original WAL records.
     if grids.is_empty() {
         if policy == RecoveryCopy::TemporaryForGrids {
-            tx.commit().context("committing the native database transaction")?;
-            return Ok((result, RecoveryFiles::default()));
+            let elapsed = timed_commit(tx).context("committing the native database transaction")?;
+            return Ok((result, RecoveryFiles::default(), elapsed));
         }
         let directory = backup.keep();
         sync_directory(&root)?;
-        tx.commit().with_context(|| {
+        let elapsed = timed_commit(tx).with_context(|| {
             format!(
                 "database commit failed; verified recovery copy: {}",
                 directory.display()
             )
         })?;
-        return Ok((result, RecoveryFiles { backup: Some(directory), remaining_staging: None }));
+        return Ok((result, RecoveryFiles { backup: Some(directory), remaining_staging: None }, elapsed));
     }
 
     let journal = stage_grids(&source, backup.path(), &tx, grids, locked_before)?;
@@ -917,7 +917,7 @@ pub(super) fn apply_with_policy<T>(
     // Once the marker might be visible, even an fsync error must preserve its recovery set.
     let directory = backup.keep();
     save_new(&source.join(MARKER), &serde_json::to_vec(&intent)?)?;
-    let commit = || -> Result<()> {
+    let commit = || -> Result<std::time::Duration> {
         ensure_apps_closed()?;
         ensure!(
             native_id(&source.join("master.db"))? == identity,
@@ -929,17 +929,24 @@ pub(super) fn apply_with_policy<T>(
             native_id(&source.join("master.db"))? == identity,
             "native library file changed before commit"
         );
-        tx.commit()?;
+        let elapsed = timed_commit(tx)?;
         fs::remove_file(source.join(MARKER))?;
-        sync_directory(&source)
+        sync_directory(&source)?;
+        Ok(elapsed)
     };
-    commit().with_context(|| {
+    let elapsed = commit().with_context(|| {
         format!(
             "Recover interrupted write-back before continuing. Recovery files: {}",
             directory.display()
         )
     })?;
-    Ok((result, finish_recovery_directory(directory, &journal)))
+    Ok((result, finish_recovery_directory(directory, &journal), elapsed))
+}
+
+fn timed_commit(tx: rusqlite::Transaction<'_>) -> rusqlite::Result<std::time::Duration> {
+    let started = std::time::Instant::now();
+    tx.commit()?;
+    Ok(started.elapsed())
 }
 
 /// A successful transaction may retire only its own recognized staging files. Never
@@ -1272,7 +1279,7 @@ mod tests {
     #[test]
     fn optional_grid_backup_retires_only_its_own_files_after_success_or_recovery() -> Result<()> {
         let f = Fixture::new()?;
-        let (_, retained) = apply_with_policy(&f.source, &f.backups, RecoveryCopy::TemporaryForGrids, |db| {
+        let (_, retained, _) = apply_with_policy(&f.source, &f.backups, RecoveryCopy::TemporaryForGrids, |db| {
             db.execute("UPDATE djmdContent SET Rating=5", [])?;
             Ok(((), vec![f.change()]))
         })?;

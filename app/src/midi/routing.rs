@@ -124,7 +124,7 @@ pub(super) fn momentary(act: Act) -> bool {
             | Act::Keyboard(keyboard::Action::Pad(_))
             | Act::Search(_)
             | Act::PitchBend(_)
-            | Act::SamplerPad(..)
+            | Act::SamplerPad(..) | Act::SequenceSamplerPad(_)
             | Act::FxReleaseOn(_)
             | Act::DrumRelease
             | Act::DrumBeat(_)
@@ -146,6 +146,8 @@ struct Held {
 pub(super) struct Routing {
     pub(super) performance: bool,
     held: Vec<Held>,
+    // A note-off (including disconnect) belongs to the bank its note-on started.
+    sequence_banks: [Option<usize>; crate::sampler::PADS],
     jog_owner: [Option<Arc<Device>>; 4],
     // Received entry on the physical connection that last moved each deck's tempo.
     pub(super) tempo_sources: [Option<(std::sync::Weak<Device>, usize)>; 4],
@@ -155,6 +157,27 @@ pub(super) struct Routing {
 }
 
 impl Routing {
+    pub(super) fn sequence_sample_edge(
+        &mut self, engine: Option<&mut crate::sampler::Engine>, pad: usize,
+        bank: Option<usize>, val: Val,
+    ) -> bool {
+        let (Some(held), Val::On(on, _)) = (self.sequence_banks.get_mut(pad), val) else { return false };
+        if on {
+            let (Some(engine), Some(bank)) = (engine, bank) else { return false };
+            if engine.clip(pad, bank).is_none() { return false; }
+            *held = Some(bank);
+            // A sequencer note is always playback, never a sampler MUTE/ERASE editor gesture.
+            // Use the sampler's native timing and gate/one-shot behavior.
+            engine.launch(pad, bank, 1.0);
+            true
+        } else if let (Some(engine), Some(original)) = (engine, held.take()) {
+            engine.stop(pad, original, false);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn jog_held(&self, deck: u8) -> bool {
         self.held.iter().any(|h| h.event.deck == deck && registry().get(h.event.tag).is_some_and(|f| f.act == Act::JogTouch))
     }
@@ -582,6 +605,91 @@ mod tests {
             val: Val::On(down, if down { 127 } else { 0 }),
         };
         h.dispatch(&mut h.routing.lock(), d, ev);
+    }
+
+    #[test]
+    fn sq1_release_keeps_the_note_on_bank_and_preserves_one_shots() {
+        use crate::sampler::{Clip, Engine, MODE_GATE};
+
+        let mut engine = Engine::new();
+        let clip = Clip {
+            audio: Arc::new(crate::audio::Decoded {
+                sr: 44100, samples: vec![0.25; 8000], raw_frames: 4000,
+                damaged: 0, truncated: false,
+            }),
+            mode: MODE_GATE, gain: 1.0, sync: false, mt: false,
+            bpm: 0.0, offset_ms: 0.0, mute: false,
+        };
+        engine.set_test_clip(8, 1, clip.clone());
+        engine.set_test_clip(8, 2, clip.clone());
+        engine.set_test_clip(9, 1, Clip { mode: 0, ..clip });
+        engine.quantize = true;
+        let mut route = Routing::default();
+        let down = Val::On(true, 64);
+        let up = Val::On(false, 0);
+
+        assert!(route.sequence_sample_edge(Some(&mut engine), 8, Some(1), down));
+        assert!(engine.slot_pending(8, 1));
+        assert!(route.sequence_sample_edge(Some(&mut engine), 8, Some(2), up));
+        assert!(!engine.slot_pending(8, 1), "release cancelled the original bank's gate");
+        assert!(!route.sequence_sample_edge(Some(&mut engine), 8, None, up), "one release per note");
+
+        assert!(route.sequence_sample_edge(Some(&mut engine), 9, Some(1), down));
+        assert!(route.sequence_sample_edge(Some(&mut engine), 9, None, up));
+        assert!(engine.slot_pending(9, 1), "one-shot should continue");
+        assert!(!route.sequence_sample_edge(Some(&mut engine), 8, None, down), "hidden slots cannot start");
+        assert!(!route.sequence_sample_edge(Some(&mut engine), 16, Some(1), down), "no slot wrap");
+    }
+
+    #[test]
+    fn queued_loop_press_keeps_its_original_deck_and_rejects_retired_controller_epochs() {
+        let (hub, rx) = hub();
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 4;
+        hub.snap.lock().active = 2;
+        let dev = controller("old");
+        press(&hub, &dev, "LoopIn", 0, true);
+        let Ok(UiEvent::Control { deck, transport_origin: Some(origin), expires: Some(_), .. }) =
+            rx.try_recv() else { panic!("expected a queued loop press") };
+        assert_eq!(deck, 3, "a shared control belongs to the deck focused at the physical edge");
+        assert!(origin.current());
+        hub.set_learning(&dev, true);
+        assert!(!origin.current());
+        hub.set_learning(&dev, false);
+        press(&hub, &dev, "LoopIn", 0, true);
+        let Ok(UiEvent::Control { transport_origin: Some(origin), .. }) = rx.try_recv()
+            else { panic!("expected a fresh loop press") };
+        assert!(origin.current());
+        dev.alive.store(false, Relaxed);
+        let replacement = controller("old");
+        assert!(replacement.alive.load(Relaxed));
+        assert!(!origin.current(), "the same name must not transfer an old press");
+    }
+
+    #[test]
+    fn keyboard_disconnect_releases_the_final_controller_on_the_original_deck() {
+        let (hub, rx) = hub();
+        hub.routing.lock().performance = true;
+        hub.snap.lock().count = 4;
+        let (a, b) = (controller("Keys A"), controller("Keys B"));
+        let tag = registry().tag("PAD1_Keyboard");
+        assert_ne!(tag, 0);
+        press(&hub, &a, "PAD1_Keyboard", 1, true);
+        press(&hub, &b, "PAD1_Keyboard", 1, true);
+        assert!(matches!(rx.try_recv(), Ok(UiEvent::Control {
+            tag: seen, deck: 1, val: Val::On(true, _), ..
+        }) if seen == tag));
+        assert!(rx.try_recv().is_err());
+        a.alive.store(false, Relaxed);
+        hub.release_device(&a);
+        assert!(rx.try_recv().is_err(), "one keyboard still owns the held pad");
+        hub.snap.lock().active = 3;
+        b.alive.store(false, Relaxed);
+        hub.release_device(&b);
+        assert!(matches!(rx.try_recv(), Ok(UiEvent::Control {
+            tag: seen, deck: 1, val: Val::On(false, 0), ..
+        }) if seen == tag));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
@@ -1279,6 +1387,40 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
     }
 
     #[test]
+    fn fast_master_level_moves_the_engine_without_queuing_inert_ui_messages() {
+        let (hub, rx) = hub();
+        hub.routing.lock().performance = true;
+        let dev = controller("master");
+        let tag = registry().tag("MasterLevel");
+        assert_ne!(tag, 0);
+        for value in 0..=127 {
+            hub.dispatch(&mut hub.routing.lock(), &dev, Event {
+                entry: 0, tag, deck: 1, fast: true,
+                val: Val::Abs { v: value, lo: 0, mid: 64, hi: 127 },
+            });
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(hub.decks.iter().all(|deck| deck.lock().volume == 1.0));
+    }
+
+    #[test]
+    fn mixer_mirror_keeps_separate_eq_meanings_but_one_global_crossfader() {
+        let (hub, _) = hub();
+        for seq in 0..1000 {
+            assert!(hub.set_pending_param(0, Param::Eq(0), 0.25, seq));
+        }
+        hub.snap.lock().decks[0].stem_iso_on = true;
+        assert!(hub.set_pending_param(0, Param::Eq(0), 0.75, 1000));
+        assert!(hub.set_pending_param(0, Param::CrossFader, 0.25, 1001));
+        assert!(hub.set_pending_param(1, Param::CrossFader, 0.75, 1002));
+        assert_eq!(hub.overlay.lock().len(), 3);
+        assert!(!hub.pending_param(0, Param::Eq(0), 999).unwrap().stem_iso);
+        assert!(hub.pending_param(0, Param::Eq(0), 1000).unwrap().stem_iso);
+        assert!(hub.pending_param(0, Param::CrossFader, 1001).is_none());
+        assert_eq!(hub.pending_param(0, Param::CrossFader, 1002).unwrap().value, 0.75);
+    }
+
+    #[test]
     fn acknowledging_faders_preserves_later_writes_from_both_ports() {
         let (hub, ui) = hub();
         hub.routing.lock().performance = true;
@@ -1301,10 +1443,15 @@ NeedleSearch,,Value,,B003,,,,,,,,,Max=16383;,
         }).collect();
         assert_eq!(sent.len(), 128);
         assert!(sent.windows(2).all(|pair| pair[0].seq < pair[1].seq));
-        assert!(hub.overlay.lock().iter().eq(&sent));
-        for (ack_index, remaining) in [(63, 64), (17, 64), (63, 64), (100, 101), (127, 128)] {
+        let latest: Vec<_> = sent.iter().filter(|e|
+            !sent.iter().any(|new| new.deck == e.deck && new.seq > e.seq)).copied().collect();
+        assert_eq!(latest.len(), 2);
+        assert!(hub.overlay.lock().iter().eq(&latest));
+        assert!(hub.pending_param(sent[0].deck, Param::ChFader, sent[0].seq).is_none());
+        for ack_index in [63, 17, 63, 100, 127] {
             hub.acknowledge_overlay(sent[ack_index].seq);
-            assert!(hub.overlay.lock().iter().eq(&sent[remaining..]));
+            let max_ack = if ack_index == 17 { 63 } else { ack_index };
+            assert!(hub.overlay.lock().iter().eq(latest.iter().filter(|entry| entry.seq > sent[max_ack].seq)));
         }
     }
 

@@ -441,7 +441,13 @@ jobs:
           app::stem_cache_tests:: stems::vocal_summary_tests:: waiting_for_a_shared_gpu
           model_download_reports_progress_across_installed_and_missing_checkpoints
           browser_ext::matching::tests:: app::match_enrichment::tests:: app::lookup_query::tests:: onetagger::tests::
-          onetagger::file_inspection::tests:: ui_dialogs::file_inspection::tests::
+          onetagger::file_inspection::tests:: ui_dialogs::file_inspection::tests:: file_ratings::tests:: reviewed_file_ratings_
+          output_health_reports_first_frames_and_coalesces_xruns
+          concurrent_deck_loads_share_only_the_remaining_pcm_headroom
+          mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state
+          recording_writer_counts_actual_pcm_overs_without_changing_quantization
+          live_gate_comp_ pitch_echo_live_retime_preserves_stereo_repeat_energy
+          held_writer_rejects_xml_import_without_waiting_or_partial_changes
           ui_dialogs::match_lookup_dialog_tests:: unchanged_match_panels_reuse_rows ui_sync::tests:: ui_sync::layout_tests::
       - name: Check changing-tempo grids, controller mappings and effect preparation
         if: runner.os == 'Linux'

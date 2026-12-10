@@ -51,7 +51,19 @@ fn import_with_reader(
     }
     // Validate exactly the database seen during staging. Abort rather than
     // overwrite newly edited cues, resurrect a removed track, or retry blindly.
-    let tx = rusqlite::Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate)?;
+    // This command runs on the UI thread. An already-held write lock is a
+    // rejected import, not a reason to stall for the standard connection timeout.
+    // Leave that timeout in force for all other operations and don't retry a stale scan.
+    let old_wait_ms: u32 = db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    db.conn.busy_timeout(std::time::Duration::ZERO)?;
+    let admission = rusqlite::Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate);
+    db.conn.busy_timeout(std::time::Duration::from_millis(u64::from(old_wait_ms)))?;
+    let tx = admission.map_err(|e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            anyhow::anyhow!("The library is busy. No XML tracks were imported; try importing again.")
+        }
+        _ => e.into(),
+    })?;
     let current: i64 = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
     ensure!(
         current == version,
@@ -200,6 +212,35 @@ mod tests {
             [id]
         );
         assert!(db.conn.is_autocommit());
+        Ok(())
+    }
+
+    #[test]
+    fn held_writer_rejects_xml_import_without_waiting_or_partial_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let db = Db::open(&path)?;
+        let writer = Db::open(&path)?;
+        db.conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let held =
+            rusqlite::Transaction::new_unchecked(&writer.conn, TransactionBehavior::Immediate)?;
+        let started = std::time::Instant::now();
+        let err = import_with_reader(
+            &db, vec![track("1", "/one.wav")], &[playlist(&["1"])],
+            |_| Track::default(),
+        ).unwrap_err();
+        assert!(err.to_string().contains("library is busy"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert!(db.conn.is_autocommit());
+        assert_eq!(db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?, 5000);
+        assert!(db.all_tracks()?.is_empty());
+        assert!(db.playlists()?.is_empty());
+        held.commit()?;
+        assert_eq!(import_with_reader(
+            &db, vec![track("1", "/one.wav")], &[playlist(&["1"])],
+            |_| Track::default(),
+        )?, (1, 0));
+        assert_eq!(db.all_tracks()?.len(), 1);
         Ok(())
     }
 

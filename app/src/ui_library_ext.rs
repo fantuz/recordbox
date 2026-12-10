@@ -687,6 +687,10 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, sel: &[i64]) {
         app.tag_list_add(sel);
         ui.close_menu();
     }
+    if ui.button("Review file ratings…").clicked() {
+        crate::ui_file_ratings::open(app, sel);
+        ui.close_menu();
+    }
     if ui.button(if one { "Reload Tag" } else { "Reload Tags" }).clicked() {
         app.reload_tags_from_files(sel);
         ui.close_menu();
@@ -2113,16 +2117,15 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     crate::stems::provider_downloads::window(app, ctx);
     crate::collection_cleanup::ui::show(app, ctx);
     // Duplicates being added to a playlist.
-    if let Some((pl, ids)) = app.ext.dup_confirm.clone() {
-        let name = app.node(pl).map(|n| n.name.clone()).unwrap_or_default();
+    if let Some(review) = app.ext.dup_confirm.as_ref() {
+        let (pl, dups, total) = (review.playlist, review.duplicates, review.ids.len());
+        let name = app.node(pl).map(|n| n.name.as_str()).unwrap_or_default();
         let mut answer: Option<Option<bool>> = None;
         kit::dialog(ctx, "Add To Playlist").id(egui::Id::new("dup_confirm")).resizable(true).scroll([true, true]).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(400.0);
             kit::message(ui, "There are duplicates being added to the playlist.\nWould you like to add the duplicates or skip them?");
-            let cur: HashSet<i64> = app.db.playlist_tracks(pl).unwrap_or_default().into_iter().collect();
-            let dups = ids.iter().filter(|i| cur.contains(i)).count();
-            kit::message_note(ui, &format!("\"{name}\": {dups} of {} track(s) are already in the playlist.", ids.len()));
+            kit::message_note(ui, &format!("\"{name}\": {dups} of {total} track(s) were already in the playlist when this review opened."));
             match kit::dialog_buttons(ui, &["Add", "Skip", "Cancel"]) {
                 Some(0) => answer = Some(Some(true)),
                 Some(1) => answer = Some(Some(false)),

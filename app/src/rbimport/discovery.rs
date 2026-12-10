@@ -59,7 +59,7 @@ fn local_path(path: &Path) -> Result<()> {
 }
 
 // Check parents first so an offline symlink or junction is never traversed during discovery.
-pub(super) fn plain_entry(path: &Path) -> Result<Option<fs::Metadata>> {
+pub(crate) fn plain_entry(path: &Path) -> Result<Option<fs::Metadata>> {
     local_path(path)?;
     for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         // The drive prefix in C:\ is not itself a directory.

@@ -429,11 +429,45 @@ fi
 '''
 
 
+LINUX_RUNTIME_CHECK = b'''if [ "${1:-}" = "--linux-runtime-check" ]; then
+  binary="$bundle_dir/bin/recordbox"
+  host_arch=$(uname -m)
+  if [ "$host_arch" != x86_64 ]; then
+    echo "recordbox: this package is for x86_64; Linux reports $host_arch." >&2
+    exit 1
+  fi
+  if [ ! -x "$binary" ]; then
+    echo "recordbox: the packaged executable is missing or not executable; extract the entire archive." >&2
+    exit 1
+  fi
+  if ! command -v ldd >/dev/null 2>&1; then
+    echo "recordbox: ldd is unavailable; linked runtimes could not be checked." >&2
+    exit 1
+  fi
+  if ! report=$(LC_ALL=C ldd "$binary" 2>&1); then
+    printf '%s\\n' "$report" >&2
+    echo "recordbox: the Linux loader could not inspect this build; check the distribution and archive requirements." >&2
+    exit 1
+  fi
+  if printf '%s\\n' "$report" | grep -Fq 'not found'; then
+    printf '%s\\n' "$report" >&2
+    echo "recordbox: a linked runtime or required ABI version is missing." >&2
+    exit 1
+  fi
+  echo "recordbox: linked Linux runtimes were found."
+  if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${WAYLAND_SOCKET:-}" ]; then
+    echo "recordbox: no X11/Wayland desktop session variables found; launch from a graphical desktop." >&2
+    exit 1
+  fi
+  echo "recordbox: desktop session variables are set; graphics and audio are not probed."
+  exit 0
+fi
+'''
+
+
 def linux_launcher(cuda12=False):
-    if not cuda12:
-        return LINUX_LAUNCHER
     head, tail = LINUX_LAUNCHER.split(b"exec ", 1)
-    return head + LINUX_CUDA_CHECK + b"exec " + tail
+    return head + LINUX_RUNTIME_CHECK + (LINUX_CUDA_CHECK if cuda12 else b"") + b"exec " + tail
 
 
 PROLINK_FILES = {"prolink": 0o755, "README.txt": 0o644, "COPYING": 0o644, "prolink-source.tar.gz": 0o644}

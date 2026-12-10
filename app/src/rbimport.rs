@@ -14,7 +14,8 @@ pub(crate) mod writeback;
 
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
+use crate::db::desktop_timings::{self, Operation, SnapshotTimings};
 
 /// SQLCipher passphrase of rekordbox 6/7's master.db. It is the same for every installation and
 /// has been public for years (pyrekordbox and other library tools use it).
@@ -81,11 +82,18 @@ fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
 
 /// Open a snapshot copy made by [`snapshot`]. The connection is read-only, but SQLite still
 /// needs to read the copied WAL, so the copy (never the original) must be in a writable folder.
+#[cfg(test)]
 pub fn open_snapshot(db: &Path) -> Result<rusqlite::Connection> {
-    open_checked_snapshot(db, true)
+    open_checked_snapshot(db, true, false, None)
 }
 
-fn open_checked_snapshot(db: &Path, encrypted: bool) -> Result<rusqlite::Connection> {
+fn open_checked_snapshot(
+    db: &Path,
+    encrypted: bool,
+    extra_validation_cache: bool,
+    mut timings: Option<&mut SnapshotTimings>,
+) -> Result<rusqlite::Connection> {
+    let first_read = Instant::now();
     let c = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .with_context(|| format!("opening {}", db.display()))?;
     if encrypted {
@@ -96,14 +104,49 @@ fn open_checked_snapshot(db: &Path, encrypted: bool) -> Result<rusqlite::Connect
     if n == 0 {
         return Err(anyhow!("the rekordbox library is empty or unreadable"));
     }
+    if let Some(t) = timings.as_deref_mut() {
+        t.first_read = first_read.elapsed();
+    }
     // A copy taken while rekordbox was writing could be inconsistent: check it first.
     // Full integrity check (also verifies index contents, unlike quick_check).
-    let check: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap_or_default();
+    let check: String = with_integrity_cache(&c, extra_validation_cache, || {
+        if let Some(t) = timings.as_deref_mut() {
+            t.effective_cache = c.query_row("PRAGMA cache_size", [], |r| r.get(0)).ok();
+        }
+        let start = Instant::now();
+        let check = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .context("running the full integrity check on the private library copy")?;
+        if let Some(t) = timings.as_deref_mut() {
+            t.integrity = start.elapsed();
+        }
+        Ok(check)
+    })?;
     if check != "ok" {
         return Err(anyhow!("the copy of the rekordbox library failed its integrity check ({check}); try again with rekordbox closed"));
     }
+    let start = Instant::now();
     check_schema(&c)?;
+    if let Some(t) = timings {
+        t.schema = start.elapsed();
+    }
     Ok(c)
+}
+
+// The caller already owns a private, read-only snapshot. Never publish the
+// cache size to the file header or alter it on the native write-back connection.
+fn with_integrity_cache<T>(
+    conn: &rusqlite::Connection,
+    enabled: bool,
+    check: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if !enabled {
+        return check();
+    }
+    let previous: i64 = conn.query_row("PRAGMA cache_size", [], |row| row.get(0))?;
+    conn.pragma_update(None, "cache_size", -32_768_i64)?;
+    let result = check();
+    conn.pragma_update(None, "cache_size", previous)?;
+    result
 }
 
 /// The tables and columns the importer reads by name. History tables are optional.
@@ -149,6 +192,26 @@ mod snapshot_tests {
     use super::*;
 
     #[test]
+    fn integrity_cache_is_opt_in_and_restores_the_default_on_failure() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE sample (value TEXT); INSERT INTO sample VALUES ('ok');")?;
+        db.pragma_update(None, "cache_size", -8_000_i64)?;
+        let size = || -> Result<i64> {
+            Ok(db.query_row("PRAGMA cache_size", [], |row| row.get(0))?)
+        };
+        assert_eq!(with_integrity_cache(&db, false, size)?, -8_000);
+        assert_eq!(with_integrity_cache(&db, true, size)?, -32_768);
+        assert_eq!(size()?, -8_000);
+        let check = with_integrity_cache(&db, true, || -> Result<()> {
+            assert_eq!(size()?, -32_768);
+            Err(anyhow!("injected check failure"))
+        });
+        assert_eq!(check.unwrap_err().to_string(), "injected check failure");
+        assert_eq!(size()?, -8_000);
+        Ok(())
+    }
+
+    #[test]
     fn desktop_sync_reads_committed_encrypted_wal_without_changing_source_files() -> Result<()> {
         let root = tempfile::tempdir()?;
         let source = root.path().join("source");
@@ -173,12 +236,22 @@ mod snapshot_tests {
         let first = snapshot(&source, &snapshot_root)?;
         let second = snapshot(&source, &snapshot_root)?;
         assert_ne!(first.path(), second.path());
-        let copy = open_snapshot(&first.path().join("master.db"))?;
+        let mut timing = SnapshotTimings::default();
+        let copy = open_checked_snapshot(&first.path().join("master.db"), true, true, Some(&mut timing))?;
+        let default_copy = open_checked_snapshot(&second.path().join("master.db"), true, false, None)?;
+        assert_eq!(timing.effective_cache, Some(-32_768));
+        let default_cache: i64 = default_copy.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
+        assert_eq!(copy.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))?, default_cache);
+
         let lib = read_library(&copy, &source.join("share"))?;
         assert_eq!(lib.tracks.len(), 1);
         assert_eq!(lib.tracks[0].xt.track.title, "In the WAL");
+        let baseline = read_library(&default_copy, &source.join("share"))?;
+        assert_eq!(baseline.tracks.len(), lib.tracks.len());
+        assert_eq!(baseline.tracks[0].rb_id, lib.tracks[0].rb_id);
+        assert_eq!(baseline.tracks[0].xt.track.title, lib.tracks[0].xt.track.title);
         assert_eq!(before, bytes());
-        drop(copy);
+        drop((copy, default_copy));
         drop((first, second));
         assert_eq!(std::fs::read_dir(snapshot_root)?.count(), 0);
         Ok(())
@@ -1161,25 +1234,52 @@ pub fn load_installed(dest_dir: &Path) -> Result<Option<RbLibrary>> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_selected(source: &discovery::Candidate, dest_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
-    read_source(&source.dir, &source.share, dest_dir, mapping)
+    load_selected_into(source, dest_dir, mapping, None)
+}
+
+pub(crate) fn load_selected_into(
+    source: &discovery::Candidate,
+    dest_dir: &Path,
+    mapping: Option<&media::MediaMapping>,
+    local: Option<&Path>,
+) -> Result<RbLibrary> {
+    read_source(&source.dir, &source.share, dest_dir, mapping, local, desktop_timings::enabled())
 }
 
 #[cfg(test)]
 pub(super) fn load_from(src: &Path, dest_dir: &Path) -> Result<RbLibrary> {
-    read_source(src, &src.join("share"), dest_dir, None)
+    read_source(src, &src.join("share"), dest_dir, None, None, false)
 }
 
-fn read_source(src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
+fn read_source(
+    src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media::MediaMapping>,
+    local: Option<&Path>, collect_timings: bool,
+) -> Result<RbLibrary> {
     use std::io::Read;
+    let whole_read = Instant::now();
     anyhow::ensure!(!writeback::pending(src)?, "Recover the interrupted native write before importing this library");
+    let mut timings = collect_timings.then(SnapshotTimings::default);
+    let started = Instant::now();
     let db = snapshot(src, dest_dir)?;
+    if let Some(t) = timings.as_mut() {
+        t.copy = started.elapsed();
+    }
     let copy = db.path().join("master.db");
     let mut header = [0; 16];
     std::fs::File::open(&copy)?.read_exact(&mut header).context("Reading the desktop database snapshot header")?;
     let encrypted = &header != b"SQLite format 3\0";
-    let c = open_checked_snapshot(&copy, encrypted)?;
+    // Explicit pilot only. Keep existing memory use and settings unchanged by
+    // default; the bounded cache applies only during full snapshot validation.
+    let extra_validation_cache =
+        std::env::var("PREPDECK_IMPORT_INTEGRITY_CACHE_MIB").as_deref() == Ok("32");
+    let c = open_checked_snapshot(&copy, encrypted, extra_validation_cache, timings.as_mut())?;
+    let started = Instant::now();
     let mut library = read_mapped_library(&c, share, mapping)?;
+    if let Some(t) = timings.as_mut() {
+        t.extract = started.elapsed();
+    }
     library.import_source = Some(ImportSource {
         database: src.join("master.db").canonicalize()?,
         cipher_salt: encrypted.then_some(header),
@@ -1187,6 +1287,10 @@ fn read_source(src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media
     anyhow::ensure!(!writeback::pending(src)?, "Native recovery became pending during import; try again after recovery");
     if encrypted && share == src.join("share") {
         library.source = writeback::Source::read(&c, src).ok();
+    }
+    if let Some(t) = timings {
+        t.record(local, &src.join("master.db"), Operation::ImportRead,
+            library.tracks.len() + library.not_local, whole_read.elapsed());
     }
     Ok(library)
 }

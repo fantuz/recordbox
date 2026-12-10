@@ -532,6 +532,10 @@ pub struct GateComp {
     knobs: (i32, i32),
     state: (u8, Core, Core),
     target_mix: (f32, f32),
+    // In the live path, align the dry branch with the unprocessed crossover
+    // before mixing in the dynamics. Keep the original dry signal at bypass.
+    aligned: [f32; GC_BLOCK * 2],
+    alignment: f32,
 }
 
 const GC_BLOCK: usize = 512;
@@ -539,7 +543,7 @@ const GC_BLOCK: usize = 512;
 impl GateComp {
     pub fn new() -> GateComp {
         let r = 48000.0;
-        GateComp { color: Shift { v: 127, acc: 0.0 }, rate: 0, hp: [[0.0; 5]; 2], lp: [[0.0; 5]; 2], zh: Default::default(), zl: Default::default(), zx: Default::default(), gate: [Dyn::new(r, 3.3); 2], comp: [Dyn::new(r, 0.66667); 2], hi: vec![0.0; GC_BLOCK * 2], lo: vec![0.0; GC_BLOCK * 2], env: vec![0.0; GC_BLOCK], mix: (1.0, 0.0), knobs: (-1, -1), state: (0, [0.0; 5], [0.0; 5]), target_mix: (1.0, 0.0) }
+        GateComp { color: Shift { v: 127, acc: 0.0 }, rate: 0, hp: [[0.0; 5]; 2], lp: [[0.0; 5]; 2], zh: Default::default(), zl: Default::default(), zx: Default::default(), gate: [Dyn::new(r, 3.3); 2], comp: [Dyn::new(r, 0.66667); 2], hi: vec![0.0; GC_BLOCK * 2], lo: vec![0.0; GC_BLOCK * 2], env: vec![0.0; GC_BLOCK], mix: (1.0, 0.0), knobs: (-1, -1), state: (0, [0.0; 5], [0.0; 5]), target_mix: (1.0, 0.0), aligned: [0.0; GC_BLOCK * 2], alignment: 0.0 }
     }
 
     /// `onCalledMakeSelected`: filters and followers cleared, COLOR at the knob.
@@ -550,6 +554,7 @@ impl GateComp {
         self.zx = Default::default();
         self.rate = 0;
         self.mix = gate_comp_mix(self.color.v);
+        self.alignment = 0.0;
     }
 
     /// COLOR as it has glided so far.
@@ -559,10 +564,18 @@ impl GateComp {
 
     /// The blend has reached the dry sound alone.
     pub fn dry(&self) -> bool {
-        self.mix == (1.0, 0.0)
+        self.mix == (1.0, 0.0) && self.alignment == 0.0
     }
 
     pub fn process(&mut self, buf: &mut [f32], color: i32, param: i32, rate: u32) {
+        self.process_inner(buf, color, param, rate, false);
+    }
+
+    pub fn process_live(&mut self, buf: &mut [f32], color: i32, param: i32, rate: u32) {
+        self.process_inner(buf, color, param, rate, true);
+    }
+
+    fn process_inner(&mut self, buf: &mut [f32], color: i32, param: i32, rate: u32, live: bool) {
         let r = rate as f32;
         if rate != self.rate {
             self.rate = rate;
@@ -594,6 +607,9 @@ impl GateComp {
                     self.hi[i * 2 + ch] = bq(&self.hp[1], &mut self.zh[1][ch], h);
                     let l = bq(&self.lp[0], &mut self.zl[0][ch], f[ch]);
                     self.lo[i * 2 + ch] = bq(&self.lp[1], &mut self.zl[1][ch], l);
+                    if live || self.alignment > 0.0 {
+                        self.aligned[i * 2 + ch] = self.lo[i * 2 + ch] + self.hi[i * 2 + ch];
+                    }
                 }
             }
             let (hi, lo, env) = (&mut self.hi[..len * 2], &mut self.lo[..len * 2], &mut self.env[..len]);
@@ -626,8 +642,20 @@ impl GateComp {
                 // (EffectBase's dry / wet glide, 3.33 ms.)
                 self.mix.0 += (dry - self.mix.0).clamp(-mstep, mstep);
                 self.mix.1 += (wet - self.mix.1).clamp(-mstep, mstep);
+                let target = if live && wet > 0.0 { 1.0 } else { 0.0 };
+                self.alignment = if target > self.alignment {
+                    (self.alignment + mstep).min(target)
+                } else {
+                    (self.alignment - mstep).max(target)
+                };
+                if live && self.alignment == 0.0 && self.mix == (1.0, 0.0) { continue; }
                 for ch in 0..2 {
-                    f[ch] = f[ch] * self.mix.0 + (hi[i * 2 + ch] + lo[i * 2 + ch]) * self.mix.1;
+                    let dry = if self.alignment == 1.0 {
+                        self.aligned[i * 2 + ch]
+                    } else if self.alignment > 0.0 {
+                        f[ch] + (self.aligned[i * 2 + ch] - f[ch]) * self.alignment
+                    } else { f[ch] };
+                    f[ch] = dry * self.mix.0 + (hi[i * 2 + ch] + lo[i * 2 + ch]) * self.mix.1;
                 }
             }
             self.color.advance(color, len, r);

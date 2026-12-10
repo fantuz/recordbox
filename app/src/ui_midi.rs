@@ -864,8 +864,9 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
                 return;
             }
         }
-    }
-    if !trial && selected.as_ref().is_some_and(|d| d.needs_auth) {
+    } else if selected.as_ref().is_some_and(|d| d.needs_auth) {
+        // A generic MIDI profile has its own setup tip. Show the native-mode
+        // warning only when there is no profile, rather than covering its label.
         p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Native mode requires a hardware handshake. Check the controller's USB MIDI mode.", jf(13.0), hex(0xE04848));
     }
 

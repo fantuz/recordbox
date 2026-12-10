@@ -394,6 +394,15 @@ impl App {
         self.rec.log.clear();
         self.rec.last_frames = done.frames;
         self.rec.last_dropped = done.dropped;
+        if done.clipped_samples > 0 {
+            crate::applog::try_info(format!(
+                "Recording clipped {} PCM samples before saving; lower the recording level for the next take.",
+                done.clipped_samples,
+            ));
+            if done.error.is_none() {
+                self.toast_err("Recording clipped before it was saved. Turn down the recording level for the next take.");
+            }
+        }
         match done.error {
             Some(rec::RecError::DiskFull) => self.toast_err(MSG_DISK_FULL),
             Some(_) => self.toast_err(MSG_CANNOT_SAVE),
@@ -933,6 +942,9 @@ fn finish_recording_on_quit(app: &mut App, ctx: &egui::Context) {
     };
     app.rec.last_frames = done.frames;
     app.rec.last_dropped = done.dropped;
+    if done.clipped_samples > 0 {
+        crate::applog::try_info(format!("Recording saved on exit: {} PCM samples clipped.", done.clipped_samples));
+    }
     if let Some(error) = done.error {
         app.edit.quit_ok = false;
         let reason = if error == rec::RecError::DiskFull { "The disk ran out of space. " } else { "" };

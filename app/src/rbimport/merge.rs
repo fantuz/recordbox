@@ -232,6 +232,12 @@ fn apply_with_reader(
                     gain_db: cur.gain_db,
                     raw_samples: cur.raw_samples,
                     missing: cur.missing,
+                    // Keep a rating explicitly reviewed from the audio file. Do not
+                    // claim it matches a changed native rating or move the native
+                    // baseline: the existing write-back review shows that conflict.
+                    rating: if cur.rating != r.rating && crate::file_ratings::is_reviewed_local_rating(
+                        &db.conn, id, &cur.path, cur.rating,
+                    )? { cur.rating } else { r.rating },
                     artwork: if r.artwork.is_empty() {
                         cur.artwork.clone()
                     } else {

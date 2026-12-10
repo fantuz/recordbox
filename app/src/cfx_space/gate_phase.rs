@@ -139,3 +139,39 @@ fn alignment_design_keeps_the_branches_warm_across_a_rate_scaled_switch() {
         }
     }
 }
+
+#[test]
+fn live_gate_comp_reduces_crossover_notch_without_stereo_bleed() {
+    for rate in RATES {
+        for color in COLORS {
+            let input = signal(rate, 284.0);
+            let stock = render_stock(&input, rate, color, 256);
+            let mut gate = GateComp::new();
+            gate.reset(color);
+            let mut live = input.clone();
+            for chunk in live.chunks_mut(256 * 2) {
+                gate.process_live(chunk, color, 128, rate);
+            }
+            let recovery = gain_db(&input, &live) - gain_db(&input, &stock);
+            assert!(recovery > 3.0, "{rate}Hz {color}: {recovery} dB");
+            assert!(live.iter().all(|x| x.is_finite()));
+            assert!(live.iter().skip(1).step_by(2).all(|&x| x == 0.0));
+        }
+    }
+}
+
+#[test]
+fn live_gate_comp_returns_to_exact_dry_at_center() {
+    let mut gate = GateComp::new();
+    gate.reset(114);
+    let mut warm = signal(48_000, 284.0);
+    for chunk in warm.chunks_mut(512) {
+        gate.process_live(chunk, 114, 128, 48_000);
+    }
+    let mut transition = vec![0.0; 1024];
+    gate.process_live(&mut transition, 128, 128, 48_000);
+    let dry = [0.25_f32, -0.0, -0.125, 0.5];
+    let mut out = dry;
+    gate.process_live(&mut out, 128, 128, 48_000);
+    assert_eq!(out.map(f32::to_bits), dry.map(f32::to_bits));
+}

@@ -26,9 +26,11 @@ Choose **Import into recordbox** and read the result in the review. A source wit
 | Recordbox’s data folder | The snapshot is staged here. Confirming sync commits tracks, cues, grids, My Tags, imported playlists and sync state together in Recordbox’s collection. A database write failure rolls back the merge. Reading embedded artwork can also create a local artwork cache entry. |
 | USB devices and cloud accounts | Device exports have their own Sync Manager. Desktop discovery uses local folders and cloud-client metadata, without a provider account login. It skips files the operating system marks as online-only. |
 
+For controlled import testing, launch Recordbox with the environment variable `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32`. It suggests a 32 MiB page cache for the full integrity check on the private snapshot connection only. Leave the variable unset for normal use. This is not a memory ceiling and does not change the live AlphaTheta database, import writes, or the default check.
+
 ### What happens to existing Recordbox work?
 
-- **Tracks** are matched by the audio path used in recordbox, including the new local path when you map a music folder. Recordbox remembers the source content ID and a fingerprint of source changes. New local tracks are added. A changed source track can replace local metadata, including a rating. An unchanged source generally preserves local edits, while absent cues or a missing grid can be filled in. A path previously removed from Recordbox is skipped.
+- **Tracks** are matched by the audio path used in recordbox, including the new local path when you map a music folder. Recordbox remembers the source content ID and a fingerprint of source changes. New local tracks are added. A changed source track can replace local metadata, except for an accepted file rating that still matches the local choice. An unchanged source generally preserves local edits, while absent cues or a missing grid can be filled in. A path previously removed from Recordbox is skipped.
 - **Cues and grids** on a changed track can be replaced by source values. An empty source cue list preserves existing cues. A locked local grid keeps its tempo and timing. Changes to source My Tag assignments can update tags in Recordbox.
 - **Playlists and histories** are rebuilt in the imported `rekordbox` folder on each sync. Local edits inside that mirror can be lost. Create your own playlists outside it. Unsupported intelligent-playlist rules are skipped.
 - **Analysis** is a separate preference. Adding tracks can queue automatic analysis of locally available tracks that still need it.
@@ -43,6 +45,16 @@ $env:PREPDECK_DATA = Join-Path $env:TEMP ("Recordbox-test-" + [guid]::NewGuid())
 ```
 
 On Linux, run `PREPDECK_DATA="$(mktemp -d)" ./recordbox`. Both examples keep the test Recordbox collection in the temporary folder after Recordbox exits. **The override changes the Recordbox data folder only.** For a write-back test, use an operating-system account with a disposable AlphaTheta desktop library and check the `master.db` path in the chooser.
+
+## Import stars from audio files
+
+Select up to 50 existing collection tracks and choose **Track → Review file ratings…** (also in the track context menu). The review shows the existing Recordbox rating, proposed stars, and the source field and numeric value. Nothing is selected automatically. **Select unrated only** fills gaps without marking tracks that already have stars. For a disagreement, check the individual track only if you want to replace its recorded rating.
+
+The reader supports conventional OneTagger ratings: the ID3 POPM owner `no@email` in MP3, WAV and AIFF; Vorbis `RATING` in FLAC, Ogg Vorbis and Opus; and MP4 `rate` in M4A/MP4. It treats nonstandard scales and disagreeing values as unknown. Ratings from other POPM owners are not silently used; the Windows Media Player compatibility mirror is not used. No rating, an unreadable file, and zero cannot erase a library rating. Online-only, linked and redirected files are not opened by this review.
+
+**Apply to Recordbox** rereads the chosen files and checks that the track, path and previous rating still match. The new stars and the old rating, source and raw value are saved together in the local collection. **Edit → Undo** can restore a prior rating in the current session; the local history retains the import record. Closing the review without applying does not save ratings. **Reload Tag** continues to keep existing library stars.
+
+This import never modifies audio or AlphaTheta's database. To send the accepted stars to AlphaTheta, import that desktop library first to establish the native track association, then use the separate write-back review below. A rating accepted before a matching native baseline remains local-only; a later import does not create agreement where the ratings differ. Reimporting desktop metadata preserves an accepted file rating while it still matches the local choice. If the native rating changed independently, the write-back review shows the disagreement rather than overwriting it. Try the round trip with a disposable AlphaTheta profile first.
 
 ## Write reviewed changes to AlphaTheta Rekordbox
 
@@ -147,3 +159,23 @@ The grid tests inspected six desktop analysis sets from v6 and 32 from v7. Of th
 In two desktop captures, shifting the entire grid one click right moved every stored timestamp by exactly 1 ms. A four-beat sample had no secondary table. On a 725-beat track, Rekordbox cleared all 725 secondary entries and preserved the cue, waveform, phrase and embedding bytes. The four analysis files collected after quitting matched the files captured after the edit with Rekordbox still open. In a separate capture, placing a new grid at the playhead moved the first beat by 14 ms and the others by 24 ms, and changed one byte in the phrase header. That edit falls outside the uniform-nudge case. The exact Rekordbox build was unspecified. USB exports have their own checks. [Replay test](../app/src/rbimport/grid_oracle.rs)
 
 Generated desktop-sync tests read committed rows from an encrypted WAL, verify source-file preservation, reject overlapping snapshot paths and exercise repeated imports, local edits, empty source cues, locked grids and preservation of a user folder that reuses a deleted mirror ID. A forced database-write error exercises rollback of the destination tracks, mirror and sync state. Other tests cover encrypted SQLite/WAL reads and classic USB exports. The installed-library check runs separately with a local installation. Hardware acceptance on a particular player, or genuine-library compatibility with a specific rekordbox build, needs separate testing. Workbench reports v7.2.19 evidence and lists genuine v6 fixture validation as pending. [Recordbox database tests](../app/src/db/sqlcipher_tests.rs) · [USB regression tests](../app/src/export/usb_fix_test.rs) · [Workbench compatibility](https://github.com/fantuz/rekordbox-migration-helper/blob/b10e1a45a7a94c0c531d6064eefb79024618cf5e/docs/COMPATIBILITY.md) · [Workbench format evidence](https://github.com/fantuz/rekordbox-migration-helper/blob/b10e1a45a7a94c0c531d6064eefb79024618cf5e/docs/FORMAT-SOURCES.md)
+
+
+## Measuring desktop library performance
+
+Start Recordbox with `PREPDECK_DESKTOP_DB_TIMINGS=1` to time three existing operations: importing a private AlphaTheta snapshot, reading a private snapshot to prepare a write-back review, and carrying out a confirmed write-back. `PREPDECK_IMPORT_DB_TIMINGS=1` is accepted as an equivalent switch. Neither switch enables writing or skips a confirmation, integrity check, or recovery decision.
+
+Read timings separate copying, the first SQLite read, full integrity validation, the schema check, and extraction or comparison. Extraction includes media lookups; it is not SQL-only. For an import cache experiment, use a consistent offline test copy or official backup on the same disk. Compare fresh default → `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32` → default runs. Omit the cache setting on the default runs. SQLite reports negative cache values as suggested KiB and positive values as pages, not as a process memory cap. The optional cache applies only to validation during import and is reset before subsequent queries.
+
+Write-back records the overall time, the guarded native apply (including any backup and analysis-file work), the mutation section, SQLite's native commit, and the local acknowledgement. Times are in microseconds. The item count is the number of reviewed fields committed, not bytes or SQL row count, so compare like-for-like batches and backup choices. This measures Recordbox’s access to AlphaTheta data, not the performance of AlphaTheta’s own app.
+
+Successful operations appear in the app log and, when the private catalog is available, in the newest 128 rows of **Recordbox’s** `library.db`:
+
+```sql
+SELECT datetime(recorded_utc_ms / 1000, 'unixepoch') AS utc,
+       operation, item_count, elapsed_us, sqlite_version, phases_json
+FROM desktop_db_timings
+ORDER BY id DESC;
+```
+
+The history contains no track names, IDs, paths, credentials, or query text. If the local catalog is busy, only the log entry is attempted; a missing diagnostics row does not mean the operation failed. No diagnostics are written to `master.db`; write-back changes only the reviewed fields and the existing native bookkeeping required by those edits. Unset both timing switches before restarting Recordbox to stop collecting samples. Timing does not add an interrupt to the integrity check.

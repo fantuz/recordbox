@@ -309,6 +309,30 @@ impl MatchPanelRows {
     }
 }
 
+/// Immutable display snapshot; the Skip action separately rechecks live membership.
+pub(crate) struct DuplicatePlaylistReview {
+    pub(crate) playlist: i64,
+    pub(crate) ids: Vec<i64>,
+    pub(crate) duplicates: usize,
+}
+
+impl DuplicatePlaylistReview {
+    fn new(playlist: i64, ids: &[i64], duplicates: usize) -> Option<Self> {
+        (duplicates != 0).then(|| Self { playlist, ids: ids.to_vec(), duplicates })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn duplicate_playlist_review_freezes_the_display_count() {
+    let mut selection = vec![1, 2, 3, 3];
+    assert!(DuplicatePlaylistReview::new(8, &[2, 4], 0).is_none());
+    let review = DuplicatePlaylistReview::new(8, &selection, 3).unwrap();
+    selection.fill(9);
+    assert_eq!((review.playlist, review.duplicates, review.ids.len()), (8, 3, 4));
+    assert_eq!(review.ids, [1, 2, 3, 3]);
+}
+
 pub struct LibExt {
     pub edit: Option<CellEdit>,
     /// The editor was drawn this frame (a row scrolled out of view commits its edit).
@@ -344,7 +368,7 @@ pub struct LibExt {
     pub reloc_offer: Option<PathBuf>,
     pub clipboard: Vec<i64>,
     /// Adding these tracks to this playlist would add duplicates: waiting for Add / Skip.
-    pub dup_confirm: Option<(i64, Vec<i64>)>,
+    pub(crate) dup_confirm: Option<DuplicatePlaylistReview>,
     pub tree_search_open: bool,
     pub tree_search: String,
     pub info_tab: u8,
@@ -894,29 +918,15 @@ impl App {
 
     /// Would adding `ids` to `pl` add tracks it already has? Then the question is put to the
     /// user and true is returned (nothing added yet).
-    pub fn dup_pending(&mut self, pl: i64, ids: &[i64], current: &[i64]) -> bool {
-        let cur: HashSet<i64> = current.iter().copied().collect();
-        if ids.iter().any(|i| cur.contains(i)) {
-            self.ext.dup_confirm = Some((pl, ids.to_vec()));
-            true
-        } else {
-            false
-        }
+    pub fn dup_pending(&mut self, pl: i64, ids: &[i64], duplicates: usize) -> bool {
+        let Some(review) = DuplicatePlaylistReview::new(pl, ids, duplicates) else { return false };
+        self.ext.dup_confirm = Some(review);
+        true
     }
     /// Answer to the duplicates question: add everything, or only the tracks not yet there.
     pub fn resolve_duplicates(&mut self, add_duplicates: bool) {
-        let Some((pl, ids)) = self.ext.dup_confirm.take() else { return };
-        let ids: Vec<i64> = if add_duplicates {
-            ids
-        } else {
-            let Some(current) = self.playlist_tracks_for_edit(pl) else { return };
-            let cur: HashSet<i64> = current.into_iter().collect();
-            ids.into_iter().filter(|i| !cur.contains(i)).collect()
-        };
-        if ids.is_empty() {
-            return;
-        }
-        self.add_to_playlist_force(pl, &ids);
+        let Some(DuplicatePlaylistReview { playlist: pl, ids, .. }) = self.ext.dup_confirm.take() else { return };
+        self.add_to_playlist_selection(pl, &ids, !add_duplicates);
     }
 
     pub fn palette_assign(&mut self, slot: usize, playlist: i64) {
