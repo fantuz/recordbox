@@ -1,8 +1,11 @@
-//! Input-only pilot for the original USB DJ Console Rmx. The HID report fields
+//! Direct-input pilot for the original USB DJ Console Rmx. The HID report fields
 //! are documented in the controller guide. Encode them as the corresponding
 //! documented MIDI CCs so both transports use the same Recordbox action map.
+//! The explicit lamp probe writes only the ten steady lamp bits already present
+//! in the built-in MIDI profile; normal `--rmx-hid` sessions remain input-only.
 use anyhow::{bail, ensure, Context, Result};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -12,9 +15,31 @@ use crate::midi_csv::{self, TrialProfile};
 
 const INPUT_ID: &str = "recordbox:original-rmx-hid";
 const REPORT_SIZE: usize = 25;
+const LAMP_REPORT_ID: u8 = 1;
+const LAMP_PAYLOAD_SIZE: usize = 4;
+const LAMP_REPORT_SIZE: usize = 1 + LAMP_PAYLOAD_SIZE;
+const DARK_LAMPS: [u8; LAMP_REPORT_SIZE] = [LAMP_REPORT_ID, 0, 0, 0, 0];
+const LAMP_HOLD: Duration = Duration::from_millis(600);
+const LAMP_GAP: Duration = Duration::from_millis(150);
 const JOG_TIMEOUT_MS: i32 = 30;
 const IDLE_TIMEOUT_MS: i32 = 250;
 static REQUESTED: AtomicBool = AtomicBool::new(false);
+
+// (Label, output-payload byte, bit). Payload byte 0 and 3 are reserved. This
+// layout is documented by Mixxx's original-Rmx HID mapping and matches the ten
+// steady lamp rows in profiles/DJ Console Rmx.csv.
+const LAMP_PROBE: [(&str, u8, usize, u8); 10] = [
+    ("Deck 1 Play", 0x0b, 1, 0x02),
+    ("Deck 1 Cue", 0x0c, 1, 0x04),
+    ("Deck 1 Headphone cue", 0x14, 1, 0x08),
+    ("Deck 1 Sync", 0x07, 1, 0x20),
+    ("Deck 1 Beat Lock", 0x08, 1, 0x40),
+    ("Deck 2 Play", 0x23, 2, 0x02),
+    ("Deck 2 Cue", 0x24, 2, 0x04),
+    ("Deck 2 Headphone cue", 0x18, 2, 0x08),
+    ("Deck 2 Sync", 0x1f, 2, 0x20),
+    ("Deck 2 Beat Lock", 0x15, 2, 0x80),
+];
 
 pub(crate) fn request() {
     REQUESTED.store(true, Relaxed);
@@ -58,6 +83,60 @@ fn open() -> Result<HidDevice> {
     );
     info.open_device(&api)
         .context("Could not open the Rmx HID interface")
+}
+
+/// The original Rmx descriptor has report ID 1 with four one-byte Output
+/// fields. Parse just enough of the HID short-item format to verify that shape
+/// before the qualification command writes anything to a connected unit.
+fn has_lamp_output(descriptor: &[u8]) -> bool {
+    let (mut report_id, mut report_size, mut report_count) = (0, 0, 0);
+    let mut offset = 0;
+    while offset < descriptor.len() {
+        let prefix = descriptor[offset];
+        offset += 1;
+        if prefix == 0xfe {
+            let Some((&size, rest)) = descriptor.get(offset).zip(descriptor.get(offset + 1..)) else { return false };
+            offset += 2 + usize::from(size);
+            if offset > descriptor.len() || rest.is_empty() { return false; }
+            continue;
+        }
+        let size = match prefix & 0x03 { 3 => 4, n => usize::from(n) };
+        let Some(data) = descriptor.get(offset..offset + size) else { return false };
+        offset += size;
+        let value = data.iter().enumerate().fold(0u32, |value, (shift, byte)| value | (u32::from(*byte) << (shift * 8)));
+        let item_type = (prefix >> 2) & 0x03;
+        let tag = prefix >> 4;
+        match (item_type, tag) {
+            (1, 7) => report_size = value,
+            (1, 8) => report_id = value,
+            (1, 9) => report_count = value,
+            (0, 9) if report_id == u32::from(LAMP_REPORT_ID)
+                && report_size == 8
+                && report_count == LAMP_PAYLOAD_SIZE as u32 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn lamp_report(payload_byte: usize, bit: u8) -> [u8; LAMP_REPORT_SIZE] {
+    let mut report = DARK_LAMPS;
+    report[1 + payload_byte] = bit;
+    report
+}
+
+fn write_lamps(hid: &HidDevice, report: &[u8; LAMP_REPORT_SIZE]) -> Result<()> {
+    let written = hid.write(report).context("Could not write the Rmx lamp Output report")?;
+    ensure!(written == report.len(), "Short Rmx lamp write: expected {} bytes, wrote {written}", report.len());
+    Ok(())
+}
+
+struct DarkOnDrop<'a>(&'a HidDevice);
+
+impl Drop for DarkOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.write(&DARK_LAMPS);
+    }
 }
 
 /// Device reports have a numbered header and at least 24 data bytes. Windows
@@ -173,6 +252,39 @@ pub(crate) fn probe() -> Result<()> {
         compatible > 0,
         "The reports do not match the Rmx input layout"
     );
+    Ok(())
+}
+
+/// --rmx-hid-lights-probe: light each documented steady lamp in turn and
+/// restore an all-off report on every ordinary return path.
+pub(crate) fn lights_probe() -> Result<()> {
+    let hid = open()?;
+    let mut descriptor = [0u8; 4096];
+    let size = hid.get_report_descriptor(&mut descriptor).context("Could not read the Rmx HID descriptor")?;
+    ensure!(
+        has_lamp_output(&descriptor[..size]),
+        "The Rmx HID interface does not declare report ID 1 with four Output bytes"
+    );
+    if let Ok(info) = hid.get_device_info() {
+        println!(
+            "Original DJ Console Rmx · USB HID 06f8:b101 · interface {} · device release {:04x}",
+            info.interface_number(),
+            info.release_number()
+        );
+    }
+    let _dark = DarkOnDrop(&hid);
+    write_lamps(&hid, &DARK_LAMPS)?;
+    println!("Each documented lamp lights for 0.6 s, with a dark gap between lamps.");
+    for (label, _, byte, bit) in LAMP_PROBE {
+        println!("{label}");
+        std::io::stdout().flush().context("Could not flush the Rmx lamp label")?;
+        write_lamps(&hid, &lamp_report(byte, bit))?;
+        std::thread::sleep(LAMP_HOLD);
+        write_lamps(&hid, &DARK_LAMPS)?;
+        std::thread::sleep(LAMP_GAP);
+    }
+    write_lamps(&hid, &DARK_LAMPS)?;
+    println!("Lamp probe complete · all documented lamps off");
     Ok(())
 }
 
@@ -301,6 +413,60 @@ fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MACOS_RMX_DESCRIPTOR: &[u8] = &[
+        0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x01, 0x06, 0x00, 0x01, 0x09, 0x01,
+        0x75, 0x08, 0x95, 0x04, 0x15, 0x00, 0x26, 0xff, 0x00, 0x91, 0x02, 0x09, 0x02,
+        0x75, 0x08, 0x95, 0x18, 0x81, 0x02, 0xc0,
+    ];
+
+    #[test]
+    fn lamp_probe_requires_the_numbered_four_byte_output_report() {
+        assert!(has_lamp_output(MACOS_RMX_DESCRIPTOR));
+        let mut wrong_id = MACOS_RMX_DESCRIPTOR.to_vec();
+        wrong_id[7] = 2;
+        assert!(!has_lamp_output(&wrong_id));
+        let mut wrong_count = MACOS_RMX_DESCRIPTOR.to_vec();
+        wrong_count[16] = 3;
+        assert!(!has_lamp_output(&wrong_count));
+        let mut wrong_size = MACOS_RMX_DESCRIPTOR.to_vec();
+        wrong_size[14] = 7;
+        assert!(!has_lamp_output(&wrong_size));
+        let without_output = &MACOS_RMX_DESCRIPTOR[24..];
+        assert!(!has_lamp_output(without_output));
+        assert!(!has_lamp_output(&MACOS_RMX_DESCRIPTOR[..15]));
+    }
+
+    #[test]
+    fn lamp_probe_frames_are_unique_single_bits_with_report_id_one() {
+        let mut frames = std::collections::HashSet::new();
+        for (_, _, byte, bit) in LAMP_PROBE {
+            let frame = lamp_report(byte, bit);
+            assert_eq!(frame[0], LAMP_REPORT_ID);
+            assert_eq!(frame[1..].iter().map(|byte| byte.count_ones()).sum::<u32>(), 1);
+            assert!(frames.insert(frame));
+        }
+        assert_eq!(frames.len(), 10);
+        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 1).fold(0, |mask, (_, _, _, bit)| mask | bit), 0x6e);
+        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 2).fold(0, |mask, (_, _, _, bit)| mask | bit), 0xae);
+        assert_eq!(DARK_LAMPS, [1, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn lamp_probe_matches_every_output_of_the_built_in_rmx_profile() {
+        let profile = TrialProfile::ConsoleRmx;
+        let map = MidiMap::load(profile.model(), Some(profile.csv()), None).unwrap();
+        assert_eq!(map.outputs.len(), LAMP_PROBE.len());
+        let mut found = std::collections::HashSet::new();
+        for row in &map.outputs {
+            let [status, cc, value] = map.led_message(row, 127);
+            assert_eq!((status, value), (0xb1, 127));
+            let &(_, _, byte, bit) = LAMP_PROBE.iter().find(|(_, mapped_cc, _, _)| *mapped_cc == cc)
+                .unwrap_or_else(|| panic!("Rmx output CC {cc:02x} has no HID lamp bit"));
+            assert!(found.insert((byte, bit)), "two Rmx outputs share one HID lamp bit");
+        }
+        assert_eq!(found.len(), LAMP_PROBE.len());
+    }
 
     #[test]
     fn direct_hid_profile_cannot_change_vendor_midi_overrides() {
