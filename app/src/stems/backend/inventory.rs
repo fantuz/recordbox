@@ -115,6 +115,12 @@ fn inspect() -> Inventory {
 #[cfg(target_os = "macos")]
 fn inspect() -> Inventory {
     use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+    if !super::metal_runtime_available() {
+        return Inventory::message(
+            GpuState::Unavailable,
+            format!("CPU · {}", super::METAL_RUNTIME_REQUIREMENT),
+        );
+    }
     let devices = MTLCopyAllDevices();
     let mut names: Vec<_> = devices.iter().map(|d| d.name().to_string()).collect();
     names.sort();
@@ -211,6 +217,35 @@ fn inspect() -> Inventory { Inventory::message(GpuState::CpuOnly, "CPU · standa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unavailable_metal_api_reports_cpu_without_opening_candle() {
+        const TEST: &str = "stems::backend::inventory::tests::unavailable_metal_api_reports_cpu_without_opening_candle";
+        const CHILD: &str = "RECORDBOX_TEST_METAL_UNAVAILABLE";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST]).env(CHILD, "1").output().unwrap();
+            assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "child test did not run");
+            return;
+        }
+
+        assert!(BACKEND.get().is_none());
+        let report = crate::stems::status_report();
+        assert!(report.contains("Apple Metal build"));
+        assert!(report.contains(&format!("STEMS device: CPU · {}", super::super::METAL_RUNTIME_REQUIREMENT)));
+        assert!(BACKEND.get().is_none(), "passive status opened a compute backend");
+
+        let gpu = gpu_capability();
+        assert_eq!(gpu.state, GpuState::Unavailable);
+        assert!(!gpu.candidate());
+        assert_eq!(super::super::backend_label(), format!("CPU · {}", super::super::METAL_RUNTIME_REQUIREMENT));
+        assert!(super::super::device().is_cpu());
+        let error = crate::stems::SeparationDevice::GpuOnly.device().unwrap_err();
+        assert!(error.to_string().contains("macOS 15 or newer"));
+    }
+
     #[test]
     fn setup_and_preference_reads_leave_compute_unopened() {
         // Other application tests deliberately initialize/override the global

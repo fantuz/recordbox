@@ -155,7 +155,23 @@ pub fn backend_label() -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) const METAL_RUNTIME_REQUIREMENT: &str =
+    "Metal acceleration in this build requires macOS 15 or newer";
+
+#[cfg(target_os = "macos")]
+pub(super) fn metal_runtime_available() -> bool {
+    #[cfg(test)]
+    if std::env::var_os("RECORDBOX_TEST_METAL_UNAVAILABLE").is_some() {
+        return false;
+    }
+    objc2::available!(macos = 15.0)
+}
+
+#[cfg(target_os = "macos")]
 fn select() -> Backend {
+    if !metal_runtime_available() {
+        return Backend::cpu(METAL_RUNTIME_REQUIREMENT);
+    }
     match Device::new_metal(0) {
         Ok(device) => Backend { device, label: "Apple Metal".into() },
         Err(error) => Backend::cpu(&format!("Metal initialization failed ({error})")),

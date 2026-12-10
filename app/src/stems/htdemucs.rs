@@ -1506,6 +1506,11 @@ mod tests {
     /// there is no Metal device.
     #[test]
     fn metal_kernels_match_reference_graph() {
+        #[cfg(target_os = "macos")]
+        if !crate::stems::backend::metal_runtime_available() {
+            eprintln!("Metal kernel check skipped: macOS 15 or newer is required by this build");
+            return;
+        }
         let Ok(device) = Device::new_metal(0) else { return };
         let weights = random_weights(&device);
         let reference = Graph::from_weights(weights.clone(), false).unwrap();
