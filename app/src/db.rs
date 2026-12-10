@@ -7,6 +7,7 @@ use crate::smart::SmartRule;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
+pub(crate) mod desktop_timings;
 mod track_ids;
 pub(crate) use track_ids::visit_derived_links;
 
@@ -449,6 +450,11 @@ impl Db {
                 tag_id INTEGER NOT NULL REFERENCES mytags(id) ON DELETE CASCADE, PRIMARY KEY(track_id, tag_id));
             CREATE INDEX IF NOT EXISTS tt_tag ON track_tags(tag_id);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS desktop_db_timings(
+                id INTEGER PRIMARY KEY, recorded_utc_ms INTEGER NOT NULL,
+                operation TEXT NOT NULL CHECK(operation IN ('import_read','write_review','write_back')),
+                item_count INTEGER NOT NULL CHECK(item_count>=0), elapsed_us INTEGER NOT NULL CHECK(elapsed_us>=0),
+                sqlite_version TEXT NOT NULL, phases_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS match_enrichment(
                 track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
                 path TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, mix_name TEXT NOT NULL, evidence TEXT NOT NULL);

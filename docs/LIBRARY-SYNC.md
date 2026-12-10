@@ -161,8 +161,21 @@ In two desktop captures, shifting the entire grid one click right moved every st
 Generated desktop-sync tests read committed rows from an encrypted WAL, verify source-file preservation, reject overlapping snapshot paths and exercise repeated imports, local edits, empty source cues, locked grids and preservation of a user folder that reuses a deleted mirror ID. A forced database-write error exercises rollback of the destination tracks, mirror and sync state. Other tests cover encrypted SQLite/WAL reads and classic USB exports. The installed-library check runs separately with a local installation. Hardware acceptance on a particular player, or genuine-library compatibility with a specific rekordbox build, needs separate testing. Workbench reports v7.2.19 evidence and lists genuine v6 fixture validation as pending. [Recordbox database tests](../app/src/db/sqlcipher_tests.rs) · [USB regression tests](../app/src/export/usb_fix_test.rs) · [Workbench compatibility](https://github.com/fantuz/rekordbox-migration-helper/blob/b10e1a45a7a94c0c531d6064eefb79024618cf5e/docs/COMPATIBILITY.md) · [Workbench format evidence](https://github.com/fantuz/rekordbox-migration-helper/blob/b10e1a45a7a94c0c531d6064eefb79024618cf5e/docs/FORMAT-SOURCES.md)
 
 
-## Measuring desktop snapshot performance
+## Measuring desktop library performance
 
-To compare the default SQLite cache with the optional 32 MiB validation cache, start Recordbox with `PREPDECK_IMPORT_DB_TIMINGS=1`. Use a consistent, offline test copy or official backup and repeat the same import review on the same disk. Run default → `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32` → default in fresh processes; omit the cache variable for the default runs.
+Start Recordbox with `PREPDECK_DESKTOP_DB_TIMINGS=1` to time three existing operations: importing a private AlphaTheta snapshot, reading a private snapshot to prepare a write-back review, and carrying out a confirmed write-back. `PREPDECK_IMPORT_DB_TIMINGS=1` is accepted as an equivalent switch. Neither switch enables writing or skips a confirmation, integrity check, or recovery decision.
 
-The Recordbox app log records the SQLite version, elapsed microseconds for the snapshot copy, open and first read, full integrity check, schema check, and extraction, plus the effective integrity-check cache setting. Extraction includes the filesystem lookups required by the import, so it is not a SQL-only measurement. The timing line contains no source path or track metadata. SQLite reports negative cache values as suggested KiB and positive values as pages, not a process memory cap. These settings affect only Recordbox's private read-only snapshot, never the original library, and full validation still runs. Unset both environment variables before restarting Recordbox to stop collecting timings and return to the default cache. Timing does not add an interrupt to the integrity check.
+Read timings separate copying, the first SQLite read, full integrity validation, the schema check, and extraction or comparison. Extraction includes media lookups; it is not SQL-only. For an import cache experiment, use a consistent offline test copy or official backup on the same disk. Compare fresh default → `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32` → default runs. Omit the cache setting on the default runs. SQLite reports negative cache values as suggested KiB and positive values as pages, not as a process memory cap. The optional cache applies only to validation during import and is reset before subsequent queries.
+
+Write-back records the overall time, the guarded native apply (including any backup and analysis-file work), the mutation section, SQLite's native commit, and the local acknowledgement. Times are in microseconds. The item count is the number of reviewed fields committed, not bytes or SQL row count, so compare like-for-like batches and backup choices. This measures Recordbox’s access to AlphaTheta data, not the performance of AlphaTheta’s own app.
+
+Successful operations appear in the app log and, when the private catalog is available, in the newest 128 rows of **Recordbox’s** `library.db`:
+
+```sql
+SELECT datetime(recorded_utc_ms / 1000, 'unixepoch') AS utc,
+       operation, item_count, elapsed_us, sqlite_version, phases_json
+FROM desktop_db_timings
+ORDER BY id DESC;
+```
+
+The history contains no track names, IDs, paths, credentials, or query text. If the local catalog is busy, only the log entry is attempted; a missing diagnostics row does not mean the operation failed. No diagnostics are written to `master.db`; write-back changes only the reviewed fields and the existing native bookkeeping required by those edits. Unset both timing switches before restarting Recordbox to stop collecting samples. Timing does not add an interrupt to the integrity check.

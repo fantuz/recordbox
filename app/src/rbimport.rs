@@ -14,7 +14,8 @@ pub(crate) mod writeback;
 
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
+use crate::db::desktop_timings::{self, Operation, SnapshotTimings};
 
 /// SQLCipher passphrase of rekordbox 6/7's master.db. It is the same for every installation and
 /// has been public for years (pyrekordbox and other library tools use it).
@@ -81,30 +82,9 @@ fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
 
 /// Open a snapshot copy made by [`snapshot`]. The connection is read-only, but SQLite still
 /// needs to read the copied WAL, so the copy (never the original) must be in a writable folder.
+#[cfg(test)]
 pub fn open_snapshot(db: &Path) -> Result<rusqlite::Connection> {
     open_checked_snapshot(db, true, false, None)
-}
-
-#[derive(Default)]
-struct SnapshotTimings {
-    copy: Duration,
-    first_read: Duration,
-    integrity: Duration,
-    schema: Duration,
-    extract: Duration,
-    effective_cache: Option<i64>,
-}
-
-impl SnapshotTimings {
-    // Fixed labels and numeric measurements only: no source path or metadata.
-    fn log_line(&self) -> String {
-        let cache = self.effective_cache.map_or_else(|| "unknown".into(), |value| value.to_string());
-        format!(
-            "Desktop library snapshot timings: sqlite={} copy_us={} first_read_us={} integrity_us={} schema_us={} extract_us={} integrity_cache_size={}",
-            rusqlite::version(), self.copy.as_micros(), self.first_read.as_micros(), self.integrity.as_micros(),
-            self.schema.as_micros(), self.extract.as_micros(), cache,
-        )
-    }
 }
 
 fn open_checked_snapshot(
@@ -262,8 +242,7 @@ mod snapshot_tests {
         assert_eq!(timing.effective_cache, Some(-32_768));
         let default_cache: i64 = default_copy.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
         assert_eq!(copy.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))?, default_cache);
-        assert!(timing.log_line().contains("integrity_cache_size=-32768"));
-        assert!(!timing.log_line().contains(source.to_string_lossy().as_ref()));
+
         let lib = read_library(&copy, &source.join("share"))?;
         assert_eq!(lib.tracks.len(), 1);
         assert_eq!(lib.tracks[0].xt.track.title, "In the WAL");
@@ -1255,20 +1234,33 @@ pub fn load_installed(dest_dir: &Path) -> Result<Option<RbLibrary>> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_selected(source: &discovery::Candidate, dest_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
-    read_source(&source.dir, &source.share, dest_dir, mapping)
+    load_selected_into(source, dest_dir, mapping, None)
+}
+
+pub(crate) fn load_selected_into(
+    source: &discovery::Candidate,
+    dest_dir: &Path,
+    mapping: Option<&media::MediaMapping>,
+    local: Option<&Path>,
+) -> Result<RbLibrary> {
+    read_source(&source.dir, &source.share, dest_dir, mapping, local, desktop_timings::enabled())
 }
 
 #[cfg(test)]
 pub(super) fn load_from(src: &Path, dest_dir: &Path) -> Result<RbLibrary> {
-    read_source(src, &src.join("share"), dest_dir, None)
+    read_source(src, &src.join("share"), dest_dir, None, None, false)
 }
 
-fn read_source(src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media::MediaMapping>) -> Result<RbLibrary> {
+fn read_source(
+    src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media::MediaMapping>,
+    local: Option<&Path>, collect_timings: bool,
+) -> Result<RbLibrary> {
     use std::io::Read;
+    let whole_read = Instant::now();
     anyhow::ensure!(!writeback::pending(src)?, "Recover the interrupted native write before importing this library");
-    let mut timings = (std::env::var("PREPDECK_IMPORT_DB_TIMINGS").as_deref() == Ok("1"))
-        .then(SnapshotTimings::default);
+    let mut timings = collect_timings.then(SnapshotTimings::default);
     let started = Instant::now();
     let db = snapshot(src, dest_dir)?;
     if let Some(t) = timings.as_mut() {
@@ -1297,7 +1289,8 @@ fn read_source(src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media
         library.source = writeback::Source::read(&c, src).ok();
     }
     if let Some(t) = timings {
-        crate::applog::try_info(t.log_line());
+        t.record(local, &src.join("master.db"), Operation::ImportRead,
+            library.tracks.len() + library.not_local, whole_read.elapsed());
     }
     Ok(library)
 }

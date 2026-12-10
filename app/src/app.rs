@@ -4260,9 +4260,10 @@ impl App {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = self.ctx.clone();
         let dest = crate::db::data_dir().join("rekordbox-copy");
+        let local = self.db.conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
         let label = crate::ui_sync::display_library_path(&source.dir.join("master.db"));
         match std::thread::Builder::new().name("rb-library-sync".into()).spawn(move || {
-            let _ = tx.send(crate::rbimport::load_selected(&source, &dest, mapping.as_ref()));
+            let _ = tx.send(crate::rbimport::load_selected_into(&source, &dest, mapping.as_ref(), local.as_deref()));
             ctx.request_repaint();
         }) {
             Ok(_) => {
