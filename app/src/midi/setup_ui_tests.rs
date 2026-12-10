@@ -15,6 +15,16 @@ fn draw(ctx: &egui::Context, app: &mut App, events: Vec<Event>) -> egui::FullOut
     })
 }
 
+fn painted_labels<'a>(shape: &'a egui::Shape, clip: Rect, out: &mut Vec<&'a str>) {
+    match shape {
+        egui::Shape::Text(t) if clip.intersects(t.visual_bounding_rect()) => out.push(t.galley.text()),
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes { painted_labels(shape, clip, out); }
+        }
+        _ => {}
+    }
+}
+
 fn click(ctx: &egui::Context, app: &mut App, button: &str) {
     let pos = app.midi.win.at[button];
     draw(ctx, app, vec![Event::PointerMoved(pos)]);
@@ -58,7 +68,7 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
 
     // New session with one primary port. Only the OS connection is simulated.
     app.midi.win = Default::default();
-    let factory = b"@file,1,Setup test controller\r\nQuantize,Quantize,Button,,9012,,,,,,,,,,\r\nPlayPause,,Button,,9000,,,,,,,,,,\r\nCue,,Button,,9001,,,,,,,,,,\r\nJogScratch,,JogRotate,,B006,,,,,,,,JogSignedSplit=100;,\r\nJogTouch,,JogTouch,,9006,,,,,,,,,\r\n";
+    let factory = b"@file,1,Setup test controller\r\nQuantize,Quantize,Button,,9012,,,,,,,,,,\r\nPlayPause,,Button,,9000,,,,,,,,,,\r\nCue,,Button,,9001,,,,,,,,,,\r\nJogScratch,,JogRotate,,B006,,,,,,,,,JogSignedSplit=100;,\r\nJogTouch,,JogTouch,,9006,,,,,,,,,,\r\n";
     let dev = Device::mapped(NAME, "primary port".into(), MidiMap::load(NAME, Some(factory), None).unwrap(), true, None);
     hub.devices.lock().push(dev.clone());
     hub.tx.send(UiEvent::Ports { removed: vec![], paused: vec![] }).unwrap();
@@ -105,8 +115,14 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     let d = report.decks[0];
     assert_eq!(report.packets, 6);
     assert!(d.play && d.cue && d.platter.positive && d.platter.negative && d.touch && d.release);
+    // Scroll targets take effect on the next frame. Check actual painted
+    // labels, including labels nested in an epaint group, not invisible text.
+    draw(&ctx, &mut app, vec![]);
     let frame = draw(&ctx, &mut app, vec![]);
-    assert!(frame.shapes.iter().any(|s| matches!(&s.shape,
-        egui::Shape::Text(t) if t.galley.text() == "Jog −: Seen")));
+    let mut labels = Vec::new();
+    for clipped in &frame.shapes { painted_labels(&clipped.shape, clipped.clip_rect, &mut labels); }
+    assert!(labels.contains(&"Play: Seen"), "{labels:?}");
+    assert!(labels.contains(&"Jog +: Seen") && labels.contains(&"Jog −: Seen"), "{labels:?}");
+    assert!(labels.contains(&"Touch: Seen") && labels.contains(&"Release: Seen"), "{labels:?}");
     assert_eq!(std::fs::read(hub.user_file(NAME)).unwrap(), saved);
 }

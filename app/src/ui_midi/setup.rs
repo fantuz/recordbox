@@ -187,6 +187,7 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                     ui.label("Input checks listen without editing mappings or sending test messages. The controls still operate normally; use a stopped or empty setup.");
                 }
                 if devices.is_empty() { ui.label("No MIDI controllers connected."); }
+                let mut focus_report = false;
                 for dev in devices {
                     ui.label(&dev.name);
                     ui.label(dev.mapping_summary());
@@ -198,11 +199,15 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                         state.stop_check();
                         dev.start_input_check();
                         state.checked = Some(dev);
+                        focus_report = true;
                     }
                 }
                 if let Some(dev) = state.checked.clone() {
                     ui.separator();
-                    show_check(ui, &dev);
+                    let report = ui.scope(|ui| show_check(ui, &dev)).response;
+                    if focus_report {
+                        report.scroll_to_me_animation(Some(egui::Align::Min), egui::style::ScrollAnimation::none());
+                    }
                     let remaining = dev.input_check_report().remaining(Instant::now());
                     if dev.alive.load(Relaxed) && !remaining.is_zero() && ui.button("Stop check").clicked() {
                         dev.stop_input_check();
