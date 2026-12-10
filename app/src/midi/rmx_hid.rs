@@ -19,26 +19,29 @@ const LAMP_REPORT_ID: u8 = 1;
 const LAMP_PAYLOAD_SIZE: usize = 4;
 const LAMP_REPORT_SIZE: usize = 1 + LAMP_PAYLOAD_SIZE;
 const DARK_LAMPS: [u8; LAMP_REPORT_SIZE] = [LAMP_REPORT_ID, 0, 0, 0, 0];
-const LAMP_HOLD: Duration = Duration::from_millis(600);
-const LAMP_GAP: Duration = Duration::from_millis(150);
+const LAMP_HOLD: Duration = Duration::from_secs(3);
+const LAMP_GAP: Duration = Duration::from_secs(1);
+const LAMP_DECK_GAP: Duration = Duration::from_secs(3);
 const JOG_TIMEOUT_MS: i32 = 30;
 const IDLE_TIMEOUT_MS: i32 = 250;
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-// (Label, output-payload byte, bit). Payload byte 0 and 3 are reserved. This
-// layout is documented by Mixxx's original-Rmx HID mapping and matches the ten
-// steady lamp rows in profiles/DJ Console Rmx.csv.
+// (Label, output-payload byte, bit). Payload bytes 2 and 3 are left zero by
+// this steady-lamp probe. The layout is documented by Mixxx's original-Rmx HID
+// mapping and matches the ten steady lamp rows in profiles/DJ Console Rmx.csv.
+// Physical testing with an original Rmx on macOS confirmed byte 0 is the
+// left-deck bank and byte 1 is the right-deck bank.
 const LAMP_PROBE: [(&str, u8, usize, u8); 10] = [
-    ("Deck 1 Play", 0x0b, 1, 0x02),
-    ("Deck 1 Cue", 0x0c, 1, 0x04),
-    ("Deck 1 Headphone cue", 0x14, 1, 0x08),
-    ("Deck 1 Sync", 0x07, 1, 0x20),
-    ("Deck 1 Beat Lock", 0x08, 1, 0x40),
-    ("Deck 2 Play", 0x23, 2, 0x02),
-    ("Deck 2 Cue", 0x24, 2, 0x04),
-    ("Deck 2 Headphone cue", 0x18, 2, 0x08),
-    ("Deck 2 Sync", 0x1f, 2, 0x20),
-    ("Deck 2 Beat Lock", 0x15, 2, 0x80),
+    ("Deck 1 Play", 0x0b, 0, 0x02),
+    ("Deck 1 Cue", 0x0c, 0, 0x04),
+    ("Deck 1 CUE SELECT (headphone cue)", 0x14, 0, 0x08),
+    ("Deck 1 Sync", 0x07, 0, 0x20),
+    ("Deck 1 Beat Lock", 0x08, 0, 0x40),
+    ("Deck 2 Play", 0x23, 1, 0x02),
+    ("Deck 2 Cue", 0x24, 1, 0x04),
+    ("Deck 2 CUE SELECT (headphone cue)", 0x18, 1, 0x08),
+    ("Deck 2 Sync", 0x1f, 1, 0x20),
+    ("Deck 2 Beat Lock", 0x15, 1, 0x80),
 ];
 
 pub(crate) fn request() {
@@ -274,8 +277,13 @@ pub(crate) fn lights_probe() -> Result<()> {
     }
     let _dark = DarkOnDrop(&hid);
     write_lamps(&hid, &DARK_LAMPS)?;
-    println!("Each documented lamp lights for 0.6 s, with a dark gap between lamps.");
-    for (label, _, byte, bit) in LAMP_PROBE {
+    println!("Each documented lamp lights for 3 s, with a 1 s dark gap between lamps.");
+    for (index, (label, _, byte, bit)) in LAMP_PROBE.into_iter().enumerate() {
+        if index == 5 {
+            println!("Deck 1 complete · Deck 2 starts in 3 s");
+            std::io::stdout().flush().context("Could not flush the Rmx deck transition")?;
+            std::thread::sleep(LAMP_DECK_GAP);
+        }
         println!("{label}");
         std::io::stdout().flush().context("Could not flush the Rmx lamp label")?;
         write_lamps(&hid, &lamp_report(byte, bit))?;
@@ -447,8 +455,8 @@ mod tests {
             assert!(frames.insert(frame));
         }
         assert_eq!(frames.len(), 10);
-        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 1).fold(0, |mask, (_, _, _, bit)| mask | bit), 0x6e);
-        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 2).fold(0, |mask, (_, _, _, bit)| mask | bit), 0xae);
+        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 0).fold(0, |mask, (_, _, _, bit)| mask | bit), 0x6e);
+        assert_eq!(LAMP_PROBE.iter().filter(|(_, _, byte, _)| *byte == 1).fold(0, |mask, (_, _, _, bit)| mask | bit), 0xae);
         assert_eq!(DARK_LAMPS, [1, 0, 0, 0, 0]);
     }
 
