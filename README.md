@@ -75,6 +75,10 @@ On Linux, `./recordbox --disable-load` disables deck loading for the session. Us
 
 recordbox writes `logs/recordbox.log` in its data folder: `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS and `~/.local/share/Recordbox` on Linux. It keeps up to five files of 5 MiB, rotates before a new entry exceeds that limit, and requests an immediate disk sync for warnings and errors. That improves crash diagnostics but cannot guarantee recovery after a power cut. The log covers startup, audio outputs, deck loads by track id, stem separations, controllers, errors and the app's memory use every minute. Deck events use track IDs rather than paths or titles. **Help → Open the App Log Folder** opens it; review panic and device details before attaching `recordbox.log` to bug reports. One copy of recordbox runs per data folder: a second copy says that recordbox is already running and exits.
 
+For playback and batch-analysis timing, the source checkout includes a
+[frame-stats report](docs/FRAME-TIMING.md#check-frame-gaps-after-analysis-saves)
+that compares update intervals without sharing track or file names.
+
 ### Homebrew on macOS
 
 For a prebuilt app, install the binary cask. It does not require compiling Rust:

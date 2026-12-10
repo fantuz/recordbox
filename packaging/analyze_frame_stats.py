@@ -12,6 +12,7 @@ import sys
 
 COLUMNS = ("t_s", "interval_ms", "transport_running", "performance",
            "skipped_rows", "playback_redraw_fps", "pointer_moves", "raw_mouse_moves")
+ANALYSIS_COLUMNS = ("analysis_save_count", "analysis_save_max_ms", "analysis_commit_max_ms")
 MAX_ROWS = 1_000_000
 
 
@@ -71,10 +72,77 @@ def exclusion(prev, current):
     return None
 
 
-def collect(stream, *, gap_spacing=None, long_gap_ms=40.0):
+class AnalysisSaves:
+    """Associate a save with the interval after that update, not before it."""
+
+    def __init__(self):
+        self.groups = defaultdict(list)
+        self.excluded_save_updates = Counter()
+        self.attempts = 0
+        self.save_updates = 0
+        self.max_save = None
+        self.max_commit = None
+        self.previous_save_count = 0
+
+    def observe(self, row, prev, current, reason):
+        attempts = count(row["analysis_save_count"], "analysis_save_count")
+        save = number(row["analysis_save_max_ms"], "analysis_save_max_ms")
+        raw_commit = row["analysis_commit_max_ms"]
+        commit = number(raw_commit, "analysis_commit_max_ms") if raw_commit else None
+        if not attempts and (save or commit is not None):
+            raise ValueError("analysis timing without a save attempt")
+        self.attempts += attempts
+        if attempts:
+            self.save_updates += 1
+            self.max_save = max(self.max_save or 0.0, save)
+            if commit is not None:
+                self.max_commit = max(self.max_commit or 0.0, commit)
+
+        if prev is not None:
+            if reason is None and prev.pointer != current.pointer:
+                reason = "pointer activity changed"
+            if reason is None:
+                key = (prev.performance, prev.fps, prev.pointer, self.previous_save_count > 0)
+                self.groups[key].append(current.interval)
+            elif self.previous_save_count:
+                self.excluded_save_updates[reason] += 1
+        self.previous_save_count = attempts
+
+    def report(self, long_gap_ms):
+        exclusions = self.excluded_save_updates.copy()
+        if self.previous_save_count:
+            exclusions["no following update"] += 1
+        groups = []
+        for (performance, fps, pointer, saved), intervals in sorted(self.groups.items()):
+            p50, p95, _, longest = percentiles(intervals)
+            groups.append({
+                "mode": "performance" if performance else "standard",
+                "redraw_fps": fps or None,
+                "pointer_activity": pointer,
+                "following_save_update": saved,
+                "intervals": len(intervals),
+                "p50_ms": p50,
+                "p95_ms": p95,
+                "max_ms": longest,
+                "long_gaps": sum(v > long_gap_ms for v in intervals),
+            })
+        return {
+            "phase": "interval_following_update",
+            "association_not_causation": True,
+            "save_attempts": self.attempts,
+            "updates_with_save_attempts": self.save_updates,
+            "max_reported_save_ms": self.max_save,
+            "max_reported_commit_ms": self.max_commit,
+            "unpaired_save_updates": dict(sorted(exclusions.items())),
+            "groups": groups,
+        }
+
+
+def collect(stream, *, gap_spacing=None, long_gap_ms=40.0, analysis_saves=None):
     reader = csv.DictReader(stream, strict=True)
     header = reader.fieldnames or []
-    missing = [key for key in COLUMNS if key not in header]
+    required = COLUMNS + (ANALYSIS_COLUMNS if analysis_saves is not None else ())
+    missing = [key for key in required if key not in header]
     if missing:
         raise ValueError("missing frame-stats columns: " + ", ".join(missing))
     if len(header) != len(set(header)):
@@ -88,9 +156,13 @@ def collect(stream, *, gap_spacing=None, long_gap_ms=40.0):
             current = read_sample(row)
             if prev is not None and current.time < prev.time:
                 raise ValueError("t_s moved backwards")
+            reason = exclusion(prev, current)
+            if analysis_saves is not None:
+                if any(row[key] is None for key in ANALYSIS_COLUMNS):
+                    raise ValueError("incomplete analysis-save telemetry")
+                analysis_saves.observe(row, prev, current, reason)
         except ValueError as exc:
             raise ValueError(f"CSV line {reader.line_num}: {exc}") from exc
-        reason = exclusion(prev, current)
         if reason is None:
             group = (current.performance, current.fps, current.pointer)
             groups[group].append(current.interval)
@@ -237,6 +309,25 @@ def print_comparison(baseline, candidate, long_gap_ms, min_rows, output):
         print("No comparable groups met the sample minimum.", file=output)
 
 
+def print_analysis_saves(label, report, output):
+    print(f"{label} analysis: {report['save_attempts']} save attempts in "
+          f"{report['updates_with_save_attempts']} updates. Associations are not proof of cause.", file=output)
+    def fmt(value):
+        return f"{value:.2f} ms" if value is not None else "not recorded"
+
+    print(f"Longest reported save: {fmt(report['max_reported_save_ms'])}; "
+          f"commit: {fmt(report['max_reported_commit_ms'])}.", file=output)
+    print("Unpaired save updates: " + exclusions_line(report["unpaired_save_updates"]), file=output)
+    if not report["groups"]:
+        print("No comparable following intervals.", file=output)
+    for group in report["groups"]:
+        kind = "after save attempt" if group["following_save_update"] else "after no save attempt"
+        name = group_name((group["mode"] == "performance", group["redraw_fps"], group["pointer_activity"]))
+        print(f"{name}, {kind}: n={group['intervals']}; p50/p95/max "
+              f"{group['p50_ms']:.2f}/{group['p95_ms']:.2f}/{group['max_ms']:.2f} ms; "
+              f"long gaps: {group['long_gaps']}", file=output)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
@@ -244,6 +335,8 @@ def main(argv=None):
     parser.add_argument("--baseline", type=Path, help="compare against a second capture without pooling different conditions")
     parser.add_argument("--min-group-rows", type=int, default=120, help="minimum intervals per comparison group in both captures")
     parser.add_argument("--gap-spacing", action="store_true", help="report recurrence of long gaps in the candidate capture")
+    parser.add_argument("--analysis-saves", action="store_true",
+                        help="summarize saves and the following app-update intervals")
     parser.add_argument("--json", action="store_true", help="print a versioned aggregate JSON report")
     args = parser.parse_args(argv)
     if not math.isfinite(args.long_gap_ms) or args.long_gap_ms <= 0:
@@ -252,17 +345,24 @@ def main(argv=None):
         parser.error(f"--min-group-rows must be in 1..{MAX_ROWS}")
     spacing = defaultdict(list) if args.gap_spacing else None
     baseline = None
+    saves = AnalysisSaves() if args.analysis_saves else None
+    baseline_saves = AnalysisSaves() if args.analysis_saves and args.baseline else None
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as stream:
-            groups, excluded = collect(stream, gap_spacing=spacing, long_gap_ms=args.long_gap_ms)
+            groups, excluded = collect(stream, gap_spacing=spacing, long_gap_ms=args.long_gap_ms,
+                                       analysis_saves=saves)
         if args.baseline:
             with args.baseline.open(encoding="utf-8-sig", newline="") as stream:
-                baseline = collect(stream)
+                baseline = collect(stream, analysis_saves=baseline_saves)
     except (OSError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
     if args.json:
-        print(json.dumps(json_report((groups, excluded), baseline, spacing, args.long_gap_ms, args.min_group_rows),
-                         indent=2, allow_nan=False))
+        report = json_report((groups, excluded), baseline, spacing, args.long_gap_ms, args.min_group_rows)
+        if saves is not None:
+            report["candidate"]["analysis_saves"] = saves.report(args.long_gap_ms)
+        if baseline_saves is not None:
+            report["baseline"]["analysis_saves"] = baseline_saves.report(args.long_gap_ms)
+        print(json.dumps(report, indent=2, allow_nan=False))
         return
     if baseline is not None:
         print_comparison(baseline, (groups, excluded), args.long_gap_ms, args.min_group_rows, sys.stdout)
@@ -270,6 +370,10 @@ def main(argv=None):
         print_report(groups, excluded, args.long_gap_ms, sys.stdout)
     if spacing is not None:
         print_gap_spacing(spacing, args.long_gap_ms, sys.stdout)
+    if baseline_saves is not None:
+        print_analysis_saves("Baseline", baseline_saves.report(args.long_gap_ms), sys.stdout)
+    if saves is not None:
+        print_analysis_saves("Candidate", saves.report(args.long_gap_ms), sys.stdout)
 
 
 if __name__ == "__main__":
