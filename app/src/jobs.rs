@@ -44,13 +44,56 @@ struct AnalysisQueue {
     playback_active: bool,
 }
 
-type AnalysisOutcome = (i64, Result<AnalysisResult, String>);
+pub(crate) type AnalysisOutcome = (i64, Result<PreparedAnalysis, String>);
+
+pub(crate) struct PreparedAnalysis {
+    pub(crate) result: AnalysisResult,
+    pub(crate) preview: Vec<u8>,
+    source: Option<AnalysisSource>,
+}
+
+struct AnalysisSource {
+    path: String,
+    media_stamp: Option<(i64, i64)>,
+    generation: Arc<AtomicUsize>,
+    submitted: usize,
+}
+
+impl PreparedAnalysis {
+    pub(crate) fn new(result: AnalysisResult) -> Self {
+        // The catalog table expects the original eight linear level bytes per
+        // column; Waveform::preview_bytes encodes a different display format.
+        let preview = result.wave.columns(400).iter().flat_map(|col| col.iter().copied()).collect();
+        Self { result, preview, source: None }
+    }
+
+    pub(crate) fn was_stopped(&self) -> bool {
+        self.source.as_ref().is_some_and(|source| source.generation.load(Ordering::Acquire) != source.submitted)
+    }
+
+    pub(crate) fn source_path(&self) -> Option<&str> {
+        self.source.as_ref().map(|source| source.path.as_str())
+    }
+
+    pub(crate) fn source_stamp(&self) -> Option<(i64, i64)> {
+        self.source.as_ref().and_then(|source| source.media_stamp)
+    }
+
+    pub(crate) fn with_source(mut self, path: String, generation: Arc<AtomicUsize>, submitted: usize) -> Self {
+        // Capture the file stamp alongside the completed analysis; do not
+        // stat a possibly slow/offline mount while reserving SQLite's writer.
+        let media_stamp = std::fs::metadata(&path).ok().map(|m| crate::app::media_stamp(&m));
+        self.source = Some(AnalysisSource { path, media_stamp, generation, submitted });
+        self
+    }
+}
 
 struct Batch {
     workers: rayon::ThreadPool,
     queue: Mutex<AnalysisQueue>,
     results: Sender<AnalysisOutcome>,
     pending: Arc<AtomicUsize>,
+    save_generation: Arc<AtomicUsize>,
     ctx: egui::Context,
 }
 
@@ -72,11 +115,12 @@ impl Batch {
             q.reserved += bytes;
             let cancel = Arc::clone(&q.cancel);
             let batch = Arc::clone(self);
-            self.workers.spawn_fifo(move || batch.run(job, bytes, cancel, parallel));
+            let save_generation = self.save_generation.load(Ordering::Relaxed);
+            self.workers.spawn_fifo(move || batch.run(job, bytes, cancel, parallel, save_generation));
         }
     }
 
-    fn run(self: &Arc<Self>, mut job: AnalysisJob, bytes: u64, cancel: Arc<AtomicBool>, parallel: bool) {
+    fn run(self: &Arc<Self>, mut job: AnalysisJob, bytes: u64, cancel: Arc<AtomicBool>, parallel: bool, save_generation: usize) {
         let stopped = || cancel.load(Ordering::Relaxed);
         let result = std::panic::catch_unwind(||
             analyze_file_bounded(&job.path, &job.settings, bytes, parallel, stopped)
@@ -97,7 +141,15 @@ impl Batch {
             }
         }
 
-        let outcome = if stopped() { Err("stopped".into()) } else { result.map_err(|error| error.to_string()) };
+        let outcome = if stopped() {
+            Err("stopped".into())
+        } else {
+            result.map(|result| {
+                // Build the 400-column preview on the analysis worker. The
+                // bounded results channel still limits completed payloads.
+                PreparedAnalysis::new(result).with_source(job.path, self.save_generation.clone(), save_generation)
+            }).map_err(|error| error.to_string())
+        };
         // Retain the reservation until the bounded UI channel accepts the result.
         // This also bounds completed waveforms when the UI isn't draining them.
         self.ctx.request_repaint();
@@ -196,10 +248,20 @@ impl AnalysisPool {
         let batch = Arc::new(Batch {
             workers: build_workers(count),
             queue: Mutex::default(),
-            results: tx, pending: pending.clone(), ctx,
+            results: tx, pending: pending.clone(), save_generation: Arc::new(AtomicUsize::new(0)), ctx,
         });
         AnalysisPool { batch, results, stopped: Default::default(), pending, available_cpus: available,
             automatic_limit, desired_workers: count, playback_active: false }
+    }
+
+    pub(crate) fn reset_for_library_replacement(&mut self) {
+        // Close the old result channel as well as cancelling the batch. An
+        // already completed result must not match a restored track by reuse
+        // of its ID and path, or remain queued behind work for the new catalog.
+        let mut fresh = Self::new(self.batch.ctx.clone(), self.desired_workers);
+        fresh.automatic_limit = self.automatic_limit;
+        fresh.set_playback_active(self.playback_active);
+        *self = fresh;
     }
 
     pub fn thread_count(&self) -> usize {
@@ -232,7 +294,7 @@ impl AnalysisPool {
             // the last task drops it; preserve results already sent to the UI.
             self.batch = Arc::new(Batch {
                 workers: build_workers(count), results: self.batch.results.clone(),
-                pending: self.pending.clone(), ctx: self.batch.ctx.clone(),
+                pending: self.pending.clone(), save_generation: self.batch.save_generation.clone(), ctx: self.batch.ctx.clone(),
                 queue: Mutex::new(AnalysisQueue { playback_active: self.playback_active, ..Default::default() }),
             });
         }
@@ -253,7 +315,7 @@ impl AnalysisPool {
         self.batch.schedule();
     }
 
-    pub fn try_recv(&self) -> Result<AnalysisOutcome, TryRecvError> {
+    pub(crate) fn try_recv(&self) -> Result<AnalysisOutcome, TryRecvError> {
         self.results.try_recv().or_else(|error| {
             self.stopped.lock().pop_front().map(|id| (id, Err("stopped".into()))).ok_or(error)
         })
@@ -262,6 +324,7 @@ impl AnalysisPool {
     pub fn stop(&self) {
         let mut q = self.batch.queue.lock();
         q.cancel.store(true, Ordering::Relaxed);
+        self.batch.save_generation.fetch_add(1, Ordering::Release);
         q.cancel = Arc::default();
         let waiting = std::mem::take(&mut q.jobs);
         self.pending.fetch_sub(waiting.len(), Ordering::Release);
@@ -534,7 +597,7 @@ mod analysis_pool_tests {
         assert!(job(1).reservation(budget) < budget);
         pool.submit_with_budget(job(1), || budget);
         let (id, result) = pool.results.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!((id, result.unwrap().raw_samples), (1, 32_000));
+        assert_eq!((id, result.unwrap().result.raw_samples), (1, 32_000));
         // A separate batch with less than four seconds of room must report a
         // failed whole track; no waveform, BPM or key is derived from a prefix.
         let pool = AnalysisPool::new(egui::Context::default(), 1);

@@ -122,6 +122,27 @@ class PinTests(unittest.TestCase):
         pin.reconcile("promote", "main", base, candidate, self.tag)
         self.assertIn('app "Recordbox.app"', pin.cask_at(candidate))
 
+    def test_minor_rollover_pins_two_verified_archives(self):
+        old, new = "v0.10.99", "v0.11.0"
+        self.assertGreater(pin.version(new), pin.version(old))
+        with self.assertRaises(pin.PinError):
+            pin.version("v0.11.00")
+
+        def digests(tag):
+            return {name: "sha256:" + ("b" if architecture == "arm64" else "c") * 64
+                    for platform, architecture, variant, name in pin.release_archives(tag[1:])
+                    if platform == "macos" and not variant}
+
+        previous = pin.render_cask(old, digests(old))
+        cask = pin.render_cask(new, digests(new), previous)
+        self.assertIn('version "0.11.0"', cask)
+        self.assertIn(f'arm:   "{"b" * 64}"', cask)
+        self.assertIn(f'intel: "{"c" * 64}"', cask)
+        with self.assertRaisesRegex(pin.PinError, "digest for arm64"):
+            pin.render_cask(new, {k: v for k, v in digests(new).items() if "arm64" not in k}, previous)
+        current_formula = pin.with_pin(self.original.replace("v1.2.0", old), new, self.src)
+        self.assertIn('tag:      "v0.11.0"', current_formula)
+
     def test_older_release_does_not_bootstrap_a_cask(self):
         self.assertIsNone(pin.render_cask("v0.10.5", {}))
         with patch.object(pin, "FIRST_BINARY_CASK", "v1.2.4"):

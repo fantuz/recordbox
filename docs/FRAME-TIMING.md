@@ -34,3 +34,28 @@ Add `--json` to export a versioned summary for comparison in scripts. It contain
 aggregate interval counts, matched deltas and exclusions, not filenames or raw
 frame rows. `redraw_fps: null` means Display rate. The measurement is time between
 application updates, not frames presented by the GPU.
+
+## Check frame gaps after analysis saves
+
+To investigate batch analysis, repeat the same workload on the same machine
+with matching audio, renderer, playback cap and pointer activity. Use a
+disposable Recordbox library. Compare a quiet run with the same batch while
+playing, or compare two builds with the same batch started at the same point.
+
+```sh
+python packaging/analyze_frame_stats.py candidate.csv --baseline baseline.csv --analysis-saves
+```
+
+An analysis save is reported in the update that attempted it. Its potential
+effect on pacing appears in the **following** interval, not the one before it.
+The report groups those following intervals by playback mode, redraw cap and
+pointer activity, then separates updates with and without an attempt. It
+excludes dropped-row gaps and changes in the measured conditions. An attempt
+does not mean a successful commit; the longest reported save and commit times
+are shown separately. Treat small groups as observations, not evidence of a
+regression. Use the lock and audio counters and separate traces to investigate
+why a particular update ran late.
+
+`--analysis-saves --json` adds aggregate statistics under each capture's
+`analysis_saves` key. Older CSVs that lack the analysis columns can still use
+the ordinary report. Neither output includes filenames or raw capture rows.

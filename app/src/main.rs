@@ -32,6 +32,7 @@ mod contrast;
 mod db;
 mod disk_space;
 mod cue_tools;
+mod dvs_check;
 mod deck;
 mod demo;
 mod dupes;
@@ -1259,7 +1260,15 @@ mod launch_tests {
 
 fn main() -> eframe::Result<()> {
     let mut native_args = std::env::args_os().skip(1);
-    if native_args.next().as_deref() == Some(std::ffi::OsStr::new("--inspect-onelibrary")) {
+    let native_mode = native_args.next();
+    if native_mode.as_deref() == Some(std::ffi::OsStr::new("--dvs-check")) {
+        if let Err(error) = dvs_check::cli(native_args) {
+            eprintln!("DVS input check failed: {error}");
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    if native_mode.as_deref() == Some(std::ffi::OsStr::new("--inspect-onelibrary")) {
         if let Err(error) = onelibrary::cli(native_args) {
             eprintln!("OneLibrary inspection failed: {error:#}");
             std::process::exit(2);
@@ -1274,6 +1283,7 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-coverage FILE  Report software support for MIDI inputs and outputs in one mapping CSV and exit.");
         println!("  --midi-coverage-summary FILE [FILE ...]  Compare mapping coverage as JSON without opening any MIDI ports.");
         println!("  --midi-ports          List the available input and output port names.");
+        println!("  --dvs-check FILE.wav  Check a stereo timecode recording without opening any audio devices.");
         println!("  --audio-devices       List the audio outputs recordbox can open and exit.");
         println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
         #[cfg(feature = "rmx-hid")]

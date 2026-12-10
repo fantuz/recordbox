@@ -294,7 +294,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         model: "MC7000",
         labels: &["Denon MC7000", "MC7000"],
         data: ProfileData::External("MC7000.csv"),
-        tip: "Connect the Denon MC7000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
+        tip: "Connect the Denon MC7000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included.",
         source: "Mixxx Denon-MC7000.midi.xml by OsZ, JL",
         licence: "GPL-2.0-or-later",
         template: false,

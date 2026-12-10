@@ -489,7 +489,8 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         let (d, t, txt) = &job.last;
         message(ui, mid, &format!("Exporting {d}/{t} · {txt}"), TEXT.c());
     } else if app.analysis_total > 0 {
-        if footer_operation(ui, mid, &format!("Analyzing… {} of {}", app.analysis_done, app.analysis_total),
+        let operation = if app.analysis_save_waiting() { "Waiting to save analysis" } else { "Analyzing…" };
+        if footer_operation(ui, mid, &format!("{operation} {} of {}", app.analysis_done, app.analysis_total),
                             "Stop Analyzing", "stopan", tooltips) {
             app.pool.stop();
         }

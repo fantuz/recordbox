@@ -6704,5 +6704,9 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "fx/beat_fx_handoff.rs"]
+mod beat_fx_handoff;
+
+#[cfg(test)]
 #[path = "fx/offline_render.rs"]
 mod offline_render;
