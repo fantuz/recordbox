@@ -566,8 +566,12 @@ pub(super) fn start(hub: &Arc<Hub>) {
     let result = std::thread::Builder::new().name("x1-usb".into()).spawn(move || {
         crate::live_env::raise_control_priority();
         let mut last_error = String::new();
+        let mut retry = super::reader_retry::Retry::default();
         while hub.strong_count() != 0 {
-            match Usb::open().and_then(|usb| run(&hub, usb)) {
+            match Usb::open().and_then(|usb| {
+                retry.connected();
+                run(&hub, usb)
+            }) {
                 Ok(()) => last_error.clear(),
                 Err(error) => {
                     let detail = format!("{error:#}");
@@ -578,7 +582,7 @@ pub(super) fn start(hub: &Arc<Hub>) {
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(retry.delay());
         }
     });
     if let Err(error) = result {

@@ -32,6 +32,8 @@ currently guaranteed sample-identical across block sizes. These tests do not
 cover every effect, route or controller. The separate ignored
 `performance_fx_callback_latency` test measures the simulated callback on the
 machine that runs it; shared runner timings are not used as a release threshold.
+The render tests and that benchmark run with denormals flushed to zero, the same
+floating-point mode the audio callback uses (`rt_fp::DenormalsFlushed`).
 
 ## Master Release Echo
 

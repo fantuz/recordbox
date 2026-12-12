@@ -896,6 +896,9 @@ pub struct UnitUi {
     pub phase_on: bool,
 }
 
+/// How long the interface waits before it asks for a MERGE FX engine it could not get.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Default)]
 pub struct MfxState {
     pub units: [UnitUi; 2],
@@ -906,9 +909,29 @@ pub struct MfxState {
     pub show: bool,
     /// Each deck is playing (read before the rack is locked).
     pub playing: [bool; 4],
+    /// When the engine could not be made (the FX memory budget had no room for it), so the
+    /// interface shows why MERGE FX stays off and tries again only after `RETRY_AFTER`.
+    unavailable: Option<std::time::Instant>,
     /// Per unit and column (BUILD SAMPLE, DROP SAMPLE): the chosen file being decoded or
     /// handed to the engine.
     user: [[UserFile; 2]; 2],
+}
+
+impl MfxState {
+    /// False while the engine is known to be missing and the retry delay has not passed.
+    pub fn may_prepare(&self) -> bool {
+        self.unavailable.is_none_or(|at| at.elapsed() >= RETRY_AFTER)
+    }
+
+    /// MERGE FX was asked for but the FX memory budget left no room for its engine.
+    pub fn is_unavailable(&self) -> bool {
+        self.unavailable.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_unavailable_at(&mut self, at: std::time::Instant) {
+        self.unavailable = Some(at);
+    }
 }
 
 #[derive(Default)]
@@ -1035,12 +1058,18 @@ pub fn sync(app: &mut crate::app::App, rack: &mut crate::fx::Rack, bpm: &[f32; c
     let p = &app.prefs.fx.mfx;
     let st = &mut app.px.fxx.mfx;
     if !p.enabled {
+        st.unavailable = None;
         if let Some(m) = rack.merge.as_deref_mut() {
             m.stop(st);
         }
         return stop;
     }
-    let m = rack.merge.as_deref_mut().expect("MERGE FX engine prepared before settings update");
+    // The engine is made before this call, but only if the FX memory budget had room for it.
+    let Some(m) = rack.merge.as_deref_mut() else {
+        st.unavailable = Some(std::time::Instant::now());
+        return stop;
+    };
+    st.unavailable = None;
     if let Some(table) = updates.factory.as_mut() {
         m.swap_samples(table);
     }
@@ -1069,6 +1098,20 @@ pub fn sync(app: &mut crate::app::App, rack: &mut crate::fx::Rack, bpm: &[f32; c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_engine_is_reported_and_retried_only_after_the_delay() {
+        let mut state = MfxState::default();
+        assert!(state.may_prepare() && !state.is_unavailable());
+        state.mark_unavailable_at(std::time::Instant::now());
+        assert!(state.is_unavailable());
+        assert!(!state.may_prepare(), "the budget must not be asked again every frame");
+        if let Some(earlier) = std::time::Instant::now().checked_sub(RETRY_AFTER + std::time::Duration::from_secs(1)) {
+            state.mark_unavailable_at(earlier);
+            assert!(state.may_prepare(), "the notice stays, the engine is asked for again");
+            assert!(state.is_unavailable());
+        }
+    }
 
     #[test]
     fn leaving_performance_cancels_merge_without_a_delayed_deck_stop() {

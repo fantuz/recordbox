@@ -303,8 +303,12 @@ pub(super) fn start(hub: &Arc<Hub>) {
         .spawn(move || {
             crate::live_env::raise_control_priority();
             let mut last_error = String::new();
+            let mut retry = super::reader_retry::Retry::default();
             while hub.strong_count() != 0 {
-                let result = open().and_then(|hid| run(&hub, hid));
+                let result = open().and_then(|hid| {
+                    retry.connected();
+                    run(&hub, hid)
+                });
                 if let Err(error) = result {
                     let detail = format!("{error:#}");
                     if detail != last_error {
@@ -312,7 +316,7 @@ pub(super) fn start(hub: &Arc<Hub>) {
                         last_error = detail;
                     }
                 }
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(retry.delay());
             }
         });
     if let Err(error) = result {

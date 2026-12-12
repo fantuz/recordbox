@@ -735,7 +735,7 @@ pub fn sync(app: &mut App) {
     let mut pad_wanted = if perf { app.px.fxx.pad.wanted() } else { [false; 4] };
     let mut pad_sets = if perf { app.px.fxx.pad.sets(&app.prefs.fx.padfx) } else { [fx::PadSet::NONE; 4] };
     crate::midi::rx3_controls::release_fx(app, &mut pad_wanted, &mut pad_sets);
-    let merge = perf && app.prefs.fx.mfx.enabled;
+    let merge = perf && app.prefs.fx.mfx.enabled && app.px.fxx.mfx.may_prepare();
     let panic_reset = app.px.fxx.panic_reset.take();
     let pad_active = pad_wanted.iter().any(|w| *w);
     let rate = app.player.device_rate;
@@ -1572,6 +1572,11 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
                 "Most limited FX buffer: {} Hz requested, {} Hz prepared. Long effect times may be shorter; your audio device sample rate has not changed.",
                 capacity.requested, capacity.prepared
             ));
+        });
+    }
+    if app.px.fxx.mfx.is_unavailable() {
+        kit::card(ui, "MERGE FX", |ui| {
+            kit::note(ui, "MERGE FX is off: the FX memory budget has no room for its engine at this output rate. It tries again every few seconds; a lower output rate or fewer assigned FX channels frees room.");
         });
     }
     kit::card(ui, "Beat FX intensity limit", |ui| {

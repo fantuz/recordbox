@@ -224,6 +224,8 @@ fn write_wav(path: &Path, rate: u32, samples: &[f32]) -> io::Result<()> {
 
 #[test]
 fn fx_render_signal_matrix() {
+    // The audio callback runs flushed (rt_fp); render the same way.
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let mut report = RenderReport {
         schema_version: 1,
         processor: "performance_beat_fx_deck_1",
@@ -377,6 +379,8 @@ fn process_on_bus(rack: &mut super::Rack, bus: usize, rate: u32, buffer: &mut [f
 
 #[test]
 fn routed_additive_fx_keep_the_dry_transient_at_three_device_rates() {
+    // The audio callback runs flushed (rt_fp); render the same way.
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let effects = [
         Kind::Delay,
         Kind::RevDelay,
@@ -431,6 +435,8 @@ fn routed_additive_fx_keep_the_dry_transient_at_three_device_rates() {
 
 #[test]
 fn routed_freeze_and_trans_retain_their_intentional_dry_reduction() {
+    // The audio callback runs flushed (rt_fp); render the same way.
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
     for rate in [44_100, 96_000, 192_000] {
         let bus = super::MASTER;
         let freeze = SlotParams {
@@ -533,6 +539,8 @@ fn master_release_echo(
 
 #[test]
 fn fx_render_master_release_echo_seams() {
+    // The audio callback runs flushed (rt_fp); render the same way.
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let mut report = ReleaseEchoReport {
         schema_version: 1,
         processor: "performance_master_release_echo",
