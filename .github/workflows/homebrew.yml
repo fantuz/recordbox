@@ -53,13 +53,19 @@ jobs:
         # than the image's copy, brew compiles it and its dependencies here (about 25 minutes).
         run: |
           set -euo pipefail
-          # The image links openssl@1.1 into /usr/local. A rebuilt openssl@3 then cannot be linked,
-          # and brew exits 1 although every keg was built. Nothing in this job needs the linked
-          # copy: dependents read openssl@1.1 through its opt path, which unlinking keeps.
-          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
-            brew unlink openssl@1.1
+          # The image points /usr/local/bin/openssl at openssl@1.1 by hand. brew does not own that
+          # link, so `brew unlink openssl@1.1` leaves it. A rebuilt openssl@3 then cannot be
+          # linked, and brew exits 1 although every keg was built. Nothing in this job runs it.
+          stray=/usr/local/bin/openssl
+          if [[ -L "$stray" && "$(readlink "$stray")" == *openssl@1.1* ]]; then
+            rm "$stray"
           fi
-          brew install --skip-link python@3.13
+          if ! brew install --skip-link python@3.13; then
+            # A link that fails for another reason gives the same exit code. The second call
+            # succeeds only when python@3.13 and its dependencies are installed and current.
+            echo '::warning::brew reported a failure while installing python@3.13. Checking what it built.'
+            brew install --skip-link python@3.13
+          fi
           # The formula runs this exact interpreter. Check it, and the modules built on the
           # libraries above, before the long source build starts.
           "$(brew --prefix python@3.13)/bin/python3.13" -c 'import lzma, sqlite3, ssl; print(ssl.OPENSSL_VERSION)'
