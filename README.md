@@ -164,6 +164,8 @@ For **USB export**, use **Device Sync Manager**. It writes the classic Device Li
 On a drive with both catalogs, recordbox updates the classic library. To inspect OneLibrary playlists, right-click the device and choose **Inspect OneLibrary playlists…**. The optional reader can compare the two catalogs’ track order. Use AlphaTheta Rekordbox to update OneLibrary. [Reader setup](docs/USB-COMPATIBILITY.md#inspect-onelibrary-playlists)
 Right-click the device and choose **Check USB export integrity…** to see which deck models use each catalog, which audio references resolve, and what cue evidence could be checked. This is a read-only check, not a playback test. [USB formats and player compatibility](docs/USB-COMPATIBILITY.md)
 
+If rekordbox itself feels slow, the separate **rekordbox-db-helper** command line can check its `master.db` and add the planner statistics rekordbox ships without, after a verified backup and with rekordbox closed. It changes no rekordbox data. [What it does and measured effect](docs/REKORDBOX-DB-HELPER.md)
+
 ## Review missing tracks and duplicates
 
 Right-click **All** under **Collection** and choose **Review collection cleanup…**. The report groups references by drive or volume and protects references to recognised cloud locations, external disks and paths from another operating system.
