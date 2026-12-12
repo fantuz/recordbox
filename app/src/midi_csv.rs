@@ -1175,7 +1175,7 @@ const IMPORT_LABELS: &[&[&str]] = &[
     &["DDJ-1000"],
     &["DDJ-FLX2"],
     &["DDJ-FLX4"],
-    &["DDJ-FLX6"],
+    &["DDJ-FLX6", "DDJ-FLX6-GT", "Pioneer DDJ-FLX6", "Pioneer DJ DDJ-FLX6", "AlphaTheta DDJ-FLX6", "Pioneer DDJ-FLX6-GT", "Pioneer DJ DDJ-FLX6-GT", "AlphaTheta DDJ-FLX6-GT"],
     &["DDJ-FLX10"],
     &["XDJ-AZ", "XDJ-AZ MIDI"],
     &["XDJ-AN"],
