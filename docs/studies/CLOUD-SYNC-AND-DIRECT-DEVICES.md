@@ -1,6 +1,6 @@
 # Cloud sync and direct devices: design draft
 
-**Status: design draft.** Written on 3-4 December 2026 against 0.9.17 and revised on 11 December 2026 against `main` at 0.10.12. The cloud sync part is a proposal with no code behind it. Statements about existing code were re-checked on 11 December 2026 and carry that date.
+**Status: design draft.** Written on 3-4 December 2026 against 0.9.17 and revised on 11 December 2026 against `main` at 0.10.12, which was released as v0.10.12 on 12 December. The cloud sync part is a proposal with no code behind it. Statements about existing code were re-checked on 11 December 2026 and carry that date.
 
 ## Summary
 
@@ -13,11 +13,11 @@ Build controller support first and library sync second, and make both event-driv
 
 PRO DJ LINK and DVS are in scope. They keep their own plans, and they share stable ids and snapshots with sync. Out of scope: video, lighting, Ableton Link, streaming, collaborative playlists and mobile.
 
-## State of the repository on 11 December 2026
+## State of the repository on 12 December 2026
 
 | Area | State |
 | --- | --- |
-| Version | v0.10.11 was released on 10 December. `main` is at 0.10.12 ([#188]). 0.11.0 is in draft ([#191]). |
+| Version | v0.10.12 was released on 12 December ([#188]). 0.11.0 is in draft ([#191]). |
 | HID and direct USB | `hidapi` 2.6.7 is an optional dependency. Device features exist: `rmx-hid`, `cdj-hid-probe`, and `x1-usb` on `nusb`. See [#149], [#195] and [#196]. |
 | MIDI coverage | The coverage table was regenerated for 0.9.20 ([#90]). Draft [#193] expands DDJ-FLX support. DJM mixer profiles were added. |
 | Cloud sync | Nothing built. [#200] proposes a location audit that overlaps the audio part. |
