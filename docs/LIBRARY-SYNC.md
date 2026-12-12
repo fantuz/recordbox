@@ -87,6 +87,14 @@ When a recognized `.3EX` has an unassigned track ID, a cue comment or color edit
 
 For newly placed or retimed cues and more complex tempo maps, **File → Export Collection in xml format** writes cue positions and tempo points to a collection XML file. Review a manual XML import in a disposable AlphaTheta profile and check the resulting cues and downbeats before adopting it in your main collection. [Recordbox XML exporter](../app/src/xmlexport.rs)
 
+Before you import such a file into your main collection, know what AlphaTheta's import changes. These points were measured with rekordbox 7.3.0 on a library that uses Cloud Library Sync ([measurements](https://github.com/fantuz/recordbox/issues/211)):
+
+- **Import To Collection** works on tracks you select in the **rekordbox xml** tree. For each track already in the collection, rekordbox asks whether to load the information from the XML. Answering **Yes** replaces the track's rating, cues, beat grid, BPM, key and play count with the values in the file. **Don't ask me again** applies that answer to later imports too.
+- **Tracks are matched by file path.** A cloud track also matches the local path it was uploaded from. When several collection entries match one path, the import updates the entry that was **created first**. A cloud copy added before your local track receives the data, and the local track stays unchanged.
+- **Import Playlist** leaves existing tracks unchanged. It adds one matching entry for each path. If two entries share a path, only one of them is added per import.
+- A cue placed after the end of the audio is dropped.
+- About a minute after an import, rekordbox writes to most of the imported tracks again. Check the result after that.
+
 The pilot draws on Library Workbench’s native backup writer for per-row update counters, the library-wide change counter and the relationship between cue rows and the serialized cue list. Workbench performs those edits in an exported backup copy. A Recordbox write-back targets the installed library identified in its own review. [Workbench native writer](https://github.com/fantuz/rekordbox-migration-helper/blob/b10e1a45a7a94c0c531d6064eefb79024618cf5e/native_export.py) · [Recordbox field checks](../app/src/rbimport/writeback/mod.rs) · [Cue edits](../app/src/rbimport/writeback/cues.rs) · [Grid edits](../app/src/rbimport/writeback/grid.rs)
 
 ### When an analysis file blocks write-back
