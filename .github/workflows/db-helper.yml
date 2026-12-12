@@ -1,0 +1,115 @@
+name: rekordbox-db-helper
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - tools/rekordbox-db-helper/**
+      - .github/workflows/db-helper.yml
+  pull_request:
+    paths:
+      - tools/rekordbox-db-helper/**
+      - .github/workflows/db-helper.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-helper-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and package (${{ matrix.platform }}-${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, platform: linux, arch: x86_64}
+          - {os: macos-15, platform: macos, arch: arm64}
+          - {os: windows-2022, platform: windows, arch: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      MANIFEST: tools/rekordbox-db-helper/Cargo.toml
+      # Same pin and cache key as the main build, so the Windows OpenSSL build is shared.
+      VCPKG_COMMIT: 9eec002df1cd109f8f104cd966a763daf9751489
+      VCPKG_DISABLE_METRICS: '1'
+      VCPKG_BINARY_SOURCES: clear
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.0
+      - name: Linux OpenSSL headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - name: Fetch pinned Windows OpenSSL build tooling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'recordbox-vcpkg'
+          git init $vcpkg
+          git -C $vcpkg remote add origin https://github.com/microsoft/vcpkg.git
+          git -C $vcpkg fetch --depth 1 origin $env:VCPKG_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg fetch failed' }
+          git -C $vcpkg checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg checkout failed' }
+          "RECORDBOX_VCPKG=$vcpkg" >> $env:GITHUB_ENV
+      - name: Restore the Windows OpenSSL build shared with the main build
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/recordbox-vcpkg/installed
+            ${{ runner.temp }}/recordbox-vcpkg/downloads
+          key: vcpkg-windows-2022-x64-windows-${{ env.VCPKG_COMMIT }}
+      - name: Windows OpenSSL and Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:RECORDBOX_VCPKG/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed' }
+          & "$env:RECORDBOX_VCPKG/vcpkg.exe" install openssl:x64-windows --disable-metrics
+          if ($LASTEXITCODE -ne 0) { throw 'OpenSSL build failed' }
+          "OPENSSL_LIB_DIR=$env:RECORDBOX_VCPKG/installed/x64-windows/lib" >> $env:GITHUB_ENV
+          "OPENSSL_INCLUDE_DIR=$env:RECORDBOX_VCPKG/installed/x64-windows/include" >> $env:GITHUB_ENV
+          "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" >> $env:GITHUB_PATH
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $redist = (Get-Content "$vs/VC/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt").Trim()
+          $crt = "$vs/VC/Redist/MSVC/$redist/x64/Microsoft.VC143.CRT"
+          if (-not (Test-Path $crt)) { throw "Missing official VC runtime: $crt" }
+          "RECORDBOX_VC_CRT=$crt" >> $env:GITHUB_ENV
+      - name: Test
+        run: cargo test --locked --release --manifest-path "${{ env.MANIFEST }}"
+        shell: bash
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --release --all-targets --manifest-path "${{ env.MANIFEST }}" -- -D warnings
+      - name: Build
+        run: cargo build --locked --release --manifest-path "${{ env.MANIFEST }}"
+        shell: bash
+      - name: Package
+        shell: bash
+        run: |
+          out="rekordbox-db-helper-${{ matrix.platform }}-${{ matrix.arch }}"
+          mkdir -p "dist/$out"
+          bin=tools/rekordbox-db-helper/target/release/rekordbox-db-helper
+          cp tools/rekordbox-db-helper/queries/rekordbox-like.sql docs/REKORDBOX-DB-HELPER.md "dist/$out/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "$bin.exe" "dist/$out/"
+            cp "$RECORDBOX_VCPKG"/installed/x64-windows/bin/libcrypto-*.dll "dist/$out/"
+            cp "$RECORDBOX_VC_CRT"/*.dll "dist/$out/"
+          else
+            cp "$bin" "dist/$out/"
+          fi
+          "dist/$out/rekordbox-db-helper" help > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rekordbox-db-helper-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
