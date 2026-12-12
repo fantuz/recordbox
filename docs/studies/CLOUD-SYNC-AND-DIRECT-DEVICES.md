@@ -33,6 +33,8 @@ Three open pull requests touch this draft:
 | [#193], draft | Expands the DDJ-FLX presets from published MIDI addresses | It overlaps Phase 2. Start from it and do not repeat it. |
 | [#196] | Rmx lamp probe, with the frame layout confirmed on hardware | It is the first step of the Rmx lamps in Phase 3. |
 
+Two more pull requests were open on 12 December and do not change this draft. [#202] adds the `rekordbox-db-helper` tool. [#213] documents what an XML import into rekordbox changes, in [LIBRARY-SYNC.md](../LIBRARY-SYNC.md). Both were brought up to date with `main` that day and then passed every check.
+
 ## Evidence: what Rekordbox 7.3.0 does at rest
 
 Rekordbox's cost at rest comes from one helper process re-reading the whole library on a timer. The main app reads no files while idle.
@@ -481,3 +483,4 @@ Nine decisions are open, and none of them blocks Phases 0 and 1. Decisions 2 and
 [#204]: https://github.com/fantuz/recordbox/issues/204
 [#205]: https://github.com/fantuz/recordbox/issues/205
 [#206]: https://github.com/fantuz/recordbox/issues/206
+[#213]: https://github.com/fantuz/recordbox/pull/213
