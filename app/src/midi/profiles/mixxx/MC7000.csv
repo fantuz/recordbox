@@ -2,8 +2,11 @@
 # Converted by recordbox from the Mixxx mapping "Denon-MC7000.midi.xml" (Denon MC7000).
 # Mixxx mapping authors: OsZ, JL. Mixxx commit 9021282efb1b125dc7a34a4abea3dd0a08b1bdcc.
 # GNU General Public License, version 2 or later: see GPL-2.0.txt and NOTICE.md in this folder.
-# Script bindings mapped by their component name: 8. Not converted: 204 other script bindings (jog wheels, shift layers, LED scripts).
+# Script bindings mapped by their component name: 8. Not converted: 192 other script bindings (jog wheels, shift layers, LED scripts).
 
+Vinyl,Vinyl mode,Button,,9007,9107,9207,9307,,,,,,,
+JogTouch,Platter touch,JogTouch,,9006,9106,9206,9306,,,,,,,
+JogScratch,Jog platter,JogRotate,,B006,B106,B206,B306,,,,,,JogSignedSplit=100;,
 EQHigh,High EQ,KnobSlider,,B017,B117,B217,B317,,,,,,Fast;,
 EQMid,Mid EQ,KnobSlider,,B018,B118,B218,B318,,,,,,Fast;,
 EQLow,Low EQ,KnobSlider,,B019,B119,B219,B319,,,,,,Fast;,

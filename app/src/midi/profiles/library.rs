@@ -49,7 +49,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
     },
     LibraryProfile {
         model: "DDJ-FLX6",
-        labels: &["DDJ-FLX6", "DDJ-FLX6-GT", "Pioneer DDJ-FLX6", "AlphaTheta DDJ-FLX6"],
+        labels: &["DDJ-FLX6", "DDJ-FLX6-GT", "Pioneer DDJ-FLX6", "AlphaTheta DDJ-FLX6", "Pioneer DDJ-FLX6-GT", "Pioneer DJ DDJ-FLX6-GT", "AlphaTheta DDJ-FLX6-GT"],
         data: ProfileData::Authored(include_bytes!("authored/DDJ-FLX6.csv")),
         tip: "Connect the DDJ-FLX6 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. The DECK buttons switch each side between decks 1/3 and 2/4.",
         source: "recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages",
@@ -294,7 +294,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         model: "MC7000",
         labels: &["Denon MC7000", "MC7000"],
         data: ProfileData::External("MC7000.csv"),
-        tip: "Connect the Denon MC7000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
+        tip: "Connect the Denon MC7000 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included.",
         source: "Mixxx Denon-MC7000.midi.xml by OsZ, JL",
         licence: "GPL-2.0-or-later",
         template: false,

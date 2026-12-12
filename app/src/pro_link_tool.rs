@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::export::usb_readiness::{self, ClassicAudio, Readiness};
+
 const OUTPUT_LIMIT: u64 = 16 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(9);
 const INTEGRITY_OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
@@ -92,6 +94,8 @@ enum FindingSeverity {
 #[derive(Debug, serde::Deserialize)]
 struct IntegrityFinding {
     severity: FindingSeverity,
+    #[serde(default)]
+    code: String,
     message: String,
     track_id: Option<u32>,
     playlist_id: Option<u32>,
@@ -123,6 +127,8 @@ struct IntegrityReport {
     // and any additive v1 metadata this UI does not render.
     #[serde(skip)]
     original_json: Vec<u8>,
+    #[serde(skip)]
+    readiness: Option<Readiness>,
 }
 
 fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport> {
@@ -183,6 +189,44 @@ fn integrity_report(code: Option<i32>, out: &[u8]) -> io::Result<IntegrityReport
 }
 
 impl IntegrityReport {
+    fn check_readiness(&mut self, root: &Path) {
+        let classic_present = matches!(self.format, ExportFormat::Classic | ExportFormat::Both);
+        let classic_audio = self.classic_inspected.then(|| {
+            let mut problems = std::collections::HashSet::new();
+            let mut incomplete = false;
+            for finding in &self.findings {
+                if finding.code.starts_with("audio_") {
+                    if let Some(id) = finding.track_id {
+                        problems.insert(id);
+                    } else {
+                        incomplete = true;
+                    }
+                } else if matches!(finding.severity, FindingSeverity::Error)
+                    && finding.code.is_empty()
+                {
+                    incomplete = true;
+                }
+            }
+            let reported_issues = problems.len();
+            let complete =
+                !incomplete && (self.counts.omitted_findings == 0 || self.counts.errors == 0);
+            ClassicAudio {
+                tracks: self.tracks,
+                reported_issues,
+                readable_nonempty: complete
+                    .then(|| self.tracks.checked_sub(reported_issues))
+                    .flatten(),
+            }
+        });
+        self.readiness = Some(Readiness::check(
+            root,
+            classic_present,
+            self.one_library_detected,
+            classic_audio,
+            true,
+        ));
+    }
+
     fn summary(&self) -> String {
         let format = match self.format {
             ExportFormat::Classic => "Classic Device Library",
@@ -197,18 +241,24 @@ impl IntegrityReport {
         } else {
             "not inspected".into()
         };
-        let one_library = if self.one_library_detected {
+        let one_library = if self.one_library_detected && self.readiness.is_none() {
             "OneLibrary: detected only; contents not checked\n"
         } else {
             ""
         };
-        format!(
+        let mut summary = format!(
             "USB export integrity\nFormat: {format}\nClassic catalog: {classic}\n{one_library}Errors: {} | Warnings: {} | Notices: {} | Not listed: {}",
             self.counts.errors,
             self.counts.warnings,
             self.counts.information,
             self.counts.omitted_findings
-        )
+        );
+        if let Some(readiness) = &self.readiness {
+            summary.push('\n');
+            summary.push_str(&readiness.lines().join("\n"));
+            summary.push_str("\nCatalog compatibility only; physical playback not tested.");
+        }
+        summary
     }
 
     fn save_json(&self, destination: &Path) -> io::Result<()> {
@@ -219,7 +269,20 @@ impl IntegrityReport {
         // Write a complete local sibling before exposing the final name. Do
         // not trust every native dialog/backend to prevent overwriting.
         let mut pending = tempfile::NamedTempFile::new_in(folder)?;
-        pending.write_all(&self.original_json)?;
+        if let Some(readiness) = &self.readiness {
+            let mut original: serde_json::Value = serde_json::from_slice(&self.original_json)?;
+            let object = original
+                .as_object_mut()
+                .ok_or_else(|| io::Error::other("Not a report object"))?;
+            let supplement = serde_json::to_value(readiness)?;
+            for (key, value) in supplement.as_object().expect("readiness is a struct") {
+                // Respect the helper's wire schema. New app evidence is additive.
+                object.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+            serde_json::to_writer(&mut pending, &original)?;
+        } else {
+            pending.write_all(&self.original_json)?;
+        }
         pending
             .persist_noclobber(destination)
             .map_err(|err| err.error)?;
@@ -243,7 +306,16 @@ impl IntegrityReport {
         } else {
             ui.label("The classic catalog could not be checked.");
         }
-        if self.one_library_detected {
+        if let Some(readiness) = &self.readiness {
+            ui.separator();
+            ui.strong("Which decks can read this USB catalog?");
+            for line in readiness.lines() {
+                ui.label(line);
+            }
+            ui.hyperlink_to("AlphaTheta USB compatibility table", usb_readiness::SOURCE);
+            ui.weak("Catalog format only. This does not test firmware, drive formatting, codecs or playback on a deck.");
+            ui.separator();
+        } else if self.one_library_detected {
             ui.label("OneLibrary was detected by filename only. Its contents were not checked.");
         }
         ui.label(format!(
@@ -374,11 +446,13 @@ fn run_tool(
             cmd.args(["devices", "--interface", interface, "--seconds", "5"]);
         }
         Action::Capture => {
-            let file = selection.ok_or_else(|| io::Error::other("No capture selected"))?;
+            let file = selection.as_deref().ok_or_else(|| io::Error::other("No capture selected"))?;
             cmd.args(["pcap", "--"]).arg(file);
         }
         Action::Doctor => {
-            let root = selection.ok_or_else(|| io::Error::other("No export folder selected"))?;
+            let root = selection
+                .as_deref()
+                .ok_or_else(|| io::Error::other("No export folder selected"))?;
             cmd.args(["doctor", "--json", "--check-analysis", "--"])
                 .arg(root);
         }
@@ -432,7 +506,11 @@ fn run_tool(
                 "The export integrity report exceeded the output limit.",
             ));
         }
-        integrity_report(status.code(), &out).map(ToolOutput::Integrity)
+        let mut report = integrity_report(status.code(), &out)?;
+        if let Some(root) = &selection {
+            report.check_readiness(root);
+        }
+        Ok(ToolOutput::Integrity(report))
     } else if status.success() && out.len() as u64 > OUTPUT_LIMIT {
         Err(io::Error::other(
             "The LINK tool output exceeded the display limit.",
@@ -626,48 +704,53 @@ impl ToolPanel {
             .resizable(true)
             .default_width(520.0)
             .show(ctx, |ui| {
-                if let Some(root) = &self.integrity_root {
-                    ui.label(root.display().to_string());
-                }
-                if !self.integrity_message.is_empty() {
-                    ui.label(&self.integrity_message);
-                }
-                if let Some(report) = &self.integrity {
-                    report.ui(ui);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button("Copy Summary")
-                            .on_hover_text("Copy counts and format only, without paths or finding details.")
-                            .clicked()
-                        {
-                            ui.ctx().copy_text(report.summary());
-                            self.integrity_message = "Summary copied without paths or finding details.".into();
+                egui::ScrollArea::vertical()
+                    .id_salt("integrity-report")
+                    .max_height(560.0)
+                    .show(ui, |ui| {
+                        if let Some(root) = &self.integrity_root {
+                            ui.label(root.display().to_string());
                         }
-                        if ui
-                            .button("Save JSON…")
-                            .on_hover_text("Save the full report, which can contain track paths. Existing files are not replaced.")
-                            .clicked()
-                        {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .set_title("Save USB export integrity report")
-                                .set_file_name("usb-export-integrity.json")
-                                .add_filter("JSON report", &["json"])
-                                .save_file()
-                            {
-                                self.integrity_message = match report.save_json(&path) {
-                                    Ok(()) => "Full JSON report saved.".into(),
-                                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists =>
-                                        "That file already exists. Choose a new name to save the report.".into(),
-                                    Err(err) => format!("Could not save the report: {err}"),
-                                };
-                            }
+                        if !self.integrity_message.is_empty() {
+                            ui.label(&self.integrity_message);
+                        }
+                        if let Some(report) = &self.integrity {
+                            report.ui(ui);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("Copy Summary")
+                                    .on_hover_text("Copy counts and format only, without paths or finding details.")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(report.summary());
+                                    self.integrity_message = "Summary copied without paths or finding details.".into();
+                                }
+                                if ui
+                                    .button("Save JSON…")
+                                    .on_hover_text("Save the full report, which can contain track paths. Existing files are not replaced.")
+                                    .clicked()
+                                {
+                                    if let Some(path) = rfd::FileDialog::new()
+                                        .set_title("Save USB export integrity report")
+                                        .set_file_name("usb-export-integrity.json")
+                                        .add_filter("JSON report", &["json"])
+                                        .save_file()
+                                    {
+                                        self.integrity_message = match report.save_json(&path) {
+                                            Ok(()) => "Full JSON report saved.".into(),
+                                            Err(err) if err.kind() == io::ErrorKind::AlreadyExists =>
+                                                "That file already exists. Choose a new name to save the report.".into(),
+                                            Err(err) => format!("Could not save the report: {err}"),
+                                        };
+                                    }
+                                }
+                            });
+                            ui.weak("The full JSON can contain track paths. Review it before sharing.");
+                        }
+                        if matches!(self.pending, Some((Action::Doctor, _))) {
+                            ui.ctx().request_repaint_after(Duration::from_millis(100));
                         }
                     });
-                    ui.weak("The full JSON can contain track paths. Review it before sharing.");
-                }
-                if matches!(self.pending, Some((Action::Doctor, _))) {
-                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                }
             });
     }
 
@@ -978,6 +1061,38 @@ mod tests {
         );
         validated.save_json(&destination)?;
         assert_eq!(std::fs::read(&destination)?, raw);
+        Ok(())
+    }
+
+    #[test]
+    fn usb_readiness_adds_model_and_file_evidence_without_altering_helper_fields() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut original = example_report("both", true, 0);
+        original["tracks"] = serde_json::json!(2);
+        original["counts"]["errors"] = serde_json::json!(1);
+        original["findings"] = serde_json::json!([{
+            "severity": "error", "code": "audio_missing", "track_id": 2,
+            "message": "private title", "relative_path": "/Contents/Café.mp3"
+        }]);
+        let mut result = integrity_report(Some(1), original.to_string().as_bytes())?;
+        result.readiness = Some(Readiness::check(
+            temp.path(), true, true,
+            Some(ClassicAudio { tracks: 2, reported_issues: 1, readable_nonempty: Some(1) }), false,
+        ));
+        let destination = temp.path().join("report.json");
+        result.save_json(&destination)?;
+        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(destination)?)?;
+        assert_eq!(saved["deck_compatibility"]["classic"]["status"], "inspected");
+        assert_eq!(saved["deck_compatibility"]["one_library"]["status"], "present_unchecked");
+        assert_eq!(saved["deck_compatibility"]["hardware_playback_verified"], false);
+        assert_eq!(saved["file_evidence"]["classic_audio"]["readable_nonempty"], 1);
+        assert!(saved["file_evidence"]["one_library_audio"].is_null());
+        for (key, value) in original.as_object().unwrap() {
+            assert_eq!(saved[key], *value);
+        }
+        let summary = result.summary();
+        assert!(summary.contains("CDJ-3000X") && summary.contains("1/2 referenced files"));
+        assert!(!summary.contains("private title") && !summary.contains("Café"));
         Ok(())
     }
 

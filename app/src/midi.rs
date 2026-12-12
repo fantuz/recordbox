@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 pub(crate) mod trace;
 pub(crate) mod diagnostics;
 mod feedback;
+pub(crate) mod input_check;
 pub(crate) mod hercules;
 mod ddj_mixer;
 mod ports;
@@ -51,6 +52,8 @@ mod rx3_tests;
 #[cfg(test)]
 mod opus_tests;
 mod routing;
+#[cfg(any(feature = "rmx-hid", feature = "x1-usb", test))]
+mod reader_retry;
 #[cfg(feature = "rmx-hid")]
 pub(crate) mod rmx_hid;
 #[cfg(feature = "x1-usb")]
@@ -1198,11 +1201,24 @@ pub struct Device {
     opus_layers: [AtomicU8; 2],
     in_conn: Mutex<Option<midir::MidiInputConnection<()>>>,
     pub received: AtomicU64,
+    input_check: input_check::InputCheck,
     panic_log_after_ms: AtomicU64,
     pub sent: AtomicU64,
 }
 
 impl Device {
+    pub(crate) fn start_input_check(&self) {
+        self.input_check.start(&self.map.lock());
+    }
+
+    pub(crate) fn stop_input_check(&self) {
+        self.input_check.stop();
+    }
+
+    pub(crate) fn input_check_report(&self) -> input_check::Report {
+        self.input_check.report()
+    }
+
     /// The direct USB reader behind this device, if any. Its fixed map cannot be edited.
     pub(crate) fn direct_transport(&self) -> Option<&'static str> {
         #[cfg(feature = "rmx-hid")]
@@ -1262,6 +1278,7 @@ impl Device {
             opus_layers: [AtomicU8::new(1), AtomicU8::new(2)],
             in_conn: Mutex::new(None),
             received: AtomicU64::new(0),
+            input_check: input_check::InputCheck::default(),
             panic_log_after_ms: AtomicU64::new(0),
             sent: AtomicU64::new(0),
         });
@@ -2130,6 +2147,7 @@ impl Hub {
         let (event, peer, rx3_transition) = {
             let mut map = dev.map.lock();
             let event = map.handle(&msg, t_ms);
+            dev.input_check.observe(event);
             trace::record(|| {
                 let [status, key, value] = msg;
                 let row = event.and_then(|ev| map.inputs.get(ev.entry)?.as_ref().map(|i| &i.e));

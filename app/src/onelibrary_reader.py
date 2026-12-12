@@ -76,12 +76,48 @@ def preview(one_nodes, one_id, classic_nodes, classic_id, one_paths, classic_pat
     )
 
 
-def read(folder, one_id, classic_id):
-    from rbox import DeviceLibrary, OneLibrary
+def open_supported_one(folder):
+    from rbox import OneLibrary
     one = OneLibrary.from_path(str(folder / "exportLibrary.db"))
     properties = one.get_properties()
     if not properties or any(prop.db_version != 1000 for prop in properties):
         raise ValueError("Unsupported OneLibrary property.dbVersion (this reader supports 1000).")
+    return one
+
+
+def read_payload(folder):
+    """Return only bounded audio references and cue evidence, not cue metadata."""
+    one = open_supported_one(folder)
+    tracks = one.get_contents()
+    if len(tracks) > 50000:
+        raise ValueError("The OneLibrary check supports up to 50,000 tracks.")
+    rows = {}
+    for track in tracks:
+        if track.id in rows:
+            raise ValueError("OneLibrary contains duplicate track IDs.")
+        rows[track.id] = {"path": track.path, "cues": 0, "unknown_cues": 0}
+    cues = one.get_cues()
+    if len(cues) > 500000:
+        raise ValueError("The OneLibrary check supports up to 500,000 cues.")
+    orphan_cues = 0
+    for cue in cues:
+        row = rows.get(cue.content_id)
+        if row is None:
+            orphan_cues += 1
+        elif (
+            cue.kind is not None and cue.kind >= 0
+            and ((cue.in_usec is not None and cue.in_usec >= 0)
+                 or (cue.in150_frame_per_sec is not None and cue.in150_frame_per_sec >= 0))
+        ):
+            row["cues"] += 1
+        else:
+            row["unknown_cues"] += 1
+    return {"tracks": list(rows.values()), "orphan_cues": orphan_cues}
+
+
+def read(folder, one_id, classic_id):
+    from rbox import DeviceLibrary
+    one = open_supported_one(folder)
     nodes = playlists(one)
     one_tracks = tracks(one, one_id, nodes)
     classic_nodes = classic_tracks = comparison = conflict_preview = None
@@ -112,8 +148,12 @@ def main():
         if metadata.version("rbox") != "0.3.1":
             raise ImportError("The reader requires rbox==0.3.1.")
         folder, *ids = sys.argv[1:]
-        selected, classic = (None if value == "-" else int(value) for value in ids)
-        result = json.dumps(read(Path(folder), selected, classic), ensure_ascii=True)
+        if ids == ["--usb-readiness"]:
+            report = read_payload(Path(folder))
+        else:
+            selected, classic = (None if value == "-" else int(value) for value in ids)
+            report = read(Path(folder), selected, classic)
+        result = json.dumps(report, ensure_ascii=True)
         if len(result) > 16 * 1024 * 1024:
             raise ValueError("This report exceeds the 16 MiB output limit.")
         print(result)

@@ -32,6 +32,7 @@ mod contrast;
 mod db;
 mod disk_space;
 mod cue_tools;
+mod dvs_check;
 mod deck;
 mod demo;
 mod dupes;
@@ -1261,7 +1262,15 @@ mod launch_tests {
 
 fn main() -> eframe::Result<()> {
     let mut native_args = std::env::args_os().skip(1);
-    if native_args.next().as_deref() == Some(std::ffi::OsStr::new("--inspect-onelibrary")) {
+    let native_mode = native_args.next();
+    if native_mode.as_deref() == Some(std::ffi::OsStr::new("--dvs-check")) {
+        if let Err(error) = dvs_check::cli(native_args) {
+            eprintln!("DVS input check failed: {error}");
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    if native_mode.as_deref() == Some(std::ffi::OsStr::new("--inspect-onelibrary")) {
         if let Err(error) = onelibrary::cli(native_args) {
             eprintln!("OneLibrary inspection failed: {error:#}");
             std::process::exit(2);
@@ -1276,10 +1285,11 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-coverage FILE  Report software support for MIDI inputs and outputs in one mapping CSV and exit.");
         println!("  --midi-coverage-summary FILE [FILE ...]  Compare mapping coverage as JSON without opening any MIDI ports.");
         println!("  --midi-ports          List the available input and output port names.");
+        println!("  --dvs-check FILE.wav  Check a stereo timecode recording without opening any audio devices.");
         println!("  --audio-devices       List the audio outputs recordbox can open and exit.");
         println!("  --midi-probe PORT [SECONDS]    Listen to one named controller input (default 10 s).");
         #[cfg(feature = "rmx-hid")]
-        println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID.\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.");
+        println!("  --rmx-hid             Use the original Hercules DJ Console Rmx over HID.\n  --rmx-hid-probe       Inspect original Rmx input for up to ten seconds and exit.\n  --rmx-hid-lights-probe  Cycle the ten documented Rmx lamps over HID and exit.");
         #[cfg(feature = "x1-usb")]
         println!("  --x1-usb              Use the first Native Instruments Traktor Kontrol X1 over USB (needs WinUSB on Windows).\n  --x1-usb-probe        Light each X1 lamp, print its reports for up to ten seconds and exit.");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1299,7 +1309,7 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if args.iter().skip(1).any(|arg| matches!(arg.as_str(), "--rmx-hid" | "--rmx-hid-probe")) {
+    if args.iter().skip(1).any(|arg| matches!(arg.as_str(), "--rmx-hid" | "--rmx-hid-probe" | "--rmx-hid-lights-probe")) {
         #[cfg(not(feature = "rmx-hid"))]
         {
             eprintln!("This build has no Rmx HID support. Build with --features rmx-hid.");
@@ -1307,6 +1317,17 @@ fn main() -> eframe::Result<()> {
         }
         #[cfg(feature = "rmx-hid")]
         {
+            if args.iter().skip(1).any(|arg| arg == "--rmx-hid-lights-probe") {
+                if args.len() != 2 {
+                    eprintln!("Use --rmx-hid-lights-probe by itself.");
+                    std::process::exit(2);
+                }
+                if let Err(error) = midi::rmx_hid::lights_probe() {
+                    eprintln!("Rmx HID lights probe failed: {error:#}");
+                    std::process::exit(2);
+                }
+                return Ok(());
+            }
             if args.iter().skip(1).any(|arg| arg == "--rmx-hid-probe") {
                 if args.len() != 2 {
                     eprintln!("Use --rmx-hid-probe by itself.");

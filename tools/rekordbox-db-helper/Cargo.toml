@@ -1,0 +1,18 @@
+[package]
+name = "rekordbox-db-helper"
+version = "0.1.0"
+edition = "2021"
+description = "Inspect, verify and optimize a rekordbox 6/7 master.db without changing its tables"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "rekordbox-db-helper"
+path = "src/main.rs"
+
+[dependencies]
+rusqlite = { version = "0.42", features = ["bundled-sqlcipher"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

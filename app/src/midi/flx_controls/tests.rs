@@ -19,6 +19,79 @@ PadMode8,,Button,,,916F,,,,,916F,,,,\n\
 PAD1_PadMode8,,Pad,,,9970,,,,,9970,,,,\n\
 PAD5_PadMode8,,Pad,,,9974,,,,,9974,,,,\n";
 
+const STOCK_FLX2: &[u8] = include_bytes!("../profiles/authored/DDJ-FLX2.csv");
+const STOCK_FLX4: &[u8] = include_bytes!("../profiles/authored/DDJ-FLX4.csv");
+const STOCK_FLX6: &[u8] = include_bytes!("../profiles/authored/DDJ-FLX6.csv");
+const STOCK_FLX10: &[u8] = include_bytes!("../profiles/authored/DDJ-FLX10.csv");
+
+#[test]
+fn bundled_flx_profiles_use_published_addresses() {
+    for (model, bytes, entries) in [
+        ("DDJ-FLX2", STOCK_FLX2, &[(0x912a, "PadModeSelect"), (0x9917, "PAD8_PadFx1"), (0x9a37, "PAD8_Sampler+Shift")][..]),
+        ("DDJ-FLX4", STOCK_FLX4, &[(0x916f, "KeyShift"), (0x9917, "PAD8_PadFx1"), (0x9a37, "PAD8_Sampler+Shift")][..]),
+        ("DDJ-FLX6", STOCK_FLX6, &[(0x936f, "SampleScratch"), (0x9d77, "PAD8_SampleScratch"), (0x9e77, "PAD8_SampleScratch+Shift")][..]),
+        ("DDJ-FLX10", STOCK_FLX10, &[(0x9649, "ForwardAndLoad"), (0x9324, "PageLeft_PadMode1"), (0x9233, "PageRight_PadMode8"), (0x9d7f, "PAD16_PadMode8"), (0x9a08, "PAD9_PadMode1+Shift")][..]),
+    ] {
+        let map = MidiMap::load(model, Some(bytes), None).unwrap();
+        assert_eq!(map.rejected, 0, "{model}");
+        for &(wire, action) in entries {
+            assert_eq!(map.input_at(wire).unwrap().name, action, "{model} {wire:04X}");
+        }
+    }
+    let two = MidiMap::load("DDJ-FLX2", Some(STOCK_FLX2), None).unwrap();
+    assert!(two.outputs_at(0x9178).iter().any(|e| e.name == "PadModeSelect"));
+    assert!(!two.outputs_at(0x912a).iter().any(|e| e.name == "PadModeSelect"));
+    let six = MidiMap::load("DDJ-FLX6", Some(STOCK_FLX6), None).unwrap();
+    assert!(six.outputs_at(0x916b).iter().any(|e| e.name == "SampleScratch"));
+    assert_eq!(six.input_at(0x9950).unwrap().name, "PAD1_KeyShift");
+}
+
+#[test]
+fn flx6_gt_only_shares_primary_endpoint_maps_and_prefers_its_own_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let standard = folder.path().join(midi_csv::mapping_name("DDJ-FLX6"));
+    std::fs::write(&standard, STOCK_FLX6).unwrap();
+    for port in [
+        "DDJ-FLX6-GT",
+        "MIDIIN (Pioneer DJ DDJ-FLX6-GT)",
+        "DDJ-FLX6-GT:DDJ-FLX6-GT MIDI 1 24:0",
+    ] {
+        assert_eq!(midi_csv::imported_model(port), Some("DDJ-FLX6"), "{port}");
+        assert!(midi_csv::factory_matches(port, "DDJ-FLX6"));
+        assert_eq!(midi_csv::factory_file(folder.path(), port), Some(standard.clone()));
+    }
+    let specific = folder.path().join(midi_csv::mapping_name("DDJ-FLX6-GT"));
+    std::fs::write(&specific, STOCK_FLX6).unwrap();
+    assert_eq!(midi_csv::factory_file(folder.path(), "DDJ-FLX6-GT"), Some(specific));
+    for port in [
+        "MIDIIN2 (DDJ-FLX6-GT)",
+        "DDJ-FLX6-GT:DDJ-FLX6-GT MIDI 2 24:1",
+        "DDJ-FLX6-GTX",
+    ] {
+        assert_eq!(midi_csv::imported_model(port), None, "{port}");
+        assert!(!midi_csv::factory_matches(port, "DDJ-FLX6"));
+    }
+}
+
+#[test]
+fn grv6_midi_learn_delta_does_not_erase_the_rest_of_the_profile() {
+    const GRV6: &[u8] = include_bytes!("../profiles/DDJ-GRV6.csv");
+    const DELTA: &[u8] = b"@file,1,DDJ-GRV6\r\n\
+NoFunction,Disabled deck 1 Play,Button,,900B,,,,,,,,,,\r\n\
+PlayPause,Reassigned deck 1 Cue,Button,,900C,,,,,,,,,Fast;,\r\n";
+    let baseline = MidiMap::load("DDJ-GRV6", Some(GRV6), None).unwrap();
+    let map = MidiMap::load("DDJ-GRV6", Some(GRV6), Some(DELTA)).unwrap();
+    assert_eq!(map.rejected, 0);
+    assert_eq!(map.input_at(0x900b).unwrap().name, "NoFunction");
+    assert_eq!(map.input_at(0x900c).unwrap().name, "PlayPause");
+    assert_eq!(map.input_at(0x910c).unwrap().name, "Cue");
+    assert_eq!(map.input_at(0x930b).unwrap().name, "PlayPause");
+    let led = |m: &MidiMap| m.outputs_at(0x930b).into_iter().map(|e| (e.name, e.deck)).collect::<Vec<_>>();
+    assert_eq!(led(&map), led(&baseline));
+    assert_eq!(led(&map), vec![("PlayPause".to_owned(), 4)]);
+    assert_eq!(map.save_text().as_bytes(), DELTA);
+}
+
 #[test]
 fn numbered_banks_are_limited_to_primary_flx10_inputs_and_user_assignments() {
     let reg = registry();
@@ -141,12 +214,9 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
         hub.devices.lock().push(dev.clone());
         dev
     };
-    let ten = controller("DDJ-FLX10", FLX10);
-    let two = controller(
-        "DDJ-FLX2",
-        b"@file,1,DDJ-FLX2\nPadModeSelect,,Button,,,912A,,,,,912A,,,,\nPadFx1,,Button,,,9105,,,,,9105,,,,\n",
-    );
-    let six = controller("DDJ-FLX6", b"@file,1,DDJ-FLX6\nSampleScratch,,Button,,,916B,,,,,916B,,,,\nPAD1_SampleScratch,,Pad,,,9950,,,,,9950,,,,\nPAD1_SampleScratch+Shift,,Pad,,,9A50,,,,,9A50,,,,\n");
+    let ten = controller("DDJ-FLX10", STOCK_FLX10);
+    let two = controller("DDJ-FLX2", STOCK_FLX2);
+    let six = controller("DDJ-FLX6", STOCK_FLX6);
     let send = |app: &mut App, dev: &Arc<Device>, msg| {
         hub.input_message(dev, msg, 0.0, 0, 0);
         apply_pending(app, &hub);
@@ -155,10 +225,10 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
         std::iter::from_fn(|| out.queue.pop()).collect::<Vec<_>>()
     };
     let out = send(&mut app, &two, [0x91, 0x2a, 127]);
-    assert!(out.contains(&[0x91, 0x2a, 127]));
+    assert!(out.contains(&[0x91, 0x78, 127]));
     send(&mut app, &two, [0x81, 0x2a, 0]);
     let out = send(&mut app, &two, [0x91, 0x05, 127]);
-    assert!(out.contains(&[0x91, 0x2a, 0]) && out.contains(&[0x91, 0x05, 127]));
+    assert!(out.contains(&[0x91, 0x78, 0]) && out.contains(&[0x91, 0x05, 127]));
     send(&mut app, &ten, [0x91, 0x6b, 127]);
     assert_eq!(app.prefs.fx.padfx.bank, [0, 1, 0, 0]);
     send(&mut app, &ten, [0x91, 0x1b, 127]);
@@ -199,7 +269,8 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     app.reload_playlists();
     app.set_view(crate::app::View::Playlist(folder));
     crate::prefs_ext::focus_browser_tree(&mut app, true);
-    Action::ForwardAndLoad.apply(&mut app, &hub, &ten.name, 1, Val::On(true, 127));
+    send(&mut app, &ten, [0x96, 0x47, 127]);
+    send(&mut app, &ten, [0x86, 0x47, 0]);
     assert!(app.expanded.contains(&folder) && app.dialogs.ext.focus_tree);
     assert_eq!(app.view, crate::app::View::Playlist(playlist));
     assert!(app.deck_of(1).track.is_none());
@@ -208,13 +279,15 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
     let row = app.list.iter().position(|&item| item == id).unwrap();
     crate::midi::select_browse_row(&mut app, row);
     crate::prefs_ext::focus_browser_tree(&mut app, true);
-    Action::ForwardAndLoad.apply(&mut app, &hub, &ten.name, 1, Val::On(true, 127));
+    send(&mut app, &ten, [0x96, 0x47, 127]);
+    send(&mut app, &ten, [0x86, 0x47, 0]);
     assert!(!app.dialogs.ext.focus_tree);
     assert!(
         app.deck_of(1).track.is_none(),
         "entering the list preserves the loaded deck"
     );
-    Action::ForwardAndLoad.apply(&mut app, &hub, &ten.name, 1, Val::On(true, 127));
+    send(&mut app, &ten, [0x96, 0x47, 127]);
+    send(&mut app, &ten, [0x86, 0x47, 0]);
     assert_eq!(app.deck_of(1).track, Some(id));
     assert!(
         app.midi.pending_double.is_none(),
@@ -235,7 +308,7 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
         sync: false,
         ..Default::default()
     });
-    send(&mut app, &six, [0x91, 0x6b, 127]);
+    send(&mut app, &six, [0x91, 0x6f, 127]);
     assert_eq!(app.px.pad_mode[1], PadMode::SamplerScratch.code());
     let wait_loaded = |app: &mut App| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -246,40 +319,40 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
         }
         assert!(app.deck_of(1).audio.is_some());
     };
-    send(&mut app, &six, [0x99, 0x50, 127]);
-    send(&mut app, &six, [0x89, 0x50, 0]);
+    send(&mut app, &six, [0x99, 0x70, 127]);
+    send(&mut app, &six, [0x89, 0x70, 0]);
     wait_loaded(&mut app);
     finish_scratch(&mut app);
     assert!(!app.player.decks[1].lock().playing);
-    send(&mut app, &six, [0x99, 0x50, 127]);
+    send(&mut app, &six, [0x99, 0x70, 127]);
     wait_loaded(&mut app);
     finish_scratch(&mut app);
     assert!(app.player.decks[1].lock().playing);
-    send(&mut app, &six, [0x89, 0x50, 0]);
+    send(&mut app, &six, [0x89, 0x70, 0]);
     assert!(!app.player.decks[1].lock().playing);
     assert!((app.with_deck(1, |a| a.pos()) - 0.25).abs() < 0.001);
     // A separate reload of the same track has a fresh token.
-    send(&mut app, &six, [0x99, 0x50, 127]);
+    send(&mut app, &six, [0x99, 0x70, 127]);
     app.with_deck(1, |a| a.load_track_here(id));
     wait_loaded(&mut app);
     finish_scratch(&mut app);
     assert!(!app.player.decks[1].lock().playing);
-    send(&mut app, &six, [0x89, 0x50, 0]);
+    send(&mut app, &six, [0x89, 0x70, 0]);
     let clip = app.prefs.sampler.slots[slot].as_mut().unwrap();
     clip.gate = false;
     clip.looped = true;
-    send(&mut app, &six, [0x99, 0x50, 127]);
-    send(&mut app, &six, [0x89, 0x50, 0]);
+    send(&mut app, &six, [0x99, 0x70, 127]);
+    send(&mut app, &six, [0x89, 0x70, 0]);
     wait_loaded(&mut app);
     finish_scratch(&mut app);
     assert!(app.player.decks[1].lock().playing);
     assert_eq!(app.with_deck(1, |a| a.loop_active()), Some((0.0, 1.0)));
     app.prefs.deck_load_lock = true;
-    send(&mut app, &six, [0x9a, 0x50, 127]);
+    send(&mut app, &six, [0x9a, 0x70, 127]);
     assert_eq!(app.deck_of(1).track, Some(id));
-    send(&mut app, &six, [0x8a, 0x50, 0]);
+    send(&mut app, &six, [0x8a, 0x70, 0]);
     app.prefs.deck_load_lock = false;
-    send(&mut app, &six, [0x9a, 0x50, 127]);
+    send(&mut app, &six, [0x9a, 0x70, 127]);
     assert_eq!(app.deck_of(1).track, None);
     assert_eq!(app.px.active, 0);
     app.with_deck(1, |a| a.load_track_here(id));

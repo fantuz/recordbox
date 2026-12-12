@@ -16,6 +16,8 @@ const SAMPLES: usize = 300;
 #[test]
 #[ignore = "paced hardware-dependent timing, run alone"]
 fn performance_fx_callback_latency() {
+    // The shipped callback flushes denormals (`fill_guarded`); time it the same way.
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let stop = Arc::new(AtomicBool::new(false));
     let load = std::env::var_os("RECORDBOX_FX_CPU_LOAD").is_some();
     let worker = load.then(|| {

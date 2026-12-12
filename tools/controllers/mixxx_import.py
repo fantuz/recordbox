@@ -194,6 +194,11 @@ JOG_PROFILES = {
         (".jogWheel", 0x06, "JogScratch", "J", "JogSigned;"),
         (".platterTouch", 0x06, "JogTouch", "T", "JogTouchAny;"),
     ),
+    "Denon-MC7000.midi.xml": (
+        (".wheelTurn", 0x06, "JogScratch", "J", "JogSignedSplit=100;"),
+        (".wheelTouch", 0x06, "JogTouch", "T", ""),
+        (".vinylModeToggle", 0x07, "Vinyl", "B", ""),
+    ),
     "Numark Mixtrack Platinum FX.midi.xml": (
         (".wheelTurn", 0x06, "JogScratch", "J", "JogSigned;"),
         (".wheelTouch", 0x06, "JogTouch", "T", ""),
@@ -214,19 +219,25 @@ JOG_PROFILES = {
     ),
 }
 
-JOG_LABELS = {"JogScratch": "Jog platter", "JogPitchBend": "Jog ring", "JogTouch": "Platter touch"}
+JOG_LABELS = {"JogScratch": "Jog platter", "JogPitchBend": "Jog ring", "JogTouch": "Platter touch", "Vinyl": "Vinyl mode"}
 
 
 def jog_binding(source, key, status, midino, deck, names):
     if deck is None or "script-binding" not in names:
         return None
     wire = int(status, 16)
+    if source == "Denon-MC7000.midi.xml" and (
+        (wire & 0x0f) != deck - 1 or not key.startswith("MC7000.")
+    ):
+        return None  # The four decks use distinct, unshifted channels.
     if source == "Hercules_DJControl_Inpulse_500.midi.xml" and (wire & 0x0f) != deck:
         return None  # The unshifted left/right ports use channels 1/2 on the wire.
     for suffix, number, function, kind, options in JOG_PROFILES.get(source, ()):
+        if source == "Denon-MC7000.midi.xml" and key != f"MC7000{suffix}":
+            continue
         if key.endswith(suffix) and int(midino, 16) == number and (
             wire & 0xF0
-        ) == (0x90 if kind == "T" else 0xB0):
+        ) == (0xB0 if kind == "J" else 0x90):
             return function, JOG_LABELS[function], kind, options
     return None
 

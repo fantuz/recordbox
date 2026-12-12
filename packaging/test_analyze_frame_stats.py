@@ -165,6 +165,66 @@ class FrameStatsReportTests(unittest.TestCase):
             single = json.loads(subprocess.run(command, check=True, capture_output=True, encoding="utf-8").stdout)
             self.assertNotIn("comparison", single)
 
+    @staticmethod
+    def save_capture(*rows):
+        header = ",".join(analyzer.COLUMNS + analyzer.ANALYSIS_COLUMNS)
+        return io.StringIO(header + "\n" + "\n".join(rows) + "\n")
+
+    def test_analysis_saves_pair_with_the_next_valid_update_only(self):
+        saves = analyzer.AnalysisSaves()
+        analyzer.collect(self.save_capture(
+            "0,,1,1,0,30,0,0,1,58,52",
+            ".070,70,1,1,0,30,0,0,0,0,",
+            ".090,20,1,1,0,30,0,0,2,18,",
+            ".220,130,1,1,2,30,0,0,1,8,3",
+            ".253,33,1,1,0,30,0,2,0,0,",
+            ".286,33,1,1,0,30,0,2,1,4,0",
+        ), analysis_saves=saves)
+        report = saves.report(40)
+        self.assertEqual(report["phase"], "interval_following_update")
+        self.assertIs(report["association_not_causation"], True)
+        self.assertEqual(report["save_attempts"], 5)
+        self.assertEqual(report["updates_with_save_attempts"], 4)
+        self.assertEqual(report["max_reported_save_ms"], 58)
+        self.assertEqual(report["max_reported_commit_ms"], 52)
+        self.assertEqual(report["unpaired_save_updates"], {
+            "dropped-row gap": 1, "pointer activity changed": 1, "no following update": 1,
+        })
+        steady = {row["following_save_update"]: row for row in report["groups"]
+                  if row["pointer_activity"] == "none"}
+        self.assertEqual((steady[True]["intervals"], steady[True]["max_ms"], steady[True]["long_gaps"]), (1, 70, 1))
+        self.assertEqual((steady[False]["intervals"], steady[False]["max_ms"]), (1, 20))
+
+    def test_analysis_saves_reject_missing_malformed_and_misplaced_data(self):
+        args = {"analysis_saves": analyzer.AnalysisSaves()}
+        with self.assertRaisesRegex(ValueError, "missing frame-stats columns"):
+            analyzer.collect(capture("0,,1,1,0,30,0,0"), **args)
+        for suffix, error in [("1,NaN,", "finite"), ("0,1,", "without a save"),
+                              ("0,0,5", "without a save"), ("1,1", "incomplete analysis"),
+                              ("1,1,inf", "finite")]:
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, error):
+                analyzer.collect(self.save_capture("0,,1,1,0,30,0,0," + suffix), **args)
+
+    def test_analysis_cli_adds_aggregate_metrics_only_when_requested(self):
+        fixture = self.save_capture("0,,1,1,0,30,0,0,1,2,",
+                                    ".030,30,1,1,0,30,0,0,0,0,").getvalue()
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "private-work-library.csv"
+            source.write_text(fixture, encoding="utf-8")
+            command = [sys.executable, analyzer.__file__, str(source), "--json"]
+            options = {"check": True, "capture_output": True, "encoding": "utf-8"}
+            legacy = json.loads(subprocess.run(command, **options).stdout)
+            self.assertNotIn("analysis_saves", legacy["candidate"])
+            result = subprocess.run([*command, "--analysis-saves", "--baseline", str(source)], **options).stdout
+            self.assertNotIn("private-work-library", result)
+            report = json.loads(result)
+            self.assertEqual(report["schema_version"], 1)
+            saves = report["candidate"]["analysis_saves"]
+            self.assertEqual(saves, report["baseline"]["analysis_saves"])
+            self.assertEqual(saves["max_reported_save_ms"], 2)
+            self.assertIsNone(saves["max_reported_commit_ms"])
+            self.assertEqual(saves["groups"][0]["p95_ms"], 30)
+
     def test_gap_spacing_rejects_an_unrepresentable_delta_before_reporting(self):
         with self.assertRaisesRegex(ValueError, "overflows milliseconds"):
             analyzer.collect(capture("0,,1,1,0,30,0,0", "1,41,1,1,0,30,0,0",

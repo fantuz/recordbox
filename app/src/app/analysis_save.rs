@@ -1,0 +1,284 @@
+//! Admission for completed analysis saves. File IO/commit are still synchronous;
+//! do not wait for an unrelated writer on the display thread.
+
+use crate::jobs::{AnalysisOutcome, PreparedAnalysis};
+use std::time::{Duration, Instant};
+
+pub(super) const RETRY_INTERVAL: Duration = Duration::from_millis(25);
+const RETRY_WINDOW: Duration = Duration::from_millis(750);
+
+pub(super) struct Pending {
+    pub id: i64,
+    pub result: Option<Result<PreparedAnalysis, String>>,
+    pub next_attempt: Instant,
+    deadline: Option<Instant>,
+}
+
+impl Pending {
+    pub(super) fn new((id, result): AnalysisOutcome) -> Self {
+        Self { id, result: Some(result), next_attempt: Instant::now(), deadline: None }
+    }
+
+    pub(super) fn schedule_retry(&mut self, now: Instant) -> bool {
+        let deadline = *self.deadline.get_or_insert_with(|| now + RETRY_WINDOW);
+        self.next_attempt = now + RETRY_INTERVAL;
+        self.next_attempt <= deadline
+    }
+}
+
+pub(super) fn is_busy(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<rusqlite::Error>(),
+        Some(rusqlite::Error::SqliteFailure(code, _))
+            if code.code == rusqlite::ErrorCode::DatabaseBusy)
+}
+
+pub(super) struct ScopedBusy<'a> {
+    conn: &'a rusqlite::Connection,
+    previous: Duration,
+}
+
+impl<'a> ScopedBusy<'a> {
+    pub(super) fn new(conn: &'a rusqlite::Connection) -> rusqlite::Result<Self> {
+        let old: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+        conn.busy_timeout(Duration::ZERO)?;
+        Ok(Self { conn, previous: Duration::from_millis(old.into()) })
+    }
+}
+
+impl Drop for ScopedBusy<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.conn.busy_timeout(self.previous) {
+            eprintln!("Could not restore library busy timeout after analysis: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::AnalysisResult;
+    use crate::app::{hot_cue_persistence_tests::isolated, App};
+    use crate::db::Db;
+    use crate::model::{BeatGrid, Cue, CueKind, Track, Waveform};
+    use rusqlite::Connection;
+    use std::path::Path;
+
+    fn fixture(dir: &Path) -> anyhow::Result<(App, i64, BeatGrid)> {
+        let mut app = App::open_library(&Default::default(), None,
+            crate::DeckOptions { disable_play: true, disable_load: true });
+        let path = dir.join("test.wav");
+        std::fs::write(&path, [])?;
+        let id = app.db.insert_track(&Track { path: path.to_string_lossy().into_owned(), ..Default::default() })?;
+        let grid = BeatGrid::constant(0.125, 118.0, 1);
+        app.db.save_grid(id, &grid)?;
+        app.reload_all();
+        queue_fixture(&mut app, id, &grid);
+        Ok((app, id, grid))
+    }
+
+    fn queue_fixture(app: &mut App, id: i64, grid: &BeatGrid) {
+        app.analysis_total = 1;
+        app.analysis_previous_status.insert(id, 0);
+        let track = app.track_mut(id).unwrap();
+        track.analyzed = 3;
+        let path = track.path.clone();
+        app.grid_requested.insert(id, Some(grid.clone()));
+        let new = BeatGrid::constant(0.375, 126.0, 1);
+        app.pending_analysis_save = Some(Pending::new((id, Ok(PreparedAnalysis::new(AnalysisResult {
+            duration: 8.0, raw_samples: 352_800, sample_rate: 44_100,
+            bpm: 126.0, grid: Some(new), key: -1,
+            wave: Waveform { frames: vec![[173; 8]; 1_200] },
+            gain_db: 0.0, peak: 0.5, vocal: None,
+        }).with_source(path, std::sync::Arc::default(), 0)))));
+    }
+
+    fn timeout(c: &Connection) -> rusqlite::Result<u32> {
+        c.query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+    }
+
+    #[test]
+    fn competing_writer_delays_analysis_without_dropping_newer_grid_or_cue() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::competing_writer_delays_analysis_without_dropping_newer_grid_or_cue"), |dir| {
+            let (mut app, id, _) = fixture(dir)?;
+            app.db.conn.busy_timeout(Duration::from_secs(5))?;
+            let peer = Db { conn: Connection::open(dir.join("library.db"))? };
+            peer.conn.execute_batch("CREATE TABLE analysis_saves (id INTEGER); CREATE TRIGGER count_analysis_saves AFTER INSERT ON waves BEGIN INSERT INTO analysis_saves VALUES(new.track_id); END; BEGIN IMMEDIATE")?;
+            let edited = BeatGrid::constant(0.75, 119.0, 3);
+            peer.save_grid(id, &edited)?;
+            peer.save_cue(&Cue { id: 0, track_id: id, kind: CueKind::Hot, slot: 2, start: 1.3,
+                end: None, color: 0, comment: "Edited while waiting".into(), active_loop: false })?;
+
+            let started = Instant::now();
+            app.poll_analysis(None);
+            eprintln!("analysis admission with competing writer held: {:?}", started.elapsed());
+            // This only guards against the former five-second wait; not a benchmark.
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!(timeout(&app.db.conn)?, 5000);
+            assert!(app.db.conn.is_autocommit());
+            assert!(!app.db.has_wave(id)?);
+            assert_eq!(app.analysis_done, 0);
+            assert_eq!(app.track(id).unwrap().analyzed, 3);
+            assert!(app.grid_requested.contains_key(&id));
+
+            peer.conn.execute_batch("COMMIT")?;
+            app.pending_analysis_save.as_mut().unwrap().next_attempt = Instant::now();
+            app.poll_analysis(None);
+            app.poll_analysis(None);
+
+            assert_eq!(timeout(&app.db.conn)?, 5000);
+            assert_eq!(app.analysis_total, 0);
+            assert!(app.pending_analysis_save.is_none());
+            assert_eq!(app.db.track(id).unwrap().analyzed, 1);
+            assert_eq!(app.track(id).unwrap().analyzed, 1);
+            assert_eq!(app.db.grid(id), Some(edited));
+            let cues = app.db.cues(id)?;
+            assert_eq!(cues.iter().find(|cue| cue.slot == 2).unwrap().comment, "Edited while waiting");
+            assert_eq!(app.db.wave(id).unwrap().frames.len(), 1200);
+            assert_eq!(app.previews[&id].len(), 400 * 8);
+            assert_eq!(peer.conn.query_row("SELECT count(*) FROM analysis_saves", [], |r| r.get::<_, u32>(0))?, 1);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn competing_writer_can_lock_existing_analysis_while_a_save_waits() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::competing_writer_can_lock_existing_analysis_while_a_save_waits"), |dir| {
+            let (mut app, id, old_grid) = fixture(dir)?;
+            let old_wave = Waveform { frames: vec![[17; 8]; 240] };
+            app.db.save_wave(id, &old_wave, &vec![17; 3200])?;
+            let writer = Connection::open(dir.join("library.db"))?;
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            writer.execute("UPDATE tracks SET grid_locked=1 WHERE id=?1", [id])?;
+            app.poll_analysis(None);
+            assert!(app.analysis_save_waiting());
+            writer.execute_batch("COMMIT")?;
+            app.pending_analysis_save.as_mut().unwrap().next_attempt = Instant::now();
+            app.poll_analysis(None);
+            assert!(!app.analysis_save_waiting());
+            assert_eq!(app.db.wave(id).unwrap().frames, old_wave.frames);
+            assert_eq!(app.db.grid(id), Some(old_grid));
+            assert!(app.track(id).unwrap().grid_locked);
+            assert_eq!(app.analysis_total, 0);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn expired_analysis_save_and_sql_error_are_visible_and_leave_no_partial_write() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::expired_analysis_save_and_sql_error_are_visible_and_leave_no_partial_write"), |dir| {
+            let (mut app, id, old_grid) = fixture(dir)?;
+            app.db.conn.busy_timeout(Duration::from_millis(1234))?;
+            let writer = Connection::open(dir.join("library.db"))?;
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            app.pending_analysis_save.as_mut().unwrap().deadline = Some(Instant::now());
+            app.poll_analysis(None);
+            assert!(!app.db.has_wave(id)?);
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert_eq!(timeout(&app.db.conn)?, 1234);
+            assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("Could not save analysis")));
+            writer.execute_batch("ROLLBACK")?;
+
+            // Fail after earlier writes in the transaction have already executed.
+            app.db.conn.execute_batch("CREATE TRIGGER reject_analysis BEFORE UPDATE OF analyzed ON tracks BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")?;
+            queue_fixture(&mut app, id, &old_grid);
+            app.poll_analysis(None);
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert_eq!(app.db.track(id).unwrap().analyzed, 0);
+            assert_eq!(app.db.grid(id), Some(old_grid));
+            assert!(!app.db.has_wave(id)?);
+            assert!(app.db.conn.is_autocommit());
+            assert_eq!(timeout(&app.db.conn)?, 1234);
+            assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("synthetic failure")));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_relink_behind_the_busy_writer_never_saves_a_stale_result() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::a_relink_behind_the_busy_writer_never_saves_a_stale_result"), |dir| {
+            let (mut app, id, old_grid) = fixture(dir)?;
+            let writer = Connection::open(dir.join("library.db"))?;
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            let changed = dir.join("relinked.wav").to_string_lossy().into_owned();
+            writer.execute("UPDATE tracks SET path=?2 WHERE id=?1", rusqlite::params![id, changed])?;
+            app.poll_analysis(None);
+            assert!(app.pending_analysis_save.is_some());
+            writer.execute_batch("COMMIT")?;
+            app.pending_analysis_save.as_mut().unwrap().next_attempt = Instant::now();
+            app.poll_analysis(None);
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert_eq!(app.db.track(id).unwrap().path, changed);
+            assert_eq!(app.db.grid(id), Some(old_grid));
+            assert!(!app.db.has_wave(id)?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn stop_discards_a_real_worker_result_waiting_for_the_library() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::stop_discards_a_real_worker_result_waiting_for_the_library"), |dir| {
+            let mut app = App::open_library(&Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true });
+            let path = dir.join("worker.wav");
+            crate::demo::write_wav(&path, 44_100, &vec![0.1; 44_100 * 2])?;
+            let id = app.db.insert_track(&Track { path: path.to_string_lossy().into_owned(),
+                duration: 1.0, sample_rate: 44_100, ..Default::default() })?;
+            app.reload_all();
+            app.prefs.analyze_grid = false;
+            app.prefs.analyze_key = false;
+            app.prefs.vocal_analysis = false;
+            app.prefs.phrase_analysis = false;
+            let writer = Connection::open(dir.join("library.db"))?;
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            app.analyze(&[id], false);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while app.pending_analysis_save.is_none() {
+                assert!(Instant::now() < deadline, "worker result did not reach save admission");
+                app.poll_analysis(None);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(app.pending_analysis_save.as_ref().unwrap().result.as_ref().unwrap().is_ok());
+            app.pool.stop();
+            app.poll_analysis(None);
+            assert!(app.pending_analysis_save.is_none());
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert!(!app.db.has_wave(id)?);
+            assert!(app.toasts.iter().all(|toast| !toast.error || !toast.text.contains("Could not save analysis")));
+            writer.execute_batch("ROLLBACK")?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_restored_row_with_the_same_id_and_path_does_not_get_pending_analysis() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::a_restored_row_with_the_same_id_and_path_does_not_get_pending_analysis"), |dir| {
+            let (mut app, id, _) = fixture(dir)?;
+            let original_path = app.db.track(id).unwrap().path;
+            // The restore hook must invalidate results even if path/ID did not change.
+            app.db.conn.execute("UPDATE tracks SET title='Restored row' WHERE id=?1", [id])?;
+            app.invalidate_analysis_after_library_restore();
+            app.reload_all();
+            app.poll_analysis(None);
+            assert_eq!(app.track(id).unwrap().path, original_path);
+            assert_eq!(app.track(id).unwrap().title, "Restored row");
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert!(app.pending_analysis_save.is_none());
+            assert_eq!(app.analysis_total, 0);
+            assert!(!app.db.has_wave(id)?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn busy_retry_uses_a_finite_window() {
+        let start = Instant::now();
+        let mut pending = Pending::new((12, Err("fixture".into())));
+        assert!(pending.schedule_retry(start));
+        assert!(pending.schedule_retry(start + RETRY_WINDOW - RETRY_INTERVAL));
+        assert!(!pending.schedule_retry(start + RETRY_WINDOW));
+    }
+}
