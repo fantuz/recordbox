@@ -9,6 +9,18 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
+Completed track analysis prepares its waveform preview on a worker. The UI's
+per-track atomic save does not wait on a competing writer: it retains one
+pending result and retries admission within a short deadline. Completion
+still requires a successful local commit, and the admitted save is
+synchronous. See [the frame timing guide](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves)
+and [the remaining writer work](https://github.com/fantuz/recordbox/issues/189).
+
+A device-free Beat FX test exercises an audio-owned Echo instance with a
+bounded control handoff. It does not replace the production rack or imply
+that live rack lock misses have been eliminated.
+[Prototype scope and verification](FX-OFFLINE-RENDER.md#audio-owned-echo-handoff-test).
+
 ## Audio and controller review checklist
 
 - Check different output rates and buffer sizes, including a rate change. Allocate delays for their wall-clock duration, cap memory explicitly, and test the emitted signal; checking buffer length alone isn't enough.

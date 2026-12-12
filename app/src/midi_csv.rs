@@ -117,6 +117,8 @@ pub struct Opts {
     pub dual: bool,
     /// Recordbox extension: signed 7-bit two’s-complement jog increments.
     pub jog_signed: bool,
+    /// First reverse byte for nonstandard signed jog encodings (0 = unspecified).
+    pub jog_signed_split: u8,
     /// Recordbox extension: reverse a 7-bit absolute control before scaling.
     pub invert: bool,
     /// Centered absolute speed reports: first nonzero speed in hundredths of normal.
@@ -132,7 +134,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Opts {
-        Opts { ro: false, fast: false, dual: false, jog_signed: false, invert: false, jog_speed: 0, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
+        Opts { ro: false, fast: false, dual: false, jog_signed: false, jog_signed_split: 0, invert: false, jog_speed: 0, jog_touch_any: false, blink: 0, value: -1, min: -1, max: -1, priority: 0 }
     }
 }
 
@@ -157,6 +159,7 @@ impl Opts {
                 "fast" => o.fast = n != 0,
                 "dual" => o.dual = n != 0,
                 "jogsigned" => o.jog_signed = n != 0,
+                "jogsignedsplit" if (1..=127).contains(&n) => o.jog_signed_split = n as u8,
                 "invert" => o.invert = n != 0,
                 "jogspeed" if (1..=100).contains(&n) => o.jog_speed = n as u8,
                 "jogtouchany" => o.jog_touch_any = n != 0,
@@ -201,6 +204,9 @@ impl Opts {
         }
         if self.jog_signed {
             s.push_str("JogSigned;");
+        }
+        if self.jog_signed_split != 0 {
+            s.push_str(&format!("JogSignedSplit={};", self.jog_signed_split));
         }
         if self.invert { s.push_str("Invert;"); }
         if self.jog_speed != 0 {
@@ -1542,6 +1548,16 @@ mod tests {
         // Unknown names are skipped; a name with an empty value counts as 1.
         assert_eq!(Opts::parse("Colour=3;Fast=;").text(), "Fast;");
         assert_eq!(Opts::parse(&o.text()), o);
+    }
+
+    #[test]
+    fn nonstandard_signed_jog_split_round_trips_and_ignores_invalid_values() {
+        let options = Opts::parse("Fast;JogSignedSplit=100;");
+        assert_eq!(options.jog_signed_split, 100);
+        assert_eq!(Opts::parse(&options.text()), options);
+        for value in ["0", "128", "-1", "abc"] {
+            assert_eq!(Opts::parse(&format!("JogSignedSplit={value}")).jog_signed_split, 0);
+        }
     }
 
     #[test]

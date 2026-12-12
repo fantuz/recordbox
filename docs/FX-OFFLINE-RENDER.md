@@ -49,3 +49,17 @@ When exporting artifacts, this test writes an additional
 `fx-release-render-v1.json` and one short 48 kHz IEEE float WAV. The original
 `fx-render-v1.json` schema and file are unchanged. These are synthetic
 signal checks, not hardware results, listening scores or a vendor comparison.
+
+## Audio-owned Echo handoff test
+
+```sh
+cargo test --manifest-path app/Cargo.toml --locked beat_fx_handoff -- --test-threads=1
+```
+
+The test-only renderer uses the existing prepared Echo DSP in an isolated
+rack. It checks the wet signal while the control side is stalled, snapshots
+that coalesce knob changes, and bounded, ordered control edges. Under
+overflow it reconciles persistent controls and disarms a held control
+rather than replaying an old press. This is an offline check of one effect,
+not a change to the live rack, its routing, pad/merge/release controls,
+or an end-to-end measurement on a Windows audio device.

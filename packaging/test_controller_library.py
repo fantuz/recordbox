@@ -57,6 +57,19 @@ class ControllerLibraryTests(unittest.TestCase):
             with self.subTest(filename=filename, key=key, status=status, data=data, deck=deck, options=options):
                 self.assertIsNone(jog_binding(filename, key, status, data, deck, options))
 
+    def test_mc7000_accepts_only_reviewed_unshifted_channel_bindings(self):
+        sys.path.insert(0, str(ROOT / "tools/controllers"))
+        from mixxx_import import jog_binding
+        source, opts = "Denon-MC7000.midi.xml", {"script-binding"}
+        for channel in range(4):
+            deck = channel + 1
+            self.assertEqual(jog_binding(source, "MC7000.wheelTurn", f"B{channel}", "06", deck, opts)[3], "JogSignedSplit=100;")
+            self.assertEqual(jog_binding(source, "MC7000.wheelTouch", f"9{channel}", "06", deck, opts)[0], "JogTouch")
+            self.assertEqual(jog_binding(source, "MC7000.vinylModeToggle", f"9{channel}", "07", deck, opts)[0], "Vinyl")
+            self.assertIsNone(jog_binding(source, "MC7000.wheelTurn", f"B{channel + 4}", "06", deck, opts))
+            self.assertIsNone(jog_binding(source, "MC7000.other.wheelTurn", f"B{channel}", "06", deck, opts))
+            self.assertIsNone(jog_binding(source, "MC7000.vinylModeToggle", f"B{channel}", "07", deck, opts))
+
     def test_inpulse_500_adds_only_the_unshifted_jog_channels(self):
         sys.path.insert(0, str(ROOT / "tools/controllers"))
         from mixxx_import import jog_binding

@@ -871,6 +871,8 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
     }
 
     let setup_button = at(w - 184.0, 8.0, 150.0, 24.0);
+    #[cfg(test)]
+    app.midi.win.at.insert("auto_setup".into(), setup_button.center());
     if text_button(ui, setup_button, "auto_setup", "Controller setup…", false, live, (false, false)).clicked() {
         open_setup(&mut app.midi);
     }

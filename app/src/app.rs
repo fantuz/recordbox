@@ -27,6 +27,7 @@ mod hot_cue_persistence_tests;
 mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
+mod analysis_save;
 
 #[cfg(test)]
 #[test]
@@ -1982,6 +1983,7 @@ pub struct App {
     analysis_previous_status: HashMap<i64, u8>,
     /// First failed track and the number of failures in this batch.
     analysis_failures: Option<(String, usize)>,
+    pending_analysis_save: Option<analysis_save::Pending>,
     pub analysis_total: usize,
     pub analysis_done: usize,
     pub importing: Option<Receiver<Option<Track>>>,
@@ -2289,6 +2291,7 @@ impl App {
             cleared_analysis_hot_slots: HashMap::new(),
             analysis_previous_status: HashMap::new(),
             analysis_failures: None,
+            pending_analysis_save: None,
             analysis_total: 0,
             analysis_done: 0,
             importing: None,
@@ -4419,16 +4422,73 @@ impl App {
         submitted
     }
 
+    pub(crate) fn invalidate_analysis_after_library_restore(&mut self) {
+        self.pool.reset_for_library_replacement();
+        // reload_tracks normally preserves queued UI flags across a refresh;
+        // do not carry those flags across a successful catalog replacement.
+        for track in self.tracks.iter_mut().filter(|track| track.analyzed == 3) {
+            track.analyzed = self.analysis_previous_status.get(&track.id).copied().unwrap_or(0);
+        }
+        self.pending_analysis_save = None;
+        self.analysis_previous_status.clear();
+        self.cleared_analysis_hot_slots.clear();
+        self.grid_requested.clear();
+        self.key_requested.clear();
+        self.analysis_failures = None;
+        self.analysis_total = 0;
+        self.analysis_done = 0;
+    }
+
+    pub(crate) fn analysis_save_waiting(&self) -> bool {
+        self.pending_analysis_save.is_some()
+    }
+
     pub(crate) fn poll_analysis(&mut self, mut timing: Option<&mut crate::frame_stats::AnalysisSaves>) {
         self.pool.apply_thread_change();
         if self.analysis_total == 0 { return; }
         // Leave time for input and rendering when a large batch finishes or is stopped.
         let start = Instant::now();
-        while let Ok((id, result)) = self.pool.try_recv() {
+        loop {
+            let mut pending = match self.pending_analysis_save.take() {
+                Some(pending) => pending,
+                None => match self.pool.try_recv() {
+                    Ok(outcome) => analysis_save::Pending::new(outcome),
+                    Err(_) => break,
+                },
+            };
+            let now = Instant::now();
+            if pending.result.as_ref().is_some_and(|r| r.as_ref().is_ok_and(PreparedAnalysis::was_stopped)) {
+                pending.result = Some(Err("stopped".into()));
+                pending.next_attempt = now;
+            }
+            if let Some(wait) = pending.next_attempt.checked_duration_since(now).filter(|d| !d.is_zero()) {
+                self.pending_analysis_save = Some(pending);
+                self.ctx.request_repaint_after(wait);
+                break;
+            }
+            let id = pending.id;
+            let worker_error = pending.result.as_ref().and_then(|r| r.as_ref().err())
+                .filter(|error| error.as_str() != "stopped").cloned();
+            let save_error = match self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), true) {
+                Err(error) if pending.result.is_some() && analysis_save::is_busy(&error)
+                    && pending.schedule_retry(Instant::now()) => {
+                    // Retain only one result. The worker's two-result channel
+                    // backs up naturally rather than growing a second queue.
+                    self.pending_analysis_save = Some(pending);
+                    self.ctx.request_repaint_after(analysis_save::RETRY_INTERVAL);
+                    break;
+                }
+                Err(error) => {
+                    if pending.result.is_some() {
+                        // Admission failed before consuming the result or its
+                        // per-track bookkeeping, so restore the visible status.
+                        self.discard_queued_analysis(id);
+                    }
+                    Some(format!("Could not save analysis: {error}"))
+                }
+                Ok(()) => None,
+            };
             self.analysis_done += 1;
-            let worker_error = result.as_ref().err().filter(|error| error.as_str() != "stopped").cloned();
-            let save_error = self.apply_analysis_checked(id, result, timing.as_deref_mut()).err()
-                .map(|error| format!("Could not save analysis: {error}"));
             if let Some(error) = save_error.or(worker_error) {
                 if let Some((_, count)) = &mut self.analysis_failures {
                     *count += 1;
@@ -4490,8 +4550,19 @@ impl App {
         }
     }
 
+    fn discard_queued_analysis(&mut self, id: i64) {
+        let previous = self.analysis_previous_status.remove(&id);
+        self.cleared_analysis_hot_slots.remove(&id);
+        self.key_requested.remove(&id);
+        self.grid_requested.remove(&id);
+        if let Some(track) = self.track_mut(id).filter(|t| t.analyzed == 3) {
+            track.analyzed = previous.unwrap_or(0);
+            self.list_dirty = true;
+        }
+    }
+
     pub fn apply_analysis(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) {
-        if let Err(error) = self.apply_analysis_checked(id, result, None) {
+        if let Err(error) = self.apply_analysis_checked(id, &mut Some(result.map(PreparedAnalysis::new)), None, false) {
             let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
             self.toast_err(format!("Could not save analysis for {title}: {error}"));
         }
@@ -4500,8 +4571,9 @@ impl App {
     fn apply_analysis_checked(
         &mut self,
         id: i64,
-        result: Result<crate::analysis::AnalysisResult, String>,
+        result: &mut Option<Result<PreparedAnalysis, String>>,
         timing: Option<&mut crate::frame_stats::AnalysisSaves>,
+        queued: bool,
     ) -> anyhow::Result<()> {
         struct DisplayAnalysis {
             wave: Waveform,
@@ -4511,17 +4583,67 @@ impl App {
             cues: Option<Vec<Cue>>,
         }
 
+        if queued && (result.as_ref().is_some_and(|r| r.as_ref().is_err_and(|e| e == "stopped"))
+            || !self.analysis_previous_status.contains_key(&id)
+            || !self.track(id).is_some_and(|t| t.analyzed == 3)
+            || result.as_ref().and_then(|r| r.as_ref().ok()).and_then(PreparedAnalysis::source_path)
+                .is_some_and(|path| self.track(id).is_none_or(|t| t.path != path))) {
+            self.discard_queued_analysis(id);
+            return Ok(());
+        }
+
+        let measure_save = timing.is_some();
+        let mut save_started = (queued && measure_save).then(Instant::now);
+        let mut commit_started = None;
+        // Until the write reservation succeeds, leave the outcome and its UI
+        // state untouched. Every retry sees the latest grid/cue/lock choices.
+        let busy = queued.then(|| analysis_save::ScopedBusy::new(&self.db.conn)).transpose()?;
+        let admitted = if queued {
+            match rusqlite::Transaction::new_unchecked(&self.db.conn, rusqlite::TransactionBehavior::Immediate) {
+                Ok(tx) => Some(tx),
+                Err(error) => {
+                    if let (Some(timing), Some(started)) = (timing, save_started) {
+                        timing.record(started.elapsed(), None);
+                    }
+                    return Err(error.into());
+                }
+            }
+        } else {
+            None
+        };
+        // A different connection can relink/delete the row or lock analysis
+        // while a result is waiting. Recheck persisted identity and lock state
+        // without fetching the rest of the track from the database.
+        let saved_lock = if queued {
+            use rusqlite::OptionalExtension as _;
+            let path = result.as_ref().and_then(|r| r.as_ref().ok()).and_then(PreparedAnalysis::source_path);
+            let current: Option<(String, bool)> = self.db.conn.query_row(
+                "SELECT path, COALESCE(grid_locked, 0) != 0 FROM tracks WHERE id=?1",
+                [id], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).optional()?;
+            match current {
+                Some((current, locked)) if path.is_none_or(|path| path == current) => locked,
+                _ => {
+                    drop(admitted);
+                    drop(busy);
+                    self.discard_queued_analysis(id);
+                    return Ok(());
+                }
+            }
+        } else {
+            false
+        };
+
         let cleared_hot_slots = self.cleared_analysis_hot_slots.remove(&id).unwrap_or_default();
         let previous = self.analysis_previous_status.remove(&id);
         let key_requested = self.key_requested.remove(&id);
         let requested_grid = self.grid_requested.remove(&id);
         let Some(mut t) = self.track(id).cloned() else { return Ok(()) };
         let was_queued = t.analyzed == 3;
-        let measure_save = timing.is_some();
-        let mut save_started = None;
-        let mut commit_started = None;
+        t.grid_locked |= saved_lock;
+        let result = result.take().expect("analysis result present when admitted");
         let saved = (|| -> anyhow::Result<Option<DisplayAnalysis>> {
-            let res = match result {
+            let prepared = match result {
                 Ok(res) => res,
                 Err(error) => {
                     t.analyzed = match (error.as_str(), previous) {
@@ -4530,8 +4652,12 @@ impl App {
                         _ => 2,
                     };
                     if previous != Some(t.analyzed) {
-                        save_started = measure_save.then(Instant::now);
+                        save_started = save_started.or_else(|| measure_save.then(Instant::now));
                         self.db.set_analysis_status(id, t.analyzed)?;
+                    }
+                    if let Some(tx) = admitted {
+                        commit_started = measure_save.then(Instant::now);
+                        tx.commit()?;
                     }
                     return Ok(None);
                 }
@@ -4541,11 +4667,17 @@ impl App {
             let keep_locked_analysis = t.grid_locked && !first_analysis;
             let stamp = if keep_locked_analysis {
                 None
+            } else if queued {
+                prepared.source_stamp()
             } else {
                 std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata))
             };
-            save_started = measure_save.then(Instant::now);
-            let tx = self.db.conn.unchecked_transaction()?;
+            let PreparedAnalysis { result: res, preview, .. } = prepared;
+            save_started = save_started.or_else(|| measure_save.then(Instant::now));
+            let tx = match admitted {
+                Some(tx) => tx,
+                None => self.db.conn.unchecked_transaction()?,
+            };
             t.analyzed = 1;
             if keep_locked_analysis {
                 // Analysis Lock applies at completion, including a lock set while the job ran.
@@ -4598,7 +4730,6 @@ impl App {
             if res.peak > 0.0 {
                 self.db.set_peak(id, res.peak)?;
             }
-            let preview: Vec<u8> = res.wave.columns(400).iter().flat_map(|column| column.iter().copied()).collect();
             self.db.save_wave(id, &res.wave, &preview)?;
             if let Some(vocal) = &res.vocal {
                 self.db.save_vocal(id, vocal)?;
@@ -4621,6 +4752,7 @@ impl App {
                 wave: res.wave, vocal: res.vocal, grid: new_grid.or(saved_grid), preview, cues,
             }))
         })();
+        drop(busy);
         if let (Some(timing), Some(start)) = (timing, save_started) {
             let finished = Instant::now();
             timing.record(finished - start, commit_started.map(|start| finished - start));
