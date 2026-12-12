@@ -1,6 +1,6 @@
 # Built-in controller library
 
-The source manifest lists 91 entries (80 device profiles and 11 templates), separate from the hand-made profiles below.
+The source manifest lists 99 entries (87 device profiles and 12 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -36,6 +36,10 @@ DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagree
 See [FLX2, XDJ-AZ and T10 qualification](studies/FLX2-XDJ-AZ-T10.md) for USB maps and hardware checks.
 
 See [CDJ USB MIDI profiles](CDJ-MIDI.md) for the separately authored player maps and limits.
+
+See [Pioneer DJM mixers](DJM-MIDI.md) for model-specific software mixer profiles and setup.
+
+See [Korg SQ-1](SQ-1-MIDI.md) for the opt-in USB sampler template and setup.
 
 **Templates** are profiles for general-purpose controllers (pad grids, knob boxes,
 keyboards, phone apps). They are never chosen automatically, because their port names
@@ -176,3 +180,11 @@ hand-made profiles with Mixxx's mappings for the same models
 | VCI-400 | VCI-400, Vestax VCI-400 | Mixxx Vestax VCI-400.midi.xml by Owen Williams, Tobias Rafreider | GPL-2.0-or-later |
 | Wireless DJ App | template (applied by hand) | Mixxx Wireless DJ App.midi.xml by Evgen Bodunov / Ilya Birman | GPL-2.0-or-later |
 | Yaeltex MiniMixxx | Yaeltex MiniMixxx | Mixxx Yaeltex MiniMixxx.midi.xml by Owen Williams | GPL-2.0-or-later |
+| DJM-750 | DJM-750, Pioneer DJM-750, Pioneer DJ DJM-750, DJM-750 MIDI, Pioneer DJM-750 MIDI, DJM-750-K, DJM-750-S, Pioneer DJM-750-K, Pioneer DJM-750-S | Recordbox, from Pioneer DJM-750 operating instructions DRI1125A | MIT |
+| Korg SQ-1 | template (applied by hand) | Recordbox layout based on Korg SQ-1 MIDI Implementation and SQ-1 FAQ | MIT |
+| DJM-750MK2 | DJM-750MK2, Pioneer DJM-750MK2, Pioneer DJ DJM-750MK2, DJM-750MK2 MIDI, DJM-750 MK2 | Recordbox, from Pioneer DJM-750MK2 List of MIDI Messages v1.00 | MIT |
+| DJM-850 | DJM-850, Pioneer DJM-850, Pioneer DJ DJM-850, DJM-850 MIDI, DJM-850-K, DJM-850-S, DJM-850-W | Recordbox, from Pioneer DJM-850 Operating Instructions, MIDI Messages (pp. 22–23) | MIT |
+| DJM-900NXS | DJM-900NXS, Pioneer DJM-900NXS, Pioneer DJ DJM-900NXS, DJM-900NXS MIDI, DJM-900nexus, Pioneer DJM-900nexus, DJM-900NXS-M, DJM-900NXS-W | Recordbox, from Pioneer DJM-900NXS Operating Instructions, MIDI Messages (pp. 21–22) | MIT |
+| DJM-900NXS2 | DJM-900NXS2, Pioneer DJM-900NXS2, Pioneer DJ DJM-900NXS2, DJM-900NXS2 MIDI, DJM-900 NXS2, DJM-900nexus2, Pioneer DJM-900nexus2 | Recordbox, from Pioneer DJM-900NXS2 List of MIDI Messages v1.00 | MIT |
+| DJM-250MK2 | DJM-250MK2, Pioneer DJM-250MK2, Pioneer DJ DJM-250MK2, DJM-250MK2 MIDI, DJM-250 MK2 | Recordbox, from Pioneer DJM-250MK2 List of MIDI Messages v1.00 | MIT |
+| DJM-450 | DJM-450, Pioneer DJM-450, Pioneer DJ DJM-450, DJM-450 MIDI | Recordbox, from Pioneer DJM-450 List of MIDI Messages v1.00 | MIT |

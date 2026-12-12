@@ -1,0 +1,20 @@
+@file,1,Korg SQ-1
+# SPDX-License-Identifier: MIT
+# Recordbox-authored sampler layout; USB MIDI input only.
+# Korg SQ-1 lane A: channel 1; lane B: channel 2. Notes 48–55 on both.
+SequenceSamplerPad1,Sampler slot 1,Button,9030,,,,,,,,,,,
+SequenceSamplerPad2,Sampler slot 2,Button,9031,,,,,,,,,,,
+SequenceSamplerPad3,Sampler slot 3,Button,9032,,,,,,,,,,,
+SequenceSamplerPad4,Sampler slot 4,Button,9033,,,,,,,,,,,
+SequenceSamplerPad5,Sampler slot 5,Button,9034,,,,,,,,,,,
+SequenceSamplerPad6,Sampler slot 6,Button,9035,,,,,,,,,,,
+SequenceSamplerPad7,Sampler slot 7,Button,9036,,,,,,,,,,,
+SequenceSamplerPad8,Sampler slot 8,Button,9037,,,,,,,,,,,
+SequenceSamplerPad9,Sampler slot 9,Button,9130,,,,,,,,,,,
+SequenceSamplerPad10,Sampler slot 10,Button,9131,,,,,,,,,,,
+SequenceSamplerPad11,Sampler slot 11,Button,9132,,,,,,,,,,,
+SequenceSamplerPad12,Sampler slot 12,Button,9133,,,,,,,,,,,
+SequenceSamplerPad13,Sampler slot 13,Button,9134,,,,,,,,,,,
+SequenceSamplerPad14,Sampler slot 14,Button,9135,,,,,,,,,,,
+SequenceSamplerPad15,Sampler slot 15,Button,9136,,,,,,,,,,,
+SequenceSamplerPad16,Sampler slot 16,Button,9137,,,,,,,,,,,

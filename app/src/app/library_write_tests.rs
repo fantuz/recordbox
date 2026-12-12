@@ -27,8 +27,8 @@ fn rejected_playlist_and_tag_edits_keep_the_previous_state() -> anyhow::Result<(
             let tag = app.db.add_mytag(category, "Warm-up")?;
             app.reload_tags();
 
-            // An invalid track ID fails after the playlist has been deleted and partially reinserted.
-            app.add_to_playlist_force(playlist, &[i64::MAX]);
+            // An invalid track ID must leave the existing playlist intact.
+            app.add_to_playlist_selection(playlist, &[i64::MAX], false);
             assert_eq!(app.db.playlist_tracks(playlist)?, [track]);
             assert!(app.db.conn.is_autocommit());
             assert!(app
@@ -57,6 +57,40 @@ fn rejected_playlist_and_tag_edits_keep_the_previous_state() -> anyhow::Result<(
             Ok(())
         },
     )
+}
+
+#[test]
+fn manual_playlist_changes_refresh_only_the_destination_badge() -> anyhow::Result<()> {
+    isolated(concat!(module_path!(), "::manual_playlist_changes_refresh_only_the_destination_badge"), |dir| {
+        let mut app = App::open_library(&Default::default(), None, crate::DeckOptions {
+            disable_play: true, disable_load: true,
+        });
+        let track = app.db.insert_track(&Track {
+            path: dir.join("track.wav").to_string_lossy().into_owned(),
+            ..Default::default()
+        })?;
+        let set = app.db.create_node(0, "Edited", NodeKind::Playlist, None)?;
+        let other = app.db.create_node(0, "Other", NodeKind::Playlist, None)?;
+        app.db.set_playlist_tracks(other, &[track])?;
+        app.reload_playlists();
+        let menu = app.menu_playlists_signature;
+        app.db.set_playlist_tracks(other, &[track, track])?;
+        app.list_dirty = false;
+        app.add_to_playlist_selection(set, &[track], false);
+        assert_eq!(app.node_counts[&set], 1);
+        assert_eq!(app.node_counts[&other], 1, "no all-playlist recount on append");
+        assert_eq!(app.menu_playlists_signature, menu);
+        assert!(app.list_dirty);
+        app.list_dirty = false;
+        app.remove_from_playlist(set, &[track].into());
+        assert_eq!(app.node_counts[&set], 0);
+        assert_eq!(app.node_counts[&other], 1, "no all-playlist recount on removal");
+        assert_eq!(app.menu_playlists_signature, menu);
+        assert!(app.list_dirty);
+        app.reload_playlists();
+        assert_eq!(app.node_counts[&other], 2);
+        Ok(())
+    })
 }
 
 #[test]

@@ -124,6 +124,8 @@ def main():
            "DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.", "",
            "See [FLX2, XDJ-AZ and T10 qualification](studies/FLX2-XDJ-AZ-T10.md) for USB maps and hardware checks.", "",
            "See [CDJ USB MIDI profiles](CDJ-MIDI.md) for the separately authored player maps and limits.", "",
+           "See [Pioneer DJM mixers](DJM-MIDI.md) for model-specific software mixer profiles and setup.", "",
+           "See [Korg SQ-1](SQ-1-MIDI.md) for the opt-in USB sampler template and setup.", "",
            "**Templates** are profiles for general-purpose controllers (pad grids, knob boxes,",
            "keyboards, phone apps). They are never chosen automatically, because their port names",
            "would also claim devices used for other things: select the controller in the MIDI window",

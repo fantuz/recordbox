@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use crate::analysis::{analyze_file_bounded, AnalysisResult, AnalysisSettings};
-use crate::audio::{decode_until, Decoded};
+use crate::audio::{decode_for_deck, Decoded, WHOLE_PCM_BYTES};
 use crate::model::Track;
 use crossbeam_channel::{bounded, unbounded, Receiver, Sender, TryRecvError};
 use std::path::PathBuf;
@@ -309,10 +309,58 @@ fn rb_waveform_columns(section: &[u8]) -> Option<Vec<[u8; 3]>> {
     Some(body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
+// Admission runs on deck workers, never on the UI/audio callback. The OS
+// estimate already includes existing decks; subtract other in-flight promises
+// too so simultaneous decoders cannot each assume the same free memory.
+static DECK_PCM_PROMISED: parking_lot::Mutex<usize> = parking_lot::Mutex::new(0);
+
+struct DeckPcmReservation<'a> {
+    total: &'a parking_lot::Mutex<usize>,
+    bytes: usize,
+}
+
+impl<'a> DeckPcmReservation<'a> {
+    fn try_admit(total: &'a parking_lot::Mutex<usize>, available: Option<u64>) -> Option<Self> {
+        let available = available.unwrap_or(WHOLE_PCM_BYTES as u64);
+        let mut reserved = total.lock();
+        let bytes = usize::try_from(available).unwrap_or(usize::MAX)
+            .saturating_sub(*reserved).min(WHOLE_PCM_BYTES);
+        if bytes < 2 * std::mem::size_of::<f32>() { return None; }
+        *reserved += bytes;
+        Some(Self { total, bytes })
+    }
+}
+
+impl Drop for DeckPcmReservation<'_> {
+    fn drop(&mut self) {
+        *self.total.lock() -= self.bytes;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn concurrent_deck_loads_share_only_the_remaining_pcm_headroom() {
+    let total = parking_lot::Mutex::new(0);
+    let gib = WHOLE_PCM_BYTES as u64;
+    let first = DeckPcmReservation::try_admit(&total, Some(gib * 2)).unwrap();
+    assert_eq!(first.bytes, WHOLE_PCM_BYTES);
+    let second = DeckPcmReservation::try_admit(&total, Some(gib + 512)).unwrap();
+    assert_eq!(second.bytes, 512);
+    assert!(DeckPcmReservation::try_admit(&total, Some(gib + 512)).is_none());
+    drop(second);
+    assert_eq!(*total.lock(), WHOLE_PCM_BYTES);
+    drop(first);
+    assert_eq!(*total.lock(), 0);
+    assert_eq!(DeckPcmReservation::try_admit(&total, None).unwrap().bytes, WHOLE_PCM_BYTES);
+}
+
 pub fn spawn_load(track_id: i64, path: String, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
     let (tx, rx) = bounded(1);
     std::thread::spawn(move || {
-        let r = decode_until(&path, || cancel.load(Ordering::Relaxed)).map(|audio| {
+        let reserved = DeckPcmReservation::try_admit(&DECK_PCM_PROMISED, batch_memory_bytes());
+        let r = reserved.as_ref().ok_or_else(|| anyhow::anyhow!(
+            "Not enough PCM memory is available for another deck load. Free memory or wait for another load to finish."
+        )).and_then(|reservation| decode_for_deck(&path, reservation.bytes, || cancel.load(Ordering::Relaxed))).map(|audio| {
             // The same .2EX contains both waveforms and vocals. Keep its read and parsing off the UI thread.
             let sections = native_base.as_ref().filter(|_| !cancel.load(Ordering::Relaxed))
                 .map(|base| crate::export::anlz::read_sections(&base.with_extension("2EX")))

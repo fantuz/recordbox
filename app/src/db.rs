@@ -7,6 +7,7 @@ use crate::smart::SmartRule;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
+pub(crate) mod desktop_timings;
 mod track_ids;
 pub(crate) use track_ids::visit_derived_links;
 
@@ -29,6 +30,46 @@ where E: From<rusqlite::Error> {
     conn.execute_batch("RELEASE recordbox_atomic_edit;")?;
     rollback.0 = None;
     Ok(result)
+}
+
+/// A one-shot UI edit should report contention rather than inheriting the
+/// library connection's multi-second default wait. Limit this to the private
+/// Recordbox catalog, never an AlphaTheta library or a background writer.
+pub(crate) fn try_ui_write<T>(
+    conn: &Connection,
+    write: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    use std::time::Duration;
+    struct RestoreWait<'a>(&'a Connection, Duration);
+    impl Drop for RestoreWait<'_> {
+        fn drop(&mut self) {
+            if let Err(error) = self.0.busy_timeout(self.1) {
+                crate::applog::try_info(format!("Could not restore the library busy timeout: {error}"));
+            }
+        }
+    }
+    let previous: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    conn.busy_timeout(Duration::ZERO)?;
+    let _guard = RestoreWait(conn, Duration::from_millis(u64::from(previous)));
+    write().map_err(|error| {
+        let busy = error.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::SqliteFailure(code, _))
+                    if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            )
+        });
+        if busy { error.context("The Recordbox library is busy. Try the edit again once the current write finishes.") }
+        else { error }
+    })
+}
+
+const PLAYLIST_MEMBERSHIP_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id=?1 AND track_id=?2)";
+
+pub(crate) struct PlaylistAppend {
+    pub(crate) added: usize,
+    pub(crate) total: usize,
 }
 
 fn data_locations() -> (PathBuf, Option<PathBuf>) {
@@ -409,6 +450,11 @@ impl Db {
                 tag_id INTEGER NOT NULL REFERENCES mytags(id) ON DELETE CASCADE, PRIMARY KEY(track_id, tag_id));
             CREATE INDEX IF NOT EXISTS tt_tag ON track_tags(tag_id);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS desktop_db_timings(
+                id INTEGER PRIMARY KEY, recorded_utc_ms INTEGER NOT NULL,
+                operation TEXT NOT NULL CHECK(operation IN ('import_read','write_review','write_back')),
+                item_count INTEGER NOT NULL CHECK(item_count>=0), elapsed_us INTEGER NOT NULL CHECK(elapsed_us>=0),
+                sqlite_version TEXT NOT NULL, phases_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS match_enrichment(
                 track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
                 path TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, mix_name TEXT NOT NULL, evidence TEXT NOT NULL);
@@ -416,6 +462,14 @@ impl Db {
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider TEXT NOT NULL,
                 path TEXT NOT NULL, artist TEXT NOT NULL, title TEXT NOT NULL, mix_name TEXT NOT NULL, evidence TEXT NOT NULL,
                 PRIMARY KEY(track_id,provider));
+            CREATE TABLE IF NOT EXISTS file_rating_history(
+                id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                path TEXT NOT NULL, previous_rating INTEGER NOT NULL CHECK(previous_rating BETWEEN 0 AND 5),
+                imported_rating INTEGER NOT NULL CHECK(imported_rating BETWEEN 1 AND 5),
+                source TEXT NOT NULL, raw_value INTEGER NOT NULL CHECK(raw_value BETWEEN 1 AND 255),
+                other_owners INTEGER NOT NULL CHECK(other_owners IN (0,1)),
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE INDEX IF NOT EXISTS frh_track ON file_rating_history(track_id,id);
             CREATE TABLE IF NOT EXISTS native_edit_baseline(
                 track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, field TEXT NOT NULL,
                 source TEXT NOT NULL, native_id TEXT NOT NULL, uuid TEXT NOT NULL, path TEXT NOT NULL,
@@ -1239,7 +1293,7 @@ impl Db {
         })
     }
     pub fn playlist_tracks(&self, id: i64) -> Result<Vec<i64>> {
-        let mut st = self.conn.prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id=?1 ORDER BY seq,rowid")?;
+        let mut st = self.conn.prepare_cached("SELECT track_id FROM playlist_tracks WHERE playlist_id=?1 ORDER BY seq,rowid")?;
         let v = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         Ok(v)
     }
@@ -1257,6 +1311,59 @@ impl Db {
             Ok(())
         })
     }
+    fn playlist_selection_membership(&self, id: i64, tracks: &[i64]) -> Result<Vec<bool>> {
+        let mut present = self.conn.prepare_cached(PLAYLIST_MEMBERSHIP_SQL)?;
+        // Keep user-supplied order and repeats; the index does not scan or
+        // materialize all existing entries just to answer a small selection.
+        tracks.iter().map(|&track| {
+            Ok(present.query_row(params![id, track], |r| r.get(0))?)
+        }).collect()
+    }
+
+    pub(crate) fn playlist_duplicate_count(&self, id: i64, tracks: &[i64]) -> Result<usize> {
+        Ok(self.playlist_selection_membership(id, tracks)?.into_iter().filter(|v| *v).count())
+    }
+
+    /// Append instead of deleting and reinserting existing membership. For
+    /// Skip, compare against the *current* playlist once in this transaction;
+    /// repeated items in the new selection retain their original order.
+    pub(crate) fn append_playlist_selection(&self, id: i64, tracks: &[i64], skip_existing: bool) -> Result<Option<PlaylistAppend>> {
+        if tracks.is_empty() {
+            return Ok(None);
+        }
+        try_ui_write(&self.conn, || atomic_edit(&self.conn, || {
+            const LIMIT: usize = 10_000;
+            let kind: Option<i64> = self.conn.query_row(
+                "SELECT kind FROM playlists WHERE id=?1", [id], |r| r.get(0),
+            ).optional()?;
+            anyhow::ensure!(kind == Some(0), "The destination playlist is no longer available");
+            let existing = if skip_existing { Some(self.playlist_selection_membership(id, tracks)?) } else { None };
+            let append = existing.as_ref().map_or(tracks.len(), |values| values.iter().filter(|v| !**v).count());
+            if append == 0 {
+                return Ok(None);
+            }
+            let (count, max_seq): (i64, Option<i64>) = self.conn.query_row(
+                "SELECT COUNT(*),MAX(seq) FROM playlist_tracks WHERE playlist_id=?1", [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let count = usize::try_from(count)?;
+            anyhow::ensure!(append <= LIMIT.saturating_sub(count), "Up to {LIMIT} tracks can be added in one playlist");
+            let mut seq = max_seq.unwrap_or(-1);
+            anyhow::ensure!(seq.checked_add(append as i64).is_some(), "The playlist order cannot accept more tracks");
+            let mut insert = self.conn.prepare_cached(
+                "INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)",
+            )?;
+            for (i, track) in tracks.iter().enumerate() {
+                if existing.as_ref().is_some_and(|values| values[i]) {
+                    continue;
+                }
+                seq += 1;
+                insert.execute(params![id, track, seq])?;
+            }
+            Ok(Some(PlaylistAppend { added: append, total: count + append }))
+        }))
+    }
+
     /// Append missing tracks without reordering existing entries and return the committed delta.
     pub(crate) fn append_missing_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<usize> {
         atomic_edit(&self.conn, || {
@@ -1388,6 +1495,14 @@ fn windows_path_spellings(path: &str) -> Vec<String> {
         return Vec::new();
     }
     let tail = &drive[2..];
+    // Apply the same conservative exclusions as the UNC path and Cleanup audit.
+    // An exact stored spelling still wins; never generate aliases for dot segments,
+    // missing file names, extra separators or NTFS alternate data streams.
+    if tail[1..].split(['/', '\\']).any(|p| {
+        p.is_empty() || matches!(p, "." | "..") || p.contains(['?', ':', '\0'])
+    }) {
+        return Vec::new();
+    }
     let forward = tail.replace('\\', "/");
     let backward = tail.replace('/', "\\");
     let letter = drive.as_bytes()[0];
@@ -1717,6 +1832,26 @@ mod schema_tests {
     }
 
     #[test]
+    fn windows_drive_paths_with_special_components_are_exact_only() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        for (stored, alias) in [
+            ("C:/Music/../sound.wav", r"c:\Music\..\sound.wav"),
+            ("C:/Music/./sound.wav", r"c:\Music\.\sound.wav"),
+            ("C:/Music//sound.wav", r"c:\Music\\sound.wav"),
+            ("C:/Music/sound.wav:cover", r"c:\Music\sound.wav:cover"),
+            ("C:/Music/", r"c:\Music\"),
+            ("C:/Music/wha?t.wav", r"c:\Music\wha?t.wav"),
+        ] {
+            let id = db.insert_track_for_platform(&Track { path: stored.into(), ..Default::default() }, false)?;
+            assert!(windows_path_spellings(stored).is_empty(), "{stored}");
+            assert!(windows_path_spellings(alias).is_empty(), "{alias}");
+            assert_eq!(db.track_by_path_for_platform(stored, true)?, Some(id));
+            assert_eq!(db.track_by_path_for_platform(alias, true)?, None);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn windows_path_writes_reject_split_identity_with_no_automatic_merge() -> Result<()> {
         let db = Db::open(Path::new(":memory:"))?;
         let item = |path: &str| Track { path: path.into(), ..Default::default() };
@@ -1862,6 +1997,103 @@ mod schema_tests {
         assert_eq!(db.playlist_tracks(playlist)?, [2, 2, 1, 3]);
         assert_eq!(db.import_playlist_count(playlist)?, Some(4));
         assert_eq!(db.playlist_tracks(other)?, [4]);
+        Ok(())
+    }
+
+    #[test]
+    fn playlist_selection_appends_without_rewrites_or_stale_duplicate_decisions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let playlist = db.create_node(0, "Dj set", NodeKind::Playlist, None)?;
+        let folder = db.create_node(0, "Not a playlist", NodeKind::Folder, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one'),(2,'two'),(3,'three'),(4,'four');
+            CREATE TEMP TRIGGER no_selection_rewrite BEFORE DELETE ON playlist_tracks
+            BEGIN SELECT RAISE(ABORT, 'retain original membership'); END;")?;
+        db.conn.execute("INSERT INTO playlist_tracks VALUES(?1, 1, 71),(?1, 1, 71)", [playlist])?;
+        assert_eq!(db.playlist_duplicate_count(playlist, &[1, 2, 1, 3, 3])?, 2);
+        let added = db.append_playlist_selection(playlist, &[2], false)?.unwrap();
+        assert_eq!((added.added, added.total), (1, 3));
+        // An intervening edit makes track 2 a duplicate. Intentional incoming
+        // repeats of 3 are retained exactly as on the original Skip path.
+        let added = db.append_playlist_selection(playlist, &[1, 2, 1, 3, 3], true)?.unwrap();
+        assert_eq!((added.added, added.total), (2, 5));
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 1, 2, 3, 3]);
+        assert_eq!(db.append_playlist_selection(playlist, &[3, 1], false)?.unwrap().added, 2);
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 1, 2, 3, 3, 3, 1]);
+        assert!(db.append_playlist_selection(playlist, &[4, 999], false).is_err());
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 1, 2, 3, 3, 3, 1]);
+        assert!(db.append_playlist_selection(folder, &[4], false).is_err());
+        assert!(db.append_playlist_selection(-1, &[4], false).is_err());
+        assert_eq!(db.playlist_duplicate_count(playlist, &[4])?, 0);
+        let start: i64 = db.conn.query_row("SELECT MIN(seq) FROM playlist_tracks WHERE playlist_id=?1", [playlist], |r| r.get(0))?;
+        assert_eq!(start, 71);
+        Ok(())
+    }
+
+    #[test]
+    fn skip_at_playlist_limit_counts_only_the_rows_that_would_be_appended() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let playlist = db.create_node(0, "At limit", NodeKind::Playlist, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one'),(2,'two');")?;
+        db.conn.execute(
+            "WITH RECURSIVE rows(seq) AS (VALUES(1) UNION ALL SELECT seq+1 FROM rows WHERE seq<9999)
+             INSERT INTO playlist_tracks SELECT ?1,1,seq FROM rows", [playlist],
+        )?;
+        assert!(db.append_playlist_selection(playlist, &[1, 2], false).is_err());
+        let added = db.append_playlist_selection(playlist, &[1, 2], true)?.unwrap();
+        assert_eq!((added.added, added.total), (1, 10_000));
+        assert!(db.append_playlist_selection(playlist, &[2, 1], true)?.is_none());
+        assert_eq!(db.import_playlist_count(playlist)?, Some(10_000));
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_lookup_work_stays_bounded_on_a_skewed_large_playlist() -> Result<()> {
+        use rusqlite::StatementStatus;
+        let dir = tempfile::tempdir()?;
+        let db = Db::open(&dir.path().join("library.db"))?;
+        let pl = db.create_node(0, "Large set", NodeKind::Playlist, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES(1,'redundant'),(2,'last'),(3,'missing');")?;
+        db.conn.execute(
+            "WITH RECURSIVE rows(seq) AS (VALUES(1) UNION ALL SELECT seq+1 FROM rows WHERE seq<10000)
+             INSERT INTO playlist_tracks SELECT ?1,CASE WHEN seq=10000 THEN 2 ELSE 1 END,seq FROM rows", [pl],
+        )?;
+        let mut probe = db.conn.prepare(PLAYLIST_MEMBERSHIP_SQL)?;
+        for (track, expected) in [(2, true), (3, false)] {
+            probe.reset_status(StatementStatus::VmStep);
+            probe.reset_status(StatementStatus::Sort);
+            assert_eq!(probe.query_row(params![pl, track], |r| r.get::<_, bool>(0))?, expected);
+            // A budget tests actual work rather than the planner's wording;
+            // the per-playlist scan on this fixture takes tens of thousands.
+            assert!(probe.get_status(StatementStatus::VmStep) < 256);
+            assert_eq!(probe.get_status(StatementStatus::Sort), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn busy_playlist_edit_returns_without_waiting_and_restores_connection_timeout() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let db = Db::open(&path)?;
+        let playlist = db.create_node(0, "Set", NodeKind::Playlist, None)?;
+        db.conn.execute_batch("INSERT INTO tracks(id,path) VALUES (1,'one'),(2,'two');")?;
+        db.set_playlist_tracks(playlist, &[1])?;
+        db.conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let writer = Connection::open(&path)?;
+        writer.execute_batch("BEGIN IMMEDIATE; UPDATE tracks SET title='other writer' WHERE id=1;")?;
+        let start = std::time::Instant::now();
+        let error = db.append_playlist_selection(playlist, &[2], false).err().expect("busy transaction");
+        assert!(error.to_string().contains("library is busy"), "{error:#}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "inherited the five-second wait");
+        assert_eq!(db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?, 5_000);
+        assert!(db.conn.is_autocommit());
+        assert_eq!(db.playlist_tracks(playlist)?, [1]);
+        writer.execute_batch("COMMIT;")?;
+        assert_eq!(db.append_playlist_selection(playlist, &[2], false)?.unwrap().total, 2);
+        assert_eq!(db.playlist_tracks(playlist)?, [1, 2]);
+        assert_eq!(db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?, 5_000);
         Ok(())
     }
 

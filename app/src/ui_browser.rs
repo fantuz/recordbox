@@ -422,7 +422,9 @@ pub fn open_export(app: &mut App, playlists: Vec<i64>, tracks: Vec<i64>) {
     app.dialogs.export_sel = playlists.into_iter().collect();
     app.dialogs.export_tracks = tracks;
     if app.dialogs.export_root.as_ref().map(|r| !app.devices.iter().any(|d| &d.root == r)).unwrap_or(true) {
-        app.dialogs.export_root = app.devices.first().map(|d| d.root.clone());
+        app.dialogs.export_root = default_export_target(app.devices.iter()
+            .map(|d| (d.root.as_str(), d.write_blocker.is_none())))
+            .map(str::to_owned);
     }
 }
 
@@ -1277,6 +1279,46 @@ fn node_rows(app: &mut App, ui: &mut Ui, parent: i64, depth: usize, drop: &mut V
     }
 }
 
+/// Prefer a writable drive when there is no current selection. Keep a read-only
+/// drive as the fallback so the dialog can explain why it cannot export.
+fn default_export_target<'a>(devices: impl IntoIterator<Item = (&'a str, bool)>) -> Option<&'a str> {
+    let mut first = None;
+    for (root, writable) in devices {
+        if writable {
+            return Some(root);
+        }
+        first.get_or_insert(root);
+    }
+    first
+}
+
+fn device_drop_blocker(blocker: Option<&str>, exporting: bool) -> Option<&str> {
+    if exporting {
+        Some("Wait for the current export to finish before starting another.")
+    } else {
+        blocker
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn eject_device(app: &mut App, root: &str) {
+    if app.export_job.is_some() {
+        app.toast_err("Wait for the export to finish before disconnecting the device.");
+        return;
+    }
+    match std::process::Command::new("/usr/sbin/diskutil").arg("eject").arg(root).output() {
+        Ok(o) if o.status.success() => {
+            app.toast("The device can now be removed safely.");
+            if matches!(&app.view, View::Device { root: selected, .. } | View::DeviceHistory { root: selected, .. } if selected == root) {
+                app.set_view(View::Device { root: String::new(), node: None });
+            }
+            app.scan_devices();
+        }
+        Ok(o) => app.toast_err(format!("Could not disconnect the device: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => app.toast_err(format!("Could not disconnect the device: {e}")),
+    }
+}
+
 fn devices_tree(app: &mut App, ui: &mut Ui) {
     if app.devices_scanned.map(|t| t.elapsed().as_secs() > 4).unwrap_or(true) && app.export_job.is_none() {
         app.scan_devices();
@@ -1318,7 +1360,11 @@ fn devices_tree(app: &mut App, ui: &mut Ui) {
         let sel = app.view == View::Device { root: root.clone(), node: None };
         let resp = tree_row(ui, 1, &format!("{name}  ({})", App::fs_label(&fs)), count, sel, TreeIcon::Device, 15.0);
         // Eject button at the right end of a removable device's row (as in the original).
+        #[cfg(not(target_os = "macos"))]
+        let ejected = false;
+        #[cfg(target_os = "macos")]
         let mut ejected = false;
+        #[cfg(target_os = "macos")]
         if fs != "folder" {
             let er = Rect::from_center_size(pos2(resp.rect.max.x - 12.0, resp.rect.center().y), vec2(14.0, 14.0));
             let eb = ui.interact(er, ui.id().with(("eject", &root)), Sense::click());
@@ -1330,19 +1376,7 @@ fn devices_tree(app: &mut App, ui: &mut Ui) {
             let eb = eb.on_hover_text("Disconnect USB Device");
             if eb.clicked() {
                 ejected = true;
-                if app.export_job.is_some() {
-                    app.toast_err("Wait for the export to finish before disconnecting the device.");
-                } else {
-                    match std::process::Command::new("/usr/sbin/diskutil").arg("eject").arg(&root).output() {
-                        Ok(o) if o.status.success() => {
-                            app.toast(format!("{name} can now be removed safely."));
-                            app.set_view(View::Device { root: String::new(), node: None });
-                            app.scan_devices();
-                        }
-                        Ok(o) => app.toast_err(format!("Could not disconnect {name}: {}", String::from_utf8_lossy(&o.stderr).trim())),
-                        Err(e) => app.toast_err(format!("Could not disconnect {name}: {e}")),
-                    }
-                }
+                eject_device(app, &root);
             }
         }
         if resp.clicked() && !ejected {
@@ -1354,11 +1388,16 @@ fn devices_tree(app: &mut App, ui: &mut Ui) {
         }
         // Tracks or a playlist dragged from the library and dropped on the device open the
         // export for them.
-        if app.drag.is_some() || app.node_drag.is_some() {
-            if ui.rect_contains_pointer(resp.interact_rect) {
+        if (app.drag.is_some() || app.node_drag.is_some()) && ui.rect_contains_pointer(resp.interact_rect) {
+            let blocker = device_drop_blocker(export_blocker.as_deref(), app.export_job.is_some());
+            if blocker.is_none() {
                 ui.painter().rect_stroke(resp.rect, 2.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Inside);
-                if ui.input(|i| i.pointer.any_released()) {
-                    let (lists, tracks) = (app.node_drag.take().into_iter().collect::<Vec<i64>>(), app.drag.take().unwrap_or_default());
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                let (lists, tracks) = (app.node_drag.take().into_iter().collect::<Vec<i64>>(), app.drag.take().unwrap_or_default());
+                if let Some(reason) = blocker {
+                    app.toast_err(reason);
+                } else {
                     open_export(app, lists, tracks);
                     app.dialogs.export_root = Some(root.clone());
                 }
@@ -1403,21 +1442,21 @@ fn devices_tree(app: &mut App, ui: &mut Ui) {
                 }
                 ui.close_menu();
             }
+            #[cfg(target_os = "macos")]
             if fs != "folder" && ui.button("Disconnect USB Device").clicked() {
-                if app.export_job.is_some() {
-                    app.toast_err("Wait for the export to finish before disconnecting the device.");
-                } else {
-                    match std::process::Command::new("/usr/sbin/diskutil").arg("eject").arg(&r2).output() {
-                        Ok(o) if o.status.success() => {
-                            app.toast("The device can now be removed safely.");
-                            app.set_view(View::Device { root: String::new(), node: None });
-                            app.scan_devices();
-                        }
-                        Ok(o) => app.toast_err(format!("Could not disconnect the device: {}", String::from_utf8_lossy(&o.stderr).trim())),
-                        Err(e) => app.toast_err(format!("Could not disconnect the device: {e}")),
-                    }
-                }
+                eject_device(app, &r2);
                 ui.close_menu();
+            }
+            #[cfg(not(target_os = "macos"))]
+            if fs != "folder" {
+                let hint = if app.export_job.is_some() {
+                    "Wait for the export to finish before ejecting this drive."
+                } else if cfg!(windows) {
+                    "Use Eject in File Explorer or Safely Remove Hardware."
+                } else {
+                    "Use Eject or Unmount for the drive in your file manager."
+                };
+                ui.add_enabled(false, egui::Button::new("Eject in your file manager")).on_disabled_hover_text(hint);
             }
             if fs == "folder" && ui.button("Remove USB Device").on_hover_text("Take this folder off the device list. Nothing in the folder is deleted.").clicked() {
                 app.prefs.devices_extra.retain(|d| d != &r2);
@@ -2047,6 +2086,20 @@ mod track_list_layout_tests {
         assert_eq!(fit_track_widths(&preferred, &min, 680.0), min);
         assert_eq!(track_column_minimum(Col::Title, 400.0, true), 400.0);
         assert_eq!(fit_track_widths(&[90.0, 400.0], &[90.0, 400.0], 300.0), [90.0, 400.0]);
+    }
+
+    #[test]
+    fn export_default_prefers_first_writable_target_but_explains_read_only_fallback() {
+        assert_eq!(default_export_target([]), None);
+        assert_eq!(default_export_target([("read only", false)]), Some("read only"));
+        assert_eq!(default_export_target([("read only", false), ("writable", true), ("other", true)]), Some("writable"));
+    }
+
+    #[test]
+    fn drop_target_refuses_blocked_device_and_keeps_an_active_export() {
+        assert_eq!(device_drop_blocker(None, false), None);
+        assert_eq!(device_drop_blocker(Some("OneLibrary only"), false), Some("OneLibrary only"));
+        assert!(device_drop_blocker(None, true).unwrap().contains("current export"));
     }
 
     #[test]

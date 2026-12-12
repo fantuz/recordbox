@@ -881,6 +881,45 @@ fn launchpad_mini_mk3_template_routes_programmer_grid_only() {
     assert!(map.handle(&[0x91, 81, 127], 2.0).is_none());
 }
 
+#[cfg(test)]
+#[test]
+fn sq1_template_replays_two_sampler_lanes_but_ignores_transport() {
+    use crate::midi::{Act, mapped_input_acts, registry};
+    use crate::midi_map::{MidiMap, Val};
+
+    let name = "Korg SQ-1";
+    let profile = TrialProfile::templates().find(|p| p.model() == name).unwrap();
+    assert_eq!(profile.template_menu_label(), "Korg SQ-1 · Recordbox");
+    for port in [name, "SQ-1", "SQ-1 MIDI IN", "MIDIIN (SQ-1)", "SQ-1:SQ-1 MIDI 1 32:0"] {
+        assert!(trial_profile(port).is_none(), "{port} must not auto-claim");
+    }
+    let csv = CsvFile::parse(profile.csv()).unwrap();
+    assert!(csv.rows().all(|row| mapped_input_acts(name, row)));
+    let mut map = MidiMap::load(name, Some(profile.csv()), None).unwrap();
+    map.tag_inputs(|name| registry().tag(name));
+    assert_eq!(map.rejected, 0);
+    assert_eq!(map.live_inputs().count(), 16);
+    assert!(map.outputs.is_empty());
+
+    for lane in 0..=1u8 {
+        for i in 0..8u8 {
+            let slot = lane * 8 + i;
+            let note = 48 + i;
+            for (status, vel, pressed) in [(0x90 + lane, 64, true), (0x90 + lane, 0, false), (0x80 + lane, 12, false)] {
+                let edge = map.handle(&[status, note, vel], 1.0).unwrap();
+                assert_eq!(registry().get(edge.tag).unwrap().act, Act::SequenceSamplerPad(slot));
+                assert_eq!((edge.deck, edge.val), (0, Val::On(pressed, if pressed { 64 } else { 0 })));
+            }
+        }
+    }
+    for msg in [[0x90, 47, 64], [0x91, 56, 64], [0x92, 48, 64], [0xb0, 48, 64]] {
+        assert!(map.handle(&msg, 2.0).is_none());
+    }
+    for status in [0xf8, 0xfa, 0xfb, 0xfc, 0xfe] {
+        assert!(map.handle(&[status], 2.0).is_none());
+    }
+}
+
 /// The MIDI port names a library profile claims (empty for the hand-made profiles).
 pub(crate) fn library_labels(profile: TrialProfile) -> &'static [&'static str] {
     profile.library().map_or(&[], |p| p.labels)

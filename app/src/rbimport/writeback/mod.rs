@@ -732,6 +732,14 @@ fn checked_current(
 }
 
 pub(crate) fn preview(local_db_path: &Path, source_dir: &Path) -> Result<Plan> {
+    preview_with_timings(local_db_path, source_dir, crate::db::desktop_timings::enabled())
+}
+
+fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings: bool) -> Result<Plan> {
+    use crate::db::desktop_timings::{Operation, SnapshotTimings};
+    use std::time::Instant;
+    let whole_read = Instant::now();
+    let mut timings = collect_timings.then(SnapshotTimings::default);
     location::verify(source_dir)?;
     ensure!(
         !storage::pending(source_dir),
@@ -741,8 +749,13 @@ pub(crate) fn preview(local_db_path: &Path, source_dir: &Path) -> Result<Plan> {
     let local = local_db(&local_library, false)?;
     let local_read = local.conn.unchecked_transaction()?;
     let staging = tempfile::tempdir()?;
+    let started = Instant::now();
     let snap = super::snapshot(source_dir, staging.path())?;
-    let remote = super::open_snapshot(&snap.path().join("master.db"))?;
+    if let Some(t) = timings.as_mut() {
+        t.copy = started.elapsed();
+    }
+    let remote = super::open_checked_snapshot(&snap.path().join("master.db"), true, false, timings.as_mut())?;
+    let started = Instant::now();
     let source = Source::read(&remote, source_dir)?;
     read_counter(&remote)?;
     let mut plan = Plan {
@@ -848,6 +861,11 @@ pub(crate) fn preview(local_db_path: &Path, source_dir: &Path) -> Result<Plan> {
         }
     }
     local_read.commit()?;
+    if let Some(mut t) = timings {
+        t.extract = started.elapsed();
+        t.record(Some(local_db_path), &source_dir.join("master.db"), Operation::WriteReview,
+            plan.tracked, whole_read.elapsed());
+    }
     Ok(plan)
 }
 
@@ -880,6 +898,20 @@ pub(crate) fn apply_with_backup(
     selected: &[usize],
     retain_backup: bool,
 ) -> Result<Receipt> {
+    apply_with_timings(local_db_path, source_dir, plan, selected, retain_backup,
+        crate::db::desktop_timings::enabled())
+}
+
+fn apply_with_timings(
+    local_db_path: &Path,
+    source_dir: &Path,
+    plan: &Plan,
+    selected: &[usize],
+    retain_backup: bool,
+    collect_timings: bool,
+) -> Result<Receipt> {
+    use std::time::{Duration, Instant};
+    let whole_write = Instant::now();
     location::verify(source_dir)?;
     ensure!(!selected.is_empty(), "Select at least one edit");
     ensure!(
@@ -922,7 +954,9 @@ pub(crate) fn apply_with_backup(
     } else {
         storage::RecoveryCopy::DatabaseTransaction
     };
-    let (proofs, recovery_files) = storage::apply_with_policy(source_dir, &backup_root(local_db_path)?, recovery, |remote| {
+    let guarded_apply = Instant::now();
+    let mut native_mutations = Duration::ZERO;
+    let (proofs, recovery_files, native_commit) = storage::apply_with_policy(source_dir, &backup_root(local_db_path)?, recovery, |remote| {
         location::verify(source_dir)?;
         ensure!(
             Source::read(remote, source_dir)? == plan.source,
@@ -986,6 +1020,7 @@ pub(crate) fn apply_with_backup(
                 "Local edit or import baseline changed; review again"
             );
         }
+        let started = Instant::now();
         let stamp = chrono::Utc::now()
             .format("%Y-%m-%d %H:%M:%S%.3f +00:00")
             .to_string();
@@ -1032,8 +1067,11 @@ pub(crate) fn apply_with_backup(
         }
         let changed=remote.execute("UPDATE agentRegistry SET int_1=?1,updated_at=?2 WHERE registry_id='localUpdateCount' AND int_1=?3",params![usn,stamp,first_usn])?;
         ensure!(changed == 1, "Native registry changed during the update");
+        native_mutations = started.elapsed();
         Ok((proofs, files))
     })?;
+    let guarded_apply = guarded_apply.elapsed();
+    let local_acknowledge = Instant::now();
     // Native commit precedes acknowledging new baselines. An interruption here
     // leaves old baselines, causing a conservative conflict on a subsequent edit.
     let acknowledge = || -> Result<()> {
@@ -1056,6 +1094,13 @@ pub(crate) fn apply_with_backup(
         let recovery = recovery_files.backup.as_ref().or(recovery_files.remaining_staging.as_ref()).map(|p| format!(" Recovery files at {}.", p.display())).unwrap_or_default();
         format!("Native changes committed.{recovery} Import again to refresh local baselines.")
     })?;
+    if collect_timings {
+        crate::db::desktop_timings::WriteTimings {
+            guarded_apply, native_mutations, native_commit,
+            local_acknowledge: local_acknowledge.elapsed(),
+            retained_backup: recovery_files.backup.is_some(),
+        }.record(local_db_path, &source_dir.join("master.db"), rows.len(), whole_write.elapsed());
+    }
     Ok(Receipt {
         applied: rows.len(),
         backup: recovery_files.backup,

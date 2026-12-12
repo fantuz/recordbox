@@ -689,7 +689,7 @@ build_archive.main()
         self.assertFalse(report["database_created"])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "The fixture launcher is a Linux script")
-    def test_ui_review_uses_two_fixed_sizes_and_distinct_profiles(self):
+    def test_ui_review_uses_distinct_profiles_and_fixed_hidpi_geometry(self):
         self.output.mkdir()
         calls = []
 
@@ -700,22 +700,66 @@ build_archive.main()
             profile.mkdir()
             (profile / "library.db").touch()
             size = tuple(map(int, env["PREPDECK_SHOT_SIZE"].split("x")))
-            view = env["PREPDECK_SHOT_VIEW"]
-            calls.append((size, view, profile))
-            shot.write_bytes(png(*size, red=len(calls)))
+            view, scale = env["PREPDECK_SHOT_VIEW"], float(env["WINIT_X11_SCALE_FACTOR"])
+            self.assertNotIn("WAYLAND_DISPLAY", env)
+            self.assertNotIn("WAYLAND_SOCKET", env)
+            calls.append((size, view, scale, profile))
+            shot.write_bytes(png(*(round(dimension * scale) for dimension in size), red=len(calls)))
             return subprocess.CompletedProcess(argv, 0)
 
+        inherited = {"WINIT_X11_SCALE_FACTOR": "2", "WAYLAND_DISPLAY": "wayland-0", "WAYLAND_SOCKET": "8"}
         with patch.object(smoke_app.subprocess, "run", side_effect=render):
-            shots = smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
-        self.assertEqual([(size, view) for size, view, _ in calls],
-                         [(size, view) for size in ((1280, 800), (1920, 1080))
+            shots = smoke_app.capture_ui_review(self.binary, self.output, self.root, inherited, 45)
+        self.assertEqual([(size, view, scale) for size, view, scale, _ in calls],
+                         [(size, view, scale) for size, scale in (((1280, 800), 1), ((1920, 1080), 1), ((1280, 800), 1.5))
                           for view in ("", "performance", "prefs", "about")])
-        self.assertEqual(len({profile for _, _, profile in calls}), 8)
+        self.assertEqual(len({profile for _, _, _, profile in calls}), 12)
         self.assertEqual(shots["preferences-1280x800"]["width"], 1280)
         self.assertEqual(shots["performance-1920x1080"]["height"], 1080)
-        self.assertEqual(len(list(self.output.glob("*.log"))), 8)
+        hidpi = shots["performance-1280x800-150pct"]
+        self.assertEqual((hidpi["width"], hidpi["height"]), (1920, 1200))
+        self.assertEqual(hidpi["logical_size"], [1280, 800])
+        self.assertEqual(hidpi["x11_scale_factor"], 1.5)
+        self.assertEqual(len(list(self.output.glob("*.log"))), 12)
         with self.assertRaisesRegex(package.PackageError, "overwrite"):
             smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "The packaged launcher needs a Linux shell")
+    def test_opt_in_linux_runtime_check_never_launches_the_binary(self):
+        launcher = self.root / "recordbox"
+        launcher.write_bytes(package.linux_launcher())
+        launcher.chmod(0o755)
+        (self.root / "bin").mkdir()
+        executable = self.root / "bin/recordbox"
+        executable.write_text("#!/bin/sh\nexit 42\n")
+        executable.chmod(0o755)
+        tools = self.root / "tools"
+        tools.mkdir()
+        ldd = tools / "ldd"
+        uname = tools / "uname"
+        uname.write_text("#!/bin/sh\necho x86_64\n")
+        uname.chmod(0o755)
+        env = dict(os.environ, PATH=os.pathsep.join((str(tools), os.defpath)))
+        for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
+            env.pop(key, None)
+        def invoke(*args):
+            return subprocess.run([str(launcher), *args], capture_output=True, text=True, check=False, env=env)
+        ldd.write_text("#!/bin/sh\nprintf 'libasound.so.2 => not found\\n'\n")
+        ldd.chmod(0o755)
+        result = invoke("--linux-runtime-check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("libasound.so.2 => not found", result.stderr)
+        self.assertEqual(invoke("--version").returncode, 42)
+        ldd.write_text("#!/bin/sh\nprintf 'loader rejected the ABI\\n' >&2\nexit 1\n")
+        self.assertIn("loader rejected the ABI", invoke("--linux-runtime-check").stderr)
+        ldd.write_text("#!/bin/sh\nexit 0\n")
+        self.assertIn("no X11/Wayland", invoke("--linux-runtime-check").stderr)
+        env["WAYLAND_DISPLAY"] = "wayland-test"
+        result = invoke("--linux-runtime-check")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("graphics and audio are not probed", result.stdout)
+        uname.write_text("#!/bin/sh\necho aarch64\n")
+        self.assertIn("this package is for x86_64", invoke("--linux-runtime-check").stderr)
 
     def test_ui_review_rejects_wrong_size(self):
         self.output.mkdir()

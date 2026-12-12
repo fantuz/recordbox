@@ -1684,6 +1684,7 @@ pub struct Dialogs {
     /// The download recommendation: None until checked, then whether its window is open.
     pub package_notice: Option<bool>,
     pub match_lookup: Option<crate::ui_dialogs::MatchLookupDialog>,
+    pub(crate) file_ratings: Option<crate::ui_file_ratings::Review>,
     /// Chosen by the user in this session. An imported library cannot supply an executable.
     pub onetagger_cli: Option<std::path::PathBuf>,
     pub(crate) lookup_services: crate::ui_dialogs::LookupServices,
@@ -3512,6 +3513,7 @@ impl App {
         }
         use audio_output_probe::Outcome;
         let now = Instant::now();
+        self.player.report_output_diagnostics(now);
         if !self.player.lost.load(Acquire) {
             self.audio_retry = None;
             // Free terminated workers without allowing a late result to replace a live stream.
@@ -4258,9 +4260,10 @@ impl App {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = self.ctx.clone();
         let dest = crate::db::data_dir().join("rekordbox-copy");
+        let local = self.db.conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
         let label = crate::ui_sync::display_library_path(&source.dir.join("master.db"));
         match std::thread::Builder::new().name("rb-library-sync".into()).spawn(move || {
-            let _ = tx.send(crate::rbimport::load_selected(&source, &dest, mapping.as_ref()));
+            let _ = tx.send(crate::rbimport::load_selected_into(&source, &dest, mapping.as_ref(), local.as_deref()));
             ctx.request_repaint();
         }) {
             Ok(_) => {
@@ -4755,21 +4758,8 @@ impl App {
                 edit.main.playing || edit.any_pal_playing()
             };
             let keep_ready = self.performance() || crate::sampler::SAMPLER.lock().is_some() || editor_playing || self.rec.recording();
-            match self.player.service_output(keep_ready, running, self.prefs.audio_device.as_deref()) {
-                Ok(Some(delay)) => ctx.request_repaint_after_secs(delay.as_secs_f32() + ctx.input(|i| i.predicted_dt)),
-                Err(error) => {
-                    self.player.error = Some(error.to_string());
-                    self.player.lost.store(true, std::sync::atomic::Ordering::Relaxed);
-                    for deck in &self.player.decks {
-                        let mut s = deck.lock();
-                        s.playing = false;
-                        s.search = 0.0;
-                    }
-                    self.pool.set_playback_active(false);
-                    ctx.request_repaint();
-                    return (false, None);
-                }
-                Ok(None) => {}
+            if let Some(delay) = self.player.service_output(keep_ready, running) {
+                ctx.request_repaint_after_secs(delay.as_secs_f32() + ctx.input(|i| i.predicted_dt));
             }
         }
         self.pool.set_playback_active(running);
@@ -5694,12 +5684,19 @@ impl App {
         }
     }
 
+    fn playlist_membership_changed(&mut self, playlist: i64, count: usize) {
+        // Membership does not change the tree or native menu structure. Keep
+        // list invalidation for views with playlist-dependent filters.
+        self.node_counts.insert(playlist, count);
+        self.list_dirty = true;
+    }
+
     fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
-        if let Err(error) = self.db.set_playlist_tracks(playlist, tracks) {
+        if let Err(error) = crate::db::try_ui_write(&self.db.conn, || self.db.set_playlist_tracks(playlist, tracks)) {
             self.toast_err(format!("Could not save the playlist changes: {error:#}"));
             return false;
         }
-        self.reload_playlists();
+        self.playlist_membership_changed(playlist, tracks.len());
         true
     }
 
@@ -5711,34 +5708,33 @@ impl App {
         if self.node(pl).map(|n| n.kind != NodeKind::Playlist).unwrap_or(true) {
             return;
         }
-        let Some(cur) = self.playlist_tracks_for_edit(pl) else { return };
-        if cur.len() + ids.len() > 10000 {
-            self.toast_err("Up to 10000 tracks can be added in one playlist");
-            return;
+        let duplicates = match self.db.playlist_duplicate_count(pl, ids) {
+            Ok(count) => count,
+            Err(error) => {
+                self.toast_err(format!("Could not read the playlist: {error:#}"));
+                return;
+            }
+        };
+        if !self.dup_pending(pl, ids, duplicates) {
+            self.add_to_playlist_selection(pl, ids, false);
         }
-        // "There are duplicates being added to the playlist.": asked first.
-        if self.dup_pending(pl, ids, &cur) {
-            return;
-        }
-        self.add_to_playlist_force(pl, ids);
     }
-    /// Add tracks to a playlist without asking about duplicates.
-    pub fn add_to_playlist_force(&mut self, pl: i64, ids: &[i64]) {
-        // (Advanced > Browse > Library Protection.)
+
+    pub(crate) fn add_to_playlist_selection(&mut self, pl: i64, ids: &[i64], skip_existing: bool) {
         if crate::prefs_bridge::library_protected(self) {
             return;
         }
-        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else { return };
-        if cur.len() + ids.len() > 10000 {
-            self.toast_err("Up to 10000 tracks can be added in one playlist");
-            return;
-        }
-        cur.extend_from_slice(ids);
-        if !self.save_playlist_edit(pl, &cur) {
-            return;
-        }
+        let update = match self.db.append_playlist_selection(pl, ids, skip_existing) {
+            Ok(Some(update)) => update,
+            Ok(None) => return,
+            Err(error) => {
+                self.toast_err(format!("Could not save the playlist changes: {error:#}"));
+                return;
+            }
+        };
+        self.playlist_membership_changed(pl, update.total);
         let name = self.node(pl).map(|n| n.name.clone()).unwrap_or_default();
-        self.toast(format!("Added {} track(s) to \"{name}\"", ids.len()));
+        self.toast(format!("Added {} track(s) to \"{name}\"", update.added));
     }
     pub fn remove_from_playlist(&mut self, pl: i64, ids: &HashSet<i64>) {
         // (Advanced > Browse > Library Protection.)
@@ -5877,6 +5873,24 @@ impl App {
             crate::prefs_ext::sync_mytag_comments(self, ids);
         }
         self.list_dirty = true;
+    }
+
+    pub(crate) fn apply_file_ratings(&mut self, changes: &crate::file_ratings::Validated) -> anyhow::Result<()> {
+        let before = changes.proposals().iter().map(|p| {
+            self.track(p.target.id)
+                .filter(|t| t.path == p.target.path && t.rating == p.target.before)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("The library track or rating changed for {}. Review again.", p.target.title))
+        }).collect::<anyhow::Result<Vec<_>>>()?;
+        crate::file_ratings::apply(&self.db.conn, changes)?;
+        for (p, before) in changes.proposals().iter().zip(before) {
+            if let Some(t) = self.track_mut(p.target.id) {
+                t.rating = p.rating.stars;
+            }
+            self.record(Edit::Track { before });
+        }
+        self.list_dirty = true;
+        Ok(())
     }
 
     pub fn reload_tags_from_files(&mut self, ids: &[i64]) {

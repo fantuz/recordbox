@@ -9,6 +9,7 @@
 //! SLIP ROLL, backward in time for REV ROLL) and the reader plays it from that point, fading out
 //! (3.3333 ms) and back in at the start on every restart the beat quantizer gives.
 
+use crate::fx::lazy_stereo::StereoLine;
 use crate::fx_lfo::{BeatSync, Sf};
 
 /// The channel's history (`crate::fx::Ring`): interleaved stereo frames, `len` frames long.
@@ -106,7 +107,7 @@ impl Writer {
     }
 
     /// `write` 0x102a28104: `n` more frames of the channel into the roll buffer.
-    fn write(&mut self, n: i32, h: &Hist, rb: &mut [f32], len: i32) {
+    fn write(&mut self, n: i32, h: &Hist, rb: &mut StereoLine<'_>, len: i32) {
         if n < 1 || !(self.b.on || self.f.on) {
             return;
         }
@@ -125,11 +126,10 @@ impl Writer {
         }
         if self.f.on {
             let v = v3.min(len - 1 - self.f.dst + 1);
-            for i in 0..v.max(0) {
+            let written = rb.write_range(self.f.dst as usize, v.max(0) as usize);
+            for (i, lr) in written.chunks_exact_mut(2).enumerate() {
                 let (l, r) = h.at(self.f.src + i as i64);
-                let d = ((self.f.dst + i) as usize) * 2;
-                rb[d] = l;
-                rb[d + 1] = r;
+                lr.copy_from_slice(&[l, r]);
             }
             self.f.src += v as i64;
             self.f.dst += v;
@@ -142,11 +142,11 @@ impl Writer {
         }
         if self.b.on {
             let v = v3.min(self.b.dst + 1);
-            for i in 0..v.max(0) {
+            let count = v.max(0) as usize;
+            let written = rb.write_range((self.b.dst + 1) as usize - count, count);
+            for (i, lr) in written.chunks_exact_mut(2).rev().enumerate() {
                 let (l, r) = h.at(self.b.src - i as i64);
-                let d = ((self.b.dst - i) as usize) * 2;
-                rb[d] = l;
-                rb[d + 1] = r;
+                lr.copy_from_slice(&[l, r]);
             }
             self.b.src -= v as i64;
             self.b.dst -= v;
@@ -258,7 +258,7 @@ impl Reader {
     }
 
     /// `read` 0x102a268b8: `out.len()` frames of the roll (interleaved), faded by the gate.
-    fn read(&mut self, rb: &[f32], len: i32, l: &mut [f32], r: &mut [f32]) {
+    fn read(&mut self, rb: &StereoLine<'_>, len: i32, l: &mut [f32], r: &mut [f32]) {
         let mut o = 0usize;
         let mut n = l.len() as i32;
         let end = len - 1;
@@ -281,8 +281,9 @@ impl Reader {
             for i in 0..c as usize {
                 let k = (self.pos + if self.fwd { i as i32 } else { -(i as i32) }).rem_euclid(len) as usize;
                 let g = self.gate.take();
-                l[o + i] = rb[k * 2] * g;
-                r[o + i] = rb[k * 2 + 1] * g;
+                let [left, right] = rb.at(k);
+                l[o + i] = left * g;
+                r[o + i] = right * g;
             }
             self.pos = (self.pos + if self.fwd { c } else { -c }).rem_euclid(len);
             if self.counted {
@@ -443,7 +444,7 @@ impl RollFx {
     }
 
     /// The roll for the next frames (`AbstractRollCore::processEffect` with no self restart).
-    pub fn process(&mut self, rb: &mut [f32], h: &Hist, l: &mut [f32], r: &mut [f32]) {
+    pub fn process(&mut self, rb: &mut StereoLine<'_>, h: &Hist, l: &mut [f32], r: &mut [f32]) {
         if let Some(off) = self.start_pending.take() {
             self.start_effect(off);
         }
@@ -473,8 +474,14 @@ impl RollFx {
         }
     }
 
+    #[cfg(test)]
+    fn process_eager(&mut self, samples: &mut [f32], h: &Hist, l: &mut [f32], r: &mut [f32]) {
+        let mut backing = crate::fx::lazy_stereo::History::eager_reference();
+        self.process(&mut StereoLine::eager_reference(samples, &mut backing), h, l, r);
+    }
+
     /// `SlipRollCore::processEffectInternal` 0x102a2c6cc.
-    fn slip(&mut self, rb: &mut [f32], h: &Hist, l: &mut [f32], r: &mut [f32]) {
+    fn slip(&mut self, rb: &mut StereoLine<'_>, h: &Hist, l: &mut [f32], r: &mut [f32]) {
         let len = self.len;
         let mut o = 0usize;
         let mut n = l.len() as i32;
@@ -576,6 +583,53 @@ mod tests {
     }
 
     #[test]
+    fn roll_family_logical_reset_matches_eager_after_swings_retimes_and_wraps() {
+        use crate::fx::lazy_stereo::History;
+        let hist_buf = hist(8_192);
+        let capacity = 4_099;
+        for rate in [48_000.0, 96_000.0, 192_000.0] {
+            let mut samples = vec![f32::NAN; capacity * 2];
+            let mut zeroed = vec![0.0; capacity * 2];
+            let mut tags = History::try_new(capacity).unwrap();
+            for (kind, swing) in [(RollKind::Roll, -3.3), (RollKind::Rev, -2.7), (RollKind::Slip, 0.0), (RollKind::Roll, 4.1)] {
+                tags.reset();
+                zeroed.fill(0.0);
+                let mut actual = RollFx::with_capacity(kind, rate, capacity);
+                let mut expected = RollFx::with_capacity(kind, rate, capacity);
+                for core in [&mut actual, &mut expected] {
+                    core.swing_ms = swing;
+                    core.set_beat_time(12.0, -1.0);
+                    core.turn_on(0.0);
+                }
+                let mut at = 5_700i64;
+                let mut heard = false;
+                for n in 0..68 {
+                    let size = [1, 67, 128, 511, 33][n % 5];
+                    let mut la = vec![0.0; size]; let mut ra = la.clone();
+                    let mut le = la.clone(); let mut re = la.clone();
+                    let end = at + size as i64;
+                    for core in [&mut actual, &mut expected] {
+                        core.set_block(end, size as i64);
+                        if n % 9 == 4 { core.play_head(); }
+                        if n == 17 { core.set_beat_time(20.0, 0.8); }
+                        if n == 40 { core.set_beat_time(10.0, -0.4); }
+                    }
+                    let h = Hist { buf: &hist_buf, len: 8_192, end, block: size as i64, written: end, valid: 8_192 };
+                    let mut view = tags.view(&mut samples);
+                    let ((), allocs) = crate::rt_guard::forbid_alloc(|| actual.process(&mut view, &h, &mut la, &mut ra));
+                    assert_eq!(allocs, 0);
+                    expected.process_eager(&mut zeroed, &h, &mut le, &mut re);
+                    assert!(la.iter().chain(&ra).zip(le.iter().chain(&re)).all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "stale or changed output for {swing} swing, {rate} Hz, block {n}");
+                    heard |= la.iter().any(|&sample| sample != 0.0);
+                    at = end;
+                }
+                assert!(heard, "silent fixtures must not pass");
+            }
+        }
+    }
+
+    #[test]
     fn roll_length_uses_the_full_capacity_at_the_four_second_limit() {
         for (rate, capacity, frames) in [(48_000.0, 192_000, 192_000), (96_000.0, 192_000, 192_000), (192_000.0, 256, 256)] {
             let mut roll = RollFx::with_capacity(RollKind::Roll, rate, capacity);
@@ -603,7 +657,7 @@ mod tests {
             }
             f.set_block(at + 480, 480);
             let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480, written: at + 480, valid: 48000 };
-            f.process(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
+            f.process_eager(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
             at += 480;
         }
         assert_eq!(l[0], 10000.0);
@@ -636,7 +690,7 @@ mod tests {
             let mut r = vec![0.0f32; 512];
             fx.set_block(48000 * 5 + 512, 512);
             let hh = Hist { buf: &h, len, end: 48000 * 5 + 512, block: 512, written: 48000 * 5 + 512, valid: len };
-            fx.process(&mut rb, &hh, &mut l, &mut r);
+            fx.process_eager(&mut rb, &hh, &mut l, &mut r);
             if sw < 0.0 {
                 // The first frame played is the sound at the start minus 100 ms.
                 assert!((l[0] - h[first * 2]).abs() < 1e-6 && fx.valid, "{} {}", l[0], h[first * 2]);
@@ -668,7 +722,7 @@ mod tests {
             }
             f.set_block(at + 480, 480);
             let h = Hist { buf: &hb, len: 48000, end: at + 480, block: 480, written: at + 480, valid: 48000 };
-            f.process(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
+            f.process_eager(&mut rb, &h, &mut l[k * 480..(k + 1) * 480], &mut r[k * 480..(k + 1) * 480]);
             at += 480;
         }
         assert_eq!(l[4000], 14000.0);
@@ -689,7 +743,7 @@ mod tests {
         let at = 20000i64;
         f.set_block(at + 960, 960);
         let h = Hist { buf: &hb, len: 48000, end: at + 960, block: 960, written: at + 960, valid: 48000 };
-        f.process(&mut rb, &h, &mut l, &mut r);
+        f.process_eager(&mut rb, &h, &mut l, &mut r);
         assert_eq!(l[0], 19999.0);
         assert_eq!(l[500], 19499.0);
     }

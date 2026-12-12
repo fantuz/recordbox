@@ -335,6 +335,11 @@ impl Engine {
         drop(self.replace_clip(pad, bank, clip));
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_clip(&mut self, pad: usize, bank: usize, clip: Clip) {
+        self.set_clip(pad, bank, Some(clip));
+    }
+
     fn replace_clip(&mut self, pad: usize, bank: usize, clip: Option<Clip>) -> Option<Clip> {
         let v = &mut self.voices[pad % PADS];
         if v.bank == bank % BANKS {

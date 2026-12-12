@@ -112,7 +112,13 @@ def windows_opengl_override(bundle: Path, directory: Path, architecture: str) ->
     return {"temporary_override": True, "requested_renderer": "Mesa llvmpipe", "files": files, "system_dependencies": sorted(system)}
 
 
-UI_REVIEW_SIZES = ((1280, 800), (1920, 1080))
+# The workflow's 2048×1200 Xvfb screen can hold 1280×800 logical pixels at
+# 150%, i.e. 1920×1200 framebuffer pixels. Keep its scale local to each capture.
+UI_REVIEW_GEOMETRIES = (
+    ((1280, 800), "1", (1280, 800)),
+    ((1920, 1080), "1", (1920, 1080)),
+    ((1280, 800), "1.5", (1920, 1200)),
+)
 UI_REVIEW_VIEWS = (
     ("export", ""),
     ("performance", "performance"),
@@ -123,17 +129,20 @@ UI_REVIEW_VIEWS = (
 
 def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, timeout: int) -> dict:
     shots = {}
-    for expected in UI_REVIEW_SIZES:
-        size = f"{expected[0]}x{expected[1]}"
+    for logical, scale, expected in UI_REVIEW_GEOMETRIES:
+        size = f"{logical[0]}x{logical[1]}"
+        suffix = "-150pct" if scale == "1.5" else ""
         hashes = set()
         for name, view in UI_REVIEW_VIEWS:
-            stem = f"{name}-{size}"
+            stem = f"{name}-{size}{suffix}"
             shot = output / f"{stem}.png"
             if shot.exists():
                 raise PackageError(f"UI review capture {stem} would overwrite an existing PNG")
             profile = root / f"profile-{stem}"
             variables = dict(env, PREPDECK_DATA=str(profile), PREPDECK_SHOT_SIZE=size,
-                             PREPDECK_SHOT_VIEW=view)
+                             PREPDECK_SHOT_VIEW=view, WINIT_X11_SCALE_FACTOR=scale)
+            for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
+                variables.pop(key, None)
             with (output / f"{stem}.log").open("wb") as log:
                 try:
                     result = subprocess.run([str(executable), "--screenshot", str(shot)], cwd=root,
@@ -150,7 +159,8 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
             if digest in hashes:
                 raise PackageError(f"UI review capture {stem} duplicates an earlier view")
             hashes.add(digest)
-            shots[stem] = {"width": actual[0], "height": actual[1], "sha256": digest}
+            shots[stem] = {"width": actual[0], "height": actual[1], "sha256": digest,
+                           "logical_size": list(logical), "x11_scale_factor": float(scale)}
     return shots
 
 

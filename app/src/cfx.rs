@@ -1416,6 +1416,8 @@ impl Cfx {
             self.color = color;
             if kind == 5 {
                 self.space.process(buf, ci, pi, rate);
+            } else if live {
+                self.gc.process_live(buf, ci, pi, rate);
             } else {
                 self.gc.process(buf, ci, pi, rate);
             }

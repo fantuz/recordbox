@@ -233,7 +233,7 @@ pub const RELEASE: [(&str, usize); 3] = [("VINYL BRAKE", 4), ("ECHO", 5), ("BACK
 pub const RELEASE_BEATS: [f32; 10] = [0.0625, 0.125, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0];
 
 /// What the interface sets for one slot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct SlotParams {
     pub kind: Kind,
     pub on: bool,
@@ -285,7 +285,7 @@ impl LiveDepthLimit {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct UnitParams {
     /// Decks 1 to 4, the master, the sampler.
     pub assign: [bool; CHANNELS],
@@ -963,12 +963,15 @@ pub fn fxplus_mix(kind: Kind, v: f32) -> (f32, f32) {
     }
 }
 
+#[path = "fx/lazy_stereo.rs"]
+pub(crate) mod lazy_stereo;
+
 const BASE_RATE: usize = 48_000;
 pub(crate) const MAX_FX_RATE: usize = 192_000;
 pub(crate) fn allocation_rate(rate: u32) -> usize {
     (rate as usize).clamp(BASE_RATE, MAX_FX_RATE)
 }
-// Hard bound on persistent rate-dependent f32 storage *above* the 48 kHz rack.
+// Hard bound on persistent rate-dependent storage *above* the 48 kHz rack.
 const EXTRA_FX_BYTES: usize = 192 * 1024 * 1024;
 fn extra_samples(rate: usize, linear: usize, slots: usize) -> usize {
     let frames = rate.saturating_sub(BASE_RATE);
@@ -977,7 +980,9 @@ fn extra_samples(rate: usize, linear: usize, slots: usize) -> usize {
 }
 
 fn extra_bytes(rate: usize, linear: usize, slots: usize) -> usize {
-    extra_samples(rate, linear, slots) * std::mem::size_of::<f32>()
+    let raw_history_bytes = lazy_stereo::History::bytes(4 * rate + 2)
+        .saturating_sub(lazy_stereo::History::bytes(4 * BASE_RATE + 2));
+    extra_samples(rate, linear, slots) * std::mem::size_of::<f32>() + slots * raw_history_bytes
 }
 
 fn extra_core_bytes(bits: u8, single: bool, rate: usize) -> usize {
@@ -1220,8 +1225,13 @@ pub(crate) struct Slot {
     kind: Kind,
     /// Stereo delay line (interleaved) and its write position (frames).
     delay: Vec<f32>,
-    /// An active callback has used this slot since its shared delay buffers were last cleared.
-    delay_buffers_used: bool,
+    // Each access pattern has its own logical extent. Freshly selected and drained
+    // slots see silence without clearing their physical storage.
+    delay_valid: usize,
+    aux_valid: usize,
+    parts_valid: usize,
+    // ROLL and HELIX address the shared line sparsely, not as a moving delay tap.
+    raw_history: lazy_stereo::History,
     w: usize,
     /// Delay time in use (frames), moving toward the wanted time.
     time: f32,
@@ -1487,7 +1497,7 @@ impl Slot {
             st_pre: [[0.0; 2]; crate::fx_core::PitchShifter::BLOCK],
             st_i: 0,
             st_len: 0,
-            delay: try_fx_buffer((4 * rate + 2) * 2)?, ps: crate::fx_core::PitchShifter::new(48000.0), ej: crate::fx_core::EnigmaJet::new(), mob: crate::fx_core::Mobius::new(), aux: try_fx_buffer((rate + 4) * 2)?, ..Slot::empty() })
+            delay: try_fx_buffer((4 * rate + 2) * 2)?, raw_history: lazy_stereo::History::try_new(4 * rate + 2)?, ps: crate::fx_core::PitchShifter::new(48000.0), ej: crate::fx_core::EnigmaJet::new(), mob: crate::fx_core::Mobius::new(), aux: try_fx_buffer((rate + 4) * 2)?, ..Slot::empty() })
     }
 
     fn capacity_rate(&self) -> usize { ((self.delay.len() / 2).saturating_sub(2) / 4).max(BASE_RATE) }
@@ -1528,7 +1538,10 @@ impl Slot {
             mt: None,
             fxp: None,
             dpan: crate::fx_echo::DelayPan::new(48000.0),
-            delay_buffers_used: false,
+            delay_valid: 0,
+            aux_valid: 0,
+            parts_valid: 0,
+            raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
         }
     }
@@ -1549,11 +1562,10 @@ impl Slot {
         self.stf.clear();
         self.stg.reset(1.0);
         self.st_cnt = -1.0;
-        if self.delay_buffers_used {
-            self.delay.fill(0.0);
-            self.aux.fill(0.0);
-            self.delay_buffers_used = false;
-        }
+        self.delay_valid = 0;
+        self.aux_valid = 0;
+        self.parts_valid = 0;
+        self.raw_history.reset();
         self.ps.reset();
         self.ej.reset();
         self.mob.reset(false);
@@ -1789,7 +1801,10 @@ impl Slot {
         let pos = (self.w as f64 - back).rem_euclid(len as f64);
         let i = pos as usize % len;
         let t = (pos - pos.floor()) as f32;
-        let at = |k: usize| self.delay[(k % len) * 2 + c];
+        let at = |k: usize| {
+            let i = k % len;
+            self.delay_at(len, i, c)
+        };
         lagrange4(at(i + len - 1), at(i), at(i + 1), at(i + 2), t)
     }
 
@@ -1800,15 +1815,26 @@ impl Slot {
         let f = frames.clamp(1.0, (len - 2) as f32);
         let i = f as usize;
         let t = f - i as f32;
-        let a = self.delay[((self.w + len - i) % len) * 2 + c];
-        let b = self.delay[((self.w + len - i - 1) % len) * 2 + c];
+        let a = self.delay_at(len, (self.w + len - i) % len, c);
+        let b = self.delay_at(len, (self.w + len - i - 1) % len, c);
         a + (b - a) * t
     }
 
     #[inline]
+    fn delay_at(&self, len: usize, i: usize, c: usize) -> f32 {
+        if self.delay_valid < len {
+            let age = if i < self.w { self.w - 1 - i } else { self.w + len - 1 - i };
+            if age >= self.delay_valid {
+                return 0.0;
+            }
+        }
+        self.delay[2 * i + c]
+    }
+
+    #[inline]
     fn push(&mut self, l: f32, r: f32) {
-        self.delay_buffers_used = true;
         let len = self.delay.len() / 2;
+        self.delay_valid = (self.delay_valid + 1).min(len);
         // rekordbox writes the sum as it is (`DelayModule::write`); the guard far above any
         // level a track reaches only keeps a runaway line finite.
         self.delay[self.w * 2] = guard(l);
@@ -1822,12 +1848,11 @@ impl Slot {
         let len = self.delay.len() / 8;
         let i = (frames as usize).clamp(1, len - 1);
         let w = self.w % len;
-        self.delay[(part * len + (w + len - i) % len) * 2 + c]
+        if i > self.parts_valid { 0.0 } else { self.delay[(part * len + (w + len - i) % len) * 2 + c] }
     }
 
     #[inline]
     fn part_put(&mut self, part: usize, l: f32, r: f32) {
-        self.delay_buffers_used = true;
         let len = self.delay.len() / 8;
         let k = (part * len + self.w % len) * 2;
         self.delay[k] = guard(l);
@@ -1838,7 +1863,9 @@ impl Slot {
     // belong to the general delay's interpolation padding, not to any part.
     #[inline]
     fn advance_parts(&mut self) {
-        self.w = (self.w + 1) % (self.delay.len() / 8);
+        let len = self.delay.len() / 8;
+        self.parts_valid = (self.parts_valid + 1).min(len);
+        self.w = (self.w + 1) % len;
     }
 
     #[inline]
@@ -1850,8 +1877,8 @@ impl Slot {
         let f = frames.clamp(1.0, (len - 2) as f32);
         let i = f as usize;
         let t = f - i as f32;
-        let a = self.aux[((self.aux_w + len - i) % len) * 2 + c];
-        let b = self.aux[((self.aux_w + len - i - 1) % len) * 2 + c];
+        let a = if i <= self.aux_valid { self.aux[((self.aux_w + len - i) % len) * 2 + c] } else { 0.0 };
+        let b = if i < self.aux_valid { self.aux[((self.aux_w + len - i - 1) % len) * 2 + c] } else { 0.0 };
         a + (b - a) * t
     }
 
@@ -1861,7 +1888,7 @@ impl Slot {
         if self.aux.is_empty() {
             return;
         }
-        self.delay_buffers_used = true;
+        self.aux_valid = (self.aux_valid + 1).min(len);
         self.aux[self.aux_w * 2] = guard(l);
         self.aux[self.aux_w * 2 + 1] = guard(r);
         self.aux_w = (self.aux_w + 1) % len;
@@ -1950,16 +1977,15 @@ impl Slot {
     #[allow(clippy::too_many_arguments)]
     fn roll_piece(&mut self, ring: &Ring, end: i64, beat: Option<f64>, bpm: f32, rate: u32, cycle: f32, on: bool, gl: &mut [f32], gr: &mut [f32], ph: &mut [f32]) {
         let frames = gl.len();
-        let nrb = self.roll.capacity();
-        self.delay_buffers_used = true;
-        let (q, fx, rb) = (&mut self.tq, &mut self.roll, &mut self.delay[..nrb * 2]);
+        let (q, fx) = (&mut self.tq, &mut self.roll);
+        let mut rb = self.raw_history.view(&mut self.delay);
         let start = end - frames as i64;
         q.process(fx, beat, bpm, rate, frames, cycle, on, |fx, s, l| {
             let e = start + (s + l) as i64;
             fx.set_block(e, l as i64);
             let h = crate::fx_roll::Hist { buf: &ring.buf, len: ring.frames(), end: e, block: l as i64, written: ring.w as i64, valid: ring.valid };
             let p0 = fx.phase();
-            fx.process(rb, &h, &mut gl[s..s + l], &mut gr[s..s + l]);
+            fx.process(&mut rb, &h, &mut gl[s..s + l], &mut gr[s..s + l]);
             let step = fx.phase_step();
             for (k, v) in ph[s..s + l].iter_mut().enumerate() {
                 *v = (p0 + k as f32 * step).fract();
@@ -2716,9 +2742,9 @@ impl Slot {
             self.spc.setup(r, mode, !multi);
             if starting && self.spc.turn_on() {
                 if kind == Spiral {
-                    self.delay.iter_mut().for_each(|v| *v = 0.0);
+                    self.delay_valid = 0;
                 } else {
-                    self.aux.iter_mut().for_each(|v| *v = 0.0);
+                    self.aux_valid = 0;
                 }
                 self.ps.reset();
             }
@@ -2949,12 +2975,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 pe_t = pe_ms(sync.beat_ms[ei]);
                             }
-                            c.set(pe_t, e.fb, pe_pct);
+                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            c.set(pe_t, e.fb, pe_pct);
+                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3056,7 +3082,7 @@ impl Slot {
                         o = [a, b];
                     }
                     o = self.spc.bpf(o);
-                    self.delay_buffers_used = true;
+                    // FourEcho owns its own history extent.
                     let eo = self.rmx_echo.next(&mut self.delay, o, n);
                     mixed(o[0] + eo[0], o[1] + eo[1])
                 }
@@ -3266,8 +3292,8 @@ impl Slot {
                     // fx7b: `HelixCore` (crate::fx_helix): records the beat value, then lays
                     // the input over the loop (IN, KEEP); a new TIME plays the loop faster or
                     // slower in steps and records the new length from it.
-                    self.delay_buffers_used = true;
-                    let mut y = self.hxc.frame(&mut self.delay, delay_frames / 2, [dl, dr], n + 1 == frames);
+                    let mut line = self.raw_history.view(&mut self.delay);
+                    let mut y = self.hxc.frame(&mut line, delay_frames / 2, [dl, dr], n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
                         let k = self.b3t.next(y).0;
@@ -4013,6 +4039,24 @@ impl Rack {
         self.capacity_reduction().map(|reduction| reduction.prepared)
     }
 
+    /// A stable UI snapshot can skip preparation only after every routed
+    /// channel and selected optional core actually exists. Memory pressure can
+    /// leave a request unfulfilled even when capacity_reduction is None.
+    pub(crate) fn beat_fx_prepared(&self, settings: &[UnitParams; 2]) -> bool {
+        self.units.iter().zip(settings).all(|(unit, p)| {
+            unit.channels.iter().zip(p.assign).all(|(channel, assigned)| {
+                !assigned || channel.as_deref().is_some_and(|channel| {
+                    if p.single {
+                        channel.slots[3].rev_needs(p.one.kind, true) == 0
+                    } else {
+                        channel.slots[..3].iter().zip(p.slots)
+                            .all(|(slot, params)| slot.rev_needs(params.kind, false) == 0)
+                    }
+                })
+            })
+        })
+    }
+
     pub(crate) fn capacity_reduction(&self) -> Option<CapacityReduction> {
         let fallback = self.rejected_rate.and_then(|requested| CapacityReduction::new(requested, self.rate_capacity));
         self.reduced_capacity.into_iter().chain(fallback).min_by_key(|pair| pair.order_key())
@@ -4711,11 +4755,12 @@ mod tests {
         params.on = true;
         let mut audio = [0.25; 512];
         slot.process(&params, 120.0, &mut audio, 48_000, &ring, None, true);
-        assert!(!slot.delay_buffers_used);
+        assert!(slot.delay.iter().all(|&value| value == 0.0));
         slot.push(0.5, -0.25);
-        assert!(slot.delay_buffers_used);
+        assert_eq!(slot.tap(1.0, 0), 0.5);
         slot.clear();
-        assert!(slot.delay.iter().all(|v| *v == 0.0));
+        assert_eq!(slot.tap(1.0, 0), 0.0);
+        assert!(slot.delay.contains(&0.5), "reset must not scrub physical storage");
     }
 
     #[test]
@@ -4755,13 +4800,16 @@ mod tests {
             let mut audio = tone(frames, 445.0);
             let mut reference = audio.clone();
             ring.write(&audio);
-            eager.delay_buffers_used = true;
+            // The reference repeats the old physical clear at each kind change.
+            if eager.kind != kind {
+                eager.delay.fill(0.0);
+                eager.aux.fill(0.0);
+            }
             eager.process(&controls, 123., &mut reference, 48_000, &ring, None, true);
             slot.process(&controls, 123., &mut audio, 48_000, &ring, None, true);
             assert!(audio.iter().zip(&reference).all(|(actual, want)| actual.to_bits() == want.to_bits()));
             if !on && slot.gate <= 0.0 {
-                assert!(!slot.delay_buffers_used);
-                assert!(slot.delay.iter().chain(&slot.aux).all(|sample| sample.to_bits() == 0));
+                assert_eq!((slot.delay_valid, slot.aux_valid, slot.parts_valid), (0, 0, 0));
             }
         }
     }
@@ -6706,3 +6754,66 @@ mod tests {
 #[cfg(test)]
 #[path = "fx/offline_render.rs"]
 mod offline_render;
+
+#[cfg(test)]
+mod logical_delay_clear_tests {
+    use super::*;
+
+    #[test]
+    fn raw_kind_changes_only_touch_pages_written_in_the_first_callback() {
+        let rate = 192_000;
+        let frames = 128;
+        let stale = f32::from_bits(0x7fc0_0042);
+        let mut slot = Slot::try_new_at(rate).unwrap();
+        let mut ring = Ring::new();
+        let input = [0.25; 256];
+        ring.write(&input);
+        let mut out = input;
+        for kind in [Kind::Roll, Kind::RevRoll, Kind::SlipRoll, Kind::Helix] {
+            slot.delay.fill(stale);
+            let params = SlotParams { on: true, level: 0.7, time_ms: Some(30.0), ..SlotParams::new(kind) };
+            out.copy_from_slice(&input);
+            let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                slot.process(&params, 120.0, &mut out, rate as u32, &ring, None, true);
+            });
+            let touched = slot.delay.iter().filter(|v| v.to_bits() != stale.to_bits()).count();
+            assert_eq!(allocations, 0, "{kind:?} allocated in the callback");
+            assert!(out.iter().all(|v| v.is_finite()), "{kind:?} read expired history");
+            assert!(touched >= frames * 2, "{kind:?} wrote no real capture");
+            // Two writers may cross a page boundary in each direction; no
+            // callback may visit the other ~7 MiB of stale prepared memory.
+            assert!(touched <= (frames + 4 * 64) * 2, "{kind:?} touched {touched} samples");
+        }
+    }
+
+    #[test]
+    fn clearing_history_hides_stale_samples_without_touching_storage() {
+        let mut slot = Slot::new();
+        slot.delay = vec![7.0; 32];
+        slot.raw_history = lazy_stereo::History::try_new(16).unwrap();
+        slot.aux = vec![6.0; 16];
+        slot.w = 9;
+        slot.aux_w = 0;
+        slot.clear();
+        assert!(slot.delay.iter().all(|&sample| sample == 7.0));
+        assert!(slot.aux.iter().all(|&sample| sample == 6.0));
+        for i in 0..16 {
+            assert_eq!(slot.delay_at(16, i, 0), 0.0);
+        }
+        assert_eq!(slot.part_tap(3, 2.0, 1), 0.0);
+        assert_eq!(slot.aux_tap(1.5, 0), 0.0);
+        slot.aux_push(2.0, -2.0);
+        assert_eq!(slot.aux_tap(1.5, 0), 1.0);
+        assert_eq!(slot.aux_tap(1.5, 1), -1.0);
+        slot.push(4.0, -3.0);
+        assert_eq!(slot.delay_at(16, 9, 0), 4.0);
+        assert_eq!(slot.delay_at(16, 9, 1), -3.0);
+        assert_eq!(slot.delay_at(16, 8, 0), 0.0);
+        slot.clear();
+        let mut raw = slot.raw_history.view(&mut slot.delay);
+        assert_eq!(raw.at(0), [0.0; 2]);
+        raw.put(0, [4.0, -4.0]);
+        assert_eq!(raw.at(0), [4.0, -4.0]);
+        assert_eq!(raw.at(1), [0.0; 2]);
+    }
+}
