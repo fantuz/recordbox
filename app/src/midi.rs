@@ -52,8 +52,9 @@ mod rx3_tests;
 #[cfg(test)]
 mod opus_tests;
 mod routing;
-#[cfg(feature = "rmx-hid")]
+#[cfg(any(feature = "rmx-hid", feature = "x1-usb", test))]
 mod reader_retry;
+#[cfg(feature = "rmx-hid")]
 pub(crate) mod rmx_hid;
 #[cfg(feature = "x1-usb")]
 pub(crate) mod x1_usb;
