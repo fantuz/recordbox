@@ -17,23 +17,23 @@ PRO DJ LINK and DVS are in scope. They keep their own plans, and they share stab
 
 | Area | State |
 | --- | --- |
-| Version | v0.10.12 was released on 12 December ([#188]). 0.11.0 is in draft ([#191]). |
+| Version | v0.10.12 was released on 12 December ([#188]). 0.11.0 follows it and combines six pull requests, this draft among them ([#216]). |
 | HID and direct USB | `hidapi` 2.6.7 is an optional dependency. Device features exist: `rmx-hid`, `cdj-hid-probe`, and `x1-usb` on `nusb`. See [#149], [#195] and [#196]. |
-| MIDI coverage | The coverage table was regenerated for 0.9.20 ([#90]). Draft [#193] expands DDJ-FLX support. DJM mixer profiles were added. |
+| MIDI coverage | The coverage table was regenerated for 0.9.20 ([#90]). 0.11.0 expands DDJ-FLX support ([#193]). DJM mixer profiles were added. |
 | Cloud sync | Nothing built. [#200] proposes a location audit that overlaps the audio part. |
 | Measurement | A comparison over a DJ session is filed as [#89]. |
 | `master.db` speed | A separate line of work: [#187], [#197], [#198], [#199] and [#202]. |
 | PRO DJ LINK and DVS | 0.10.9 added a console for an optional LINK companion tool ([#183]). Native LINK sharing is not implemented. DVS has an open investigation ([#147]). |
 
-Three open pull requests touch this draft:
+Three changes that ship in 0.11.0 touch this draft:
 
 | Pull request | What it does | Effect on this draft |
 | --- | --- | --- |
-| [#191], draft for 0.11.0 | Analysis saves wait for a competing writer. It also adds a controller input check and a DVS signal check. | It sets the rule a sync writer must follow. Controller Setup gains a natural place for a direct-mode switch. |
-| [#193], draft | Expands the DDJ-FLX presets from published MIDI addresses | It overlaps Phase 2. Start from it and do not repeat it. |
+| [#191] | Analysis saves wait for a competing writer. It also adds a controller input check and a DVS signal check. | It sets the rule a sync writer must follow. Controller Setup gains a natural place for a direct-mode switch. |
+| [#193] | Expands the DDJ-FLX presets from published MIDI addresses | It overlaps Phase 2. Start from it and do not repeat it. |
 | [#196] | Rmx lamp probe, with the frame layout confirmed on hardware | It is the first step of the Rmx lamps in Phase 3. |
 
-Two more pull requests were open on 12 December and do not change this draft. [#202] adds the `rekordbox-db-helper` tool. [#213] documents what an XML import into rekordbox changes, in [LIBRARY-SYNC.md](../LIBRARY-SYNC.md). Both were brought up to date with `main` that day and then passed every check.
+0.11.0 also carries two changes that do not affect this draft. [#202] adds the `rekordbox-db-helper` tool. [#213] documents what an XML import into rekordbox changes, in [LIBRARY-SYNC.md](../LIBRARY-SYNC.md).
 
 ## Evidence: what Rekordbox 7.3.0 does at rest
 
@@ -203,7 +203,7 @@ No file content is read unless a new segment exists. The 600-second fallback mat
 
 Sync runs on a background thread with its own SQLite connection. Each segment is applied in one transaction. The interface is told through a channel and refreshes. This must not add to [#65], where library database work runs on the interface thread. recordbox takes a backup through `backup.rs` before the first remote apply and before any format upgrade.
 
-A sync apply is a second writer on `library.db`, and the app already has rules for that case. Interface writes wait 5 seconds and then fail ([#125]). The 0.11.0 draft lets a finished analysis wait for a competing writer without blocking the interface ([#191]). Sync must keep each transaction short and yield to both.
+A sync apply is a second writer on `library.db`, and the app already has rules for that case. Interface writes wait 5 seconds and then fail ([#125]). 0.11.0 lets a finished analysis wait for a competing writer without blocking the interface ([#191]). Sync must keep each transaction short and yield to both.
 
 ### Audio files
 
@@ -384,7 +384,7 @@ Both are in scope. Each already has its own plan in the repository, so this sect
 | `prolink` companion | A separate GPLv3 program in the release archives. A deck sees it as another player's USB or SD. It is not certified on physical players. | [PRO-DJ-LINK-LIBRARY.md](../PRO-DJ-LINK-LIBRARY.md) |
 | Native computer source | Design only. recordbox does not advertise a shared library over Ethernet. | [PRO-DJ-LINK-LIBRARY.md](../PRO-DJ-LINK-LIBRARY.md) |
 | LINK tempo follower | Experimental and off by default. It listens on UDP port 50001 and sends nothing. | [PRO-DJ-LINK-TEMPO.md](../PRO-DJ-LINK-TEMPO.md) |
-| DVS | No live decoding. A signal check is in the 0.11.0 draft, and the first milestone is deferred. | [#147], [#191] |
+| DVS | No live decoding. A signal check is in 0.11.0, and the first milestone is deferred. | [#147], [#191] |
 
 ### Where they meet this draft
 
@@ -427,7 +427,7 @@ Controllers come first and sync last, in five phases and about nine pull request
 | --- | --- | --- | --- |
 | 0. Baseline | 1 | Idle I/O script, recordbox's own baseline at rest, and the README roadmap sentence. The coverage table dates from 0.9.20 and needs only a refresh. | Script output recorded in the docs |
 | 1. Direct-device groundwork | 1 | Backoff for an absent device ([#203]), and a setting that turns direct mode on ([#205]). No new device. | Existing device tests unchanged |
-| 2. Built-in and MIDI coverage | 1-2 | Unsupported rows grouped by function family, starting with the pad mode rows. Draft [#193] already expands the DDJ-FLX presets. | Coverage tool, before and after |
+| 2. Built-in and MIDI coverage | 1-2 | Unsupported rows grouped by function family, starting with the pad mode rows. [#193] already expands the DDJ-FLX presets in 0.11.0. | Coverage tool, before and after |
 | 3. HID and direct USB | 3 | First Rmx lamps ([#195]). Then CDJ-2000 input from captured fixtures ([#149]). Then the shared worker code ([#206]), extracted with that third device. | Device tests in CI, then a session on each device |
 | 4. Sync | 3 | First schema, outbox triggers, clock and merge engine, with no file I/O. Then folder transport, snapshots, joining, background thread and a preferences panel. Then audio roots, cloud badge, Download action and placeholder guard. | Merge tests in CI, then two real computers |
 
@@ -484,3 +484,4 @@ Nine decisions are open, and none of them blocks Phases 0 and 1. Decisions 2 and
 [#205]: https://github.com/fantuz/recordbox/issues/205
 [#206]: https://github.com/fantuz/recordbox/issues/206
 [#213]: https://github.com/fantuz/recordbox/pull/213
+[#216]: https://github.com/fantuz/recordbox/pull/216
