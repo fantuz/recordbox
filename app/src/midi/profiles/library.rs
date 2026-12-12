@@ -49,7 +49,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
     },
     LibraryProfile {
         model: "DDJ-FLX6",
-        labels: &["DDJ-FLX6", "DDJ-FLX6-GT", "Pioneer DDJ-FLX6", "AlphaTheta DDJ-FLX6"],
+        labels: &["DDJ-FLX6", "DDJ-FLX6-GT", "Pioneer DDJ-FLX6", "AlphaTheta DDJ-FLX6", "Pioneer DDJ-FLX6-GT", "Pioneer DJ DDJ-FLX6-GT", "AlphaTheta DDJ-FLX6-GT"],
         data: ProfileData::Authored(include_bytes!("authored/DDJ-FLX6.csv")),
         tip: "Connect the DDJ-FLX6 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. The DECK buttons switch each side between decks 1/3 and 2/4.",
         source: "recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages",

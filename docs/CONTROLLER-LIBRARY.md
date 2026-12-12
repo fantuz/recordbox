@@ -92,7 +92,7 @@ hand-made profiles with Mixxx's mappings for the same models
 | XDJ-AZ | XDJ-AZ, Pioneer XDJ-AZ, AlphaTheta XDJ-AZ | Recordbox, from AlphaTheta XDJ-AZ List of MIDI Messages E1 | MIT |
 | DDJ-FLX2 | DDJ-FLX2, Pioneer DDJ-FLX2, AlphaTheta DDJ-FLX2 | Recordbox, from AlphaTheta DDJ-FLX2 List of MIDI Messages E1 | MIT |
 | DDJ-FLX4 | DDJ-FLX4, Pioneer DDJ-FLX4, AlphaTheta DDJ-FLX4 | recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0 | MIT |
-| DDJ-FLX6 | DDJ-FLX6, DDJ-FLX6-GT, Pioneer DDJ-FLX6, AlphaTheta DDJ-FLX6 | recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages | MIT |
+| DDJ-FLX6 | DDJ-FLX6, DDJ-FLX6-GT, Pioneer DDJ-FLX6, AlphaTheta DDJ-FLX6, Pioneer DDJ-FLX6-GT, Pioneer DJ DDJ-FLX6-GT, AlphaTheta DDJ-FLX6-GT | recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages | MIT |
 | DDJ-1000SRT | DDJ-1000SRT, Pioneer DDJ-1000SRT, AlphaTheta DDJ-1000SRT | recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages | MIT |
 | DDJ-FLX10 | DDJ-FLX10, Pioneer DDJ-FLX10, AlphaTheta DDJ-FLX10 | recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages | MIT |
 | DDJ-RR | DDJ-RR, Pioneer DDJ-RR, AlphaTheta DDJ-RR | recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages | MIT |
