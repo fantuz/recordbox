@@ -278,9 +278,11 @@ impl Save {
                 if let Ok(db) = receive_db.recv() {
                     let mut cleared_tags = false;
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        flush(&db, &prefs, clear_tags, &mut cleared_tags, |step| {
-                            let _ = events.send(SaveEvent::Step(step));
-                            root.request_repaint_of(egui::ViewportId::ROOT);
+                        crate::db::with_busy_timeout(&db.conn, Duration::from_secs(5), || {
+                            flush(&db, &prefs, clear_tags, &mut cleared_tags, |step| {
+                                let _ = events.send(SaveEvent::Step(step));
+                                root.request_repaint_of(egui::ViewportId::ROOT);
+                            })
                         })
                     }))
                     .unwrap_or_else(|_| {

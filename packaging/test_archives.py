@@ -19,10 +19,13 @@ import build_archive as package
 import smoke_app
 
 
-def png(width=1, height=1, red=255):
+def png(width=1, height=1, red=255, *, marker=False):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + bytes([red, 0, 0, 255]) * width) * height)) + chunk(b"IEND", b"")
+    row = bytes([red, 0, 0, 255]) * width
+    if marker:
+        row = bytes([0, 255, 0, 255]) + row[4:]
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + row) * height)) + chunk(b"IEND", b"")
 
 
 class Archives(unittest.TestCase):
@@ -688,7 +691,6 @@ build_archive.main()
         self.assertFalse(report["profile_created"])
         self.assertFalse(report["database_created"])
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "The fixture launcher is a Linux script")
     def test_ui_review_uses_distinct_profiles_and_fixed_hidpi_geometry(self):
         self.output.mkdir()
         calls = []
@@ -704,7 +706,7 @@ build_archive.main()
             self.assertNotIn("WAYLAND_DISPLAY", env)
             self.assertNotIn("WAYLAND_SOCKET", env)
             calls.append((size, view, scale, profile))
-            shot.write_bytes(png(*(round(dimension * scale) for dimension in size), red=len(calls)))
+            shot.write_bytes(png(*(round(dimension * scale) for dimension in size), red=len(calls), marker=True))
             return subprocess.CompletedProcess(argv, 0)
 
         inherited = {"WINIT_X11_SCALE_FACTOR": "2", "WAYLAND_DISPLAY": "wayland-0", "WAYLAND_SOCKET": "8"}
@@ -760,6 +762,17 @@ build_archive.main()
         self.assertIn("graphics and audio are not probed", result.stdout)
         uname.write_text("#!/bin/sh\necho aarch64\n")
         self.assertIn("this package is for x86_64", invoke("--linux-runtime-check").stderr)
+
+    def test_ui_review_rejects_blank_corrupt_and_incomplete_frames(self):
+        pixel = bytes([33, 54, 77, 255])
+        solid = b"\1" + pixel + bytes(4) + b"\2" + bytes(8)
+        for data in (solid, b"\0" + pixel * 2, solid + b"!", b"\5" + solid[1:]):
+            with self.assertRaises(package.PackageError):
+                smoke_app.review_fingerprint(zlib.compress(data), (2, 2))
+        visible = solid[:-1] + b"\1"
+        fingerprints = [smoke_app.review_fingerprint(zlib.compress(visible, level), (2, 2))
+                        for level in (0, 9)]
+        self.assertEqual(*fingerprints)
 
     def test_ui_review_rejects_wrong_size(self):
         self.output.mkdir()

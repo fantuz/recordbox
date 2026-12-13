@@ -121,8 +121,10 @@ licence or expand rights granted by any third-party licence.
 Record the exact source revision, licence, author notice, source or rebuild
 instructions, and verification limits for every new redistributed asset.
 Do not publish compiled Mixxx profiles under an MIT-only description.
-Resolve #111's distribution decision before asserting an overall licence for
-those binaries. Do not bundle or mirror model weights on the strength of a
+Keep the separate CSV distribution and attribution files described in
+[#111](https://github.com/fantuz/recordbox/issues/111). Review any change
+to that packaging before making claims about the licence of a binary.
+Do not bundle or mirror model weights on the strength of a
 source-code licence. Obtain applicable rights for the particular files and
 intended use before changing the model distribution policy.
 

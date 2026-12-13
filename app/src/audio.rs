@@ -690,6 +690,16 @@ pub struct PlayState {
 pub const DEFAULT_VOLUME: f32 = 0.9;
 
 impl PlayState {
+    /// Normalize before either the main mix or a drum swap can use a gain.
+    pub(crate) fn stem_levels(&self) -> [f32; 4] {
+        std::array::from_fn(|i| {
+            let gain = self.stem_iso[i];
+            if !self.stem_on[i] { 0.0 }
+            else if gain.is_finite() { gain.clamp(0.0, 10.0) }
+            else { 1.0 }
+        })
+    }
+
     /// Retire any buffered FX audio when a track is removed from this deck.
     pub(crate) fn reset_live_pitch(&mut self) {
         self.dsp.live_pitch.reset();
@@ -2058,7 +2068,9 @@ impl Src<'_> {
             // Interpolating across the boundary between two finished slabs.
             Some(cubic(live.sample(index, first)?, live.sample(index, si)?, live.sample(index, taps[2])?, live.sample(index, taps[3])?, sf))
         };
-        let part = |src: usize| Some((plane(2*src)?, plane(2*src+1)?));
+        // Isolate a bad separation sample before deriving the instruments
+        // residual. Even a muted part would otherwise contribute 0 * NaN.
+        let part = |src: usize| Some((finite_or_silence(plane(2*src)?), finite_or_silence(plane(2*src+1)?)));
         let (Some(d), Some(b), Some(v)) = (part(0), part(1), part(3)) else { return (ol, or) };
         // Instruments: the mix less drums, bass and vocals.
         let o = (ol - d.0 - b.0 - v.0, or - d.1 - b.1 - v.1);
@@ -2325,8 +2337,9 @@ struct DeckDsp {
     /// running: 0 none, 1 start, 2 stop.
     vel: f64,
     ramp: u8,
-    /// Fade in use as a step of the fade curve (0 silent .. FADE_N - 1 full).
+    /// Position on the transport fade, from silence to fade_top.
     att: u8,
+    fade_top: u8,
     /// Output frames since a loop wrap or a quantized jump (for its fade in).
     since: u8,
     was_playing: bool,
@@ -2342,7 +2355,20 @@ struct DeckDsp {
 
 impl DeckDsp {
     fn new() -> DeckDsp {
-        DeckDsp { st: Stretch::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, track_level: None, cue_level: None, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new(), live_pitch: crate::live_pitch::LivePitch::new(), live_pitch_selected: false }
+        DeckDsp { st: Stretch::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, track_level: None, cue_level: None, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, fade_top: (crate::deck::FADE_N - 1) as u8, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new(), live_pitch: crate::live_pitch::LivePitch::new(), live_pitch_selected: false }
+    }
+
+    /// Preserve both settled unity and a partially completed seek/loop envelope
+    /// if the output stream restarts at a different sample rate.
+    fn set_fade_rate(&mut self, rate: u32) {
+        let top = (recovery_frames(rate) - 1) as u8;
+        if top != self.fade_top {
+            let old = usize::from(self.fade_top);
+            let rescale = |i: u8| ((usize::from(i).min(old) * usize::from(top) + old / 2) / old) as u8;
+            self.att = rescale(self.att);
+            self.since = rescale(self.since);
+            self.fade_top = top;
+        }
     }
 }
 
@@ -2397,6 +2423,7 @@ fn recovery_gain(step: usize, total: usize) -> f32 {
     // A raised-cosine fade, with exact silent and unity endpoints.
     if step == 0 { return 0.0; }
     if step >= total - 1 { return 1.0; }
+    if total == crate::deck::FADE_N { return crate::deck::fade_curve(step); }
     0.5 + 0.5 * (std::f32::consts::PI * step as f32 / (total - 1) as f32 - std::f32::consts::FRAC_PI_2).sin()
 }
 
@@ -2485,11 +2512,10 @@ pub static HP_CHANNEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI
 /// shortest way (rekordbox's `shouldJumpForSyncBeat` / `jumpToSyncBeat`; jumps under 10
 /// frames are left). Not while it is bent, scratched, reversed, looping or mid-fade.
 fn sync_hold(f: &mut PlayState, master: &[f64], t_m: f64, rate: u32) {
-    let top = (crate::deck::FADE_N - 1) as u8;
     if f.dk.jog != crate::deck::Jog::None || f.dk.reverse || f.bend != 0.0 || f.dk.bend_acc != 0.0 || f.dk.bend_slope != 0.0 || f.loop_range.is_some() {
         return;
     }
-    if f.smooth && (f.dsp.pending || f.dsp.ramp != 0 || f.dsp.att < top) {
+    if f.smooth && (f.dsp.pending || f.dsp.ramp != 0 || f.dsp.att < f.dsp.fade_top) {
         return;
     }
     let (Some(gf), Some(af)) = (f.grid.clone(), f.audio.clone()) else { return };
@@ -2507,8 +2533,8 @@ fn sync_hold(f: &mut PlayState, master: &[f64], t_m: f64, rate: u32) {
     if jump.abs() < 10.0 {
         return;
     }
-    // (The deck fades out for 43 frames before it moves; it lands where it should be by then.)
-    let lead = if f.smooth { (top - 1) as f64 * (sr / rate as f64) * (f.tempo + f.sync_bend).clamp(0.0, 2.0) } else { 0.0 };
+    // Advance the target by the old-position frames still to be rendered.
+    let lead = if f.smooth { (recovery_frames(rate) - 2) as f64 * (sr / rate as f64) * (f.tempo + f.sync_bend).clamp(0.0, 2.0) } else { 0.0 };
     f.pos = (f.pos + jump + lead).clamp(0.0, af.frames().saturating_sub(2) as f64);
 }
 
@@ -2959,12 +2985,14 @@ fn mix_point_silent_route_keeps_master_and_recording_silent() {
 
 /// Add deck audio and its pre-fader CUE feed using the caller's fixed slot (not UI metadata).
 fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
-    use crate::deck::{fade_curve, Jog, BEND_LIMIT, FADE_N};
+    use crate::deck::{Jog, BEND_LIMIT};
     s.peak = [0.0; 2];
     let searching = s.search != 0.0;
     let smooth = s.smooth;
     let jog = s.dk.jog;
-    let top = (FADE_N - 1) as u8;
+    s.dsp.set_fade_rate(rate);
+    let top = s.dsp.fade_top;
+    let fade_curve = |i| recovery_gain(i, usize::from(top) + 1);
     // Nothing sounds and nothing moves: the deck rests where it is.
     if deck_at_rest(route.index, s) {
         if s.dsp.live_pitch_selected { s.reset_live_pitch(); }
@@ -3003,12 +3031,13 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     let preview_here = preview.is_some_and(|(p, ready)| ready >= 4 && (ready == p.len() || s.pos.max(0.0) * stem_ratio + 2.0 < ready as f64));
     // Where the gains of the original and the parts are heading. The parts are used only
     // while one of them is muted or off unity; until then the original plays untouched.
-    let use_parts = (stems.is_some() || preview_here) && (0..4).any(|i| !s.stem_on[i] || s.stem_iso[i] != 1.0);
+    // A non-finite target would poison the ramp itself, keeping the whole deck
+    // silent even after the next valid controller value.
+    let levels = s.stem_levels();
+    let use_parts = (stems.is_some() || preview_here) && levels != [1.0; 4];
     let mut stem_target = [if use_parts { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0, 0.0];
     if use_parts {
-        for i in 0..4 {
-            stem_target[1 + i] = if s.stem_on[i] { s.stem_iso[i].clamp(0.0, 10.0) } else { 0.0 };
-        }
+        stem_target[1..].copy_from_slice(&levels);
     }
     if stems.is_none() && !preview_here {
         s.dsp.stem_g = [1.0, 0.0, 0.0, 0.0, 0.0];
@@ -3059,16 +3088,13 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     if eq_on {
         s.dsp.eq.prepare(rate);
     }
-    let eq_knobs = if strip == 3 {
-        s.dk.nxs.advance(eq_pos, n_out, rate)
-    } else {
+    if strip != 3 {
         s.dk.nxs.ready = false;
-        eq_pos
-    };
-    if strip == 1 || strip == 3 {
-        s.dsp.eq3.nxs = strip == 3;
-        s.dsp.eq3.prepare(rate, eq_knobs, n_out);
     }
+    // A long device period can exceed the full EQ sweep time. Update at most
+    // 64 frames at once, keeping the same knob law as short device periods.
+    const EQ_QUANTUM: usize = 64;
+    let mut next_eq = 0;
     let iso_of = |strip: u8, pos: [f32; 3], gain: [f32; 3]| if strip == 2 { [stem_iso_gain(pos[0]), stem_iso_gain(pos[1]), stem_iso_gain(pos[2])] } else { gain };
     let mut iso_gain = iso_of(strip, eq_pos, eq_gain);
     let mut peak = [0.0f32; 2];
@@ -3151,13 +3177,13 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     } else if let Some(b) = s.slip_pos.take() {
         if (s.slip || s.dk.slip_return) && s.playing {
             // (The deck fades out before it moves: it lands where the track is by then.)
-            let lead = if smooth && s.dsp.att > 0 { (top - 1) as f64 * step * speed } else { 0.0 };
+            let lead = if smooth { f64::from(s.dsp.att.saturating_sub(1)) * step * speed } else { 0.0 };
             s.pos = (b + lead).clamp(0.0, last);
         }
     }
     s.dk.slip_return = forced_slip;
     // A position that is not where the last buffer left it has been moved. As in rekordbox
-    // (`doFadeOutAndMovePlayingPos`), what was sounding fades out first (44 frames, raised
+    // (`doFadeOutAndMovePlayingPos`), what was sounding fades out first (about 1 ms, raised
     // cosine), then the deck moves and fades in.
     if (s.pos - s.dsp.expect).abs() > 2.0 * step.max(1.0) {
         if smooth && s.dsp.att > 0 {
@@ -3248,7 +3274,7 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
             d.expect = s.pos;
             break;
         }
-        let g_stop = if d.ramp == 2 { fade_curve(((d.vel.abs() / k_stop) as usize).min(FADE_N - 1)) } else { 1.0 };
+        let g_stop = if d.ramp == 2 { fade_curve((d.vel.abs() / k_stop) as usize) } else { 1.0 };
         // ---- position rules (for the deck's own sound, not for one that is fading out)
         let mut dip = 1.0f32;
         if !d.pending {
@@ -3314,7 +3340,7 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
                     }
                 }
             }
-            if (d.since as usize) < FADE_N - 1 {
+            if d.since < top {
                 dip = dip.min(fade_curve(d.since as usize));
                 d.since += 1;
             }
@@ -3367,7 +3393,7 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
         // The settled attenuator is unity. Skip the trigonometric curve on ordinary
         // playback, while still applying seek/loop dips and a moving stop ramp.
         if smooth && (d.att < top || dip != 1.0 || g_stop != 1.0) {
-            // The fade curve of rekordbox's `Attenuator`: a raised cosine over 44 frames.
+            // Raised cosine over about 1 ms, retaining the 44-step shape at 44.1 kHz.
             let g = fade_curve(d.att as usize) * dip * g_stop;
             l *= g;
             r *= g;
@@ -3395,6 +3421,13 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
             l *= d.trim;
             r *= d.trim;
             if strip == 1 || strip == 3 {
+                if fi >= next_eq {
+                    let count = n_out.saturating_sub(fi).min(EQ_QUANTUM);
+                    let knobs = if strip == 3 { s.dk.nxs.advance(eq_pos, count, rate) } else { eq_pos };
+                    d.eq3.nxs = strip == 3;
+                    d.eq3.prepare(rate, knobs, count);
+                    next_eq = fi + count;
+                }
                 l = d.eq3.run(0, l);
                 r = d.eq3.run(1, r);
             }
@@ -3406,10 +3439,8 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
                 d.eq = Iso3::new();
                 d.eq.prepare(rate);
                 d.eq3 = crate::mixer::Eq3::new();
-                d.eq3.nxs = strip == 3;
                 s.dk.nxs.ready = false;
-                let k = if strip == 3 { s.dk.nxs.advance(eq_pos, 0, rate) } else { eq_pos };
-                d.eq3.prepare(rate, k, n_out);
+                next_eq = fi + 1;
                 iso_gain = iso_of(strip, eq_pos, eq_gain);
             }
             l *= eg;
@@ -3602,6 +3633,10 @@ mod interp_tests {
 #[cfg(test)]
 #[path = "audio/fx_latency_bench.rs"]
 mod fx_latency_bench;
+
+#[cfg(test)]
+#[path = "audio/playback_quality.rs"]
+mod playback_quality;
 
 #[cfg(test)]
 #[path = "audio/realtime_tests.rs"]
@@ -4330,6 +4365,38 @@ mod stem_mix_tests {
     }
 
     #[test]
+    fn corrupt_muted_stem_cannot_silence_the_selected_part() {
+        let (mut s, _, parts) = deck();
+        let stems = Arc::get_mut(s.stems.as_mut().unwrap()).unwrap();
+        // A non-finite left bass sample while soloing drums.
+        stems.data[2 * stems.len + 512] = f32::NAN;
+        s.stem_on = [true, false, false, false];
+        let mut out = vec![0.0; 2048];
+        render_deck(&mut s, &mut out, 2, 44_100);
+        for i in 510..515 {
+            assert_eq!(out[2 * i], parts[0][i]);
+            assert_eq!(out[2 * i + 1], parts[0][i]);
+        }
+    }
+
+    #[test]
+    fn invalid_stem_iso_cannot_latch_a_silent_deck() {
+        let (mut s, mix, parts) = deck();
+        s.stem_iso = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0];
+        assert_eq!(run(&mut s, 256), mix[..256]);
+        s.stem_on[3] = false;
+        let muted = run(&mut s, 512);
+        assert!(muted[200..].iter().enumerate().all(|(i, sample)| {
+            let n = i + 456;
+            (sample - (mix[n] - parts[3][n])).abs() < 1e-4
+        }));
+        s.stem_iso.fill(1.0);
+        s.stem_on.fill(true);
+        let restored = run(&mut s, 512);
+        assert_eq!(restored[200..], mix[968..1280]);
+    }
+
+    #[test]
     fn all_parts_on_is_the_original_bit_for_bit() {
         let (mut s, mix, _) = deck();
         let out = run(&mut s, 4000);
@@ -4409,6 +4476,27 @@ mod strip_tests {
     }
 
     #[test]
+    fn long_callbacks_sweep_eq_as_gradually_as_64_frame_callbacks() {
+        for strip in [1, 3] {
+            let sweep = |chunk: usize| {
+                let mut s = PlayState { strip, ..deck() };
+                render_deck(&mut s, &mut [0.0; 256], 2, 44_100);
+                s.eq_pos = [0.0, 1.0, 0.25];
+                let mut out = vec![0.0; 2048];
+                let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+                    for period in out.chunks_mut(chunk * 2) {
+                        render_deck(&mut s, period, 2, 44_100);
+                    }
+                });
+                assert_eq!(heap, 0);
+                assert!(out.iter().any(|v| v.abs() > 0.1));
+                out
+            };
+            assert_eq!(sweep(1024), sweep(64));
+        }
+    }
+
+    #[test]
     fn performance_strip_applies_trim_fader_and_feeds_the_meter_before_the_fader() {
         // No strip (Export): the track as it is, and no meter reading.
         let mut s = deck();
@@ -4469,6 +4557,37 @@ mod smooth_tests {
     }
 
     #[test]
+    fn seek_and_quantized_jump_fades_follow_the_device_rate() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let mut s = deck();
+            let audio = Arc::get_mut(s.audio.as_mut().unwrap()).unwrap();
+            audio.sr = rate;
+            audio.samples.fill(0.5);
+            settle_at_play_speed(&mut s);
+            let frames = (rate as usize + 500) / 1000;
+            render_deck(&mut s, &mut [0.0; 128], 2, rate);
+            s.pos += 10_000.0;
+            let mut seek = vec![0.0; 4 * frames];
+            render_deck(&mut s, &mut seek, 2, rate);
+            let zero = frames - 2;
+            assert_eq!(seek[2 * zero], 0.0);
+            assert!(seek[2 * (zero / 2)] > 0.2);
+            assert!(seek[2 * (zero + frames / 2)] > 0.2);
+            assert_eq!(seek[seek.len() - 2], 0.5);
+
+            let mut jump = vec![0.0; 4 * frames];
+            s.dk.warp = Some((s.pos + frames as f64, 30_000.0));
+            render_deck(&mut s, &mut jump, 2, rate);
+            for i in 0..frames {
+                let gain = 0.5 * recovery_gain(i, frames);
+                assert_eq!(jump[2 * (frames + i)], gain);
+                assert_eq!(jump[2 * (frames - i)], gain);
+            }
+            assert_eq!(s.pos, 30_000.0 + frames as f64);
+        }
+    }
+
+    #[test]
     fn settled_play_fade_preserves_every_output_sample() {
         for rate in [22050, 44100, 48000, 96000] {
             for channels in [1, 2, 4] {
@@ -4482,7 +4601,7 @@ mod smooth_tests {
                     assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
                             "rate {rate}, channels {channels}, frames {frames}");
                     assert_eq!(smooth.pos, plain.pos);
-                    assert_eq!(smooth.dsp.att as usize, crate::deck::FADE_N - 1);
+                    assert_eq!(smooth.dsp.att as usize, recovery_frames(rate) - 1);
                 }
             }
         }

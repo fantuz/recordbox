@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use super::{wake, Device, Hub, MappingSource, MidiMap, UiEvent};
+use super::{direct_reader, Device, Hub, MappingSource, MidiMap, Val};
 use crate::midi_csv::{self, TrialProfile};
 
 const INPUT_ID: &str = "recordbox:original-rmx-hid";
@@ -167,6 +167,10 @@ struct Decoder {
 
 impl Decoder {
     fn update(&mut self, bytes: &[u8], mut emit: impl FnMut([u8; 3])) {
+        self.decode(bytes, |packet, _| emit(packet));
+    }
+
+    fn decode(&mut self, bytes: &[u8], mut emit: impl FnMut([u8; 3], Option<Val>)) {
         let Some(current) = report(bytes) else { return };
         // A state snapshot on connect is only a baseline. In particular it
         // cannot toggle playback or move a fader on its own.
@@ -180,7 +184,7 @@ impl Decoder {
                 let mask = 1 << bit;
                 if cc != 0 && changed & mask != 0 {
                     let value = if current[byte] & mask == 0 { 0 } else { 127 };
-                    emit([0xb1, cc, value]);
+                    emit([0xb1, cc, value], None);
                 }
             }
         }
@@ -188,7 +192,7 @@ impl Decoder {
             let delta = current[byte].wrapping_sub(last[byte]) as i8;
             // A larger discontinuity is ambiguous on this wrapping counter.
             if delta != 0 && (-64..=63).contains(&delta) {
-                emit([0xb1, cc, delta as u8 & 0x7f]);
+                emit([0xb1, cc, delta as u8 & 0x7f], None);
             }
         }
         // Report bytes 9..24 follow the MIDI chart's consecutive pitch, mixer
@@ -196,7 +200,7 @@ impl Decoder {
         for (offset, (&raw, &previous)) in current[9..].iter().zip(&last[9..]).enumerate() {
             let cc = 0x31 + offset as u8;
             let value = raw >> 1;
-            if cc == 0x37 || value == previous >> 1 {
+            if cc == 0x37 || raw == previous {
                 continue;
             }
             // Native gain/EQ and monitor mix rise clockwise. The vendor MIDI
@@ -205,7 +209,15 @@ impl Decoder {
                 0x33..=0x36 | 0x3a | 0x3d..=0x40 => 127 - value,
                 _ => value,
             };
-            emit([0xb1, cc, midi]);
+            // HID mixer values already rise in the software direction. Only
+            // pitch is reversed. Keep both centre counts neutral on the fader.
+            let v = match cc {
+                0x31 | 0x3b if matches!(raw, 127 | 128) => 128,
+                0x31 | 0x3b => 255 - raw,
+                _ => raw,
+            };
+            let position = Val::Abs { v: i32::from(v), lo: 0, mid: 128, hi: 255 };
+            emit([0xb1, cc, midi], Some(position));
         }
     }
 }
@@ -297,31 +309,7 @@ pub(crate) fn lights_probe() -> Result<()> {
 }
 
 pub(super) fn start(hub: &Arc<Hub>) {
-    let hub = Arc::downgrade(hub);
-    let result = std::thread::Builder::new()
-        .name("rmx-hid".into())
-        .spawn(move || {
-            crate::live_env::raise_control_priority();
-            let mut last_error = String::new();
-            let mut retry = super::reader_retry::Retry::default();
-            while hub.strong_count() != 0 {
-                let result = open().and_then(|hid| {
-                    retry.connected();
-                    run(&hub, hid)
-                });
-                if let Err(error) = result {
-                    let detail = format!("{error:#}");
-                    if detail != last_error {
-                        eprintln!("Rmx HID: {detail}");
-                        last_error = detail;
-                    }
-                }
-                std::thread::sleep(retry.delay());
-            }
-        });
-    if let Err(error) = result {
-        eprintln!("Could not start the Rmx HID reader: {error}");
-    }
+    direct_reader::start(hub, "rmx-hid", "Rmx HID", open, run);
 }
 
 fn mapped_device() -> Result<Arc<Device>> {
@@ -360,19 +348,10 @@ fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
         );
     }
     let device = mapped_device()?;
-    if let Some(hub) = hub.upgrade() {
-        hub.devices.lock().push(device.clone());
-        hub.deliver_ui(
-            UiEvent::Ports {
-                removed: Vec::new(),
-                paused: hub.paused_input_names.lock().clone(),
-            },
-            wake::Priority::Urgent,
-        );
-        eprintln!("Rmx HID: connected · input only");
-    }
+    let _registration = direct_reader::Registration::new(hub, &device, "Rmx HID");
+    eprintln!("Rmx HID: connected · input only");
     let mut jog_until = started;
-    let result = loop {
+    loop {
         let check_jog = Instant::now() < jog_until;
         let timeout = if check_jog {
             JOG_TIMEOUT_MS
@@ -389,37 +368,23 @@ fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
         let now = Instant::now();
         let mode_epoch = hub.mode_epoch.load(Relaxed);
         let input_epoch = device.input_epoch.load(Relaxed);
-        decoder.update(&buffer[..size], |event| {
+        decoder.decode(&buffer[..size], |event, position| {
             if matches!(event[1], 0x2f | 0x30) {
                 jog_until = now + Duration::from_millis(250);
             }
-            hub.input_message_contained(
+            hub.contained(&device, || hub.mapped_message(
                 &device,
                 event,
                 now.duration_since(hub.born).as_secs_f64() * 1000.0,
                 mode_epoch,
                 input_epoch,
-            );
+                position,
+            ));
         });
         if check_jog {
             hub.contained(&device, || hub.idle_jogs(&device, now));
         }
-    };
-    if let Some(hub) = hub.upgrade() {
-        device.alive.store(false, Relaxed);
-        hub.devices
-            .lock()
-            .retain(|other| !Arc::ptr_eq(other, &device));
-        hub.release_device(&device);
-        hub.deliver_ui(
-            UiEvent::Ports {
-                removed: vec![device.name.clone()],
-                paused: hub.paused_input_names.lock().clone(),
-            },
-            wake::Priority::Urgent,
-        );
     }
-    result
 }
 
 #[cfg(test)]
@@ -500,6 +465,38 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_hid_fader_counts_reach_the_engine_even_in_the_same_midi_step() {
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let device = mapped_device().unwrap();
+        hub.routing.lock().performance = true;
+        {
+            let mut snap = hub.snap.lock();
+            snap.count = 2;
+            snap.perf = true;
+        }
+        let mut decoder = Decoder::default();
+        let mut raw = [0; REPORT_SIZE];
+        raw[0] = 1;
+        decoder.decode(&raw, |_, _| panic!("baseline"));
+        let mut gains = Vec::new();
+        for position in [100, 101] {
+            raw[10] = position;
+            decoder.decode(&raw, |packet, native| {
+                assert_eq!(packet, [0xb1, 0x32, 50]);
+                hub.mapped_message(&device, packet, 0., 0, 0, native);
+            });
+            gains.push(hub.decks[0].lock().ch_fader);
+        }
+        assert!(gains[1] > gains[0]);
+        for (raw_pitch, expected) in [(255, 0), (128, 8192), (127, 8192), (0, 16383)] {
+            raw[9] = raw_pitch;
+            let mut actual = None;
+            decoder.decode(&raw, |_, position| actual = position.unwrap().position14());
+            assert_eq!(actual, Some(expected));
+        }
+    }
+
+    #[test]
     fn analog_controls_reach_their_deck_and_polarity_through_the_shared_map() {
         let profile = TrialProfile::ConsoleRmx;
         let mut map = MidiMap::load(profile.model(), Some(profile.csv()), None).unwrap();
@@ -528,9 +525,10 @@ mod tests {
             for (value, expected) in [(255, high), (0, 1.0 - high)] {
                 raw[offset] = value;
                 let mut events = Vec::new();
-                decoder.update(&raw, |packet| {
+                decoder.decode(&raw, |packet, position| {
                     assert_eq!((packet[0], packet[1]), (0xb1, cc));
                     let event = map.handle(&packet, 1.).unwrap();
+                    assert_eq!(position.unwrap().unit(), event.val.unit());
                     events.push((event.deck, event.val.unit()));
                 });
                 assert_eq!(events, [(deck, Some(expected))]);

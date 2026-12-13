@@ -86,7 +86,11 @@ On Linux, `./recordbox --disable-load` disables deck loading for the session. Us
 
 ### App log
 
-recordbox writes `logs/recordbox.log` in its data folder: `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS and `~/.local/share/Recordbox` on Linux. It keeps up to five files of 5 MiB, rotates before a new entry exceeds that limit, and requests an immediate disk sync for warnings and errors. That improves crash diagnostics but cannot guarantee recovery after a power cut. The log covers startup, audio outputs, deck loads by track id, stem separations, controllers, errors and the app's memory use every minute. Deck events use track IDs rather than paths or titles. **Help → Open the App Log Folder** opens it; review panic and device details before attaching `recordbox.log` to bug reports. One copy of recordbox runs per data folder: a second copy says that recordbox is already running and exits.
+Open **Help → Open the App Log Folder** to find `logs/recordbox.log` under `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS or `~/.local/share/Recordbox` on Linux. Review panic and device details before attaching a log to a bug report.
+
+The log records startup, audio outputs, deck loads by track ID, stem separations, controllers, errors and memory use every minute. When available, startup details include the build's Git revision, CPU, usable RAM and Windows build. The logger keeps up to five files of 5 MiB each. It requests a disk sync for warnings and errors. Queued messages can still be lost during a crash or power cut.
+
+A second copy exits if another process holds the data folder lock. If recordbox cannot use the lock file, it warns and starts without that protection.
 
 For playback and batch-analysis timing, the source checkout includes a
 [frame-stats report](docs/FRAME-TIMING.md#check-frame-gaps-after-analysis-saves)
@@ -164,7 +168,7 @@ For **USB export**, use **Device Sync Manager**. It writes the classic Device Li
 On a drive with both catalogs, recordbox updates the classic library. To inspect OneLibrary playlists, right-click the device and choose **Inspect OneLibrary playlists…**. The optional reader can compare the two catalogs’ track order. Use AlphaTheta Rekordbox to update OneLibrary. [Reader setup](docs/USB-COMPATIBILITY.md#inspect-onelibrary-playlists)
 Right-click the device and choose **Check USB export integrity…** to see which deck models use each catalog, which audio references resolve, and what cue evidence could be checked. This is a read-only check, not a playback test. [USB formats and player compatibility](docs/USB-COMPATIBILITY.md)
 
-If rekordbox itself feels slow, the separate **rekordbox-db-helper** command line can check its `master.db` and add the planner statistics rekordbox ships without, after a verified backup and with rekordbox closed. It changes no rekordbox data. [What it does and measured effect](docs/REKORDBOX-DB-HELPER.md)
+The separate **rekordbox-db-helper** command line checks `master.db` and audits missing files. With rekordbox closed, the current source defaults to compaction and preserves existing planner statistics. **Avoid applying the 0.11.0 helper's default optimization to a live library.** Its `flags` profile slowed Cloud Library Sync in a measured test. [Checks, backups and measurements](docs/REKORDBOX-DB-HELPER.md)
 
 ## Review missing tracks and duplicates
 

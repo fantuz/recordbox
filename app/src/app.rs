@@ -1887,6 +1887,8 @@ pub struct App {
     /// Checkpoints the library's write-ahead log off the UI thread (#65).
     pub(crate) db_checkpoint: Option<crate::db::WalCheckpointer>,
     pub prefs: Prefs,
+    // Only timing is queued. Retry the latest preferences, never a stale edit.
+    prefs_retry: std::cell::Cell<Option<(Instant, Instant)>>,
     /// Edit through `track_mut` or call `invalidate_track_metadata` after a bulk change to keep row snapshots current.
     pub(crate) tracks: Vec<Track>,
     pub(crate) collection_categories: CollectionCategories,
@@ -2217,6 +2219,12 @@ impl App {
         let pool = AnalysisPool::new(ctx.clone(), prefs.analysis_threads);
         let stem = StemState::new();
         stem.update_cache_limit(&prefs);
+        // Schema setup and migrations may wait for another connection. Once
+        // the UI takes ownership, bound each lock wait. Dedicated workers
+        // keep their own policies. Analysis and playlist edits still use zero.
+        if let Err(error) = db.conn.busy_timeout(std::time::Duration::from_millis(200)) {
+            crate::applog::warn(format!("Could not bound the UI library lock wait: {error}"));
+        }
         App {
             deck_options,
             link_tool: Default::default(),
@@ -2224,6 +2232,7 @@ impl App {
             db,
             db_checkpoint,
             prefs,
+            prefs_retry: Default::default(),
             tracks: vec![],
             collection_categories: CollectionCategories::default(),
             index: HashMap::new(),
@@ -2768,9 +2777,52 @@ impl App {
             self.ext.sub_save_wanted.set(true);
             return;
         }
-        if let Ok(s) = serde_json::to_string(&self.prefs) {
-            self.db.set_setting("prefs", &s);
+        if self.db.conn.is_autocommit() {
+            self.retry_preferences(Instant::now());
+        } else {
+            // Keep writes inside an enclosing edit in that transaction.
+            crate::db::logged(self.write_preferences(), "save preferences");
         }
+    }
+
+    fn write_preferences(&self) -> anyhow::Result<()> {
+        let json = serde_json::to_string(&self.prefs)?;
+        self.db.set_setting_checked("prefs", &json)?;
+        Ok(())
+    }
+
+    fn retry_preferences(&self, now: Instant) {
+        use std::time::Duration;
+        let deadline = match self.prefs_retry.get() {
+            Some((next, _)) if next > now => {
+                self.ctx.request_repaint_after(next - now);
+                return;
+            }
+            Some((_, deadline)) => deadline,
+            None => now + Duration::from_secs(5),
+        };
+        self.prefs_retry.set(None);
+        let result = crate::db::try_ui_write(&self.db.conn, || self.write_preferences());
+        if result.as_ref().is_err_and(analysis_save::is_busy) && now < deadline {
+            let next = (now + Duration::from_millis(100)).min(deadline);
+            self.prefs_retry.set(Some((next, deadline)));
+            self.ctx.request_repaint_after(next - now);
+        } else {
+            crate::db::logged(result, "save preferences");
+        }
+    }
+
+    pub(crate) fn poll_preferences(&self) {
+        if self.prefs_retry.get().is_some() && self.db.conn.is_autocommit() && !self.ext.in_sub {
+            self.retry_preferences(Instant::now());
+        }
+    }
+
+    pub(crate) fn write_preferences_on_exit(&self) -> anyhow::Result<()> {
+        if !self.ext.in_sub {
+            crate::db::with_busy_timeout(&self.db.conn, std::time::Duration::from_secs(5), || self.write_preferences())?;
+        }
+        Ok(())
     }
 
     pub fn toast(&mut self, s: impl Into<String>) {
@@ -4423,6 +4475,7 @@ impl App {
     }
 
     pub(crate) fn invalidate_analysis_after_library_restore(&mut self) {
+        self.prefs_retry.set(None);
         self.pool.reset_for_library_replacement();
         // reload_tracks normally preserves queued UI flags across a refresh;
         // do not carry those flags across a successful catalog replacement.
@@ -4469,7 +4522,14 @@ impl App {
             let id = pending.id;
             let worker_error = pending.result.as_ref().and_then(|r| r.as_ref().err())
                 .filter(|error| error.as_str() != "stopped").cloned();
-            let save_error = match self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), true) {
+            // Repaints can be suspended for longer than the retry window.
+            // A late wake-up must not admit an already expired result.
+            let attempt = if matches!(&pending.result, Some(Ok(_))) && pending.expired(now) {
+                Err(anyhow::anyhow!("the library stayed busy past the save deadline. Retry analysis."))
+            } else {
+                self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), true)
+            };
+            let save_error = match attempt {
                 Err(error) if pending.result.is_some() && analysis_save::is_busy(&error)
                     && pending.schedule_retry(Instant::now()) => {
                     // Retain only one result. The worker's two-result channel
@@ -5007,7 +5067,7 @@ impl App {
             self.deck_backup = Some((old, old_pos, old_gain));
         }
         // The app log keeps track ids only: no paths or titles (#94).
-        crate::applog::info(format!("deck load: track {id}"));
+        crate::applog::try_info(format!("deck load: track {id}"));
         self.deck.track = Some(id);
         self.deck.duration = t.duration;
         self.deck.wave = self.db.wave(id);
@@ -6347,7 +6407,14 @@ impl App {
     /// Point a track at another file. Refused when another track already uses that file.
     pub fn relocate_track(&mut self, id: i64, path: &str) -> bool {
         if crate::prefs_bridge::library_protected(self) { return false; }
-        if let Some(other) = self.db.track_by_path(path).filter(|o| *o != id) {
+        let owner = match self.db.track_by_path_checked(path) {
+            Ok(owner) => owner,
+            Err(error) => {
+                self.toast_err(format!("Could not verify the new location ({error})."));
+                return false;
+            }
+        };
+        if let Some(other) = owner.filter(|o| *o != id) {
             let name = self.track(other).map(|t| t.display_title()).unwrap_or_default();
             self.toast_err(format!("That file already belongs to \"{name}\" in your collection."));
             return false;

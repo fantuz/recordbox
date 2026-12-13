@@ -20,6 +20,11 @@ pub struct Hardware {
     pub gpu_identity: String,
 }
 
+/// Log inventory without touching the GPU or loading a compute runtime.
+pub(crate) fn log_inventory() -> (Option<String>, Option<u64>) {
+    (cpu_name(), memory_bytes())
+}
+
 pub(super) fn system_hardware() -> Hardware {
     let (simd, fma) = cpu_features();
     let threads = std::thread::available_parallelism().ok();

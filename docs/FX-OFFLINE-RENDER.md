@@ -35,6 +35,17 @@ machine that runs it; shared runner timings are not used as a release threshold.
 The render tests and that benchmark run with denormals flushed to zero, the same
 floating-point mode the audio callback uses (`rt_fp::DenormalsFlushed`).
 
+To include every Beat FX type in the timing report, run
+
+```sh
+RECORDBOX_FX_BENCH_ALL=1 cargo test --release --locked --manifest-path app/Cargo.toml \
+  --bin recordbox performance_fx_callback_latency -- --ignored --nocapture --test-threads=1
+```
+
+The separate `playback_quality` tests measure generated tones through the deck
+resampler and key lock. Run with `--nocapture` to see the measured tone amplitude
+and residual RMS. These checks do not compare the sound with rekordbox.
+
 ## Master Release Echo
 
 The application test suite also runs `fx_render_master_release_echo_seams`.

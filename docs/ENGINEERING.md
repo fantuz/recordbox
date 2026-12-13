@@ -9,9 +9,17 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
+After startup and migration the UI connection waits up to 200 ms per SQLite
+lock attempt. This is not a frame-time limit. Other connections have their own
+timeouts. An ordinary preferences save tries immediately, then retries the
+latest settings every 100 ms for up to five seconds while the UI is running.
+Restore cancels pending retries. A permanent failure is reported through the
+library write-error queue. Other edits can still fail when the library is busy.
+
 Completed track analysis prepares its waveform preview on a worker. The UI's
 per-track atomic save does not wait on a competing writer: it retains one
-pending result and retries admission within a short deadline. Completion
+pending result and retries admission for 750 ms. A late repaint after that
+deadline reports failure and the track needs another analysis. Completion
 still requires a successful local commit, and the admitted save is
 synchronous. See [the frame timing guide](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves)
 and [the remaining writer work](https://github.com/fantuz/recordbox/issues/189).

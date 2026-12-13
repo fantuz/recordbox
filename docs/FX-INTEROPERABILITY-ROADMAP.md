@@ -83,7 +83,9 @@ Treat the app pieces as distinct responsibilities:
    set only when the shared control, reset, timing and measurement pieces are
    reusable and the first effect has passed its own acceptance checks.
 
-Related ongoing reports: [sound and depth #107](https://github.com/fantuz/recordbox/issues/107),
-[high-rate timing #109](https://github.com/fantuz/recordbox/issues/109),
+The [high-rate timing work in #109](https://github.com/fantuz/recordbox/issues/109)
+is in the release. See [memory and capacity limits](MEMORY.md) for the
+conditions under which a long tap can still shorten.
+Open work includes [sound and depth #107](https://github.com/fantuz/recordbox/issues/107),
 [finite audio #121](https://github.com/fantuz/recordbox/issues/121), and
 [transitions #122](https://github.com/fantuz/recordbox/issues/122).

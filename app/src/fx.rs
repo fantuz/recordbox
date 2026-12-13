@@ -2046,6 +2046,11 @@ impl Slot {
         }
         // Fixed TIME overrides the main period; secondary beat-based
         // times still follow the live deck tempo.
+        // Reject invalid controller values before the quantizer, ramps and
+        // feedback cores retain them. Pad and MERGE slots need this too.
+        let mut p = *p;
+        p.time_ms = p.time_ms.filter(|ms| ms.is_finite());
+        if !p.value.is_finite() { p.value = default_value(kind); }
         let bpm = valid_fx_bpm(bpm);
         let beat_secs = 60.0 / bpm;
         let (table, _, percent) = beat_table(kind);
@@ -2055,12 +2060,12 @@ impl Slot {
         let beats = if p.time_ms.is_some() { secs / beat_secs } else { beat_value };
         // Quantized effects still receive their duration and on/off callbacks; a
         // free-running period has no beat-grid phase to reacquire on a tempo change.
-        let beat = beat.filter(|_| p.time_ms.is_none());
+        let beat = beat.filter(|b| b.is_finite() && p.time_ms.is_none());
         let down = !percent && p.value < 0.0;
         let gate_k = 1.0 / (SMOOTH_SECS * r);
-        let level = if live && !p.level.is_finite() { 0.0 } else { p.level.clamp(0.0, 1.0) };
+        let level = finite_feedback(p.level).clamp(0.0, 1.0);
         let depth = depth_limit.map_or(1.0, |limit| live_strength(level) * limit.factor());
-        let (k1, k2) = (p.knob[0].clamp(0.0, 1.0), p.knob[1].clamp(0.0, 1.0));
+        let [k1, k2] = p.knob.map(|k| if k.is_finite() { k.clamp(0.0, 1.0) } else { 0.5 });
         let (b1, b2) = (p.btn[0], p.btn[1]);
         let frames = buf.len() / 2;
         let starting = p.on && !self.was_on;
@@ -3725,6 +3730,7 @@ impl Channel {
         let held = p.release.is_some();
         if let Some((kind, beats)) = p.release {
             let beat_secs = 60.0 / valid_fx_bpm(p.bpm[ch]);
+            let beats = if beats.is_finite() { beats } else { 1.0 };
             let seconds = (beats * beat_secs).clamp(0.010, 12.0);
             if !self.release.held {
                 // (The history already has this buffer: the brake starts at its first frame.)
@@ -4691,6 +4697,30 @@ mod tests {
     }
 
     #[test]
+    fn malformed_slot_controls_do_not_poison_the_next_render() {
+        let ring = Ring::new();
+        for kind in [Kind::Flanger, Kind::Echo, Kind::Pitch] {
+            let (mut clean, mut bad) = (Slot::new(), Slot::new());
+            clean.ensure_rev(kind, true);
+            bad.ensure_rev(kind, true);
+            let safe = SlotParams { on: true, level: 0.0, ..SlotParams::new(kind) };
+            let invalid = SlotParams {
+                time_ms: Some(f32::NAN), knob: [f32::NAN, f32::INFINITY],
+                value: f32::NEG_INFINITY, level: f32::NAN, ..safe
+            };
+            let normal = SlotParams { level: 0.75, ..safe };
+            for (actual, reference, beat) in [(invalid, safe, Some(f64::NAN)), (normal, normal, None)] {
+                let mut a = tone(512, 440.0);
+                let mut b = a.clone();
+                bad.process(&actual, 120.0, &mut a, 48_000, &ring, beat, false);
+                clean.process(&reference, 120.0, &mut b, 48_000, &ring, None, false);
+                assert!(a.iter().all(|x| x.is_finite()));
+                assert_eq!(a, b, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
     fn fixed_vinyl_brake_time_overrides_the_default_period() {
         assert_eq!(valid_fx_bpm(f32::NAN), 120.0);
         assert_eq!(60.0 / valid_fx_bpm(90.0), 2.0 / 3.0);
@@ -5065,6 +5095,21 @@ mod tests {
         assert!((output[1022] - expected).abs() < 0.001);
         assert!(output.iter().step_by(2).zip(output.iter().skip(2).step_by(2))
             .all(|(a, b)| (a - b).abs() < 0.003));
+    }
+
+    #[test]
+    fn reduced_capacity_fallback_constructs_both_candidates_outside_the_rack_lock() {
+        let shared = Mutex::new(Some(Box::new(Rack::new())));
+        let mut guard = shared.lock();
+        let attempts = std::cell::Cell::new(0);
+        prepare_box(&mut guard, |rack| &mut rack.master_rel, 96_000, 30, 0, |rate| {
+            assert!(shared.try_lock().is_some(), "rack locked while preparing {rate}");
+            attempts.set(attempts.get() + 1);
+            if rate == BASE_RATE { Channel::try_without_slots(rate) } else { None }
+        }).unwrap();
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(rack(&mut guard).capacity_reduction(), CapacityReduction::new(96_000, BASE_RATE));
+        assert!(rack(&mut guard).master_rel.is_some());
     }
 
     #[test]

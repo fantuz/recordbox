@@ -2,6 +2,7 @@
 //! Run this ignored test on its own, with --nocapture and --test-threads=1. For a CPU
 //! contention run, set RECORDBOX_FX_CPU_LOAD=1 and pin the process to one available CPU.
 //! The other thread then competes with the callback at ordinary priority.
+//! Set RECORDBOX_FX_BENCH_ALL=1 to also time every remaining Beat FX kind.
 
 use super::*;
 use crate::fx::{Kind, Rack, SlotParams, UnitParams, RACK};
@@ -20,6 +21,7 @@ fn performance_fx_callback_latency() {
     let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let stop = Arc::new(AtomicBool::new(false));
     let load = std::env::var_os("RECORDBOX_FX_CPU_LOAD").is_some();
+    let all = std::env::var_os("RECORDBOX_FX_BENCH_ALL").is_some();
     let worker = load.then(|| {
         let stop = stop.clone();
         std::thread::spawn(move || {
@@ -40,6 +42,15 @@ fn performance_fx_callback_latency() {
         assert_eq!(measure(Some(Kind::Echo), frames, load, true), dry, "a bypassed hardware rack changed the audio");
         for effect in [Kind::Echo, Kind::ReverbUp] {
             assert_ne!(measure(Some(effect), frames, load, false), dry, "{effect:?} bypassed for all buffers");
+        }
+        if all {
+            for info in &crate::fx::INFO {
+                if matches!(info.kind, Kind::Echo | Kind::ReverbUp) { continue; }
+                if measure(Some(info.kind), frames, load, false) == dry {
+                    // For instance, PITCH at zero semitones is dry by design.
+                    println!("{} matched the dry digest at {frames} frames", info.name);
+                }
+            }
         }
     }
     *RACK.lock() = prior;
@@ -64,8 +75,9 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
         let mut rack = Box::new(Rack::new());
         let mut unit = UnitParams::new();
         unit.assign[0] = true;
-        unit.single = true;
-        unit.one = SlotParams { on: true, level: 0.55, ..SlotParams::new(kind) };
+        unit.single = crate::fx::info_of(kind).single_id >= 0;
+        let slot = SlotParams { on: true, level: 0.55, ..SlotParams::new(kind) };
+        if unit.single { unit.one = slot; } else { unit.slots[0] = slot; }
         rack.enabled = true;
         rack.units[0].params = unit;
         rack.units[0].prepare(&unit.assign);
@@ -99,6 +111,7 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
         // Outside the timed span. Repeated runs with matching digests also covered
         // identical audio despite different scheduler delays or provider load.
         for sample in &out {
+            assert!(sample.is_finite(), "{effect:?}: non-finite audio in block {block}");
             digest = (digest ^ u64::from(sample.to_bits())).wrapping_mul(0x100000001b3);
         }
     }
@@ -111,8 +124,12 @@ fn measure(effect: Option<Kind>, frames: usize, load: bool, bypassed: bool) -> u
     durations.sort_unstable();
     let us = |d: Duration| d.as_secs_f64() * 1e6;
     let over = durations.iter().filter(|d| **d > period).count();
-    println!("FX callback {effect:?}, bypassed={bypassed}, synthetic_cpu_load={load}, frames={frames}, blocks={SAMPLES}, budget_us={:.1}, p50_us={:.1}, p99_us={:.1}, max_us={:.1}, over_budget={over}, late_completions={missed}, audio_digest={digest:016x}",
-        us(period), us(durations[(SAMPLES - 1) / 2]), us(durations[(99 * SAMPLES).div_ceil(100) - 1]), us(durations[SAMPLES - 1]));
+    let p50 = us(durations[(SAMPLES - 1) / 2]);
+    let p99 = us(durations[(99 * SAMPLES).div_ceil(100) - 1]);
+    let max = us(durations[SAMPLES - 1]);
+    let budget = us(period);
+    println!("FX callback {effect:?}, bypassed={bypassed}, synthetic_cpu_load={load}, frames={frames}, blocks={SAMPLES}, budget_us={budget:.1}, p50_us={p50:.1}, p99_us={p99:.1}, max_us={max:.1}, p50_period={:.5}, p99_period={:.5}, max_period={:.5}, over_budget={over}, late_completions={missed}, audio_digest={digest:016x}",
+        p50 / budget, p99 / budget, max / budget);
     digest
 }
 

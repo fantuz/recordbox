@@ -481,6 +481,7 @@ impl eframe::App for Gui {
             return;
         }
         let app = &mut self.app;
+        app.poll_preferences();
         #[cfg(windows)]
         {
             let commit_warning = applog::take_commit_warning();
@@ -805,7 +806,8 @@ impl eframe::App for Gui {
         if self.shutdown.needs_exit_fallback() {
             midi::trace::finish();
             prefs_bridge::on_exit(&mut self.app);
-            self.app.save_prefs();
+            // No more frames will be drawn to service a deferred write.
+            crate::db::logged(self.app.write_preferences_on_exit(), "save preferences on exit");
             let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         }
     }

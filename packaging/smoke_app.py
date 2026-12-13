@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -57,7 +58,7 @@ def extract_archive(archive: Path, destination: Path) -> Path:
     return destination / roots.pop()
 
 
-def png_dimensions(path: Path) -> tuple[int, int]:
+def png_dimensions(path: Path, *, scanlines: bytearray | None = None) -> tuple[int, int]:
     data = path.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n": raise PackageError("Smoke output is not a PNG")
     offset = 8; dimensions = None; image_data = False
@@ -69,13 +70,52 @@ def png_dimensions(path: Path) -> tuple[int, int]:
             raise PackageError("Invalid smoke PNG checksum")
         if kind == b"IHDR" and offset == 8 and size == 13:
             dimensions = struct.unpack_from(">II", payload)
-        if kind == b"IDAT": image_data = True
+            if scanlines is not None and payload[8:] != bytes((8, 6, 0, 0, 0)):
+                raise PackageError("UI review requires a non-interlaced RGBA8 screenshot")
+        if kind == b"IDAT":
+            image_data = True
+            if scanlines is not None:
+                scanlines.extend(payload)
         if kind == b"IEND":
             if end == len(data) and dimensions and min(dimensions) > 0 and image_data and size == 0:
                 return dimensions
             break
         offset = end
     raise PackageError("Smoke PNG is incomplete")
+
+
+def review_fingerprint(compressed: bytes | bytearray, size: tuple[int, int]) -> bytes:
+    """Check the app's filtered RGBA rows, ignoring metadata and compression level."""
+    width, height = size
+    stride = 1 + 4 * width
+    expected = stride * height
+    stream = zlib.decompressobj()
+    try:
+        rows = stream.decompress(compressed, expected + 1)
+    except zlib.error as error:
+        raise PackageError("Invalid UI review PNG data") from error
+    if len(rows) != expected or not stream.eof or stream.unused_data:
+        raise PackageError("Incomplete or oversized UI review PNG data")
+
+    # A solid frame has exactly one encoding for each of the five PNG row
+    # filters. On the first row the missing Up and upper-left pixels are zero.
+    pixel = rows[1:5]
+    residual = bytes(c - c // 2 for c in pixel)
+    zero = bytes(4 * width)
+    sub = pixel + zero[4:]
+    raw = pixel * width
+    first = (raw, sub, raw, pixel + residual * (width - 1), sub)
+    later = (raw, sub, zero, residual + zero[4:], zero)
+    solid = True
+    for offset in range(0, expected, stride):
+        kind = rows[offset]
+        if kind > 4:
+            raise PackageError("Unknown UI review PNG filter")
+        if solid and rows[offset + 1:offset + stride] != (later if offset else first)[kind]:
+            solid = False
+    if solid:
+        raise PackageError("UI review capture is a single solid color")
+    return hashlib.sha256(rows).digest()
 
 
 def windows_dll_preflight(bundle: Path, names: list[str], environment: dict, output: Path) -> None:
@@ -152,14 +192,15 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
                     raise PackageError(f"UI review capture {stem} exceeded {timeout} seconds") from exc
             if result.returncode != 0 or not (profile / "library.db").is_file():
                 raise PackageError(f"UI review capture {stem} did not finish with a synthetic profile")
-            actual = png_dimensions(shot)
+            compressed = bytearray()
+            actual = png_dimensions(shot, scanlines=compressed)
             if actual != expected:
                 raise PackageError(f"UI review capture {stem} has size {actual}; expected {expected}")
-            digest = sha256(shot)
-            if digest in hashes:
+            fingerprint = review_fingerprint(compressed, expected)
+            if fingerprint in hashes:
                 raise PackageError(f"UI review capture {stem} duplicates an earlier view")
-            hashes.add(digest)
-            shots[stem] = {"width": actual[0], "height": actual[1], "sha256": digest,
+            hashes.add(fingerprint)
+            shots[stem] = {"width": actual[0], "height": actual[1], "sha256": sha256(shot),
                            "logical_size": list(logical), "x11_scale_factor": float(scale)}
     return shots
 

@@ -1,53 +1,59 @@
 # rekordbox-db-helper
 
-`rekordbox-db-helper` is a small command-line companion to recordbox. It checks, measures and optimizes AlphaTheta rekordbox 6/7's `master.db` **without changing any of its tables, columns or rows**. It is not affiliated with AlphaTheta: keep the backups it makes, and use it only with rekordbox closed.
+`rekordbox-db-helper` is an independent command-line companion to recordbox. It checks, measures and compacts AlphaTheta rekordbox 6/7's `master.db`. Close rekordbox and its agent before making changes. Keep a separate backup.
+
+**Check the version before running `optimize`.** The standalone helper built from the 0.11.0 source defaulted to `flags`, which slowed Cloud Library Sync in a real application test. Even its `vacuum` profile removed existing statistics. Use the read-only checks on that version. In the updated helper, `help` says the default preserves planner statistics. Compaction will preserve statistics left by an earlier experiment too. It cannot undo that experiment.
 
 Sources are in [`tools/rekordbox-db-helper`](../tools/rekordbox-db-helper). The [db-helper workflow](../.github/workflows/db-helper.yml) tests it and builds downloads for Windows, macOS and Linux. Background and measurements are in #197 and #198.
 
-## Why a library gets slow
+## What one library contained
 
-`master.db` is an SQLCipher 4 database that rekordbox keeps in WAL mode. Measured on a real library of 39,278 tracks:
+`master.db` is an SQLCipher 4 database that rekordbox keeps in WAL mode. A 39,278-track library had the following characteristics.
 
-- **Tables and indexes:** 47 tables with 334 indexes. About 55 of those indexes cover flag columns such as `rb_local_deleted`, `rb_data_status` or `rb_local_data_status`. On these columns nearly every row has the same value: `rb_local_deleted` was 0 on every track.
-- **No planner statistics:** the file has no `sqlite_stat1` table. Without one, SQLite assumes that an equality match on *any* indexed column narrows the result to about ten rows.
-- **The two together mislead the planner.** Take `WHERE ContentID = ? AND rb_local_deleted = 0` on `contentFile`, which has separate single-column indexes on both columns. The planner regularly picks the flag index, which reads all 176,828 rows for *every* track it looks up.
-- **The live file is never compacted.** rekordbox's own `master.backup.*.db` copies are; the live `master.db` was 22 MB larger than its compacted form.
+- The 47 tables had 334 indexes. About 55 indexes covered flag columns such as `rb_local_deleted`, `rb_data_status` or `rb_local_data_status`. In this sample `rb_local_deleted` was 0 on every track.
+- The original file had no `sqlite_stat1` table. In a stand-in query with `WHERE ContentID = ? AND rb_local_deleted = 0` on `contentFile`, the planner chose the flag index and scanned 176,828 rows per lookup.
+- **Free space.** The live `master.db` was 22 MB larger than its compacted form.
 
 ## What `optimize` changes
 
-The default profile is called `flags`.
+The default `vacuum` profile runs `VACUUM` and checkpoints the working copy. It preserves existing planner statistics and leaves them absent when they were absent. Try `rekordbox-db-helper optimize "/path/to/master.db" --dry-run` to see how much space compaction could recover. A smaller file does not guarantee faster startup or sync.
 
-1. **`ANALYZE`**, keeping only the `sqlite_stat1` rows for flag indexes: those whose leading column averages at least 1/20 of the table per value, which means at most about 20 distinct values. Real lookup indexes (IDs, UUIDs, artist IDs) keep SQLite's default estimate, exactly as before. The `sqlite_stat4` histograms are dropped, because rekordbox's SQLite build may not use them.
-2. **`VACUUM`**, then a WAL checkpoint, so the file is compact and self-contained.
+Two experimental profiles require an explicit option and print a warning. Test them only on disposable copies. Both run `ANALYZE`, drop `sqlite_stat4` histograms and compact the file. They can change query plans for every program that reads the database.
 
-Statistics live in SQLite's own internal table, which every program that opens the file uses, rekordbox included. Nothing else changes: the encryption (key, salt, page size, key-derivation and HMAC settings) is identical, the journal mode stays WAL, and every rekordbox row is byte-for-byte the same.
-
-The other profiles:
-- **`full`** keeps statistics for every index.
-- **`vacuum`** compacts the file and removes any statistics.
+- `--profile flags` keeps `sqlite_stat1` estimates for low-selectivity indexes with roughly 20 or fewer distinct values in the leading column.
+- `--profile full` retains all `sqlite_stat1` estimates.
 
 ### Safety
 
-The live file is not written until the very last step, and only if every check before it passes:
+The helper checks the working copy before replacing the live file.
 
 1. Refuse while `rekordbox`, `rekordboxAgent` or `recordbox` is running, or while `master.db-wal`, `-shm` or `-journal` exists (rekordbox has not finished writing).
-2. Copy `master.db` next to itself, and check the copy hashes the same as the original.
-3. Run `quick_check` on the original content; a damaged library is never optimized.
-4. Optimize the copy, then require all of the following on the result:
-   - `integrity_check` passes;
-   - `cipher_integrity_check` passes;
-   - the logical content digest is identical (every user table's rows plus the schema);
-   - the encryption settings and salt are identical;
-   - the journal mode is unchanged.
-5. Check once more that nothing is running and that `master.db` is still byte-identical to what was copied.
-6. Back up the original as `master.db.before-optimize-<UTC time>` and verify the backup's hash. An existing backup is never overwritten.
-7. Swap the optimized copy in by renaming it, and verify its hash. If that check fails, the backup is copied back.
+2. Copy `master.db` to a temporary folder beside the original and verify that both files have the same hash.
+3. Stop if the copy fails `quick_check`.
+4. Optimize the copy and run `integrity_check` and `cipher_integrity_check`. Check that the content digest, encryption settings, salt and journal mode are unchanged. The digest covers user tables and schema, plus planner statistics tables for `vacuum`.
+5. Verify the backup's hash and save it as `master.db.before-optimize-<UTC time>` without overwriting any existing backup.
+6. Check once more that `master.db` is byte-identical to the original and that no library process or sidecar is present.
+7. Rename the optimized copy into place and verify its hash. A mismatch could mean that another program has already changed the file. The helper stops and reports the path to the backup. Keep both files until you know which changes to preserve.
 
-`--dry-run` stops after step 4: the library and its folder end up exactly as they were.
+`--dry-run` stops after step 4 and discards the temporary copy.
 
-To undo, close rekordbox, then run `restore --from <backup>`. It refuses while `master.db-wal` still holds data, because that log belongs to the current file. Restoring loses any edits made in rekordbox after the optimization.
+To undo, close rekordbox, preserve a copy of your current library and run `rekordbox-db-helper restore "/path/to/master.db" --from "/path/to/backup"`. The helper checks the staged backup for the rekordbox track table, database integrity and encryption integrity. It refuses if either file has a WAL, SHM or journal sidecar or changes during staging. Check that you chose the right library. Restoring loses any edits made after the backup.
 
 ## Measured effect
+
+### Cloud Library Sync in rekordbox 7.3.0
+
+The [real application comparison](https://github.com/fantuz/recordbox/issues/197#issuecomment-7599069240) measured one Windows library before and after applying `flags`. The heavy background reader was `rekordboxAgent`. With sync paused, the idle application made no database reads during a 115-second observation.
+
+| Metric | Original | After `flags` |
+| --- | ---: | ---: |
+| Pages read per sync pass | 48,530 | 136,960 |
+| Duration per sync pass | 1.6–1.9 s | 4.4–4.7 s |
+| Pages read by rekordbox at startup | 37,490 | 47,772 |
+
+These results contradict the early impression of faster operation. The [follow-up investigation](https://github.com/fantuz/recordbox/issues/217) still needs the same measurements with the new compaction-only default.
+
+### Synthetic queries
 
 These are stand-in queries shaped after the schema (in [`queries/rekordbox-like.sql`](../tools/rekordbox-db-helper/queries/rekordbox-like.sql)); rekordbox's own SQL isn't visible. Each figure is the median of 3 runs on a fresh connection, on a 39,278-track library.
 
@@ -61,18 +67,14 @@ These are stand-in queries shaped after the schema (in [`queries/rekordbox-like.
 | Genre browser with counts | 159 ms | 181 ms |
 | Whole-collection `contentFile` join | 716 ms | 901 ms |
 
-**What this means:**
-- **Per-track lookups gain most** (about 200×), and those are the operations behind loading a track, related tracks and suggestions.
-- **Three whole-collection aggregates get 20–150% slower**, because the planner now probes the large table from the small one.
-- **Overall:** in a first session with rekordbox on the optimized file, it felt generally faster, especially related tracks and suggestions.
-- **The file:** it took 30 s and shrank the file from 330.5 to 309.4 MiB. The full integrity check alone takes about 15 s at that size.
+The stand-in queries did not predict the slowdown in the real application. The `flags` run took 30 s and reduced the file from 330.5 to 309.4 MiB.
 
 ## Commands
 
 ```
 rekordbox-db-helper status    [MASTER_DB]
 rekordbox-db-helper check     [MASTER_DB] [--full]
-rekordbox-db-helper optimize  [MASTER_DB] [--profile flags|full|vacuum] [--dry-run]
+rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|flags|full] [--dry-run]
 rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
 rekordbox-db-helper bench     --queries FILE [--reps N] DB...
 rekordbox-db-helper plans     --queries FILE DB
@@ -92,7 +94,7 @@ rekordbox-db-helper locations [MASTER_DB] [--remap FROM=TO]... [--out FILE.csv]
   - whether statistics exist, and how many flag indexes they describe.
 - **`check`:** runs `quick_check`. Add `--full` for `integrity_check` plus `cipher_integrity_check`.
 - **`bench` / `plans`:** time or explain a file of `-- name` + SQL statements on one or more copies.
-- **`locations`:** sorts every collection entry into one of four states. Write the full list with `--out FILE.csv`.
+- **`locations`** reports every active collection entry without relocating files or changing the library. `--out FILE.csv` creates a new report and refuses to overwrite an existing file. Repeated `--remap FROM=TO` options match whole directory prefixes in order, ignoring ASCII case and normalizing slashes. The first existing file wins. The report checks paths only and does not verify audio identity.
   - **cloud:** a rekordbox cloud copy, which streams but can't be analysed until downloaded;
   - **present:** the file is on this computer;
   - **missing, copy found:** missing at its path, but found after a `--remap`, for example `--remap "D:/=C:/Users/me/Music/old-drive/"`;
@@ -107,10 +109,13 @@ SQLite has no external query log, and rekordbox's SQL can't be captured from out
 3. Save the trace as CSV (*File > Save*, CSV format).
 4. With rekordbox closed, copy `master.db`, then run `rekordbox-db-helper pagemap --trace trace.csv copy-of-master.db`.
 
-Every read is attributed to the table or index owning that page, through SQLite's `dbstat` table. A footprint dominated by a `*_rb_local_deleted` index is the flag-index trap at work. Comparing footprints before and after `optimize` shows which of rekordbox's own queries changed plan.
+`pagemap` attributes main-file reads to tables and indexes using SQLite's `dbstat`. Include the `Result` column to discard unsuccessful reads automatically. If that column is missing, filter the trace to successful reads before export. WAL reads and unknown pages are counted separately. A page trace alone cannot identify the SQL or prove which query plan changed.
+
+The #197 study used Windows Performance Recorder with File I/O tracing. For a repeat test, compare matched library copies on one machine. Record startup reads and the time and page count of several idle sync passes. Repeat with sync paused. Map each trace against its own database revision. Convert the file events to CSV with `Operation` (`ReadFile`), `Path` and `Detail` (for example `"Offset: 0, Length: 4096"`) before calling `pagemap`. Raw ETL files cannot be read directly. Share only aggregate figures.
 
 ## Limits
 
 - **rekordbox's own queries aren't visible.** The measurements above use stand-in queries; footprints from `pagemap` are how rekordbox's real behaviour gets checked.
-- **Statistics are a snapshot.** The flag columns stay unselective as a library grows, so the statistics stay valid. Run `optimize` again after large imports, or after a rekordbox update (`status` shows whether the statistics survived).
+- **Statistics are a snapshot.** Imports and updates may change data distribution. The default leaves all existing estimates as they are.
+- **Concurrent writes can invalidate a snapshot.** The helper compares both database and WAL bytes around the copy and rejects detected changes. For consistent results, close the library and its agent first.
 - **rekordbox may change its schema in updates.** Keep the backups until you're satisfied, and report anything unusual in #197.

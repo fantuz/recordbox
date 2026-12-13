@@ -264,6 +264,8 @@ pub fn init(data: &Path) {
     install_panic_hook();
     let (send, receive) = mpsc::sync_channel(64);
     let started = std::thread::Builder::new().name("app-log".into()).spawn(move || {
+        let (cpu, ram_bytes) = crate::stems::log_inventory();
+        info(system_summary(cpu.as_deref(), ram_bytes, crate::package_advice::windows_build()));
         let mut next_sample = Instant::now();
         let mut next_sync = next_sample;
         #[cfg(windows)]
@@ -430,7 +432,32 @@ pub fn take_growth_warning() -> bool {
     GROWTH_WARNING.swap(false, Ordering::Relaxed)
 }
 
-/// The first line of a session: version, system, build features and the options given.
+fn system_summary(cpu: Option<&str>, memory: Option<u64>, build: Option<u32>) -> String {
+    let processor = cpu.filter(|s| !s.trim().is_empty()).unwrap_or(std::env::consts::ARCH);
+    let ram = memory.filter(|&n| n != 0).map_or_else(|| "unknown".to_owned(), |n| format!("{} MiB", n >> 20));
+    let mut line = format!("system: CPU {} · usable RAM {ram}", processor.replace(['\n', '\r'], " "));
+    if let Some(number) = build {
+        line.push_str(&format!(" · Windows build {number}"));
+    }
+    line
+}
+
+fn source_revision(value: Option<&str>) -> &str {
+    value.filter(|sha| sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit())).unwrap_or("unknown")
+}
+
+#[test]
+fn diagnostic_inventory_handles_missing_values_without_fabricating_a_revision() {
+    let sha = "1234567890abcdef1234567890abcdef12345678";
+    assert_eq!(source_revision(Some(sha)), sha);
+    assert_eq!(source_revision(Some("private path")), "unknown");
+    assert_eq!(source_revision(None), "unknown");
+    let line = system_summary(Some("Test\nCPU"), Some(16_u64 << 30), Some(26000));
+    assert_eq!(line, "system: CPU Test CPU · usable RAM 16384 MiB · Windows build 26000");
+    assert!(system_summary(None, None, None).ends_with("usable RAM unknown"));
+}
+
+/// Session version, system, build features and option names.
 pub fn startup(args: &[String]) {
     let features: Vec<&str> = [
         ("cuda12", cfg!(feature = "cuda12")),
@@ -451,13 +478,14 @@ pub fn startup(args: &[String]) {
         .map(|arg| arg.split('=').next().unwrap_or(arg.as_str()))
         .collect();
     info(format!(
-        "recordbox {} started · {} {} · {} threads · features [{}] · options [{}]",
+        "recordbox {} started · {} {} · {} threads · features [{}] · options [{}] · source {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
         std::thread::available_parallelism().map_or(0, |threads| threads.get()),
         features.join(", "),
-        options.join(" ")
+        options.join(" "),
+        source_revision(option_env!("GITHUB_SHA"))
     ));
 }
 

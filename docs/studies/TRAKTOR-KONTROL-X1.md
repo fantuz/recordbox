@@ -8,7 +8,7 @@ The transport is opt-in, like the [Rmx direct HID input](HERCULES-MIDI.md#direct
 
 - A build with the `x1-usb` Cargo feature. Every package built by CI (from 0.10.0 including the CUDA 12 archives) and the Homebrew formula include it.
 - Access to the X1's USB interface (see [Driver setup](#driver-setup)). Traktor and Controller Editor cannot use the X1 while recordbox has it.
-- Start recordbox with `--x1-usb`, for example `.\recordbox.exe --x1-usb` on Windows. recordbox looks for the X1 every three seconds, so you can connect it later. If it cannot open the X1, the reason goes to the console and to the [app log](../../README.md#app-log).
+- Start recordbox with `--x1-usb`, for example `.\recordbox.exe --x1-usb` on Windows. If the X1 is absent, the reader retries after 3, 6, 12, 24, then 48 seconds and once a minute after that. Opening the device resets the interval, so a disconnect prompts another check after three seconds. Open errors go to the console and the [app log](../../README.md#app-log).
 
 ## Driver setup
 
@@ -114,7 +114,9 @@ Lamps are dim when off and bright when on. The SHIFT lamp shows SHIFT held and t
 
 Byte 0 of a report says which parts are valid: bits 0–1 for bytes 1–7 (the button bits and the four encoders, each a 4-bit counter), bit 2 for bytes 8–23 (eight knobs, 12-bit big-endian). The decoder acts only on what changed since the previous report and ignores the first report it sees, so controls that are already pressed or turned do not fire at start.
 
-Each control becomes a three-byte packet of the map. The status byte gives the layer: `B0` normal, `B1` SHIFT held, `B2` HOTCUE mode, `B3` HOTCUE mode with SHIFT held. Buttons send `7F` and `00`, and a release always uses the layer of its press. Encoders send relative steps, and a jump of eight steps is skipped because its direction is unknown. Knobs (codes `40` to `47`) send their 12-bit value as 7 bits and move only after half a step, so they do not flicker.
+Each control becomes a three-byte packet of the map. The status byte gives the layer: `B0` normal, `B1` SHIFT held, `B2` HOTCUE mode, `B3` HOTCUE mode with SHIFT held. Buttons send `7F` and `00`, and a release always uses the layer of its press. Encoders send relative steps, and a jump of eight steps is skipped because its direction is unknown.
+
+The probe shows the 7-bit mapping packet for each knob (codes `40` to `47`). The direct reader also passes the original 12-bit position to the mapped action. To reject jitter, a change normally has to cross a 7-bit step and travel at least 16 raw counts. Reaching the exact centre or either endpoint also sends an update. This preserves the value of each accepted sample without sending every fluctuation. Physical knob stability still needs checking on an X1.
 
 Lamp numbers (the position in the lamp frame, minus the leading `0c`):
 

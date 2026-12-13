@@ -171,6 +171,9 @@ fn every_beat_fx_processes_without_touching_the_heap() {
                     step(&mut rack, &mut buf, &mut beat, &mut changed);
                 }
             });
+            // A single NaN anywhere in the four-second render contaminates the
+            // accumulated distance and would otherwise pass the '< 1' check.
+            assert!(changed.is_finite(), "{} (single={single}) produced non-finite audio", info.name);
             if changed < 1.0 {
                 silent.push(format!("{} ({})", info.name, if single { "single" } else { "multi" }));
             }
