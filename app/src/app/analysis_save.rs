@@ -24,6 +24,10 @@ impl Pending {
         self.next_attempt = now + RETRY_INTERVAL;
         self.next_attempt <= deadline
     }
+
+    pub(super) fn expired(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now > deadline)
+    }
 }
 
 pub(super) fn is_busy(error: &anyhow::Error) -> bool {
@@ -269,6 +273,62 @@ mod tests {
             assert!(app.pending_analysis_save.is_none());
             assert_eq!(app.analysis_total, 0);
             assert!(!app.db.has_wave(id)?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn preferences_retry_the_latest_values_and_cancel_on_library_replacement() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::preferences_retry_the_latest_values_and_cancel_on_library_replacement"), |dir| {
+            let (mut app, _, _) = fixture(dir)?;
+            let writer = Connection::open(dir.join("library.db"))?;
+            let original = app.db.setting_checked("prefs")?;
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            app.prefs.key_alnum = false;
+            app.save_prefs();
+            let (_, deadline) = app.prefs_retry.get().expect("busy save is pending");
+            app.prefs.key_alnum = true;
+            app.save_prefs();
+            assert_eq!(app.prefs_retry.get().unwrap().1, deadline);
+            assert_eq!(app.db.setting_checked("prefs")?, original);
+            assert_eq!(timeout(&app.db.conn)?, 200);
+            writer.execute_batch("ROLLBACK")?;
+            app.retry_preferences(deadline);
+            assert!(app.prefs_retry.get().is_none());
+            let saved: crate::app::Prefs = serde_json::from_str(&app.db.setting_checked("prefs")?.unwrap())?;
+            assert!(saved.key_alnum);
+
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            app.prefs.key_alnum = false;
+            app.save_prefs();
+            assert!(app.prefs_retry.get().is_some());
+            writer.execute_batch("ROLLBACK")?;
+            app.invalidate_analysis_after_library_restore();
+            assert!(app.prefs_retry.get().is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn late_repaint_does_not_commit_an_expired_result_after_the_writer_leaves() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::late_repaint_does_not_commit_an_expired_result_after_the_writer_leaves"), |dir| {
+            let (mut app, id, old_grid) = fixture(dir)?;
+            assert_eq!(timeout(&app.db.conn)?, 200);
+            let writer = Connection::open(dir.join("library.db"))?;
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            app.poll_analysis(None);
+            assert!(app.analysis_save_waiting());
+            assert_eq!(timeout(&app.db.conn)?, 200);
+            writer.execute_batch("ROLLBACK")?;
+            let pending = app.pending_analysis_save.as_mut().unwrap();
+            pending.next_attempt = Instant::now();
+            pending.deadline = Some(Instant::now() - RETRY_INTERVAL);
+            app.poll_analysis(None);
+            assert_eq!(app.analysis_total, 0);
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert!(!app.db.has_wave(id)?);
+            assert_eq!(app.db.grid(id), Some(old_grid));
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("deadline")));
             Ok(())
         })
     }

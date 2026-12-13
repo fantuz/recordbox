@@ -39,19 +39,7 @@ pub(crate) fn try_ui_write<T>(
     conn: &Connection,
     write: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    use std::time::Duration;
-    struct RestoreWait<'a>(&'a Connection, Duration);
-    impl Drop for RestoreWait<'_> {
-        fn drop(&mut self) {
-            if let Err(error) = self.0.busy_timeout(self.1) {
-                crate::applog::try_info(format!("Could not restore the library busy timeout: {error}"));
-            }
-        }
-    }
-    let previous: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
-    conn.busy_timeout(Duration::ZERO)?;
-    let _guard = RestoreWait(conn, Duration::from_millis(u64::from(previous)));
-    write().map_err(|error| {
+    with_busy_timeout(conn, std::time::Duration::ZERO, write).map_err(|error| {
         let busy = error.chain().any(|cause| {
             matches!(
                 cause.downcast_ref::<rusqlite::Error>(),
@@ -62,6 +50,27 @@ pub(crate) fn try_ui_write<T>(
         if busy { error.context("The Recordbox library is busy. Try the edit again once the current write finishes.") }
         else { error }
     })
+}
+
+/// The shutdown worker borrows the UI connection and can return it on error.
+pub(crate) fn with_busy_timeout<T>(
+    conn: &Connection,
+    timeout: std::time::Duration,
+    write: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    use std::time::Duration;
+    struct RestoreWait<'a>(&'a Connection, Duration);
+    impl Drop for RestoreWait<'_> {
+        fn drop(&mut self) {
+            if let Err(error) = self.0.busy_timeout(self.1) {
+                crate::applog::try_info(format!("Could not restore the library busy timeout: {error}"));
+            }
+        }
+    }
+    let previous: u32 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    conn.busy_timeout(timeout)?;
+    let _guard = RestoreWait(conn, Duration::from_millis(u64::from(previous)));
+    write()
 }
 
 const PLAYLIST_MEMBERSHIP_SQL: &str =
@@ -201,6 +210,9 @@ struct WriteErrors {
 impl WriteErrors {
     fn report(&mut self, what: &'static str, error: &str) {
         eprintln!("library write failed ({what}): {error}");
+        // Explorer launches have no visible stderr. Keep the operation in
+        // the app log without copying paths or user metadata from the error.
+        crate::applog::try_info(format!("Library write failed ({what})"));
         if self.shown.insert(what) {
             self.pending.push_back(format!("The library could not save a change ({what}): {error}"));
         }

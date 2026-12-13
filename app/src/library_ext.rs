@@ -1188,7 +1188,7 @@ impl App {
                 RelocationMatch::Shared => "Same candidate for multiple missing tracks",
                 RelocationMatch::Multiple => "Multiple possible files",
                 RelocationMatch::SizeMismatch => "Different file size",
-                RelocationMatch::Unverified => "Unverified file attributes",
+                RelocationMatch::Unverified => "Could not verify file or library ownership",
             };
             *reasons.entry(reason).or_insert(0usize) += 1;
         }
@@ -1204,7 +1204,11 @@ impl App {
     /// "Relocate": point one track at a file chosen by the user, then offer to look for the
     /// other missing files in that file's folder.
     pub fn relocate_to(&mut self, id: i64, file: &Path) -> bool {
-        let ok = self.relocate_track(id, &file.to_string_lossy());
+        let Some(path) = file.to_str() else {
+            self.toast_err("This file name cannot be stored without changing it. Rename the file and try again.");
+            return false;
+        };
+        let ok = self.relocate_track(id, path);
         if ok && self.tracks.iter().any(|t| t.missing) {
             self.ext.reloc_offer = file.parent().map(|p| p.to_path_buf());
         }
@@ -1622,11 +1626,17 @@ fn regular_file_size(path: &Path) -> Option<u64> {
 }
 
 fn match_scanned_files<'a>(db: &Db, paths: &'a [PathBuf], id: i64, size: u64) -> RelocationMatch<'a> {
-    let candidates: Vec<_> = paths
-        .iter()
-        .filter(|path| db.track_by_path(&path.to_string_lossy()).is_none_or(|owner| owner == id))
-        .map(|path| (path.as_path(), regular_file_size(path)))
-        .collect();
+    let mut candidates = Vec::new();
+    for path in paths {
+        // A lossy name can point at a *different* real file. An ambiguous
+        // Windows alias or a failed lookup is not evidence of a free path.
+        let Some(name) = path.to_str() else { return RelocationMatch::Unverified };
+        match db.track_by_path_checked(name) {
+            Err(_) => return RelocationMatch::Unverified,
+            Ok(Some(owner)) if owner != id => continue,
+            _ => candidates.push((path.as_path(), regular_file_size(path))),
+        }
+    }
     if !paths.is_empty() && candidates.is_empty() {
         RelocationMatch::InUse
     } else {
@@ -2319,6 +2329,25 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(pick_relocation(&[(hits[0].as_path(), Some(5))], 5), RelocationMatch::Found(&hits[0], 5));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relocation_requires_an_exactly_representable_path_and_verified_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw = dir.path().join(std::ffi::OsStr::from_bytes(b"mix\xff.wav"));
+            let other = dir.path().join("mix\u{fffd}.wav");
+            std::fs::write(&raw, b"first").unwrap();
+            std::fs::write(&other, b"other").unwrap();
+            assert_eq!(match_scanned_files(&db, &[raw], 1, 5), RelocationMatch::Unverified);
+        }
+        let path = dir.path().join("available.wav");
+        std::fs::write(&path, b"audio").unwrap();
+        db.conn.execute_batch("ALTER TABLE tracks RENAME TO unavailable_tracks").unwrap();
+        assert_eq!(match_scanned_files(&db, &[path], 1, 5), RelocationMatch::Unverified);
     }
 
     #[test]
