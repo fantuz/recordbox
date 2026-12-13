@@ -1,13 +1,13 @@
 # Cloud sync and direct devices: design draft
 
-**Status: design draft.** Written on 3-4 December 2026 against 0.9.17 and revised on 11 December 2026 against `main` at 0.10.12, which was released as v0.10.12 on 12 December. The cloud sync part is a proposal with no code behind it. Statements about existing code were re-checked on 11 December 2026 and carry that date.
+**Design draft.** Written on 3–4 December 2026 against 0.9.17. The library sync proposal is based on 0.10.12 and remains unimplemented. The direct-device notes reflect the 0.11.0 release and subsequent source changes.
 
 ## Summary
 
 Build controller support first and library sync second, and make both event-driven. When nothing has changed, recordbox should read no library data.
 
 - **Cloud sync** means syncing the recordbox library between one DJ's own computers through a folder that is already synced (Dropbox, Google Drive, OneDrive, Syncthing). Each computer appends small change files and reads the others'. The live database never leaves the computer. No recordbox server, no provider login, no AlphaTheta account.
-- **HID** already works for two devices on `main`. What is left is Rmx lamps, CDJ input and shared worker code.
+- **Direct controllers** include Rmx HID and X1 USB. Continuous Rmx lamp feedback and CDJ input remain open.
 - **Built-in and MIDI support** means closing the unsupported rows in factory maps. The three four-channel units are the gap: DDJ-1000 stands at 334 of 424 input rows and 281 of 376 output rows.
 - **Why event-driven:** Rekordbox 7.3.0's sync agent was measured reading 188 MB of its library every 32 seconds with nothing changed. That is the behaviour this design exists to avoid.
 
@@ -17,7 +17,7 @@ PRO DJ LINK and DVS are in scope. They keep their own plans, and they share stab
 
 | Area | State |
 | --- | --- |
-| Version | v0.10.12 was released on 12 December ([#188]). 0.11.0 follows it and combines six pull requests, this draft among them ([#216]). |
+| Version | v0.10.12 ([#188]) and v0.11.0 were released on 12 December. The latter includes this draft through [#216] and the [FX and reader fixes in #219](https://github.com/fantuz/recordbox/pull/219). |
 | HID and direct USB | `hidapi` 2.6.7 is an optional dependency. Device features exist: `rmx-hid`, `cdj-hid-probe`, and `x1-usb` on `nusb`. See [#149], [#195] and [#196]. |
 | MIDI coverage | The coverage table was regenerated for 0.9.20 ([#90]). 0.11.0 expands DDJ-FLX support ([#193]). DJM mixer profiles were added. |
 | Cloud sync | Nothing built. [#200] proposes a location audit that overlaps the audio part. |
@@ -203,7 +203,7 @@ No file content is read unless a new segment exists. The 600-second fallback mat
 
 Sync runs on a background thread with its own SQLite connection. Each segment is applied in one transaction. The interface is told through a channel and refreshes. This must not add to [#65], where library database work runs on the interface thread. recordbox takes a backup through `backup.rs` before the first remote apply and before any format upgrade.
 
-A sync apply is a second writer on `library.db`, and the app already has rules for that case. Interface writes wait 5 seconds and then fail ([#125]). 0.11.0 lets a finished analysis wait for a competing writer without blocking the interface ([#191]). Sync must keep each transaction short and yield to both.
+A sync apply is a second writer on `library.db`. In 0.11.0, ordinary interface writes could wait five seconds ([#125]), while analysis saves retried admission without blocking the interface ([#191]). The [current lock and retry rules](../ENGINEERING.md) give interface edits a shorter wait. Sync must keep each transaction short and yield to other writers.
 
 ### Audio files
 
@@ -282,7 +282,7 @@ The thread model today, from the header of `midi.rs`:
 An earlier draft proposed a `ControlSource` trait and a wider address key. The code on `main` made both unnecessary, so the proposal shrinks to two items.
 
 - **Share the worker lifecycle.** `rmx_hid.rs` and `x1_usb.rs` each implement request, open and retry, registration, cleanup and a probe. A third device is the time to extract that.
-- **Carry more than MIDI can.** A packet holds 7 bits per value and no device clock. A direct device with finer faders or its own jog clock needs a wider path.
+- **Keep the original reading.** The direct readers can pass an absolute position alongside a MIDI packet. A device with its own jog clock would still need a timestamp path.
 
 Neither item changes behaviour for existing devices. Existing device tests must pass unchanged.
 
@@ -321,11 +321,11 @@ The code is in [rmx_hid.rs](../../app/src/midi/rmx_hid.rs), [x1_usb.rs](../../ap
 
 Each device speaks the MIDI packets of its own built-in map, so it reuses the action map, routing and feedback unchanged.
 
-1. A worker thread per device opens the device. While the device is absent, it tries again every 3 seconds.
+1. A worker thread per device opens the device. Since 0.11.0, absent-device retries wait 3, 6, 12, 24 and 48 seconds, then 60 seconds between attempts ([#203]). Opening the device resets the delay.
 2. The first report is only a baseline. It cannot start playback or move a fader.
 3. Each later report is compared with the previous one.
 4. Each changed control becomes the MIDI packet of its row in the device's map.
-5. The packet enters the hub through `input_message_contained` and is looked up in that map.
+5. The hub looks up the packet in that map. For absolute controls, the current readers pass the original position alongside the packet. The Rmx provides 8 bits and the X1 provides 12 bits on changes that pass its noise filter. Both use [the shared reader lifecycle](../../app/src/midi/direct_reader.rs).
 
 Three details matter for cost and safety:
 
@@ -352,10 +352,9 @@ Three details matter for cost and safety:
 | CDJ input inside the app | [#149] | Capture fixtures per player and firmware first, as the issue plans |
 | CDJ display feedback | [#149] | After input, per model |
 | X1 driver switching on Windows | [#100] | As the issue plans |
-| Absent-device polling | [#203] | Back off, or wait for a device-arrival event. With direct mode on, an absent device is searched for every 3 seconds. |
-| Resolution | [#204] | Let a direct device send more than 7 bits. Today the Rmx's 8-bit faders and the X1's two-byte knob values are cut to 7. |
+| Resolution | [#204] | Check the Rmx pitch response and X1 knob stability on hardware. |
 | Jog timing | [#204], as a lower-priority point | Check before adding a device with its own clock. Today the Rmx stamps packets with host time. |
-| Shared worker code | [#206] | Extract the common lifecycle when a third device lands |
+| Shared worker code | [#206] | Reuse thread startup, retry, logging, registration and cleanup when adding another device. Device identity, flags, probes and report formats are still local. |
 | Turning direct mode on | [#205] | Offer it in Controller setup. Today it is a command-line switch. No setting exists in the code. |
 
 ### Per-platform notes
@@ -426,14 +425,14 @@ Controllers come first and sync last, in five phases and about nine pull request
 | Phase | Pull requests | What merges | How it is verified |
 | --- | --- | --- | --- |
 | 0. Baseline | 1 | Idle I/O script, recordbox's own baseline at rest, and the README roadmap sentence. The coverage table dates from 0.9.20 and needs only a refresh. | Script output recorded in the docs |
-| 1. Direct-device groundwork | 1 | Backoff for an absent device ([#203]), and a setting that turns direct mode on ([#205]). No new device. | Existing device tests unchanged |
+| 1. Direct-device groundwork | 1 | A setting that turns direct mode on ([#205]). No new device. | Check startup and reconnect with the setting on and off |
 | 2. Built-in and MIDI coverage | 1-2 | Unsupported rows grouped by function family, starting with the pad mode rows. [#193] already expands the DDJ-FLX presets in 0.11.0. | Coverage tool, before and after |
-| 3. HID and direct USB | 3 | First Rmx lamps ([#195]). Then CDJ-2000 input from captured fixtures ([#149]). Then the shared worker code ([#206]), extracted with that third device. | Device tests in CI, then a session on each device |
+| 3. HID and direct USB | 2 | First Rmx lamps ([#195]). Then CDJ-2000 input from captured fixtures ([#149]), reusing the shared worker code ([#206]). | Device tests in CI, then a session on each device |
 | 4. Sync | 3 | First schema, outbox triggers, clock and merge engine, with no file I/O. Then folder transport, snapshots, joining, background thread and a preferences panel. Then audio roots, cloud badge, Download action and placeholder guard. | Merge tests in CI, then two real computers |
 
 Two reasons set this order:
 
-- **The groundwork is small and removes an idle cost.** It ends the 3-second search for an absent device, so it can merge early.
+- **Controller setup can ship independently.** The reader already backs off when a controller is missing.
 - **Sync changes the schema and carries the data-loss risk.** It also touches [#65]. It gets the most testing and lands last.
 
 PRO DJ LINK and DVS keep their own plans and are not phases here. They share one piece with Phase 4: stable ids and snapshots.

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use super::{ports, wake, Device, Hub, MappingSource, MidiMap, UiEvent};
+use super::{direct_reader, ports, Device, Hub, MappingSource, MidiMap, Val};
 
 const INPUT_ID: &str = "recordbox:traktor-kontrol-x1-usb";
 const NAME: &str = "Traktor Kontrol X1";
@@ -202,6 +202,10 @@ impl Decoder {
     }
 
     fn update(&mut self, bytes: &[u8], mut emit: impl FnMut([u8; 3])) {
+        self.decode(bytes, |packet, _| emit(packet));
+    }
+
+    fn decode(&mut self, bytes: &[u8], mut emit: impl FnMut([u8; 3], Option<Val>)) {
         let Some(report) = bytes.get(..REPORT_SIZE) else { return };
         // A report that flags no section carries both.
         let flags = match report[0] & (DIGITAL | ANALOG) {
@@ -215,8 +219,9 @@ impl Decoder {
             // connects does not act on its own.
             match self.digital.replace(now) {
                 Some(before) => {
-                    self.buttons(&before, &now, &mut emit);
-                    self.encoders(&before, &now, &mut emit);
+                    let mut digital = |packet| emit(packet, None);
+                    self.buttons(&before, &now, &mut digital);
+                    self.encoders(&before, &now, &mut digital);
                 }
                 None => self.shift = pressed(&now, SHIFT),
             }
@@ -233,13 +238,17 @@ impl Decoder {
             }
             for (i, (&now, last)) in raw.iter().zip(sent.iter_mut()).enumerate() {
                 let value = (now >> 5) as u8;
-                // The 12-bit reading flickers by a few counts: a new value needs half a step
-                // of travel, except at both ends of the knob.
-                if value == (*last >> 5) as u8 || (now.abs_diff(*last) < 16 && value != 0 && value != 127) {
+                // Keep the noise gate, but don't strand a filter just above
+                // centre or off an endpoint within the same seven-bit bin.
+                let landmark = matches!(now, 0 | 2048 | 4095);
+                if now == *last || (!landmark && (value == (*last >> 5) as u8 || now.abs_diff(*last) < 16)) {
                     continue;
                 }
                 *last = now;
-                emit([NORMAL, KNOB + i as u8, value]);
+                // Preserve the actual sample once it passes the noise gate.
+                // The seven-bit packet is still used for lookup and the probe.
+                let position = Val::Abs { v: i32::from(now), lo: 0, mid: 2048, hi: 4095 };
+                emit([NORMAL, KNOB + i as u8, value], Some(position));
             }
         }
     }
@@ -562,32 +571,7 @@ pub(crate) fn probe() -> Result<()> {
 }
 
 pub(super) fn start(hub: &Arc<Hub>) {
-    let hub = Arc::downgrade(hub);
-    let result = std::thread::Builder::new().name("x1-usb".into()).spawn(move || {
-        crate::live_env::raise_control_priority();
-        let mut last_error = String::new();
-        let mut retry = super::reader_retry::Retry::default();
-        while hub.strong_count() != 0 {
-            match Usb::open().and_then(|usb| {
-                retry.connected();
-                run(&hub, usb)
-            }) {
-                Ok(()) => last_error.clear(),
-                Err(error) => {
-                    let detail = format!("{error:#}");
-                    if detail != last_error {
-                        eprintln!("X1 USB: {detail}");
-                        crate::applog::warn(format!("X1 USB: {detail}"));
-                        last_error = detail;
-                    }
-                }
-            }
-            std::thread::sleep(retry.delay());
-        }
-    });
-    if let Err(error) = result {
-        eprintln!("Could not start the X1 USB reader: {error}");
-    }
+    direct_reader::start(hub, "x1-usb", "X1 USB", Usb::open, run);
 }
 
 fn mapped_device() -> Result<Arc<Device>> {
@@ -631,15 +615,8 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
             return Err(anyhow::Error::new(error).context("Could not start the X1 lamp worker"));
         }
     };
-    if let Some(hub) = hub.upgrade() {
-        hub.devices.lock().push(device.clone());
-        hub.deliver_ui(
-            UiEvent::Ports { removed: Vec::new(), paused: hub.paused_input_names.lock().clone() },
-            wake::Priority::Urgent,
-        );
-    }
+    let registration = direct_reader::Registration::new(hub, &device, "X1 USB");
     eprintln!("X1 USB: connected · alternate setting {}", usb.alt);
-    crate::applog::info("X1 USB: connected");
     let mut lamp_cadence = LampCadence::default();
     let result = loop {
         let report = match usb.next_report(Duration::from_millis(10)) {
@@ -651,7 +628,9 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
             let t_ms = hub.born.elapsed().as_secs_f64() * 1000.0;
             let mode_epoch = hub.mode_epoch.load(Relaxed);
             let input_epoch = device.input_epoch.load(Relaxed);
-            decoder.update(&report, |packet| hub.input_message_contained(&device, packet, t_ms, mode_epoch, input_epoch));
+            decoder.decode(&report, |packet, position| {
+                hub.contained(&device, || hub.mapped_message(&device, packet, t_ms, mode_epoch, input_epoch, position));
+            });
         }
         drop(hub);
         if let Err(error) = usb.poll_lamp_write() {
@@ -673,14 +652,7 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
         device.out_cv.notify_all();
     }
     let _ = worker.join();
-    if let Some(hub) = hub.upgrade() {
-        hub.devices.lock().retain(|other| !Arc::ptr_eq(other, &device));
-        hub.release_device(&device);
-        hub.deliver_ui(
-            UiEvent::Ports { removed: vec![device.name.clone()], paused: hub.paused_input_names.lock().clone() },
-            wake::Priority::Urgent,
-        );
-    }
+    drop(registration);
     // Lamps off, if the X1 is still there.
     let mut dark = [0; 1 + LAMPS];
     dark[0] = DIMM_LEDS;
@@ -691,8 +663,6 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
     if usb.commands.pending() == 0 {
         let _ = usb.command(&dark);
     }
-    eprintln!("X1 USB: disconnected");
-    crate::applog::info("X1 USB: disconnected");
     result
 }
 
@@ -871,6 +841,26 @@ mod tests {
         assert_eq!(panel.send(), [[SHIFTED, 0x32, 3]]);
         panel.report[7] = 0x1b;
         assert_eq!(panel.send(), [[SHIFTED, 0x33, 1]]);
+    }
+
+    #[test]
+    fn knob_keeps_native_position_and_can_reach_centre_and_endpoints_without_chatter() {
+        let mut decoder = Decoder::new(&map());
+        let mut report = [0; REPORT_SIZE];
+        report[0] = ANALOG;
+        decoder.decode(&report, |_, _| panic!("baseline"));
+        let mut positions = Vec::new();
+        for raw in [100u16, 102, 2049, 2048, 2049, 2047, 2048, 4080, 4095, 4094, 15, 0, 1] {
+            report[8..10].copy_from_slice(&raw.to_be_bytes());
+            decoder.decode(&report, |packet, position| {
+                assert_eq!(packet, [NORMAL, KNOB, (raw >> 5) as u8]);
+                let Some(Val::Abs { v, lo: 0, mid: 2048, hi: 4095 }) = position else {
+                    panic!("missing native position");
+                };
+                positions.push(v);
+            });
+        }
+        assert_eq!(positions, [100, 2049, 2048, 4080, 4095, 15, 0]);
     }
 
     #[test]

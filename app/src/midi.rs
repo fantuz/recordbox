@@ -54,6 +54,8 @@ mod opus_tests;
 mod routing;
 #[cfg(any(feature = "rmx-hid", feature = "x1-usb", test))]
 mod reader_retry;
+#[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
+mod direct_reader;
 #[cfg(feature = "rmx-hid")]
 pub(crate) mod rmx_hid;
 #[cfg(feature = "x1-usb")]
@@ -1042,16 +1044,24 @@ pub enum UiEvent {
     Ports { removed: Vec<String>, paused: Vec<String> },
 }
 
-// A loop/jump press refers to the position the DJ was hearing when it was
-// made. Don't replay it after a long UI pause. Releases, continuous controls,
+// Sync, key, jump and loop edits refer to the decks the DJ was hearing when they
+// were made. Don't replay them after a long UI pause. Releases, absolute controls,
 // and controls already applied by the engine must still reach the UI.
 const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
 
 fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: impl FnOnce() -> Instant) -> Option<Instant> {
-    (!fast_done && matches!(value, Val::On(true, _)) && matches!(act,
-        Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
-        | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
-    )).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
+    let pending = match value {
+        Val::On(true, _) => matches!(act,
+            Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
+            | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
+            | Act::LoopResize(_) | Act::Stub(Stub::LoopMove(_)) | Act::Sync | Act::Master | Act::KeySync
+            | Act::KeyShift(_) | Act::KeyReset
+            | Act::Performance(performance::Action::Jump(_) | performance::Action::KeyPad(_))
+        ),
+        Val::Rel(delta) => delta != 0 && matches!(act, Act::LoopSize | Act::LoopMoveRot),
+        _ => false,
+    };
+    (!fast_done && pending).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
 }
 
 pub struct TransportOrigin {
@@ -2002,7 +2012,7 @@ impl Hub {
             device.in_conn.lock().take();
             self.release_device(&device);
             trace::record(|| format!("PORT [{}] input disconnected (id {})", device.name, device.input_id));
-            crate::applog::info(format!("MIDI input disconnected: {}", device.name));
+            crate::applog::try_info(format!("MIDI input disconnected: {}", device.name));
             removed.push(device.name.clone());
             changed = true;
         }
@@ -2054,7 +2064,7 @@ impl Hub {
         for dev in opened {
             let summary = dev.mapping_summary();
             eprintln!("### MIDI:open success [{}] {summary}", dev.name);
-            crate::applog::info(format!("MIDI input connected: {} · feedback {}", dev.name, if dev.has_output() { "open" } else { "unavailable" }));
+            crate::applog::try_info(format!("MIDI input connected: {} · feedback {}", dev.name, if dev.has_output() { "open" } else { "unavailable" }));
             trace::record(|| format!("PORT [{}] input connected (id {}); {summary}; feedback {}",
                 dev.name, dev.input_id, if dev.has_output() { "open" } else { "unavailable" }));
         }
@@ -2133,6 +2143,13 @@ impl Hub {
     }
 
     fn input_message(&self, dev: &Arc<Device>, msg: [u8; 3], t_ms: f64, mode_epoch: u64, device_epoch: u64) {
+        self.mapped_message(dev, msg, t_ms, mode_epoch, device_epoch, None);
+    }
+
+    // Direct readers use the fixed map for addressing but can supply a finer
+    // absolute position than fits in its MIDI data byte. Never create an event
+    // without a matching input, or reinterpret a relative control or button.
+    fn mapped_message(&self, dev: &Arc<Device>, msg: [u8; 3], t_ms: f64, mode_epoch: u64, device_epoch: u64, position: Option<Val>) {
         let mut route = self.routing.lock();
         // A physical press queued before a mode or Learn transition belongs to the old mapping.
         if !dev.alive.load(Relaxed) || self.mode_epoch.load(Relaxed) != mode_epoch || dev.input_epoch.load(Relaxed) != device_epoch {
@@ -2146,7 +2163,12 @@ impl Hub {
         }
         let (event, peer, rx3_transition) = {
             let mut map = dev.map.lock();
-            let event = map.handle(&msg, t_ms);
+            let mut event = map.handle(&msg, t_ms);
+            if let (Some(event), Some(position @ Val::Abs { .. })) = (&mut event, position) {
+                if matches!(event.val, Val::Abs { .. }) {
+                    event.val = position;
+                }
+            }
             dev.input_check.observe(event);
             trace::record(|| {
                 let [status, key, value] = msg;
@@ -5288,7 +5310,10 @@ mod tests {
     #[test]
     fn stale_deferred_transport_presses_expire_but_fast_actions_and_releases_do_not() {
         let at = Instant::now();
-        for act in [Act::AutoLoop, Act::LoopIn, Act::LoopOut, Act::Reloop, Act::BeatLoop(4.0), Act::BeatJumpPad(0)] {
+        for act in [Act::AutoLoop, Act::LoopIn, Act::LoopOut, Act::Reloop, Act::BeatLoop(4.0),
+            Act::BeatJumpPad(0), Act::Sync, Act::Master, Act::KeySync, Act::LoopResize(0.5), Act::Stub(Stub::LoopMove(1)),
+            Act::KeyShift(1), Act::KeyReset, Act::Performance(performance::Action::KeyPad(1)),
+            Act::Performance(performance::Action::Jump(-4))] {
             let press = Val::On(true, 127);
             let release = Val::On(false, 0);
             let deadline = deferred_transport_deadline(act, press, false, || at);
@@ -5299,6 +5324,21 @@ mod tests {
         }
         assert_eq!(deferred_transport_deadline(Act::Cue, Val::On(true, 127), false, || at), None);
         assert_eq!(deferred_transport_deadline(Act::Tempo, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
+    }
+
+    #[test]
+    fn stale_loop_encoder_turns_expire_without_affecting_other_rotaries() {
+        let at = Instant::now();
+        for act in [Act::LoopSize, Act::LoopMoveRot] {
+            for delta in [-1, 1] {
+                let turn = Val::Rel(delta);
+                let deadline = deferred_transport_deadline(act, turn, false, || at);
+                assert_eq!(deadline, Some(at + DEFERRED_TRANSPORT_MAX_AGE));
+                assert_eq!(deferred_transport_deadline(act, turn, true, || at), None);
+            }
+            assert_eq!(deferred_transport_deadline(act, Val::Rel(0), false, || at), None);
+        }
+        assert_eq!(deferred_transport_deadline(Act::Browse, Val::Rel(1), false, || at), None);
     }
 
     #[test]

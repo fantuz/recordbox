@@ -42,6 +42,8 @@ To qualify the original Rmx lamp endpoint explicitly, close other DJ application
 
 Launch recordbox with `--rmx-hid` and select PERFORMANCE. Move a control to establish the first input snapshot. The launch option chooses direct input for one original Rmx and skips recognized Rmx MIDI ports for the session. Close any external MIDI bridge for the Rmx during the test. If you want to switch back to the vendor MIDI port, relaunch without `--rmx-hid`.
 
+If the Rmx is absent, retries start after three seconds and back off to once a minute. Check the [app log](../../README.md#app-log) for connection changes and reader errors. Direct HID keeps the 8-bit pitch and mixer positions alongside the 7-bit mapping packets. Both middle pitch counts are neutral. The vendor MIDI input still uses its original scale. The finer controls have been checked with synthetic reports and still need a physical test.
+
 Both profiles cover two-deck transport, browsing, loading, jog bends, pitch and mixer controls. **Stop** halts the deck at the current playhead and preserves its cue. Keypad buttons **1–6** are Loop In, Pitch Bend Down, Reloop/Exit, Loop Out, Pitch Bend Up and a four-beat loop. Direct HID uses a fixed input mapping. Choose MIDI when you need MIDI Learn or LED feedback.
 
 On Linux, the user session needs access to the matching `hidraw` device. If the probe reports a permissions error, a local udev rule scoped to the original Rmx grants access to the active seat. Place it in `/etc/udev/rules.d/70-recordbox-rmx.rules` and reconnect the controller after the rule is loaded.
