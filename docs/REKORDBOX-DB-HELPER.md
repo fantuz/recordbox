@@ -33,11 +33,11 @@ The helper checks the working copy before replacing the live file.
 4. Optimize the copy and run `integrity_check` and `cipher_integrity_check`. Check that the content digest, encryption settings, salt and journal mode are unchanged. The digest covers user tables and schema, plus planner statistics tables for `vacuum`.
 5. Verify the backup's hash and save it as `master.db.before-optimize-<UTC time>` without overwriting any existing backup.
 6. Check once more that `master.db` is byte-identical to the original and that no library process or sidecar is present.
-7. Swap the optimized copy in by renaming it, and verify its hash. If that check fails, the backup is copied back.
+7. Rename the optimized copy into place and verify its hash. A mismatch could mean that another program has already changed the file. The helper stops and reports the path to the backup. Keep both files until you know which changes to preserve.
 
 `--dry-run` stops after step 4 and discards the temporary copy.
 
-To undo, close rekordbox, preserve a copy of your current library and run `rekordbox-db-helper restore "/path/to/master.db" --from "/path/to/backup"`. The helper refuses if either file has a WAL, SHM or journal sidecar. Restoring loses any edits made after the backup.
+To undo, close rekordbox, preserve a copy of your current library and run `rekordbox-db-helper restore "/path/to/master.db" --from "/path/to/backup"`. The helper checks the staged backup for the rekordbox track table, database integrity and encryption integrity. It refuses if either file has a WAL, SHM or journal sidecar or changes during staging. Check that you chose the right library. Restoring loses any edits made after the backup.
 
 ## Measured effect
 
@@ -109,7 +109,7 @@ SQLite has no external query log, and rekordbox's SQL can't be captured from out
 3. Save the trace as CSV (*File > Save*, CSV format).
 4. With rekordbox closed, copy `master.db`, then run `rekordbox-db-helper pagemap --trace trace.csv copy-of-master.db`.
 
-`pagemap` attributes successful main-file reads to tables and indexes using SQLite's `dbstat`. WAL reads and unknown pages are counted separately. A page trace alone cannot identify the SQL or prove which query plan changed.
+`pagemap` attributes main-file reads to tables and indexes using SQLite's `dbstat`. Include the `Result` column to discard unsuccessful reads automatically. If that column is missing, filter the trace to successful reads before export. WAL reads and unknown pages are counted separately. A page trace alone cannot identify the SQL or prove which query plan changed.
 
 The #197 study used Windows Performance Recorder with File I/O tracing. For a repeat test, compare matched library copies on one machine. Record startup reads and the time and page count of several idle sync passes. Repeat with sync paused. Map each trace against its own database revision. Convert the file events to CSV with `Operation` (`ReadFile`), `Path` and `Detail` (for example `"Offset: 0, Length: 4096"`) before calling `pagemap`. Raw ETL files cannot be read directly. Share only aggregate figures.
 

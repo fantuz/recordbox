@@ -30,15 +30,16 @@ fn fail<T>(msg: impl Into<String>) -> Result<T> {
 /// A `file:` URI for `path`, so SQLite options such as `immutable=1` can be passed.
 pub fn file_uri(path: &Path, query: &str) -> Result<String> {
     let abs = fs::canonicalize(path)?;
-    let mut s = abs.to_string_lossy().replace('\\', "/");
-    if let Some(rest) = s.strip_prefix("//?/") {
-        s = rest.to_string();
-    }
+    let path = abs.to_str().ok_or("database path is not valid UTF-8")?;
+    #[cfg(windows)]
+    let normalized = path.replace('\\', "/");
+    #[cfg(windows)]
+    let path = normalized.strip_prefix("//?/").unwrap_or(&normalized);
     let mut out = String::from("file:");
-    if s.as_bytes().get(1) == Some(&b':') {
+    if path.as_bytes().get(1) == Some(&b':') {
         out.push('/');
     }
-    for b in s.bytes() {
+    for b in path.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
             out.push(b as char);
         } else {
@@ -81,12 +82,12 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// `-wal`, `-shm` and `-journal` files that exist next to `path`.
+/// Sidecars that exist or whose absence could not be verified.
 pub fn sidecars(path: &Path) -> Vec<PathBuf> {
     ["-wal", "-shm", "-journal"]
         .iter()
         .map(|s| sidecar(path, s))
-        .filter(|p| p.exists())
+        .filter(|p| p.try_exists().unwrap_or(true))
         .collect()
 }
 
@@ -485,7 +486,7 @@ pub struct OptimizeReport {
 }
 
 /// Names of running programs that may hold the library open (this helper excluded).
-pub fn library_programs_running() -> Vec<String> {
+pub fn library_programs_running() -> Result<Vec<String>> {
     let me = std::process::id().to_string();
     let out = if cfg!(windows) {
         Command::new("tasklist")
@@ -494,7 +495,10 @@ pub fn library_programs_running() -> Vec<String> {
     } else {
         Command::new("ps").args(["-A", "-o", "pid=,comm="]).output()
     };
-    let Ok(out) = out else { return vec![] };
+    let out = out?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return fail("could not check whether rekordbox is running");
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut found: Vec<String> = text
         .lines()
@@ -515,12 +519,12 @@ pub fn library_programs_running() -> Vec<String> {
         .collect();
     found.sort();
     found.dedup();
-    found
+    Ok(found)
 }
 
 fn guard(live: &Path, opts: &Options) -> Result<()> {
     if !opts.skip_process_check {
-        let running = library_programs_running();
+        let running = library_programs_running()?;
         if !running.is_empty() {
             return fail(format!(
                 "close these first (rekordboxAgent too, from the tray): {}",
@@ -531,10 +535,18 @@ fn guard(live: &Path, opts: &Options) -> Result<()> {
     let side = sidecars(live);
     if !side.is_empty() {
         return fail(format!(
-            "{} exists: rekordbox has not finished writing. Open and close rekordbox once, then try again.",
+            "{} exists or cannot be checked. Close rekordbox and check file permissions before retrying.",
             side[0].display()
         ));
     }
+    Ok(())
+}
+
+// SQLite's integrity checks alone can accept an empty file or an unrelated
+// database. Check for the track table and its key columns even in an empty library.
+fn require_library(c: &Connection) -> Result<()> {
+    c.prepare("SELECT ID, FolderPath FROM main.djmdContent LIMIT 0")
+        .map_err(|_| "expected a rekordbox master.db with a djmdContent track table")?;
     Ok(())
 }
 
@@ -595,6 +607,7 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
     // Original content and settings, read from the untouched copy before changing it.
     let (digest, cipher, salt_before) = {
         let c = open_immutable(&work)?;
+        require_library(&c)?;
         let pre = checks(&c, false)?;
         if !pre.ok() {
             return fail(format!(
@@ -669,9 +682,13 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
     }
     guard(live, opts)?;
     fs::rename(&work, live)?;
-    if sha256_file(live)? != after_sha256 {
-        fs::copy(&backup, live)?;
-        return fail("the swapped file did not verify; the original was put back");
+    if sha256_file(live).as_ref().ok() != Some(&after_sha256) {
+        // A different writer may already have changed the file. Never
+        // truncate that version by copying the original back over it.
+        return fail(format!(
+            "could not verify master.db after replacement. Preserve both files for review. Original backup: {}",
+            backup.display()
+        ));
     }
     Ok(OptimizeReport {
         before_sha256,
@@ -689,23 +706,28 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
 /// Puts `backup` back in place of `live`.
 pub fn restore(live: &Path, backup: &Path, opts: &Options) -> Result<String> {
     guard(live, opts)?;
+    let live_hash = || -> Result<_> { live.try_exists()?.then(|| sha256_file(live)).transpose() };
+    let before = live_hash()?;
     if !sidecars(backup).is_empty() {
         return fail("the backup must be a standalone file without sidecars");
     }
     let sha = sha256_file(backup)?;
-    {
-        let c = open_immutable(backup)?;
-        let ck = checks(&c, false)?;
-        if !ck.ok() {
-            return fail(format!("the backup fails quick_check: {:?}", ck.integrity));
-        }
-    }
     let dir = live.parent().ok_or("master.db has no parent folder")?;
     let scratch = tempfile::tempdir_in(dir)?;
     let staged = scratch.path().join("restore");
     fs::copy(backup, &staged)?;
     if sha256_file(&staged)? != sha {
         return fail("the staged copy of the backup does not match it");
+    }
+    {
+        let c = open_immutable(&staged)?;
+        require_library(&c)?;
+        if !checks(&c, true)?.ok() {
+            return fail("the staged backup failed database or encryption integrity checks");
+        }
+    }
+    if sha256_file(backup)? != sha || !sidecars(backup).is_empty() || live_hash()? != before {
+        return fail("the backup or library changed during restore, nothing was replaced");
     }
     guard(live, opts)?;
     fs::rename(&staged, live)?;

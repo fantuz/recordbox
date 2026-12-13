@@ -338,6 +338,25 @@ fn snapshot_folds_committed_wal_data_and_refuses_stale_sidecars() {
 }
 
 #[test]
+fn restore_rejects_empty_and_unrelated_databases_without_touching_the_library() {
+    let (tmp, db, _) = setup();
+    let original = h::sha256_file(&db).unwrap();
+    let backup = tmp.path().join("wrong.db");
+    fs::write(&backup, []).unwrap();
+    assert!(h::restore(&db, &backup, &opts()).is_err());
+    assert_eq!(h::sha256_file(&db).unwrap(), original);
+    {
+        let c = h::open_rw(&backup).unwrap();
+        c.execute_batch("CREATE TABLE unrelated (ID INTEGER)")
+            .unwrap();
+        assert!(h::checks(&c, true).unwrap().ok());
+    }
+    assert!(h::restore(&db, &backup, &opts()).is_err());
+    assert!(h::optimize(&backup, &opts()).is_err());
+    assert_eq!(h::sha256_file(&db).unwrap(), original);
+}
+
+#[test]
 fn restore_refuses_over_a_write_ahead_log_with_data() {
     let (_tmp, db, _) = setup();
     let r = h::optimize(&db, &opts()).unwrap();
