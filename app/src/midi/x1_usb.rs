@@ -864,6 +864,23 @@ mod tests {
     }
 
     #[test]
+    fn native_x1_knob_position_reaches_the_mapped_color_fx_action() {
+        let (hub, events) = Hub::new(Default::default(), Default::default(), true);
+        hub.routing.lock().performance = true;
+        let device = mapped_device().unwrap();
+        let mut panel = Panel::new(&map());
+        panel.report[16..18].copy_from_slice(&100u16.to_be_bytes());
+        panel.decoder.decode(&panel.report, |packet, native| {
+            hub.mapped_message(&device, packet, 0., 0, 0, native);
+        });
+        let Ok(crate::midi::UiEvent::Control { tag, val, .. }) = events.try_recv() else {
+            panic!("the X1 knob did not reach the mixer");
+        };
+        assert_eq!(tag, crate::midi::registry().tag("CFXParameterCH1"));
+        assert!(matches!(val, Val::Abs { v: 100, lo: 0, mid: 2048, hi: 4095 }));
+    }
+
+    #[test]
     fn knobs_send_seven_bits_without_flicker() {
         let map = map();
         let mut panel = Panel::new(&map);

@@ -690,6 +690,16 @@ pub struct PlayState {
 pub const DEFAULT_VOLUME: f32 = 0.9;
 
 impl PlayState {
+    /// Normalize before either the main mix or a drum swap can use a gain.
+    pub(crate) fn stem_levels(&self) -> [f32; 4] {
+        std::array::from_fn(|i| {
+            let gain = self.stem_iso[i];
+            if !self.stem_on[i] { 0.0 }
+            else if gain.is_finite() { gain.clamp(0.0, 10.0) }
+            else { 1.0 }
+        })
+    }
+
     /// Retire any buffered FX audio when a track is removed from this deck.
     pub(crate) fn reset_live_pitch(&mut self) {
         self.dsp.live_pitch.reset();
@@ -3023,13 +3033,11 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     // while one of them is muted or off unity; until then the original plays untouched.
     // A non-finite target would poison the ramp itself, keeping the whole deck
     // silent even after the next valid controller value.
-    let stem_iso = s.stem_iso.map(|v| if v.is_finite() { v.clamp(0.0, 10.0) } else { 1.0 });
-    let use_parts = (stems.is_some() || preview_here) && (0..4).any(|i| !s.stem_on[i] || stem_iso[i] != 1.0);
+    let levels = s.stem_levels();
+    let use_parts = (stems.is_some() || preview_here) && levels != [1.0; 4];
     let mut stem_target = [if use_parts { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0, 0.0];
     if use_parts {
-        for i in 0..4 {
-            stem_target[1 + i] = if s.stem_on[i] { stem_iso[i] } else { 0.0 };
-        }
+        stem_target[1..].copy_from_slice(&levels);
     }
     if stems.is_none() && !preview_here {
         s.dsp.stem_g = [1.0, 0.0, 0.0, 0.0, 0.0];
@@ -3210,12 +3218,6 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     }
     // Groove Circuit: this deck's DRUM SWAP slots (and its drums under DRUM RELEASE FX).
     let gc = crate::groove::deck_block(route.index, s, &audio, speed, &mut stem_target, out.len() / channels.max(1), rate, route.wait);
-    if gc.is_some() {
-        // DRUM SWAP can replace the targets after the normal stem mix decision.
-        for (target, iso) in stem_target[1..].iter_mut().zip(stem_iso) {
-            if !target.is_finite() { *target = iso; }
-        }
-    }
     let counted = !searching && matches!(jog, Jog::Speed(_)) && s.dk.jog_left.is_some();
     for (fi, f) in out.chunks_mut(channels).enumerate() {
         let d = &mut s.dsp;

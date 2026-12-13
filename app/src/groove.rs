@@ -832,6 +832,7 @@ pub fn deck_block(deck: usize, s: &crate::audio::PlayState, audio: &Decoded, spe
         let edge = f64::from(crate::stems::htdemucs::SAMPLE_RATE) * f64::from(RFX_SMOOTH_SECS);
         (ready > 2 && (ready == live.len() || last + edge + 2.0 < ready as f64)).then_some(DrumSource::Published(live, ready))
     });
+    let levels = s.stem_levels();
     let d = DeckIn {
         playing: s.playing && s.search == 0.0,
         pos: s.pos,
@@ -839,16 +840,14 @@ pub fn deck_block(deck: usize, s: &crate::audio::PlayState, audio: &Decoded, spe
         step,
         grid: s.grid.as_deref().map(|v| v.as_slice()),
         stems,
-        drums_gain: if s.stem_on[0] { s.stem_iso[0].clamp(0.0, 10.0) } else { 0.0 },
+        drums_gain: levels[0],
     };
     let some = e.render(&d, n, rate);
     if e.cut && stems.is_some() {
         // The other parts as the deck has them, without the drums.
         stem_target[0] = 0.0;
         stem_target[1] = 0.0;
-        for i in 1..4 {
-            stem_target[1 + i] = if s.stem_on[i] { s.stem_iso[i].clamp(0.0, 10.0) } else { 0.0 };
-        }
+        stem_target[2..].copy_from_slice(&levels[1..]);
     }
     if some { Some(Block { g }) } else { None }
 }
@@ -2217,6 +2216,16 @@ mod tests {
         assert!(e.any_sounding(), "still playing after the deck started");
         run(&mut e, &g, &mut pos, 1.0, 2048, false);
         assert!(!e.any_played(), "stopped when the deck left PLAY");
+    }
+
+    #[test]
+    fn drum_swap_keeps_invalid_levels_neutral_and_respects_mutes() {
+        let mut state = crate::audio::PlayState::default();
+        state.stem_on = [true, true, true, false];
+        state.stem_iso = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+        assert_eq!(state.stem_levels(), [1.0, 1.0, 1.0, 0.0]);
+        state.stem_iso = [f32::INFINITY, 0.75, 12.0, 0.5];
+        assert_eq!(state.stem_levels(), [1.0, 0.75, 10.0, 0.0]);
     }
 
     #[test]
