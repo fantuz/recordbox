@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>recordbox · fantuz</title>
+<meta name="description" content="From a folder of music to a rehearsed set. Organise tracks, prepare cues and take playlists to compatible players with this independent desktop app.">
+<style>
+:root{--ink:#1c1c1b;--paper:#f7f6f0;--line:#cac9c3;--sub:#50514d;--accent:#b5a6ff}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font:16px 'Helvetica Neue',Arial,sans-serif;margin:0}
+header,main,footer{width:min(90%,1240px);margin:auto}
+header,footer,.brand,.links{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{height:81px;border-bottom:1px solid;font-size:15px;font-weight:bold;letter-spacing:-.4px}
+.brand b{font-size:25px;letter-spacing:-1.5px}
+.brand span{font-weight:400;color:var(--sub)}
+a{color:inherit;text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+:focus-visible{outline:3px solid #3347dd;outline-offset:4px}
+.hero{display:grid;grid-template-columns:1fr 1.1fr;align-items:center;gap:5%;padding:clamp(44px,5vw,80px) 0}
+.hero svg{display:block;border-radius:11px;width:100%;height:auto}
+.tag,small{font:600 12px/1.5 Consolas,'Courier New',monospace;letter-spacing:.065em;text-transform:uppercase}
+.tag:before{content:'';display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent);margin-right:9px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(55px,7.2vw,100px);letter-spacing:-.068em;line-height:1.04;margin:14px 0 18px}
+h1 span{color:#7250e5}
+p{font-size:17px;line-height:1.55;letter-spacing:-.18px;color:var(--sub);max-width:66ch}
+.hero p{max-width:45ch;font-size:clamp(17px,1.55vw,21px);line-height:1.4;letter-spacing:-.4px}
+.cta{display:inline-block;background:var(--ink);color:var(--paper);padding:15px 23px;border-radius:32px;font-weight:600;font-size:15px;margin-top:26px}
+.cta:hover,.links a:hover{background:var(--accent);color:var(--ink);text-decoration:none}
+.journal,.end{border-top:1px solid var(--ink);display:grid;grid-template-columns:30% 1fr;gap:8%;padding:45px 0}
+h2{font-size:clamp(32px,3.4vw,48px);letter-spacing:-.056em;line-height:1.02}
+aside p{margin-top:20px;font-size:16px;max-width:33ch}
+article+article{border-top:1px solid var(--line);margin-top:32px;padding-top:32px}
+small{display:inline-block;padding:4px 9px;background:var(--accent);border-radius:4px}
+h3{font-size:clamp(24px,2.25vw,32px);letter-spacing:-.046em;line-height:1.12;margin:16px 0 10px}
+code{font: .92em Consolas,monospace;overflow-wrap:anywhere;color:var(--ink);background:#eae9e2;padding:1px 4px;border-radius:3px}article a{font-size:15px;display:inline-block;font-weight:600;margin-top:15px;letter-spacing:-.2px}
+.links{justify-content:start;gap:8px;margin-top:18px}
+.links a{font-size:14px;padding:12px 16px;border:1px solid var(--line);border-radius:30px}
+footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);font-size:14px}
+@media(max-width:860px){.hero{grid-template-columns:1fr;gap:30px}.hero p{max-width:55ch}h1{font-size:clamp(42px,10vw,78px)}.journal,.end{grid-template-columns:1fr;gap:25px;padding:32px 0}aside p{max-width:60ch;margin-top:12px}header{height:65px;font-size:14px}.brand{gap:7px}.brand b{font-size:21px}.hero{padding:36px 0}p{font-size:16px}.cta{margin-top:20px}}
+@media(max-width:390px){.brand span{font-size:12px}header{gap:6px;font-size:13px}.tag{letter-spacing:0}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="../"><b>← fantuz</b> <span>/ &nbsp; Browser Studio</span></a><a href="https://github.com/fantuz/recordbox">GitHub ↗</a></header>
+<main>
+<section class="hero">
+<div><div class="tag">DJ preparation guide</div>
+<h1>recordbox<span>.</span></h1>
+<p>From a folder of music to a rehearsed set. Organise tracks, prepare cues and take playlists to compatible players with this independent desktop app.</p>
+<a class="cta" href="https://github.com/fantuz/recordbox/releases/latest">Get recordbox &nbsp; ↗</a></div>
+<svg aria-hidden="true" viewBox="0 0 480 270"><rect x="0" y="0" width="480" height="270" fill="#9a87fe" rx="0"/><g transform="rotate(-7 240 135)"><rect x="25" y="22" width="438" height="238" fill="#6150b9" rx="15"/><rect x="20" y="15" width="438" height="238" fill="#1c1c20" rx="15"/><g transform="translate(115 132)">
+<circle cx="0" cy="0" r="68" fill="#fffced"/><circle cx="0" cy="0" r="61" fill="#1c1c20"/>
+<circle r="56" fill="none" stroke="#fffced" stroke-dasharray="2 4" stroke-width="4"/>
+<circle cx="0" cy="0" r="49" fill="#34343a"/><circle cx="0" cy="0" r="28" fill="#1c1c20"/><circle cx="0" cy="0" r="18" fill="#cafa72"/><circle cx="0" cy="0" r="4" fill="#1c1c20"/>
+<path d="M0 -45V-30" transform="rotate(38)" stroke="#cafa72" stroke-width="4"/>
+<rect x="-62" y="78" width="28" height="18" fill="#cafa72" rx="3"/><rect x="-29" y="78" width="28" height="18" fill="#fffced" rx="3"/><rect x="4" y="78" width="28" height="18" fill="#fffced" rx="3"/><rect x="37" y="78" width="28" height="18" fill="#cafa72" rx="3"/>
+<rect x="-64" y="-93.5" width="3" height="11" fill="#cafa72" rx="0"/><rect x="-59" y="-96.5" width="3" height="17" fill="#cafa72" rx="0"/><rect x="-54" y="-99" width="3" height="22" fill="#cafa72" rx="0"/><rect x="-49" y="-100" width="3" height="24" fill="#cafa72" rx="0"/><rect x="-44" y="-99" width="3" height="22" fill="#cafa72" rx="0"/><rect x="-39" y="-96.5" width="3" height="17" fill="#cafa72" rx="0"/><rect x="-34" y="-92" width="3" height="8" fill="#cafa72" rx="0"/><rect x="-29" y="-93.5" width="3" height="11" fill="#cafa72" rx="0"/><rect x="-24" y="-96.5" width="3" height="17" fill="#cafa72" rx="0"/><rect x="-19" y="-99" width="3" height="22" fill="#cafa72" rx="0"/><rect x="-14" y="-100" width="3" height="24" fill="#cafa72" rx="0"/><rect x="-9" y="-99" width="3" height="22" fill="#cafa72" rx="0"/><rect x="-4" y="-96" width="3" height="16" fill="#cafa72" rx="0"/><rect x="1" y="-92" width="3" height="8" fill="#cafa72" rx="0"/><rect x="6" y="-93.5" width="3" height="11" fill="#cafa72" rx="0"/><rect x="11" y="-96.5" width="3" height="17" fill="#cafa72" rx="0"/><rect x="16" y="-99" width="3" height="22" fill="#cafa72" rx="0"/><rect x="21" y="-100" width="3" height="24" fill="#cafa72" rx="0"/><rect x="26" y="-99" width="3" height="22" fill="#cafa72" rx="0"/><rect x="31" y="-96" width="3" height="16" fill="#cafa72" rx="0"/><rect x="36" y="-92" width="3" height="8" fill="#cafa72" rx="0"/><rect x="41" y="-93.5" width="3" height="11" fill="#cafa72" rx="0"/><rect x="46" y="-97" width="3" height="18" fill="#cafa72" rx="0"/><rect x="51" y="-99" width="3" height="22" fill="#cafa72" rx="0"/><rect x="56" y="-100" width="3" height="24" fill="#cafa72" rx="0"/><rect x="61" y="-99" width="3" height="22" fill="#cafa72" rx="0"/>
+</g><g transform="translate(363 132)">
+<circle cx="0" cy="0" r="68" fill="#fffced"/><circle cx="0" cy="0" r="61" fill="#1c1c20"/>
+<circle r="56" fill="none" stroke="#fffced" stroke-dasharray="2 4" stroke-width="4"/>
+<circle cx="0" cy="0" r="49" fill="#34343a"/><circle cx="0" cy="0" r="28" fill="#1c1c20"/><circle cx="0" cy="0" r="18" fill="#fe80ac"/><circle cx="0" cy="0" r="4" fill="#1c1c20"/>
+<path d="M0 -45V-30" transform="rotate(-17)" stroke="#fe80ac" stroke-width="4"/>
+<rect x="-62" y="78" width="28" height="18" fill="#fe80ac" rx="3"/><rect x="-29" y="78" width="28" height="18" fill="#fffced" rx="3"/><rect x="4" y="78" width="28" height="18" fill="#fffced" rx="3"/><rect x="37" y="78" width="28" height="18" fill="#fe80ac" rx="3"/>
+<rect x="-64" y="-92" width="3" height="8" fill="#fe80ac" rx="0"/><rect x="-59" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="-54" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="-49" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-44" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-39" y="-98" width="3" height="20" fill="#fe80ac" rx="0"/><rect x="-34" y="-94" width="3" height="12" fill="#fe80ac" rx="0"/><rect x="-29" y="-92" width="3" height="8" fill="#fe80ac" rx="0"/><rect x="-24" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="-19" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="-14" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-9" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-4" y="-97.5" width="3" height="19" fill="#fe80ac" rx="0"/><rect x="1" y="-94" width="3" height="12" fill="#fe80ac" rx="0"/><rect x="6" y="-92" width="3" height="8" fill="#fe80ac" rx="0"/><rect x="11" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="16" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="21" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="26" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="31" y="-97.5" width="3" height="19" fill="#fe80ac" rx="0"/><rect x="36" y="-94" width="3" height="12" fill="#fe80ac" rx="0"/><rect x="41" y="-92.5" width="3" height="9" fill="#fe80ac" rx="0"/><rect x="46" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="51" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="56" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="61" y="-99.5" width="3" height="23" fill="#fe80ac" rx="0"/>
+</g><circle cx="214" cy="53" r="13" fill="#505056"/><circle cx="214" cy="52" r="12" fill="#303035"/><path d="M214 41v8" transform="rotate(40 214 52)" stroke="#fffced" stroke-width="3"/><circle cx="214" cy="87" r="13" fill="#505056"/><circle cx="214" cy="86" r="12" fill="#303035"/><path d="M214 75v8" transform="rotate(10 214 86)" stroke="#fffced" stroke-width="3"/><circle cx="214" cy="121" r="13" fill="#505056"/><circle cx="214" cy="120" r="12" fill="#303035"/><path d="M214 109v8" transform="rotate(-20 214 120)" stroke="#fffced" stroke-width="3"/><rect x="212" y="144" width="4" height="53" fill="#fffced" rx="0"/><rect x="201" y="155" width="26" height="11" fill="#cafa72" rx="2"/><circle cx="263" cy="53" r="13" fill="#505056"/><circle cx="263" cy="52" r="12" fill="#303035"/><path d="M263 41v8" transform="rotate(-10 263 52)" stroke="#fffced" stroke-width="3"/><circle cx="263" cy="87" r="13" fill="#505056"/><circle cx="263" cy="86" r="12" fill="#303035"/><path d="M263 75v8" transform="rotate(-40 263 86)" stroke="#fffced" stroke-width="3"/><circle cx="263" cy="121" r="13" fill="#505056"/><circle cx="263" cy="120" r="12" fill="#303035"/><path d="M263 109v8" transform="rotate(-70 263 120)" stroke="#fffced" stroke-width="3"/><rect x="261" y="144" width="4" height="53" fill="#fffced" rx="0"/><rect x="250" y="171" width="26" height="11" fill="#fe80ac" rx="2"/><rect x="204" y="218" width="70" height="4" fill="#fffced" rx="0"/><rect x="219" y="207" width="12" height="25" fill="#fffced" rx="2"/></g>
+<filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="3" stitchTiles="stitch"/></filter><rect width="480" height="270" opacity=".17" filter="url(#grain)" style="mix-blend-mode:multiply"/></svg>
+</section>
+<section class="journal">
+<aside><h2>Prepare a set</h2><p>This guide covers the fantuz fork of Adam Sardo’s recordbox. It runs on macOS, Windows and Linux. Keep your audio files available locally.</p></aside>
+<div>
+<article>
+<small>01 / Collect</small><h3>Start with a playlist</h3>
+<p>Import local music, an M3U playlist or a rekordbox XML collection. Use Watch Folders to pick up new files. Trying out tag edits? Check the Write Tag Edits to Files setting first. It determines whether edits also reach your audio files.</p>
+<a href="https://github.com/fantuz/recordbox/blob/main/docs/COLLECTION-CLEANUP.md">Collection cleanup ↗</a>
+</article>
+<article>
+<small>02 / Prepare</small><h3>Find the next track</h3>
+<p>In Export, analyse the tempo, musical key and waveform. Check the first strong beat, correct the grid and set a cue for the mix. Try <code>bpm:120-128 key:~8A -genre:house</code> in search to combine a tempo range, compatible keys and a genre exclusion.</p>
+<a href="https://github.com/fantuz/recordbox/blob/main/README.md#prepare-and-play">Preparation controls ↗</a>
+</article>
+<article>
+<small>03 / Rehearse</small><h3>Listen to the transition</h3>
+<p>Load two tracks in Dual Player and rehearse the changeover. If a vocal overlaps the next track, try the STEMS controls to hear which parts compete. Separation runs locally, one track at a time. Performance depends on the package and hardware.</p>
+<a href="https://github.com/fantuz/recordbox/blob/main/docs/PLAYBACK-PERFORMANCE.md">Playback and performance ↗</a>
+</article>
+<article>
+<small>04 / Export</small><h3>Check the USB drive</h3>
+<p>Choose Device Sync Manager to write a classic Device Library. After export, use Check USB export integrity to inspect references before ejecting the drive. On a drive with both catalogues, recordbox updates the classic library. OneLibrary support here is for inspection.</p>
+<a href="https://github.com/fantuz/recordbox/blob/main/docs/USB-COMPATIBILITY.md">USB compatibility ↗</a>
+</article>
+</div></section>
+<section class="end"><h2>Choose your tools</h2><div><p>Use recordbox on the desktop for preparation and playback. Library Explorer reads a collection XML in the browser. Beatgrid Studio lets you hear and adjust a track’s beat markers. This project is independent of AlphaTheta and Pioneer DJ.</p>
+<div class="links"><a href="https://github.com/fantuz/recordbox/blob/main/docs/BUILD-AND-PACKAGING.md">Installation ↗</a>
+<a href="https://github.com/fantuz/recordbox/blob/main/docs/LIBRARY-SYNC.md">Library sync ↗</a>
+<a href="https://github.com/adamsardo/recordbox">Original project ↗</a>
+<a href="../rekordbox-migration-helper/">Library Explorer ↗</a>
+<a href="../rekordbox-beatgrid-reconstruction/">Beatgrid Studio ↗</a></div>
+</div></section>
+</main>
+<footer><a href="../">← Browser Studio</a><a href="https://github.com/fantuz/recordbox">fantuz / recordbox ↗</a></footer>
+</body></html>
