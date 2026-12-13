@@ -476,9 +476,9 @@ impl<'a> UbaRefine<'a> {
     }
 
     /// `UnitBeatAdjust::analyze(bpm, list)` (0x10113af38).
-    pub fn analyze(&mut self, bpm: &mut f32, list: &mut Vec<BeatInfo>) {
-        if !(*bpm > 0.0) || list.is_empty() {
-            return;
+    pub fn analyze(&mut self, bpm: &mut f32, list: &mut Vec<BeatInfo>) -> Option<()> {
+        if !bpm.is_finite() || *bpm <= 0.0 || list.is_empty() {
+            return None;
         }
         let n = list.len() as i32;
         self.count = n;
@@ -489,8 +489,9 @@ impl<'a> UbaRefine<'a> {
             let d1 = (list[0].pos as f64).mul_add(-0.25, lim as f64);
             beats = (((*bpm as f64) * f64::from_bits(0x3f91111111111111)) * d1 / sr4 as f64) as i32;
         }
-        self.bpm_adjust(bpm, list, beats);
+        self.bpm_adjust(bpm, list, beats)?;
         self.beat_position_adjust(list);
+        Some(())
     }
 
     /// `createBeatData(bpm, start)` (0x10113c9d8): beat positions (quarter rate) from `start`.
@@ -598,7 +599,9 @@ impl<'a> UbaRefine<'a> {
     /// `getPeakBpm(bpm, steps, start, beats, &bpm_out, &peak_out, &idx_out, &more)` (0x10113c028).
     #[allow(clippy::too_many_arguments)]
     fn get_peak_bpm(&mut self, bpm0: f64, a2: i32, start: i32, beats: i32, out_bpm: &mut f64, out_peak: &mut f64, out_idx: &mut i32, more: &mut bool) {
-        if start < 0 || bpm0 <= 0.0 || !(1..=51).contains(&a2) || beats < 1 || self.env.cap <= start {
+        // A rejected window must never inherit the previous continuation flag.
+        *more = false;
+        if start < 0 || !bpm0.is_finite() || bpm0 <= 0.0 || !(1..=51).contains(&a2) || beats < 1 || self.env.cap <= start {
             return;
         }
         let mut local = 0f64;
@@ -712,39 +715,42 @@ impl<'a> UbaRefine<'a> {
     }
 
     /// One scan of `bpmAdjust`: repeated `getPeakBpm` from `from` in steps of `step` while
-    /// it asks for more. Returns (best bpm, best idx, best peak, bpm of the last call).
-    fn scan(&mut self, from: f64, step: f64, start: i32, beats: i32, pre_step: bool, best_bpm: &mut f64, best_idx: &mut i32, best_peak: &mut f64) -> f64 {
+    /// it asks for more. Returns the last BPM, or None if the scan cannot finish.
+    fn scan(&mut self, from: f64, step: f64, start: i32, beats: i32, pre_step: bool, best_bpm: &mut f64, best_idx: &mut i32, best_peak: &mut f64) -> Option<f64> {
         let mut b = from;
         let mut out_bpm = 0f64;
         let mut out_idx = 0i32;
         let mut more = true;
-        let mut last = 0f64;
-        loop {
+        // The active range is 70..180 BPM in 0.05 BPM steps.
+        for _ in 0..=2200 {
             if pre_step {
                 b += step;
+            }
+            if !b.is_finite() || b <= 0.0 || b + step == b || start < 0
+                || start >= self.env.cap || beats < 1 {
+                return None;
             }
             let mut peak = 0f64;
             self.get_peak_bpm(b, 51, start, beats, &mut out_bpm, &mut peak, &mut out_idx, &mut more);
             if !pre_step {
                 b += step;
             }
-            last = out_bpm;
             if *best_peak < peak {
                 *best_bpm = out_bpm;
                 *best_idx = out_idx;
             }
             *best_peak = best_peak.max(peak);
             if !more {
-                break;
+                return out_bpm.is_finite().then_some(out_bpm);
             }
         }
-        last
+        None
     }
 
     /// `bpmAdjust(bpm, list, beats)` (0x10113aff8).
-    fn bpm_adjust(&mut self, bpm: &mut f32, list: &mut Vec<BeatInfo>, beats: i32) {
+    fn bpm_adjust(&mut self, bpm: &mut f32, list: &mut Vec<BeatInfo>, beats: i32) -> Option<()> {
         if beats < 1 || !(*bpm > 0.05f32) || list.is_empty() {
-            return;
+            return None;
         }
         let n = list.len();
         let first_pos = |list: &Vec<BeatInfo>, add: i32| -> i32 {
@@ -770,11 +776,11 @@ impl<'a> UbaRefine<'a> {
             let mut i1 = 0;
             let mut p1 = 0f64;
             // the original keeps the bpm of the last call of the first (upward) scan
-            v50 = self.scan(start, 0.05, v44, beats, false, &mut b1, &mut i1, &mut p1);
+            v50 = self.scan(start, 0.05, v44, beats, false, &mut b1, &mut i1, &mut p1)?;
             let mut b2 = 0f64;
             let mut i2 = 0;
             let mut p2 = 0f64;
-            let _ = self.scan(*bpm as f64, -0.05, v44, beats, true, &mut b2, &mut i2, &mut p2);
+            let _ = self.scan(*bpm as f64, -0.05, v44, beats, true, &mut b2, &mut i2, &mut p2)?;
             if p1 >= p2 {
                 v57 = b1;
                 v47 = i1;
@@ -784,9 +790,9 @@ impl<'a> UbaRefine<'a> {
             }
             v48 = p1.max(p2);
         } else if frac <= 0.5 {
-            v50 = self.scan(start, -0.05, v44, beats, false, &mut v57, &mut v47, &mut v48);
+            v50 = self.scan(start, -0.05, v44, beats, false, &mut v57, &mut v47, &mut v48)?;
         } else {
-            v50 = self.scan(start, 0.05, v44, beats, false, &mut v57, &mut v47, &mut v48);
+            v50 = self.scan(start, 0.05, v44, beats, false, &mut v57, &mut v47, &mut v48)?;
         }
         let v58 = v50.round();
         if v50 != v58 && v50 >= v58 * 0.9995 && v50 <= v58 * 1.0005 {
@@ -797,6 +803,11 @@ impl<'a> UbaRefine<'a> {
                 v47 = oi;
                 v48 = pk;
             }
+        }
+        // No usable primary maximum means no trustworthy half-beat offset.
+        // Let dispatch retain the existing standard grid.
+        if !v57.is_finite() || v57 <= 0.05 || !v48.is_finite() || v48 <= 0.0 {
+            return None;
         }
         // The same search half a beat later (off-beat phase).
         let mut v61 = 0i32;
@@ -814,11 +825,11 @@ impl<'a> UbaRefine<'a> {
             let mut b1 = 0f64;
             let mut i1 = 0;
             let mut p1 = 0f64;
-            v75 = self.scan(start2, 0.05, v67, beats, false, &mut b1, &mut i1, &mut p1);
+            v75 = self.scan(start2, 0.05, v67, beats, false, &mut b1, &mut i1, &mut p1)?;
             let mut b2 = 0f64;
             let mut i2 = 0;
             let mut p2 = 0f64;
-            let _ = self.scan(start2, -0.05, v67, beats, false, &mut b2, &mut i2, &mut p2);
+            let _ = self.scan(start2, -0.05, v67, beats, false, &mut b2, &mut i2, &mut p2)?;
             v80 = p1.max(p2);
             if p1 >= p2 {
                 v70 = i1;
@@ -828,9 +839,9 @@ impl<'a> UbaRefine<'a> {
                 v77 = b2;
             }
         } else if frac2 <= 0.5 {
-            v75 = self.scan(start2, -0.05, v67, beats, false, &mut v77, &mut v70, &mut v80);
+            v75 = self.scan(start2, -0.05, v67, beats, false, &mut v77, &mut v70, &mut v80)?;
         } else {
-            v75 = self.scan(start2, 0.05, v67, beats, false, &mut v77, &mut v70, &mut v80);
+            v75 = self.scan(start2, 0.05, v67, beats, false, &mut v77, &mut v70, &mut v80)?;
         }
         let v83 = v75.round();
         if v75 != v83 && v75 >= v83 * 0.9995 && v75 <= v83 * 1.0005 {
@@ -844,12 +855,13 @@ impl<'a> UbaRefine<'a> {
         }
         if v48 >= v80 * 0.96 {
             self.reflect_beat_data(bpm, list, v47, v57);
-            return;
+            return Some(());
         }
         for b in list.iter_mut() {
             b.pos += v61;
         }
         self.reflect_beat_data(bpm, list, v70, v77);
+        Some(())
     }
 
     /// `reflectBeatData(bpm_val, bpm, list, idx)` (0x10113c670): the chosen candidate's beats
@@ -1471,6 +1483,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejected_window_clears_continuation_and_does_not_advance() {
+        let env = Uba::new(44100, &[0; 1024]);
+        let mut refine = UbaRefine::new(&env);
+        for (candidate, start) in [(-0.05, 0), (f64::NAN, 0), (120.0, -1), (120.0, env.cap)] {
+            let (mut bpm, mut peak, mut index, mut more) = (0., 0., 0, true);
+            refine.get_peak_bpm(candidate, 51, start, 33, &mut bpm, &mut peak, &mut index, &mut more);
+            assert!(!more);
+            assert_eq!(refine.counter, 0);
+            assert!(refine.scan(candidate, -0.05, start, 33, false,
+                                &mut bpm, &mut index, &mut peak).is_none());
+        }
+    }
+
+    #[test]
+    fn silent_primary_phase_cannot_seed_an_offbeat_search() {
+        for sr in [44100, 48000] {
+            let env = Uba::new(sr, &vec![0; 4 * sr as usize]);
+            let mut refine = UbaRefine::new(&env);
+            let mut bpm = 127.4;
+            let mut list = vec![BeatInfo::new(sr / 4, 60000.0 / bpm, 1)];
+            assert!(refine.analyze(&mut bpm, &mut list).is_none());
+            assert_eq!(bpm, 127.4);
+            assert_eq!(list[0].pos, sr / 4);
+            assert_eq!(refine.counter, 32 * 51);
+        }
+    }
+
+    #[test]
     fn biquad_dc_gain_and_rejection() {
         let mut lp = Biquad::low_pass(100.0, 11025.0);
         let mut y = 0.0;
@@ -1537,7 +1577,7 @@ mod oracle_tests {
         let env = Uba::new(sr, &to_i16(&pcm));
         let t0 = std::time::Instant::now();
         let mut r = UbaRefine::new(&env);
-        r.analyze(&mut bpm, &mut v);
+        r.analyze(&mut bpm, &mut v).expect("valid reference");
         eprintln!("mine: bpm {bpm} n {} first {:?} time {:?}", v.len(), v.first(), t0.elapsed());
         let want = std::fs::read_to_string(ubap).unwrap();
         let mut w = vec![];

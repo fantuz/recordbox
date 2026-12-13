@@ -829,7 +829,7 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
         }
     }
     let mut refine = UbaRefine::new(env);
-    refine.analyze(&mut bpm72, &mut list);
+    refine.analyze(&mut bpm72, &mut list).ok_or(OUT_OF_RANGE)?;
     // 5. the bar-phase vote on the band integrals (beat numbers only)
     super::vote::bar_phase_vote(env, bpm72, inp.sr, &mut list);
     let bpm100 = ((bpm72 * 100.0) + 0.5) as i32;
