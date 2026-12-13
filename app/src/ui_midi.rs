@@ -838,6 +838,8 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
         // port name; a template is applied here, for this connection only.
         let r = at(240.0, 40.0, 152.0, 24.0);
         let label = if trial { "Stop template" } else { "Template…" };
+        #[cfg(test)]
+        app.midi.win.at.insert("controller_template".into(), r.center());
         let button = text_button(ui, r, "controller_template", label, trial, live, (false, false));
         let button = tip(button, "Apply a built-in template for a general-purpose controller to this connection. Your own mapping comes back when you stop it or reconnect.");
         if trial {

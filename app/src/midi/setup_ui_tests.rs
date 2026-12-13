@@ -76,6 +76,22 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     draw(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, "MIDI");
     assert!(app.midi.win.open && app.midi.win.device == NAME);
+    // Check the actual clipping rectangle and hit target, not just whether
+    // the paint list mentions a template. No virtual MIDI driver required.
+    let frame = draw(&ctx, &mut app, vec![]);
+    let target = app.midi.win.at["controller_template"];
+    assert!(frame.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text() == "Template…"
+            && s.clip_rect.contains_rect(t.visual_bounding_rect())
+            && t.visual_bounding_rect().expand(2.0).contains(target))));
+    click(&ctx, &mut app, "controller_template");
+    let first = crate::midi_csv::TrialProfile::templates().next().unwrap().template_menu_label();
+    let frame = draw(&ctx, &mut app, vec![]);
+    let mut menu = Vec::new();
+    for clipped in &frame.shapes { painted_labels(&clipped.shape, clipped.clip_rect, &mut menu); }
+    assert!(menu.contains(&first.as_str()), "{menu:?}");
+    ctx.memory_mut(|memory| memory.close_popup());
+    draw(&ctx, &mut app, vec![]);
     let row = app.midi.win.rows[0].iter().position(|row| row.name == "Quantize").unwrap();
     click(&ctx, &mut app, &format!("row:{row}"));
     click(&ctx, &mut app, "LEARN");
