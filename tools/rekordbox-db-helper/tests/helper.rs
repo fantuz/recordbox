@@ -5,6 +5,9 @@ use rusqlite::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// The real CLI checks for other library processes, including other helper instances.
+static CLI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A small encrypted WAL-mode library with the flag-index pattern of a real `master.db`:
 /// `contentFile` has separate single-column indexes on `ContentID` and on a flag that is
 /// the same for every row.
@@ -96,7 +99,7 @@ fn opts() -> h::Options {
 }
 
 #[test]
-fn optimize_keeps_content_and_encryption_and_fixes_the_flag_index_plan() {
+fn explicit_flags_keeps_content_and_encryption_and_changes_the_fixture_plan() {
     let (_tmp, db, _) = setup();
     let before_sha = h::sha256_file(&db).unwrap();
     let before_salt = h::salt(&db).unwrap();
@@ -105,7 +108,14 @@ fn optimize_keeps_content_and_encryption_and_fixes_the_flag_index_plan() {
         (h::logical_digest(&c).unwrap(), h::cipher_settings(&c))
     };
 
-    let r = h::optimize(&db, &opts()).unwrap();
+    let r = h::optimize(
+        &db,
+        &h::Options {
+            profile: Some(h::Profile::Flags),
+            ..opts()
+        },
+    )
+    .unwrap();
     assert!(r.replaced);
     assert_eq!(r.before_sha256, before_sha);
     assert!(
@@ -202,11 +212,57 @@ fn dry_run_verifies_without_touching_the_library() {
 }
 
 #[test]
-fn vacuum_profile_removes_statistics_and_restore_puts_the_original_back() {
+fn default_compaction_leaves_absent_statistics_absent_and_restore_is_exact() {
     let (_tmp, db, _) = setup();
     let original = h::sha256_file(&db).unwrap();
+    let salt = h::salt(&db).unwrap();
+    let before = h::open_immutable(&db).unwrap();
+    let digest = h::logical_digest(&before).unwrap();
+    let cipher = h::cipher_settings(&before);
+    drop(before);
     let first = h::optimize(&db, &opts()).unwrap();
-    let r = h::optimize(
+    assert!(first.after_bytes < first.before_bytes);
+    assert_eq!(first.stat1_rows, -1);
+    let after = h::open_immutable(&db).unwrap();
+    assert_eq!(h::salt(&db).unwrap(), salt);
+    assert_eq!(h::cipher_settings(&after), cipher);
+    assert_eq!(h::logical_digest(&after).unwrap(), digest);
+    assert!(h::inventory(&after).unwrap().stats_tables.is_empty());
+    assert!(h::checks(&after, true).unwrap().ok());
+    drop(after);
+    let sha = h::restore(&db, first.backup.as_ref().unwrap(), &opts()).unwrap();
+    assert_eq!(sha, original);
+    assert_eq!(h::sha256_file(&db).unwrap(), original);
+}
+
+#[test]
+fn default_and_explicit_vacuum_preserve_existing_statistics() {
+    let (_tmp, db, _) = setup();
+    let c = h::open_rw(&db).unwrap();
+    c.execute_batch(
+        "ANALYZE; UPDATE sqlite_stat1 SET stat='7500 7' WHERE idx='content_file__content_i_d';",
+    )
+    .unwrap();
+    drop(c);
+    let initial = h::sha256_file(&db).unwrap();
+    let stats = || {
+        let c = h::open_immutable(&db).unwrap();
+        let tables = h::inventory(&c).unwrap().stats_tables;
+        let mut st = c
+            .prepare("SELECT tbl,idx,stat FROM sqlite_stat1 ORDER BY tbl,idx")
+            .unwrap();
+        let vals: Vec<(String, Option<String>, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (tables, vals)
+    };
+    let expected = stats();
+    assert!(expected.1.iter().any(|r| r.2 == "7500 7"));
+    let first = h::optimize(&db, &opts()).unwrap();
+    assert_eq!(stats(), expected);
+    h::optimize(
         &db,
         &h::Options {
             profile: Some(h::Profile::VacuumOnly),
@@ -214,11 +270,71 @@ fn vacuum_profile_removes_statistics_and_restore_puts_the_original_back() {
         },
     )
     .unwrap();
-    assert_eq!(r.stat1_rows, -1, "no sqlite_stat1 table any more");
+    assert_eq!(stats(), expected);
+    assert_eq!(
+        h::restore(&db, first.backup.as_ref().unwrap(), &opts()).unwrap(),
+        initial
+    );
+}
 
-    let sha = h::restore(&db, first.backup.as_ref().unwrap(), &opts()).unwrap();
-    assert_eq!(sha, original);
+#[test]
+fn cli_identifies_default_and_warns_before_experimental_profiles() {
+    let _guard = CLI.lock().unwrap();
+    let (_tmp, db, _) = setup();
+    let original = h::sha256_file(&db).unwrap();
+    let run = |options: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rekordbox-db-helper"))
+            .arg("optimize")
+            .arg(&db)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let result = run(&["--dry-run"]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Compaction only"));
+    for profile in ["flags", "full"] {
+        let result = run(&["--profile", profile, "--dry-run"]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("can slow Cloud Library Sync"));
+    }
+    for options in [
+        &["--dryrun"][..],
+        &["--profile"],
+        &["--profile", "--dry-run"],
+        &["--profile", "flags", "--profile", "vacuum"],
+    ] {
+        assert!(!run(options).status.success());
+    }
     assert_eq!(h::sha256_file(&db).unwrap(), original);
+}
+
+#[test]
+fn snapshot_folds_committed_wal_data_and_refuses_stale_sidecars() {
+    let (tmp, db, _) = setup();
+    let src = h::open_rw(&db).unwrap();
+    src.execute_batch(
+        "PRAGMA wal_autocheckpoint=0; UPDATE djmdContent SET Title='New title' WHERE ID='42';",
+    )
+    .unwrap();
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    let before = h::sha256_file(&wal).unwrap();
+    let dir = tmp.path().join("snapshot");
+    let copy = h::snapshot(&db, &dir).unwrap();
+    let c = h::open_immutable(&copy).unwrap();
+    let title: String = c
+        .query_row("SELECT Title FROM djmdContent WHERE ID='42'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(title, "New title");
+    assert_eq!(h::sha256_file(&wal).unwrap(), before);
+    assert!(h::snapshot(&db, &dir).is_err());
+    let stale = tmp.path().join("stale");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("master.db-wal"), b"old").unwrap();
+    assert!(h::snapshot(&db, &stale).is_err());
+    assert!(!stale.join("master.db").exists());
 }
 
 #[test]
@@ -228,6 +344,13 @@ fn restore_refuses_over_a_write_ahead_log_with_data() {
     let now = h::sha256_file(&db).unwrap();
     fs::write(format!("{}-wal", db.display()), b"frames").unwrap();
     assert!(h::restore(&db, r.backup.as_ref().unwrap(), &opts()).is_err());
+    assert_eq!(h::sha256_file(&db).unwrap(), now);
+    let wal = format!("{}-wal", db.display());
+    assert_eq!(fs::read(&wal).unwrap(), b"frames");
+    fs::remove_file(wal).unwrap();
+    let backup = r.backup.unwrap();
+    fs::write(format!("{}-wal", backup.display()), b"frames").unwrap();
+    assert!(h::restore(&db, &backup, &opts()).is_err());
     assert_eq!(h::sha256_file(&db).unwrap(), now);
 }
 
@@ -268,6 +391,53 @@ fn locations_tell_present_cloud_missing_and_remapped_entries_apart() {
 }
 
 #[test]
+fn remaps_match_whole_directories_and_try_multiple_candidates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_string_lossy().replace('\\', "/");
+    let remaps = vec![
+        ("Q:/Music".into(), format!("{root}/gone")),
+        ("q:\\Music\\".into(), root.clone()),
+    ];
+    fs::write(tmp.path().join("t.mp3"), b"fixture").unwrap();
+    assert_eq!(h::remap("Q:/Music2/t.mp3", &remaps), None);
+    assert_eq!(h::remap("Q:/Musié/t.mp3", &remaps), None);
+    assert_eq!(
+        h::locate("Q:/Music/t.mp3", false, &remaps),
+        h::Location::FoundAt(format!("{root}/t.mp3"))
+    );
+    assert_eq!(
+        h::locate("Q:/Music/t.mp3", true, &remaps),
+        h::Location::Cloud
+    );
+}
+
+#[test]
+fn location_report_never_overwrites_the_input_or_a_previous_report() {
+    let _guard = CLI.lock().unwrap();
+    let (tmp, db, _) = setup();
+    let original = h::sha256_file(&db).unwrap();
+    let report = tmp.path().join("audit.csv");
+    let run = |out: &Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rekordbox-db-helper"))
+            .arg("locations")
+            .arg(&db)
+            .arg("--out")
+            .arg(out)
+            .output()
+            .unwrap()
+    };
+    assert!(!run(&db).status.success());
+    assert_eq!(h::sha256_file(&db).unwrap(), original);
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    assert!(!run(&wal).status.success());
+    assert!(!wal.exists());
+    assert!(run(&report).status.success());
+    fs::write(&report, b"keep").unwrap();
+    assert!(!run(&report).status.success());
+    assert_eq!(fs::read(&report).unwrap(), b"keep");
+}
+
+#[test]
 fn pagemap_attributes_procmon_reads_to_tables_and_indexes() {
     let (_tmp, db, _) = setup();
     let c = h::open_immutable(&db).unwrap();
@@ -290,6 +460,14 @@ fn pagemap_attributes_procmon_reads_to_tables_and_indexes() {
     let pm = h::pagemap(&db, &trace).unwrap();
     assert_eq!((pm.main_reads, pm.wal_reads), (1, 1));
     assert_eq!(pm.objects, vec![(name, 1)]);
+    let unrelated = "Operation,Path,Result,Detail\n\
+        ReadFile,other-master.db,SUCCESS,\"Offset: 0, Length: 4096\"\n\
+        ReadFile,master.db,END OF FILE,\"Offset: 0, Length: 4096\"\n\
+        ReadFile,master.db,SUCCESS,\"Offset: 0, Length: 0\"";
+    assert_eq!(h::pagemap(&db, unrelated).unwrap().main_reads, 0);
+    let overflow =
+        "Operation,Path,Detail\nReadFile,master.db,\"Offset: 18446744073709551615, Length: 4096\"";
+    assert!(h::pagemap(&db, overflow).is_err());
 }
 
 /// `1234567` -> `1,234,567`, as Process Monitor writes offsets.

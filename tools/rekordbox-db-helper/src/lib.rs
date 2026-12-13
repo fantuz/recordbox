@@ -1,12 +1,7 @@
 //! Inspect, verify and optimize a rekordbox 6/7 `master.db` without changing its tables.
 //!
-//! rekordbox keeps its collection in an SQLCipher 4 database. Real libraries ship
-//! without query-planner statistics while most tables carry indexes on flag columns
-//! (`rb_local_deleted`, `rb_data_status`, ...) that hold one value for nearly every row.
-//! Without statistics SQLite assumes any indexed equality narrows a search to about ten
-//! rows, so it regularly walks a flag index instead of the real lookup index. The
-//! `optimize` command records statistics for those flag indexes only, compacts the file,
-//! proves the content is unchanged and swaps the result in with a verified backup.
+//! By default `optimize` compacts a copy and preserves planner statistics. Experimental
+//! statistics profiles can make Cloud Library Sync slower even when a benchmark improves.
 //!
 //! Every command that only reads works on a private copy or opens the file immutable,
 //! so the live library is never locked or written while inspecting it.
@@ -95,18 +90,39 @@ pub fn sidecars(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Copies `src` (and its `-wal`, if any) into `dir` and returns the copy's path.
-/// SQLite replays the copied WAL when the copy is opened read-write.
+/// Copies a stable database/WAL pair to an empty, private directory. Reject a
+/// changing source instead of interpreting pages from two different revisions.
 pub fn snapshot(src: &Path, dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let dst = dir.join("master.db");
-    fs::copy(src, &dst)?;
+    if dst.try_exists()? || !sidecars(&dst).is_empty() {
+        return fail("snapshot directory already contains a database or sidecars");
+    }
     let wal = sidecar(src, "-wal");
-    if wal.exists() {
-        fs::copy(&wal, sidecar(&dst, "-wal"))?;
-        // Fold the WAL into the copy so it can then be opened immutable.
+    let copy_wal = sidecar(&dst, "-wal");
+    let fingerprint = || -> Result<_> {
+        if sidecar(src, "-journal").try_exists()? {
+            return fail("rollback journal present, close rekordbox before retrying");
+        }
+        Ok((
+            sha256_file(src)?,
+            wal.try_exists()?.then(|| sha256_file(&wal)).transpose()?,
+        ))
+    };
+    let before = fingerprint()?;
+    fs::copy(src, &dst)?;
+    if before.1.is_some() {
+        fs::copy(&wal, &copy_wal)?;
+    }
+    if fingerprint()? != before
+        || sha256_file(&dst)? != before.0
+        || (before.1.is_some() && Some(sha256_file(&copy_wal)?) != before.1)
+    {
+        return fail("library changed during the snapshot, close rekordbox before retrying");
+    }
+    if before.1.is_some() {
         let c = open_rw(&dst)?;
-        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        checkpoint(&c)?;
     }
     Ok(dst)
 }
@@ -251,7 +267,7 @@ pub fn inventory(c: &Connection) -> Result<Inventory> {
 pub const FLAG_MAX_VALUES: i64 = 20;
 
 /// Indexes whose leading column holds at most [`FLAG_MAX_VALUES`] distinct values, measured
-/// directly (no statistics needed). These are the indexes that mislead the planner.
+/// directly (no statistics needed). Low selectivity alone does not predict performance.
 pub fn unselective_indexes(c: &Connection) -> Result<Vec<(String, String, i64, i64)>> {
     let mut out = vec![];
     let idx: Vec<(String, String)> = {
@@ -291,7 +307,18 @@ pub fn unselective_indexes(c: &Connection) -> Result<Vec<(String, String, i64, i
 /// A digest of every user table's rows and of the user schema. Two files with the same
 /// digest hold the same rekordbox data, whatever their page layout or planner statistics.
 pub fn logical_digest(c: &Connection) -> Result<String> {
-    let tables = strings(c, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?;
+    digest_tables(c, false)
+}
+
+fn digest_tables(c: &Connection, include_statistics: bool) -> Result<String> {
+    let tables = strings(
+        c,
+        if include_statistics {
+            "SELECT name FROM sqlite_master WHERE type='table' AND (name NOT GLOB 'sqlite_*' OR name GLOB 'sqlite_stat[1-4]') ORDER BY name"
+        } else {
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
+        },
+    )?;
     let mut all = Sha256::new();
     for name in tables {
         let cols = strings(
@@ -306,7 +333,8 @@ pub fn logical_digest(c: &Connection) -> Result<String> {
             .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
             .collect();
         let mut st = c.prepare(&format!(
-            "SELECT * FROM \"{name}\" ORDER BY {}",
+            "SELECT * FROM \"{}\" ORDER BY {}",
+            name.replace('"', "\"\""),
             order.join(",")
         ))?;
         let n = st.column_count();
@@ -343,7 +371,7 @@ pub fn logical_digest(c: &Connection) -> Result<String> {
         all.update(count.to_le_bytes());
         all.update(h.finalize());
     }
-    for s in strings(c, "SELECT type || '|' || name || '|' || coalesce(sql,'') FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")? {
+    for s in strings(c, "SELECT type || '|' || name || '|' || coalesce(sql,'') FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name")? {
         all.update(s.as_bytes());
     }
     Ok(hex(&all.finalize()))
@@ -387,15 +415,14 @@ impl Checks {
 // ---------------------------------------------------------------------------------------
 // Optimizing
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// Statistics only for flag indexes (an average of at least 1/20 of the table per value
-    /// of the leading column, i.e. at most about 20 distinct values), then compaction. The default:
-    /// it fixes the misleading flag indexes and leaves every other estimate as before.
+    /// Experimental statistics for flag indexes only, then compaction.
     Flags,
-    /// Statistics for every index (`sqlite_stat1` only), then compaction.
+    /// Experimental statistics for every index (`sqlite_stat1` only), then compaction.
     Full,
-    /// Compaction only, no statistics (removes any existing statistics).
+    /// Compact without creating, deleting or refreshing planner statistics.
+    #[default]
     VacuumOnly,
 }
 
@@ -410,11 +437,17 @@ impl Profile {
     }
 }
 
+fn checkpoint(c: &Connection) -> Result<()> {
+    let busy: i64 = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    if busy != 0 {
+        return fail("could not checkpoint the working copy");
+    }
+    Ok(())
+}
+
 /// Applies `profile` to a working copy opened read-write.
 pub fn apply_profile(c: &Connection, profile: Profile) -> Result<()> {
-    if profile == Profile::VacuumOnly {
-        c.execute_batch("DROP TABLE IF EXISTS sqlite_stat1; DROP TABLE IF EXISTS sqlite_stat4;")?;
-    } else {
+    if profile != Profile::VacuumOnly {
         // stat4 is left out on purpose: rekordbox's own SQLite build may ignore it, and
         // the measurements behind this tool were taken with stat1 alone.
         c.execute_batch("ANALYZE; DROP TABLE IF EXISTS sqlite_stat4;")?;
@@ -427,8 +460,7 @@ pub fn apply_profile(c: &Connection, profile: Profile) -> Result<()> {
         }
     }
     c.execute_batch("VACUUM;")?;
-    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    Ok(())
+    checkpoint(c)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -546,85 +578,62 @@ pub fn stamp() -> String {
 /// same encryption, back up the original, then swap. Nothing touches `live` before the swap,
 /// and the swap only happens if `live` is still byte-identical to what was copied.
 pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
-    let profile = opts.profile.unwrap_or(Profile::Flags);
+    let profile = opts.profile.unwrap_or_default();
+    let preserve_statistics = profile == Profile::VacuumOnly;
     guard(live, opts)?;
     let dir = live.parent().ok_or("master.db has no parent folder")?;
     let before_sha256 = sha256_file(live)?;
     let before_bytes = fs::metadata(live)?.len();
 
-    let work = dir.join("master.db.rekordbox-db-helper-work");
-    let _ = fs::remove_file(&work);
+    let scratch = tempfile::tempdir_in(dir)?;
+    let work = scratch.path().join("master.db");
     fs::copy(live, &work)?;
-    let cleanup = |e: Box<dyn std::error::Error>| -> Box<dyn std::error::Error> {
-        let _ = fs::remove_file(sidecar(&work, "-wal"));
-        let _ = fs::remove_file(sidecar(&work, "-shm"));
-        let _ = fs::remove_file(&work);
-        e
-    };
     if sha256_file(&work)? != before_sha256 {
-        return Err(cleanup(
-            "the copy does not match master.db; nothing was changed".into(),
-        ));
+        return fail("the copy does not match master.db; nothing was changed");
     }
 
     // Original content and settings, read from the untouched copy before changing it.
     let (digest, cipher, salt_before) = {
-        let c = open_immutable(&work).map_err(cleanup)?;
-        let pre = checks(&c, false).map_err(cleanup)?;
+        let c = open_immutable(&work)?;
+        let pre = checks(&c, false)?;
         if !pre.ok() {
-            return Err(cleanup(
-                format!(
-                    "master.db fails quick_check ({:?}); not optimizing a damaged library",
-                    pre.integrity
-                )
-                .into(),
+            return fail(format!(
+                "master.db fails quick_check ({:?}); not optimizing a damaged library",
+                pre.integrity
             ));
         }
         (
-            logical_digest(&c).map_err(cleanup)?,
+            digest_tables(&c, preserve_statistics)?,
             cipher_settings(&c),
-            salt(&work).map_err(cleanup)?,
+            salt(&work)?,
         )
     };
 
     {
-        let c = open_rw(&work).map_err(cleanup)?;
+        let c = open_rw(&work)?;
         let mode = text(&c, "PRAGMA journal_mode");
-        apply_profile(&c, profile).map_err(cleanup)?;
+        apply_profile(&c, profile)?;
         if text(&c, "PRAGMA journal_mode") != mode {
-            return Err(cleanup(
-                format!("journal mode changed from {mode}; nothing was changed").into(),
+            return fail(format!(
+                "journal mode changed from {mode}; nothing was changed"
             ));
-        }
-    }
-    for s in ["-wal", "-shm"] {
-        let p = sidecar(&work, s);
-        if p.exists() && fs::metadata(&p)?.len() == 0 {
-            let _ = fs::remove_file(p);
         }
     }
 
     let (stat1_rows, integrity_millis) = {
-        let c = open_immutable(&work).map_err(cleanup)?;
-        let ck = checks(&c, true).map_err(cleanup)?;
+        let c = open_immutable(&work)?;
+        let ck = checks(&c, true)?;
         if !ck.ok() {
-            return Err(cleanup(
-                format!(
-                    "optimized copy failed its checks: {:?} {:?}",
-                    ck.integrity, ck.cipher_integrity
-                )
-                .into(),
+            return fail(format!(
+                "optimized copy failed its checks: {:?} {:?}",
+                ck.integrity, ck.cipher_integrity
             ));
         }
-        if logical_digest(&c).map_err(cleanup)? != digest {
-            return Err(cleanup(
-                "optimized copy holds different data; nothing was changed".into(),
-            ));
+        if digest_tables(&c, preserve_statistics)? != digest {
+            return fail("optimized copy holds different data; nothing was changed");
         }
-        if cipher_settings(&c) != cipher || salt(&work).map_err(cleanup)? != salt_before {
-            return Err(cleanup(
-                "optimized copy has different encryption settings; nothing was changed".into(),
-            ));
+        if cipher_settings(&c) != cipher || salt(&work)? != salt_before {
+            return fail("optimized copy has different encryption settings; nothing was changed");
         }
         (int(&c, "SELECT count(*) FROM sqlite_stat1"), ck.millis)
     };
@@ -632,7 +641,6 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
     let after_bytes = fs::metadata(&work)?.len();
 
     if opts.dry_run {
-        let _ = fs::remove_file(&work);
         return Ok(OptimizeReport {
             before_sha256,
             after_sha256,
@@ -646,24 +654,20 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
         });
     }
 
-    // Last look before touching the live file.
-    guard(live, opts).map_err(cleanup)?;
-    if sha256_file(live)? != before_sha256 {
-        return Err(cleanup(
-            "master.db changed while it was being optimized; nothing was replaced".into(),
-        ));
-    }
+    guard(live, opts)?;
     let backup = unused_name(dir, &format!("master.db.before-optimize-{}", stamp()));
-    fs::copy(live, &backup)?;
-    if sha256_file(&backup)? != before_sha256 {
-        return Err(cleanup(
-            format!(
-                "the backup at {} does not match; nothing was replaced",
-                backup.display()
-            )
-            .into(),
-        ));
+    let mut staged_backup = tempfile::NamedTempFile::new_in(dir)?;
+    io::copy(&mut fs::File::open(live)?, &mut staged_backup)?;
+    staged_backup.as_file().sync_all()?;
+    if sha256_file(staged_backup.path())? != before_sha256 {
+        return fail("the backup does not match the original, nothing was replaced");
     }
+    // A second invocation must never overwrite an existing backup.
+    staged_backup.into_temp_path().persist_noclobber(&backup)?;
+    if sha256_file(live)? != before_sha256 {
+        return fail("master.db changed during backup, nothing was replaced");
+    }
+    guard(live, opts)?;
     fs::rename(&work, live)?;
     if sha256_file(live)? != after_sha256 {
         fs::copy(&backup, live)?;
@@ -684,21 +688,11 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
 
 /// Puts `backup` back in place of `live`.
 pub fn restore(live: &Path, backup: &Path, opts: &Options) -> Result<String> {
-    if !opts.skip_process_check {
-        let running = library_programs_running();
-        if !running.is_empty() {
-            return fail(format!("close these first: {}", running.join(", ")));
-        }
+    guard(live, opts)?;
+    if !sidecars(backup).is_empty() {
+        return fail("the backup must be a standalone file without sidecars");
     }
-    for s in ["-wal", "-journal"] {
-        let p = sidecar(live, s);
-        if p.exists() && fs::metadata(&p)?.len() > 0 {
-            return fail(format!(
-                "{} still holds data; open and close rekordbox once, then try again",
-                p.display()
-            ));
-        }
-    }
+    let sha = sha256_file(backup)?;
     {
         let c = open_immutable(backup)?;
         let ck = checks(&c, false)?;
@@ -706,20 +700,14 @@ pub fn restore(live: &Path, backup: &Path, opts: &Options) -> Result<String> {
             return fail(format!("the backup fails quick_check: {:?}", ck.integrity));
         }
     }
-    let sha = sha256_file(backup)?;
     let dir = live.parent().ok_or("master.db has no parent folder")?;
-    let staged = dir.join("master.db.rekordbox-db-helper-restore");
+    let scratch = tempfile::tempdir_in(dir)?;
+    let staged = scratch.path().join("restore");
     fs::copy(backup, &staged)?;
     if sha256_file(&staged)? != sha {
-        let _ = fs::remove_file(&staged);
         return fail("the staged copy of the backup does not match it");
     }
-    for s in ["-wal", "-shm"] {
-        let p = sidecar(live, s);
-        if p.exists() {
-            fs::remove_file(p)?;
-        }
-    }
+    guard(live, opts)?;
     fs::rename(&staged, live)?;
     if sha256_file(live)? != sha {
         return fail("the restored file does not match the backup; the backup itself is intact");
@@ -866,6 +854,7 @@ pub fn pagemap(db: &Path, trace: &str) -> Result<PageMap> {
     let mut lines = trace.lines();
     let header = csv_fields(lines.next().unwrap_or("").trim_start_matches('\u{feff}'));
     let col = |n: &str| header.iter().position(|h| h.eq_ignore_ascii_case(n));
+    let result = col("Result");
     let (op, path, detail) = match (col("Operation"), col("Path"), col("Detail")) {
         (Some(a), Some(b), Some(c)) => (a, b, c),
         _ => return fail("the trace needs Operation, Path and Detail columns (Process Monitor: File > Save > CSV)"),
@@ -877,23 +866,32 @@ pub fn pagemap(db: &Path, trace: &str) -> Result<PageMap> {
         let (Some(o), Some(p), Some(d)) = (f.get(op), f.get(path), f.get(detail)) else {
             continue;
         };
-        if o != "ReadFile" {
+        if o != "ReadFile"
+            || result.is_some_and(|i| f.get(i).is_none_or(|s| !s.eq_ignore_ascii_case("SUCCESS")))
+        {
             continue;
         }
-        let lower = p.to_ascii_lowercase();
-        if lower.ends_with("master.db-wal") {
+        let file = p.rsplit(['/', '\\']).next().unwrap_or_default();
+        if file.eq_ignore_ascii_case("master.db-wal") {
             pm.wal_reads += 1;
             continue;
         }
-        if !lower.ends_with("master.db") {
+        if !file.eq_ignore_ascii_case("master.db") {
             continue;
         }
         let Some((off, len)) = offset_length(d) else {
             continue;
         };
-        pm.main_reads += 1;
+        if len == 0 {
+            continue;
+        }
+        let end = off.checked_add(len - 1).ok_or("invalid ReadFile range")?;
         let first = off / page_size + 1;
-        let last = (off + len.max(1) - 1) / page_size + 1;
+        let last = end / page_size + 1;
+        if len > u32::MAX as u64 {
+            return fail("invalid ReadFile length");
+        }
+        pm.main_reads += 1;
         for page in first..=last {
             match owner.get(&page) {
                 Some(n) => *counts.entry(n.clone()).or_default() += 1,
@@ -919,16 +917,27 @@ pub enum Location {
     Missing,
 }
 
-/// `FROM=TO` prefix replacements, compared case-insensitively with `/` separators.
-pub fn remap(path: &str, remaps: &[(String, String)]) -> Option<String> {
-    let p = path.replace('\\', "/");
-    for (from, to) in remaps {
-        let f = from.replace('\\', "/");
-        if p.len() >= f.len() && p[..f.len()].eq_ignore_ascii_case(&f) {
-            return Some(format!("{}{}", to.replace('\\', "/"), &p[f.len()..]));
+/// Replace whole directory prefixes, matching ASCII case-insensitively.
+fn candidates<'a>(path: &str, remaps: &'a [(String, String)]) -> impl Iterator<Item = String> + 'a {
+    let path = path.replace('\\', "/");
+    remaps.iter().filter_map(move |(from, to)| {
+        if from.is_empty() || to.is_empty() {
+            return None;
         }
-    }
-    None
+        let from = from.replace('\\', "/");
+        let from = from.trim_end_matches('/');
+        let prefix = path.get(..from.len())?;
+        if !prefix.eq_ignore_ascii_case(from) {
+            return None;
+        }
+        let rest = path[from.len()..].strip_prefix('/')?;
+        let to = to.replace('\\', "/");
+        Some(format!("{}/{}", to.trim_end_matches('/'), rest))
+    })
+}
+
+pub fn remap(path: &str, remaps: &[(String, String)]) -> Option<String> {
+    candidates(path, remaps).next()
 }
 
 pub fn locate(path: &str, cloud: bool, remaps: &[(String, String)]) -> Location {
@@ -938,8 +947,8 @@ pub fn locate(path: &str, cloud: bool, remaps: &[(String, String)]) -> Location 
     if !path.is_empty() && Path::new(path).is_file() {
         return Location::Present;
     }
-    match remap(path, remaps) {
-        Some(alt) if Path::new(&alt).is_file() => Location::FoundAt(alt),
+    match candidates(path, remaps).find(|alt| Path::new(alt).is_file()) {
+        Some(alt) => Location::FoundAt(alt),
         _ => Location::Missing,
     }
 }
@@ -975,7 +984,7 @@ pub fn locations(db: &Path, remaps: &[(String, String)]) -> Result<Vec<LocationR
 }
 
 pub fn csv_escape(s: &str) -> String {
-    if s.contains([',', '"', '\n']) {
+    if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()

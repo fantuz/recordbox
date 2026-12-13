@@ -1,6 +1,7 @@
 //! Command line for `rekordbox-db-helper`. See `docs/REKORDBOX-DB-HELPER.md`.
 
 use rekordbox_db_helper as h;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -9,7 +10,7 @@ rekordbox-db-helper: inspect, verify and optimize rekordbox's master.db without 
 USAGE:
   rekordbox-db-helper status    [MASTER_DB]
   rekordbox-db-helper check     [MASTER_DB] [--full]
-  rekordbox-db-helper optimize  [MASTER_DB] [--profile flags|full|vacuum] [--dry-run]
+  rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|flags|full] [--dry-run]
   rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
   rekordbox-db-helper bench     --queries FILE [--reps N] DB...
   rekordbox-db-helper plans     --queries FILE DB
@@ -19,6 +20,8 @@ USAGE:
 MASTER_DB defaults to rekordbox's usual location for this user.
 status, check, locations, bench, plans and pagemap never write to the library.
 optimize and restore refuse while rekordbox, rekordboxAgent or recordbox are running.
+The default vacuum profile preserves planner statistics. Experimental --profile flags
+and --profile full replace statistics and can slow Cloud Library Sync and startup.
 ";
 
 struct Args {
@@ -27,7 +30,7 @@ struct Args {
 }
 
 impl Args {
-    fn parse(raw: &[String]) -> Args {
+    fn parse(cmd: &str, raw: &[String]) -> h::Result<Args> {
         let mut positional = vec![];
         let mut flags = vec![];
         let mut i = 0;
@@ -38,8 +41,25 @@ impl Args {
                     name,
                     "profile" | "from" | "queries" | "reps" | "trace" | "remap" | "out"
                 );
-                if takes_value && i + 1 < raw.len() {
-                    flags.push((name.to_string(), Some(raw[i + 1].clone())));
+                let valid = matches!(
+                    (cmd, name),
+                    ("check", "full")
+                        | ("optimize", "dry-run" | "profile")
+                        | ("restore", "from")
+                        | ("bench" | "plans", "queries")
+                        | ("bench", "reps")
+                        | ("pagemap", "trace")
+                        | ("locations", "remap" | "out")
+                );
+                if !valid || (name != "remap" && flags.iter().any(|(n, _)| n == name)) {
+                    return Err(format!("unknown or repeated option --{name} for {cmd}").into());
+                }
+                if takes_value {
+                    let value = raw
+                        .get(i + 1)
+                        .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                        .ok_or_else(|| format!("--{name} requires a value"))?;
+                    flags.push((name.to_string(), Some(value.clone())));
                     i += 1;
                 } else {
                     flags.push((name.to_string(), None));
@@ -49,7 +69,10 @@ impl Args {
             }
             i += 1;
         }
-        Args { positional, flags }
+        if !matches!(cmd, "bench" | "plans") && positional.len() > 1 {
+            return Err("give only one database path".into());
+        }
+        Ok(Args { positional, flags })
     }
     fn has(&self, name: &str) -> bool {
         self.flags.iter().any(|(n, _)| n == name)
@@ -77,110 +100,95 @@ impl Args {
     }
 }
 
-fn scratch() -> PathBuf {
-    std::env::temp_dir().join(format!("rekordbox-db-helper-{}", std::process::id()))
-}
-
 fn mib(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
 }
 
 fn status(db: &Path) -> h::Result<()> {
-    let dir = scratch();
-    let copy = h::snapshot(db, &dir)?;
-    let result = (|| -> h::Result<()> {
-        // The copy is private, so it can be opened read-write just to ask for the journal mode
-        // (an immutable connection always reports "delete").
-        let journal: String =
-            h::open_rw(&copy)?.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-        let c = h::open_immutable(&copy)?;
-        let mut inv = h::inventory(&c)?;
-        inv.journal_mode = journal;
-        let flags = h::unselective_indexes(&c)?;
-        let flags_with_stats = flags
-            .iter()
-            .filter(|(t, i, ..)| {
-                c.query_row(
-                    "SELECT count(*) FROM sqlite_stat1 WHERE tbl = ?1 AND idx = ?2",
-                    [t, i],
-                    |r| r.get::<_, i64>(0),
-                )
-                .unwrap_or(0)
-                    > 0
-            })
-            .count();
-        println!(
-            "file            {} ({})",
-            db.display(),
-            mib(std::fs::metadata(db)?.len())
-        );
-        println!("tracks          {}", inv.tracks);
-        println!("tables/indexes  {} / {}", inv.tables, inv.indexes);
-        println!(
-            "pages           {} x {} bytes, {} free",
-            inv.page_count, inv.page_size, inv.freelist
-        );
-        println!("journal         {}", inv.journal_mode);
-        println!(
-            "encryption      page {} / kdf_iter {} / {} / {}",
-            inv.cipher.page_size, inv.cipher.kdf_iter, inv.cipher.hmac, inv.cipher.kdf
-        );
-        println!(
-            "statistics      {}",
-            if inv.stats_tables.is_empty() {
-                "none".to_string()
-            } else {
-                format!("{} ({} rows)", inv.stats_tables.join(", "), inv.stat1_rows)
-            }
-        );
-        println!(
-            "flag indexes    {} unselective, {} described by statistics",
-            flags.len(),
-            flags_with_stats
-        );
-        if flags_with_stats < flags.len() {
-            println!("\nThe planner can be misled by {} flag indexes. `optimize` (with rekordbox closed) records", flags.len() - flags_with_stats);
-            println!("statistics for them and compacts the file, after a verified backup.");
+    let dir = tempfile::tempdir()?;
+    let copy = h::snapshot(db, dir.path())?;
+    // The copy is private, so it can be opened read-write just to ask for the journal mode
+    // (an immutable connection always reports "delete").
+    let journal: String = h::open_rw(&copy)?.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    let c = h::open_immutable(&copy)?;
+    let mut inv = h::inventory(&c)?;
+    inv.journal_mode = journal;
+    let flags = h::unselective_indexes(&c)?;
+    let flags_with_stats = flags
+        .iter()
+        .filter(|(t, i, ..)| {
+            c.query_row(
+                "SELECT count(*) FROM sqlite_stat1 WHERE tbl = ?1 AND idx = ?2",
+                [t, i],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+                > 0
+        })
+        .count();
+    println!(
+        "file            {} ({})",
+        db.display(),
+        mib(std::fs::metadata(db)?.len())
+    );
+    println!("tracks          {}", inv.tracks);
+    println!("tables/indexes  {} / {}", inv.tables, inv.indexes);
+    println!(
+        "pages           {} x {} bytes, {} free",
+        inv.page_count, inv.page_size, inv.freelist
+    );
+    println!("journal         {}", inv.journal_mode);
+    println!(
+        "encryption      page {} / kdf_iter {} / {} / {}",
+        inv.cipher.page_size, inv.cipher.kdf_iter, inv.cipher.hmac, inv.cipher.kdf
+    );
+    println!(
+        "statistics      {}",
+        if inv.stats_tables.is_empty() {
+            "none".to_string()
+        } else {
+            format!("{} ({} rows)", inv.stats_tables.join(", "), inv.stat1_rows)
         }
-        Ok(())
-    })();
-    let _ = h::remove_dir(&dir);
-    result
+    );
+    println!(
+        "flag indexes    {} unselective, {} described by statistics",
+        flags.len(),
+        flags_with_stats
+    );
+    println!("Default optimize compacts the file and preserves planner statistics.");
+    println!("Experimental flags and full profiles can slow Cloud Library Sync and startup.");
+    Ok(())
 }
 
 fn check(db: &Path, full: bool) -> h::Result<()> {
-    let dir = scratch();
-    let copy = h::snapshot(db, &dir)?;
-    let result = (|| -> h::Result<()> {
-        let c = h::open_immutable(&copy)?;
-        let ck = h::checks(&c, full)?;
-        println!(
-            "{} in {} ms: {}",
-            if full {
-                "integrity_check + cipher_integrity_check"
-            } else {
-                "quick_check"
-            },
-            ck.millis,
-            if ck.ok() { "ok" } else { "PROBLEMS FOUND" }
-        );
-        for l in ck
-            .integrity
-            .iter()
-            .chain(&ck.cipher_integrity)
-            .filter(|l| *l != "ok")
-            .take(20)
-        {
-            println!("  {l}");
-        }
-        if ck.ok() {
-            Ok(())
+    let dir = tempfile::tempdir()?;
+    let copy = h::snapshot(db, dir.path())?;
+    let c = h::open_immutable(&copy)?;
+    let ck = h::checks(&c, full)?;
+    println!(
+        "{} in {} ms: {}",
+        if full {
+            "integrity_check + cipher_integrity_check"
         } else {
-            Err("checks failed".into())
-        }
-    })();
-    let _ = h::remove_dir(&dir);
-    result
+            "quick_check"
+        },
+        ck.millis,
+        if ck.ok() { "ok" } else { "PROBLEMS FOUND" }
+    );
+    for l in ck
+        .integrity
+        .iter()
+        .chain(&ck.cipher_integrity)
+        .filter(|l| *l != "ok")
+        .take(20)
+    {
+        println!("  {l}");
+    }
+    if ck.ok() {
+        Ok(())
+    } else {
+        Err("checks failed".into())
+    }
 }
 
 fn run(raw: Vec<String>) -> h::Result<()> {
@@ -188,18 +196,23 @@ fn run(raw: Vec<String>) -> h::Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
-    let a = Args::parse(&raw[1..]);
+    let a = Args::parse(cmd, &raw[1..])?;
     match cmd.as_str() {
         "status" => status(&a.master_db()?),
         "check" => check(&a.master_db()?, a.has("full")),
         "optimize" => {
             let profile = match a.value("profile") {
-                Some(p) => Some(h::Profile::parse(p).ok_or("--profile is flags, full or vacuum")?),
-                None => None,
+                Some(p) => h::Profile::parse(p).ok_or("--profile is vacuum, flags or full")?,
+                None => h::Profile::default(),
             };
+            if profile == h::Profile::VacuumOnly {
+                println!("Compaction only. Existing planner statistics are preserved.");
+            } else {
+                eprintln!("WARNING: Experimental profile replaces planner statistics and can slow Cloud Library Sync and startup. Test on a copy.");
+            }
             let db = a.master_db()?;
             let opts = h::Options {
-                profile,
+                profile: Some(profile),
                 dry_run: a.has("dry-run"),
                 skip_process_check: false,
             };
@@ -214,13 +227,18 @@ fn run(raw: Vec<String>) -> h::Result<()> {
                 mib(r.before_bytes),
                 mib(r.after_bytes)
             );
-            println!("statistics rows     {}", r.stat1_rows);
+            if r.stat1_rows < 0 {
+                println!("statistics          no sqlite_stat1 table");
+            } else {
+                println!("statistics rows     {}", r.stat1_rows);
+            }
             println!("integrity checks    ok ({} ms)", r.integrity_millis);
             match (&r.backup, r.replaced) {
                 (Some(b), true) => {
                     println!("backup              {}", b.display());
                     println!(
-                        "\nDone. To undo: rekordbox-db-helper restore --from \"{}\"",
+                        "\nDone. To undo: rekordbox-db-helper restore \"{}\" --from \"{}\"",
+                        db.display(),
                         b.display()
                     );
                 }
@@ -254,7 +272,11 @@ fn run(raw: Vec<String>) -> h::Result<()> {
                         println!("{name}: {}", h::query_plan(&c, sql)?);
                     }
                 } else {
-                    let reps = a.value("reps").and_then(|r| r.parse().ok()).unwrap_or(5);
+                    let reps = a
+                        .value("reps")
+                        .unwrap_or("5")
+                        .parse::<std::num::NonZeroUsize>()?
+                        .get();
                     for (name, ms, rows) in h::bench(Path::new(db), &queries, reps)? {
                         println!("{name:48} {ms:>10.1} ms  {rows:>7} rows");
                     }
@@ -282,19 +304,19 @@ fn run(raw: Vec<String>) -> h::Result<()> {
         }
         "locations" => {
             let db = a.master_db()?;
-            let remaps: Vec<(String, String)> = a
+            let remaps = a
                 .values("remap")
                 .iter()
-                .filter_map(|r| {
+                .map(|r| {
                     r.split_once('=')
+                        .filter(|(f, t)| !f.is_empty() && !t.is_empty())
                         .map(|(f, t)| (f.to_string(), t.to_string()))
+                        .ok_or("--remap requires nonempty FROM=TO")
                 })
-                .collect();
-            let dir = scratch();
-            let copy = h::snapshot(&db, &dir)?;
-            let rows = h::locations(&copy, &remaps);
-            let _ = h::remove_dir(&dir);
-            let rows = rows?;
+                .collect::<Result<Vec<_>, _>>()?;
+            let dir = tempfile::tempdir()?;
+            let copy = h::snapshot(&db, dir.path())?;
+            let rows = h::locations(&copy, &remaps)?;
             let mut counts = std::collections::BTreeMap::new();
             let mut csv = String::from("ID,Title,Artist,Path,Status,Found at\n");
             for (id, t, ar, p, loc) in &rows {
@@ -316,7 +338,16 @@ fn run(raw: Vec<String>) -> h::Result<()> {
                 println!("{v:>8}  {k}");
             }
             if let Some(out) = a.value("out") {
-                std::fs::write(out, format!("\u{feff}{csv}"))?;
+                // Even a typo such as --out master.db must leave the library intact.
+                let name = out.to_ascii_lowercase();
+                if ["-wal", "-shm", "-journal"]
+                    .into_iter()
+                    .any(|suffix| name.ends_with(suffix))
+                {
+                    return Err("choose a report name other than a database sidecar".into());
+                }
+                let mut file = std::fs::File::create_new(out)?;
+                write!(file, "\u{feff}{csv}")?;
                 println!("written to {out}");
             }
             Ok(())

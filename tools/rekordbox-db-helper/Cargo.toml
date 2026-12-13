@@ -13,6 +13,4 @@ path = "src/main.rs"
 [dependencies]
 rusqlite = { version = "0.42", features = ["bundled-sqlcipher"] }
 sha2 = "0.10"
-
-[dev-dependencies]
 tempfile = "3"
