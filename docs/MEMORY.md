@@ -11,6 +11,16 @@ Deck loading and a full-track STEMS decode use the same limit; a split
 copy of a long recording can be loaded without modifying the original. Decoder scratch
 space, allocator overhead and the separate pipeline limits are not part of this number.
 
+Use **Sample loaded decks** in Preferences to see the decoded PCM held by
+each deck. A shared buffer counts once in the total. A busy deck is marked
+and excluded from the estimate. Sample again after the load finishes.
+This snapshot does not measure STEMS, graphics or the rest of the process.
+
+On Linux, batch analysis and USB preparation use half the available memory
+after accounting for cgroup v2 limits. Recordbox checks the process's own
+group and its parent slices. A busy sibling can reduce the parent slice's
+remaining memory even when the process itself has no explicit cap.
+
 | Consumer | Scope |
 | --- | --- |
 | Four loaded decks | Up to four independently bounded PCM buffers, shared with downstream readers where possible. |

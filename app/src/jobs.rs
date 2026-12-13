@@ -208,13 +208,51 @@ fn batch_memory_bytes() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let available = info.lines().find_map(|line| line.strip_prefix("MemAvailable:")?
         .split_whitespace().next()?.parse::<u64>().ok())?.saturating_mul(1024);
-    let cgroup = std::path::Path::new("/sys/fs/cgroup");
-    let read = |name| std::fs::read_to_string(cgroup.join(name)).ok()?.trim().parse::<u64>().ok();
-    let available = match (read("memory.max"), read("memory.current")) {
-        (Some(limit), Some(used)) => available.min(limit.saturating_sub(used)),
-        _ => available,
-    };
-    Some(available / 2)
+    let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let headroom = linux_headroom(std::path::Path::new("/sys/fs/cgroup"), &groups, available);
+    Some(headroom / 2)
+}
+
+/// A service or an ancestor slice can have less headroom than the host.
+/// Compare each memory.current with its own memory.max (siblings count).
+#[cfg(any(target_os = "linux", test))]
+fn linux_headroom(root: &std::path::Path, groups: &str, mut available: u64) -> u64 {
+    use std::path::{Component, Path};
+    let mut dir = root.to_owned();
+    if let Some(relative) = groups.lines().find_map(|line| line.strip_prefix("0::/")) {
+        let path = Path::new(relative);
+        if path.components().all(|part| matches!(part, Component::Normal(_))) {
+            dir.push(path);
+        }
+    }
+    for group in dir.ancestors().take_while(|path| path.starts_with(root)) {
+        let read = |name: &str| std::fs::read_to_string(group.join(name)).ok()?.trim().parse::<u64>().ok();
+        if let Some(limit) = read("memory.max") {
+            available = available.min(limit.saturating_sub(read("memory.current").unwrap_or(0)));
+        }
+    }
+    available
+}
+
+#[test]
+fn analysis_and_usb_respect_nested_linux_memory_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let slice = root.join("session");
+    let service = slice.join("player");
+    std::fs::create_dir_all(&service).unwrap();
+    std::fs::write(root.join("memory.max"), "max\n").unwrap();
+    let groups = "1:cpu:/other\n0::/session/player\n";
+    assert_eq!(linux_headroom(root, groups, 900), 900);
+    std::fs::write(slice.join("memory.max"), "1000").unwrap();
+    std::fs::write(slice.join("memory.current"), "800").unwrap();
+    std::fs::write(service.join("memory.max"), "600").unwrap();
+    std::fs::write(service.join("memory.current"), "100").unwrap();
+    assert_eq!(linux_headroom(root, groups, 900), 200);
+    assert_eq!(linux_headroom(root, groups, 50), 50);
+    std::fs::write(service.join("memory.current"), "610").unwrap();
+    assert_eq!(linux_headroom(root, groups, 900), 0);
+    assert_eq!(linux_headroom(root, "0::/../session", 900), 900);
 }
 
 #[cfg(target_os = "macos")]

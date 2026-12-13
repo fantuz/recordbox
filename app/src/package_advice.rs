@@ -422,7 +422,7 @@ fn facts(probe_nvidia: bool) -> Facts {
 }
 
 #[cfg(windows)]
-fn windows_build() -> Option<u32> {
+pub(crate) fn windows_build() -> Option<u32> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
     let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let value = wide("CurrentBuildNumber");
@@ -436,7 +436,7 @@ fn windows_build() -> Option<u32> {
 }
 
 #[cfg(not(windows))]
-fn windows_build() -> Option<u32> { None }
+pub(crate) fn windows_build() -> Option<u32> { None }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn emulated_on_arm64() -> bool {

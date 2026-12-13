@@ -10,19 +10,38 @@ const GIB: usize = 1024 * MIB;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reading {
     Loaded(usize),
+    Shared(usize),
     Empty,
     Busy,
 }
 
-fn collect<T, const N: usize>(
-    decks: &[Arc<Mutex<T>>; N], samples: impl Fn(&T) -> Option<usize>,
+fn collect<T, A, const N: usize>(
+    decks: &[Arc<Mutex<T>>; N],
+    audio: impl Fn(&T) -> Option<&Arc<A>>,
+    samples: impl Fn(&A) -> usize,
 ) -> [Reading; N] {
+    // Weak identities prevent address reuse during sampling without retaining
+    // decoded audio or locking more than one deck at a time.
+    let mut seen = [const { None }; N];
     std::array::from_fn(|i| {
         let Some(deck) = decks[i].try_lock() else { return Reading::Busy; };
-        // Copy only the scalar length. In particular, do not hold an Arc
-        // to the PCM past the snapshot or do any formatting under the lock.
-        samples(&deck).map_or(Reading::Empty, Reading::Loaded)
+        let Some(pcm) = audio(&deck) else { return Reading::Empty; };
+        let key = Arc::downgrade(pcm);
+        if let Some(owner) = seen[..i].iter().position(|old| old.as_ref().is_some_and(|prev| key.ptr_eq(prev))) {
+            return Reading::Shared(owner + 1);
+        }
+        seen[i] = Some(key);
+        Reading::Loaded(samples(pcm))
     })
+}
+
+fn total(decks: &[Reading]) -> String {
+    let samples = decks.iter().fold(0usize, |sum, deck| match deck {
+        Reading::Loaded(count) => sum.saturating_add(*count),
+        _ => sum,
+    });
+    let qualifier = if decks.contains(&Reading::Busy) { " (busy decks excluded)" } else { "" };
+    format!("Distinct deck PCM · {}{qualifier}", pcm_size(samples))
 }
 
 fn pcm_size(samples: usize) -> String {
@@ -57,9 +76,11 @@ fn readout(ui: &mut Ui, ceiling: usize, capture: impl FnOnce() -> [Reading; 4]) 
     ui.label("One-time estimates from the number of loaded stereo float samples. Excludes allocation overhead, stems, and other buffers. Decks can share the same PCM.");
     if let Some(snapshot) = ui.data(|data| data.get_temp::<Arc<Snapshot>>(id)) {
         ui.label(format!("Sampled at {} (local time). Sample again for current values.", snapshot.at));
+        ui.label(total(&snapshot.decks));
         for (i, reading) in snapshot.decks.iter().enumerate() {
             let detail = match reading {
                 Reading::Loaded(samples) => pcm_size(*samples),
+                Reading::Shared(owner) => format!("Shares PCM with deck {owner}"),
                 Reading::Empty => "No decoded audio loaded".into(),
                 Reading::Busy => "Busy; sample again".into(),
             };
@@ -70,9 +91,9 @@ fn readout(ui: &mut Ui, ceiling: usize, capture: impl FnOnce() -> [Reading; 4]) 
 }
 
 pub(super) fn panel(ui: &mut Ui, player: &Player) {
-    readout(ui, WHOLE_PCM_BYTES, || collect(&player.decks, |deck| {
-        deck.audio.as_ref().map(|audio| audio.samples.len())
-    }));
+    readout(ui, WHOLE_PCM_BYTES, || {
+        collect(&player.decks, |deck| deck.audio.as_ref(), |audio| audio.samples.len())
+    });
 }
 
 #[cfg(test)]
@@ -83,12 +104,12 @@ mod tests {
 
     #[test]
     fn loaded_stereo_floats_empty_and_busy_are_distinct_without_waiting() {
-        let decks = Arc::new([Some(262_144_usize), Some(48_000), None, Some(2)].map(|value| Arc::new(Mutex::new(value))));
+        let decks = Arc::new([Some(262_144_usize), Some(48_000), None, Some(2)].map(|value| Arc::new(Mutex::new(value.map(Arc::new)))));
         let busy = decks[1].lock();
         let (sender, receiver) = mpsc::channel();
         let worker_decks = decks.clone();
         let worker = std::thread::spawn(move || {
-            sender.send(collect(&worker_decks, |value| *value)).unwrap();
+            sender.send(collect(&worker_decks, |value| value.as_ref(), |count| *count)).unwrap();
         });
         let result = receiver.recv_timeout(Duration::from_secs(2));
         // Release before joining even on failure, so a later regression to
@@ -101,6 +122,19 @@ mod tests {
         assert_eq!(pcm_size(2), "<0.01 MiB");
         assert_eq!(pcm_size(0), "0.00 MiB");
         assert_eq!(ceiling_label(GIB), "Whole-track decode ceiling: 1 GiB of PCM per decode, not per process.");
+    }
+
+    #[test]
+    fn the_snapshot_counts_shared_pcm_once_and_keeps_no_handles() {
+        let shared = Arc::new(262_144usize);
+        let decks = [shared.clone(), Arc::new(262_144), shared.clone()]
+            .map(|pcm| Arc::new(Mutex::new(pcm)));
+        let readings = collect(&decks, |value| Some(value), |n| *n);
+        assert_eq!(readings, [Reading::Loaded(262_144), Reading::Loaded(262_144), Reading::Shared(1)]);
+        assert_eq!(total(&readings), "Distinct deck PCM · 2.00 MiB");
+        assert_eq!(Arc::weak_count(&shared), 0);
+        assert_eq!(Arc::strong_count(&shared), 3);
+        assert!(total(&[Reading::Busy]).contains("busy decks excluded"));
     }
 
     #[test]
