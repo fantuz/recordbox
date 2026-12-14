@@ -134,6 +134,8 @@ impl Collection {
         // The documented USB identities do not establish a HID collection or report schema.
         // https://github.com/nsaintot/cdj3k-emu/blob/1d5a1a073a7739b358494fa209c1da7d137a1e5a/docs/pc-link.md
         match (self.vid, self.pid) {
+            // Two CDJ-2000nexus devices in VirtualDJ forum log 234669.
+            (PIONEER, 0x0162) => return Some(("CDJ-2000NXS", "USB ID only")),
             (PIONEER_DJ, 0x002f) => return Some(("CDJ-3000", "USB ID only")),
             (PIONEER_DJ, 0x004e) => return Some(("CDJ-3000X", "USB ID only")),
             _ => {}
@@ -498,6 +500,35 @@ mod tests {
         );
         let trace = b"recordbox-cdj2000nxs2-input-v1 08e4:014a\n0 aa\n";
         assert!(replay(CDJ_2000NXS2, trace.as_slice()).is_err());
+    }
+
+    #[test]
+    fn cdj_1000_is_not_an_xdj_and_nexus_id_is_inventory_only() {
+        for interface in [-1, 1, 4] {
+            let nxs = collection(PIONEER, 0x0162, interface);
+            for label in [None, Some("PIONEER CDJ-2000nexus"), Some("CDJ-2000")] {
+                assert_eq!(nxs.identity(label), Some(("CDJ-2000NXS", "USB ID only")));
+            }
+            assert!(MODELS.iter().all(|m| !m.allowed(nxs)));
+            assert_eq!(
+                Collection {
+                    vid: PIONEER_DJ,
+                    ..nxs
+                }
+                .identity(None),
+                None
+            );
+        }
+        let other = collection(PIONEER, 0xffff, 1);
+        for label in ["CDJ-1000", "CDJ-1000MK2", "CDJ-1000MK3"] {
+            assert_eq!(other.identity(Some(label)), None);
+        }
+        for label in ["XDJ-1000", "XDJ-1000MK2"] {
+            assert_eq!(
+                other.identity(Some(label)),
+                Some((label, "product name only"))
+            );
+        }
     }
 
     #[test]

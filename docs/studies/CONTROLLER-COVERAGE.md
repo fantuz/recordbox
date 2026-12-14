@@ -79,7 +79,8 @@ lamp address alone does not demonstrate that a physical LED or screen responds.
 - The [passive LINK tempo follower](../PRO-DJ-LINK-TEMPO.md) filters by address
   and player. It can distinguish two XDJ-XZ players sharing one address and
   translate OPUS-QUAD beat IDs 9–12 to decks 1–4 when those packets are present.
-  CDJ-3000 position reports update a display only. For a DJM clock, explicitly
+  CDJ-3000 and CDJ-3000X position reports update a display only. See the
+  [CDJ family tests](../CDJ-FAMILIES.md). For a DJM clock, explicitly
   choose the mixer source and disarm it when done. Beats can outlast playback.
 - [USB Link Export](../PRO-DJ-LINK-LIBRARY.md#xdj-rx3-usb-link-export)
   remains limited to the XDJ-RX3. Neither controller detection nor the tempo

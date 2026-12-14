@@ -160,6 +160,38 @@ mod tests {
     }
 
     #[test]
+    fn modern_cdj_peer_and_legacy_peer_decode_without_enabling_unknown_formats() {
+        // Structural fields from the two CDJ-3000X firmware 1.31 keep-alives
+        // in key2/libdjlink tests/test_wire.c. No network identifiers needed.
+        for (name, variant, generation) in [
+            ("CDJ-2000NXS", 2, 0),
+            ("CDJ-3000", 3, 0x64),
+            ("CDJ-3000X", 3, 0xe4),
+        ] {
+            for player in [1, 2] {
+                let mut p = announcement();
+                p[0x0c..0x0c + name.len()].copy_from_slice(name.as_bytes());
+                p[0x21] = variant;
+                p[0x24] = player;
+                p[0x35] = generation;
+                assert_eq!(
+                    decode(50000, &p),
+                    Some(Event::Peer {
+                        name,
+                        number: player
+                    })
+                );
+                assert_eq!(decode(50001, &p), None);
+                for (offset, byte) in [(0x20, 0), (0x21, 1), (0x21, 4), (0x22, 1), (0x23, 0)] {
+                    let mut bad = p;
+                    bad[offset] = byte;
+                    assert_eq!(decode(50000, &bad), None);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn offline_replay_decodes_peer_and_pitch_adjusted_beat() {
         let mut out = Vec::new();
         let input = row(50000, &announcement()) + &row(50001, &beat());

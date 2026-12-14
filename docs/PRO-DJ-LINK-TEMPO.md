@@ -58,10 +58,12 @@ The mixer can relay a master's BPM or supply its own clock. Its beat counter
 does not establish the master player's downbeat. This setting has no effect
 on physical audio routing, mixer faders, headphone cueing or on-air state.
 
-## CDJ-3000 position
+## CDJ player numbers and position
 
-Select a numbered source, including players 5 and 6 on a six-player network.
-When a matching `CDJ-3000` sends a supported
+Use 1–4 on CDJ-2000 family players. The stock CDJ-1000, MK2 and MK3
+predate LINK. Keep XDJ-1000 and XDJ-1000MK2 distinct from these models.
+Use 5 and 6 only with compatible players on a six-player network.
+When a matching `CDJ-3000` or `CDJ-3000X` sends a supported
 [absolute position packet](https://djl-analysis.deepsymmetry.org/djl-analysis/beats.html),
 the Preferences panel shows elapsed time and track length in minutes and
 seconds. The display expires after half a second without a fresh report.
@@ -92,7 +94,10 @@ stopped or unknown BPM, arming and expiry, and loopback receipt of spaced
 beats. Fixtures use DJM-900NXS2, DJM-A9, DJM-V10 and DJM-V10-LF names with
 the standard mixer format. They also check CDJ-3000 players 5 and 6, pitch,
 position expiry, shared XDJ-XZ addresses and OPUS-QUAD player translation.
-These checks do not qualify a model or firmware on physical hardware.
+The 3000X display uses a synthetic position fixture. See the
+[CDJ evidence and test checklist](CDJ-FAMILIES.md) for recorded packets,
+firmware limits and the separate USB MIDI controls. These checks cover
+classic packets only and do not qualify a model on physical hardware.
 The first real-device check should use one CDJ, one analyzed track and one
 local deck. Compare its displayed BPM at unity pitch and a small pitch
 change, then pause or disconnect the source and confirm that no other deck

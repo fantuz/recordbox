@@ -1957,13 +1957,52 @@ mod tests {
     }
 
     #[test]
+    fn cdj_every_published_binding_reaches_its_deck_and_releases() {
+        use crate::midi::registry;
+        use crate::midi_csv::trial_profile;
+        for model in ["CDJ-2000", "CDJ-2000NXS", "CDJ-2000NXS2", "CDJ-3000", "CDJ-3000X"] {
+            let profile = trial_profile(model).unwrap();
+            assert_eq!(profile.model(), model);
+            let csv = CsvFile::parse(profile.csv()).unwrap();
+            let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
+            map.tag_inputs(|key| registry().tag(key));
+            let mut seen = std::collections::HashSet::new();
+            for row in csv.rows() {
+                assert_eq!(row.input[0], None);
+                let deck_count = if matches!(row.name.as_str(), "VinylAdjustBrake" | "VinylAdjustStart") { 2 } else { 4 };
+                for deck in 1..=4 {
+                    let Some(code) = row.input[deck] else {
+                        assert!(deck > deck_count, "{model} {} missing deck {deck}", row.name);
+                        continue;
+                    };
+                    assert!(deck <= deck_count && seen.insert(code), "{model} {code:04X}");
+                    let [status, data] = code.to_be_bytes();
+                    assert_eq!(usize::from(status & 15) + 1, deck);
+                    let note = status & 0xf0 == 0x90;
+                    let message = [status, data, if note { 127 } else { 1 }];
+                    let event = map.handle(&message, 0.0).unwrap_or_else(|| panic!("{model} {code:04X}"));
+                    assert_eq!(usize::from(event.deck), deck);
+                    assert_eq!(event.tag, registry().tag(&row.name), "{model} {code:04X}");
+                    if note {
+                        assert_eq!(event.val, Val::On(true, 127));
+                        let release = map.handle(&[status - 0x10, data, 64], 1.0).unwrap();
+                        assert_eq!((release.tag, release.deck, release.val), (event.tag, event.deck, Val::On(false, 0)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cdj_profiles_replay_model_specific_input_without_channel_aliases() {
         use crate::midi::{Act, mapped_input_acts, registry};
         use crate::midi_csv::{Opts, trial_profile};
         for (name, touch, cue_a, cue_count, loop4) in [
             ("CDJ-2000", 0x20, 0x18, 3, 0x2a),
             ("CDJ-2000nexus", 0x20, 0x18, 3, 0x2a),
+            ("CDJ-2000NXS2", 0x20, 0x18, 8, 0x2a),
             ("CDJ-3000", 0x17, 0x1b, 8, 0x2c),
+            ("CDJ-3000X", 0x17, 0x1b, 8, 0x2c),
         ] {
             let profile = trial_profile(name).unwrap();
             assert_eq!(trial_profile(&format!("MIDIIN (Pioneer {name})")), Some(profile));
@@ -1994,14 +2033,29 @@ mod tests {
                 check(&mut map, [cc, 0x4f, 127], "Browse", Val::Rel(-1));
                 check(&mut map, [cc, 0x4f, 30], "Browse", Val::Rel(30));
                 for i in 0..cue_count {
-                    check(&mut map, [note, cue_a + i, 127], &format!("PAD{}_HotCue", i + 1), Val::On(true, 127));
+                    // NXS2 puts the second bank *before* the first on the wire.
+                    let code = if name == "CDJ-2000NXS2" && i >= 4 { 0x14 + i - 4 } else { cue_a + i };
+                    let key = format!("PAD{}_HotCue", i + 1);
+                    check(&mut map, [note, code, 127], &key, Val::On(true, 127));
+                    check(&mut map, [note, code, 0], &key, Val::On(false, 0));
                 }
                 let loop_button = map.handle(&[note, loop4, 127], 12.0);
                 match name {
-                    "CDJ-3000" => {
+                    "CDJ-3000" | "CDJ-3000X" => {
                         assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
                         let jump = map.handle(&[note, 0x37, 127], 12.0).unwrap();
                         assert_eq!(registry().get(jump.tag).unwrap().act, Act::BeatJumpFixed(-16.0));
+                        check(&mut map, [note, 0x18, 127], "SlipReverse", Val::On(true, 127));
+                        check(&mut map, [note, 0x3a, 127], "BeatJumpFixedForward1", Val::On(true, 127));
+                        check(&mut map, [note, 0x09, 127], "TempoReset", Val::On(true, 127));
+                    }
+                    "CDJ-2000NXS2" => {
+                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
+                        check(&mut map, [note, 0x2c, 127], "BeatLoop16", Val::On(true, 127));
+                        check(&mut map, [note, 0x3a, 127], "Slip", Val::On(true, 127));
+                        check(&mut map, [note, 0x3b, 127], "SlipReverse", Val::On(true, 127));
+                        check(&mut map, [note, 0x0f, 127], "TempoReset", Val::On(true, 127));
+                        assert!(map.handle(&[note, 0x1d, 127], 12.0).is_none());
                     }
                     "CDJ-2000" => {
                         assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::CdjFourBeatOrCut);
@@ -2011,6 +2065,8 @@ mod tests {
                     _ => {
                         // NXS 0x2a opens the deck's beat-selection screen, unlike 2000.
                         assert!(loop_button.is_none());
+                        check(&mut map, [note, 0x2c, 127], "Slip", Val::On(true, 127));
+                        check(&mut map, [note, 0x1d, 127], "TempoReset", Val::On(true, 127));
                         assert!(map.handle(&[note, 0x1c, 127], 12.0).is_none());
                     }
                 }
@@ -2019,7 +2075,18 @@ mod tests {
             assert!(map.handle(&[0xbf, 0x10, 65], 12.0).is_none());
             assert!(map.handle(&[0xb2, 0x1e, 127], 12.0).is_none());
         }
-        for unsupported in ["CDJ-2000NXS2", "Pioneer CDJ-2000nexus2", "CDJ-3000X", "MIDIOUT (CDJ-2000)"] {
+        for (port, model) in [
+            ("Pioneer CDJ-2000nexus2", "CDJ-2000NXS2"),
+            ("MIDIIN (AlphaTheta CDJ-3000X)", "CDJ-3000X"),
+            ("CDJ-3000X:CDJ-3000X MIDI 1 51:0", "CDJ-3000X"),
+        ] {
+            assert_eq!(trial_profile(port).map(|p| p.model()), Some(model), "{port}");
+        }
+        for unsupported in [
+            "CDJ-1000", "Pioneer CDJ-1000MK2", "MIDIIN (CDJ-1000MK3)",
+            "CDJ-2000NXS20", "CDJ-3000XX", "MIDIOUT (CDJ-2000)",
+            "MIDIIN2 (CDJ-2000NXS2)", "CDJ-3000X:CDJ-3000X MIDI 2 51:1",
+        ] {
             assert!(trial_profile(unsupported).is_none(), "{unsupported}");
         }
         let speed = Opts::parse("JogSpeed=50;");

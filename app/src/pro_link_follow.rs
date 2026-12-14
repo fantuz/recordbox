@@ -35,7 +35,14 @@ enum Source {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Report {
     Beat(f64),
-    Position { playhead_ms: u32, length_s: u32 },
+    Position(Position),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Position {
+    model: &'static str,
+    playhead_ms: u32,
+    length_s: u32,
 }
 
 impl Config {
@@ -104,6 +111,14 @@ impl Config {
                     Source::Player(player) => {
                         let deck = match (name, number) {
                             ("OPUS-QUAD", 9..=12) => number - 8,
+                            // The stock 1000s predate LINK. Do not confuse these
+                            // labels with XDJ-1000 or authorize a retrofit by name.
+                            ("CDJ-1000" | "CDJ-1000MK2" | "CDJ-1000MK3", _) => return None,
+                            (
+                                "CDJ-2000" | "CDJ-2000NXS" | "CDJ-2000nexus" | "CDJ-2000NXS2"
+                                | "XDJ-1000" | "XDJ-1000MK2",
+                                5..=6,
+                            ) => return None,
                             _ => number,
                         };
                         deck == player && !name.starts_with("DJM-")
@@ -120,15 +135,20 @@ impl Config {
                 matches.then_some(Report::Beat(effective_bpm))
             }
             Event::Position {
-                name: "CDJ-3000",
+                name,
                 number,
                 playhead_ms,
                 length_s,
                 ..
-            } if self.source == Source::Player(number) => Some(Report::Position {
+            } if self.source == Source::Player(number) => Some(Report::Position(Position {
+                model: match name {
+                    "CDJ-3000" => "CDJ-3000",
+                    "CDJ-3000X" => "CDJ-3000X",
+                    _ => return None,
+                },
                 playhead_ms,
                 length_s,
-            }),
+            })),
             _ => None,
         }
     }
@@ -182,7 +202,7 @@ fn stable(previous: Option<Instant>, current: Instant) -> bool {
 
 type Signal = Arc<Mutex<Option<Beat>>>;
 // Keep higher-rate display updates off the lock polled during the control hand-off.
-type PositionSignal = Arc<Mutex<Option<(Instant, u32, u32)>>>;
+type PositionSignal = Arc<Mutex<Option<(Instant, Position)>>>;
 
 pub(crate) struct Follower {
     config: Config,
@@ -231,12 +251,9 @@ impl Follower {
                                         previous = Some(at);
                                     }
                                 }
-                                Some(Report::Position {
-                                    playhead_ms,
-                                    length_s,
-                                }) => {
+                                Some(Report::Position(position)) => {
                                     if let Ok(mut latest) = worker_position.lock() {
-                                        *latest = Some((Instant::now(), playhead_ms, length_s));
+                                        *latest = Some((Instant::now(), position));
                                     }
                                 }
                                 None => {}
@@ -303,14 +320,16 @@ impl Follower {
             return format!("{peer} · DJM mixer clock");
         };
         let position = self.position.try_lock().ok().and_then(|latest| *latest);
-        if let Some((at, ms, length)) = position {
+        if let Some((at, position)) = position {
             if now
                 .checked_duration_since(at)
                 .is_some_and(|age| age <= POSITION_FRESH)
             {
-                let elapsed = ms / 1000;
+                let elapsed = position.playhead_ms / 1000;
+                let length = position.length_s;
                 return format!(
-                    "{peer} · CDJ-3000 player {player} · {}:{:02} / {}:{:02}",
+                    "{peer} · {} player {player} · {}:{:02} / {}:{:02}",
+                    position.model,
                     elapsed / 60,
                     elapsed % 60,
                     length / 60,
@@ -443,6 +462,44 @@ mod tests {
     }
 
     #[test]
+    fn cdj_families_respect_source_numbers_and_reject_non_link_players() {
+        let sender = "192.0.2.4:50001".parse().unwrap();
+        for (name, players) in [
+            ("CDJ-1000", 0),
+            ("CDJ-1000MK2", 0),
+            ("CDJ-1000MK3", 0),
+            ("XDJ-1000", 4),
+            ("XDJ-1000MK2", 4),
+            ("CDJ-2000", 4),
+            ("CDJ-2000NXS", 4),
+            ("CDJ-2000nexus", 4),
+            ("CDJ-2000NXS2", 4),
+            ("CDJ-3000", 6),
+            ("CDJ-3000X", 6),
+        ] {
+            for source in 1..=6 {
+                let c = Config {
+                    source: Source::Player(source),
+                    ..config()
+                };
+                for number in 1..=6 {
+                    let mut p = named_beat(name, number);
+                    // 128 BPM at -6.25% is exactly 120 BPM.
+                    p[0x54..0x58].copy_from_slice(&0x0f_0000u32.to_be_bytes());
+                    p[0x5a..0x5c].copy_from_slice(&12_800u16.to_be_bytes());
+                    assert_eq!(
+                        c.report(sender, &p),
+                        (source == number && number <= players).then_some(Report::Beat(120.0)),
+                        "{name} player {number} to source {source}",
+                    );
+                    p[0x5f] = 0;
+                    assert_eq!(c.report(sender, &p), None);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cdj_3000_players_five_and_six_follow_pitch_adjusted_beats_independently() {
         let peer = "192.0.2.4:50001".parse().unwrap();
         for player in [5, 6] {
@@ -471,14 +528,45 @@ mod tests {
     }
 
     #[test]
+    fn cdj_3000x_position_is_scoped_to_one_player_and_never_supplies_a_beat() {
+        let sender = "192.0.2.4:50001".parse().unwrap();
+        let mut p = cdj_position();
+        p[0x0b..0x14].copy_from_slice(b"CDJ-3000X");
+        for player in 1..=6 {
+            p[0x21] = player;
+            for target in 1..=6 {
+                let c = Config {
+                    source: Source::Player(target),
+                    ..config()
+                };
+                assert_eq!(
+                    c.report(sender, &p),
+                    (player == target).then_some(Report::Position(Position {
+                        model: "CDJ-3000X",
+                        playhead_ms: 62_800,
+                        length_s: 245,
+                    }))
+                );
+            }
+        }
+        p[0x21] = 3;
+        p[0x14] = b'2';
+        assert_eq!(config().report(sender, &p), None);
+        p[0x14] = 0;
+        p[0x23] = 0;
+        assert_eq!(config().report(sender, &p), None);
+    }
+
+    #[test]
     fn cdj_position_display_rejects_unrelated_or_inconsistent_data() {
         let c = config();
         let peer = "192.0.2.4:50001".parse().unwrap();
         let mut p = cdj_position();
-        let position = Some(Report::Position {
+        let position = Some(Report::Position(Position {
+            model: "CDJ-3000",
             playhead_ms: 62_800,
             length_s: 245,
-        });
+        }));
         assert_eq!(c.report(peer, &p), position);
         p[0x38..0x3c].fill(0xff); // Unknown tempo never invalidates the display.
         assert_eq!(c.report(peer, &p), position);
@@ -512,16 +600,20 @@ mod tests {
         };
         let mut follower = Follower::start_socket(c, socket)?;
         follower.set_armed(true, Instant::now());
-        let p = cdj_position();
+        let mut p = cdj_position();
         let mut last = None;
-        for round in 0..3 {
+        for (round, model) in ["CDJ-3000", "CDJ-3000X", "CDJ-3000X"]
+            .into_iter()
+            .enumerate()
+        {
+            p[0x0b..0x0b + model.len()].copy_from_slice(model.as_bytes());
             if round == 2 {
-                sender.send_to(&named_beat("CDJ-3000", 3), destination)?;
+                sender.send_to(&named_beat(model, 3), destination)?;
             }
             sender.send_to(&p, destination)?;
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                let at = follower.position.lock().unwrap().map(|(at, _, _)| at);
+                let at = follower.position.lock().unwrap().map(|(at, _)| at);
                 if at > last {
                     last = at;
                     break;
@@ -532,7 +624,7 @@ mod tests {
             let at = last.unwrap();
             assert_eq!(
                 follower.source_label_at(at),
-                "127.0.0.1 · CDJ-3000 player 3 · 1:02 / 4:05"
+                format!("127.0.0.1 · {model} player 3 · 1:02 / 4:05")
             );
             assert_eq!(follower.observed_bpm(at), None);
             assert_eq!(follower.observation(at), None);
