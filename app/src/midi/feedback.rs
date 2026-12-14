@@ -18,6 +18,7 @@ pub(super) enum Codec {
     Az,
     Rr,
     Rx2,
+    Xz,
     Ddj200,
     Ddj400,
     Ddj800,
@@ -40,6 +41,7 @@ impl Codec {
             Some("XDJ-AZ") => Self::Az,
             Some("XDJ-RR") => Self::Rr,
             Some("XDJ-RX2") => Self::Rx2,
+            Some("XDJ-XZ") => Self::Xz,
             Some("DDJ-200") => Self::Ddj200,
             Some("DDJ-400") => Self::Ddj400,
             Some("DDJ-800") => Self::Ddj800,
@@ -90,6 +92,7 @@ impl Codec {
             }
             "FX1BeatMultiplier" => self == Self::Grv6 && e.kind == Kind::Indicator && e.code == 0xb464 && e.deck == 0,
             "LoadIllumination" => self.load_trigger(e),
+            "TempoResetIndicator" if self == Self::Xz => e.kind == Kind::Indicator && fixed_deck(e, 0x9013, 0x100),
             "TempoResetIndicator" | "ReverseIndicator" => {
                 self == Self::OpusQuad
                     && e.kind == Kind::Indicator

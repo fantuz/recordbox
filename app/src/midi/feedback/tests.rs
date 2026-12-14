@@ -19,6 +19,30 @@ fn row(name: &str, kind: Kind, code: u16) -> Entry {
 }
 
 #[test]
+fn xz_tempo_reset_and_load_lamps_follow_the_selected_deck() {
+    let port = "MIDIIN (Pioneer DJ XDJ-XZ (1))";
+    let codec = Codec::for_port(port);
+    let map = MidiMap::load(port, Some(midi_csv::trial_profile(port).unwrap().csv()), None).unwrap();
+    for d in 0..4u8 {
+        for (note, name) in [(0x13, "TempoResetIndicator"), (0x51, "LoadedIndicator")] {
+            let status = 0x90 + d;
+            let mut e = map.outputs_at(u16::from_be_bytes([status, note])).pop().unwrap();
+            assert_eq!(e.name, name);
+            assert_eq!(e.deck, d + 1);
+            assert!(codec.supports(&e));
+            for (on, value) in [(true, 127), (false, 0)] {
+                assert_eq!(codec.messages(&e, codec.switch(&e, on)), Some(([status, note, value], None)));
+            }
+            if name == "TempoResetIndicator" {
+                assert!(!Codec::for_port("MIDIIN2 (XDJ-XZ)").supports(&e));
+                e.deck = (d + 1) % 4 + 1;
+                assert!(!codec.supports(&e));
+            }
+        }
+    }
+}
+
+#[test]
 fn meter_calibration_and_fx_display_match_the_published_steps() {
     let mut e = row("ChannelLevel", Kind::Indicator, 0xb302);
     let rx = Codec::for_port("MIDIIN (XDJ-RX3)");

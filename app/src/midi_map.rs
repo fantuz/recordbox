@@ -1711,7 +1711,16 @@ mod tests {
             let profile = trial_profile(port).unwrap();
             let csv = CsvFile::parse(profile.csv()).unwrap();
             for row in csv.rows() {
-                assert!(mapped_input_acts(port, row), "{port} input: {}", row.name);
+                if row.name == "LoadIllumination" {
+                    // FLX2 E1 specifies a host-to-device pulse, never an input.
+                    assert_eq!(profile.model(), "DDJ-FLX2");
+                    assert_eq!(row.kind, Kind::Indicator);
+                    assert_eq!(row.input, [None; 5]);
+                    assert_eq!(row.output, [None, Some(0x9f00), Some(0x9f01), None, None]);
+                    assert!(!mapped_input_acts(port, row));
+                } else {
+                    assert!(mapped_input_acts(port, row), "{port} input: {}", row.name);
+                }
                 assert!(mapped_output_acts(port, row), "{port} output: {}", row.name);
             }
             let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
@@ -1734,6 +1743,10 @@ mod tests {
                 assert_eq!((e.tag, e.deck), (registry().tag("PAD8_HotCue"), 2));
                 assert!(map.handle(&[0x92, play, 127], 1.0).is_none());
                 assert!(map.handle(&[0x96, 1, 127], 1.0).is_none(), "Smart Fader stays untouched");
+                for channel in 0..2 {
+                    assert!(map.handle(&[0x9f, channel, 127], 1.0).is_none());
+                    assert_eq!(map.outputs_at(0x9f00 + u16::from(channel))[0].name, "LoadIllumination");
+                }
             } else {
                 for n in 0..4u8 {
                     let low = map.handle(&[0xb4, 0x11+n, 127], 1.0).unwrap();
