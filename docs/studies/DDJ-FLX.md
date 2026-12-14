@@ -16,11 +16,23 @@ Open **PERFORMANCE → MIDI** and select the controller’s primary USB input. U
 | FLX2 | Shift + Cue returns to track start. Try channel fader start. Shift + channel Cue selects the previous or next software Color FX. Shift + Master Cue toggles it. A track replacement requests a single load flash. |
 | FLX4 | Try shifted transport, fader start, browser zoom and focus, four-beat loop, channel selection, Beat FX and 14-bit depth. Smart CFX controls Recordbox's Color FX selection. The manufacturer’s compound presets and Smart Fader remain unavailable. Load flashes and both channel meters use the FLX4 addresses. |
 | FLX6 and GT | Try shifted pads, memory, fader starts, browser, both Merge FX units, both Beat FX units, four meters and four jog positions. Choose multi mode for the three FX slots per unit. Selecting the same slot again keeps it selected. Jog Cutter, dual-deck mirroring and the channel 4 sampler switch remain unqualified. |
-| FLX10 | Try Active Part, Part ISO, FX Part Select, six Color FX buttons, all 14 Beat FX positions, channel meters, deck jumps and browser controls. Use three-part stems to include bass in INST, and single FX for the effect selector. Shift + platter seeks. Slip Reverse follows the held button. Part Instant Doubles, Mix Point Link controls and hardware source switches remain unmapped. |
+| FLX10 | Try Active Part, Part ISO, six Color FX buttons, all 14 Beat FX positions, channel meters, deck jumps and browser controls. Use three-part stems to include bass in INST, and single FX for the effect selector. FX Part Select changes the selection and lamps only. Effects still process the whole channel. Shift + platter seeks. Slip Reverse follows the held button. Part Instant Doubles, Mix Point Link controls and hardware source switches remain unmapped. |
 
 On FLX2, FLX4 and FLX6 the eight Beat Loop pads select ¼, ½, 1, 2, 4, 8, 16
 and 32 beats. FLX10 uses its two-page bank starting at 1/64 beat. Check the
 resulting loop length on screen before trying the next pad.
+
+For FLX4, start with channel 1 selected in the software. Move the Beat FX
+switch to channel 2, both channels, then channel 1. Each position must set
+the complete pair, even on the first movement after connection. The extra
+zero messages at `94 11` and `95 10` have no input binding. On FLX6 and GT,
+check both units by moving through channels 1–4 and Master. Repeating a
+selection should leave it in place. In external mixer mode, the hardware
+selector must leave software assignments unchanged.
+
+On FLX10, load a track and start with the tempo away from its original
+value. Press and release Tempo Reset. The lamp should stay lit after release
+and go out when the deck tempo changes again. Check each deck separately.
 
 FLX4 and FLX6 channel meters use the five documented thresholds
 (`26`, `41`, `57`, `65`, `77` in hexadecimal). FLX6 jog position uses 72

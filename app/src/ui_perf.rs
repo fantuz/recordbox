@@ -356,7 +356,7 @@ pub(crate) fn pads(app: &mut App, ui: &mut Ui, r: Rect, n: u8, c4: bool) {
                     if press_fired(ui, &resp) && enabled && loaded {
                         crate::prefs_ext::stem_part_click(app, &srcs);
                     }
-                } else if resp.on_hover_text(format!("STEM FX ({label}):\nSet when applying effects to the {label} Stem.\n(recordbox has no effects yet: the switch is kept but does nothing.)")).clicked() && enabled {
+                } else if resp.on_hover_text(format!("STEM FX ({label})\nSets the selection and controller lamp only. Effects still process the whole channel.")).clicked() && enabled {
                     app.px.stem_fx[row] = !app.px.stem_fx[row];
                 }
             }

@@ -538,6 +538,8 @@ pub enum Act {
     VinylAdjust(u8),
     FxTapLong(u8),
     FxAssignHold(u8, u8),
+    /// A hardware selector reports the current assignment, including an initial OFF.
+    FxAssignState(u8, u8),
     XfAssignKnob,
     CfxCenter(u8),
     /// An FX slot's effect by its place in `fx::INFO`.
@@ -563,6 +565,8 @@ impl Func {
     /// The physical mixer owns these controls. Keep dedicated STEM ISO and
     /// transport controls usable. A held FX control still owes its release.
     fn internal_mixer_only(&self, val: Val) -> bool {
+        // An absolute OFF is a mixer edit, not a release owed by a held button.
+        if matches!(self.act, Act::FxAssignState(..)) { return true; }
         if matches!(val, Val::On(false, _)) || matches!(self.act, Act::StemIso | Act::StemIsoKnob(_) | Act::Panel(_)) {
             return false;
         }
@@ -954,6 +958,9 @@ fn build_registry() -> Vec<Func> {
             }
         }
         add(t, "", "", &format!("{cat}Assign.MASTER"), b, false, A::FxAssignHold(u, crate::fx::MASTER as u8));
+        for ch in (0..4u8).chain([crate::fx::MASTER as u8]) {
+            add(t, "", "", &format!("FlxAssignState{u}_{ch}"), b, false, A::FxAssignState(u, ch));
+        }
     }
     for (_, name, target) in GRV6_FX_SELECTOR {
         add(t, "", "", name, b, false, A::FxSelectTarget(target));
@@ -1354,6 +1361,21 @@ impl Device {
         if opus {
             for input in m.inputs.iter_mut().flatten() {
                 if let Some(name) = opus_controls::native_alias(&input.e) { input.tag = reg.tag(name); }
+            }
+        }
+        if matches!(self.feedback, feedback::Codec::Flx4 | feedback::Codec::Flx6) {
+            // FLX4 FX CH SELECT and FLX6 BFX CH SELECT report absolute 00/7F states.
+            // Keep Learn and other assignment buttons on the usual press/release path.
+            for input in m.inputs.iter_mut().flatten().filter(|i| !i.e.user && i.e.kind == Kind::Button && i.e.deck == 0) {
+                let Some(Act::FxAssignHold(u, ch)) = reg.get(input.tag).map(|f| f.act) else { continue };
+                let code = match (self.feedback, u, ch) {
+                    (feedback::Codec::Flx4, 0, 0) => 0x9410,
+                    (feedback::Codec::Flx4, 0, 1) => 0x9511,
+                    (feedback::Codec::Flx6, 0..=1, 0..=3) => 0x941c + (u16::from(u) << 8) + u16::from(ch),
+                    (feedback::Codec::Flx6, 0..=1, _) if ch == crate::fx::MASTER as u8 => 0x9414 + (u16::from(u) << 8),
+                    _ => continue,
+                };
+                if input.e.code == code { input.tag = reg.tag(&format!("FlxAssignState{u}_{ch}")); }
             }
         }
         if matches!(self.feedback, feedback::Codec::Grv6 | feedback::Codec::Ddj800 | feedback::Codec::Ddj1000) {
@@ -4621,6 +4643,11 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             if press {
                 app.px.fxx.hardware_color[ch as usize] = false;
                 app.px.cfx_color[(ch as usize).min(4)] = 0.5;
+            }
+        }
+        Act::FxAssignState(u, ch) => {
+            if matches!(val, Val::On(false, 0) | Val::On(true, 127)) {
+                fx_assign_set(&mut app.px.fx[u as usize % 2].params.assign, ch as usize, press);
             }
         }
         Act::FxAssignHold(u, ch) => {

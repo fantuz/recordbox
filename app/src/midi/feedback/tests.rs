@@ -268,6 +268,48 @@ fn flx_meters_use_five_bands_only_on_matching_physical_channels() {
 }
 
 #[test]
+fn flx10_tempo_reset_lamp_follows_the_engine_after_button_release() {
+    let port = "MIDIIN (Pioneer DJ DDJ-FLX10)";
+    let csv = midi_csv::trial_profile(port).unwrap().csv();
+    let map = MidiMap::load(port, Some(csv), None).unwrap();
+    let dev = controller(port, csv);
+    for d in 0..4u8 {
+        let code = u16::from_be_bytes([0x90 + d, 0x41]);
+        assert_eq!(map.input_at(code).unwrap().name, "TempoReset");
+        let mut lamp = map.outputs_at(code).pop().unwrap();
+        assert_eq!(lamp.name, "TempoResetIndicator");
+        assert_eq!(lamp.deck, d + 1);
+        assert!(dev.feedback.supports(&lamp));
+        assert!(!Codec::for_port("DDJ-FLX6").supports(&lamp));
+        assert!(!Codec::for_port("MIDIIN2 (DDJ-FLX10)").supports(&lamp));
+        lamp.deck = (d + 1) % 4 + 1;
+        assert!(!dev.feedback.supports(&lamp));
+    }
+
+    let (hub, _events) = Hub::new(std::array::from_fn(|_| Arc::default()), Default::default(), false);
+    hub.devices.lock().push(dev.clone());
+    hub.routing.lock().performance = true;
+    hub.snap.lock().count = 4;
+    hub.decks[3].lock().audio = Some(audio());
+    // Use this hub's engine snapshot directly, independent of the global audio callback.
+    let refresh = |tempo| {
+        hub.decks[3].lock().tempo = tempo;
+        let snap = *hub.snap.lock();
+        Hub::send_engine_outputs(std::slice::from_ref(&dev), &snap, |n| {
+            let state = Hub::copy_engine_feedback(&hub.decks[n].lock(), &snap, n);
+            Some(hub.engine_feedback(n, state, &snap))
+        });
+        drain(&dev).into_iter().filter(|m| m[0] == 0x93 && m[1] == 0x41).collect::<Vec<_>>()
+    };
+    assert_eq!(refresh(1.05), [[0x93, 0x41, 0]]);
+    hub.input_message(&dev, [0x93, 0x41, 127], 0.0, 0, 0);
+    assert_eq!(refresh(1.0), [[0x93, 0x41, 127]]);
+    hub.input_message(&dev, [0x83, 0x41, 64], 1.0, 0, 0);
+    assert!(refresh(1.0).is_empty(), "release must not extinguish the lamp");
+    assert_eq!(refresh(0.97), [[0x93, 0x41, 0]]);
+}
+
+#[test]
 fn flx_jog_rings_and_degree_displays_use_different_wire_formats() {
     for model in ["DDJ-FLX6", "DDJ-FLX6-GT", "DDJ-FLX10"] {
         let port = format!("MIDIIN (Pioneer DJ {model})");

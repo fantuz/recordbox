@@ -174,6 +174,7 @@ fn flx4_beat_fx_switch_addresses_share_one_effect() {
     let mut map = profile("DDJ-FLX4");
     button(&mut map, 0x9410, "FX1Assign.CH1", 0);
     button(&mut map, 0x9511, "FX1Assign.CH2", 0);
+    assert!(map.input_at(0x9411).is_none() && map.input_at(0x9510).is_none());
     button(&mut map, 0x9447, "FX1-1On", 0);
     button(&mut map, 0x9547, "FX1-1On", 0);
     button(&mut map, 0x9463, "FX1-1Select", 0);
@@ -184,4 +185,94 @@ fn flx4_beat_fx_switch_addresses_share_one_effect() {
     let depth = map.handle(&[0xb4, 0x22, 2], 1.0).unwrap();
     assert_eq!(depth.tag, registry().tag("FX1-1"));
     assert_eq!(depth.val.position14(), Some(8194));
+}
+
+#[test]
+fn flx_fx_selectors_replay_absolute_states_and_respect_external_mixing() {
+    use super::{apply_pending, App, Device, Hub};
+    use crate::fx::{CHANNELS, MASTER};
+    const CHILD: &str = "RECORDBOX_FLX_SELECTOR_PROFILE";
+    let Some(dir) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let test = "midi::pioneer_usb_tests::flx_fx_selectors_replay_absolute_states_and_respect_external_mixing";
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, tmp.path())
+            .env("PREPDECK_DATA", tmp.path())
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && out.contains("1 passed"),
+            "{out}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    };
+    let mut app = App::open_library(
+        &Default::default(),
+        None,
+        crate::DeckOptions { disable_play: true, disable_load: true },
+    );
+    app.prefs.app_mode = 1;
+    app.prefs.rb.mixer_external = false;
+    let (hub, rx) = Hub::new(app.player.decks.clone(), dir.into(), true);
+    hub.routing.lock().performance = true;
+    app.midi.rx = Some(rx);
+    let attach = |model: &str| {
+        let dev = Device::mapped(model, model.into(), profile(model), false, None);
+        hub.devices.lock().push(dev.clone());
+        dev
+    };
+    let four = attach("DDJ-FLX4");
+    let select = |app: &mut App, left, right| {
+        for msg in [[0x94, 0x10, left], [0x94, 0x11, 0], [0x95, 0x10, 0], [0x95, 0x11, right]] {
+            hub.input_message(&four, msg, 0.0, 0, 0);
+        }
+        apply_pending(app, &hub);
+    };
+    // The first OFF must clear a software assignment even without a preceding MIDI ON.
+    app.px.fx[0].params.assign = [false; CHANNELS];
+    app.px.fx[0].params.assign[0] = true;
+    select(&mut app, 0, 127);
+    assert_eq!(&app.px.fx[0].params.assign[..2], &[false, true]);
+    app.px.fx[0].params.assign[1] = false;
+    select(&mut app, 127, 127);
+    assert_eq!(&app.px.fx[0].params.assign[..2], &[true, true]);
+    select(&mut app, 127, 0);
+    assert_eq!(&app.px.fx[0].params.assign[..2], &[true, false]);
+    hub.routing.lock().external_mixer = true;
+    select(&mut app, 0, 127);
+    assert_eq!(&app.px.fx[0].params.assign[..2], &[true, false]);
+    hub.routing.lock().external_mixer = false;
+    app.prefs.rb.mixer_external = true;
+    select(&mut app, 0, 127);
+    assert_eq!(&app.px.fx[0].params.assign[..2], &[true, false]);
+    app.prefs.rb.mixer_external = false;
+
+    let six = attach("DDJ-FLX6");
+    for (unit, status) in [0x94, 0x95].into_iter().enumerate() {
+        app.px.fx[unit].params.assign = [false; CHANNELS];
+        for (note, target) in [(0x1c, 0), (0x1d, 1), (0x1e, 2), (0x1f, 3), (0x14, MASTER)] {
+            app.px.fx[unit].params.assign[target] = true;
+            for (value, expected) in [(0, false), (1, false), (127, true), (0, false)] {
+                hub.input_message(&six, [status, note, value], 0.0, 0, 0);
+                apply_pending(&mut app, &hub);
+                assert_eq!(app.px.fx[unit].params.assign[target], expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn flx_selector_aliases_leave_learned_buttons_alone() {
+    for (model, wire) in [("DDJ-FLX4", 0x9410u16), ("DDJ-FLX6", 0x941c)] {
+        let user = format!("@file,1,{model}\nFX1Assign.CH1,,Button,{wire:04X},,,,,,,,,,,\n");
+        let stock = trial_profile(model).unwrap().csv();
+        let map = MidiMap::load(model, Some(stock), Some(user.as_bytes())).unwrap();
+        let dev = super::Device::mapped(model, model.into(), map, false, None);
+        let [status, note] = wire.to_be_bytes();
+        let event = dev.map.lock().handle(&[status, note, 127], 0.0).unwrap();
+        assert_eq!(event.tag, registry().tag("FX1Assign.CH1"));
+    }
 }
