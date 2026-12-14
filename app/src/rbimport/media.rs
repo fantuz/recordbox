@@ -59,7 +59,7 @@ impl MediaMapping {
         })
     }
 
-    fn translate(&self, raw: &str, expected_bytes: u64) -> Option<PathBuf> {
+    pub(super) fn translate(&self, raw: &str, expected_bytes: u64) -> Option<PathBuf> {
         let (candidate, windows) = source_path(raw)?;
         if windows != self.windows {
             return None;
@@ -150,7 +150,7 @@ fn corroborates(current: &str, previous: &str) -> bool {
 
 // Only an exact audio reference from the collection may touch a mounted network
 // drive or UNC share. Database discovery and mapping destinations stay local.
-fn native_audio_path(path: &Path) -> bool {
+pub(super) fn native_audio_path(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }

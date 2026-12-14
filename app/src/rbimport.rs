@@ -7,6 +7,7 @@
 
 #[cfg(test)]
 mod grid_oracle;
+pub(crate) mod audit;
 pub(crate) mod discovery;
 pub(crate) mod media;
 pub(crate) mod merge;

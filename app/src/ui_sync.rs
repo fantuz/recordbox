@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+mod audit;
 mod cue_guidance;
 
 const DETAIL_COLUMNS_MIN_WIDTH: f32 = 700.0;
@@ -143,6 +144,7 @@ impl ImportSources {
 /// The alias belongs to this review and is passed to the inbound worker only.
 #[derive(Default)]
 struct MediaFolders {
+    audit: audit::Panel,
     enabled: bool,
     recorded: String,
     local: Option<PathBuf>,
@@ -152,6 +154,7 @@ struct MediaFolders {
 
 impl MediaFolders {
     fn validate(&mut self) {
+        self.audit = audit::Panel::default();
         self.mapping = None;
         self.error = None;
         if self.enabled {
@@ -257,6 +260,9 @@ impl Review {
     }
 
     pub fn status(&self) -> Option<&'static str> {
+        if self.media.audit.running() {
+            return Some("Checking library health and locations…");
+        }
         match &self.outbound {
             Outbound::Working { label, .. } => Some(label),
             _ => None,
@@ -288,6 +294,7 @@ impl Review {
 
     fn poll(&mut self) {
         self.sources.poll(self.desktop.as_deref());
+        self.media.audit.poll();
         let Outbound::Working { rx, .. } = &self.outbound else {
             return;
         };
@@ -451,7 +458,12 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
             Some(Direction::Import) => {
                 ui.label("Import reads a private snapshot of the desktop database and its write-ahead log, plus available analysis and audio metadata.");
                 ui.label("Source changes can replace local metadata, cues, grids and My Tags. Import rebuilds the managed rekordbox playlists and histories using locally accessible tracks. Keep your own playlists outside that folder.");
-                ui.add_enabled_ui(!importing, |ui| review.media.controls(ui));
+                ui.add_enabled_ui(!working, |ui| review.media.controls(ui));
+                let can_check = !working && review.sources.scan.is_none() && review.media.ready()
+                    && matches!(review.recovery, Ok(false));
+                if let Some(source) = review.sources.source() {
+                    review.media.audit.show(ui, can_check, &source.dir, review.media.mapping.as_ref());
+                }
                 if auto_analysis {
                     ui.label("Auto Analysis is enabled. Adding tracks can queue analysis in recordbox.");
                 }
@@ -464,7 +476,7 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                         ui.label("Reading the selected AlphaTheta library…");
                     });
                 } else {
-                    import = ui.add_enabled(!library_protected && review.sources.scan.is_none()
+                    import = ui.add_enabled(!library_protected && !review.media.audit.running() && review.sources.scan.is_none()
                         && review.sources.source().is_some() && review.media.ready()
                         && matches!(review.recovery, Ok(false)), btn("Import into recordbox")).clicked();
                 }
@@ -479,7 +491,7 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                 ui.add(egui::Label::new(report).selectable(true).wrap());
             }
         }
-        if !working {
+        if !working && !review.media.audit.running() {
             close = ui.add(btn("Close")).clicked();
         }
     });
@@ -503,7 +515,7 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
     match review.direction {
         Some(Direction::Import) => {
             let previous = review.sources.selected;
-            import_source_controls(ui, &mut review.sources, !importing);
+            import_source_controls(ui, &mut review.sources, !importing && !working);
             if review.sources.selected != previous {
                 review.media = MediaFolders::default();
             }
@@ -557,6 +569,7 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
                 ui.label("Beat-grid changes use temporary recovery files until the write-back finishes.");
             }
         }
+        ui.collapsing("Recorded devices and sync progress", |ui| audit::evidence(ui, &plan.sync));
     }
 }
 
@@ -711,6 +724,7 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                     }
                 }
                 ui.label("recordbox rechecks the selected fields before writing. Close AlphaTheta Rekordbox and its agents. Use a local library with Cloud Library Sync turned off on every linked computer.");
+                audit::selection(ui, plan, selected);
                 ui.horizontal_wrapped(|ui| {
                     let label = if *retain_backup { format!("Back up and apply {}", changes(count)) }
                         else { format!("Apply {} without keeping a backup", changes(count)) };
@@ -966,6 +980,9 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: 
                             if ui.add_enabled(page.links[index].is_some(), egui::Checkbox::new(&mut checked, label)).changed() {
                                 select_row(selected, &page.links, index, checked);
                             }
+                            if !row.owner.is_empty() {
+                                ui.add(egui::Label::new(row.owner.as_str()).wrap());
+                            }
                         });
                     });
                     for value in [&row.before, &row.current, &row.proposed] {
@@ -1129,8 +1146,10 @@ mod tests {
         folders.recorded = r"D:\Music".into();
         folders.validate();
         assert!(folders.ready() && folders.mapping.is_some());
+        folders.audit = audit::Panel::Done(Box::default());
         folders.recorded.clear();
         folders.validate();
+        assert!(matches!(folders.audit, audit::Panel::Idle));
         assert!(!folders.ready());
         folders.enabled = false;
         folders.validate();

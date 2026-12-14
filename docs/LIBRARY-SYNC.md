@@ -28,6 +28,18 @@ Choose **Import into recordbox** and read the result in the review. A source wit
 
 For controlled import testing, launch Recordbox with the environment variable `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32`. It suggests a 32 MiB page cache for the full integrity check on the private snapshot connection only. Leave the variable unset for normal use. This is not a memory ceiling and does not change the live AlphaTheta database, import writes, or the default check.
 
+### Check the library before importing
+
+Choose **Check library health and file locations** under **Import**. This runs separately from import and is available with Library Protection enabled. Recordbox validates a private snapshot of the selected database and its write-ahead log. It shows the database file size, free pages, SQLCipher settings, integrity result and time for SQLite’s quick check. The snapshot is removed before checking audio locations.
+
+Planner statistics are an observation. When `sqlite_stat1` exists, the panel uses its row estimates to count indexes that may have few distinct leading values. Neither a count nor the absence of statistics establishes a performance problem. The [database helper guide](REKORDBOX-DB-HELPER.md) describes maintenance and recovery outside Recordbox.
+
+Expand a group to inspect its entry IDs and paths. The check reads file metadata and never moves files, deletes entries or rewrites paths.
+
+- **Present here** and **Missing here** describe local paths on this computer. An inaccessible path, a network share or an unsupported path can be **Unverified**. Ownership information can put an absent file under **Other device or database**.
+- **Relocation candidate** means a file exists under the mapped music folder and matches the recorded size when available. Check the file yourself before importing. A matching size cannot establish identity.
+- **Cloud or service** includes Dropbox-relative entries and uploaded `/contents_` paths. A cloud/local twin means a cloud entry’s original path exactly matches another active entry’s local path. The marker does not compare audio or establish which copy to keep. The panel marks sampler slot references and sampler captures separately.
+
 ### What happens to existing Recordbox work?
 
 - **Tracks** are matched by the audio path used in recordbox, including the new local path when you map a music folder. Recordbox remembers the source content ID and a fingerprint of source changes. New local tracks are added. A changed source track can replace local metadata, except for an accepted file rating that still matches the local choice. An unchanged source generally preserves local edits, while absent cues or a missing grid can be filled in. A path previously removed from Recordbox is skipped.
@@ -65,7 +77,9 @@ The write-back pilot targets the verified standard desktop library and its stand
 
    Drag the divider below the library paths to give the table more height, or drag a column edge to give a field more width. Choose 20, 50, or 100 **Items per page**. The counts show how many changes are eligible or blocked. Clear **Show blocked changes** to work through eligible edits, and turn it back on to inspect the reasons. The filter keeps your local edits and your current selection. **Select eligible on this page** adds the eligible edits and their required BPM or beat-grid partners to your selection. You can change pages and page sizes while keeping those selections.
 
-3. Select eligible edits, choose **Review selected changes**, and check the target path and count. Quit rekordbox and its background agent before confirming. The pilot screens for known cloud-related track fields and folder names. Those checks cannot see another linked computer or determine whether Cloud Library Sync is enabled for your account. Use a dedicated local profile for testing and pause cloud synchronization on linked machines.
+3. Select eligible edits, choose **Review selected changes**, and check the target path and count. Open **Recorded devices and sync progress** for the snapshot’s device list, last sync time and update counters where available. The preview shows each entry’s device and originating database when recorded. Check **Selected track owners** for entries created elsewhere or sharing a path with a cloud twin. A deck can load the local entry where that file exists and the cloud entry on another machine. The two can have different cues. These observations do not change write eligibility.
+
+   Quit rekordbox and its background agent before confirming. A snapshot cannot determine whether Cloud Library Sync is currently enabled, and cloned computers may share identifiers. Use a dedicated local profile for testing and pause cloud synchronization on linked machines. Recordbox reads only `lastSyncTime`, `lastUpdateCount` and `localUpdateCount` for the sync summary.
 4. **Keep a recovery backup before applying changes** starts checked for each preview. With it checked, choose **Back up and apply**. recordbox rechecks the review under a SQLite writer lock and saves a verified encrypted copy including committed write-ahead log data. The result shows its folder under `native-recovery` beside the active recordbox `library.db`. Keep this whole folder together.
 5. To skip this copy for one operation, clear the checkbox and read the warning before choosing **Apply without keeping a backup**. Undoing a completed write-back then requires your own earlier backup. For a database-only edit, recordbox uses the SQLite transaction. A beat-grid edit also stages the affected analysis files and records the database state so an interrupted operation can be recovered. Successful completion removes that temporary staging.
 
