@@ -440,6 +440,11 @@ pub fn loop_samples(samples: &[f32], sr: u32, a: f64, b: f64) -> &[f32] {
 
 /// A 16-bit PCM WAV file's bytes for interleaved samples.
 pub fn wav16_bytes(sr: u32, channels: u16, samples: &[f32]) -> Vec<u8> {
+    wav16_from_iter(sr, channels, samples.iter().copied())
+}
+
+/// Let file-only capture processing feed the encoder without a second float buffer.
+pub(crate) fn wav16_from_iter(sr: u32, channels: u16, samples: impl ExactSizeIterator<Item = f32>) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
     out.extend_from_slice(b"RIFF");

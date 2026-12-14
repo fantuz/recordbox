@@ -140,10 +140,20 @@ pub fn capture_dir(chosen: &str) -> std::path::PathBuf {
 /// Publish a complete stereo WAV in the capture folder. If another capture already
 /// owns a name, retain its bytes and try the next numbered suffix.
 pub fn save_capture(dir: &std::path::Path, title: &str, suffix: &str, sr: u32, samples: &[f32]) -> std::io::Result<std::path::PathBuf> {
+    save_capture_iter(dir, title, suffix, sr, samples.iter().copied())
+}
+
+pub(crate) fn save_capture_iter(
+    dir: &std::path::Path,
+    title: &str,
+    suffix: &str,
+    sr: u32,
+    samples: impl ExactSizeIterator<Item = f32>,
+) -> std::io::Result<std::path::PathBuf> {
     use std::io::{Error, ErrorKind, Write};
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(&crate::player_ext::wav16_bytes(sr, 2, samples))?;
+    file.write_all(&crate::player_ext::wav16_from_iter(sr, 2, samples))?;
     let mut pending = file.into_temp_path();
 
     let clean: String = title.chars().take(48).map(|c| if matches!(c, '/' | ':' | '\\' | '\0') { '_' } else { c }).collect();

@@ -1301,6 +1301,29 @@ impl Cfx {
         self.process_inner(kind, color, param, buf, rate, true);
     }
 
+    /// An unrelated deck effect can keep the master rack awake for a whole
+    /// set. Once FILTER is fully dry, skip both biquads but keep the selection
+    /// splice clock running. Clear their short histories before the next sweep
+    /// so the idle interval cannot replay samples from the previous one.
+    pub(crate) fn process_master(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
+        if kind == 0 && self.kind == 0 && self.flt.dry() && !self.flt.p.moving()
+            && self.flt.ramp_left == 0 && rate != 0 && buf.len() >= 2
+        {
+            self.flt.lp.clear();
+            self.flt.hp.clear();
+            let step = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
+            if self.flt.c.cur == step(color) && self.flt.p.cur == step(param) {
+                self.color = color;
+                self.was_audible = false;
+                self.selection_splice.block(buf, 0);
+                return;
+            }
+        }
+        // Retain the master knob's original range, with the same short
+        // coefficient ramps used by the live decks during filter movement.
+        self.process_inner(kind, color, param, buf, rate, kind == 0);
+    }
+
     /// Process `buf` (stereo interleaved) in place. `color` and `param`: the knobs, 0..1.
     pub fn process(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
         self.process_inner(kind, color, param, buf, rate, false);
@@ -1865,6 +1888,51 @@ mod tests {
         let mut fl = InstFilter::new(InstKind::Hpf);
         fl.process(&mut y, 0, 128, 48000);
         assert_eq!(dry, y);
+    }
+
+    #[test]
+    fn master_filter_sleeps_when_dry_and_restarts_without_stale_audio() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut c = Cfx::new();
+            let mut block = [0.25; 512];
+            c.process_master(0, 0.5, 0.5, &mut block, rate);
+            assert_eq!(block, [0.25; 512]);
+            assert_eq!(c.flt.lp.run(0, 0.0), 0.0, "idle filter consumed input");
+            for _ in 0..32 {
+                block.fill(0.25);
+                c.process_master(0, 1.0, 0.5, &mut block, rate);
+            }
+            assert!(block[510].abs() < 0.01);
+            // A return to centre must finish its glide before taking the idle path.
+            for i in 0..32 {
+                block.fill(0.25);
+                c.process_master(0, 0.5, 0.5, &mut block, rate);
+                if i == 0 {
+                    assert!(block[0].abs() < 0.01);
+                }
+            }
+            assert!(c.flt.dry());
+            assert_eq!(block, [0.25; 512]);
+            for _ in 0..32 {
+                block.fill(0.0);
+                c.process_master(0, 0.0, 0.5, &mut block, rate);
+                assert_eq!(block, [0.0; 512]);
+            }
+        }
+    }
+
+    #[test]
+    fn master_filter_keeps_a_pending_selection_splice_while_centred() {
+        let mut c = Cfx::new();
+        let mut wet = [0.5; 1024];
+        c.process_master(1, 1.0, 0.5, &mut wet, 48_000);
+        let mut dry = vec![0.125; 512];
+        for block in dry.chunks_mut(32) {
+            c.process_master(0, 0.5, 0.5, block, 48_000);
+        }
+        assert_eq!(&dry[..2], &wet[1022..]);
+        assert_ne!(&dry[32..34], &[0.125; 2]);
+        assert_eq!(&dry[480..], &[0.125; 32]);
     }
 
     #[test]

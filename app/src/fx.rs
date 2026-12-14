@@ -4223,7 +4223,7 @@ impl Rack {
         // (fx9: CFX after the Beat FX, slot 4.)
         if ch == MASTER {
             let (k, c, p) = self.master_cfx_set;
-            self.master_cfx.process(k, c, p, buf, rate);
+            self.master_cfx.process_master(k, c, p, buf, rate);
         }
         if ch == SAMPLER && (self.sampler_cfx_set.1 - 0.5).abs() > 0.011 {
             let (k, c, p) = self.sampler_cfx_set;

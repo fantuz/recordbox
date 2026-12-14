@@ -11,6 +11,7 @@
 //! time, which gives rekordbox's numbers from `crate::fx::Slot`'s frame loop. Nothing here
 //! allocates after `EchoCore::new`.
 
+use crate::fx::finite_feedback;
 use crate::fx_lfo::Sf;
 use crate::fx_rev::DLine;
 
@@ -137,7 +138,9 @@ impl EchoCore {
             }
             let d = self.piece[c][self.pos[c]];
             self.pos[c] += 1;
-            let w = d * self.fb[c].take() + x[c];
+            // Validate each contribution before summing. Rejecting only the
+            // final write would also erase a good repeat under a bad input.
+            let w = finite_feedback(d * self.fb[c].take()) + finite_feedback(x[c]);
             self.line[c].write(&[w]);
             y[c] = d * self.out[c].take();
         }
@@ -268,8 +271,8 @@ impl PitchEchoCore {
         self.pos += 1;
         let (sl, sr) = self.ps.process(dl, dr);
         let g = self.fb.take();
-        self.line[0].write(&[sl * g + l]);
-        self.line[1].write(&[sr * g + r]);
+        self.line[0].write(&[finite_feedback(sl * g) + finite_feedback(l)]);
+        self.line[1].write(&[finite_feedback(sr * g) + finite_feedback(r)]);
         (sl, sr)
     }
 }
@@ -748,6 +751,68 @@ impl DelayPan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn echo_keeps_a_repeat_when_invalid_input_lands_on_its_feedback_frame() {
+        for rate in [48_000, 96_000] {
+            let delay = rate / 100;
+            for bad_side in 0..2 {
+                let mut clean = EchoCore::try_new_at(rate).unwrap();
+                let mut mixed = EchoCore::try_new_at(rate).unwrap();
+                for core in [&mut clean, &mut mixed] {
+                    core.setup(rate as f32);
+                    core.reset([10.0; 2], [0.5, 0.25]);
+                    core.call(10 * delay);
+                }
+                let next = 6 * delay + 17;
+                for i in 0..10 * delay {
+                    let mut input = if i == 2 * delay || i == next {
+                        [0.5, -0.25]
+                    } else {
+                        [0.0; 2]
+                    };
+                    let expected = clean.next(input[0], input[1]);
+                    if i % delay == 0 && (3..=5).contains(&(i / delay)) {
+                        input[bad_side] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i / delay - 3];
+                    }
+                    let actual = mixed.next(input[0], input[1]);
+                    assert_eq!(actual, expected, "{rate} Hz, side {bad_side}, frame {i}");
+                    if i == next + delay {
+                        assert_eq!(actual, (0.5, -0.25));
+                    } else if i == next + 2 * delay {
+                        assert_eq!(actual, (0.25, -0.0625));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pitch_echo_retains_feedback_under_invalid_left_input() {
+        for rate in [48_000, 96_000] {
+            let mut clean = PitchEchoCore::try_new_at(rate).unwrap();
+            let mut mixed = PitchEchoCore::try_new_at(rate).unwrap();
+            for core in [&mut clean, &mut mixed] {
+                core.setup(rate as f32);
+                core.reset(10.0, 0.5, 12.0);
+            }
+            let mut ringing = false;
+            for block in 0..120 {
+                clean.call(128);
+                mixed.call(128);
+                for i in 0..128 {
+                    let x = if block < 30 { 0.25 } else { 0.0 };
+                    let fault = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i % 3];
+                    let l = if (30..45).contains(&block) { fault } else { x };
+                    let expected = clean.next(x, -x);
+                    let actual = mixed.next(l, -x);
+                    assert_eq!(actual, expected, "{rate} Hz, block {block}, frame {i}");
+                    ringing |= block > 45 && actual.0.abs() > 0.001;
+                }
+            }
+            assert!(ringing);
+        }
+    }
 
     #[test]
     fn echo_ignores_nonfinite_input_and_keeps_repeating_valid_audio() {
