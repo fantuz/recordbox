@@ -29,7 +29,11 @@ fn four_pads_follow_each_decks_mode_and_keep_learned_overrides() {
             map.handle(&[status - 0x10, mode, 64], 1.0);
             for i in 0..4 {
                 let slot = first + i + if family == "Sampler" { side * 4 } else { 0 };
-                let name = format!("PAD{slot}_{family}");
+                let name = if family == "Sampler" {
+                    format!("SequenceSamplerPad{slot}")
+                } else {
+                    format!("PAD{slot}_{family}")
+                };
                 let down = map.handle(&[status, 0x14 + i, 89], 2.0).unwrap();
                 assert_eq!(registry().get(down.tag).unwrap().name, name);
                 assert_eq!((down.deck, down.val), (side + 1, Val::On(true, 89)));

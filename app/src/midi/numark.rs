@@ -85,7 +85,6 @@ struct Tags {
     jump: [u32; 8],
     effects: [u32; 4],
     samples: [[u32; 16]; 2],
-    party_samples: [u32; 8],
 }
 
 fn tags() -> &'static Tags {
@@ -100,7 +99,6 @@ fn tags() -> &'static Tags {
             effects: std::array::from_fn(|i| tag(&format!("PAD{}_PadFx1", i + 1))),
             samples: ["SequenceSamplerPad", "SamplerFixedStop"]
                 .map(|prefix| std::array::from_fn(|i| tag(&format!("{prefix}{}", i + 1)))),
-            party_samples: std::array::from_fn(|i| tag(&format!("PAD{}_Sampler", i + 1))),
         }
     })
 }
@@ -111,7 +109,7 @@ pub(crate) struct State {
     banks: [Bank; 4],
     sides: [u8; 2],
     // The physical pad may be released after a bank or Shift change.
-    held: [[Option<(usize, u32)>; 8]; 4],
+    held: [[Option<Event>; 8]; 4],
 }
 
 /// Only extend a matching shipped factory file. User rows are overlaid later.
@@ -197,21 +195,22 @@ pub(crate) fn install(map: &mut MidiMap, factory: &[u8]) -> Option<Box<State>> {
 
 impl State {
     pub(crate) fn reset(&mut self) {
+        // Learn and Performance transitions release held controls. They do
+        // not reset the hardware's pad bank or active deck selectors.
         self.held = [[None; 8]; 4];
-        self.banks = [Bank::Hot; 4];
-        self.sides = [1, 2];
     }
 
     pub(crate) fn owns(&self, event: &Event) -> bool {
         self.held
             .iter()
             .flatten()
-            .any(|&v| v == Some((event.entry, event.tag)))
+            .flatten()
+            .any(|press| press.entry == event.entry && press.tag == event.tag)
     }
 
     pub(crate) fn forget(&mut self, index: usize) {
         for held in self.held.iter_mut().flatten() {
-            if held.is_some_and(|(entry, _)| entry == index) {
+            if held.is_some_and(|press| press.entry == index) {
                 *held = None;
             }
         }
@@ -226,7 +225,7 @@ impl State {
             Bank::Loop if party => t.loops[8 + slot],
             Bank::Loop => t.loops[2 + slot], // 1/16 through 8 beats
             Bank::Jump => t.jump[slot],
-            Bank::Samples if party => t.party_samples[d * 4 + slot],
+            Bank::Samples if party => t.samples[0][d * 4 + slot],
             Bank::Samples => t.samples[shift][slot],
             Bank::Samples2 => t.samples[shift][8 + slot],
             Bank::Effects => t.effects[slot],
@@ -234,14 +233,45 @@ impl State {
         })
     }
 
-    pub(crate) fn route(&mut self, input: &Entry, mut ev: Event) -> Option<Event> {
-        if input.user {
-            return Some(ev);
+    fn pad(&self, status: u8, note: u8) -> Option<(usize, usize)> {
+        let decks = if self.model == Model::Platinum { 4 } else { 2 };
+        let width = if self.model == Model::Party { 4 } else { 16 };
+        if !(0x94..0x94 + decks).contains(&status) || !(0x14..0x14 + width).contains(&note) {
+            return None;
         }
+        Some((usize::from(status - 0x94), usize::from(note - 0x14)))
+    }
+
+    // Shift can change the note number even if MIDI Learn muted or reassigned
+    // the other note. Resolve the physical release before decoding that row.
+    pub(crate) fn release_pad(&mut self, status: u8, note: u8) -> Option<Event> {
+        let (d, offset) = self.pad(status, note)?;
+        let press = self.held[d][offset % 8].take()?;
+        Some(Event {
+            val: Val::On(false, 0),
+            ..press
+        })
+    }
+
+    pub(crate) fn route(&mut self, input: &Entry, mut ev: Event) -> Option<Event> {
         let [status, note] = input.code.to_be_bytes();
         let Val::On(down, v) = ev.val else {
             return Some(ev);
         };
+        if let Some((d, offset)) = self.pad(status, note) {
+            let slot = offset % 8;
+            if !down || self.held[d][slot].is_some() {
+                return None;
+            }
+            if !input.user {
+                ev.tag = self.action(d, slot, offset / 8)?;
+            }
+            self.held[d][slot] = Some(ev);
+            return Some(ev);
+        }
+        if input.user {
+            return Some(ev);
+        }
         if status == 0xb8 || status == 0xb9 {
             if note == 3 {
                 if v > 2 {
@@ -269,21 +299,6 @@ impl State {
                 self.banks[d] = bank;
             }
             return (!matches!(bank, Bank::Cuts)).then_some(ev);
-        }
-        let width = if self.model == Model::Party { 4 } else { 16 };
-        if !(0x14..0x14 + width).contains(&note) {
-            return Some(ev);
-        }
-        let offset = usize::from(note - 0x14);
-        let slot = offset % 8;
-        if down {
-            if self.held[d][slot].is_some() {
-                return None;
-            }
-            ev.tag = self.action(d, slot, offset / 8)?;
-            self.held[d][slot] = Some((ev.entry, ev.tag));
-        } else {
-            (ev.entry, ev.tag) = self.held[d][slot].take()?;
         }
         Some(ev)
     }
@@ -377,7 +392,42 @@ mod tests {
         for bad in [1, 126, 128] {
             assert!(map.handle(&[0x94, 2, bad], 0.0).is_none());
         }
-        assert_eq!(map.handle(&[0x94, 0x14, 127], 0.0).unwrap().tag, right.tag);
+        assert!(map.handle(&[0x94, 0x14, 127], 0.0).is_none());
+        map.handle(&[0x94, 0x0b, 127], 0.0);
+        map.handle(&[0x92, 8, 127], 0.0);
+        map.reset_transient_input();
+        let stop = map.handle(&[0x94, 0x1c, 127], 0.0).unwrap();
+        assert_eq!(
+            registry().get(stop.tag).unwrap().act,
+            Act::SamplerFixedStop(0)
+        );
+        assert_eq!(map.handle(&[0xb8, 3, 1], 0.0).unwrap().deck, 3);
+    }
+
+    #[test]
+    fn shift_release_keeps_the_pressed_mapping_across_learned_and_muted_notes() {
+        for binding in ["Sync", "NoFunction"] {
+            let csv = format!("@file,1,{PRO}\n{binding},,Button,,,941C,,,,,,,,,\n");
+            let mut map = stock(PRO, Some(csv.as_bytes()));
+            for (on, off, tag, deck) in [
+                (0x14, 0x1c, registry().tag("PAD1_HotCue"), 1),
+                (0x1c, 0x14, registry().tag(binding), 2),
+                (0x14, 0x1c, registry().tag("PAD1_HotCue"), 1),
+            ] {
+                let press = map.handle(&[0x94, on, 127], 0.0).unwrap();
+                assert_eq!((press.tag, press.deck), (tag, deck));
+                assert!(map.handle(&[0x94, off, 127], 0.1).is_none());
+                let release = map.handle(&[0x84, off, 64], 1.0).unwrap();
+                assert_eq!(
+                    release,
+                    Event {
+                        val: Val::On(false, 0),
+                        ..press
+                    }
+                );
+                assert!(map.handle(&[0x94, on, 0], 1.1).is_none());
+            }
+        }
     }
 
     #[test]

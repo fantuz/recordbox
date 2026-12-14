@@ -520,6 +520,11 @@ impl MidiMap {
         if m[0] & 0xF0 == 0x80 {
             m = [0x90 | (m[0] & 0x0F), m[1], 0];
         }
+        if m[2] == 0 {
+            if let Some(state) = &mut self.numark {
+                if let Some(release) = state.release_pad(m[0], m[1]) { return Some(release); }
+            }
+        }
         self.note_host(&m);
         let k = key_of(&m)?;
         let rmx_wheel = self.hercules.is_some_and(|model| model.rmx_wheel(k as u16));

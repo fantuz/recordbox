@@ -41,7 +41,7 @@ pub(crate) fn add_rows(map: &mut MidiMap, model: &str) {
                 map,
                 deck,
                 sampler + offset,
-                &format!("PAD{sample}_Sampler"),
+                &format!("SequenceSamplerPad{sample}"),
                 pad,
             );
         }
@@ -97,7 +97,12 @@ mod tests {
                         .position(|v| *v == length)
                         .unwrap();
                     check(note, lp + i, deck, Act::BeatLoopPad(slot as u8));
-                    check(note, sample + i, deck, Act::SamplerPad(4 * side + i, false));
+                    check(
+                        note,
+                        sample + i,
+                        deck,
+                        Act::SequenceSamplerPad(4 * side + i),
+                    );
                 }
                 if status == 0x91 {
                     for slot in 0..3 {
