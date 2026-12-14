@@ -71,6 +71,8 @@ mod grv6_groove_tests;
 #[cfg(test)]
 mod xdj_rr_rx2_tests;
 #[cfg(test)]
+mod pioneer_usb_tests;
+#[cfg(test)]
 mod tempo_tests;
 #[cfg(test)]
 mod setup_ui_tests;

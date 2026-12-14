@@ -1,10 +1,82 @@
-//! Original Party Mix, using the same imported profile and message path as a connected port.
-//! Input addresses from Numark-Party-Mix.midi.xml in Mixxx revision 9021282.
+//! Party Mix generation tests using the same mapping path as a connected port.
+//! Original addresses from Mixxx 9021282, Party Mix II sources in CONTROLLER-COVERAGE.md.
 
 use super::*;
 use crate::midi_csv::trial_profile;
 
 const PORT: &str = "Numark Party Mix";
+
+#[test]
+fn party_mix_ii_has_independent_pad_modes_and_signed_platters() {
+    let port = "MIDIIN (Numark Party Mix II)";
+    let profile = trial_profile(port).unwrap();
+    assert_eq!(profile.model(), "Party Mix II");
+    assert_ne!(Some(profile), trial_profile(PORT));
+    for name in [
+        "Numark Party Mix MKII",
+        "Party Mix II:Party Mix II MIDI 1 24:0",
+    ] {
+        assert_eq!(trial_profile(name), Some(profile));
+    }
+    for name in [
+        "Party Mix Live",
+        "Party Mix III",
+        "MIDIIN2 (Numark Party Mix II)",
+    ] {
+        assert_ne!(trial_profile(name), Some(profile));
+    }
+    let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+    assert_eq!(map.rejected, 0);
+    assert!(map.outputs.is_empty());
+    map.tag_inputs(|name| registry().tag(name));
+    for (mode, function) in [
+        (0x00, "HotCue"),
+        (0x0e, "BeatLoop"),
+        (0x0b, "Sampler"),
+        (0x0f, "PadFx1"),
+    ] {
+        for side in 0..2 {
+            let status = 0x94 + side;
+            for pad in 0..4 {
+                map.handle(&[status, mode, 127], 0.0);
+                map.handle(&[status - 16, mode, 64], 0.1);
+                map.handle(&[status ^ 1, 0x00, 127], 0.2);
+                let expected = match function {
+                    "Sampler" => format!("SequenceSamplerPad{}", 1 + side * 4 + pad),
+                    "BeatLoop" => format!("PAD{}_BeatLoop", 7 + pad),
+                    _ => format!("PAD{}_{function}", 1 + pad),
+                };
+                let press = map.handle(&[status, 0x14 + pad, 93], 1.0).unwrap();
+                assert_eq!(
+                    (press.deck, press.tag),
+                    (side + 1, registry().tag(&expected)),
+                    "{expected}"
+                );
+                map.handle(&[status, 0, 127], 1.1);
+                let release = map.handle(&[status - 16, 0x14 + pad, 88], 1.2).unwrap();
+                assert_eq!((release.tag, release.val), (press.tag, Val::On(false, 0)));
+            }
+        }
+    }
+    assert!(map.handle(&[0x94, 0x18, 127], 2.0).is_none());
+    for (value, step) in [(1, 1), (127, -1)] {
+        assert_eq!(
+            map.handle(&[0xbf, 0, value], 2.0).unwrap().val,
+            Val::Rel(step)
+        );
+        for side in 0..2 {
+            let turn = map.handle(&[0xb0 + side, 6, value], 2.0).unwrap();
+            assert_eq!(turn.deck, side + 1);
+            assert_eq!(
+                turn.val,
+                Val::Jog {
+                    delta: step,
+                    t_ms: 2.0
+                }
+            );
+        }
+    }
+}
 
 fn controller(user: Option<&[u8]>) -> Arc<Device> {
     let profile = trial_profile(PORT).unwrap();

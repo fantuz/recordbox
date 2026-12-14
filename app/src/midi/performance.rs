@@ -21,6 +21,7 @@ pub enum Action {
     EqCurve,
     SamplerTap,
     FxBeatTarget(Option<(usize, usize)>),
+    FxBeatSelect(usize, usize),
     ReleaseFxLed(usize),
     Record,
     PadFxPage(u8),
@@ -142,6 +143,9 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         for slot in 0..3 {
             add(Tab::None, "", "", &format!("Fx{}-{}_BeatTarget", unit + 1, slot + 1),
                 T_BUTTON, false, P(FxBeatTarget(Some((unit, slot)))));
+            // FLX6 E1 2-1 reports the selected slot, unlike a toggle button.
+            add(Tab::None, "", "", &format!("Fx{}-{}_BeatSelect", unit + 1, slot + 1),
+                T_BUTTON, false, P(FxBeatSelect(unit, slot)));
         }
     }
     add(Tab::None, "", "", "DeselectAllFxBeatTarget", T_BUTTON, false, P(FxBeatTarget(None)));
@@ -357,6 +361,13 @@ impl Action {
             FxBeatTarget(Some((unit, slot))) => {
                 let target = &mut app.midi.fx_beat_targets[unit];
                 *target = (*target != Some(slot)).then_some(slot);
+            }
+            FxBeatSelect(unit, slot) => {
+                // A deselection accompanies every change. Only the new
+                // selector's full-scale report determines the destination.
+                if val == Val::On(true, 127) {
+                    app.midi.fx_beat_targets[unit] = Some(slot);
+                }
             }
             Record => {
                 if !app.deck_options.disable_play {
@@ -618,6 +629,16 @@ mod tests {
         fire(&mut app, "DeselectAllFxBeatTarget", 0, press);
         fire(&mut app, "FX1BeatUp", 0, press);
         assert_eq!(app.px.fx[0].idx, [1, 3, 1]);
+        for packet in [press, release, press, release, Val::On(true, 1)] {
+            fire(&mut app, "Fx1-2_BeatSelect", 0, packet);
+        }
+        fire(&mut app, "Fx2-3_BeatSelect", 0, press);
+        fire(&mut app, "Fx1-3_BeatSelect", 0, Val::On(true, 1));
+        assert_eq!(app.midi.fx_beat_targets, [Some(1), Some(2)]);
+        fire(&mut app, "FX1BeatUp", 0, press);
+        assert_eq!(app.px.fx[0].idx, [1, 4, 1]);
+        fire(&mut app, "Fx1-2_BeatTarget", 0, press);
+        assert_eq!(app.midi.fx_beat_targets, [None, Some(2)]);
         let release_led = Action::ReleaseFxLed(0);
         assert_eq!(release_led.led(&app, &hub, 0, false), Some(false));
         app.px.fx[0].params.release = Some((0, 1.0));

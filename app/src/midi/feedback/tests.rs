@@ -185,6 +185,99 @@ fn drain(dev: &Device) -> Vec<[u8; 3]> {
 }
 
 #[test]
+fn flx_track_load_is_a_single_trigger_on_the_addressed_deck_only() {
+    for port in ["MIDIIN (AlphaTheta DDJ-FLX2)", "Pioneer DJ DDJ-FLX4:DDJ-FLX4 MIDI 1 24:0"] {
+        let profile = midi_csv::trial_profile(port).unwrap();
+        let d = controller(port, profile.csv());
+        drain(&d);
+        let at = Instant::now();
+        let mut state = Deck::default();
+        for deck in 1..=2 {
+            d.load_illumination(deck, true, &state, at);
+        }
+        assert!(drain(&d).is_empty());
+        for deck in [1, 2, 2, 1] {
+            state.audio = Some(Arc::downgrade(&audio()));
+            d.load_illumination(deck, true, &state, at);
+            d.load_illumination(deck, true, &state, at);
+            assert_eq!(drain(&d), vec![[0x9f, deck - 1, 127]], "{port}");
+            d.load_illumination(deck, true, &state, at + Duration::from_millis(151));
+            assert!(drain(&d).is_empty(), "no undocumented lamp-off command");
+        }
+        let mut other = row("LoadIllumination", Kind::Indicator, 0x9f02);
+        other.deck = 3;
+        assert!(!d.feedback.supports(&other));
+        assert!(d.out.lock().clear_on_close.keys().all(|k| !matches!(*k, 0x9f00 | 0x9f01)));
+    }
+}
+
+#[test]
+fn flx_meters_use_five_bands_only_on_matching_physical_channels() {
+    for (port, channels) in [
+        ("Pioneer DJ DDJ-FLX4", 2),
+        ("DDJ-FLX6", 4),
+        ("MIDIIN (Pioneer DJ DDJ-FLX6-GT)", 4),
+    ] {
+        let codec = Codec::for_port(port);
+        let csv = midi_csv::trial_profile(port).unwrap().csv();
+        let map = MidiMap::load(port, Some(csv), None).unwrap();
+        for d in 0..channels {
+            let code = 0xb002 + (d << 8);
+            let mut e = map.outputs_at(code).pop().unwrap();
+            assert_eq!((e.name.as_str(), e.deck), ("ChannelLevel", d as u8 + 1));
+            let mut prior = 0;
+            for threshold in [0x26, 0x41, 0x57, 0x65, 0x77] {
+                assert_eq!(codec.meter(&e, (threshold - 1) as f32 / 127.0), prior);
+                assert_eq!(codec.meter(&e, threshold as f32 / 127.0), threshold);
+                prior = threshold;
+            }
+            for level in [-1.0, 0.0, f32::INFINITY, f32::NAN] {
+                assert_eq!(codec.meter(&e, level), 0);
+            }
+            e.user = true;
+            assert_eq!(codec.meter(&e, 1.0), 100);
+            e.user = false;
+            e.deck = 1 + e.deck % 4;
+            assert_eq!(codec.meter(&e, 1.0), 100);
+        }
+    }
+}
+
+#[test]
+fn flx_jog_rings_and_degree_displays_use_different_wire_formats() {
+    for model in ["DDJ-FLX6", "DDJ-FLX6-GT", "DDJ-FLX10"] {
+        let port = format!("MIDIIN (Pioneer DJ {model})");
+        let codec = Codec::for_port(&port);
+        let csv = midi_csv::trial_profile(&port).unwrap().csv();
+        let map = MidiMap::load(&port, Some(csv), None).unwrap();
+        for d in 0..4u8 {
+            if model != "DDJ-FLX10" {
+                let jog = &map.outputs_at(0xbb00 + u16::from(d))[0];
+                assert_eq!(jog.deck, d + 1);
+                for (angle, value) in [(None, 0), (Some(0), 1), (Some(5), 2), (Some(359), 72)] {
+                    assert_eq!(codec.messages(jog, codec.jog(jog, angle)), Some(([0xbb, d, value], None)));
+                }
+                continue;
+            }
+            for base in [0x10, 0x1c] {
+                let key = base + d;
+                let e = &map.outputs_at(0xbf00 + u16::from(key))[0];
+                assert_eq!(e.deck, d + 1);
+                assert!(codec.supports(e));
+                let hi = [0xbf, key, 2];
+                assert_eq!(codec.paired_lsb(hi), Some(key + 32));
+                assert_eq!(codec.messages(e, codec.jog(e, Some(359))), Some((hi, Some([0xbf, key + 32, 103]))));
+                let idle = if base == 0x1c { 127 } else { 0 };
+                assert_eq!(codec.messages(e, codec.jog(e, None)), Some(([0xbf, key, idle], Some([0xbf, key + 32, idle]))));
+            }
+        }
+    }
+    for wrong in ["MIDIIN2 (DDJ-FLX10)", "DDJ-FLX10:MIDI 2 24:1", "DDJ-FLX6-GT"] {
+        assert_eq!(Codec::for_port(wrong).paired_lsb([0xbf, 0x1c, 0]), None);
+    }
+}
+
+#[test]
 fn az_imports_keep_their_declared_jog_resolution_and_an_uses_its_own_map() {
     let files = tempfile::tempdir().unwrap();
     let (hub, _) = Hub::new(

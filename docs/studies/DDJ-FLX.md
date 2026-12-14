@@ -6,8 +6,35 @@ Open **PERFORMANCE → MIDI** and select the controller’s primary USB input. U
 | --- | --- | --- |
 | DDJ-FLX2 | The Beat Sync pad-selector request uses input note `2A` and lamp note `78`. A second request cancels. The four selectors enter Hot Cue, Pad FX, Beat Loop or Sampler, with eight pads per bank. Shift clears a Hot Cue or stops a sampler slot. | Confirm the exact selector gesture and the board’s lamp behavior on hardware. Smart CFX, Smart Fader and utilities are not mapped. |
 | DDJ-FLX4 | Transport, jogs, mixer and eight documented performance-pad banks: Hot Cue, Pad FX1/2, Beat Jump, Sampler, Keyboard, Beat Loop and Key Shift. Shift clears a Hot Cue or stops a sample. | Smart CFX changes combinations of effects and may change loops and keys. Smart Fader coordinates deck tempos, EQ and echo. These combinations and the hardware utility writes are unavailable. |
-| DDJ-FLX6 / FLX6-GT | Eight documented banks include Pad FX, Keyboard, Key Shift and Sample Scratch. Sample Scratch loads the assigned sampler sound onto the addressed deck. One-shot starts at the slot offset. Loop starts a deck loop over the sample. Gate plays while held and returns to its cue when released. Shift + pad unloads the deck. The deck’s Load Lock and session transport guards apply. | Sample Scratch needs a track in the collection. The factory file has eight anonymous read-only slots. recordbox preserves them during import. USB startup, actual lamp behavior and the GT alias need hardware confirmation. No startup handshake or utility commands were added. |
-| DDJ-FLX10 | The rotary press opens the selected folder, enters a playlist’s track list, or loads its highlighted track into the addressed deck. Two list presses on the same deck invoke Instant Doubles. Numbered pad banks and mapped lamps follow the active Pad Editor assignment. | The eight documented factory modes are supported assignments. Unsupported shifted pad roles, other Pad Editor modes, displays, permission messages and hardware utilities are not mapped. |
+| DDJ-FLX6 / FLX6-GT | Eight documented banks include Pad FX, Keyboard, Key Shift and Sample Scratch. Sample Scratch loads the assigned sampler sound onto the addressed deck. One-shot starts at the slot offset. Loop starts a deck loop over the sample. Gate plays while held and returns to its cue when released. Shift + pad unloads the deck. The deck’s Load Lock and session transport guards apply. | Sample Scratch needs a track in the collection. Recordbox preserves the eight anonymous read-only slots in the previously tested import. USB startup, actual lamp behavior and the GT alias need hardware confirmation. No startup handshake or utility commands were added. |
+| DDJ-FLX10 | The rotary press opens the selected folder, enters a playlist’s track list, or loads its highlighted track into the addressed deck. Two list presses on the same deck invoke Instant Doubles. Numbered pad banks and mapped lamps follow the active Pad Editor assignment. | The eight documented factory modes are supported assignments. The MIDI digital and cue markers are mapped. Other display data, permission messages, additional Pad Editor modes and hardware utilities remain unverified. |
+
+## Additional USB controls and feedback
+
+| Profile | Controls and feedback to check |
+| --- | --- |
+| FLX2 | Shift + Cue returns to track start. Try channel fader start. Shift + channel Cue selects the previous or next software Color FX. Shift + Master Cue toggles it. A track replacement requests a single load flash. |
+| FLX4 | Try shifted transport, fader start, browser zoom and focus, four-beat loop, channel selection, Beat FX and 14-bit depth. Smart CFX controls Recordbox's Color FX selection. The manufacturer’s compound presets and Smart Fader remain unavailable. Load flashes and both channel meters use the FLX4 addresses. |
+| FLX6 and GT | Try shifted pads, memory, fader starts, browser, both Merge FX units, both Beat FX units, four meters and four jog positions. Choose multi mode for the three FX slots per unit. Selecting the same slot again keeps it selected. Jog Cutter, dual-deck mirroring and the channel 4 sampler switch remain unqualified. |
+| FLX10 | Try Active Part, Part ISO, FX Part Select, six Color FX buttons, all 14 Beat FX positions, channel meters, deck jumps and browser controls. Use three-part stems to include bass in INST, and single FX for the effect selector. Shift + platter seeks. Slip Reverse follows the held button. Part Instant Doubles, Mix Point Link controls and hardware source switches remain unmapped. |
+
+On FLX2, FLX4 and FLX6 the eight Beat Loop pads select ¼, ½, 1, 2, 4, 8, 16
+and 32 beats. FLX10 uses its two-page bank starting at 1/64 beat. Check the
+resulting loop length on screen before trying the next pad.
+
+FLX4 and FLX6 channel meters use the five documented thresholds
+(`26`, `41`, `57`, `65`, `77` in hexadecimal). FLX6 jog position uses 72
+steps. FLX10 uses paired CCs for the digital marker and cue point at 0–359
+degrees. An absent cue uses `7F/7F`. These are MIDI messages only. The app
+does not request display permission, change utility settings or transfer
+screen images. Check actual visibility and timing on the unit.
+
+The [FLX2 manual](https://downloads.support.alphatheta.com/manuals/DDJ_FLX2_DRI1917A_manual.pdf#page=86),
+[FLX2 table](https://assets.pioneerdjhub.com/DDJ-FLX2_MIDI_Message_List_E1.pdf),
+[Mixxx FLX4 mapping](https://github.com/mixxxdj/mixxx/blob/main/res/controllers/Pioneer-DDJ-FLX4.midi.xml)
+and [FLX6-GT overview](https://www.pioneerdj.com/en/product/dj-controllers/ddj-flx6-gt/)
+supplement the manufacturer tables below. The GT uses the FLX6 profile.
+Independent hardware confirmation of that shared layout is still pending.
 
 ## FLX10 performance pads
 
@@ -29,6 +56,29 @@ The FLX2 selector LEDs use its published deck Note On addresses and the current 
 The FLX6 MIDI chart identifies `50`–`57` as **Key Shift**, not Sample Scratch; the Sample Scratch pads use `70`–`77`. Shift + SAMPLER selects it via input `6F`, whose published lamp address is `6B`. The FLX4's eight banks are not interchangeable with the FLX6 bank list. [FLX4 MIDI messages](https://downloads.support.alphatheta.com/software_info/dj-controllers/DDJ-FLX4/DDJ-FLX4_MIDI_message_List_E1.pdf) · [FLX6 MIDI messages](https://www.pioneerdj.com/-/media/pioneerdj/software-info/controller/ddj-flx6/ddj-flx6_midi_message_list_e1.pdf/) · [FLX6 control functions](https://www.pioneerdj.com/-/media/pioneerdj/software-info/controller/ddj-flx6/ddj-flx6_hardwarediagram_rekordbox_e1.pdf#page=2).
 
 ## Verification
+
+The following counts are expanded input and output entries in the
+**bundled** CSV files. Each high-resolution pair counts once. A declared
+address does not imply that every assigned mode has a handler or that
+a physical control has been verified.
+
+| Built-in profile | Inputs | Outputs |
+| --- | ---: | ---: |
+| FLX2 | 155 | 86 |
+| FLX4 | 258 | 177 |
+| FLX6 and GT | 683 | 391 |
+| FLX10 | 1,398 | 668 |
+
+Replay covers primary USB labels, ambiguous outputs, interleaved coarse
+and fine values on all decks, pad lights, meter thresholds and jog formats.
+For a hardware check, record one knob or button at a time. On FLX4 and
+FLX6, test the two orange meter segments using low monitor volume. On FLX10,
+check both marker positions at track start, set a cue, then clear it. On
+every unit disconnect and reconnect while stopped, and verify the other
+deck keeps its state. Use the [controller checklist](CONTROLLER-COVERAGE.md)
+for audio and reporting.
+
+### Earlier import checks
 
 The four privately supplied CSVs parsed, round-tripped byte for byte, and loaded using model names, Windows primary inputs and ALSA first endpoints. After expanding multi-deck rows, the mapping loader reported 174 input and 152 output entries for FLX2, 340 and 279 for FLX4, 711 and 561 for FLX6, and 1,495 and 1,367 for FLX10. Each file loaded with zero rejected entries. To inspect which individual rows have application handlers, run `recordbox --midi-coverage FILE` with your local file. [Software coverage and physical checks](CONTROLLER-FEEDBACK.md)
 

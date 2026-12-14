@@ -1,6 +1,6 @@
 # Built-in controller library
 
-The source manifest lists 99 entries (87 device profiles and 12 templates), separate from the hand-made profiles below.
+The source manifest lists 103 entries (91 device profiles and 12 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -34,6 +34,8 @@ without guessing; map the remaining controls with MIDI Learn. Checked against th
 DDJ-200, DDJ-400, DDJ-800 and DDJ-FLX6 profiles, the generator gives no disagreements.
 
 See [FLX2, XDJ-AZ and T10 qualification](studies/FLX2-XDJ-AZ-T10.md) for USB maps and hardware checks.
+
+See [Numark and Pioneer controller coverage](studies/CONTROLLER-COVERAGE.md) for setup, MIDI controls, HID diagnostics and LINK limits.
 
 See [CDJ USB MIDI profiles](CDJ-MIDI.md) for the separately authored player maps and limits.
 
@@ -89,22 +91,26 @@ hand-made profiles with Mixxx's mappings for the same models
 
 | Model | MIDI port names | Source | Licence |
 | --- | --- | --- | --- |
-| XDJ-AZ | XDJ-AZ, Pioneer XDJ-AZ, AlphaTheta XDJ-AZ | Recordbox, from AlphaTheta XDJ-AZ List of MIDI Messages E1 | MIT |
-| DDJ-FLX2 | DDJ-FLX2, Pioneer DDJ-FLX2, AlphaTheta DDJ-FLX2 | Recordbox, from AlphaTheta DDJ-FLX2 List of MIDI Messages E1 | MIT |
-| DDJ-FLX4 | DDJ-FLX4, Pioneer DDJ-FLX4, AlphaTheta DDJ-FLX4 | recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0 | MIT |
-| DDJ-FLX6 | DDJ-FLX6, DDJ-FLX6-GT, Pioneer DDJ-FLX6, AlphaTheta DDJ-FLX6, Pioneer DDJ-FLX6-GT, Pioneer DJ DDJ-FLX6-GT, AlphaTheta DDJ-FLX6-GT | recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages | MIT |
-| DDJ-1000SRT | DDJ-1000SRT, Pioneer DDJ-1000SRT, AlphaTheta DDJ-1000SRT | recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages | MIT |
-| DDJ-FLX10 | DDJ-FLX10, Pioneer DDJ-FLX10, AlphaTheta DDJ-FLX10 | recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages | MIT |
-| DDJ-RR | DDJ-RR, Pioneer DDJ-RR, AlphaTheta DDJ-RR | recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages | MIT |
-| DDJ-RX | DDJ-RX, Pioneer DDJ-RX, AlphaTheta DDJ-RX | recordbox, generated from AlphaTheta's DDJ-RX List of MIDI messages | MIT |
-| DDJ-RZ | DDJ-RZ, Pioneer DDJ-RZ, AlphaTheta DDJ-RZ | recordbox, generated from AlphaTheta's DDJ-RZ List of MIDI messages | MIT |
-| DDJ-RZX | DDJ-RZX, Pioneer DDJ-RZX, AlphaTheta DDJ-RZX | recordbox, generated from AlphaTheta's DDJ-RZX List of MIDI messages | MIT |
-| DDJ-SR | DDJ-SR, Pioneer DDJ-SR, AlphaTheta DDJ-SR | recordbox, generated from AlphaTheta's DDJ-SR List of MIDI messages | MIT |
-| DDJ-SR2 | DDJ-SR2, Pioneer DDJ-SR2, AlphaTheta DDJ-SR2 | recordbox, generated from AlphaTheta's DDJ-SR2 List of MIDI messages | MIT |
-| DDJ-SX2 | DDJ-SX2, Pioneer DDJ-SX2, AlphaTheta DDJ-SX2 | recordbox, generated from AlphaTheta's DDJ-SX2 List of MIDI messages | MIT |
-| DDJ-SX3 | DDJ-SX3, Pioneer DDJ-SX3, AlphaTheta DDJ-SX3 | recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages | MIT |
-| DDJ-SZ | DDJ-SZ, Pioneer DDJ-SZ, AlphaTheta DDJ-SZ | recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages | MIT |
-| DDJ-SZ2 | DDJ-SZ2, Pioneer DDJ-SZ2, AlphaTheta DDJ-SZ2 | recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages | MIT |
+| DDJ-RB | DDJ-RB, Pioneer DDJ-RB, Pioneer DJ DDJ-RB | Recordbox, from Pioneer DJ DDJ-RB List of MIDI Messages | MIT |
+| DDJ-REV1 | DDJ-REV1, Pioneer DDJ-REV1, Pioneer DJ DDJ-REV1 | Recordbox, from Pioneer DJ DDJ-REV1 List of MIDI Messages E1 | MIT |
+| XDJ-XZ | XDJ-XZ, Pioneer XDJ-XZ, Pioneer DJ XDJ-XZ, XDJ-XZ (1), Pioneer DJ XDJ-XZ (1) | Recordbox, from Pioneer DJ XDJ-XZ List of MIDI Messages E3 | MIT |
+| Party Mix II | Party Mix II, Numark Party Mix II, Party Mix MKII, Numark Party Mix MKII, Party Mix MK2, Numark Party Mix MK2 | Recordbox, from Numark Party Mix II manual and community MIDI references | MIT |
+| XDJ-AZ | XDJ-AZ, Pioneer XDJ-AZ, AlphaTheta XDJ-AZ, Pioneer DJ XDJ-AZ, XDJ-AZ MIDI, AlphaTheta XDJ-AZ MIDI | Recordbox, from AlphaTheta XDJ-AZ List of MIDI Messages E1 | MIT |
+| DDJ-FLX2 | DDJ-FLX2, Pioneer DDJ-FLX2, AlphaTheta DDJ-FLX2, Pioneer DJ DDJ-FLX2 | Recordbox, from AlphaTheta DDJ-FLX2 List of MIDI Messages E1 | MIT |
+| DDJ-FLX4 | DDJ-FLX4, Pioneer DDJ-FLX4, AlphaTheta DDJ-FLX4, Pioneer DJ DDJ-FLX4 | recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0 | MIT |
+| DDJ-FLX6 | DDJ-FLX6, DDJ-FLX6-GT, Pioneer DDJ-FLX6, AlphaTheta DDJ-FLX6, Pioneer DDJ-FLX6-GT, Pioneer DJ DDJ-FLX6-GT, AlphaTheta DDJ-FLX6-GT, Pioneer DJ DDJ-FLX6 | recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages | MIT |
+| DDJ-1000SRT | DDJ-1000SRT, Pioneer DDJ-1000SRT, AlphaTheta DDJ-1000SRT, Pioneer DJ DDJ-1000SRT | recordbox, generated from AlphaTheta's DDJ-1000SRT List of MIDI messages | MIT |
+| DDJ-FLX10 | DDJ-FLX10, Pioneer DDJ-FLX10, AlphaTheta DDJ-FLX10, Pioneer DJ DDJ-FLX10 | recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages | MIT |
+| DDJ-RR | DDJ-RR, Pioneer DDJ-RR, AlphaTheta DDJ-RR, Pioneer DJ DDJ-RR | recordbox, generated from AlphaTheta's DDJ-RR List of MIDI messages | MIT |
+| DDJ-RX | DDJ-RX, Pioneer DDJ-RX, AlphaTheta DDJ-RX, Pioneer DJ DDJ-RX | recordbox, generated from AlphaTheta's DDJ-RX List of MIDI messages | MIT |
+| DDJ-RZ | DDJ-RZ, Pioneer DDJ-RZ, AlphaTheta DDJ-RZ, Pioneer DJ DDJ-RZ | recordbox, generated from AlphaTheta's DDJ-RZ List of MIDI messages | MIT |
+| DDJ-RZX | DDJ-RZX, Pioneer DDJ-RZX, AlphaTheta DDJ-RZX, Pioneer DJ DDJ-RZX | recordbox, generated from AlphaTheta's DDJ-RZX List of MIDI messages | MIT |
+| DDJ-SR | DDJ-SR, Pioneer DDJ-SR, AlphaTheta DDJ-SR, Pioneer DJ DDJ-SR | recordbox, generated from AlphaTheta's DDJ-SR List of MIDI messages | MIT |
+| DDJ-SR2 | DDJ-SR2, Pioneer DDJ-SR2, AlphaTheta DDJ-SR2, Pioneer DJ DDJ-SR2 | recordbox, generated from AlphaTheta's DDJ-SR2 List of MIDI messages | MIT |
+| DDJ-SX2 | DDJ-SX2, Pioneer DDJ-SX2, AlphaTheta DDJ-SX2, Pioneer DJ DDJ-SX2 | recordbox, generated from AlphaTheta's DDJ-SX2 List of MIDI messages | MIT |
+| DDJ-SX3 | DDJ-SX3, Pioneer DDJ-SX3, AlphaTheta DDJ-SX3, Pioneer DJ DDJ-SX3 | recordbox, generated from AlphaTheta's DDJ-SX3 List of MIDI messages | MIT |
+| DDJ-SZ | DDJ-SZ, Pioneer DDJ-SZ, AlphaTheta DDJ-SZ, Pioneer DJ DDJ-SZ | recordbox, generated from AlphaTheta's DDJ-SZ List of MIDI messages | MIT |
+| DDJ-SZ2 | DDJ-SZ2, Pioneer DDJ-SZ2, AlphaTheta DDJ-SZ2, Pioneer DJ DDJ-SZ2 | recordbox, generated from AlphaTheta's DDJ-SZ2 List of MIDI messages | MIT |
 | Korg nanoKONTROL2 | template (applied by hand) | Original recordbox layout for Korg nanoKONTROL2 CC mode | MIT |
 | Novation Launchpad Mini MK3 | template (applied by hand) | Original recordbox layout from Novation Programmer's Reference Manual p. 10 | MIT |
 | MPD24 | template (applied by hand) | Mixxx Akai MPD24.midi.xml by klico | GPL-2.0-or-later |
@@ -163,10 +169,10 @@ hand-made profiles with Mixxx's mappings for the same models
 | CDJ-2000NXS | CDJ-2000NXS, Pioneer CDJ-2000NXS, CDJ-2000nexus, Pioneer CDJ-2000nexus | Recordbox, from AlphaTheta CDJ-2000NXS published MIDI input table | MIT |
 | CDJ-3000 | CDJ-3000, Pioneer CDJ-3000, AlphaTheta CDJ-3000 | Recordbox, from AlphaTheta CDJ-3000 published MIDI input table | MIT |
 | CDJ-850 | CDJ-850, Pioneer CDJ-850 | Mixxx Pioneer CDJ-850.midi.xml by Ilkka Tuohela <hile@iki.fi> | GPL-2.0-or-later |
-| DDJ-SX | DDJ-SX, Pioneer DDJ-SX | Mixxx Pioneer DDJ-SX.midi.xml by Maximilian Beiersdorfer, DJMaxergy | GPL-2.0-or-later |
-| DDJ-SB | DDJ-SB, Pioneer DDJ-SB | Mixxx Pioneer-DDJ-SB.midi.xml by Joan Ardiaca Jové | GPL-2.0-or-later |
-| DDJ-SB2 | DDJ-SB2, Pioneer DDJ-SB2 | Mixxx Pioneer-DDJ-SB2.midi.xml by Be, Michael Stahl (DG3NEC) | GPL-2.0-or-later |
-| DDJ-SB3 | DDJ-SB3, Pioneer DDJ-SB3 | Mixxx Pioneer-DDJ-SB3.midi.xml by Dancephy.com | GPL-2.0-or-later |
+| DDJ-SX | DDJ-SX, Pioneer DDJ-SX, Pioneer DJ DDJ-SX | Mixxx Pioneer DDJ-SX.midi.xml by Maximilian Beiersdorfer, DJMaxergy | GPL-2.0-or-later |
+| DDJ-SB | DDJ-SB, Pioneer DDJ-SB, Pioneer DJ DDJ-SB | Mixxx Pioneer-DDJ-SB.midi.xml by Joan Ardiaca Jové | GPL-2.0-or-later |
+| DDJ-SB2 | DDJ-SB2, Pioneer DDJ-SB2, Pioneer DJ DDJ-SB2 | Mixxx Pioneer-DDJ-SB2.midi.xml by Be, Michael Stahl (DG3NEC) | GPL-2.0-or-later |
+| DDJ-SB3 | DDJ-SB3, Pioneer DDJ-SB3, Pioneer DJ DDJ-SB3 | Mixxx Pioneer-DDJ-SB3.midi.xml by Dancephy.com | GPL-2.0-or-later |
 | Jockey 3 ME | Jockey 3 ME, Reloop Jockey 3 ME | Mixxx Reloop Jockey 3 ME.midi.xml by Chris2000SP | GPL-2.0-or-later |
 | Terminal Mix 2/4 | Reloop Terminal Mix 2, Reloop Terminal Mix 4, Terminal Mix 2, Terminal Mix 4 | Mixxx Reloop Terminal Mix 2-4.midi.xml by Sean M. Pappalardo (1.11), ronso0 (2.1 update) | GPL-2.0-or-later |
 | Beatmix 2/4 MK2 | Beatmix 2 MK2, Beatmix 4 MK2, Reloop Beatmix 2 MK2, Reloop Beatmix 4 MK2 | Mixxx Reloop-Beatmix-2-4-MK2.midi.xml by Sébastien Blaisot <sebastien@blaisot.org> | GPL-2.0-or-later |

@@ -1,5 +1,6 @@
 //! Mixtrack Pro FX and Platinum FX share an effect selector, a depth knob and
-//! a timing encoder. Each paddle gates that selection on its own deck.
+//! a timing encoder. Mixstream Pro uses four selectors and the same paddle
+//! behavior. Each paddle gates the current selection on its own deck.
 
 use super::{Act, App, InClass, Tab, Val, T_BUTTON, T_KNOB7, T_ROTARY};
 use crate::fx::{self, Kind, SlotParams, UnitParams};
@@ -31,6 +32,7 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         ("LPF", "NumarkFXLPF", Kind::Filter, false),
         ("Flanger", "NumarkFXFlanger", Kind::Flanger, false),
         ("Echo", "NumarkFXEcho", Kind::Echo, false),
+        ("Delay", "NumarkFXDelay", Kind::Delay, false),
         ("Reverb", "NumarkFXReverb", Kind::Reverb, false),
         ("Phaser", "NumarkFXPhaser", Kind::Phaser, false),
     ] {

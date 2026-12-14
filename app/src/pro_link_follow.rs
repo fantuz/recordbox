@@ -72,6 +72,7 @@ impl Config {
             return None;
         }
         let Event::Beat {
+            name,
             number,
             effective_bpm,
             ..
@@ -79,7 +80,14 @@ impl Config {
         else {
             return None;
         };
-        (number == self.player && valid_bpm(effective_bpm)).then_some(effective_bpm)
+        // Beat Link's DeviceUpdate and Util.translateOpusPlayerNumbers document
+        // 9..12 for OPUS-QUAD decks. Keep wire identity in the decoder and
+        // never mask other devices (e.g. mixer 33 or software player 17).
+        let deck_number = match (name, number) {
+            ("OPUS-QUAD", 9..=12) => number - 8,
+            _ => number,
+        };
+        (deck_number == self.player && valid_bpm(effective_bpm)).then_some(effective_bpm)
     }
 }
 
@@ -260,6 +268,47 @@ mod tests {
         p[0x5c] = 1;
         p[0x5f] = 3;
         p
+    }
+
+    #[test]
+    fn all_in_one_beats_distinguish_decks_on_one_ip_and_keep_raw_player_ids() {
+        let peer = "192.0.2.4:50001".parse().unwrap();
+        let mut p = beat();
+        for (name, raw, expected) in [
+            ("OPUS-QUAD", 9, Some(1)),
+            ("OPUS-QUAD", 10, Some(2)),
+            ("OPUS-QUAD", 11, Some(3)),
+            ("OPUS-QUAD", 12, Some(4)),
+            ("OPUS-QUAD", 13, None),
+            ("OPUS-QUAD", 17, None),
+            ("OPUS-QUAD", 33, None),
+            ("XDJ-XZ", 1, Some(1)),
+            ("XDJ-XZ", 2, Some(2)),
+            ("XDJ-XZ", 33, None),
+            ("XDJ-AZ", 9, None),
+            ("OPUS-QUAD2", 11, None),
+        ] {
+            p[0x0b..0x1f].fill(0);
+            p[0x0b..0x0b + name.len()].copy_from_slice(name.as_bytes());
+            p[0x21] = raw;
+            p[0x5f] = raw;
+            assert!(
+                matches!(decode(BEAT_PORT, &p), Some(Event::Beat { number, .. }) if number == raw)
+            );
+            for player in 1..=6 {
+                let c = Config { player, ..config() };
+                assert_eq!(
+                    c.observed_tempo(peer, &p),
+                    (Some(player) == expected).then_some(120.0)
+                );
+                assert_eq!(
+                    c.observed_tempo("192.0.2.5:50001".parse().unwrap(), &p),
+                    None
+                );
+            }
+            p[0x5f] ^= 8;
+            assert_eq!(decode(BEAT_PORT, &p), None);
+        }
     }
 
     #[test]

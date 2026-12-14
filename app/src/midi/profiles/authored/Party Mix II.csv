@@ -1,0 +1,23 @@
+@file,1,Party Mix II
+# Recordbox USB MIDI inputs. See docs/studies/CONTROLLER-COVERAGE.md for wire references.
+# The four pad banks are handled per deck in numark.rs. No light show or device setup.
+PlayPause,Play or pause,Button,,9000,9100,,,,,,,,Fast;,
+Cue,Deck cue,Button,,9001,9101,,,,,,,,Fast;,
+Sync,Sync,Button,,9002,9102,,,,,,,,,
+Load,Load selected track,Button,,9F02,9F03,,,,,,,,,
+Browse,Select track,Rotary,BF00,,,,,,,,,,Value=0;,
+Forward,Browse press,Button,9F07,,,,,,,,,,,
+JogTouch,Platter touch,JogTouch,,9006,9106,,,,,,,,RO;,
+JogScratch,Platter turn,JogRotate,,B006,B106,,,,,,,,RO;JogSignedSplit=64;,
+TempoSlider,Pitch fader,KnobSlider,,B009,B109,,,,,,,,Fast;,
+HeadphoneCue,Headphone cue,Button,,901B,911B,,,,,,,,,
+HeadphonesVolume,Cue level,KnobSlider,BF0C,,,,,,,,,,,
+HeadphonesMix,Cue mix,KnobSlider,BF0D,,,,,,,,,,,
+MasterLevel,Master level,KnobSlider,BF0A,,,,,,,,,,Fast;,
+CrossFader,Crossfader,KnobSlider,BF08,,,,,,,,,,Fast;,
+Gain,Trim,KnobSlider,,B017,B117,,,,,,,,Fast;,
+EQHigh,Treble,KnobSlider,,B018,B118,,,,,,,,Fast;,
+EQLow,Bass,KnobSlider,,B019,B119,,,,,,,,Fast;,
+CFXParameterCH1,Left filter,KnobSlider,B01A,,,,,,,,,,,
+CFXParameterCH2,Right filter,KnobSlider,B11A,,,,,,,,,,,
+ChannelFader,Channel level,KnobSlider,,B01C,B11C,,,,,,,,Fast;,

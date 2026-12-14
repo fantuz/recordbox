@@ -35,6 +35,21 @@ original speed. Use the normal tempo control after disarming. Updates use
 the existing application control hand-off; a stalled window cannot apply a
 new observation.
 
+## All-in-one players
+
+Use the number of the individual player even when multiple decks share one
+IP address. On the [XDJ-XZ](https://djl-analysis.deepsymmetry.org/djl-analysis/startup.html)
+the two players can share an address with the mixer. Select 1 or 2. The
+mixer's number 33 cannot drive tempo.
+
+For an OPUS-QUAD, select player 1–4. On a valid beat packet named
+`OPUS-QUAD`, the listener translates reported numbers 9–12 to 1–4.
+The [Beat Link device parser](https://github.com/Deep-Symmetry/beat-link/blob/main/src/main/java/org/deepsymmetry/beatlink/DeviceUpdate.java)
+and [player number conversion](https://github.com/Deep-Symmetry/beat-link/blob/main/src/main/java/org/deepsymmetry/beatlink/Util.java)
+document this convention. The raw packet decoder retains the reported number.
+The listener works only if those packets are already reaching the computer.
+It does not start a lighting session, request status or activate USB Link Export.
+
 ## What is verified
 
 Synthetic tests cover the packet layout, explicit IP/player filtering,

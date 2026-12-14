@@ -406,6 +406,21 @@ def render_notice(commit: str, converted: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# These converted profiles have additional controls implemented by Recordbox.
+# Preserve their setup hints when refreshing the external CSV data.
+NUMARK_TIPS = {
+    "MIXTRACK": "Use USB and two decks. Try jog touch, Vinyl, pitch and browse. Choose the audio device separately.",
+    "MixTrack Pro": "Use USB and two decks. Try jog touch, pitch, browse, Load and the first three hot cues.",
+    "MixTrack (Pro) II": "Use two decks and multi FX. The pads control cues, samples and FX slots. Hold Shift with FX or Tap for loops.",
+    "Mixtrack Platinum FX": "Choose four decks for all layers. Try Pad Mode and both paddles. The jog display remains unverified.",
+    "Mixtrack (Pro) 3": "Choose two decks. Try the four pads per side. Assign multi FX1 and FX2 to decks 1 and 2 for the FX buttons.",
+    "Party Mix": "Use the original Party Mix on USB. Pad Mode selects cues, loops, samples or Pad FX. Party Mix II has its own profile.",
+    "DJ2GO2 Touch": "Choose two decks. Use Pad Mode for cues, loops or samples. Check the separate headphone output before playback.",
+    "N4": "Select the Numark N4 USB input and four decks for all layers. Check the mixer source switches and channel order at low volume.",
+    "Mixstream Pro": "Open Control Center, select Source and switch to Computer Mode. Use the pads and FX paddles on two decks. Display transfer is unavailable.",
+}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mixxx", type=Path, help="A Mixxx source checkout")
@@ -431,6 +446,12 @@ def main() -> int:
                  "tip": f"Connect the {result['name']} by USB. Converted from Mixxx: buttons, faders and lamps are mapped; "
                         + ("jog and platter touch are mapped; not all Shift/mode layers are included."
                            if result["jog"] else "jog wheels and controls Mixxx drives by script need MIDI Learn.")}
+        if result["model"] in NUMARK_TIPS:
+            entry["tip"] = NUMARK_TIPS[result["model"]]
+        if result["model"].startswith("DDJ-"):
+            brand = "Pioneer DJ " + result["model"]
+            if brand not in entry["labels"]:
+                entry["labels"].append(brand)
         if result["template"]:
             entry.update(labels=[], template=True,
                          tip=f"Template from Mixxx's {result['name']} mapping. It is never chosen automatically: "

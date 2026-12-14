@@ -782,17 +782,13 @@ impl TrialProfile {
 
     fn primary_label(self, name: &str) -> bool {
         if let Some(profile) = self.library() {
-            return profile.labels.iter().any(|label| name.eq_ignore_ascii_case(label))
-                || matches!(profile.model, "DDJ-FLX4" | "DDJ-FLX6" | "DDJ-FLX10")
-                    && name.get(..11).is_some_and(|brand| brand.eq_ignore_ascii_case("Pioneer DJ "))
-                    && name.get(11..).is_some_and(|model| model.eq_ignore_ascii_case(profile.model));
+            return profile.labels.iter().any(|label| name.eq_ignore_ascii_case(label));
+        }
+        if matches!(self, Self::Ddj200 | Self::Ddj400 | Self::Ddj800 | Self::Ddj1000 | Self::Rx3 | Self::OpusQuad | Self::Grv6) {
+            return IMPORT_LABELS.iter().any(|family| family[0] == self.model() && family.iter().any(|s| name.eq_ignore_ascii_case(s)));
         }
         name.eq_ignore_ascii_case(self.model())
             || self.branded_label().is_some_and(|label| name.eq_ignore_ascii_case(label))
-            || self == Self::Rx3 && ["XDJ-RX3 MIDI", "Pioneer XDJ-RX3", "Pioneer DJ XDJ-RX3", "Pioneer DJ XDJ-RX3 MIDI"]
-                .iter().any(|label| name.eq_ignore_ascii_case(label))
-            || self == Self::OpusQuad && name.eq_ignore_ascii_case("OPUS-QUAD MIDI")
-            || self == Self::Grv6 && ["DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::ConsoleRmx && ["DJ Console Rmx MIDI", "Hercules DJ Console Rmx MIDI"].iter().any(|label| name.eq_ignore_ascii_case(label))
             || self == Self::MixtrackProFx && ["Mixtrack Pro FX MIDI 1", "Numark Mixtrack Pro FX MIDI 1"].iter().any(|label| name.eq_ignore_ascii_case(label))
     }
@@ -1071,14 +1067,18 @@ pub fn trial_profile(name: &str) -> Option<TrialProfile> {
 #[cfg(test)]
 #[test]
 fn branded_pioneer_midi_detection_keeps_models_and_secondary_ports_separate() {
-    for model in ["DDJ-FLX4", "DDJ-FLX6", "DDJ-FLX10", "XDJ-RX3"] {
+    for model in ["DDJ-200", "DDJ-400", "DDJ-800", "DDJ-1000", "DDJ-GRV6", "OPUS-QUAD",
+        "DDJ-FLX2", "DDJ-FLX4", "DDJ-FLX6", "DDJ-FLX10", "XDJ-RX3", "XDJ-AZ",
+        "DDJ-RB", "DDJ-REV1", "XDJ-XZ", "DDJ-SB3", "DDJ-1000SRT"] {
         let brand = format!("Pioneer DJ {model}");
         for port in [brand.clone(), format!("MIDIIN ({brand})"), format!("{brand}:{brand} MIDI 1 51:0")] {
             assert_eq!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+            assert_eq!(imported_model(&port), Some(model), "{port}");
             assert!(device_matches(&port, model), "{port}");
         }
         for port in [format!("MIDIIN2 ({brand})"), format!("MIDIOUT ({brand})"), format!("{brand}:{brand} MIDI 2 51:1"), format!("{brand}X")] {
             assert_ne!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+            assert_eq!(imported_model(&port), None, "{port}");
             assert!(!factory_matches(&port, model), "{port}");
         }
     }
@@ -1087,6 +1087,39 @@ fn branded_pioneer_midi_detection_keeps_models_and_secondary_ports_separate() {
         assert_eq!(imported_model(port), Some("XDJ-RX3"), "{port}");
     }
     assert_ne!(trial_profile("Pioneer DJ XDJ-RX2"), Some(TrialProfile::Rx3));
+    for (port, model) in [("XDJ-AZ MIDI", "XDJ-AZ"), ("MIDIIN (XDJ-XZ (1))", "XDJ-XZ"),
+        ("MIDIIN (AlphaTheta DDJ-FLX4)", "DDJ-FLX4"), ("Pioneer DJ DDJ-FLX6-GT", "DDJ-FLX6")] {
+        assert_eq!(trial_profile(port).map(TrialProfile::model), Some(model));
+        assert_eq!(imported_model(port), Some(model));
+    }
+    for port in ["XDJ-XZ (2)", "Pioneer DJ XDJ-XZ (2)", "XDJ-XZ:XDJ-XZ (2) 24:0",
+        "MIDIIN2 (XDJ-XZ)", "DDJ-REV7", "DDJ-RB2", "XDJ-AZ:XDJ-RX3 MIDI 1 51:0"] {
+        assert_eq!(trial_profile(port), None, "{port}");
+        assert_eq!(imported_model(port), None, "{port}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mixtrack_generation_never_inherits_its_predecessors_factory_file() {
+    let dir = tempfile::tempdir().unwrap();
+    for older in ["Mixtrack", "Mixtrack Pro", "Numark Mixtrack", "Numark Mixtrack Pro"] {
+        let label = format!("{older} 3");
+        let old = dir.path().join(mapping_name(older));
+        std::fs::write(old, empty_user_file(older)).unwrap();
+        let ports = [label.clone(), format!("MIDIIN ({label})"), format!("{label}:{label} MIDI 1 24:0")];
+        for port in &ports {
+            assert_eq!(trial_profile(port).map(TrialProfile::model), Some("Mixtrack (Pro) 3"));
+            assert!(!factory_matches(port, older), "{port}");
+            assert_eq!(factory_file(dir.path(), port), None, "{port}");
+        }
+        let current = dir.path().join(mapping_name(&label));
+        std::fs::write(&current, empty_user_file(&label)).unwrap();
+        for port in &ports {
+            assert_eq!(factory_file(dir.path(), port).as_ref(), Some(&current), "{port}");
+        }
+    }
+    assert!(factory_matches("DDJ-FLX4 2", "DDJ-FLX4"));
 }
 
 #[cfg(test)]
@@ -1169,24 +1202,26 @@ pub fn legacy_file(dir: &Path, device: &str) -> Option<PathBuf> {
 // Paired factory labels share their routing on the primary endpoint. The connected
 // port's own label always wins when a user has customized one of the files.
 const IMPORT_LABELS: &[&[&str]] = &[
-    &["DDJ-200"],
-    &["DDJ-400"],
-    &["DDJ-800"],
-    &["DDJ-1000"],
-    &["DDJ-FLX2"],
-    &["DDJ-FLX4"],
-    &["DDJ-FLX6", "DDJ-FLX6-GT", "Pioneer DDJ-FLX6", "Pioneer DJ DDJ-FLX6", "AlphaTheta DDJ-FLX6", "Pioneer DDJ-FLX6-GT", "Pioneer DJ DDJ-FLX6-GT", "AlphaTheta DDJ-FLX6-GT"],
-    &["DDJ-FLX10"],
-    &["XDJ-AZ", "XDJ-AZ MIDI"],
+    &["DDJ-200", "Pioneer DDJ-200", "Pioneer DJ DDJ-200"],
+    &["DDJ-400", "Pioneer DDJ-400", "Pioneer DJ DDJ-400"],
+    &["DDJ-800", "Pioneer DDJ-800", "Pioneer DJ DDJ-800"],
+    &["DDJ-1000", "Pioneer DDJ-1000", "Pioneer DJ DDJ-1000"],
+    &["DDJ-GRV6", "DDJ-GRV6 MIDI1", "DDJ-GRV6 MIDI 1", "Pioneer DJ DDJ-GRV6", "AlphaTheta DDJ-GRV6"],
     &["XDJ-AN"],
-    &["OPUS-QUAD", "OPUS-QUAD MIDI"],
+    &["OPUS-QUAD", "OPUS-QUAD MIDI", "Pioneer OPUS-QUAD", "Pioneer DJ OPUS-QUAD", "Pioneer DJ OPUS-QUAD MIDI"],
     &["XDJ-RR", "Pioneer DJ XDJ-RR", "Pioneer DJ XDJ-RR MIDI"],
     &["XDJ-RX2", "Pioneer DJ XDJ-RX2", "Pioneer DJ XDJ-RX2 MIDI"],
     &["XDJ-RX3", "XDJ-RX3 MIDI", "Pioneer XDJ-RX3", "Pioneer DJ XDJ-RX3", "Pioneer DJ XDJ-RX3 MIDI"],
 ];
 
 fn import_family(label: &str) -> Option<&'static [&'static str]> {
-    IMPORT_LABELS.iter().copied().find(|labels| labels.iter().any(|s| s.eq_ignore_ascii_case(label)))
+    // The manifest is the single source of primary port names for library DDJs
+    // and XDJs. Its first label is the canonical device used by action routing.
+    IMPORT_LABELS.iter().copied().chain(
+        library::LIBRARY.iter()
+            .filter(|p| p.model.starts_with("DDJ-") || p.model.starts_with("XDJ-"))
+            .map(|p| p.labels)
+    ).find(|labels| labels.iter().any(|s| s.eq_ignore_ascii_case(label)))
 }
 
 fn primary_import(port: &str) -> Option<(&str, &'static [&'static str])> {
@@ -1257,9 +1292,13 @@ pub fn device_matches(port: &str, header: &str) -> bool {
 
 fn duplicate_base(name: &str) -> Option<&str> {
     let (base, number) = name.rsplit_once(' ')?;
+    if !number.parse::<u8>().is_ok_and(|n| (2..=16).contains(&n)) { return None; }
+    // A generation number is part of the device identity. The older sibling's
+    // factory file must not displace a stock Mixtrack (Pro) 3 mapping.
+    if trial_profile(name).is_some() { return None; }
     if TrialProfile::ALL.iter().any(|p| p.branded_label().is_some() && p.primary_label(base)) { return None; }
     if base.to_ascii_uppercase().ends_with(" MIDI") && import_family(base).is_some() { return None; }
-    number.parse::<u8>().is_ok_and(|n| (2..=16).contains(&n)).then_some(base)
+    Some(base)
 }
 
 pub fn factory_matches(port: &str, header: &str) -> bool {

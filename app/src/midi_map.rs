@@ -582,8 +582,10 @@ impl MidiMap {
         let b = m[2];
         if (self.hercules.is_some() || self.mixtrack_pro_fx) && b >= 128 { return None; }
         let signed_steps = || {
-            if self.numark.is_some() && !inp.e.user && inp.e.code == 0xb805 {
-                return Some(match b { 0 => 0, 1..=63 => 1, _ => -1 });
+            if !inp.e.user {
+                if let Some(steps) = self.numark.as_ref().and_then(|state| state.relative(inp.e.code, b)) {
+                    return Some(steps);
+                }
             }
             if self.mixtrack_pro_fx {
                 let last_positive = match inp.e.code {

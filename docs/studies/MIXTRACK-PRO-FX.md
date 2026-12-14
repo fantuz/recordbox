@@ -39,7 +39,10 @@ Check this behavior on a spare deck at low volume before a set.
 ## Other Numark models
 
 - **Party Mix (original)** uses its four pads for Hot Cue, Beat Loop (4, 8, 16, 32 beats),
-  Sampler or Pad FX bank 1. Party Mix II and Live use different profiles.
+  Sampler or Pad FX bank 1. Party Mix II has its own profile and different
+  mode notes. Party Mix Live remains unqualified. See the
+  [Numark and Pioneer coverage guide](CONTROLLER-COVERAGE.md) for the
+  other Mixtrack generations, N4 and Mixstream Pro.
 - **Mixtrack 3 and Mixtrack Pro 3** use four Hot Cue, Beat Loop (2, 4, 8, 16 beats)
   and Sampler pads on each side. In the FX panel, assign FX1 to deck 1 and FX2
   to deck 2. Choose multi mode to use all three FX buttons per unit.
