@@ -343,6 +343,7 @@ pub struct MidiMap {
     pub(super) rx3: bool,
     hercules: Option<crate::midi::hercules::Model>,
     mixtrack_pro_fx: bool,
+    numark: Option<Box<crate::midi::numark::State>>,
     host: [u8; 2],
     dual_on: [bool; 2],
     mirrored_presses: HashMap<usize, Event>,
@@ -363,17 +364,18 @@ impl MidiMap {
         let mixtrack_pro_fx = profile == Some(crate::midi_csv::TrialProfile::MixtrackProFx);
         let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
         MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), user_params: BTreeMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
-                  ddj_rx, rx3, hercules, mixtrack_pro_fx, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
+                  ddj_rx, rx3, hercules, mixtrack_pro_fx, numark: None, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
     }
 
     /// The factory file, when the installed rekordbox has one for the device, then the user's
     /// file on top. `Err` when the user's file is not a mapping of this device.
     pub fn load(device: &str, factory: Option<&[u8]>, user: Option<&[u8]>) -> Result<MidiMap, ()> {
         let mut m = MidiMap::new(device);
-        if let Some(f) = factory.and_then(|b| CsvFile::parse(b).ok()) {
+        if let Some((base, f)) = factory.and_then(|b| CsvFile::parse(b).ok().map(|f| (b, f))) {
             for r in f.rows() {
                 m.add_row(r, false, false);
             }
+            m.numark = crate::midi::numark::install(&mut m, base);
         }
         if let Some(b) = user {
             let u = CsvFile::parse(b).map_err(|_| ())?;
@@ -447,6 +449,7 @@ impl MidiMap {
             Slot::Empty => return None,
         };
         let e = self.inputs[i as usize].take()?.e;
+        if let Some(state) = &mut self.numark { state.forget(i as usize); }
         self.mirrored_presses.remove(&(i as usize));
         self.table[e.code as usize] = Slot::Empty;
         if e.kind.is_14bit() {
@@ -469,7 +472,8 @@ impl MidiMap {
             source
         };
         let input = self.inputs.get(entry)?.as_ref()?;
-        (input.tag == event.tag).then_some((input.e.code, input.e.deck, input.e.kind))
+        (input.tag == event.tag || self.numark.as_ref().is_some_and(|state| state.owns(event)))
+            .then_some((input.e.code, input.e.deck, input.e.kind))
     }
 
     /// The entry a code belongs to (for a 14-bit pair: either of its two codes).
@@ -512,6 +516,7 @@ impl MidiMap {
         if msg.len() < 3 && m[0] <= 0xDF {
             return None;
         }
+        if self.numark.is_some() && (m[1] >= 128 || m[2] >= 128) { return None; }
         if m[0] & 0xF0 == 0x80 {
             m = [0x90 | (m[0] & 0x0F), m[1], 0];
         }
@@ -542,6 +547,9 @@ impl MidiMap {
         let b = m[2];
         if (self.hercules.is_some() || self.mixtrack_pro_fx) && b >= 128 { return None; }
         let signed_steps = || {
+            if self.numark.is_some() && !inp.e.user && inp.e.code == 0xb805 {
+                return Some(match b { 0 => 0, 1..=63 => 1, _ => -1 });
+            }
             if self.mixtrack_pro_fx {
                 let last_positive = match inp.e.code {
                     0xb006 | 0xb106 => 63, // Jog wheel
@@ -652,7 +660,11 @@ impl MidiMap {
             Kind::Toggle | Kind::Indicator | Kind::IndicatorHiRes | Kind::JogIndicator | Kind::JogIndicatorHiRes | Kind::Parameter => return None,
         };
         let fast = o.fast || matches!(kind, Kind::JogRotate | Kind::JogRotateAbsPos | Kind::JogTouch | Kind::Difference);
-        Some(Event { entry: i, deck, val, fast, tag: inp.tag })
+        let event = Event { entry: i, deck, val, fast, tag: inp.tag };
+        if let Some(state) = &mut self.numark {
+            return state.route(&inp.e, event);
+        }
+        Some(event)
     }
 
     /// Dual deck (`DeviceMidi::midiInDataForThread` 0x1021bbe7c with `getMidiInputDataDual`
@@ -691,6 +703,7 @@ impl MidiMap {
 
     /// Clear input state that cannot be carried across a routing boundary.
     pub fn reset_transient_input(&mut self) {
+        if let Some(state) = &mut self.numark { state.reset(); }
         self.mirrored_presses.clear();
         self.dual_on = [false; 2];
         for input in self.inputs.iter_mut().flatten() {
@@ -2057,7 +2070,7 @@ mod tests {
             }
             check(&mut map, [0xbf, 0, 1], "Browse", 0, Val::Rel(1));
             check(&mut map, [0xbf, 0, 127], "Browse", 0, Val::Rel(-1));
-            // Shared pad addresses and the effect paddles need their own mode routing.
+            // A standalone user CSV does not opt into the built-in bank and paddle logic.
             assert!(map.handle(&[0x94, 0x14, 127], 1.0).is_none());
             assert!(map.handle(&[0xb8, 3, 2], 1.0).is_none());
         }

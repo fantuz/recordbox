@@ -164,6 +164,7 @@ UI_REVIEW_VIEWS = (
     ("performance", "performance"),
     ("preferences", "prefs"),
     ("notice", "about"),
+    ("midi-template", "performance"),
 )
 
 
@@ -180,7 +181,9 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
                 raise PackageError(f"UI review capture {stem} would overwrite an existing PNG")
             profile = root / f"profile-{stem}"
             variables = dict(env, PREPDECK_DATA=str(profile), PREPDECK_SHOT_SIZE=size,
-                             PREPDECK_SHOT_VIEW=view, WINIT_X11_SCALE_FACTOR=scale)
+                             PREPDECK_SHOT_VIEW=view, WINIT_X11_SCALE_FACTOR=scale, PREPDECK_MIDI="off")
+            if name == "midi-template":
+                variables["PREPDECK_SHOT_MIDI"] = "template"
             for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
                 variables.pop(key, None)
             with (output / f"{stem}.log").open("wb") as log:
@@ -192,6 +195,8 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
                     raise PackageError(f"UI review capture {stem} exceeded {timeout} seconds") from exc
             if result.returncode != 0 or not (profile / "library.db").is_file():
                 raise PackageError(f"UI review capture {stem} did not finish with a synthetic profile")
+            if name == "midi-template" and b"MIDI gallery: Template menu open" not in (output / f"{stem}.log").read_bytes():
+                raise PackageError(f"UI review capture {stem} did not open the Template menu")
             compressed = bytearray()
             actual = png_dimensions(shot, scanlines=compressed)
             if actual != expected:

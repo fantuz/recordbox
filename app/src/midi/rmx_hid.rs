@@ -48,7 +48,7 @@ pub(crate) fn request() {
     REQUESTED.store(true, Relaxed);
 }
 
-pub(super) fn requested() -> bool {
+pub(crate) fn requested() -> bool {
     REQUESTED.load(Relaxed)
 }
 
@@ -57,7 +57,7 @@ pub(super) fn is_device(device: &Device) -> bool {
 }
 
 pub(super) fn shadows_midi(name: &str) -> bool {
-    requested() && midi_csv::trial_profile(name) == Some(TrialProfile::ConsoleRmx)
+    midi_csv::trial_profile(name) == Some(TrialProfile::ConsoleRmx)
 }
 
 fn original_rmx(info: &DeviceInfo) -> bool {
@@ -309,7 +309,7 @@ pub(crate) fn lights_probe() -> Result<()> {
 }
 
 pub(super) fn start(hub: &Arc<Hub>) {
-    direct_reader::start(hub, "rmx-hid", "Rmx HID", open, run);
+    direct_reader::start(hub, &hub.rmx, "rmx-hid", "Rmx HID", open, run);
 }
 
 fn mapped_device() -> Result<Arc<Device>> {
@@ -331,13 +331,13 @@ fn mapped_device() -> Result<Arc<Device>> {
     ))
 }
 
-fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
+fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) -> Result<()> {
     let mut buffer = [0u8; 256];
     let started = Instant::now();
     let mut decoder = Decoder::default();
     // Verify the report layout on the live interface before registering a device.
     while decoder.last.is_none() {
-        if hub.strong_count() == 0 {
+        if hub.strong_count() == 0 || !session.active() {
             return Ok(());
         }
         let size = hid.read_timeout(&mut buffer, 100)?;
@@ -346,6 +346,16 @@ fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
             decoder.last.is_some() || started.elapsed() < Duration::from_secs(10),
             "No compatible Rmx report received. Move a control or run --rmx-hid-probe"
         );
+    }
+    if !session.active() { return Ok(()); }
+    // A mode switch may race an in-progress MIDI scan. Let it retire the
+    // original port before registering the HID copy of the same controller.
+    if let Some(owner) = hub.upgrade() {
+        let Some(_scan) = owner.scan_ports.try_lock() else { return Ok(()) };
+        if owner.devices.lock().iter().any(|d| shadows_midi(&d.name)) {
+            owner.retry_midi_ports();
+            return Ok(());
+        }
     }
     let device = mapped_device()?;
     let _registration = direct_reader::Registration::new(hub, &device, "Rmx HID");
@@ -365,6 +375,7 @@ fn run(hub: &Weak<Hub>, hid: HidDevice) -> Result<()> {
         let Some(hub) = hub.upgrade() else {
             return Ok(());
         };
+        if !session.active() { return Ok(()); }
         let now = Instant::now();
         let mode_epoch = hub.mode_epoch.load(Relaxed);
         let input_epoch = device.input_epoch.load(Relaxed);

@@ -96,7 +96,7 @@ pub(crate) fn request() {
     REQUESTED.store(true, Relaxed);
 }
 
-pub(super) fn requested() -> bool {
+pub(crate) fn requested() -> bool {
     REQUESTED.load(Relaxed)
 }
 
@@ -571,7 +571,7 @@ pub(crate) fn probe() -> Result<()> {
 }
 
 pub(super) fn start(hub: &Arc<Hub>) {
-    direct_reader::start(hub, "x1-usb", "X1 USB", Usb::open, run);
+    direct_reader::start(hub, &hub.x1, "x1-usb", "X1 USB", Usb::open, run);
 }
 
 fn mapped_device() -> Result<Arc<Device>> {
@@ -589,8 +589,9 @@ fn run_lamp_output(device: &Device, lamps: &Mutex<Lamps>) {
     );
 }
 
-fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
+fn run(hub: &Weak<Hub>, mut usb: Usb, session: &direct_reader::Session<'_>) -> Result<()> {
     usb.command(&AUTO_MSG)?;
+    if !session.active() { return Ok(()); }
     let device = mapped_device()?;
     let mut decoder = Decoder::new(&device.map.lock());
     // The hub drives the lamps as it drives a MIDI controller's: its output worker hands each
@@ -624,6 +625,7 @@ fn run(hub: &Weak<Hub>, mut usb: Usb) -> Result<()> {
             Err(error) => break Err(error),
         };
         let Some(hub) = hub.upgrade() else { break Ok(()) };
+        if !session.active() { break Ok(()); }
         if let Some(report) = report {
             let t_ms = hub.born.elapsed().as_secs_f64() * 1000.0;
             let mode_epoch = hub.mode_epoch.load(Relaxed);

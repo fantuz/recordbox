@@ -309,6 +309,7 @@ enum BeatFxLogValue {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BeatFxLogSlot {
     kind: Kind,
+    high_pass: bool,
     on: bool,
     value: BeatFxLogValue,
 }
@@ -322,7 +323,7 @@ impl From<fx::SlotParams> for BeatFxLogSlot {
         } else {
             BeatFxLogValue::None
         };
-        Self { kind: slot.kind, on: slot.on, value }
+        Self { kind: slot.kind, high_pass: slot.kind == Kind::Filter && slot.btn[0], on: slot.on, value }
     }
 }
 
@@ -369,6 +370,9 @@ impl BeatFxLogState {
                 BeatFxLogValue::Milliseconds(ms) => format!("{ms} ms"),
             };
             let _ = write!(line, " · slot {} {} (id {id}) {enabled}, setting {setting}", i + 1, info.name);
+            if single && slot.kind == Kind::Filter {
+                line.push_str(if slot.high_pass { " HPF" } else { " LPF" });
+            }
         }
         line
     }
@@ -705,7 +709,8 @@ pub fn sync(app: &mut App) {
         app.px.fx[0].hardware_release.or(if panel { app.px.fx[0].params.release } else { None })
     } else { None };
     let depth_limit = app.prefs.fx.effect.live_depth_limit;
-    let settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
+    let mut settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
+    if perf { app.midi.numark_fx.route(&mut settings[0]); }
     // This uses the same routed settings as the audio rack. Sending a
     // changed snapshot is best-effort and does not wait for disk or the rack.
     beat_fx_changes(&mut app.px.fxx.logged_beat_fx, &settings, |unit, state| {
@@ -1114,6 +1119,19 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
         let l = whole.sub(if u == 0 { 0.0 } else { 641.0 }, 639.0);
         let _ = k;
         p.text(pos2(l.x0 + 10.5, l.y0 + 12.0), Align2::LEFT_CENTER, format!("FX{}", u + 1), bold(12.5), gy(0x8C8C8C));
+        if u == 0 {
+            if let Some((name, decks)) = app.midi.numark_fx.active() {
+                let badge = l.r(4.0, 25.0, 56.0, 17.0);
+                p.rect_filled(badge, 2.0, BLUE.c());
+                p.text(badge.center(), Align2::CENTER_CENTER, name, caps(8.75 * l.k.min(1.0)), WHITE.c());
+                let _ = ui.interact(badge, ui.id().with("numark_fx"), Sense::hover()).on_hover_ui(|ui| {
+                    let targets = decks.iter().enumerate().filter(|(_, on)| **on)
+                        .map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>();
+                    ui.label(format!("Mixtrack {name} on deck {}", targets.join(" + ")));
+                    ui.label("Centre both paddles to restore the FX1 panel settings.");
+                });
+            }
+        }
         // Assign: decks, the sampler (S) and the master (M alone, as in rekordbox: lighting M
         // clears the others, lighting another clears M). Decks 3 and 4 exist in the 4-deck
         // layout.
@@ -1866,6 +1884,14 @@ mod tests {
         assert!(single[0].contains("unit 1 single"));
         assert!(single[0].contains("slot 1 DELAY (id 0) on, setting 125 ms"));
         assert!(!single[0].contains("slot 2"));
+
+        // Both Mixtrack filter buttons use the same DSP kind and setting.
+        fx[0].params.one.kind = Kind::Filter;
+        fx[0].params.one.btn[0] = true;
+        assert!(memo(&mut prior, &fx, false)[0].ends_with(" HPF"));
+        fx[0].params.one.btn[0] = false;
+        assert!(memo(&mut prior, &fx, false)[0].ends_with(" LPF"));
+        assert!(memo(&mut prior, &fx, false).is_empty());
     }
 
     #[test]

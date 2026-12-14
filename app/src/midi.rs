@@ -37,6 +37,11 @@ pub(crate) mod diagnostics;
 mod feedback;
 pub(crate) mod input_check;
 pub(crate) mod hercules;
+pub(crate) mod numark;
+pub(crate) mod numark_fx;
+pub(crate) mod numark_static;
+#[cfg(test)]
+mod numark_party;
 mod ddj_mixer;
 mod ports;
 pub(crate) use ports::is_test_input;
@@ -92,13 +97,16 @@ pub struct MidiPrefs {
     /// Optional read-only collection of factory MIDI mappings.
     pub mapping_folder: Option<PathBuf>,
     pub auto_profile: bool,
+    /// Opt-in direct readers. Keep preferences across builds without the feature.
+    pub rmx_hid: bool,
+    pub x1_usb: bool,
     /// The device last picked in the MIDI setting window.
     pub device: String,
 }
 
 impl Default for MidiPrefs {
     fn default() -> MidiPrefs {
-        MidiPrefs { takeover_eq_iso: false, needle_lock: true, jog_45rpm: false, mapping_folder: None, auto_profile: true, device: String::new() }
+        MidiPrefs { takeover_eq_iso: false, needle_lock: true, jog_45rpm: false, mapping_folder: None, auto_profile: true, rmx_hid: false, x1_usb: false, device: String::new() }
     }
 }
 
@@ -323,6 +331,7 @@ pub fn act_accepts(a: Act, c: InClass) -> bool {
         A::Controller(action) => action.accepts(c),
         A::Performance(action) => action.accepts(c),
         A::Opus(action) => action.accepts(c),
+        A::NumarkFx(action) => action.accepts(c),
         A::Rx3(action) => action.accepts(c),
         A::SamplerVolume | A::FxUnitBeatRot(_) => matches!(c, InClass::Abs | InClass::Rel),
         A::Needle | A::Tempo | A::FxLevel(..) | A::CfxColor(_) | A::SamplerGain | A::Trim | A::Eq(_) | A::StemIsoKnob(_) | A::ChFader | A::HpMix | A::HpLevel | A::CrossFader | A::MasterLevel => c == InClass::Abs,
@@ -398,6 +407,8 @@ pub enum Act {
     Controller(controller_controls::Action),
     Keyboard(keyboard::Action),
     Opus(opus_controls::Action),
+    NumarkFx(numark_fx::Action),
+    SamplerFixedStop(u8),
     Rx3(rx3_controls::Action),
     PlayPause,
     DeckStop,
@@ -940,9 +951,11 @@ fn build_registry() -> Vec<Func> {
     flx_controls::register(&mut add);
     keyboard::register(&mut add);
     opus_controls::register(&mut add);
+    numark_fx::register(&mut add);
     // Transport-free, fixed sampler slots for the input-only sequencer template.
     for slot in 0..crate::sampler::PADS {
         add(Tab::None, "", "", &format!("SequenceSamplerPad{}", slot + 1), b, false, A::SequenceSamplerPad(slot as u8));
+        add(Tab::None, "", "", &format!("SamplerFixedStop{}", slot + 1), b, false, A::SamplerFixedStop(slot as u8));
     }
     v
 }
@@ -1044,7 +1057,7 @@ pub enum UiEvent {
     Ports { removed: Vec<String>, paused: Vec<String> },
 }
 
-// Sync, key, jump and loop edits refer to the decks the DJ was hearing when they
+// Sync, key, jump, loop and effect edits refer to the decks the DJ was hearing when they
 // were made. Don't replay them after a long UI pause. Releases, absolute controls,
 // and controls already applied by the engine must still reach the UI.
 const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
@@ -1056,9 +1069,14 @@ fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: imp
             | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
             | Act::LoopResize(_) | Act::Stub(Stub::LoopMove(_)) | Act::Sync | Act::Master | Act::KeySync
             | Act::KeyShift(_) | Act::KeyReset
+            | Act::FxOn(..) | Act::FxSelect(..) | Act::FxBeat(..) | Act::CfxSelect(_)
+            | Act::NumarkFx(numark_fx::Action::Select(..) | numark_fx::Action::Paddle)
+            | Act::Stub(Stub::PadFx(..) | Stub::SlicerPad(..))
             | Act::Performance(performance::Action::Jump(_) | performance::Action::KeyPad(_))
         ),
-        Val::Rel(delta) => delta != 0 && matches!(act, Act::LoopSize | Act::LoopMoveRot),
+        Val::Rel(delta) => delta != 0 && matches!(act,
+            Act::LoopSize | Act::LoopMoveRot | Act::FxSelect(..) | Act::FxUnitBeatRot(_)
+            | Act::NumarkFx(numark_fx::Action::Beat)),
         _ => false,
     };
     (!fast_done && pending).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
@@ -1717,6 +1735,10 @@ pub fn needs_auth(name: &str) -> bool {
 
 /// Everything the port threads and the interface share.
 pub struct Hub {
+    #[cfg(feature = "rmx-hid")]
+    pub(crate) rmx: Arc<direct_reader::Control>,
+    #[cfg(feature = "x1-usb")]
+    pub(crate) x1: Arc<direct_reader::Control>,
     playback_enabled: bool,
     routing: Mutex<Routing>,
     paused_input_names: Mutex<Vec<String>>,
@@ -1811,6 +1833,10 @@ impl Hub {
     fn with_ui_wake(decks: [Arc<Mutex<PlayState>>; 4], user_dir: PathBuf, playback_enabled: bool, ui_wake: wake::UiWake) -> (Arc<Hub>, crossbeam_channel::Receiver<UiEvent>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let hub = Hub {
+            #[cfg(feature = "rmx-hid")]
+            rmx: Default::default(),
+            #[cfg(feature = "x1-usb")]
+            x1: Default::default(),
             playback_enabled,
             routing: Mutex::new(Routing::default()),
             paused_input_names: Default::default(),
@@ -1983,7 +2009,7 @@ impl Hub {
             let name = input.port_name(&port).ok()?;
             if name.is_empty() || name == "<error>" || name == "Arduino Leonardo" { return None; }
             #[cfg(feature = "rmx-hid")]
-            if only.is_none() && rmx_hid::shadows_midi(&name) { return None; }
+            if only.is_none() && self.rmx.enabled() && rmx_hid::shadows_midi(&name) { return None; }
             Some((name, port.id(), port))
         }).collect();
         let visible = ports::Inputs::inspect(ports.iter().filter(|(name, _, _)| ports::allowed_input(name, &ignore, only.as_deref()))
@@ -3061,6 +3087,7 @@ fn jog_scratch(hub: &Hub, n: usize, out: JogOut, input: JogInput) {
 
 /// MIDI state of the app (a field of `App`).
 pub struct MidiState {
+    pub(crate) numark_fx: numark_fx::State,
     flx: flx_controls::State,
     controller: controller_controls::State,
     pub hub: Option<Arc<Hub>>,
@@ -3096,7 +3123,7 @@ pub struct MidiState {
 
 impl Default for MidiState {
     fn default() -> MidiState {
-        MidiState { flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, keyboard_pressed_since: [0; 4], drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
+        MidiState { numark_fx: Default::default(), flx: Default::default(), controller: Default::default(), hub: None, rx: None, _keeper: None, midi_keeper_pending: false, win: Default::default(), devices: vec![], paused_inputs: vec![], pending_double: None, opus_called_memory: [None; 4], stub_log: vec![], tempo_targets: [None; 4], last_iso: [false; 4], started: false, handled: 0, keyboard_pressed_since: [0; 4], drum_release: [false; crate::groove::DECKS], tap_held: [None; 2], sampler_tap: crate::fx::Tap::new(), fx_beat_targets: [None; 2], rx3: Default::default() }
     }
 }
 
@@ -3130,14 +3157,8 @@ fn start(app: &mut App, midi_ready: bool) {
     if std::env::var("PREPDECK_SHOT_PLAYER").map(|v| v.split(',').any(|x| x.trim() == "miditest")).unwrap_or(false) || std::env::var("PREPDECK_SHOT_MIDI").is_ok() {
         *hub.only.lock() = Some(vec![crate::ui_midi::TEST_NAME.to_string()]);
     }
-    #[cfg(feature = "rmx-hid")]
-    if rmx_hid::requested() && hub.only.lock().is_none() {
-        rmx_hid::start(&hub);
-    }
-    #[cfg(feature = "x1-usb")]
-    if x1_usb::requested() && hub.only.lock().is_none() {
-        x1_usb::start(&hub);
-    }
+    #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
+    hub.configure_direct(&app.prefs.midi);
     // The run loop on this thread delivers CoreMIDI's device change notices.
     // Direct USB input can start while the MIDI server is still warming up.
     if midi_ready {
@@ -3269,14 +3290,14 @@ impl MidiState {
     }
 }
 
-/// A direct USB reader was asked for on the command line.
-fn direct_requested() -> bool {
+/// The command line enables a reader for this session without rewriting preferences.
+fn direct_requested(_prefs: &MidiPrefs) -> bool {
     #[cfg(feature = "rmx-hid")]
-    if rmx_hid::requested() {
+    if _prefs.rmx_hid || rmx_hid::requested() {
         return true;
     }
     #[cfg(feature = "x1-usb")]
-    if x1_usb::requested() {
+    if _prefs.x1_usb || x1_usb::requested() {
         return true;
     }
     false
@@ -3302,12 +3323,31 @@ pub fn poll(app: &mut App) {
     }
     rx3_controls::refresh_fx(app);
     if !app.midi.started {
+        if app.screenshot.is_some() {
+            let shot = std::env::var("PREPDECK_SHOT_MIDI").unwrap_or_default();
+            if shot == "template" {
+                // In-memory controller only. No OS MIDI client, USB enumeration or scan thread.
+                let name = crate::ui_midi::TEST_NAME;
+                let (hub, rx) = Hub::new(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), false);
+                *hub.only.lock() = Some(Vec::new());
+                hub.devices.lock().push(Device::mapped(name, "gallery".into(), MidiMap::new(name), false, None));
+                app.midi.devices = vec![name.into()];
+                app.midi.hub = Some(hub);
+                app.midi.rx = Some(rx);
+                app.midi.started = true;
+                return;
+            }
+            if shot.is_empty() && !std::env::var("PREPDECK_SHOT_PLAYER").unwrap_or_default().split(',').any(|v| v.trim() == "miditest") {
+                app.midi.started = true;
+                return;
+            }
+        }
         if std::env::var("PREPDECK_MIDI").as_deref() == Ok("off") {
             app.midi.started = true;
             return;
         }
         let midi_ready = midi_server_ready();
-        if !midi_ready && !direct_requested() {
+        if !midi_ready && !direct_requested(&app.prefs.midi) {
             return;
         }
         start(app, midi_ready);
@@ -3649,6 +3689,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::Opus(action) => action.apply(app, n, val),
+        Act::NumarkFx(action) => action.apply(app, n, val),
         Act::Rx3(action) => action.apply(app, hub, rx3, n, val, fast_done),
         Act::PlayPause => {
             if press {
@@ -4226,6 +4267,11 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::SequenceSamplerPad(_) => {} // handled at MIDI delivery, never by the UI
+        Act::SamplerFixedStop(pad) => {
+            if press && usize::from(pad) < app.sampler_pads() {
+                app.sampler_pad_down(usize::from(pad), 1.0, true, true);
+            }
+        }
         Act::SamplerPadStop(pad) => {
             if press {
                 let pad = pad as usize + if n % 2 == 1 && app.sampler_pads() > 8 { 8 } else { 0 };
@@ -5313,7 +5359,10 @@ mod tests {
         for act in [Act::AutoLoop, Act::LoopIn, Act::LoopOut, Act::Reloop, Act::BeatLoop(4.0),
             Act::BeatJumpPad(0), Act::Sync, Act::Master, Act::KeySync, Act::LoopResize(0.5), Act::Stub(Stub::LoopMove(1)),
             Act::KeyShift(1), Act::KeyReset, Act::Performance(performance::Action::KeyPad(1)),
-            Act::Performance(performance::Action::Jump(-4))] {
+            Act::Performance(performance::Action::Jump(-4)), Act::NumarkFx(numark_fx::Action::Paddle),
+            Act::NumarkFx(numark_fx::Action::Select(crate::fx::Kind::Echo, false)),
+            Act::FxOn(0, 1), Act::FxSelect(0, 0, 1), Act::CfxSelect(-1),
+            Act::Stub(Stub::PadFx(1, 0)), Act::Stub(Stub::SlicerPad(false, 0))] {
             let press = Val::On(true, 127);
             let release = Val::On(false, 0);
             let deadline = deferred_transport_deadline(act, press, false, || at);
@@ -5327,9 +5376,10 @@ mod tests {
     }
 
     #[test]
-    fn stale_loop_encoder_turns_expire_without_affecting_other_rotaries() {
+    fn stale_loop_and_effect_turns_expire_without_affecting_browser_rotaries() {
         let at = Instant::now();
-        for act in [Act::LoopSize, Act::LoopMoveRot] {
+        for act in [Act::LoopSize, Act::LoopMoveRot, Act::FxSelect(0, 0, 1),
+            Act::FxUnitBeatRot(0), Act::NumarkFx(numark_fx::Action::Beat)] {
             for delta in [-1, 1] {
                 let turn = Val::Rel(delta);
                 let deadline = deferred_transport_deadline(act, turn, false, || at);
