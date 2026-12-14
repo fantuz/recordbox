@@ -116,7 +116,7 @@ impl Config {
                             ("CDJ-1000" | "CDJ-1000MK2" | "CDJ-1000MK3", _) => return None,
                             (
                                 "CDJ-2000" | "CDJ-2000NXS" | "CDJ-2000nexus" | "CDJ-2000NXS2"
-                                | "XDJ-1000" | "XDJ-1000MK2",
+                                | "XDJ-700" | "XDJ-1000" | "XDJ-1000MK2",
                                 5..=6,
                             ) => return None,
                             _ => number,
@@ -462,12 +462,13 @@ mod tests {
     }
 
     #[test]
-    fn cdj_families_respect_source_numbers_and_reject_non_link_players() {
+    fn cdj_and_xdj_families_respect_source_numbers_and_reject_non_link_players() {
         let sender = "192.0.2.4:50001".parse().unwrap();
         for (name, players) in [
             ("CDJ-1000", 0),
             ("CDJ-1000MK2", 0),
             ("CDJ-1000MK3", 0),
+            ("XDJ-700", 4),
             ("XDJ-1000", 4),
             ("XDJ-1000MK2", 4),
             ("CDJ-2000", 4),
@@ -495,6 +496,41 @@ mod tests {
                     p[0x5f] = 0;
                     assert_eq!(c.report(sender, &p), None);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn xdj_players_follow_the_selected_peer_and_ignore_position_lookalikes() {
+        let peer = "192.0.2.4:50001".parse().unwrap();
+        let other = "192.0.2.5:50001".parse().unwrap();
+        for name in ["XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
+            for player in 1..=4 {
+                let c = Config {
+                    source: Source::Player(player),
+                    ..config()
+                };
+                let mut p = named_beat(name, player);
+                let pitch = (1.056 * f64::from(crate::pro_link_packet::UNITY_PITCH)).round() as u32;
+                p[0x54..0x58].copy_from_slice(&pitch.to_be_bytes());
+                p[0x5a..0x5c].copy_from_slice(&12_500u16.to_be_bytes());
+                assert!(
+                    matches!(c.report(peer, &p), Some(Report::Beat(bpm)) if (bpm - 132.0).abs() < 0.001)
+                );
+                assert_eq!(c.report(other, &p), None);
+                assert_eq!(
+                    Config {
+                        source: Source::Mixer,
+                        ..c
+                    }
+                    .report(peer, &p),
+                    None
+                );
+                let mut position = cdj_position();
+                position[0x0b..0x1f].fill(0);
+                position[0x0b..0x0b + name.len()].copy_from_slice(name.as_bytes());
+                position[0x21] = player;
+                assert_eq!(c.report(peer, &position), None);
             }
         }
     }

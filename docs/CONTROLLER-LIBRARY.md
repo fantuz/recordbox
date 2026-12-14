@@ -1,6 +1,6 @@
 # Built-in controller library
 
-The source manifest lists 105 entries (93 device profiles and 12 templates), separate from the hand-made profiles below.
+The source manifest lists 108 entries (96 device profiles and 12 templates), separate from the hand-made profiles below.
 
 recordbox loads one of these profiles when a controller with a matching MIDI port name connects
 and no AlphaTheta factory mapping or user mapping is available (**MIDI → Controller setup →
@@ -93,6 +93,9 @@ hand-made profiles with Mixxx's mappings for the same models
 | --- | --- | --- | --- |
 | DDJ-RB | DDJ-RB, Pioneer DDJ-RB, Pioneer DJ DDJ-RB | Recordbox, from Pioneer DJ DDJ-RB List of MIDI Messages | MIT |
 | DDJ-REV1 | DDJ-REV1, Pioneer DDJ-REV1, Pioneer DJ DDJ-REV1 | Recordbox, from Pioneer DJ DDJ-REV1 List of MIDI Messages E1 | MIT |
+| XDJ-700 | XDJ-700, Pioneer XDJ-700, Pioneer DJ XDJ-700 | Recordbox, from Pioneer DJ XDJ-700 operating instructions, MIDI message list | MIT |
+| XDJ-1000 | XDJ-1000, Pioneer XDJ-1000, Pioneer DJ XDJ-1000 | Recordbox, from Pioneer DJ XDJ-1000 operating instructions, MIDI message list | MIT |
+| XDJ-1000MK2 | XDJ-1000MK2, Pioneer XDJ-1000MK2, Pioneer DJ XDJ-1000MK2, XDJ-1000 MK2, Pioneer XDJ-1000 MK2, Pioneer DJ XDJ-1000 MK2 | Recordbox, from Pioneer DJ XDJ-1000MK2 operating instructions, MIDI message list | MIT |
 | XDJ-XZ | XDJ-XZ, Pioneer XDJ-XZ, Pioneer DJ XDJ-XZ, XDJ-XZ (1), Pioneer DJ XDJ-XZ (1) | Recordbox, from Pioneer DJ XDJ-XZ List of MIDI Messages E3 | MIT |
 | Party Mix II | Party Mix II, Numark Party Mix II, Party Mix MKII, Numark Party Mix MKII, Party Mix MK2, Numark Party Mix MK2 | Recordbox, from Numark Party Mix II manual and community MIDI references | MIT |
 | XDJ-AZ | XDJ-AZ, Pioneer XDJ-AZ, AlphaTheta XDJ-AZ, Pioneer DJ XDJ-AZ, XDJ-AZ MIDI, AlphaTheta XDJ-AZ MIDI | Recordbox, from AlphaTheta XDJ-AZ List of MIDI Messages E1 | MIT |

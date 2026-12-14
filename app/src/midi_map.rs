@@ -1957,10 +1957,11 @@ mod tests {
     }
 
     #[test]
-    fn cdj_every_published_binding_reaches_its_deck_and_releases() {
+    fn cdj_and_xdj_every_published_binding_reaches_its_deck_and_releases() {
         use crate::midi::registry;
         use crate::midi_csv::trial_profile;
-        for model in ["CDJ-2000", "CDJ-2000NXS", "CDJ-2000NXS2", "CDJ-3000", "CDJ-3000X"] {
+        for model in ["CDJ-2000", "CDJ-2000NXS", "CDJ-2000NXS2", "CDJ-3000", "CDJ-3000X",
+                      "XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
             let profile = trial_profile(model).unwrap();
             assert_eq!(profile.model(), model);
             let csv = CsvFile::parse(profile.csv()).unwrap();
@@ -1969,7 +1970,7 @@ mod tests {
             let mut seen = std::collections::HashSet::new();
             for row in csv.rows() {
                 assert_eq!(row.input[0], None);
-                let deck_count = if matches!(row.name.as_str(), "VinylAdjustBrake" | "VinylAdjustStart") { 2 } else { 4 };
+                let deck_count = if matches!(row.name.as_str(), "VinylAdjustBrake" | "VinylAdjustStart" | "VinylAdjustTouchRelease") { 2 } else { 4 };
                 for deck in 1..=4 {
                     let Some(code) = row.input[deck] else {
                         assert!(deck > deck_count, "{model} {} missing deck {deck}", row.name);
@@ -1994,7 +1995,7 @@ mod tests {
     }
 
     #[test]
-    fn cdj_profiles_replay_model_specific_input_without_channel_aliases() {
+    fn cdj_and_xdj_profiles_replay_model_specific_input_without_channel_aliases() {
         use crate::midi::{Act, mapped_input_acts, registry};
         use crate::midi_csv::{Opts, trial_profile};
         for (name, touch, cue_a, cue_count, loop4) in [
@@ -2003,6 +2004,9 @@ mod tests {
             ("CDJ-2000NXS2", 0x20, 0x18, 8, 0x2a),
             ("CDJ-3000", 0x17, 0x1b, 8, 0x2c),
             ("CDJ-3000X", 0x17, 0x1b, 8, 0x2c),
+            ("XDJ-700", 0x20, 0x18, 3, 0x2a),
+            ("XDJ-1000", 0x20, 0x18, 3, 0x2a),
+            ("XDJ-1000MK2", 0x20, 0x18, 8, 0x2a),
         ] {
             let profile = trial_profile(name).unwrap();
             assert_eq!(trial_profile(&format!("MIDIIN (Pioneer {name})")), Some(profile));
@@ -2033,14 +2037,25 @@ mod tests {
                 check(&mut map, [cc, 0x4f, 127], "Browse", Val::Rel(-1));
                 check(&mut map, [cc, 0x4f, 30], "Browse", Val::Rel(30));
                 for i in 0..cue_count {
-                    // NXS2 puts the second bank *before* the first on the wire.
-                    let code = if name == "CDJ-2000NXS2" && i >= 4 { 0x14 + i - 4 } else { cue_a + i };
+                    // The NXS2 and MK2 put the second bank before the first on the wire.
+                    let code = if matches!(name, "CDJ-2000NXS2" | "XDJ-1000MK2") && i >= 4 { 0x14 + i - 4 } else { cue_a + i };
                     let key = format!("PAD{}_HotCue", i + 1);
                     check(&mut map, [note, code, 127], &key, Val::On(true, 127));
                     check(&mut map, [note, code, 0], &key, Val::On(false, 0));
                 }
                 let loop_button = map.handle(&[note, loop4, 127], 12.0);
                 match name {
+                    "XDJ-700" | "XDJ-1000" | "XDJ-1000MK2" => {
+                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
+                        let mk2 = name == "XDJ-1000MK2";
+                        check(&mut map, [note, if mk2 { 0x3a } else { 0x2d }, 127], "Slip", Val::On(true, 127));
+                        // Hot Cue Call (note 1D) must never become tempo reset.
+                        for key in [0x0f, 0x1d, 0x22, if mk2 { 0x2d } else { 0x1b }] {
+                            assert!(map.handle(&[note, key, 127], 12.0).is_none(), "{name} {key:02x}");
+                        }
+                        let knob = map.handle(&[cc, 0x1e, 64], 12.0);
+                        assert_eq!(knob.map(|e| e.tag), (name != "XDJ-700" && n < 2).then(|| registry().tag("VinylAdjustTouchRelease")));
+                    }
                     "CDJ-3000" | "CDJ-3000X" => {
                         assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
                         let jump = map.handle(&[note, 0x37, 127], 12.0).unwrap();
@@ -2079,6 +2094,9 @@ mod tests {
             ("Pioneer CDJ-2000nexus2", "CDJ-2000NXS2"),
             ("MIDIIN (AlphaTheta CDJ-3000X)", "CDJ-3000X"),
             ("CDJ-3000X:CDJ-3000X MIDI 1 51:0", "CDJ-3000X"),
+            ("XDJ-700:XDJ-700 MIDI 1 51:0", "XDJ-700"),
+            ("Pioneer DJ XDJ-1000", "XDJ-1000"),
+            ("MIDIIN (Pioneer XDJ-1000 MK2)", "XDJ-1000MK2"),
         ] {
             assert_eq!(trial_profile(port).map(|p| p.model()), Some(model), "{port}");
         }
@@ -2086,12 +2104,43 @@ mod tests {
             "CDJ-1000", "Pioneer CDJ-1000MK2", "MIDIIN (CDJ-1000MK3)",
             "CDJ-2000NXS20", "CDJ-3000XX", "MIDIOUT (CDJ-2000)",
             "MIDIIN2 (CDJ-2000NXS2)", "CDJ-3000X:CDJ-3000X MIDI 2 51:1",
+            "XDJ-1000MK20", "XDJ-1000MK3", "MIDIOUT (XDJ-700)",
+            "MIDIIN2 (XDJ-1000)", "XDJ-1000MK2:XDJ-1000MK2 MIDI 2 51:1",
         ] {
             assert!(trial_profile(unsupported).is_none(), "{unsupported}");
         }
         let speed = Opts::parse("JogSpeed=50;");
         assert_eq!(Opts::parse(&speed.text()).jog_speed, 50);
         assert_eq!(Opts::parse("JogSpeed=999;").jog_speed, 0);
+    }
+
+    #[test]
+    fn xdj_jump_addresses_follow_each_players_chart() {
+        use crate::midi::{Act, registry};
+        use crate::midi_csv::trial_profile;
+        // Notes 38..45. Zero denotes a gap, except for Slip on MK2.
+        for (model, beats) in [
+            ("XDJ-700", [0; 14]),
+            ("XDJ-1000", [1, 2, 4, -1, -2, -4, 0, 0, 0, 0, 0, 0, 0, 0]),
+            ("XDJ-1000MK2", [1, -1, 0, 0, 2, -2, 4, -4, 8, -8, 16, -16, 32, -32]),
+        ] {
+            let mut map = MidiMap::load(model, Some(trial_profile(model).unwrap().csv()), None).unwrap();
+            map.tag_inputs(|key| registry().tag(key));
+            for channel in 0..4 {
+                for (note, beats) in (0x38..=0x45).zip(beats) {
+                    let event = map.handle(&[0x90 + channel, note, 127], 1.0);
+                    if model == "XDJ-1000MK2" && note == 0x3a {
+                        assert_eq!(event.unwrap().tag, registry().tag("Slip"));
+                    } else if beats == 0 {
+                        assert!(event.is_none(), "{model} {note:02X}");
+                    } else {
+                        let e = event.unwrap();
+                        assert_eq!(e.deck, channel + 1);
+                        assert_eq!(registry().get(e.tag).unwrap().act, Act::BeatJumpFixed(beats as f64));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

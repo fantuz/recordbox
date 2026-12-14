@@ -33,6 +33,8 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         ("OpusDeckSelect", DeckSelect, T_BUTTON, true),
         ("OpusControlMode", ControlMode, T_BUTTON, true),
         ("OpusNeedlePosition", Needle, T_VALUE, true),
+        // XDJ players also reserve zero for release and use 1..=127 for position.
+        ("XDJNeedlePosition", Needle, T_VALUE, true),
         ("OpusMemory", Memory, T_BUTTON, true),
         ("OpusMemoryPrev", MemoryCall(-1), T_BUTTON, true),
         ("OpusMemoryNext", MemoryCall(1), T_BUTTON, true),
@@ -96,7 +98,7 @@ impl Action {
                     Val::Abs { .. } => ((value.position14().unwrap_or(0) * 127 + 8191) / 16383) as u8,
                     _ => return false,
                 };
-                if byte == 0 { return false; } // finger-up
+                if !(1..=127).contains(&byte) { return false; } // finger-up or malformed data
                 let Some(n) = hub.deck_ix(ev.deck) else { return false };
                 ev.deck = n as u8 + 1;
                 let step = (u16::from(byte - 1) * 400 + 63) / 126;

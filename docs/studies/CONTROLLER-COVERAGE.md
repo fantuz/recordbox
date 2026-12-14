@@ -71,6 +71,9 @@ lamp address alone does not demonstrate that a physical LED or screen responds.
 
 ## Other connections
 
+- The [standalone XDJ profiles](../XDJ-PLAYERS.md) map USB MIDI input for
+  the 700, original 1000 and 1000MK2. Use a separate MIDI channel per player.
+
 - The [optional USB HID probe](../CDJ-2000-HID-PROBE.md) can record reports
   from original CDJ-850, CDJ-900 and CDJ-2000 players and from a CDJ-2000NXS2
   with the documented interface. Additional CDJ and XDJ identities, including

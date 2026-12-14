@@ -192,6 +192,35 @@ mod tests {
     }
 
     #[test]
+    fn xdj_700_discovery_and_nominal_beat_intervals_replay_at_pitched_tempo() {
+        // Discovery layout (addresses removed) and device 2 timing values from
+        // https://alekappa75.github.io/aggeggino/docs/protocol-notes.html
+        // Reconstruct the beat at index 3. This is not a raw packet recording.
+        let mut peer = announcement();
+        peer[0x0c..0x14].copy_from_slice(b"XDJ-700\0");
+        peer[0x24..0x26].copy_from_slice(&[1, 1]);
+        peer[0x30..].copy_from_slice(&[2, 0, 0, 0, 1, 0]);
+        let mut b = beat();
+        b[0x0b..0x13].copy_from_slice(b"XDJ-700\0");
+        b[0x21] = 2;
+        b[0x5f] = 2;
+        let pitch = (1.056 * f64::from(UNITY_PITCH)).round() as u32;
+        b[0x54..0x58].copy_from_slice(&pitch.to_be_bytes());
+        b[0x5a..0x5c].copy_from_slice(&12_500u16.to_be_bytes());
+        b[0x24..0x28].copy_from_slice(&480u32.to_be_bytes());
+        b[0x2c..0x30].copy_from_slice(&960u32.to_be_bytes());
+        let mut out = Vec::new();
+        let input = row(50000, &peer) + &row(50001, &b);
+        replay(input.as_bytes(), &mut out, true).unwrap();
+        assert_eq!(
+            out,
+            b"peer\t1\tXDJ-700\nbeat\t2\tXDJ-700\t3\t125.00\t132.00\t454.55\t909.09\n"
+        );
+        b[0x5f] = 1;
+        assert_eq!(decode(50001, &b), None);
+    }
+
+    #[test]
     fn offline_replay_decodes_peer_and_pitch_adjusted_beat() {
         let mut out = Vec::new();
         let input = row(50000, &announcement()) + &row(50001, &beat());

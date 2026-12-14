@@ -136,6 +136,10 @@ impl Collection {
         match (self.vid, self.pid) {
             // Two CDJ-2000nexus devices in VirtualDJ forum log 234669.
             (PIONEER, 0x0162) => return Some(("CDJ-2000NXS", "USB ID only")),
+            // Community USB identities documented in docs/XDJ-PLAYERS.md. Neither
+            // is evidence of a DJ-control report format or a capture candidate.
+            (PIONEER_DJ, 0x0008) => return Some(("XDJ-700", "USB ID only")),
+            (PIONEER_DJ, 0x0011) => return Some(("XDJ-1000MK2", "USB ID only")),
             (PIONEER_DJ, 0x002f) => return Some(("CDJ-3000", "USB ID only")),
             (PIONEER_DJ, 0x004e) => return Some(("CDJ-3000X", "USB ID only")),
             _ => {}
@@ -533,10 +537,16 @@ mod tests {
 
     #[test]
     fn inventory_only_identities_never_authorize_capture() {
-        for (pid, name) in [(0x002f, "CDJ-3000"), (0x004e, "CDJ-3000X")] {
+        for (pid, name) in [
+            (0x0008, "XDJ-700"),
+            (0x0011, "XDJ-1000MK2"),
+            (0x002f, "CDJ-3000"),
+            (0x004e, "CDJ-3000X"),
+        ] {
             for interface in [-1, 1, 4] {
                 let c = collection(0x2b73, pid, interface);
                 assert_eq!(c.identity(None), Some((name, "USB ID only")));
+                assert_eq!(c.identity(Some("CDJ-2000")), Some((name, "USB ID only")));
                 assert!(MODELS.iter().all(|m| !m.allowed(c)));
                 assert_eq!(Collection { usb: false, ..c }.identity(None), None);
                 assert_eq!(Collection { vid: 0x08e4, ..c }.identity(None), None);

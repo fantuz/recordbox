@@ -58,10 +58,11 @@ The mixer can relay a master's BPM or supply its own clock. Its beat counter
 does not establish the master player's downbeat. This setting has no effect
 on physical audio routing, mixer faders, headphone cueing or on-air state.
 
-## CDJ player numbers and position
+## CDJ and XDJ player numbers and position
 
-Use 1–4 on CDJ-2000 family players. The stock CDJ-1000, MK2 and MK3
-predate LINK. Keep XDJ-1000 and XDJ-1000MK2 distinct from these models.
+Use 1–4 on CDJ-2000 family players and on the
+[XDJ-700, XDJ-1000 and XDJ-1000MK2](XDJ-PLAYERS.md).
+The stock CDJ-1000, MK2 and MK3 predate LINK.
 Use 5 and 6 only with compatible players on a six-player network.
 When a matching `CDJ-3000` or `CDJ-3000X` sends a supported
 [absolute position packet](https://djl-analysis.deepsymmetry.org/djl-analysis/beats.html),

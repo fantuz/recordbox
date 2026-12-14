@@ -27,6 +27,48 @@
       "tip": "Choose four decks for all MIDI layers. Use FX slot buttons in multi mode. The levers and hardware layer switching are unverified."
     },
     {
+      "model": "XDJ-700",
+      "labels": [
+        "XDJ-700",
+        "Pioneer XDJ-700",
+        "Pioneer DJ XDJ-700"
+      ],
+      "file": "authored/XDJ-700.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ XDJ-700 operating instructions, MIDI message list",
+      "tip": "Use USB MIDI control mode and a distinct channel (1–4) per deck. Three hot cues and six beat loops. Input only. Jog response needs hardware testing."
+    },
+    {
+      "model": "XDJ-1000",
+      "labels": [
+        "XDJ-1000",
+        "Pioneer XDJ-1000",
+        "Pioneer DJ XDJ-1000"
+      ],
+      "file": "authored/XDJ-1000.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ XDJ-1000 operating instructions, MIDI message list",
+      "tip": "Use USB MIDI control mode and a distinct channel (1–4) per deck. Three hot cues and beat jumps of 1, 2 or 4 beats. Input only. Jog response needs hardware testing."
+    },
+    {
+      "model": "XDJ-1000MK2",
+      "labels": [
+        "XDJ-1000MK2",
+        "Pioneer XDJ-1000MK2",
+        "Pioneer DJ XDJ-1000MK2",
+        "XDJ-1000 MK2",
+        "Pioneer XDJ-1000 MK2",
+        "Pioneer DJ XDJ-1000 MK2"
+      ],
+      "file": "authored/XDJ-1000MK2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ XDJ-1000MK2 operating instructions, MIDI message list",
+      "tip": "Use USB MIDI control mode and a distinct channel (1–4) per deck. Eight hot cues and beat jumps of 1–32 beats. Input only. Jog response needs hardware testing."
+    },
+    {
       "model": "XDJ-XZ",
       "labels": [
         "XDJ-XZ",

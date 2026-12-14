@@ -1,5 +1,9 @@
 # USB HID diagnostics for CDJ and XDJ players
 
+The [XDJ player guide](XDJ-PLAYERS.md) lists the XDJ-700 and XDJ-1000MK2
+USB identities. The original XDJ-1000 uses its product name. All three are
+inventory only.
+
 The optional `recordbox-cdj-hid-probe` program lists recognized USB HID collections, records short input traces on four models and checks saved traces offline. It never dispatches controls, sends lamp updates or drives a player display. MIDI profiles are independent. All Recordbox checks here use synthetic input. Physical qualification remains open in [#149](https://github.com/fantuz/recordbox/issues/149).
 
 | Player | Option for capture, replay and changes | USB VID:PID | HID interface |

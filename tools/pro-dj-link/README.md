@@ -3,6 +3,8 @@
 This opt-in developer tool reports observed peer announcements, beats and
 optional CDJ-3000 and CDJ-3000X position details from offline input. See
 [CDJ family evidence](../../docs/CDJ-FAMILIES.md) for tested packet types.
+The [XDJ tests](../../docs/XDJ-PLAYERS.md) reconstruct measured XDJ-700
+announcement and timing fields independently of the CDJ capture corpus.
 It is not a Recordbox audio/control backend and makes no claim
 of native HID compatibility, master detection, synchronization, or track/file
 access. The tool has no network API and does not open sockets, capture traffic,
