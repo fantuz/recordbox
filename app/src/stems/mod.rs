@@ -1289,16 +1289,17 @@ mod tests {
         println!("vocal stem only   {:6.2} s ({} samples)", t.elapsed().as_secs_f64(), v.len());
     }
 
-    /// Separates 20 s of a real track with the local HTDemucs checkpoint (from the research
-    /// folder) and checks that the four stems add back up to the mix. Run with --ignored.
+    /// Run explicitly with a local HTDemucs checkpoint and 20 seconds of read-only audio.
     #[test]
-    #[ignore]
+    #[ignore = "needs a local HTDemucs checkpoint and PREPDECK_STEM_TEST_AUDIO"]
     fn separates_and_stems_sum_to_mix() {
-        let th = dirs::home_dir().unwrap().join("Developer/rekordbox-rea/analysis/open-model-harness/open-reference/955717e8-8726e21a.th");
-        let audio = std::env::var("PREPDECK_STEM_TEST_AUDIO").unwrap_or_default();
-        if !th.exists() || audio.is_empty() {
-            return;
-        }
+        let model = spec("htdemucs").unwrap();
+        let th = std::env::var_os("PREPDECK_STEM_TEST_CHECKPOINT").map(PathBuf::from)
+            .or_else(|| std::env::var_os("PREPDECK_DATA").map(|d| PathBuf::from(d).join("models").join(model.files[0])))
+            .expect("set PREPDECK_STEM_TEST_CHECKPOINT or PREPDECK_DATA to a test copy");
+        let audio = std::env::var("PREPDECK_STEM_TEST_AUDIO").expect("set PREPDECK_STEM_TEST_AUDIO");
+        assert_eq!(sha_hex(&th).expect("read the HTDemucs checkpoint"), model.sha256[0].unwrap(),
+            "HTDemucs checkpoint differs from the pinned model");
         let device = device();
         println!("device: {:?}", device);
         let t0 = std::time::Instant::now();
@@ -1307,8 +1308,9 @@ mod tests {
         println!("loaded .th in {:.1}s", t0.elapsed().as_secs_f64());
         let dec = crate::audio::decode_file(&audio).unwrap();
         assert_eq!(dec.sr, 44100);
-        let start = 60 * 44100;
         let len = 20 * 44100;
+        assert!(dec.samples.len() >= 2 * len, "need at least 20 seconds of stereo audio");
+        let start = (60 * 44100).min(dec.samples.len() / 2 - len);
         let seg = &dec.samples[start * 2..(start + len) * 2];
         let mut planar = vec![0f32; 2 * len];
         for i in 0..len {
