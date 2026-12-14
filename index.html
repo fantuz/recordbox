@@ -52,6 +52,21 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
  header .brand{min-height:36px}header .brand span{display:inline}
  .project-links{width:100%;justify-content:space-between;gap:6px}
 }
+.project-highlights{container-type:inline-size;display:block;margin:0;padding:30px 0 36px;border-top:1px solid currentColor;color:inherit}
+.project-highlights h2{display:flex;align-items:center;gap:11px;margin:0 0 21px;font-size:clamp(23px,2.4vw,32px);font-weight:650;line-height:1.12;letter-spacing:-.045em}
+.project-highlights h2::before{content:"";width:23px;height:6px;background:#9382e9;flex:none}
+.project-highlights ul{list-style:none;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:22px;margin:0;padding:0}
+.project-highlights li{display:block;margin:0;padding:0;min-width:0}
+.project-highlights h3{margin:0 0 6px;font-size:17px;font-weight:650;line-height:1.2;letter-spacing:-.025em;text-wrap:balance}
+.project-highlights p{margin:0;max-width:65ch;font-size:15px;line-height:1.45;letter-spacing:-.01em;color:#50514d;text-wrap:pretty}
+@container (max-width:1050px){
+  .project-highlights ul{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .project-highlights li:first-child{grid-column:1/-1}
+}
+@container (max-width:600px){
+  .project-highlights ul{grid-template-columns:1fr;gap:17px}
+  .project-highlights h3{margin-bottom:3px}
+}
 </style>
 </head>
 <body>
@@ -78,6 +93,16 @@ footer{border-top:1px solid var(--line);padding:25px 0 45px;color:var(--sub);fon
 <rect x="-64" y="-92" width="3" height="8" fill="#fe80ac" rx="0"/><rect x="-59" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="-54" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="-49" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-44" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-39" y="-98" width="3" height="20" fill="#fe80ac" rx="0"/><rect x="-34" y="-94" width="3" height="12" fill="#fe80ac" rx="0"/><rect x="-29" y="-92" width="3" height="8" fill="#fe80ac" rx="0"/><rect x="-24" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="-19" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="-14" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-9" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="-4" y="-97.5" width="3" height="19" fill="#fe80ac" rx="0"/><rect x="1" y="-94" width="3" height="12" fill="#fe80ac" rx="0"/><rect x="6" y="-92" width="3" height="8" fill="#fe80ac" rx="0"/><rect x="11" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="16" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="21" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="26" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="31" y="-97.5" width="3" height="19" fill="#fe80ac" rx="0"/><rect x="36" y="-94" width="3" height="12" fill="#fe80ac" rx="0"/><rect x="41" y="-92.5" width="3" height="9" fill="#fe80ac" rx="0"/><rect x="46" y="-95.5" width="3" height="15" fill="#fe80ac" rx="0"/><rect x="51" y="-98.5" width="3" height="21" fill="#fe80ac" rx="0"/><rect x="56" y="-100" width="3" height="24" fill="#fe80ac" rx="0"/><rect x="61" y="-99.5" width="3" height="23" fill="#fe80ac" rx="0"/>
 </g><circle cx="214" cy="53" r="13" fill="#505056"/><circle cx="214" cy="52" r="12" fill="#303035"/><path d="M214 41v8" transform="rotate(40 214 52)" stroke="#fffced" stroke-width="3"/><circle cx="214" cy="87" r="13" fill="#505056"/><circle cx="214" cy="86" r="12" fill="#303035"/><path d="M214 75v8" transform="rotate(10 214 86)" stroke="#fffced" stroke-width="3"/><circle cx="214" cy="121" r="13" fill="#505056"/><circle cx="214" cy="120" r="12" fill="#303035"/><path d="M214 109v8" transform="rotate(-20 214 120)" stroke="#fffced" stroke-width="3"/><rect x="212" y="144" width="4" height="53" fill="#fffced" rx="0"/><rect x="201" y="155" width="26" height="11" fill="#cafa72" rx="2"/><circle cx="263" cy="53" r="13" fill="#505056"/><circle cx="263" cy="52" r="12" fill="#303035"/><path d="M263 41v8" transform="rotate(-10 263 52)" stroke="#fffced" stroke-width="3"/><circle cx="263" cy="87" r="13" fill="#505056"/><circle cx="263" cy="86" r="12" fill="#303035"/><path d="M263 75v8" transform="rotate(-40 263 86)" stroke="#fffced" stroke-width="3"/><circle cx="263" cy="121" r="13" fill="#505056"/><circle cx="263" cy="120" r="12" fill="#303035"/><path d="M263 109v8" transform="rotate(-70 263 120)" stroke="#fffced" stroke-width="3"/><rect x="261" y="144" width="4" height="53" fill="#fffced" rx="0"/><rect x="250" y="171" width="26" height="11" fill="#fe80ac" rx="2"/><rect x="204" y="218" width="70" height="4" fill="#fffced" rx="0"/><rect x="219" y="207" width="12" height="25" fill="#fffced" rx="2"/></g>
 <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="3" stitchTiles="stitch"/></filter><rect width="480" height="270" opacity=".17" filter="url(#grain)" style="mix-blend-mode:multiply"/></svg>
+</section>
+<section class="project-highlights" aria-labelledby="highlights-title">
+  <h2 id="highlights-title">Desktop highlights</h2>
+  <ul>
+    <li><h3>GPU-accelerated stem separation</h3><p>Separate vocals, drums, bass and instruments locally with HTDemucs. Use a compatible GPU on macOS, Windows x64 or Linux x64, or run on the CPU.</p></li>
+    <li><h3>Export a vocal or instrumental</h3><p>Save the vocal or backing track as WAV, FLAC or AIFF. The new track keeps the original cues and beatgrid.</p></li>
+    <li><h3>Reuse stems across sessions</h3><p>Separate a track once and use the result on either deck. The default 50 GB cache leaves at least 10% of the drive free on each save.</p></li>
+    <li><h3>Export for the booth</h3><p>Write playlists, audio and analysis files to USB for CDJ and XDJ players that read the classic Device Library format.</p></li>
+    <li><h3>Four decks, less CPU time</h3><p>In a Linux test at one-second zoom, median CPU time to build four RGB waveforms fell from 1.002 ms to 0.206 ms per frame.</p></li>
+  </ul>
 </section>
 <section class="journal">
 <aside><h2>Prepare a set</h2><p>This guide covers the fantuz fork of Adam Sardo’s recordbox. It runs on macOS, Windows and Linux. Keep your audio files available locally.</p></aside>
