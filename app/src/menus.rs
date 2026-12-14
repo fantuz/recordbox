@@ -547,7 +547,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "layout_browser" => (app.library_window.is_none(), layout == 4),
             "perf_2h" | "perf_2v" | "perf_4h" | "perf_4v" | "perf_browse" => {
                 let k = ["perf_2h", "perf_2v", "perf_4h", "perf_4v", "perf_browse"].iter().position(|x| *x == id).unwrap_or(0) as u8;
-                (perf && crate::app_hooks::perf_layout_available(k), perf && crate::app_hooks::perf_layout(app) == k)
+                (perf && crate::app_hooks::perf_layout_available(&app.prefs, usize::from(k)), perf && crate::app_hooks::perf_layout(app) == k)
             }
             "pad_platter" => (perf && crate::app_hooks::pad_platter_available(app), false),
             "split_screen" => (true, app.library_window.is_some()),

@@ -276,7 +276,7 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     if link.right() + 8.0 < r.right() - 272.0 {
         let sharing = app.link_tool.sharing_in_progress();
         let response = ui.put(link, egui::Button::new(egui::RichText::new("PRO DJ LINK").size(10.5)).selected(sharing));
-        if response.on_hover_text("Find CDJs and share a prepared USB export. Opening this window sends nothing.").clicked() {
+        if response.on_hover_text("Find CDJs or start XDJ-RX3 USB Link Export. Opening this window sends nothing.").clicked() {
             app.link_tool.open_window();
         }
     }

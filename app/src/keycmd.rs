@@ -156,7 +156,7 @@ pub fn missing_reason_in(id: u16, mode: Mode) -> &'static str {
 /// Why a command does nothing in recordbox (for the Keyboard page and the report).
 pub fn missing_reason(id: u16) -> &'static str {
     match id {
-        0x6000..=0x6006 => "PRO DJ LINK players (Link Export) are hardware recordbox does not drive.",
+        0x6000..=0x6006 => "Use the PRO DJ LINK panel to share an export. Player remote-control shortcuts are unavailable.",
         0xcb00..=0xcb03 => "recordbox has no Ableton Link.",
         0x30b0..=0x30b6 | 0x30e2 => "recordbox has no DVS.",
         0xc800 => "Video is outside recordbox's scope.",

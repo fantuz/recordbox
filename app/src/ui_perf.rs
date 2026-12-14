@@ -930,9 +930,56 @@ pub(crate) fn knob(ui: &mut Ui, c: Pos2, id: impl std::hash::Hash, value: f32, r
     out
 }
 
+/// Direct outputs have no software channel strips. Show the two pre-hardware
+/// levels and keep independent STEM ISO available in both Performance layouts.
+fn external_mixer(app: &mut App, ui: &mut Ui, r: Rect) {
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    p.rect_filled(r, 0.0, PANEL);
+    let top = r.top();
+    let offline = app.player.lost.load(std::sync::atomic::Ordering::Acquire) || app.deck_options.disable_play;
+    p.text(pos2(r.center().x, top + 12.0), Align2::CENTER_CENTER, if offline { "OFFLINE" } else { "EXTERNAL" }, lay::arial_b(10.0), if offline { hex(0xFFA500) } else { BLUE.c() });
+    let stems = app.prefs.show_stems && r.height() >= 210.0;
+    let mut changed = false;
+    for (n, first) in app.prefs.rb.mixer_pairs.into_iter().enumerate() {
+        let cx = r.left() + (n as f32 + 0.5) * r.width() * 0.5;
+        let m = &mut app.px.mix[n];
+        p.text(pos2(cx, top + 31.0), Align2::CENTER_CENTER, format!("DECK {}", n + 1), lay::arial_b(9.0), WHITE.c());
+        p.text(pos2(cx, top + 45.0), Align2::CENTER_CENTER, format!("{}/{}", u32::from(first) + 1, u32::from(first) + 2), lay::arial(11.0), WHITE.c());
+        let bottom = r.bottom() - if stems { 130.0 } else { 12.0 };
+        for (side, db) in m.shown_db.iter().enumerate() {
+            let x = cx - 6.0 + 7.0 * side as f32;
+            let bar = Rect::from_min_max(pos2(x, top + 58.0), pos2(x + 5.0, bottom));
+            p.rect_filled(bar, 0.0, gy(0x323232));
+            meter_bar(&p, bar, *db, true);
+        }
+        if !stems { continue; }
+        let button = Rect::from_center_size(pos2(cx, bottom + 15.0), vec2(34.0, 16.0));
+        let response = ui.interact(button, ui.id().with(("external_stem", n)), Sense::click());
+        if response.on_hover_text("Adjust the individual stems before this deck leaves Recordbox.").clicked() {
+            m.stem_iso_on = !m.stem_iso_on;
+            changed = true;
+        }
+        p.rect_filled(button, 2.0, if m.stem_iso_on { BLUE.c() } else { BTN.c() });
+        p.text(button.center(), Align2::CENTER_CENTER, "STEM", caps(8.5), WHITE.c());
+        if m.stem_iso_on {
+            for (row, label) in ["VOCAL", "INST", "DRUMS"].iter().enumerate() {
+                let y = bottom + 37.0 + row as f32 * 36.0;
+                let level = &mut m.stem_iso[2 - row];
+                if let Some(v) = knob(ui, pos2(cx, y), ("direct_iso", n, row), *level, 0.5, WHITE.c()) {
+                    *level = v;
+                    changed = true;
+                }
+                p.text(pos2(cx, y + 14.0), Align2::CENTER_CENTER, *label, lay::arial_b(8.5), WHITE.c());
+            }
+        }
+    }
+    if changed { app.poll_decks(); }
+}
+
 /// The mixer column: per deck TRIM, HIGH / MID / LOW (or VOCAL / INST / DRUMS in STEM ISO
 /// mode), headphones CUE, the channel fader and the STEM button; the level meters between.
 pub(crate) fn mixer(app: &mut App, ui: &mut Ui, r: Rect) {
+    if app.prefs.rb.mixer_external { return external_mixer(app, ui, r); }
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, PANEL);
     let (x0, y0) = (r.min.x, r.min.y);
@@ -1043,6 +1090,7 @@ pub(crate) fn mixer(app: &mut App, ui: &mut Ui, r: Rect) {
 /// deck number 14 pt down, TRIM 40, HIGH 80, MID 120, LOW 160 with their labels 15 pt under,
 /// CUE 198, the fader from 224.5 to 344).
 pub(crate) fn mixer4(app: &mut App, ui: &mut Ui, r: Rect) {
+    if app.prefs.rb.mixer_external { return external_mixer(app, ui, r); }
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, PANEL);
     let (x0, y0) = (r.min.x, r.min.y);
@@ -1193,6 +1241,11 @@ pub(crate) fn read_meters(app: &mut App, ui: &Ui) -> Option<f32> {
 pub(crate) fn bottom_row(app: &mut App, ui: &mut Ui, r: Rect, cx: f32) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, PANEL);
+    if app.prefs.rb.mixer_external {
+        app.mixx.automix.ui.xfader = None;
+        p.text(pos2(cx, r.center().y), Align2::CENTER_CENTER, "EXTERNAL   ·   Decks 1 and 2 only   ·   Mix and cue on hardware", lay::arial_b(11.0), WHITE.c());
+        return;
+    }
     let cy = r.min.y + 21.0;
     let x = |v: f32| cx + (v - 756.0);
     // Headphones.

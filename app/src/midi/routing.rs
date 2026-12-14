@@ -146,6 +146,7 @@ struct Held {
 #[derive(Default)]
 pub(super) struct Routing {
     pub(super) performance: bool,
+    pub(super) external_mixer: bool,
     held: Vec<Held>,
     // A note-off (including disconnect) belongs to the bank its note-on started.
     sequence_banks: [Option<usize>; crate::sampler::PADS],

@@ -132,7 +132,11 @@ intended use before changing the model distribution policy.
 
 Download archives may include the [prolink CLI](https://github.com/usr-ein/prolink)
 by usr-ein and contributors, licensed GPL-3.0-only, built from a pinned commit of
-[Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink). The fork’s Windows edition disables live commands and omits their network dependencies. The
+[Massimiliano Fantuzzi’s fork](https://github.com/fantuz/prolink). Windows packages keep the offline checker and the wired helper separate. The
 companion is a separate executable, never linked to Recordbox or started automatically. It includes
 `COPYING`, the exact upstream revision, rebuild instructions and
 `prolink-source.tar.gz` with corresponding source and vendored dependencies and notices.
+
+The experimental XDJ-RX3 integration uses protocol observations from
+[rbxport](https://github.com/chrisle/rbxport/tree/cbca3116a7c9b08695f6bf2929f2bf0c6cd8cc2e).
+Recordbox handles the MIDI activation and the separate prolink process handles networking.

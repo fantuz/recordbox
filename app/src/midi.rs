@@ -557,6 +557,21 @@ pub struct Func {
     pub act: Act,
 }
 
+impl Func {
+    /// The physical mixer owns these controls. Keep dedicated STEM ISO and
+    /// transport controls usable. A held FX control still owes its release.
+    fn internal_mixer_only(&self, val: Val) -> bool {
+        if matches!(val, Val::On(false, _)) || matches!(self.act, Act::StemIso | Act::StemIsoKnob(_) | Act::Panel(_)) {
+            return false;
+        }
+        matches!(self.tab, Tab::Mixer | Tab::Fx) || matches!(self.act,
+            Act::XfAssignKnob | Act::CfxCenter(_) | Act::FxTapLong(_) | Act::FxAssignHold(..) |
+            Act::FxSelectKind(..) | Act::FxSelectTarget(_) |
+            Act::Rx3(rx3_controls::Action::FxTarget(_) | rx3_controls::Action::Slider |
+                rx3_controls::Action::Beat | rx3_controls::Action::Release(..)))
+    }
+}
+
 pub struct Registry {
     pub funcs: Vec<Func>,
     by_name: HashMap<String, u32>,
@@ -1998,6 +2013,40 @@ impl Hub {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn link_output_enabled(&self) -> bool {
+        self.only.lock().is_none() && std::env::var("PREPDECK_MIDI_NO_OUT").as_deref() != Ok("1")
+    }
+
+    /// USB Link Export needs the RX3's output exclusively on WinMM. Retire just
+    /// that lamp worker and claim its endpoint using the scanner's normal rules.
+    /// The next scan resumes feedback once the caller drops the claim.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(crate) fn claim_link_output(&self, name: String, id: String) -> std::io::Result<Arc<()>> {
+        let key = ports::Endpoint { name, id };
+        let mut scan = self.scan_ports.try_lock_for(Duration::from_secs(1))
+            .ok_or_else(|| std::io::Error::other("MIDI discovery is busy. Try again."))?;
+        let devices = self.devices.lock().clone();
+        for device in devices {
+            let mut out = device.out.lock();
+            if matches!(&out.link, ports::FeedbackLink::Open(current) if current == &key) {
+                out.link.retire_if_changed(None);
+                device.output_ready.store(false, Relaxed);
+                device.out_cv.notify_all();
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if let Some(claim) = scan.outputs.acquire(&key) {
+                return Ok(claim);
+            }
+            if Instant::now() >= deadline {
+                return Err(std::io::Error::other("The RX3 MIDI feedback port is still busy."));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Connect controllers that appeared and drop those that left.
     fn scan(self: &Arc<Self>, retry_now: bool) {
         // One inventory at a time, including ownership of destinations on retiring devices.
@@ -2232,6 +2281,8 @@ impl Hub {
                 f = registry().get(ev.tag).expect("registered OPUS modifier");
             }
         }
+        // Before Fast can update the engine or enqueue a pending fader position.
+        if route.external_mixer && f.internal_mixer_only(ev.val) { return; }
         // A stateless button echoes its press on the originating controller. Other
         // controllers may hold the same button and release it independently.
         if echo_led(f.act) {
@@ -3134,6 +3185,12 @@ impl Default for MidiState {
 }
 
 impl MidiState {
+    pub(crate) fn set_external_mixer(&self, external: bool) {
+        if let Some(hub) = &self.hub {
+            hub.routing.lock().external_mixer = external;
+        }
+    }
+
     /// A controller holds a pad of deck `n` (0 = deck 1).
     pub fn pad_held(&self, n: u8) -> bool {
         self.hub.as_ref().map(|h| h.pad_held(n as usize)).unwrap_or(false)
@@ -3153,6 +3210,7 @@ fn start(app: &mut App, midi_ready: bool) {
     let (hub, rx) = Hub::with_ui_wake(app.player.decks.clone(), crate::db::data_dir().join("MidiMappings"), !app.deck_options.disable_play, ui_wake);
     hub.set_auto_setup(&app.prefs.midi);
     hub.routing.lock().performance = app.performance();
+    hub.routing.lock().external_mixer = app.prefs.rb.mixer_external;
     *hub.snap.lock() = snapshot(app);
     // The hardware probe (`probe`) has the port to itself: the hub opens nothing.
     if std::env::var("PREPDECK_MIDI_PROBE").is_ok() {
@@ -3632,6 +3690,11 @@ pub fn apply(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, va
 
 #[allow(clippy::too_many_arguments)]
 fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<&rx3_controls::Origin>, capture_at: Option<&crate::groove::capture::Edge>, from_midi: bool) {
+    // Also guard queued UI events that crossed a mixer switch.
+    if app.prefs.rb.mixer_external && f.internal_mixer_only(val) {
+        if fast_done { hub.acknowledge_overlay(seq); }
+        return;
+    }
     if let Act::Rx3(action) = f.act {
         if !matches!(val, Val::On(false, _)) && rx3.is_some_and(|source| !source.current()) { return; }
         if action.handle_report(app, rx3, deck, val) { return; }
@@ -5596,6 +5659,29 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn link_export_claim_pauses_only_the_selected_feedback_destination() {
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _) = Hub::new(decks, PathBuf::new(), false);
+        let key = ports::Endpoint { name: "XDJ-RX3".into(), id: "out-1".into() };
+        let other = ports::Endpoint { name: "Other".into(), id: "out-2".into() };
+        let add = |port: &ports::Endpoint| {
+            let device = Device::mapped(&port.name, port.id.clone(), MidiMap::new(&port.name), false, None);
+            device.seed_output(port.clone());
+            hub.devices.lock().push(device.clone());
+            device
+        };
+        let rx3 = add(&key);
+        let second = add(&other);
+        let lease = hub.claim_link_output(key.name.clone(), key.id.clone()).unwrap();
+        assert!(!rx3.has_output());
+        assert!(second.has_output());
+        assert!(hub.scan_ports.lock().outputs.acquire(&key).is_none());
+        drop(lease);
+        assert!(hub.scan_ports.lock().outputs.acquire(&key).is_some());
+    }
+
+    #[test]
     fn output_replacement_replays_held_buttons_and_current_meters_without_restarting_input() {
         let csv = b"@file,1,Test
 Load,Load,Button,,9046,,,,,9046,,,,,
@@ -5724,6 +5810,31 @@ ChannelLevel,ChannelLevel,Indicator,,,,,,,B002,,,,RO;,
     fn tone(secs: f64) -> Arc<crate::audio::Decoded> {
         let n = (44100.0 * secs) as usize;
         Arc::new(crate::audio::Decoded { sr: 44100, samples: vec![0.0; n * 2], raw_frames: n, damaged: 0, truncated: false })
+    }
+
+    #[test]
+    fn external_mixer_filters_fast_controls_but_keeps_deck_transport_and_stems() {
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        let (hub, _rx) = Hub::new(decks, PathBuf::new(), true);
+        let dev = Device::mapped("Test", "port".into(), MidiMap::new("Test"), false, None);
+        hub.decks[0].lock().audio = Some(tone(1.0));
+        let mut route = hub.routing.lock();
+        route.performance = true;
+        route.external_mixer = true;
+        let event = |name, val| Event { entry: 0, deck: 1, val, fast: true, tag: registry().tag(name) };
+        let zero = Val::Abs { v: 0, lo: 0, mid: 64, hi: 127 };
+        for name in ["ChannelFader", "EQLow", "CrossFader", "MasterLevel", "CFXParameterCH1", "RX3XPadBeat", "FX1-1Select.ECHO"] {
+            assert!(registry().by_name(name).unwrap().internal_mixer_only(zero));
+            hub.dispatch(&mut route, &dev, event(name, zero));
+        }
+        assert!(hub.overlay.lock().is_empty());
+        assert_eq!(hub.decks[0].lock().ch_fader, 1.0);
+        assert!(!registry().by_name("PartIsolatorInst").unwrap().internal_mixer_only(zero));
+        hub.dispatch(&mut route, &dev, event("PlayPause", Val::On(true, 127)));
+        assert!(hub.decks[0].lock().playing);
+        route.external_mixer = false;
+        hub.dispatch(&mut route, &dev, event("ChannelFader", zero));
+        assert_eq!(hub.decks[0].lock().ch_fader, 0.0);
     }
 
     #[test]

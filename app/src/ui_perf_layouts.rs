@@ -130,7 +130,7 @@ pub(crate) fn layout_of(four: bool, l: &LayoutPrefs) -> Layout {
 }
 
 pub(crate) fn layout(app: &App) -> Layout {
-    layout_of(app.prefs.perf_four, &app.prefs.perf_lay)
+    layout_of(app.prefs.four_decks(), &app.prefs.perf_lay)
 }
 
 /// A row of the layout pull-down was chosen (`changeDeckLayoutInPerformanceMode`: Browse keeps
@@ -152,6 +152,9 @@ pub(crate) fn choose_row(four: &mut bool, l: &mut LayoutPrefs, row: usize) {
 }
 
 pub(crate) fn set_row(app: &mut App, row: usize) {
+    if !crate::app_hooks::perf_layout_available(&app.prefs, row) {
+        return;
+    }
     choose_row(&mut app.prefs.perf_four, &mut app.prefs.perf_lay, row);
     app.poll_decks();
     app.save_prefs();
@@ -1981,6 +1984,7 @@ pub(crate) fn layout_selector(app: &mut App, ui: &mut Ui, bar: Rect) {
     let tips_on = app.prefs.tooltips;
     crate::ui_browser::dropdown(ui, &resp, "perflayoutpop", |ui| {
         for (i, name) in LAYOUT_NAMES.iter().enumerate() {
+            if !crate::app_hooks::perf_layout_available(&app.prefs, i) { continue; }
             let item = ui.selectable_label(row == i, format!("        {name}"));
             mark(ui.painter(), i, pos2(item.rect.min.x + 15.0, item.rect.center().y));
             if item.clicked() {
@@ -2357,6 +2361,22 @@ mod tests {
                    Rect::from_min_max(pos2(10.0, 40.0), pos2(210.0, 100.0)));
         assert_eq!(capture_region(lane, true, 10.25, 80.0, 9.0, 11.0), lane);
         assert!(capture_region(lane, false, 10.25, 80.0, 12.0, 13.0).width() <= 0.0);
+    }
+
+    #[test]
+    fn external_outputs_park_the_extra_decks_without_changing_the_saved_layout() {
+        let mut prefs = Prefs::default();
+        prefs.perf_four = true;
+        prefs.rb.mixer_external = true;
+        for row in 0..5 {
+            assert_eq!(crate::app_hooks::perf_layout_available(&prefs, row), !matches!(row, 2 | 3));
+        }
+        for row in [2, 3, 4] {
+            choose_row(&mut prefs.perf_four, &mut prefs.perf_lay, row);
+            assert_eq!(layout_of(prefs.four_decks(), &prefs.perf_lay).decks(), 2);
+        }
+        prefs.rb.mixer_external = false;
+        assert_eq!(layout_of(prefs.four_decks(), &prefs.perf_lay), Layout::Browse4);
     }
 
     #[test]

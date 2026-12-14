@@ -32,6 +32,16 @@ def main() -> None:
     parser.add_argument("--wired", action="store_true")
     args = parser.parse_args()
     exe = args.exe.resolve(strict=True)
+    if args.wired or exe.name != "prolink-offline.exe":
+        usage = subprocess.check_output([exe, "link-export", "--help"], timeout=10)
+        if any(flag not in usage for flag in (b"--usb", b"--interface", b"--stop-on-stdin-eof")):
+            raise SystemExit("Missing supervised USB Link Export support")
+        # Never guess a live adapter, including on macOS and Linux.
+        invalid = subprocess.run([exe, "link-export", "--usb", "unused"],
+                                 capture_output=True, timeout=10)
+        if (invalid.returncode != 1 or b"--interface" not in invalid.stderr
+                or b"LINK_EXPORT_READY" in invalid.stdout):
+            raise SystemExit("USB Link Export accepted a missing adapter")
     if args.wired:
         help_text = subprocess.check_output([exe, "serve", "--help"], timeout=10)
         if b"--interface" not in help_text or b"--stop-file" not in help_text:

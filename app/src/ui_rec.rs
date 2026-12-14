@@ -332,6 +332,10 @@ impl App {
 
     /// Start a recording now (`RecControlPanel::startRecording`).
     pub fn rec_start(&mut self) -> bool {
+        if self.prefs.rb.mixer_external {
+            self.toast_err("External mixer mode has no software master to record. Record at the hardware mixer.");
+            return false;
+        }
         if self.rec.saving_on_quit.is_some() {
             return false;
         }
@@ -430,6 +434,10 @@ impl App {
     /// first press arms the recording and a second one takes that back; a press while
     /// recording stops it.
     pub fn rec_button(&mut self) {
+        if self.prefs.rb.mixer_external {
+            self.toast_err("External mixer mode has no software master to record. Record at the hardware mixer.");
+            return;
+        }
         if self.rec.saving_on_quit.is_some() {
             return;
         }

@@ -175,8 +175,11 @@ pub struct RbPrefs {
     /// `PadFxColor<FX NAME>`: pad colour ids chosen per effect. Stored.
     pub pad_fx_colors: std::collections::BTreeMap<String, u8>,
     // ---- Audio
-    /// Mixer Mode: External instead of Internal. Stored (recordbox mixes internally).
+    /// External mixer direct outputs are opt-in and bound to a single CPAL host/device.
     pub mixer_external: bool,
+    pub mixer_device_id: String,
+    /// First channel (zero-based) of deck 1 and deck 2. Independent of master/cue.
+    pub mixer_pairs: [u16; 2],
     /// First channel of the Booth Output pair (None: "-"). Stored.
     pub booth_channel: Option<u16>,
     // ---- Controller > Deck
@@ -346,6 +349,8 @@ impl Default for RbPrefs {
             sampler_color: 1,
             pad_fx_colors: Default::default(),
             mixer_external: false,
+            mixer_device_id: String::new(),
+            mixer_pairs: [0, 2],
             booth_channel: None,
             needle_lock: true,
             memory_cue_call_lock: true,
@@ -679,6 +684,9 @@ mod tests {
     #[test]
     fn settings_round_trip_and_old_files_load() {
         let mut p = crate::app::Prefs::default();
+        p.rb.mixer_external = true;
+        p.rb.mixer_device_id = "test:usb-device".into();
+        p.rb.mixer_pairs = [2, 0];
         p.rb.needle_lock = false;
         p.rb.crossfader_curve = 3;
         p.rb.q_hot_cue = QRow { on: false, beat: 2 };
@@ -704,8 +712,11 @@ mod tests {
         let part: crate::app::Prefs = serde_json::from_str(r#"{"rb":{"needle_lock":false,"snap":{"on":false,"beat":3},"unknown_later_setting":5}}"#).unwrap();
         assert!(!part.rb.needle_lock && !part.rb.snap.on && part.rb.snap.beat == 3);
         assert_eq!(part.rb.crossfader_curve, 16);
+        assert!(!part.rb.mixer_external && part.rb.mixer_device_id.is_empty());
+        assert_eq!(part.rb.mixer_pairs, [0, 2]);
         // Reset to defaults puts rekordbox's defaults back and keeps the user's key mappings.
         let r = crate::ui_prefs::reset_prefs(&p);
+        assert!(!r.rb.mixer_external);
         assert!(r.rb.needle_lock && r.rb.crossfader_curve == 16 && r.rb.export_name.is_empty());
         assert_eq!(r.rb.key_mappings, p.rb.key_mappings);
         assert_eq!(r.rb.key_mapping, p.rb.key_mapping);

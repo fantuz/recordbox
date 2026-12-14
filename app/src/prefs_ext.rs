@@ -496,13 +496,27 @@ pub fn sync_mytag_comments(app: &mut App, ids: &[i64]) {
 
 // ------------------------------------------------------------------ audio output
 
-/// Preferences > Audio, as the output stream reads them when it opens: (sample rate, buffer
-/// size in frames, first channel of the output pair); 0 = the device's default.
-pub static STREAM_OPTS: parking_lot::Mutex<(u32, u32, u16)> = parking_lot::Mutex::new((0, 0, 0));
+/// Take one coherent snapshot per open, including hotplug and format recovery.
+#[derive(Clone, Default)]
+struct StreamOptions {
+    rate: u32,
+    buffer: u32,
+    master: u16,
+    phones: Option<u16>,
+    external: Option<(String, [u16; 2])>,
+}
+
+static STREAM_OPTS: std::sync::LazyLock<parking_lot::Mutex<StreamOptions>> = std::sync::LazyLock::new(Default::default);
 
 pub fn set_stream_opts(p: &Prefs) {
-    *STREAM_OPTS.lock() = (p.audio_rate, p.audio_buffer, p.audio_channel);
-    crate::audio::HP_CHANNEL.store(p.hp_channel.map(|c| c as i32).unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+    *STREAM_OPTS.lock() = StreamOptions {
+        rate: p.audio_rate, buffer: p.audio_buffer, master: p.audio_channel, phones: p.hp_channel,
+        // A missing named route must fail closed, including on old or hand-edited preferences.
+        external: p.rb.mixer_external.then(|| {
+            let id = if p.audio_device.is_some() { p.rb.mixer_device_id.clone() } else { String::new() };
+            (id, p.rb.mixer_pairs)
+        }),
+    };
     CLICK_SOUND.store(p.metronome_sound.min(2), std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -603,19 +617,40 @@ pub fn stems_entering_solo(on: [bool; 4], three: bool) -> [bool; 4] {
 }
 
 /// The stream configuration for a device: its default, with the chosen sample rate and
-/// buffer size where the device offers them, and the first channel of the output pair.
-pub fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::SupportedStreamConfig, cpal::StreamConfig, usize)> {
+/// buffer size where the device offers them, and the physical stereo routes.
+pub(crate) fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::SupportedStreamConfig, cpal::StreamConfig, crate::audio::mixer_route::OutputRoute)> {
     use cpal::traits::DeviceTrait;
-    let (rate, buffer, ch) = *STREAM_OPTS.lock();
+    use crate::audio::mixer_route::OutputRoute;
+    let StreamOptions { rate, buffer, master, phones, external } = STREAM_OPTS.lock().clone();
     let mut cfg = dev.default_output_config().map_err(crate::audio::output_failure)?;
-    if rate != 0 && rate != cfg.sample_rate() {
-        if let Ok(mut ranges) = dev.supported_output_configs() {
-            let (fmt, chans) = (cfg.sample_format(), cfg.channels());
-            if let Some(r) = ranges.find(|r| r.sample_format() == fmt && r.channels() == chans && r.min_sample_rate() <= rate && rate <= r.max_sample_rate()) {
-                cfg = r.with_sample_rate(rate);
+    let route = if let Some((saved, pairs)) = external {
+        let id = dev.id().map_err(crate::audio::output_failure)?.to_string();
+        let wanted = if rate == 0 { cfg.sample_rate() } else { rate };
+        let needed = usize::from(pairs[0].max(pairs[1])) + 2;
+        if usize::from(cfg.channels()) < needed || wanted != cfg.sample_rate() {
+            // Some interfaces default to stereo but expose a wider stream at the same rate.
+            let format = cfg.sample_format();
+            if let Some(wide) = dev.supported_output_configs().map_err(crate::audio::output_failure)?
+                .filter(|r| r.sample_format() == format && usize::from(r.channels()) >= needed)
+                .filter_map(|r| r.try_with_sample_rate(wanted))
+                .min_by_key(|r| r.channels())
+            {
+                cfg = wide;
             }
         }
-    }
+        OutputRoute::external(cfg.channels(), pairs, rate, cfg.sample_rate(), &saved, &id)
+            .map_err(anyhow::Error::msg)?
+    } else {
+        if rate != 0 && rate != cfg.sample_rate() {
+            if let Ok(mut ranges) = dev.supported_output_configs() {
+                let (fmt, chans) = (cfg.sample_format(), cfg.channels());
+                if let Some(r) = ranges.find(|r| r.sample_format() == fmt && r.channels() == chans && r.min_sample_rate() <= rate && rate <= r.max_sample_rate()) {
+                    cfg = r.with_sample_rate(rate);
+                }
+            }
+        }
+        OutputRoute::internal(cfg.channels(), master, phones)
+    };
     let mut config: cpal::StreamConfig = cfg.into();
     if buffer != 0 {
         let ok = match cfg.buffer_size() {
@@ -626,14 +661,15 @@ pub fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::SupportedStrea
             config.buffer_size = cpal::BufferSize::Fixed(buffer);
         }
     }
-    let first = if (ch as usize) + 1 < cfg.channels() as usize { ch as usize } else { 0 };
-    Ok((cfg, config, first))
+    Ok((cfg, config, route))
 }
 
 /// What an output device offers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioCaps {
     pub name: String,
+    pub device_id: String,
+    pub external_channels: u16,
     pub default_rate: u32,
     pub rates: Vec<u32>,
     pub channels: u16,
@@ -646,21 +682,31 @@ pub const BUFFER_SIZES: [u32; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
 
 /// Ask a device (None: the default output) what it offers. Device queries can block on some
 /// systems, so this runs on its own thread and gives up after `timeout`.
-pub fn audio_caps_within(device: Option<String>, timeout: std::time::Duration) -> Option<AudioCaps> {
+pub fn audio_caps_within(device: Option<String>, rate: u32, timeout: std::time::Duration) -> Option<AudioCaps> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     std::thread::spawn(move || {
         use cpal::traits::{DeviceTrait, HostTrait};
-        let dev = device.and_then(|want| crate::audio::output_device(&want)).or_else(|| cpal::default_host().default_output_device());
+        let dev = match device {
+            Some(want) => crate::audio::output_device(&want),
+            None => cpal::default_host().default_output_device(),
+        };
         let caps = dev.and_then(|d| {
             let def = d.default_output_config().ok()?;
             let mut c = AudioCaps { name: crate::audio::device_label(&d).unwrap_or_default(), default_rate: def.sample_rate(), channels: def.channels(), ..Default::default() };
+            c.device_id = d.id().map(|id| id.to_string()).unwrap_or_default();
+            let wanted = if rate == 0 { def.sample_rate() } else { rate };
+            if def.sample_rate() == wanted { c.external_channels = def.channels(); }
             if let cpal::SupportedBufferSize::Range { min, max } = def.buffer_size() {
                 c.buffer = Some((*min, *max));
             }
             for r in d.supported_output_configs().ok()? {
-                if r.sample_format() != def.sample_format() || r.channels() != def.channels() {
+                if r.sample_format() != def.sample_format() {
                     continue;
                 }
+                if r.min_sample_rate() <= wanted && wanted <= r.max_sample_rate() {
+                    c.external_channels = c.external_channels.max(r.channels());
+                }
+                if r.channels() != def.channels() { continue; }
                 for rate in COMMON_RATES {
                     if r.min_sample_rate() <= rate && rate <= r.max_sample_rate() && !c.rates.contains(&rate) {
                         c.rates.push(rate);

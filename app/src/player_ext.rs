@@ -489,6 +489,14 @@ pub fn adjacent_row(list: &[i64], current: Option<i64>, dir: i32, ok: impl Fn(i6
     None
 }
 
+impl Prefs {
+    /// External routes have two physical deck feeds. Keep the saved layout
+    /// so the parked decks return when switching back to the internal mixer.
+    pub(crate) fn four_decks(&self) -> bool {
+        self.perf_four && !self.rb.mixer_external
+    }
+}
+
 impl App {
     // ------------------------------------------------------------------ decks and layouts
     /// Detaching a full browser reveals the last chosen player layout in the main window.
@@ -556,7 +564,7 @@ impl App {
 
     /// How many decks exist in the layout showing: 4 (Performance, 4Deck), 2 or 1.
     pub fn deck_count(&self) -> u8 {
-        if self.performance() && self.prefs.perf_four {
+        if self.performance() && self.prefs.four_decks() {
             4
         } else if self.two_players() {
             2

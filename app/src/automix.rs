@@ -287,6 +287,8 @@ pub fn playlist_path() -> std::path::PathBuf {
 
 /// What the engine needs from the two decks and the mixer.
 pub trait Rig {
+    /// Direct deck outputs bypass the software crossfader.
+    fn external_mixer(&self) -> bool;
     /// The track whose audio is on the deck (None while empty or still loading).
     fn loaded_track(&self, d: usize) -> Option<i64>;
     fn is_loading(&self, d: usize) -> bool;
@@ -423,6 +425,7 @@ impl Loader {
 /// Why Automix did not start (rekordbox's alert texts, `checkStartableStateAndShowError`
 /// 0x1018dab88).
 pub const MSG_NO_FILES: &str = "No playable files.";
+pub const MSG_EXTERNAL: &str = "Select Internal mixer mode to use Automix. External outputs bypass the software crossfader.";
 pub const MSG_ON_AIR: &str = "Unable to start Automix when deck 1/2 are on-air and playing.";
 pub const MSG_ASSIGN: &str = "CROSSFADER Channel Assign has been changed. Check the mixer panel for details.";
 
@@ -485,9 +488,11 @@ impl Engine {
         rig.loaded_track(d).is_some() && rig.total_ms(d) > 0 && rig.elapsed_ms(d) >= rig.total_ms(d) - 30
     }
 
-    /// The checks of Start, in rekordbox's order. (recordbox has no External Mixer mode and
-    /// no Ableton Link, so those two questions never come up.)
+    /// Refuse before reserving or loading either deck when we cannot fade it.
     pub fn check_startable(rig: &dyn Rig, list: &[i64], deck: Option<usize>) -> Result<(), &'static str> {
+        if rig.external_mixer() {
+            return Err(MSG_EXTERNAL);
+        }
         if !list.iter().any(|t| rig.playable(*t)) {
             return Err(MSG_NO_FILES);
         }
@@ -1011,6 +1016,9 @@ impl AppRig<'_> {
 }
 
 impl Rig for AppRig<'_> {
+    fn external_mixer(&self) -> bool {
+        self.0.prefs.rb.mixer_external
+    }
     fn loaded_track(&self, d: usize) -> Option<i64> {
         let dk = self.0.deck_of(d as u8);
         if dk.audio.is_some() && dk.loading.is_none() { dk.track } else { None }
@@ -1541,6 +1549,7 @@ pub mod tests {
 
     /// Two simulated decks: positions move with the clock, loads take 300 ms.
     pub struct Sim {
+        pub external: bool,
         pub now: u64,
         pub track: [Option<i64>; 2],
         pub loading: [Option<(i64, u64)>; 2],
@@ -1562,7 +1571,7 @@ pub mod tests {
 
     impl Sim {
         pub fn new() -> Sim {
-            Sim { now: 0, track: [None; 2], loading: [None; 2], playing: [false; 2], pos: [0.0; 2], cue: [0; 2], tempo: [0.0; 2], sync: [false; 2], master: 0, mt: [false; 2], xf: 0.5, assign: [1, 2], saved: None, lib: Default::default(), xf_writes: vec![], events: vec![] }
+            Sim { external: false, now: 0, track: [None; 2], loading: [None; 2], playing: [false; 2], pos: [0.0; 2], cue: [0; 2], tempo: [0.0; 2], sync: [false; 2], master: 0, mt: [false; 2], xf: 0.5, assign: [1, 2], saved: None, lib: Default::default(), xf_writes: vec![], events: vec![] }
         }
         pub fn advance(&mut self, ms: u64) {
             self.now += ms;
@@ -1598,6 +1607,9 @@ pub mod tests {
     }
 
     impl Rig for Sim {
+        fn external_mixer(&self) -> bool {
+            self.external
+        }
         fn loaded_track(&self, d: usize) -> Option<i64> {
             if self.loading[d].is_some() { None } else { self.track[d] }
         }
@@ -1828,6 +1840,20 @@ pub mod tests {
         e.finish(&mut sim);
         assert!(!e.processing && sim.playing[1]);
         assert_eq!(e.status(1), 0);
+    }
+
+    #[test]
+    fn external_mixer_cannot_start_automix_even_with_an_explicit_deck() {
+        let mut sim = three_tracks();
+        let mut e = Engine::default();
+        sim.external = true;
+        for deck in [None, Some(0), Some(1)] {
+            assert_eq!(e.start(&mut sim, &[1, 2], None, deck, 0), Err(MSG_EXTERNAL));
+            assert!(!e.processing);
+            assert!(sim.events.is_empty() && sim.xf_writes.is_empty());
+        }
+        sim.external = false;
+        assert!(e.start(&mut sim, &[1, 2], None, None, 0).is_ok());
     }
 
     #[test]

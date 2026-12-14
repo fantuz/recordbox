@@ -1,18 +1,18 @@
 # PRO DJ LINK library sharing: scope and qualification
 
-**Native computer source: design only.** Recordbox does not advertise a shared
-library over Ethernet. The optional companion below is a separate
-player-source tool, not a native Recordbox sharing service.
-The [offline replay tool](../tools/pro-dj-link/README.md), USB MIDI and Mix Point Link
-do not let a hardware player browse or load tracks from the computer. No tests in this
-guide certify network playback on a physical player.
+**Sharing is opt-in.** The separate prolink companion offers a virtual
+player and an experimental [XDJ-RX3 computer source](#xdj-rx3-usb-link-export).
+Both serve a small test export. The main Recordbox collection stays private.
+General-purpose native sharing is still a design proposal.
+The [offline replay tool](../tools/pro-dj-link/README.md) sends no network traffic.
+No tests in this guide certify playback on a physical player.
 
 ## Two different source roles
 
 | What you want | How official gear does it | Recordbox today |
 | --- | --- | --- |
 | Browse a USB drive plugged into another player | Export to compatible media, plug it into one player, and select that player’s LINK source on the other. The source player serves its attached media. | [Device Sync Manager](USB-COMPATIBILITY.md) writes a classic Device Library to a physical drive. The players, not Recordbox, handle Ethernet sharing. Choose the catalog supported by your specific models and firmware; Recordbox does not write OneLibrary. |
-| Browse and load from a computer without moving a USB drive | The computer running AlphaTheta rekordbox appears as a LINK Export source. On CDJ-2000NXS, the computer and another player’s media have different source buttons; newer models may show a graphical Source screen. | Not implemented. This is the missing computer-source role, not an extension of the tempo follower. |
+| Browse and load from a computer without moving a USB drive | The computer appears as a LINK Export source. The source buttons and labels vary with the model. | The experimental RX3 option serves a classic export over the rear USB connection. Other computer-source models remain unqualified. |
 
 Sources: [CDJ-2000NXS operating instructions, browse sources][nxs],
 [CDJ-3000X basic connections, USB Export and LINK Export][connections], and
@@ -92,7 +92,7 @@ transplanting another application's broad compatibility claims.
 
 | Download | Companion capability |
 | --- | --- |
-| Linux x86_64 (standard and CUDA) | `extras/prolink/prolink`: live passive discovery, player-source CLI and offline capture inspection. |
+| Linux x86_64 (standard and CUDA) | `extras/prolink/prolink` supports passive discovery, player sharing, experimental RX3 USB Link Export and offline capture inspection. |
 | macOS (Intel and Apple Silicon) | Same modes, in `Recordbox.app/Contents/Resources/extras/prolink/`; the executable and outer bundle receive ad-hoc seals. |
 | Windows (x64 and Arm64) | `extras/prolink/prolink.exe` for wired discovery and sharing, plus `prolink-offline.exe` for local captures and USB export checks. |
 | Homebrew source formula | Does not build the separate companion. A cask that installs the same public macOS app archive includes the same companion. |
@@ -143,7 +143,8 @@ with elevation or use the house/work network to work around that requirement.
 Stop serving before reconnecting to another network. Never select a home folder,
 main music library or USB with unrelated files.
 
-The deck sees a virtual **player's USB/SD**, not a **computer LINK Export** source.
+With `serve` the deck sees a virtual **player's USB/SD**. The experimental
+[RX3 computer source](#xdj-rx3-usb-link-export) uses a different command and ports.
 The bundled build is checked with a synthetic loopback fixture and a package
 smoke test; Recordbox does not claim physical compatibility for it. Upstream
 reports a CDJ-2000NXS test on firmware 1.44. Keep other devices and firmware
@@ -163,7 +164,7 @@ outside the audio callback and never ask for elevation.
 
 The Export toolbar console is separate from upstream's Performance
 **LINK** placeholder (Ableton Link) and **LINK MONITOR** mixer headphone
-preview setting. It does not implement either or offer computer LINK Export.
+preview setting. Neither is required to share a test export.
 
 On **Linux, macOS or Windows**, **Choose Device Library export…** prepares a test
 share from a small classic export. Use Device Sync Manager to export a test
@@ -189,9 +190,42 @@ and sharing, so the exact same adapter is selected for both. It must be an
 active physical Ethernet adapter with a 169.254.x.x/16 IPv4 address. No
 automatic selection, Wi-Fi/VPN fallback, firewall change or elevation.
 Local staging rejects network drives, junctions and other reparse points.
-Windows uses a private stop marker for graceful eject. Builds without the
+Windows uses a private stop marker for virtual player eject. Builds without the
 wired helper keep native passive discovery only, with the verified
 [Windows receive-interface allowlist][winsock-iflist]; no sharing fallback.
+
+### XDJ-RX3 USB Link Export
+
+This experimental source lets the RX3 request tracks from a small, read-only
+snapshot. Playback and display rendering happen on the RX3. Live Recordbox
+deck mirroring, edits to the computer collection and automatic library sharing
+are outside this mode. This build still needs a physical RX3 test.
+
+1. Connect one RX3 to the computer over the rear USB-B port. Check the
+   [Link Export driver requirements and connection diagram](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=13).
+   The audio driver and Link Export driver serve different purposes. The
+   USB Ethernet adapter needs a link-local IPv4 address (`169.254.x.x/16`).
+   Close other DJ software using the RX3 MIDI output or LINK ports.
+2. Export a short playlist to an empty folder in classic Device Library format.
+   In **PRO DJ LINK** find adapters, select the RX3 USB adapter and choose
+   **XDJ-RX3 USB Link Export (experimental)** under **Share a test export**.
+   Choose that folder and review the snapshot and adapter before starting.
+   The same 128-track and 1 GiB limits apply. Use only a direct, trusted
+   connection. A device name and IP address do not authenticate a peer.
+3. After the helper reports ready, Recordbox temporarily reserves the RX3 MIDI
+   output for activation. Lamp feedback on that port pauses. Check **SOURCE**
+   on the RX3 for the computer, then browse, load and seek a track. A ready
+   helper only confirms that the local services started. If the RX3 is absent
+   for 45 seconds or disappears during a session, start again after reconnecting.
+4. Stop playback on the unit before **Stop Sharing**. Closing the console
+   alone keeps the session running. Stopping or quitting ends MIDI activation
+   and closes the helper's input pipe. Check that playback from a newly loaded
+   track is no longer available and normal controller feedback returns.
+
+The separate `link-export` process uses the computer portmapper on UDP 50111,
+so the player-mode UDP 111 instructions do not apply. See the
+[RX3 guide](studies/XDJ-RX3.md#audio-routing-and-display-verification)
+for the separate test of computer audio through the hardware mixer.
 
 **Linux/macOS:** select the adapter on an isolated link-local DJ Ethernet
 network. The helper uses that explicit adapter and requires UDP 111 to be

@@ -2,6 +2,7 @@
 
 pub(crate) mod aiff;
 mod flac_tail;
+pub(crate) mod mixer_route;
 mod wav_bounds;
 
 use anyhow::{anyhow, Result};
@@ -1342,6 +1343,24 @@ impl Player {
         HP_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Change mixer topology only at rest. Retire the previous callback before
+    /// starting another (also works for exclusive ASIO devices). Reuse selected
+    /// device recovery so a failed open can never leave the old mix playing.
+    pub(crate) fn reopen_mixer(&mut self) {
+        if !self.output_enabled { return; }
+        self.retire_lost_output();
+        for deck in &self.decks {
+            let mut s = deck.lock();
+            s.dsp.track_level = None;
+            s.dsp.cue_level = None;
+            s.dsp.att = 0;
+            s.dsp.ramp = 0;
+            s.dsp.was_playing = false;
+        }
+        self.invalidated = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.lost = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    }
+
     /// Freeze every deck at its last position; discard pending seek/cue motions.
     pub(crate) fn pause_after_output_loss(&self) -> [bool; 4] {
         let mut playing = [false; 4];
@@ -1485,7 +1504,9 @@ impl Player {
     fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>)> {
         use cpal::traits::{DeviceTrait, StreamTrait};
         // Sample rate, buffer size and output channel pair from Preferences > Audio.
-        let (cfg, config, first_ch) = crate::prefs_ext::stream_config(&dev)?;
+        let (cfg, config, route) = crate::prefs_ext::stream_config(&dev)?;
+        let (first_ch, second) = route.pairs();
+        let external = matches!(route, mixer_route::OutputRoute::External { .. });
         let requested_buffer_frames = match config.buffer_size {
             cpal::BufferSize::Fixed(frames) => Some(frames),
             cpal::BufferSize::Default => None,
@@ -1497,22 +1518,24 @@ impl Player {
         let record_time = move |start: std::time::Instant, samples: usize| {
             buffer_load.record(start.elapsed(), samples / channels, rate);
         };
-        let phones = usize::try_from(HP_CHANNEL.load(std::sync::atomic::Ordering::Relaxed)).ok()
-            .filter(|h| h + 1 < channels && h.abs_diff(first_ch) >= 2);
         let stereo_samples = conversion_capacity(&config, cfg.buffer_size()) / channels.max(1) * 2;
         let mut pair = vec![0.0; if channels == 2 { 0 } else { stereo_samples }];
-        let mut cue = vec![0.0; if phones.is_some() { stereo_samples } else { 0 }];
+        let mut cue = vec![0.0; if second.is_some() { stereo_samples } else { 0 }];
         let mut deck_recovery = [DeckRecovery::default(); 4];
         let mut master_gain = MasterGain::default();
-        let mut master_delay = crate::live_delay::MasterDelay::for_stream(rate);
+        let mut master_delay = (!external).then(|| crate::live_delay::MasterDelay::for_stream(rate));
         let stream_lost = Arc::clone(&lost);
         let fill = move |out: &mut [f32]| {
             if stream_lost.load(std::sync::atomic::Ordering::Acquire) {
                 out.fill(0.0);
                 return;
             }
-            if !route_stereo_output(out, channels, first_ch, phones, &mut pair, &mut cue, |master, headphones| {
-                render_cue(&state, master, headphones, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain, Some(&mut master_delay));
+            if !route_stereo_output(out, channels, first_ch, second, &mut pair, &mut cue, |a, b| {
+                if external {
+                    render_external(&state, a, b, rate, &mut deck_recovery, &activity.decks);
+                } else {
+                    render_cue(&state, a, b, 2, rate, &mut deck_recovery, Some(&activity.decks), &mut master_gain, master_delay.as_mut());
+                }
             }) {
                 OVERSIZED_OUTPUT_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1535,12 +1558,12 @@ impl Player {
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
         crate::applog::try_info(format!(
-            "audio output opened: {} · {} · {rate} Hz · {channels} ch · first channel {first_ch} · buffer {}",
+            "audio output opened: {} · {} · {rate} Hz · {channels} ch · route {route:?} · buffer {}",
             device_label(&dev).unwrap_or_default(),
             dev.id().ok().map_or("unknown host", |id| id.host().name()),
             requested_buffer_frames.map_or_else(|| "default".to_string(), |frames| format!("{frames} frames")),
         ));
-        HP_ACTIVE.store(phones.is_some(), std::sync::atomic::Ordering::Relaxed);
+        HP_ACTIVE.store(!external && second.is_some(), std::sync::atomic::Ordering::Relaxed);
         Ok((stream, rate, requested_buffer_frames))
     }
 }
@@ -1548,7 +1571,7 @@ impl Player {
 /// The deck, effect, sampler and recorder buses are stereo on every physical interface.
 fn route_stereo_output(out: &mut [f32], channels: usize, first: usize, phones: Option<usize>,
     pair: &mut [f32], cue: &mut [f32], mix: impl FnOnce(&mut [f32], &mut [f32])) -> bool {
-    if channels == 0 || !out.len().is_multiple_of(channels) {
+    if channels == 0 || !out.len().is_multiple_of(channels) || (channels < 4 && phones.is_some()) {
         out.fill(0.0);
         return false;
     }
@@ -2454,18 +2477,22 @@ impl DeckRecovery {
     }
 
     fn render(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, render: &mut DeckRoute<'_>) {
+        self.render_to::<false>(deck, out, cue, channels, rate, render);
+    }
+
+    fn render_to<const DIRECT: bool>(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, render: &mut DeckRoute<'_>) {
         if self.remaining != 0 {
             if channels == 2 && deck.audio.is_some() && !deck_at_rest(render.index, deck) {
-                self.render_recovery(deck, out, cue, rate, render);
+                self.render_recovery::<DIRECT>(deck, out, cue, rate, render);
                 return;
             }
             self.remaining = 0;
         }
-        render_deck_cue_on(deck, out, cue, channels, rate, render);
+        render_deck_cue_on::<DIRECT>(deck, out, cue, channels, rate, render);
     }
 
     #[cold]
-    fn render_recovery(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], rate: u32, render: &mut DeckRoute<'_>) {
+    fn render_recovery<const DIRECT: bool>(&mut self, deck: &mut PlayState, out: &mut [f32], cue: &mut [f32], rate: u32, render: &mut DeckRoute<'_>) {
         // Keep the prefix already mixed by other decks. Render this deck once with its full
         // block size, then smooth only its contribution before the mixer applies Beat FX.
         let frames = self.remaining.min(out.len() / 2);
@@ -2477,7 +2504,7 @@ impl DeckRecovery {
         if has_cue {
             previous_cue[..samples].copy_from_slice(&cue[..samples]);
         }
-        render_deck_cue_on(deck, out, cue, 2, rate, render);
+        render_deck_cue_on::<DIRECT>(deck, out, cue, 2, rate, render);
 
         let start = self.total - self.remaining;
         for frame in 0..frames {
@@ -2507,8 +2534,6 @@ pub static MASTER_DECK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU
 pub static HP_MASTER_GAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The open output stream has a headphones pair.
 pub static HP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// First channel of the headphones pair wanted (Preferences > Audio > Input/Output); -1 = none.
-pub static HP_CHANNEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 /// BEAT SYNC: the follower plays at the master's tempo (set by the interface), and here its
 /// beats are put on the master's: when they are more than 0.01 beat apart the deck jumps the
@@ -2694,6 +2719,51 @@ mod master_gain_tests {
 
 }
 
+/// Both mixer modes compare the followers with one snapshot of the master.
+fn sync_decks(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>], master: usize, rate: u32) {
+    let m = guards.get(master).and_then(|g| g.as_deref()).map(|m| (
+        m.playing && m.dk.jog == crate::deck::Jog::None && !m.dk.reverse,
+        m.search, m.grid.clone(), m.audio.as_ref().map(|a| a.sr), m.pos,
+    ));
+    for (i, g) in guards.iter_mut().enumerate() {
+        if let Some(f) = g.as_deref_mut() {
+            f.sync_bend = 0.0;
+            if i == master { continue; }
+            if let Some((true, search, Some(gm), Some(sr), pos)) = m.clone() {
+                if f.sync_follow && f.playing && f.search == 0.0 && search == 0.0 {
+                    sync_hold(f, &gm, pos / sr as f64, rate);
+                }
+            }
+        }
+    }
+}
+
+/// Two independent deck feeds, in a single hardware clock domain. A lock miss
+/// silences only that deck. No sampler, editor, rack, recorder or master bus.
+fn render_external(states: &[Arc<Mutex<PlayState>>; 4], a: &mut [f32], b: &mut [f32], rate: u32,
+    recovery: &mut [DeckRecovery; 4], activity: &DeckActivity) {
+    a.fill(0.0);
+    b.fill(0.0);
+    if a.len() != b.len() || !a.len().is_multiple_of(2) { return; }
+    for (left, right) in a.chunks_mut(crate::fx::SCRATCH_SAMPLES).zip(b.chunks_mut(crate::fx::SCRATCH_SAMPLES)) {
+        let mut wait = audio_wait_budget(left.len() / 2, rate);
+        let mut guards = [
+            recovery[0].lock(&states[0], &mut wait, true, rate),
+            recovery[1].lock(&states[1], &mut wait, true, rate),
+            None, None,
+        ];
+        let silent = crate::mpl::pre_render(&mut guards);
+        sync_decks(&mut guards[..2], MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize, rate);
+        for (index, (guard, out)) in guards.into_iter().zip([left, right]).enumerate() {
+            let Some(mut s) = guard else { continue };
+            let mut route = DeckRoute { index, silent: silent & (1 << index) != 0, wait: &mut wait };
+            recovery[index].render_to::<true>(&mut s, out, &mut [], 2, rate, &mut route);
+            activity.publish(index, &s);
+        }
+        activity.rendered();
+    }
+}
+
 /// Fill the master and optional stereo headphone buses. The headphone bus combines cued
 /// decks before their faders with the master mix, as the MIX knob balances them.
 fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, recovery: &mut [DeckRecovery; 4], activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
@@ -2742,21 +2812,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     let silent_decks = crate::mpl::pre_render(&mut guards);
     let master = MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize;
     if master < states.len() {
-        // The master's part of the comparison, taken before the followers are changed.
-        let m = guards[master].as_deref().map(|m| (m.playing && m.dk.jog == crate::deck::Jog::None && !m.dk.reverse, m.search, m.grid.clone(), m.audio.as_ref().map(|a| a.sr), m.pos));
-        for (i, g) in guards.iter_mut().enumerate() {
-            if let Some(f) = g.as_deref_mut() {
-                f.sync_bend = 0.0;
-                if i == master {
-                    continue;
-                }
-                if let Some((true, search, Some(gm), Some(sr), pos)) = m.clone() {
-                    if f.sync_follow && f.playing && f.search == 0.0 && search == 0.0 {
-                        sync_hold(f, &gm, pos / sr as f64, rate);
-                    }
-                }
-            }
-        }
+        sync_decks(&mut guards, master, rate);
     }
     // The sampler deck in the sync: as the master, every BEAT SYNC follower is held on its
     // beat clock; with its own BPM SYNC on, it is told where the master deck is in its beat.
@@ -2953,7 +3009,7 @@ fn deck_at_rest(index: usize, s: &PlayState) -> bool {
 fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
     let mut wait = audio_wait_budget(out.len() / channels.max(1), rate);
     let mut route = DeckRoute { silent: false, index: usize::from(s.deck_no).min(3), wait: &mut wait };
-    render_deck_cue_on(s, out, cue, channels, rate, &mut route);
+    render_deck_cue_on::<false>(s, out, cue, channels, rate, &mut route);
 }
 
 #[cfg(test)]
@@ -2971,7 +3027,7 @@ fn mix_point_silent_route_keeps_master_and_recording_silent() {
     let mut route = DeckRoute { index: 1, silent: true, wait: &mut wait };
     let mut master = [0.0f32; 128];
     let mut cue = [0.0f32; 128];
-    render_deck_cue_on(&mut deck, &mut master, &mut cue, 2, 48_000, &mut route);
+    render_deck_cue_on::<false>(&mut deck, &mut master, &mut cue, 2, 48_000, &mut route);
     let mut rec = [f32::NAN; 128];
     let mut gain = MasterGain::default();
     tap_before_master(&mut master, 2, 48_000, Some(1.0), &mut gain, |mix| {
@@ -2982,12 +3038,12 @@ fn mix_point_silent_route_keeps_master_and_recording_silent() {
     assert!(cue.iter().any(|sample| *sample > 0.0), "SILENT must not mute pre-fader CUE");
     assert!(deck.pos > 0.0 && !deck.muted);
     route.silent = false;
-    render_deck_cue_on(&mut deck, &mut master, &mut [], 2, 48_000, &mut route);
+    render_deck_cue_on::<false>(&mut deck, &mut master, &mut [], 2, 48_000, &mut route);
     assert!(master.iter().any(|v| *v > 0.0));
 }
 
 /// Add deck audio and its pre-fader CUE feed using the caller's fixed slot (not UI metadata).
-fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
+fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
     use crate::deck::{Jog, BEND_LIMIT};
     s.peak = [0.0; 2];
     let searching = s.search != 0.0;
@@ -3023,7 +3079,8 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     let last = frames.saturating_sub(2) as f64;
     let muted = s.muted || route.silent;
     let gain_frames = (rate.saturating_add(100) / 200).max(1) as f32;
-    let track_target = finite_or_silence(s.volume * s.gain * if searching { 0.7 } else { 1.0 });
+    let source_gain = if DIRECT { 1.0 } else { s.volume * s.gain };
+    let track_target = finite_or_silence(source_gain * if searching { 0.7 } else { 1.0 });
     s.dsp.track_level.get_or_insert_with(|| crate::deck::Ramp::at(track_target))
         .set(track_target, gain_frames);
     let click_len = (rate as f64 * 0.03) as usize;
@@ -3049,7 +3106,7 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     // at 44.1 kHz), at a constant slope, so smaller moves are proportionally quicker.
     let stem_k = 1.0 / (STEM_RAMP_SECS * rate as f32);
     let src = Src { audio: &audio, frames, stems: stems.as_deref(), preview, g: std::cell::Cell::new(s.dsp.stem_g), stem_ratio };
-    let metro = if searching { None } else { s.metronome.clone() };
+    let metro = if DIRECT || searching { None } else { s.metronome.clone() };
     // Search grains: 60 ms, or the length the deck asks for (rekordbox's scan: 133 ms).
     let grain = if s.dk.scan_grain > 0.0 { ((s.dk.scan_grain * rate as f64) as usize).max(1) } else { search_grain(rate) };
     let n_out = out.len() / channels.max(1);
@@ -3086,8 +3143,8 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     let trim = if s.trim.is_finite() { s.trim } else { s.dsp.trim };
     let ch_fader = if s.ch_fader.is_finite() { s.ch_fader } else { s.dsp.ch_fader };
     let fader = if s.fader.is_finite() { s.fader } else { s.dsp.fader };
-    let mut strip = s.dk.eqsw.begin(want_strip, rate);
-    let mut eq_on = s.eq_on || strip == 2;
+    let mut strip = if DIRECT { 0 } else { s.dk.eqsw.begin(want_strip, rate) };
+    let mut eq_on = !DIRECT && (s.eq_on || strip == 2);
     if eq_on {
         s.dsp.eq.prepare(rate);
     }
@@ -3116,7 +3173,7 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
     // Crossfader: the gain of the side the deck is assigned to moves in a 2 ms ramp; a new
     // assignment fades the old side out over 3.3 ms, then the new one in (rekordbox's
     // `CrossFaderVolumeControl` and `CrossFaderAssign`).
-    let route_on = s.dk.route != 255;
+    let route_on = !DIRECT && s.dk.route != 255;
     if route_on {
         let n33 = (0.0033 * rate as f32).round().max(1.0);
         let side = |r: u8| match r {
@@ -3467,15 +3524,22 @@ fn render_deck_cue_on(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], chann
         }
         // ACT. CENSR: the effect inside a censored region (pad_audio.rs).
         s.pads.sound(p, &mut l, &mut r, rate);
-        d.ch_fader += (ch_fader - d.ch_fader) * fader_k;
-        let xf = if route_on {
-            d.xfade.next() * d.assign.next()
+        let level = if DIRECT {
+            peak[0] = peak[0].max(l.abs());
+            peak[1] = peak[1].max(r.abs());
+            track_gain
         } else {
-            d.fader += (fader - d.fader) * fader_k;
-            d.fader
+            d.ch_fader += (ch_fader - d.ch_fader) * fader_k;
+            let xf = if route_on {
+                d.xfade.next() * d.assign.next()
+            } else {
+                d.fader += (fader - d.fader) * fader_k;
+                d.fader
+            };
+            track_gain * xf * d.ch_fader
         };
         // The safety gate is immediate even when an ordinary track level is ramping.
-        let vol = if muted { 0.0 } else { track_gain * xf * d.ch_fader };
+        let vol = if muted { 0.0 } else { level };
         let mut click = 0.0f32;
         if let Some(beats) = metro.as_ref() {
             // The beat list can be replaced by a shorter one (another track, a grid edit).
@@ -3737,6 +3801,16 @@ mod deck_mix_tests {
     }
 
     #[test]
+    fn two_deck_output_never_folds_down_or_reuses_an_invalid_stereo_pair() {
+        for (channels, a, b) in [(1, 0, 2), (2, 0, 2), (4, 0, 0), (4, 0, 1), (4, 2, 4)] {
+            let mut output = [1.0; 8];
+            assert!(!route_stereo_output(&mut output, channels, a, Some(b), &mut [0.0; 16], &mut [0.0; 16],
+                |_, _| panic!("invalid routing must not advance the decks")));
+            assert_eq!(output, [0.0; 8]);
+        }
+    }
+
+    #[test]
     fn nonfinite_headphones_are_silent_before_their_existing_clip_stage() {
         let mut out = [0.0_f32; 4];
         route_stereo_output(&mut out, 4, 0, Some(2), &mut [0.0; 2], &mut [0.0; 2], |master, hp| {
@@ -3817,6 +3891,42 @@ mod deck_mix_tests {
     }
     fn playing(level: f32) -> PlayState {
         PlayState { audio: Some(dc(level, 44100)), playing: true, volume: 1.0, gain: 1.0, ..Default::default() }
+    }
+
+    #[test]
+    fn external_mixer_isolates_deck_pairs_without_software_mixing_or_allocations() {
+        let decks = std::array::from_fn(|i| {
+            let frame = [[0.125, -0.25], [-0.375, 0.5], [0.75, 0.75], [0.875, 0.875]][i];
+            let mut s = PlayState {
+                audio: Some(Arc::new(Decoded { sr: 44100, samples: frame.repeat(4096), raw_frames: 4096, damaged: 0, truncated: false })),
+                playing: true, volume: 0.0, gain: 0.0, strip: 2, eq_on: true, eq_gain: [0.0; 3],
+                trim: 0.0, fader: 0.0, ch_fader: 0.0, cue_gain: 1.0, cfx_color: 1.0, ..Default::default()
+            };
+            s.dk.route = 1;
+            s.dk.xf = [0.0; 2];
+            Arc::new(Mutex::new(s))
+        });
+        let mut recovery = [DeckRecovery::default(); 4];
+        let activity = DeckActivity::default();
+        let (mut a, mut b) = ([0.0; 512], [0.0; 512]);
+        render_external(&decks, &mut a, &mut b, 44100, &mut recovery, &activity);
+        let mut output = [9.0; 256 * 6];
+        let (sent, heap) = crate::rt_guard::forbid_alloc(|| {
+            route_stereo_output(&mut output, 6, 4, Some(0), &mut a, &mut b, |first, second| {
+                render_external(&decks, first, second, 44100, &mut recovery, &activity);
+            })
+        });
+        assert!(sent);
+        assert_eq!(heap, 0);
+        assert!(output.chunks_exact(6).all(|f| f == [-0.375, 0.5, 0.0, 0.0, 0.125, -0.25]));
+        assert_eq!(decks.each_ref().map(|d| d.lock().pos), [512.0, 512.0, 0.0, 0.0]);
+        decks[0].lock().muted = true;
+        render_external(&decks, &mut a, &mut b, 44100, &mut recovery, &activity);
+        assert_eq!(a, [0.0; 512]);
+        assert!(b.chunks_exact(2).all(|f| f == [-0.375, 0.5]));
+        let _busy = decks[1].lock();
+        render_external(&decks, &mut a, &mut b, 44100, &mut recovery, &activity);
+        assert_eq!(b, [0.0; 512]);
     }
 
     #[test]
@@ -4316,6 +4426,20 @@ mod dsp_tests {
 #[cfg(test)]
 mod stem_mix_tests {
     use super::*;
+
+    #[test]
+    fn external_mixer_keeps_selected_stems_on_their_own_deck() {
+        let (mut s, _, parts) = deck();
+        s.stem_on = [true, false, false, false];
+        let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+        *decks[1].lock() = s;
+        let (mut a, mut b) = ([9.0; 2048], [9.0; 2048]);
+        render_external(&decks, &mut a, &mut b, 44100, &mut [DeckRecovery::default(); 4], &DeckActivity::default());
+        assert_eq!(a, [0.0; 2048]);
+        for i in 256..1024 {
+            assert_eq!(&b[2*i..2*i+2], &[parts[0][i]; 2]);
+        }
+    }
 
     #[test]
     fn progressive_stems_play_only_the_published_prefix() {

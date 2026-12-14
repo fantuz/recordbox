@@ -1320,7 +1320,7 @@ impl App {
 
     /// Height the panels add to the Performance player area.
     pub fn groove_extra_height(&self) -> f32 {
-        self.groove_row_height() * if self.prefs.perf_four { 2.0 } else { 1.0 }
+        self.groove_row_height() * if self.prefs.four_decks() { 2.0 } else { 1.0 }
     }
 
     pub fn groove_save(&self) {

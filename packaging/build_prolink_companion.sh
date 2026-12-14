@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a standalone prolink CLI from a pinned revision.
 set -euo pipefail
-revision=846753c584ed133a408eca32e985c025943b880d
+revision=e476413b5b255f5ad7315f5408507a40fb9e913d
 url=https://github.com/fantuz/prolink.git
 toolchain=1.100.0
 if [[ $# == 1 && "$1" == --print-revision ]]; then
@@ -59,6 +59,7 @@ git -C "$tmp/git" archive "$revision" -- . ':(exclude)captures' \
     target/release/prolink serve --help | grep -F -- --usb
     target/release/prolink doctor --help
   fi
+  target/release/prolink link-export --help | grep -F -- --stop-on-stdin-eof
 )
 # No binary, Cargo target cache, captures from test runs or Git metadata in source.
 mkdir -p "$output"
@@ -74,6 +75,9 @@ Source revision: $revision
 Source fork: https://github.com/fantuz/prolink
 Original upstream: https://github.com/usr-ein/prolink
 This binary is not linked to Recordbox and is never started automatically.
+For the experimental RX3 computer source use Recordbox's PRO DJ LINK panel.
+It supervises the USB MIDI activation separately from the network helper.
+Test only on a dedicated USB connection with a disposable classic export.
 See COPYING and the licenses/notices in the corresponding source archive,
 including vendored dependencies. To rebuild after extraction:
   cd prolink-source
