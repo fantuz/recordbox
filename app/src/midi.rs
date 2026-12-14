@@ -5390,18 +5390,16 @@ mod tests {
         assert!(allow_controller_panic_log(&first, 5_000));
     }
 
-    #[test]
-    fn beat_jump_replay_moves_the_engine_during_ui_stall_without_duplicate_press_or_ui_replay() {
+    fn beat_jump_fixture(test: &str) -> Option<(App, Arc<Hub>, f64)> {
         const CHILD: &str = "RECORDBOX_BEAT_JUMP_REPLAY";
-        const TEST: &str = "midi::tests::beat_jump_replay_moves_the_engine_during_ui_stall_without_duplicate_press_or_ui_replay";
         if std::env::var_os(CHILD).is_none() {
             let profile = tempfile::tempdir().unwrap();
             let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--nocapture"])
+                .args(["--exact", test, "--nocapture"])
                 .env(CHILD, "1").env("PREPDECK_DATA", profile.path()).output().unwrap();
             let stdout = String::from_utf8_lossy(&child.stdout);
             assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
-            return;
+            return None;
         }
         let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
         app.prefs.app_mode = 1;
@@ -5422,6 +5420,53 @@ mod tests {
             s.pos = 1.3 * sr;
             s.playing = true;
         }
+        Some((app, hub, sr))
+    }
+
+    // A preference write during a page change can use the entire 2 ms UI
+    // budget. Simulate subsequent frames, requiring progress on every drain.
+    fn drain_jump_replay(app: &mut App, hub: &Arc<Hub>) {
+        let queue = app.midi.rx.as_ref().unwrap().clone();
+        while !queue.is_empty() {
+            let before = queue.len();
+            apply_pending(app, hub);
+            assert!(queue.len() < before);
+        }
+    }
+
+    #[test]
+    fn xdj_jumps_and_slip_reach_the_playhead_on_a_variable_grid() {
+        const TEST: &str = "midi::tests::xdj_jumps_and_slip_reach_the_playhead_on_a_variable_grid";
+        let Some((mut app, hub, sr)) = beat_jump_fixture(TEST) else { return };
+        app.deck.beats = [0.0, 0.5, 1.0, 1.6, 2.3, 2.8, 3.6].into_iter()
+            .enumerate().map(|(index, time)| crate::model::Beat { time, bpm: 120.0, beat: 1, index }).collect();
+        // Start halfway through beat 3. A fixed jump keeps that fraction
+        // even when the destination beat has a different duration.
+        for (model, at_39, at_3a, slip) in [
+            ("XDJ-700", 1.3, 1.3, false),
+            ("XDJ-1000", 2.55, 4.0, false),
+            ("XDJ-1000MK2", 0.75, 1.3, true),
+        ] {
+            let profile = crate::midi_csv::trial_profile(model).unwrap();
+            let map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
+            let dev = Device::mapped(model, model.into(), map, true, None);
+            for (note, expected) in [(0x39, at_39), (0x3a, at_3a)] {
+                hub.decks[0].lock().pos = 1.3 * sr;
+                for velocity in [127, 0] {
+                    hub.input_message(&dev, [0x90, note, velocity], 1.0, 0, 0);
+                    drain_jump_replay(&mut app, &hub);
+                    let pos = hub.decks[0].lock().pos / sr;
+                    assert!((pos - expected).abs() < 1e-9, "{model} {note:02x} at {pos}");
+                    assert_eq!(app.deck.x.slip, slip && note == 0x3a);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn beat_jump_replay_moves_the_engine_during_ui_stall_without_duplicate_press_or_ui_replay() {
+        const TEST: &str = "midi::tests::beat_jump_replay_moves_the_engine_during_ui_stall_without_duplicate_press_or_ui_replay";
+        let Some((mut app, hub, sr)) = beat_jump_fixture(TEST) else { return };
         let mut map = MidiMap::new("Test");
         for (name, note) in [("PAD2_BeatJump", 0x12), ("Parameter1Right_BeatJump", 0x13)] {
             let row = crate::midi_csv::Row::new(name, "", Kind::Button,
@@ -5444,7 +5489,7 @@ mod tests {
         close(2.55); // The release re-arms exactly one new jump.
         send([0x90, 0x12, 0], 5.0);
         std::thread::sleep(DEFERRED_TRANSPORT_MAX_AGE + Duration::from_millis(20));
-        apply_pending(&mut app, &hub);
+        drain_jump_replay(&mut app, &hub);
         close(2.55);
         assert_eq!(app.midi.handled, 4, "two genuine presses and two releases, with no duplicate");
 
@@ -5457,7 +5502,7 @@ mod tests {
         send([0x90, 0x12, 127], 7.0);
         send([0x90, 0x12, 0], 8.0);
         close(1.3);
-        apply_pending(&mut app, &hub);
+        drain_jump_replay(&mut app, &hub);
         assert_eq!(app.prefs.pads.beat_jump_page[0], 6);
         close(2.55);
         send([0x90, 0x12, 127], 9.0);

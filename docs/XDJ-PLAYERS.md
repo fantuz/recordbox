@@ -16,7 +16,15 @@ Each standalone player controls one Recordbox deck over USB MIDI. Set a differen
 - Check hot cues A–C. On the MK2, E–H precede A–D in the MIDI chart. Try note `39` and then `3A` on a disposable grid. The original 1000 jumps forward two and four beats. The MK2 jumps back one beat, then toggles Slip. The 700 ignores both.
 - Disconnect and reconnect one player while the other is playing. Check for stuck touches and commands on the wrong deck. If automatic selection fails, record the exact port label and OS alongside the model and firmware.
 
-The numbers above count distinct input rows. Tests exercise **564 deck bindings** across 142 rows. Time/Auto Cue and hot cue mode switches are omitted. These profiles send no lamp or display updates.
+The numbers above count input rows per model. Tests exercise **564 deck bindings** across 142 rows, including 500 note releases. These profiles send no lamp or display updates.
+
+Ten button assignments across the three charts remain unmapped. These are note numbers in hexadecimal. CC messages with the same numbers can still control the needle strip or tempo.
+
+| Player | Unmapped button notes |
+|---|---|
+| XDJ-700 | Time/Auto Cue `0E`, Hot Cue Rec `1C`, Hot Cue Call `1D`, Vinyl Brake `22` |
+| XDJ-1000 | Time/Auto Cue `0E`, Hot Cue Rec `1C`, Hot Cue Call `1D` |
+| XDJ-1000MK2 | Time/Auto Cue `0E`, Hot Cue Delete/Call `13`, Track Filter `31` |
 
 ## USB storage, HID and Ethernet
 
@@ -28,12 +36,25 @@ The numbers above count distinct input rows. Tests exercise **564 deck bindings*
 
 [Prolink #57](https://github.com/fantuz/prolink/pull/57) distinguishes the three models in discovery. Its simulated network combines two 700s and both generations of the 1000. The [XDJ-700 measurements](https://alekappa75.github.io/aggeggino/docs/protocol-notes.html) show why a 125 BPM track at +5.6% reports 480 ms between beats while playback runs at 132 BPM, about 454.55 ms per beat. The [offline replay](../tools/pro-dj-link/README.md) reconstructs this case. The existing CDJ-2000NXS recordings are a separate regression check. RX3 computer sharing remains restricted to the RX3.
 
+## Other XDJ systems
+
+Keep the standalone player profiles separate from the all-in-one systems. These regression checks use their existing profiles or test imports.
+
+| Models | What the software tests cover |
+|---|---|
+| [XDJ-RR and XDJ-RX2](studies/XDJ-RR-RX2-DDJ-200-400.md) | Imported mappings, transport, load feedback, shared clock controls and the RX2 jog ring |
+| [XDJ-RX3](studies/XDJ-RX3.md) | Pad releases, Slip loops, FX selectors, X-PAD, needle release and the supervised computer source |
+| [XDJ-XZ](studies/CONTROLLER-COVERAGE.md) | Primary deck port, load and tempo reset lamps, two LINK players sharing one address |
+| [XDJ-AZ](studies/FLX2-XDJ-AZ-T10.md) | Four software channels, jog, tempo and mixer messages, OneLibrary readiness |
+
+Prolink’s USB computer source requires the RX3. Tests reject announcements from the three standalone players, XZ and AZ on that path.
+
 ## Reproduce the checks
 
 From the repository root, run these commands on a configured development machine.
 
 ```sh
-cargo test --locked --manifest-path app/Cargo.toml --bin recordbox -- xdj usb_readiness pro_link_follow
+cargo test --locked --manifest-path app/Cargo.toml --bin recordbox -- xdj rx3 xz_ beat_jump_replay usb_readiness pro_link_follow
 python3 -m unittest discover -s packaging -p test_controller_library.py
 mkdir -p target
 rustc --edition=2021 --test tools/pro-dj-link/replay.rs -o target/xdj-replay-tests
