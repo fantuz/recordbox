@@ -81,6 +81,15 @@ fn snapshot(src_dir: &Path, dest_dir: &Path) -> Result<tempfile::TempDir> {
     Err(anyhow!("rekordbox kept changing its library while it was being copied; try again in a moment"))
 }
 
+/// Read only the private copy. Plain SQLite has a fixed signature where
+/// SQLCipher stores the database salt.
+fn snapshot_cipher_salt(copy: &Path) -> Result<Option<[u8; 16]>> {
+    use std::io::Read;
+    let mut header = [0; 16];
+    std::fs::File::open(copy)?.read_exact(&mut header).context("Reading the desktop database snapshot header")?;
+    Ok((&header != b"SQLite format 3\0").then_some(header))
+}
+
 /// Open a snapshot copy made by [`snapshot`]. The connection is read-only, but SQLite still
 /// needs to read the copied WAL, so the copy (never the original) must be in a writable folder.
 #[cfg(test)]
@@ -293,6 +302,13 @@ mod snapshot_tests {
             assert!(!before.1.is_empty());
             let source = discovery::manual(db_dir.join("master.db"))?;
             let mapping = media::MediaMapping::new(r"C:\Users\Other\Dropbox\Music", music.clone())?;
+            let report = audit::inspect(&source.dir, Some(&mapping))?;
+            let engine = if encrypted { "SQLCipher" } else { "SQLite" };
+            assert!(report.health.iter().any(|line| line.contains(&format!("Read-only {engine} snapshot"))));
+            let cloud = &report.groups["Cloud or service"];
+            assert_eq!(cloud.len(), 1);
+            assert!(cloud[0].contains(&format!("→ {}", song.display())));
+            assert_eq!(bytes()?, before);
             let lib = load_selected(&source, &dir.join("snapshots"), Some(&mapping))?;
             assert_eq!((lib.tracks.len(), lib.not_local, lib.remapped), (1, 1, 1));
             assert_eq!(lib.missing_examples, ["/Music/Sets/Offline.wav"]);
@@ -1258,7 +1274,6 @@ fn read_source(
     src: &Path, share: &Path, dest_dir: &Path, mapping: Option<&media::MediaMapping>,
     local: Option<&Path>, collect_timings: bool,
 ) -> Result<RbLibrary> {
-    use std::io::Read;
     let whole_read = Instant::now();
     anyhow::ensure!(!writeback::pending(src)?, "Recover the interrupted native write before importing this library");
     let mut timings = collect_timings.then(SnapshotTimings::default);
@@ -1268,9 +1283,8 @@ fn read_source(
         t.copy = started.elapsed();
     }
     let copy = db.path().join("master.db");
-    let mut header = [0; 16];
-    std::fs::File::open(&copy)?.read_exact(&mut header).context("Reading the desktop database snapshot header")?;
-    let encrypted = &header != b"SQLite format 3\0";
+    let cipher_salt = snapshot_cipher_salt(&copy)?;
+    let encrypted = cipher_salt.is_some();
     // Explicit pilot only. Keep existing memory use and settings unchanged by
     // default; the bounded cache applies only during full snapshot validation.
     let extra_validation_cache =
@@ -1283,7 +1297,7 @@ fn read_source(
     }
     library.import_source = Some(ImportSource {
         database: src.join("master.db").canonicalize()?,
-        cipher_salt: encrypted.then_some(header),
+        cipher_salt,
     });
     anyhow::ensure!(!writeback::pending(src)?, "Native recovery became pending during import; try again after recovery");
     if encrypted && share == src.join("share") {

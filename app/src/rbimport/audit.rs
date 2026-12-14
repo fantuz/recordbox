@@ -39,7 +39,7 @@ impl Evidence {
                 "NULL"
             };
             let active = if st.column_index("rb_local_deleted").is_ok() {
-                "WHERE rb_local_deleted=0"
+                "WHERE rb_local_deleted=0 OR rb_local_deleted IS NULL"
             } else {
                 ""
             };
@@ -91,7 +91,7 @@ struct Track {
     original: String,
     bytes: u64,
     cloud: bool,
-    sampler: bool,
+    sampler_capture: bool,
     device: String,
     master: String,
     twin: bool,
@@ -154,8 +154,10 @@ fn tracks(c: &Connection) -> Result<Vec<Track>> {
             "NULL"
         }
     });
+    // Match the inbound reader's treatment of an unset deletion flag.
+    // These rows are for display only and grant no write-back eligibility.
     let sql = format!(
-        "SELECT ID, FolderPath, {} FROM djmdContent WHERE rb_local_deleted=0",
+        "SELECT ID, FolderPath, {} FROM djmdContent WHERE rb_local_deleted=0 OR rb_local_deleted IS NULL",
         optional.join(", ")
     );
     let mut stmt = c.prepare(&sql)?;
@@ -163,18 +165,20 @@ fn tracks(c: &Connection) -> Result<Vec<Track>> {
         .query_map([], |row| {
             let text = |i: usize| row.get::<_, Value>(i).map(super::text);
             let path = text(1)?;
+            let original = text(2)?;
             let cloud = path.starts_with("/contents_")
                 || !matches!(text(4)?.as_str(), "" | "0")
-                || !matches!(text(5)?.as_str(), "" | "0");
+                || !matches!(text(5)?.as_str(), "" | "0")
+                || (!original.is_empty() && media::corroborates(&path, &original));
             Ok(Track {
                 id: text(0)?,
                 path,
-                original: text(2)?,
+                original,
                 bytes: text(3)?.parse().unwrap_or(0),
                 cloud,
                 device: text(6)?,
                 master: text(7)?,
-                sampler: text(8)? == "64",
+                sampler_capture: text(8)? == "64",
                 twin: false,
             })
         })?
@@ -225,8 +229,13 @@ fn location(
     evidence: &Evidence,
     mapping: Option<&MediaMapping>,
 ) -> (&'static str, Option<String>) {
+    let mapped = || {
+        mapping?
+            .candidate(&track.path, Some(&track.original), track.bytes)
+            .map(|p| p.display().to_string())
+    };
     if track.cloud {
-        return ("Cloud or service", None);
+        return ("Cloud or service", mapped());
     }
     if track.path.starts_with("/Contents/Loopmasters/") {
         return ("Bundled content", None);
@@ -241,8 +250,8 @@ fn location(
     if matches!(exact, Some(Some(ref meta)) if meta.is_file()) {
         return ("Present here", None);
     }
-    if let Some(p) = mapping.and_then(|m| m.translate(&track.path, track.bytes)) {
-        return ("Relocation candidate", Some(p.display().to_string()));
+    if let Some(candidate) = mapped() {
+        return ("Relocation candidate", Some(candidate));
     }
     if track.other_device(evidence) || track.foreign(evidence) {
         return ("Other device or database", None);
@@ -298,7 +307,8 @@ pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<R
     let root = tempfile::tempdir()?;
     let snapshot = super::snapshot(source, root.path())?;
     let file = snapshot.path().join("master.db");
-    let c = super::open_checked_snapshot(&file, true, false, None)?;
+    let encrypted = super::snapshot_cipher_salt(&file)?.is_some();
+    let c = super::open_checked_snapshot(&file, encrypted, false, None)?;
     let start = Instant::now();
     let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     ensure!(check == "ok", "The snapshot failed quick_check.");
@@ -314,13 +324,23 @@ pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<R
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "unknown".into())
     };
+    let engine = if encrypted { "SQLCipher" } else { "SQLite" };
+    let settings = if encrypted {
+        format!(
+            "Cipher page size {} · KDF {} · iterations {} · HMAC {}",
+            setting("PRAGMA cipher_page_size"),
+            setting("PRAGMA cipher_kdf_algorithm"),
+            setting("PRAGMA kdf_iter"),
+            setting("PRAGMA cipher_hmac_algorithm")
+        )
+    } else {
+        format!("Unencrypted SQLite · Page size {page}")
+    };
     let mut report = Report {
         health: vec![
             format!("master.db · {size} bytes · Free pages in snapshot {free} ({} bytes)", free.saturating_mul(page)),
-            format!("Read-only SQLCipher snapshot · integrity check passed · quick_check passed in {elapsed} ms"),
-            format!("Cipher page size {} · KDF {} · iterations {} · HMAC {}",
-                setting("PRAGMA cipher_page_size"), setting("PRAGMA cipher_kdf_algorithm"),
-                setting("PRAGMA kdf_iter"), setting("PRAGMA cipher_hmac_algorithm")),
+            format!("Read-only {engine} snapshot · integrity check passed · quick_check passed in {elapsed} ms"),
+            settings,
             statistics(&c)?,
         ],
         sync: Evidence::read(&c),
@@ -328,7 +348,7 @@ pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<R
     };
     let sampler_ids = super::rows(
         &c,
-        "SELECT ContentID FROM djmdSongSampler WHERE rb_local_deleted=0",
+        "SELECT ContentID FROM djmdSongSampler WHERE rb_local_deleted=0 OR rb_local_deleted IS NULL",
     )
     .or_else(|_| super::rows(&c, "SELECT ContentID FROM djmdSongSampler"))
     .unwrap_or_default()
@@ -347,8 +367,11 @@ pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<R
         if let Some(target) = candidate {
             line.push_str(&format!(" → {target}"));
         }
-        if t.sampler || sampler_ids.contains(&t.id) {
-            line.push_str(" · Sampler");
+        if t.sampler_capture {
+            line.push_str(" · Sampler capture");
+        }
+        if sampler_ids.contains(&t.id) {
+            line.push_str(" · Sampler slot reference");
         }
         if t.twin {
             line.push_str(" · Cloud/local twin");
@@ -408,13 +431,15 @@ mod tests {
             ALTER TABLE djmdContent ADD COLUMN MasterDBID;
             CREATE TABLE djmdProperty(DBID,DeviceID);
             INSERT INTO djmdProperty VALUES (1,101);
+            CREATE TABLE djmdDevice(ID,Name,rb_local_deleted);
+            INSERT INTO djmdDevice VALUES (101,'Local',0),(102,'Other',NULL),(103,'Removed',1);
             CREATE TABLE djmdSongSampler(ContentID,rb_local_deleted);
-            INSERT INTO djmdSongSampler VALUES (1,0);
+            INSERT INTO djmdSongSampler VALUES (1,NULL),(3,1),(4,0);
             PRAGMA wal_checkpoint(TRUNCATE);
         ",
         )?;
         let insert = "INSERT INTO djmdContent(ID, FolderPath, OrgFolderPath, FileSize, ServiceID, DeviceID, MasterDBID, rb_local_deleted)
-            VALUES (1,?1,NULL,4,0,101,1,0), (2,'/album/song.wav',?1,4,2,102,2,0),
+            VALUES (1,?1,NULL,4,0,101,1,NULL), (2,'/album/song.wav',?1,4,2,102,2,0),
             (3,?2,NULL,4,0,101,1,0), (4,'D:/old/song.wav',NULL,4,0,101,1,0),
             (5,'D:/old/song.wav',NULL,42,0,102,2,0), (6,'/contents_1/path.wav',NULL,4,NULL,101,1,0),
             (7,?1,NULL,4,0,101,1,1), (8,'/Contents/Loopmasters/Demo.wav',NULL,4,0,101,1,0)";
@@ -425,6 +450,7 @@ mod tests {
                 missing.to_string_lossy().as_ref(),
             ],
         )?;
+        db.execute("UPDATE djmdContent SET FileType=64 WHERE ID IN (3,4)", [])?;
         let files = || {
             ["master.db", "master.db-wal", "master.db-shm"]
                 .map(|name| std::fs::read(source.join(name)).unwrap())
@@ -436,7 +462,17 @@ mod tests {
         assert_eq!(report.groups.values().map(Vec::len).sum::<usize>(), 7);
         assert_eq!(report.groups["Cloud or service"].len(), 2);
         assert_eq!(report.cloud_twins, 1);
-        assert!(report.groups["Present here"][0].contains("Sampler"));
+        assert_eq!(report.sync.devices, ["Local (101)", "Other (102)"]);
+        let present = &report.groups["Present here"][0];
+        assert!(present.contains("Sampler slot reference"));
+        assert!(!present.contains("Sampler capture"));
+        let missing = &report.groups["Missing here"][0];
+        assert!(missing.contains("Sampler capture"));
+        assert!(!missing.contains("Sampler slot reference"));
+        let relocated = &report.groups["Relocation candidate"][0];
+        assert!(
+            relocated.contains("Sampler capture") && relocated.contains("Sampler slot reference")
+        );
         assert!(report.groups["Relocation candidate"][0].starts_with("#4 "));
         assert!(report.groups["Missing here"][0].starts_with("#3 "));
         assert!(report.groups["Other device or database"][0].starts_with("#5 "));
