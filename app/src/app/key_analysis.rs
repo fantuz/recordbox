@@ -40,6 +40,14 @@ impl Request {
 }
 
 impl App {
+    /// A drum-free key batch runs outside the ordinary analysis pool. It still
+    /// shares the Stop Analyzing token and belongs in the same progress display.
+    pub(crate) fn analysis_progress(&self) -> Option<(usize, usize)> {
+        let (keys, finished) = self.key_job.as_ref().map_or((0, 0), |(_, total, done)| (*total, *done));
+        let total = self.analysis_total + keys;
+        (total > 0).then_some((self.analysis_done + finished, total))
+    }
+
     pub fn analyze_key_tracks(&mut self, ids: &[i64]) {
         let stems = self.key_job.is_none() && !manual_stems()
             && crate::stems::CATALOG.iter().any(crate::stems::model_ready) && self.stem.gpu_available();
@@ -296,7 +304,9 @@ mod tests {
             let (tx, rx) = crossbeam_channel::bounded(1);
             tx.send((id, 6))?;
             app.key_job = Some((rx, 1, 0));
+            assert_eq!(app.analysis_progress(), Some((0, 1)));
             app.poll_key_job();
+            assert_eq!(app.analysis_progress(), None);
             assert!(app.key_requested.is_empty());
             assert_eq!(app.db.track(id).unwrap().key, initial.key);
             assert_eq!(app.track(id).unwrap().key, initial.key);

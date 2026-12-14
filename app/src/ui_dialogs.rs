@@ -1244,7 +1244,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
         kit::dialog(ctx, "Cue changes made on players").resizable(true).scroll([true, true]).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.label(format!("{} track(s) on {} have cues that were changed after the last export from recordbox.", pe.items.len(), pe.device));
-            ui.label(RichText::new("Importing replaces the track's hot cues and memory cues in recordbox with the ones on the device. The device is not changed.").size(11.0).color(DIM));
+            ui.label(RichText::new("Importing replaces hot cues A–H and memory cues. Hot cues I–P stay in recordbox unless the device supplies a replacement for that slot.").size(11.0).color(DIM));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for it in pe.items.iter_mut() {

@@ -190,11 +190,13 @@ fn rx3_xpad_respects_effect_limits_and_leaves_other_slots_and_latches_alone() {
             }
         }
         fx.set_kind(index, Pitch);
-        for (p, expected) in [(0.0, -50.0), (0.5, 0.0), (1.0, 100.0)] {
+        for (p, expected) in [(0.0, -50.0), (0.5, 0.0), (0.7, 40.0), (1.0, 100.0)] {
             xpad(&mut fx, Slider, p);
             assert_eq!(read(&fx).value, expected);
             assert!(!read(&fx).on);
         }
+        fx_beat(&mut fx, Some(0), -1);
+        assert_eq!(read(&fx).value, 50.0);
         fx.set_kind(index, Reverb);
         let initial = read(&fx);
         for action in [Slider, Beat] {
@@ -365,6 +367,9 @@ fn fx_selector_handles_crossfader_groups_and_external_inputs() {
 fn an_imported_rx3_bank_releases_even_when_the_new_address_has_no_mapping() {
     let csv = b"@file,1,XDJ-RX3\nHotCue,,Button,,9022,,,,,9022,,,,,\nPadFx1,,Button,,9024,,,,,,,,,,\nPAD1_PadFx1,,Pad,,9520,,,,,9520,,,,,\n";
     let imported = MidiMap::load(NAME, None, Some(csv)).unwrap();
+    let edited = MidiMap::load(NAME, Some(csv), Some(b"@file,1,XDJ-RX3\nSync,,Button,,9024,,,,,,,,,,\n")).unwrap();
+    assert_eq!(edited.rx3_layout, Some(crate::midi_map::Rx3Layout::Native));
+    assert!(rx3_controls::Transition::from_wire(&edited, [0x85, 0x48, 63], None).is_some());
     for code in [0x9022, 0x9520] {
         let out = &imported.outputs_at(code)[0];
         assert!((1..=126).contains(&imported.led_message(out, 127)[2]));

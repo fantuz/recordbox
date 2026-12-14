@@ -574,7 +574,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "lock_off" => (has_sel && !unlocked, false),
             "auto_on" => (true, app.prefs.auto_analysis),
             "auto_off" => (true, !app.prefs.auto_analysis),
-            "stop_analysis" => (app.analysis_total > app.analysis_done, false),
+            "stop_analysis" => (app.analysis_progress().is_some_and(|(done, total)| done < total), false),
             "load" => (one && !app.deck_options.disable_load, false),
             "relocate" | "show_finder" | "property" => (one, false),
             "delete_playlist" | "rename_playlist" => (node.is_some(), false),

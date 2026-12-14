@@ -453,9 +453,18 @@ pub(super) fn xpad(unit: &mut crate::ui_fx::FxUi, mode: Action, position: f32) {
         slot.time_ms = Some((min + (max - min) * p).round());
     } else {
         // Keep the midpoint at unison across the asymmetric pitch range.
-        slot.value = ((p - 0.5) * if p < 0.5 { 100.0 } else { 200.0 }).round();
+        let pitch = ((p - 0.5) * if p < 0.5 { 100.0 } else { 200.0 }).round();
+        // The panel and the next BEAT step use the table index, while the
+        // audio processor uses the unquantized slider percentage.
+        let nearest = beat_table(Kind::Pitch).0.iter().enumerate()
+            .min_by(|(_, a), (_, b)| (**a - pitch).abs().total_cmp(&(**b - pitch).abs()))
+            .map_or(0, |(i, _)| i);
+        unit.set_index(if single { 3 } else { 0 }, nearest);
         if single {
-            slot.knob[0] = 0.5;
+            unit.params.one.knob[0] = 0.5;
+            unit.params.one.value = pitch;
+        } else {
+            unit.params.slots[0].value = pitch;
         }
     }
 }

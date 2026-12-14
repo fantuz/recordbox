@@ -384,6 +384,9 @@ impl MidiMap {
                 m.add_row(r, false, false);
             }
             m.numark = crate::midi::numark::install(&mut m, base);
+            if m.rx3 {
+                m.rx3_layout = m.detect_rx3_layout();
+            }
         }
         if let Some(b) = user {
             let u = CsvFile::parse(b).map_err(|_| ())?;
@@ -393,23 +396,27 @@ impl MidiMap {
             for r in u.rows() {
                 m.add_row(r, true, true);
             }
-        }
-        if m.rx3 {
-            // Inspect all deck layers once. A saved override on one deck must not
-            // break alternate SHIFT releases for every other physical pad.
-            m.rx3_layout = (0..4u16).find_map(|n| {
-                let code = 0x9000 + (n << 8);
-                let name = |key| m.input_at(code + key).map(|e| e.name.as_str());
-                match name(0x24u16) {
-                    Some("RX3SlipLoopMode") => Some(Rx3Layout::Bundled),
-                    Some("PadFx1") if name(0x22) == Some("HotCue") => Some(Rx3Layout::Native),
-                    _ if name(0x22) == Some("RX3HotCueMode")
-                        && name(0x26) == Some("RX3GateCueMode") => Some(Rx3Layout::Bundled),
-                    _ => None,
-                }
-            });
+            if m.rx3 {
+                // A full user map may change banks. A learned override can erase
+                // the last switch identifying the original physical layout.
+                m.rx3_layout = m.detect_rx3_layout().or(m.rx3_layout);
+            }
         }
         Ok(m)
+    }
+
+    fn detect_rx3_layout(&self) -> Option<Rx3Layout> {
+        (0..4u16).find_map(|n| {
+            let code = 0x9000 + (n << 8);
+            let name = |key| self.input_at(code + key).map(|e| e.name.as_str());
+            match name(0x24u16) {
+                Some("RX3SlipLoopMode") => Some(Rx3Layout::Bundled),
+                Some("PadFx1") if name(0x22) == Some("HotCue") => Some(Rx3Layout::Native),
+                _ if name(0x22) == Some("RX3HotCueMode")
+                    && name(0x26) == Some("RX3GateCueMode") => Some(Rx3Layout::Bundled),
+                _ => None,
+            }
+        })
     }
 
     /// Put a row's codes in the tables. `overlay`: a code already there is replaced (the

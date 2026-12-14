@@ -794,7 +794,7 @@ pub fn track_menu(app: &mut App, ui: &mut Ui, sel: &[i64]) {
         ui.close_menu();
     }
     crate::ui_stem_export::track_menu(app, ui, sel);
-    if app.analysis_total > 0 && ui.button("Stop Analyzing").clicked() {
+    if app.analysis_progress().is_some() && ui.button("Stop Analyzing").clicked() {
         app.pool.stop();
         ui.close_menu();
     }

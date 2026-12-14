@@ -4464,7 +4464,7 @@ impl App {
             let attempt = if matches!(&pending.result, Some(Ok(_))) && pending.expired(now) {
                 Err(anyhow::anyhow!("the library stayed busy past the save deadline. Retry analysis."))
             } else {
-                self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), true)
+                self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), analysis_save::Origin::Queued)
             };
             let save_error = match attempt {
                 Err(error) if pending.result.is_some() && analysis_save::is_busy(&error)
@@ -4509,7 +4509,7 @@ impl App {
     }
 
     pub(crate) fn suppress_pending_analysis_hot_slot(&mut self, track: i64, slot: i32) {
-        if (0..8).contains(&slot) && self.track(track).is_some_and(|t| t.analyzed == 3) {
+        if (0..crate::cue_tools::SLOTS).contains(&slot) && self.track(track).is_some_and(|t| t.analyzed == 3) {
             self.cleared_analysis_hot_slots.entry(track).or_default().insert(slot);
         }
     }
@@ -4559,7 +4559,11 @@ impl App {
     }
 
     pub fn apply_analysis(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) {
-        if let Err(error) = self.apply_analysis_checked(id, &mut Some(result.map(PreparedAnalysis::new)), None, false) {
+        self.apply_analysis_from(id, result, analysis_save::Origin::Direct);
+    }
+
+    fn apply_analysis_from(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>, origin: analysis_save::Origin) {
+        if let Err(error) = self.apply_analysis_checked(id, &mut Some(result.map(PreparedAnalysis::new)), None, origin) {
             let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
             self.toast_err(format!("Could not save analysis for {title}: {error}"));
         }
@@ -4570,7 +4574,7 @@ impl App {
         id: i64,
         result: &mut Option<Result<PreparedAnalysis, String>>,
         timing: Option<&mut crate::frame_stats::AnalysisSaves>,
-        queued: bool,
+        origin: analysis_save::Origin,
     ) -> anyhow::Result<()> {
         struct DisplayAnalysis {
             wave: Waveform,
@@ -4580,6 +4584,8 @@ impl App {
             cues: Option<Vec<Cue>>,
         }
 
+        let queued = matches!(origin, analysis_save::Origin::Queued);
+        let usb = matches!(origin, analysis_save::Origin::Usb(_));
         if queued && self.key_requested.get(&id).is_some_and(|request| !request.stems) {
             if let Some(Ok(PreparedAnalysis { data: AnalysisData::Key(key), .. })) = result.as_ref() {
                 // A busy writer leaves the request and result intact for the usual bounded retry.
@@ -4603,10 +4609,16 @@ impl App {
         let mut commit_started = None;
         // Until the write reservation succeeds, leave the outcome and its UI
         // state untouched. Every retry sees the latest grid/cue/lock choices.
-        let busy = queued.then(|| analysis_save::ScopedBusy::new(&self.db.conn)).transpose()?;
-        let admitted = if queued {
+        let busy = (queued || usb).then(|| analysis_save::ScopedBusy::new(&self.db.conn)).transpose()?;
+        let admitted = if queued || usb {
             match rusqlite::Transaction::new_unchecked(&self.db.conn, rusqlite::TransactionBehavior::Immediate) {
-                Ok(tx) => Some(tx),
+                Ok(tx) => {
+                    if usb {
+                        let Some(track) = self.track(id) else { return Ok(()) };
+                        if !analysis_save::usb_target_current(&tx, track)? { return Ok(()); }
+                    }
+                    Some(tx)
+                }
                 Err(error) => {
                     if let (Some(timing), Some(started)) = (timing, save_started) {
                         timing.record(started.elapsed(), None);
@@ -4670,12 +4682,11 @@ impl App {
             // A stored waveform indicates previous analysis. An import may supply only a grid.
             let first_analysis = !self.db.has_wave(id)?;
             let keep_locked_analysis = t.grid_locked && !first_analysis;
-            let stamp = if keep_locked_analysis {
-                None
-            } else if queued {
-                prepared.source_stamp()
-            } else {
-                std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata))
+            let stamp = match origin {
+                _ if keep_locked_analysis => None,
+                analysis_save::Origin::Queued => prepared.source_stamp(),
+                analysis_save::Origin::Usb(stamp) => Some(stamp),
+                analysis_save::Origin::Direct => std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata)),
             };
             let AnalysisData::Track { result: res, preview } = prepared.data else {
                 anyhow::bail!("Unexpected key-only result for a full analysis job");
@@ -4709,9 +4720,13 @@ impl App {
             t.sample_rate = res.sample_rate;
             t.raw_samples = res.raw_samples;
             t.gain_db = res.gain_db;
-            // A key set by the user or imported from a library normally survives analysis.
-            if (0..24).contains(&res.key) && !t.grid_locked && !t.key_manual &&
-                (t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)) {
+            // USB preparation only fills an empty key. A tag may have arrived since export began.
+            let replace_key = if usb {
+                t.key < 0 && t.key_text.trim().is_empty()
+            } else {
+                t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)
+            };
+            if (0..24).contains(&res.key) && !t.grid_locked && !t.key_manual && replace_key {
                 t.set_key(res.key);
             }
             let new_grid = if keep_grid {
@@ -5406,7 +5421,7 @@ impl App {
     }
 
     pub(crate) fn edit_hot_cue(&mut self, slot: i32, replacement: Option<&Cue>) {
-        if !(0..8).contains(&slot) { return; }
+        if !(0..crate::cue_tools::SLOTS).contains(&slot) { return; }
         let Some(track) = self.deck.track else { return };
         let (before, after) = match self.db.edit_hot_cue(track, slot, replacement) {
             Ok(cues) => cues,
@@ -6193,11 +6208,17 @@ impl App {
             }
             // Cues are replaced, so only the exact local file Recordbox exported counts as a match.
             let Some(track) = (!edit.source.is_empty()).then(|| self.db.track_by_path(&edit.source)).flatten() else { continue };
-            let local = crate::export::anlz::local_cue_fingerprint(&self.db.cues(track).unwrap_or_default());
+            let Ok(cues) = self.db.cues(track) else { continue };
+            let local = crate::export::anlz::local_cue_fingerprint(&cues);
             if local == edit.now {
                 continue;
             }
-            let conflict = local != edit.exported;
+            // The export fingerprint covers A–H. An explicit I–P replacement has no
+            // baseline for comparison, so ask before overwriting a local slot.
+            let conflict = local != edit.exported || edit.cues.iter().any(|incoming| {
+                incoming.kind == CueKind::Hot && (8..crate::cue_tools::SLOTS).contains(&incoming.slot)
+                    && cues.iter().any(|old| old.kind == CueKind::Hot && old.slot == incoming.slot)
+            });
             items.push(PlayerEditItem { track, edit, conflict, pick: !conflict });
         }
         if items.is_empty() {
@@ -6210,29 +6231,53 @@ impl App {
         true
     }
 
-    /// Replace the chosen tracks' cues with the ones on the drive.
+    /// Classic USB exports omit I–P. Keep those rows unless the player supplied
+    /// the corresponding slot explicitly. An absent A–H or memory cue is a deletion.
+    fn apply_player_cues(&mut self, track: i64, incoming: &[Cue]) -> anyhow::Result<()> {
+        let tx = self.db.conn.unchecked_transaction()?;
+        let mut cleared = Vec::new();
+        for old in self.db.cues(track)? {
+            if old.kind == CueKind::Hot && !incoming.iter().any(|c| c.kind == CueKind::Hot && c.slot == old.slot) {
+                if (8..crate::cue_tools::SLOTS).contains(&old.slot) {
+                    continue;
+                }
+                cleared.push(old.slot);
+            }
+            self.db.delete_cue(old.id)?;
+        }
+        for cue in incoming {
+            self.db.save_cue(&Cue { id: 0, track_id: track, ..cue.clone() })?;
+        }
+        let saved = self.db.cues(track)?;
+        tx.commit()?;
+        for slot in cleared {
+            self.suppress_pending_analysis_hot_slot(track, slot);
+        }
+        self.set_track_cues(track, saved);
+        Ok(())
+    }
+
+    /// Apply the chosen tracks' player edits.
     pub fn apply_player_edits(&mut self, pe: &PlayerEdits) {
         let root = std::path::Path::new(&pe.root);
         let mut record = crate::export::usb::read_cue_record(root);
         let mut n = 0;
         for it in pe.items.iter().filter(|i| i.pick) {
-            if self.db.replace_cues(it.track, &it.edit.cues).is_ok() {
+            if self.apply_player_cues(it.track, &it.edit.cues).is_ok() {
                 record.insert(it.edit.file_path.clone(), it.edit.now.clone());
                 n += 1;
             }
         }
-        if crate::export::usb::check_export_target(root).is_ok() {
+        // A newer record timestamp could hide a failed edit on the next scan.
+        let failed = pe.items.iter().filter(|i| i.pick).count() - n;
+        if failed == 0 && crate::export::usb::check_export_target(root).is_ok() {
             let _ = crate::export::usb::write_cue_record(root, &record);
         }
-        self.dismiss_player_edits(pe, false);
-        self.cue_counts = self.db.tracks_with_cues().unwrap_or_default();
-        self.hot_positions = self.db.hot_positions().unwrap_or_default();
-        if let Some(t) = self.deck.track {
-            if pe.items.iter().any(|i| i.pick && i.track == t) {
-                self.deck.cues = self.db.cues(t).unwrap_or_default();
-            }
-        }
+        self.dismiss_player_edits(pe, failed != 0);
         self.list_dirty = true;
+        if failed != 0 {
+            return self.toast_err(format!("Imported cue changes for {n} tracks from {}. Could not save {failed} tracks.", pe.device));
+        }
         self.toast(format!("Imported cue changes for {n} track{} from {}.", if n == 1 { "" } else { "s" }, pe.device));
     }
 
@@ -6543,12 +6588,14 @@ impl App {
         for (id, path, identity, r) in analyzed {
             // The library worker owns explicit grid and key requests. Ignore a late USB result
             // if the source was relinked, replaced or locked while the export was running.
-            if !self.key_requested.contains_key(&id)
-                && self.track(id).is_some_and(|t| t.analyzed != 3 && !t.grid_locked && !t.missing && t.path == path)
-                && identity.is_some() && crate::analysis::audio_identity(&path) == identity
-                && self.db.track(id).is_some_and(|t| !t.grid_locked && t.path == path)
+            if self.key_requested.contains_key(&id)
+                || !self.track(id).is_some_and(|t| t.analyzed != 3 && !t.grid_locked && !t.missing && t.path == path)
             {
-                self.apply_analysis(id, r);
+                continue;
+            }
+            let (Some((size, modified)), Ok(metadata)) = (identity, std::fs::metadata(&path)) else { continue };
+            if metadata.len() == size && metadata.modified().ok() == Some(modified) {
+                self.apply_analysis_from(id, r, analysis_save::Origin::Usb(media_stamp(&metadata)));
             }
         }
         if let Some(r) = report {

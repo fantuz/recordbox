@@ -203,6 +203,90 @@ fn hot_cue_can_be_cleared_recreated_and_reloaded_on_both_decks() -> Result<()> {
 }
 
 #[test]
+fn hot_p_edits_persist_without_changing_hot_h() -> Result<()> {
+    isolated(concat!(module_path!(), "::hot_p_edits_persist_without_changing_hot_h"), |dir| {
+        let mut app = open_app();
+        let track = add_track(&mut app, &dir.join("second-bank.wav"))?;
+        load(&mut app, 0, track);
+        load(&mut app, 1, track);
+        app.set_hot_cue_at(7, 1.0);
+        let first_bank = app.db.cues(track)?;
+        assert_eq!(first_bank.len(), 1);
+        assert_eq!(first_bank[0].slot, 7);
+        app.seek(3.0);
+        app.hot_cue_down(15);
+        let saved = app.db.cues(track)?;
+        let hot_p = saved.iter().find(|c| c.slot == 15).unwrap();
+        assert_eq!((hot_p.kind, hot_p.start), (CueKind::Hot, 3.0));
+        assert_track_cues(&app, track, &[first_bank[0].clone(), hot_p.clone()])?;
+
+        app.activate_deck(0);
+        app.set_hot(15, 4.0, Some(5.0));
+        let edited = app.db.cues(track)?;
+        let hot_loop = edited.iter().find(|c| c.slot == 15).unwrap();
+        assert_eq!((hot_loop.start, hot_loop.end), (4.0, Some(5.0)));
+        assert_track_cues(&app, track, &[first_bank[0].clone(), hot_loop.clone()])?;
+        app.delete_cue(hot_loop.id);
+        assert_track_cues(&app, track, &first_bank)?;
+        app.undo_edit();
+        assert_track_cues(&app, track, &edited)?;
+        app.redo_edit();
+        assert_track_cues(&app, track, &first_bank)?;
+        app.undo_edit();
+        let undo = app.undo_len();
+        for invalid in [-1, 16] {
+            app.set_hot_cue_at(invalid, 6.0);
+            app.clear_hot_cue(invalid);
+        }
+        assert_eq!(app.undo_len(), undo);
+        assert_track_cues(&app, track, &edited)?;
+        drop(app);
+
+        let mut reopened = open_app();
+        load(&mut reopened, 0, track);
+        load(&mut reopened, 1, track);
+        assert_track_cues(&reopened, track, &edited)
+    })
+}
+
+#[test]
+fn player_edits_preserve_omitted_second_bank_cues_on_both_decks() -> Result<()> {
+    isolated(concat!(module_path!(), "::player_edits_preserve_omitted_second_bank_cues_on_both_decks"), |dir| {
+        let mut app = open_app();
+        let track = add_track(&mut app, &dir.join("player-edits.wav"))?;
+        load(&mut app, 0, track);
+        load(&mut app, 1, track);
+        app.set_hot_cue_at(7, 1.0);
+        app.set_hot_cue_at(8, 2.0);
+        app.set_hot(15, 4.0, Some(5.0));
+        let original = app.db.cues(track)?;
+        let hot_i = original.iter().find(|c| c.slot == 8).unwrap().clone();
+        let hot_p = original.iter().find(|c| c.slot == 15).unwrap().clone();
+        let memory = Cue {
+            id: 0, track_id: track, kind: CueKind::Memory, slot: -1, start: 3.0,
+            end: None, color: 0, comment: "player cue".into(), active_loop: false,
+        };
+        app.track_mut(track).unwrap().analyzed = 3;
+        app.apply_player_cues(track, std::slice::from_ref(&memory))?;
+        assert_track_cues(&app, track, &[hot_i.clone(), hot_p.clone(), memory])?;
+        assert!(app.db.cues(track)?.iter().any(|c| c.id == hot_p.id && c.slot == 15));
+        assert_eq!(app.cleared_analysis_hot_slots[&track], std::collections::HashSet::from([7]));
+
+        // An explicit P replaces that slot only. An absent memory cue is removed.
+        let moved = Cue { id: 0, start: 6.0, end: Some(7.0), ..hot_p };
+        app.apply_player_cues(track, std::slice::from_ref(&moved))?;
+        let expected = [hot_i, moved];
+        assert_track_cues(&app, track, &expected)?;
+        app.db.conn.execute_batch(
+            "CREATE TEMP TRIGGER reject_player_insert BEFORE INSERT ON cues
+             BEGIN SELECT RAISE(ABORT, 'rejected player change'); END;",
+        )?;
+        assert!(app.apply_player_cues(track, &expected).is_err());
+        assert_track_cues(&app, track, &expected)
+    })
+}
+
+#[test]
 fn a_failed_hot_cue_write_preserves_the_saved_slot_both_decks_and_undo() -> Result<()> {
     isolated(
         concat!(
