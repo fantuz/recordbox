@@ -28,6 +28,7 @@ mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
 mod analysis_save;
+mod key_analysis;
 
 #[cfg(test)]
 #[test]
@@ -2034,8 +2035,8 @@ pub struct App {
     audio_panics_seen: u64,
     /// Folder scan for Relocate Missing Files: file names (folded) to paths.
     pub relocate_rx: Option<RelocationSearch>,
-    /// Tracks whose key was asked for with Analyze Key (their next result replaces the key).
-    pub key_requested: HashSet<i64>,
+    /// Explicit key-only jobs own a snapshot until their result is consumed.
+    key_requested: HashMap<i64, key_analysis::Request>,
     /// Unlocked grids explicitly requested for replacement by Analyze Track.
     pub grid_requested: HashMap<i64, Option<BeatGrid>>,
     /// Tracks whose vocal detection failed this session (not retried on every load).
@@ -2337,7 +2338,7 @@ impl App {
             edits_checked: HashSet::new(),
             key_job: None,
             vocal_failed: HashSet::new(),
-            key_requested: HashSet::new(),
+            key_requested: HashMap::new(),
             grid_requested: HashMap::new(),
             relocate_rx: None,
             audio_retry: None,
@@ -3488,91 +3489,6 @@ impl App {
         if worker.is_ok() { self.deck.vocal_rx = Some(rx); }
     }
 
-/// Track > Analyze Key. With a downloaded separation model and a GPU the key is found on the
-    /// mix without its drums (the drums stem subtracted), which agrees with rekordbox more
-    /// often; otherwise with the ordinary analysis.
-    pub fn analyze_key_tracks(&mut self, ids: &[i64]) {
-        let stems_ok = !manual_stems() && crate::stems::CATALOG.iter().any(crate::stems::model_ready) && self.stem.gpu_available();
-        // Locked tracks keep their key (Analysis Lock).
-        let ids: Vec<i64> = ids.iter().copied().filter(|id| self.track(*id).map(|t| !(t.grid_locked && t.analyzed == 1)).unwrap_or(false)).collect();
-        let ids = &ids[..];
-        if !stems_ok || self.key_job.is_some() {
-            // Ordinary analysis with key detection on whatever the preference says; the key is
-            // replaced only when detection succeeds (the old one stays otherwise).
-            // Only tracks actually submitted get the request (missing or already queued ones
-            // would otherwise carry it to some later, unrelated analysis).
-            let submitted = self.analyze_forcing_key(ids);
-            self.key_requested.extend(submitted);
-            return;
-        }
-        let jobs: Vec<(i64, String)> = ids.iter().filter_map(|id| self.track(*id).filter(|t| !t.missing).map(|t| (t.id, t.path.clone()))).collect();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let ctx = self.ctx.clone();
-        let n = jobs.len();
-        let worker = std::thread::Builder::new().name("rb-stem-key-analysis".into()).spawn(move || {
-            lower_background_priority();
-            let _ = guard_stem_work("Key analysis", || {
-                for (id, path) in jobs {
-                    let key = (|| {
-                        let d = crate::audio::decode_file(&path).ok()?;
-                        let mono = crate::stems::mono_44k(&d.samples, d.sr);
-                        if !crate::stems::gpu_active() { return Some(crate::key::detect_key(&mono, 44100.0)); }
-                        let drums = match crate::stems::separate_one(0, &d.samples, d.sr, &mut |_| true) {
-                            Ok(drums) => drums,
-                            Err(_) if crate::stems::backend_hold().is_some() => return Some(crate::key::detect_key(&mono, 44100.0)),
-                            Err(_) => return None,
-                        };
-                        let harm: Vec<f32> = mono.iter().zip(&drums).map(|(m, dr)| m - dr).collect();
-                        Some(crate::key::detect_key(&harm, 44100.0))
-                    })()
-                    .unwrap_or(-1);
-                    if tx.send((id, key)).is_err() {
-                        break;
-                    }
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                }
-                Ok(())
-            });
-            drop(tx);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
-        if let Err(e) = worker { return self.toast_err(format!("Cannot start key analysis: {e}")); }
-        self.key_job = Some((rx, n, 0));
-        self.toast(format!("Analyzing the key of {n} track(s) with the stem model (about a minute each)…"));
-    }
-
-    pub fn poll_key_job(&mut self) {
-        let Some((rx, n, done)) = &mut self.key_job else { return };
-        let mut results = vec![];
-        let disconnected = loop {
-            match rx.try_recv() {
-                Ok(r) => { results.push(r); *done += 1; }
-                Err(crossbeam_channel::TryRecvError::Empty) => break false,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => break true,
-            }
-        };
-        let completed = *done;
-        let total = *n;
-        for (id, key) in results {
-            if key >= 0 && self.track(id).map(|t| t.key != key || t.key_manual).unwrap_or(false) {
-                if let Some(t) = self.track_mut(id) {
-                    t.set_key(key);
-                    t.key_manual = false;
-                }
-                self.save_track(id);
-            }
-        }
-        if completed >= total || disconnected {
-            self.key_job = None;
-            self.list_dirty = true;
-            if completed < total {
-                self.toast_err(format!("Key analysis stopped after {completed} of {total} tracks. Completed results were kept."));
-            } else {
-                self.toast(format!("Key analysis finished for {total} track(s)."));
-            }
-        }
-    }
-
     /// On real loss pause the whole set and reconnect only to the configured route.
     /// Format invalidations also reopen that route, preserving transport if available.
     pub fn poll_audio_device(&mut self) {
@@ -4454,13 +4370,6 @@ impl App {
     }
 
     // ------------------------------------------------------------------ analysis
-    /// Re-analyse with key detection on, whatever Preferences > Analysis says.
-    pub fn analyze_forcing_key(&mut self, ids: &[i64]) -> Vec<i64> {
-        let mut s = self.analysis_settings();
-        s.do_key = true;
-        self.analyze_with(ids, true, s)
-    }
-
     pub fn analyze(&mut self, ids: &[i64], force: bool) {
         let s = self.analysis_settings();
         self.analyze_with(ids, force, s);
@@ -4479,6 +4388,7 @@ impl App {
         let mut submitted = vec![];
         let mut n = 0;
         for id in ids {
+            if self.key_requested.contains_key(id) { continue; }
             let Some(t) = self.track_mut(*id) else { continue };
             // Analysis Lock: a locked track is never re-analysed (its grid, key, waveform and
             // gain stay as they are), even by "Re-analyze".
@@ -4487,7 +4397,7 @@ impl App {
             }
             let previous = t.analyzed;
             let job = AnalysisJob {
-                track_id: *id, path: t.path.clone(), duration: t.duration, sample_rate: t.sample_rate, settings: s.clone(),
+                track_id: *id, path: t.path.clone(), duration: t.duration, sample_rate: t.sample_rate, settings: s.clone(), key_only: None,
             };
             t.analyzed = 3;
             self.analysis_previous_status.insert(*id, previous);
@@ -4513,6 +4423,7 @@ impl App {
         self.cleared_analysis_hot_slots.clear();
         self.grid_requested.clear();
         self.key_requested.clear();
+        self.key_job = None;
         self.analysis_failures = None;
         self.analysis_total = 0;
         self.analysis_done = 0;
@@ -4669,6 +4580,15 @@ impl App {
             cues: Option<Vec<Cue>>,
         }
 
+        if queued && self.key_requested.get(&id).is_some_and(|request| !request.stems) {
+            if let Some(Ok(PreparedAnalysis { data: AnalysisData::Key(key), .. })) = result.as_ref() {
+                // A busy writer leaves the request and result intact for the usual bounded retry.
+                self.save_requested_key(id, *key)?;
+            }
+            self.key_requested.remove(&id);
+            return Ok(());
+        }
+
         if queued && (result.as_ref().is_some_and(|r| r.as_ref().is_err_and(|e| e == "stopped"))
             || !self.analysis_previous_status.contains_key(&id)
             || !self.track(id).is_some_and(|t| t.analyzed == 3)
@@ -4722,7 +4642,6 @@ impl App {
 
         let cleared_hot_slots = self.cleared_analysis_hot_slots.remove(&id).unwrap_or_default();
         let previous = self.analysis_previous_status.remove(&id);
-        let key_requested = self.key_requested.remove(&id);
         let requested_grid = self.grid_requested.remove(&id);
         let Some(mut t) = self.track(id).cloned() else { return Ok(()) };
         let was_queued = t.analyzed == 3;
@@ -4758,7 +4677,9 @@ impl App {
             } else {
                 std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata))
             };
-            let PreparedAnalysis { result: res, preview, .. } = prepared;
+            let AnalysisData::Track { result: res, preview } = prepared.data else {
+                anyhow::bail!("Unexpected key-only result for a full analysis job");
+            };
             save_started = save_started.or_else(|| measure_save.then(Instant::now));
             let tx = match admitted {
                 Some(tx) => tx,
@@ -4789,11 +4710,9 @@ impl App {
             t.raw_samples = res.raw_samples;
             t.gain_db = res.gain_db;
             // A key set by the user or imported from a library normally survives analysis.
-            if res.key >= 0 && (key_requested || (!t.key_manual && (t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)))) {
+            if (0..24).contains(&res.key) && !t.grid_locked && !t.key_manual &&
+                (t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)) {
                 t.set_key(res.key);
-                if key_requested {
-                    t.key_manual = false;
-                }
             }
             let new_grid = if keep_grid {
                 // A manually edited or imported collection BPM may differ from the first beat.
@@ -5028,16 +4947,23 @@ impl App {
         self.load_track_to(self.load_target, id);
     }
 
-    /// Load a track into the active deck.
-    pub fn load_track_here(&mut self, id: i64) {
+    /// Check the destination before importing a dropped sample and again before loading.
+    pub(crate) fn can_load_here(&mut self) -> bool {
         if self.deck_options.disable_load {
-            return self.toast_err("Deck loading is disabled for this session (--disable-load).");
+            self.toast_err("Deck loading is disabled for this session (--disable-load).");
+            return false;
         }
         // Eject/Load Lock (Performance): not while the deck plays, unless it stands at the end.
         if self.performance() && self.prefs.deck_load_lock && self.playing() && self.pos() < self.deck.duration - 0.05 {
             self.toast_err("Load Lock. Not available during playback.");
-            return;
+            return false;
         }
+        true
+    }
+
+    /// Load a track into the active deck.
+    pub fn load_track_here(&mut self, id: i64) {
+        if !self.can_load_here() { return; }
         let Some(t) = self.track(id).cloned() else { return };
         if t.missing {
             self.toast_err(format!("The file for \"{}\" cannot be found.", t.display_title()));
@@ -6609,15 +6535,19 @@ impl App {
         while let Ok(p) = job.rx.try_recv() {
             match p {
                 crate::export::usb::Progress::Step { done, total, text } => job.last = (done, total, text),
-                crate::export::usb::Progress::Analyzed(id, r) => analyzed.push((id, *r)),
+                crate::export::usb::Progress::Analyzed(id, path, identity, r) => analyzed.push((id, path, identity, *r)),
                 crate::export::usb::Progress::Report(r) => report = Some(r),
                 crate::export::usb::Progress::Finished(r) => finished = Some(r),
             }
         }
-        for (id, r) in analyzed {
-            // The library worker owns any explicit grid/key request for this track.
-            // An overlapping USB export uses its own analysis settings.
-            if self.track(id).is_some_and(|t| t.analyzed != 3) {
+        for (id, path, identity, r) in analyzed {
+            // The library worker owns explicit grid and key requests. Ignore a late USB result
+            // if the source was relinked, replaced or locked while the export was running.
+            if !self.key_requested.contains_key(&id)
+                && self.track(id).is_some_and(|t| t.analyzed != 3 && !t.grid_locked && !t.missing && t.path == path)
+                && identity.is_some() && crate::analysis::audio_identity(&path) == identity
+                && self.db.track(id).is_some_and(|t| !t.grid_locked && t.path == path)
+            {
                 self.apply_analysis(id, r);
             }
         }

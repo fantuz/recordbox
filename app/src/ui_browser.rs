@@ -3023,8 +3023,8 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
                     if let Some(m) = cached_preview_mesh(&mut c, key, stamp, at) {
                         return m;
                     }
-                    // Stored preview: 400 display-level columns of 4 bytes; resample to the cell width.
-                    let src: Vec<[u8; 4]> = pv.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+                    // Convert the peaks of each current column or reuse legacy display levels.
+                    let src = WavePreview::read(pv).map(WavePreview::display_columns).unwrap_or_default();
                     let len = src.len().max(1);
                     let cols: Vec<[u8; 4]> = (0..n)
                         .map(|i| {

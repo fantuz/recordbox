@@ -80,7 +80,7 @@ pub fn analyze_file(path: &str, s: &AnalysisSettings) -> Result<AnalysisResult> 
 }
 
 pub fn analyze_decoded(dec: &Decoded, s: &AnalysisSettings) -> AnalysisResult {
-    analyze_passes(dec, s, false, &|| false)
+    analyze_passes(dec, s, false, &|| false, None)
 }
 
 /// Room for per-job codec and DSP scratch independent of track duration.
@@ -144,13 +144,41 @@ impl std::error::Error for AnalysisMemoryLimit {}
 /// Library jobs can share their bounded Rayon pool. The USB worker runs the same
 /// whole-track analysis and cancellation checks with sequential DSP.
 pub(crate) fn analyze_file_bounded(path: &str, s: &AnalysisSettings, bytes: u64, parallel: bool, cancelled: impl Fn() -> bool + Sync) -> Result<AnalysisResult> {
+    analyze_file_bounded_with_grid(path, s, bytes, parallel, cancelled, None)
+}
+
+/// Retain subsecond precision when comparing a queued job with its source at completion.
+pub(crate) fn audio_identity(path: &str) -> Option<(u64, std::time::SystemTime)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
+pub(crate) fn valid_saved_grid(grid: &BeatGrid) -> bool {
+    !grid.is_empty()
+        // The key detector stores millisecond positions as u32. Reject an
+        // impossible timestamp before extrapolating backward from the first beat.
+        && grid.anchors.iter().all(|a| a.time.abs() * 1000.0 <= u32::MAX as f64
+            && (1.0..=1000.0).contains(&a.bpm) && (1..=4).contains(&a.beat))
+        && grid.anchors.windows(2).all(|p| p[0].time < p[1].time)
+}
+
+pub(crate) fn saved_timing(saved: Option<(&BeatGrid, f64)>) -> Option<(&BeatGrid, f64)> {
+    let (grid, bpm) = saved.filter(|(grid, _)| valid_saved_grid(grid))?;
+    Some((grid, if (1.0..=1000.0).contains(&bpm) { bpm } else { grid.first_bpm() }))
+}
+
+/// A saved grid supplies key timing only. The caller retains ownership of its grid.
+pub(crate) fn analyze_file_bounded_with_grid(
+    path: &str, s: &AnalysisSettings, bytes: u64, parallel: bool,
+    cancelled: impl Fn() -> bool + Sync, saved: Option<(&BeatGrid, f64)>,
+) -> Result<AnalysisResult> {
     anyhow::ensure!(!cancelled(), "stopped");
     if bytes <= ANALYSIS_BASE_BYTES {
         return Err(AnalysisMemoryLimit.into());
     }
     let dec = crate::audio::decode_for_analysis(path, bytes, &cancelled)?;
     anyhow::ensure!(!cancelled(), "stopped");
-    let result = analyze_passes(&dec, &s.within_model_budget(&dec, bytes), parallel, &cancelled);
+    let result = analyze_passes(&dec, &s.within_model_budget(&dec, bytes), parallel, &cancelled, saved_timing(saved));
     anyhow::ensure!(!cancelled(), "stopped");
     Ok(result)
 }
@@ -209,15 +237,42 @@ fn grid_from_mono(mono: &[f32], sr: f64, settings: &AnalysisSettings) -> (f64, O
     analyze_grid(&dec, mono, settings, &|| false)
 }
 
-fn analyze_passes(dec: &Decoded, s: &AnalysisSettings, parallel: bool, cancelled: &(dyn Fn() -> bool + Sync)) -> AnalysisResult {
+/// Analyze Key has no waveform, level, vocal or grid result to publish.
+pub(crate) fn analyze_key_bounded(
+    path: &str, settings: &AnalysisSettings, bytes: u64, cancelled: impl Fn() -> bool + Sync,
+    saved: Option<(&BeatGrid, f64)>,
+) -> Result<i32> {
+    anyhow::ensure!(!cancelled(), "stopped");
+    if bytes <= ANALYSIS_BASE_BYTES {
+        return Err(AnalysisMemoryLimit.into());
+    }
+    let dec = crate::audio::decode_for_analysis(path, bytes, &cancelled)?;
+    anyhow::ensure!(!cancelled(), "stopped");
+    let key = if let Some((grid, bpm)) = saved_timing(saved) {
+        crate::key::detect_key_stereo(&dec.samples, dec.sr, bpm, Some(grid))
+    } else {
+        // The temporary grid steers only the key detector's segment vote.
+        let mono = dec.mono();
+        let (bpm, grid) = analyze_grid(&dec, &mono, &settings.within_model_budget(&dec, bytes), &cancelled);
+        anyhow::ensure!(!cancelled(), "stopped");
+        crate::key::detect_key_stereo_with_mono(&dec.samples, Some(&mono), dec.sr, bpm, grid.as_ref())
+    };
+    anyhow::ensure!(!cancelled(), "stopped");
+    Ok(key)
+}
+
+fn analyze_passes(dec: &Decoded, s: &AnalysisSettings, parallel: bool, cancelled: &(dyn Fn() -> bool + Sync), saved: Option<(&BeatGrid, f64)>) -> AnalysisResult {
     let mono = dec.mono();
     let sr = dec.sr as f64;
     // Key detection uses the measured tempo/grid. The waveform and loudness passes
     // are independent and only borrow the decoded samples.
     let timing = || {
-        let (bpm, grid) = analyze_grid(dec, &mono, s, cancelled);
+        let (bpm, grid) = match saved {
+            Some((_, bpm)) => (bpm, None),
+            None => analyze_grid(dec, &mono, s, cancelled),
+        };
         let key = if s.do_key && !cancelled() {
-            crate::key::detect_key_stereo_with_mono(&dec.samples, Some(&mono), dec.sr, bpm, grid.as_ref())
+            crate::key::detect_key_stereo_with_mono(&dec.samples, Some(&mono), dec.sr, bpm, saved.map(|(g, _)| g).or(grid.as_ref()))
         } else { -1 };
         (bpm, grid, key)
     };

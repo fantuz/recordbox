@@ -18,8 +18,33 @@ pub struct AnalysisJob {
     pub track_id: i64,
     pub path: String,
     pub settings: AnalysisSettings,
+    pub(crate) key_only: Option<KeyTiming>,
     pub duration: f64,
     pub sample_rate: u32,
+}
+
+#[derive(Clone)]
+pub(crate) struct KeyTiming {
+    pub grid: Option<Arc<crate::model::BeatGrid>>,
+    pub bpm: f64,
+    pub submitted: std::time::SystemTime,
+    pub source: Arc<std::sync::OnceLock<(u64, std::time::SystemTime)>>,
+}
+
+impl KeyTiming {
+    /// Stat removable media on the worker. A retry with a larger memory
+    /// reservation must still use the same source as the first attempt.
+    pub(crate) fn begin(&self, path: &str) -> anyhow::Result<()> {
+        let stamp = crate::analysis::audio_identity(path)
+            .ok_or_else(|| anyhow::anyhow!("Cannot identify the source audio"))?;
+        anyhow::ensure!(stamp.1 <= self.submitted && *self.source.get_or_init(|| stamp) == stamp,
+            "The audio file changed after key analysis was queued");
+        Ok(())
+    }
+
+    pub(crate) fn saved(&self) -> Option<(&crate::model::BeatGrid, f64)> {
+        self.grid.as_deref().map(|g| (g, self.bpm))
+    }
 }
 
 impl AnalysisJob {
@@ -46,9 +71,13 @@ struct AnalysisQueue {
 
 pub(crate) type AnalysisOutcome = (i64, Result<PreparedAnalysis, String>);
 
+pub(crate) enum AnalysisData {
+    Track { result: AnalysisResult, preview: Vec<u8> },
+    Key(i32),
+}
+
 pub(crate) struct PreparedAnalysis {
-    pub(crate) result: AnalysisResult,
-    pub(crate) preview: Vec<u8>,
+    pub(crate) data: AnalysisData,
     source: Option<AnalysisSource>,
 }
 
@@ -64,7 +93,7 @@ impl PreparedAnalysis {
         // The catalog table expects the original eight linear level bytes per
         // column; Waveform::preview_bytes encodes a different display format.
         let preview = result.wave.columns(400).iter().flat_map(|col| col.iter().copied()).collect();
-        Self { result, preview, source: None }
+        Self { data: AnalysisData::Track { result, preview }, source: None }
     }
 
     pub(crate) fn was_stopped(&self) -> bool {
@@ -123,7 +152,15 @@ impl Batch {
     fn run(self: &Arc<Self>, mut job: AnalysisJob, bytes: u64, cancel: Arc<AtomicBool>, parallel: bool, save_generation: usize) {
         let stopped = || cancel.load(Ordering::Relaxed);
         let result = std::panic::catch_unwind(||
-            analyze_file_bounded(&job.path, &job.settings, bytes, parallel, stopped)
+            match &job.key_only {
+                Some(timing) => {
+                    anyhow::ensure!(!stopped(), "stopped");
+                    timing.begin(&job.path)?;
+                    crate::analysis::analyze_key_bounded(&job.path, &job.settings, bytes, stopped, timing.saved())
+                        .map(|key| PreparedAnalysis { data: AnalysisData::Key(key), source: None })
+                }
+                None => analyze_file_bounded(&job.path, &job.settings, bytes, parallel, stopped).map(PreparedAnalysis::new),
+            }
         ).unwrap_or_else(|_| Err(anyhow::anyhow!("track analysis panicked")));
 
         if result.as_ref().is_err_and(|e| e.is::<crate::analysis::AnalysisMemoryLimit>()) {
@@ -144,11 +181,8 @@ impl Batch {
         let outcome = if stopped() {
             Err("stopped".into())
         } else {
-            result.map(|result| {
-                // Build the 400-column preview on the analysis worker. The
-                // bounded results channel still limits completed payloads.
-                PreparedAnalysis::new(result).with_source(job.path, self.save_generation.clone(), save_generation)
-            }).map_err(|error| error.to_string())
+            result.map(|prepared| prepared.with_source(job.path, self.save_generation.clone(), save_generation))
+                .map_err(|error| error.to_string())
         };
         // Retain the reservation until the bounded UI channel accepts the result.
         // This also bounds completed waveforms when the UI isn't draining them.
@@ -338,7 +372,7 @@ impl AnalysisPool {
             self.batch = Arc::new(Batch {
                 workers: build_workers(count), results: self.batch.results.clone(),
                 pending: self.pending.clone(), save_generation: self.batch.save_generation.clone(), ctx: self.batch.ctx.clone(),
-                queue: Mutex::new(AnalysisQueue { playback_active: self.playback_active, ..Default::default() }),
+                queue: Mutex::new(AnalysisQueue { playback_active: self.playback_active, cancel: self.cancellation(), ..Default::default() }),
             });
         }
     }
@@ -362,6 +396,10 @@ impl AnalysisPool {
         self.results.try_recv().or_else(|error| {
             self.stopped.lock().pop_front().map(|id| (id, Err("stopped".into()))).ok_or(error)
         })
+    }
+
+    pub(crate) fn cancellation(&self) -> Arc<AtomicBool> {
+        self.batch.queue.lock().cancel.clone()
     }
 
     pub fn stop(&self) {
@@ -526,7 +564,7 @@ mod throughput_probe {
         let pool = super::AnalysisPool::new(eframe::egui::Context::default(), n);
         let jobs: Vec<_> = paths.iter().enumerate().map(|(i, path)| {
             let track = crate::importer::read_track(std::path::Path::new(path));
-            super::AnalysisJob { track_id: i as i64, path: track.path, settings: settings.clone(),
+            super::AnalysisJob { key_only: None, track_id: i as i64, path: track.path, settings: settings.clone(),
                 duration: track.duration, sample_rate: track.sample_rate }
         }).collect();
         let start = std::time::Instant::now();
@@ -570,7 +608,7 @@ mod analysis_pool_tests {
 
         pool.set_playback_active(true);
         for id in 1..=5 {
-            pool.submit_with_budget(AnalysisJob { track_id: id, path: "/missing/fixture.wav".into(),
+            pool.submit_with_budget(AnalysisJob { key_only: None, track_id: id, path: "/missing/fixture.wav".into(),
                 settings: Default::default(), duration: 1.0, sample_rate: 44100 }, || u64::MAX);
         }
         let counts = |pool: &AnalysisPool| {
@@ -604,7 +642,7 @@ mod analysis_pool_tests {
         let (release, wait_release) = crossbeam_channel::bounded(0);
         pool.batch.workers.spawn(move || { entered.send(()).unwrap(); wait_release.recv().unwrap(); });
         wait_entered.recv_timeout(Duration::from_secs(10)).unwrap();
-        let job = |track_id| AnalysisJob { track_id, path: "/missing/synthetic.wav".into(), settings: Default::default(), duration: 1.0, sample_rate: 44100 };
+        let job = |track_id| AnalysisJob { key_only: None, track_id, path: "/missing/synthetic.wav".into(), settings: Default::default(), duration: 1.0, sample_rate: 44100 };
         for id in 1..=3 { pool.submit(job(id)); }
         pool.stop();
         pool.submit(job(4));
@@ -632,7 +670,7 @@ mod analysis_pool_tests {
             pool.batch.workers.spawn(move || { entered.send(()).unwrap(); wait.recv().unwrap(); });
         }
         for _ in 0..3 { wait_entered.recv_timeout(Duration::from_secs(10)).unwrap(); }
-        let job = |id, duration| AnalysisJob { track_id: id, path: "/missing/fixture.wav".into(), duration,
+        let job = |id, duration| AnalysisJob { key_only: None, track_id: id, path: "/missing/fixture.wav".into(), duration,
             sample_rate: 44100, settings: Default::default() };
         let bytes = job(0, 60.0).reservation(u64::MAX);
         let budget = 2 * bytes;
@@ -655,7 +693,7 @@ mod analysis_pool_tests {
         let pool = AnalysisPool::new(egui::Context::default(), 1);
         let pending = pool.pending.clone();
         for id in 0..10 {
-            pool.submit_with_budget(AnalysisJob { track_id: id, path: "/missing/synthetic.wav".into(),
+            pool.submit_with_budget(AnalysisJob { key_only: None, track_id: id, path: "/missing/synthetic.wav".into(),
                 settings: Default::default(), duration: 1.0, sample_rate: 44100 }, || 0);
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -680,7 +718,7 @@ mod analysis_pool_tests {
         let path = dir.path().join("four_seconds.wav");
         let rate = 8000;
         crate::demo::write_wav(&path, rate, &vec![0.125; 4 * rate as usize * 2]).unwrap();
-        let job = |id| AnalysisJob { track_id: id, path: path.to_string_lossy().into_owned(),
+        let job = |id| AnalysisJob { key_only: None, track_id: id, path: path.to_string_lossy().into_owned(),
             duration: 0.1, sample_rate: rate,
             settings: AnalysisSettings { do_key: false, do_grid: false, ..Default::default() } };
         let pool = AnalysisPool::new(egui::Context::default(), 1);
@@ -688,12 +726,46 @@ mod analysis_pool_tests {
         assert!(job(1).reservation(budget) < budget);
         pool.submit_with_budget(job(1), || budget);
         let (id, result) = pool.results.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!((id, result.unwrap().result.raw_samples), (1, 32_000));
+        let AnalysisData::Track { result, .. } = result.unwrap().data else { panic!("expected a full track") };
+        assert_eq!((id, result.raw_samples), (1, 32_000));
         // A separate batch with less than four seconds of room must report a
         // failed whole track; no waveform, BPM or key is derived from a prefix.
         let pool = AnalysisPool::new(egui::Context::default(), 1);
         pool.submit_with_budget(job(2), || budget - 1);
         assert!(pool.results.recv_timeout(Duration::from_secs(10)).unwrap().1.err().unwrap().contains("analysis memory budget"));
+    }
+
+    #[test]
+    fn saved_grid_steers_key_passes_and_cannot_replace_library_timing() {
+        use crate::analysis::{analyze_file_bounded_with_grid, analyze_key_bounded, valid_saved_grid};
+        use crate::model::BeatGrid;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.wav");
+        let audio: Vec<f32> = (0..88_200).flat_map(|i| {
+            let v = (std::f32::consts::TAU * 330.0 * i as f32 / 44_100.0).sin() * 0.4;
+            [v, v]
+        }).collect();
+        crate::demo::write_wav(&path, 44_100, &audio).unwrap();
+        let path = path.to_str().unwrap();
+        let settings = AnalysisSettings::default();
+        let saved = BeatGrid::constant(0.125, 126.0, 3);
+        let timing = Some((&saved, 129.5));
+        let budget = crate::analysis::estimated_working_bytes(3.0, 44_100);
+        let key = analyze_key_bounded(path, &settings, budget, || false, timing).unwrap();
+        let full = analyze_file_bounded_with_grid(path, &settings, budget, false, || false, timing).unwrap();
+        assert!(full.grid.is_none() && !full.wave.frames.is_empty());
+        assert!((0..24).contains(&key));
+        assert_eq!((full.bpm, full.key), (129.5, key));
+        assert_eq!(analyze_key_bounded(path, &settings, budget, || true, timing).unwrap_err().to_string(), "stopped");
+        assert!(analyze_key_bounded(path, &settings, 1, || false, timing).unwrap_err().is::<crate::analysis::AnalysisMemoryLimit>());
+        assert!(!valid_saved_grid(&BeatGrid::default()));
+        assert!(!valid_saved_grid(&BeatGrid::constant(0.0, 0.0, 1)));
+        assert!(!valid_saved_grid(&BeatGrid::constant(f64::NAN, 120.0, 1)));
+        assert!(!valid_saved_grid(&BeatGrid::constant(-1.0e30, 120.0, 1)));
+        assert!(!valid_saved_grid(&BeatGrid::constant(0.0, 120.0, 5)));
+        let mut duplicate = saved.clone();
+        duplicate.anchors.push(saved.anchors[0]);
+        assert!(!valid_saved_grid(&duplicate));
     }
 
     #[test]

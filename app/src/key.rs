@@ -392,7 +392,11 @@ pub(crate) fn detect_key_stereo_with_mono(samples: &[f32], mono: Option<&[f32]>,
 /// Key of mono audio; tempo and beat grid are estimated here for the vote over segments.
 pub fn detect_key(mono: &[f32], sr: f64) -> i32 {
     let (bpm, grid) = crate::analysis::tempo_and_grid(mono, sr, 70.0, 180.0);
-    let k = from_traced(trace_key(mono.to_vec(), None, sr.round() as u32, bpm, grid.as_ref()).key);
+    detect_key_mono_with_grid(mono, sr, bpm, grid.as_ref())
+}
+
+pub(crate) fn detect_key_mono_with_grid(mono: &[f32], sr: f64, bpm: f64, grid: Option<&BeatGrid>) -> i32 {
+    let k = from_traced(trace_key(mono.to_vec(), None, sr.round() as u32, bpm, grid).key);
     if k >= 0 {
         k
     } else {

@@ -5,7 +5,7 @@
 
 use crate::app::{App, View};
 mod matching;
-use crate::model::{BeatGrid, Cue, CueKind, NodeKind, PlaylistNode};
+use crate::model::{Beat, BeatGrid, Cue, CueKind, NodeKind, PlaylistNode};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -180,29 +180,27 @@ impl CueTendency {
     }
 }
 
-/// First downbeat and bar length (seconds) of a grid.
-fn bar_frame(grid: &BeatGrid, duration: f64) -> Option<(f64, f64)> {
-    let beats = grid.beats(duration.max(1.0));
-    let first = beats.iter().find(|b| b.beat == 1)?;
-    if first.bpm <= 0.0 {
-        return None;
+/// Count actual downbeats from the first 1 in the track. A tempo or bar-phase
+/// edit may change the spacing. Finite imported grids end at their last beat.
+fn bar_lines(grid: &BeatGrid, duration: f64) -> Vec<Beat> {
+    if !duration.is_finite() || duration <= 0.0 || !crate::analysis::valid_saved_grid(grid) {
+        return Vec::new();
     }
-    Some((first.time, 240.0 / first.bpm))
+    let mut lines = grid.beats(duration);
+    lines.retain(|b| b.beat == 1 && b.time < duration);
+    for (bar, line) in lines.iter_mut().enumerate() {
+        line.index = bar;
+    }
+    lines
 }
 
-/// A cue's bar counted from the first downbeat, if it sits on a bar line (within an eighth
-/// of a bar).
-pub fn cue_bar(time: f64, first_downbeat: f64, bar_len: f64) -> Option<i32> {
-    if bar_len <= 0.0 {
+/// Keep the original one-eighth-bar tolerance at the local tempo.
+fn cue_bar(time: f64, lines: &[Beat]) -> Option<i32> {
+    let line = crate::model::nearest_beat(lines, time)?;
+    if !time.is_finite() || time < 0.0 || (time - line.time).abs() > 30.0 / line.bpm {
         return None;
     }
-    let bars = (time - first_downbeat) / bar_len;
-    let r = bars.round();
-    if (bars - r).abs() <= 0.125 && r >= 0.0 {
-        Some(r as i32)
-    } else {
-        None
-    }
+    i32::try_from(line.index).ok()
 }
 
 /// Learns the tendency from tracks given as (grid, duration, cues): a hot cue slot's usual bar
@@ -213,11 +211,14 @@ pub fn learn_tendency(tracks: &[(BeatGrid, f64, Vec<Cue>)]) -> CueTendency {
     let mut mem: HashMap<i32, usize> = HashMap::new();
     let mut used = 0;
     for (grid, dur, cues) in tracks {
-        let Some((first, bar)) = bar_frame(grid, *dur) else { continue };
+        let lines = bar_lines(grid, *dur);
         let mut any = false;
         let mut seen_mem = HashSet::new();
         for c in cues {
-            let Some(b) = cue_bar(c.start, first, bar) else { continue };
+            if c.start >= *dur || (c.kind == CueKind::Hot && !(0..crate::cue_tools::SLOTS).contains(&c.slot)) {
+                continue;
+            }
+            let Some(b) = cue_bar(c.start, &lines) else { continue };
             any = true;
             match c.kind {
                 CueKind::Hot => hot.entry(c.slot).or_default().push(b),
@@ -254,17 +255,17 @@ pub fn learn_tendency(tracks: &[(BeatGrid, f64, Vec<Cue>)]) -> CueTendency {
 
 /// Cues the tendency gives a track: each on its bar line, as long as it lies inside the track.
 pub fn tendency_cues(t: &CueTendency, track: i64, grid: &BeatGrid, duration: f64) -> Vec<Cue> {
-    let Some((first, bar)) = bar_frame(grid, duration) else { return vec![] };
+    let lines = bar_lines(grid, duration);
     let mut out = vec![];
     for (slot, b) in &t.hot {
-        let time = first + *b as f64 * bar;
-        if time < duration - 1.0 && (0..8).contains(slot) {
+        if let Some(line) = lines.get(*b as usize).filter(|_| (0..crate::cue_tools::SLOTS).contains(slot)) {
+            let time = line.time;
             out.push(Cue { id: 0, track_id: track, kind: CueKind::Hot, slot: *slot, start: time, end: None, color: 0, comment: format!("{}.1Bars", b + 1), active_loop: false });
         }
     }
     for b in &t.memory {
-        let time = first + *b as f64 * bar;
-        if time < duration - 1.0 {
+        if let Some(line) = lines.get(*b as usize) {
+            let time = line.time;
             out.push(Cue { id: 0, track_id: track, kind: CueKind::Memory, slot: -1, start: time, end: None, color: 0, comment: String::new(), active_loop: false });
         }
     }
@@ -366,6 +367,51 @@ mod tests {
     }
 
     #[test]
+    fn playlist_cues_follow_the_measured_downbeats_and_keep_fractional_times() {
+        // Three pickup beats, eight bars at 120 BPM, eight more at 100 BPM.
+        let grid = BeatGrid::from_listed((0usize..=67).map(|i| GridAnchor {
+            time: 0.131875 + 0.5 * i as f64 + 0.1 * i.saturating_sub(35) as f64,
+            bpm: if i < 35 { 120.0 } else { 100.0 },
+            beat: ((i + 1) % 4 + 1) as u8,
+        }).collect());
+        let last = grid.anchors[67].time;
+        let cue = |slot, start| Cue {
+            id: 0, track_id: 7, kind: CueKind::Hot, slot, start,
+            end: None, color: 0, comment: String::new(), active_loop: false,
+        };
+        let learned = learn_tendency(&[(grid.clone(), 50.0, vec![
+            cue(0, grid.anchors[3].time), cue(15, last + 0.29), cue(14, last + 0.31),
+            cue(16, last), cue(12, f64::NAN),
+            Cue { kind: CueKind::Memory, ..cue(-1, grid.anchors[35].time) },
+        ])]);
+        assert_eq!(learned.hot, [(0, 0), (15, 16)]);
+        assert_eq!(learned.memory, [8]);
+        let placed = tendency_cues(&learned, 9, &grid, last + 0.04);
+        assert_eq!(placed.len(), 3);
+        assert!(placed.iter().all(|c| c.track_id == 9 && c.id == 0));
+        assert_eq!(placed[0].start, grid.anchors[3].time);
+        assert_eq!((placed[1].slot, placed[1].start), (15, last));
+        assert_eq!(placed[2].start, grid.anchors[35].time);
+        assert_eq!(tendency_cues(&learned, 9, &grid, last).len(), 2);
+
+        let past_end = CueTendency { tracks: 1, hot: vec![(0, 17), (16, 0)], memory: vec![-1, 18] };
+        assert!(tendency_cues(&past_end, 9, &grid, 120.0).is_empty());
+    }
+
+    #[test]
+    fn playlist_cues_respect_a_bar_phase_edit_between_tempo_segments() {
+        let grid = BeatGrid::from_anchors(vec![
+            GridAnchor { time: 0.125, bpm: 120.0, beat: 1 },
+            GridAnchor { time: 3.125, bpm: 100.0, beat: 1 },
+        ]);
+        let pattern = CueTendency { tracks: 1, hot: vec![(1, 2)], memory: vec![3] };
+        let cues = tendency_cues(&pattern, 22, &grid, 8.0);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].start, 3.125);
+        assert!((cues[1].start - 5.525).abs() < 1e-9);
+    }
+
+    #[test]
     fn cue_tendency() {
         let grid = |first: f64, bpm: f64| BeatGrid::from_anchors(vec![GridAnchor { time: first, bpm, beat: 1 }]);
         let cue = |kind: CueKind, slot: i32, start: f64| Cue { id: 0, track_id: 0, kind, slot, start, end: None, color: 0, comment: String::new(), active_loop: false };
@@ -374,8 +420,8 @@ mod tests {
         let t2 = (grid(1.0, 120.0), 300.0, vec![cue(CueKind::Hot, 0, 1.0), cue(CueKind::Hot, 1, 33.0), cue(CueKind::Memory, -1, 65.0), cue(CueKind::Memory, -1, 9.0)]);
         // Off the bar line: ignored. A different bar for B: outvoted.
         let t3 = (grid(0.0, 120.0), 300.0, vec![cue(CueKind::Hot, 0, 0.0), cue(CueKind::Hot, 1, 16.0), cue(CueKind::Hot, 2, 7.1)]);
-        assert_eq!(cue_bar(32.5, 0.5, 2.0), Some(16));
-        assert_eq!(cue_bar(7.1, 0.0, 2.0), None);
+        assert_eq!(cue_bar(32.5, &bar_lines(&t1.0, t1.1)), Some(16));
+        assert_eq!(cue_bar(7.1, &bar_lines(&t3.0, t3.1)), None);
         let t = learn_tendency(&[t1, t2, t3]);
         assert_eq!(t.tracks, 3);
         assert_eq!(t.hot, vec![(0, 0), (1, 16)]);

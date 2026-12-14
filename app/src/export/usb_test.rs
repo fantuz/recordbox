@@ -6,6 +6,74 @@ use crate::model::*;
 use std::collections::HashMap;
 
 #[test]
+fn first_export_includes_the_worker_key_and_keeps_a_locked_grid() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("device");
+    std::fs::create_dir(&root)?;
+    let song = tmp.path().join("first.wav");
+    let loop_file = tmp.path().join("loop.wav");
+    let spec = crate::demo::DemoSpec { name: "first", bpm: 120.0, root: 9, minor: true, bars: 6 };
+    crate::demo::write_wav(&song, 44_100, &crate::demo::synth(&spec, 44_100))?;
+    crate::demo::write_wav(&loop_file, 44_100, &vec![0.0; 2 * 2 * 44_100])?;
+    let unprepared = |path: &std::path::Path, id| {
+        let mut track = crate::importer::read_track(path);
+        track.id = id;
+        assert_eq!(track.key, -1);
+        ExportTrack {
+            track, grid: None, wave: None, cues: vec![], tags: vec![],
+            rb_anlz: None, grid_same: false, vocal: None, phrases: None,
+        }
+    };
+    let first = unprepared(&song, 1);
+    let mut locked = unprepared(&loop_file, 2);
+    let grid = BeatGrid::from_listed(vec![
+        GridAnchor { time: 0.000281, bpm: 120.0, beat: 3 },
+        GridAnchor { time: 0.500281, bpm: 120.0, beat: 4 },
+        GridAnchor { time: 1.000281, bpm: 120.0, beat: 1 },
+        GridAnchor { time: 1.500281, bpm: 120.0, beat: 2 },
+        GridAnchor { time: 2.000281, bpm: 120.0, beat: 3 },
+    ]);
+    locked.grid = Some(grid.clone());
+    locked.track.grid_locked = true;
+    locked.track.bpm = 121.5;
+    locked.track.key_text = "1d".into();
+    let request = ExportRequest {
+        root: root.clone(), tracks: [(1, first), (2, locked)].into(),
+        nodes: vec![ExportNode { name: "Set".into(), tracks: vec![1, 2], ..Default::default() }],
+        ..Default::default()
+    };
+    let measured = std::cell::Cell::new(-1);
+    let reused = std::cell::Cell::new(false);
+    let progress = |event| {
+        if let Progress::Analyzed(id, path, identity, result) = event {
+            let result = (*result).unwrap();
+            assert_eq!(std::path::Path::new(&path), if id == 1 { song.as_path() } else { loop_file.as_path() });
+            assert_eq!(identity, crate::analysis::audio_identity(&path));
+            if id == 1 {
+                measured.set(result.key);
+            } else {
+                assert!(result.grid.is_none());
+                assert_eq!((result.bpm, result.key), (121.5, -1));
+                reused.set(true);
+            }
+        }
+    };
+    run_export(request, &progress, &std::sync::atomic::AtomicBool::new(false))?;
+    assert!((0..24).contains(&measured.get()) && reused.get());
+    let device = read_device(&root)?;
+    assert_eq!(device.tracks.len(), 2);
+    let row = |path: &std::path::Path| device.tracks.values().find(|t| std::path::Path::new(&t.source) == path).unwrap();
+    assert_eq!(row(&song).key_name, key_name(measured.get(), false));
+    let saved = row(&loop_file);
+    assert_eq!((saved.key_name.as_str(), saved.bpm100), ("1d", 12_150));
+    let base = root.join(saved.analyze_path.trim_start_matches('/'));
+    let dat = std::fs::File::open(base.with_extension("DAT"))?;
+    let ext = std::fs::File::open(base.with_extension("EXT"))?;
+    assert_eq!(super::anlz::grid_pair::read(dat, ext), Some(grid));
+    Ok(())
+}
+
+#[test]
 fn full_export_to_folder() {
     let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("export_test");
     let run = chrono::Local::now().format("%H%M%S%3f").to_string();
