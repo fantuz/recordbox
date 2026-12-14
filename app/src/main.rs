@@ -482,6 +482,10 @@ impl eframe::App for Gui {
         }
         let app = &mut self.app;
         app.poll_preferences();
+        #[cfg(target_os = "linux")]
+        if applog::take_growth_warning() {
+            app.toast_err("Recordbox memory is growing quickly. Pause playback and save your work.");
+        }
         #[cfg(windows)]
         {
             let commit_warning = applog::take_commit_warning();

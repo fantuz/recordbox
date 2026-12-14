@@ -205,12 +205,17 @@ fn batch_memory_bytes() -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 fn batch_memory_bytes() -> Option<u64> {
+    linux_available_bytes().map(|bytes| bytes / 2)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_available_bytes() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let available = info.lines().find_map(|line| line.strip_prefix("MemAvailable:")?
         .split_whitespace().next()?.parse::<u64>().ok())?.saturating_mul(1024);
     let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
     let headroom = linux_headroom(std::path::Path::new("/sys/fs/cgroup"), &groups, available);
-    Some(headroom / 2)
+    Some(headroom)
 }
 
 /// A service or an ancestor slice can have less headroom than the host.

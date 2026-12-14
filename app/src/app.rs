@@ -1877,6 +1877,26 @@ struct AudioRecovery {
     generation: u64,
     route: Option<String>,
     paused: bool,
+    playing_before_loss: [bool; 4],
+}
+
+fn output_ready_notice(playing: [bool; 4]) -> String {
+    let decks = playing.into_iter().enumerate()
+        .filter(|&(_, active)| active)
+        .map(|(index, _)| (index + 1).to_string())
+        .collect::<Vec<_>>();
+    if decks.is_empty() {
+        return "Selected audio output ready. Press Play to resume.".into();
+    }
+    let label = if decks.len() == 1 { "Deck" } else { "Decks" };
+    format!("Selected audio output ready. {label} {} paused on disconnect. Press Play to resume.", decks.join(", "))
+}
+
+#[test]
+fn output_recovery_names_only_the_decks_that_were_playing() {
+    assert!(output_ready_notice([false, true, false, false]).contains("Deck 2 paused"));
+    assert!(output_ready_notice([true, false, false, true]).contains("Decks 1, 4 paused"));
+    assert!(!output_ready_notice([false; 4]).contains("Deck"));
 }
 
 pub struct App {
@@ -3579,15 +3599,16 @@ impl App {
             let invalidated = self.player.invalidated.swap(false, Relaxed);
             self.player.retire_lost_output();
             self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
+            let playing_before_loss = if invalidated { [false; 4] } else { self.pause_for_output_loss() };
             self.audio_retry = Some(AudioRecovery {
                 next_try: now,
                 stream_lost: Arc::clone(&self.player.lost),
                 generation: self.audio_recovery_generation,
                 route: self.prefs.audio_device.clone(),
                 paused: !invalidated,
+                playing_before_loss,
             });
             if !invalidated {
-                self.pause_for_output_loss();
                 self.toast_err("Audio output disconnected. Playback paused; waiting for the selected output.");
             }
         }
@@ -3606,6 +3627,7 @@ impl App {
         }
         if let Some(Outcome::Ready(device)) = outcome {
             let paused = recovery.paused;
+            let playing = recovery.playing_before_loss;
             if paused {
                 // A player or sampler action may have been queued during the outage.
                 self.pause_for_output_loss();
@@ -3614,9 +3636,9 @@ impl App {
                 Ok(()) => {
                     self.audio_retry = None;
                     self.toast(if paused {
-                        "Selected audio output ready. Press Play to resume."
+                        output_ready_notice(playing)
                     } else {
-                        "Selected audio output ready."
+                        "Selected audio output ready.".to_owned()
                     });
                     return;
                 }
@@ -3629,7 +3651,10 @@ impl App {
         let Some(recovery) = self.audio_retry.as_mut() else { return };
         if missing && !recovery.paused {
             recovery.paused = true;
-            self.pause_for_output_loss();
+            let playing = self.pause_for_output_loss();
+            if let Some(recovery) = &mut self.audio_retry {
+                recovery.playing_before_loss = playing;
+            }
             self.toast_err("The selected audio output is unavailable. Playback paused; waiting for that output.");
         }
         let Some(recovery) = self.audio_retry.as_mut() else { return };
@@ -3645,12 +3670,12 @@ impl App {
         self.ctx.request_repaint_after(Duration::from_millis(250));
     }
 
-    fn pause_for_output_loss(&mut self) {
+    fn pause_for_output_loss(&mut self) -> [bool; 4] {
         if self.automix_processing() { self.automix_finish(); }
         if self.mixx.mpl.any_linked() {
             crate::mpl::finish_for(self, "Mix Point Link stopped because the audio output was disconnected.");
         }
-        self.player.pause_after_output_loss();
+        let playing = self.player.pause_after_output_loss();
         {
             let mut edit = crate::edit_audio::EDIT.lock();
             edit.main.playing = false;
@@ -3658,6 +3683,7 @@ impl App {
         }
         if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
         self.rec_output_lost();
+        playing
     }
 
     pub fn poll_vocal(&mut self) {

@@ -1343,9 +1343,11 @@ impl Player {
     }
 
     /// Freeze every deck at its last position; discard pending seek/cue motions.
-    pub(crate) fn pause_after_output_loss(&self) {
-        for deck in &self.decks {
+    pub(crate) fn pause_after_output_loss(&self) -> [bool; 4] {
+        let mut playing = [false; 4];
+        for (was_playing, deck) in playing.iter_mut().zip(&self.decks) {
             let mut s = deck.lock();
+            *was_playing = s.playing;
             s.playing = false;
             s.search = 0.0;
             s.dk.jog = crate::deck::Jog::None;
@@ -1361,6 +1363,7 @@ impl Player {
             s.midi_jog_bend = 0.0;
             s.bend = 0.0;
         }
+        playing
     }
 
     /// A deck's position (seconds) and whether it could take over as the automatic master,
@@ -1531,7 +1534,7 @@ impl Player {
         let stream = build_output_stream(&dev, &config, cfg.sample_format(), cfg.buffer_size(), fill, OutputFaults::master(), record_time, on_error)?;
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
-        crate::applog::info(format!(
+        crate::applog::try_info(format!(
             "audio output opened: {} · {} · {rate} Hz · {channels} ch · first channel {first_ch} · buffer {}",
             device_label(&dev).unwrap_or_default(),
             dev.id().ok().map_or("unknown host", |id| id.host().name()),
@@ -5118,12 +5121,13 @@ mod callback_guard_tests {
         for (i, deck) in player.decks.iter().enumerate() {
             let mut deck = deck.lock();
             deck.pos = (i as f64 + 1.0) * 256.0;
-            deck.playing = true;
+            deck.playing = i != 1;
             deck.search = 4.0;
             deck.dk.warp = Some((3000.0, 2205.0));
             deck.dk.jog = crate::deck::Jog::Speed(0.8);
         }
-        player.pause_after_output_loss();
+        assert_eq!(player.pause_after_output_loss(), [true, false, true, true]);
+        assert_eq!(player.pause_after_output_loss(), [false; 4]);
         for (i, deck) in player.decks.iter().enumerate() {
             let deck = deck.lock();
             assert_eq!(deck.pos, (i as f64 + 1.0) * 256.0);
