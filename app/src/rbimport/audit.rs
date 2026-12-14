@@ -280,6 +280,16 @@ fn statistics(c: &Connection) -> Result<String> {
     Ok(format!("Planner statistics present · Index entries {total} · Estimated low-cardinality indexes {flags} (at most 20 distinct leading values on 100+ rows)"))
 }
 
+// SQLCipher can answer PRAGMA page_size with a decimal string, whereas
+// ordinary SQLite returns an integer. Reject invalid counts in either form.
+fn page_counter(c: &Connection, sql: &str) -> Result<u64> {
+    match c.query_row(sql, [], |r| r.get::<_, Value>(0))? {
+        Value::Integer(n) => Ok(n.try_into()?),
+        Value::Text(s) => Ok(s.trim().parse()?),
+        _ => anyhow::bail!("Invalid snapshot page counter"),
+    }
+}
+
 pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<Report> {
     ensure!(
         !super::writeback::pending(source)?,
@@ -293,9 +303,9 @@ pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<R
     let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     ensure!(check == "ok", "The snapshot failed quick_check.");
     let elapsed = start.elapsed().as_millis();
-    let page: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-    let free: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-    ensure!(page > 0 && free >= 0, "Invalid snapshot page statistics.");
+    let page = page_counter(&c, "PRAGMA page_size")?;
+    let free = page_counter(&c, "PRAGMA freelist_count")?;
+    ensure!(page > 0, "Invalid snapshot page size.");
     let size = file.metadata()?.len();
     let setting = |sql| {
         c.query_row(sql, [], |r| r.get::<_, Value>(0))
@@ -355,6 +365,22 @@ pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<R
 mod tests {
     use super::*;
     use crate::rbimport::{MASTER_DB_KEY, REQUIRED_SCHEMA};
+
+    #[test]
+    fn page_counters_accept_sqlite_integers_and_sqlcipher_text() -> Result<()> {
+        let c = Connection::open_in_memory()?;
+        assert_eq!(page_counter(&c, "SELECT '4096'")?, 4096);
+        assert_eq!(page_counter(&c, "SELECT 0")?, 0);
+        for sql in [
+            "SELECT -1",
+            "SELECT '-1'",
+            "SELECT NULL",
+            "SELECT 'unknown'",
+        ] {
+            assert!(page_counter(&c, sql).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn encrypted_wal_audit_classifies_locations_and_never_mutates_the_source() -> Result<()> {
