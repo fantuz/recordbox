@@ -203,7 +203,8 @@ pub fn manual_loop_buttons(app: &mut App, ui: &mut Ui, at: impl Fn(f32, f32) -> 
 /// A track dragged from a list and released over `rect` is loaded into the active deck.
 pub fn drop_to_load(app: &mut App, ui: &mut Ui, rect: Rect) {
     if app.deck_options.disable_load { return; }
-    let Some(ids) = app.drag.clone() else { return };
+    let id = app.drag.as_ref().and_then(|ids| ids.first()).copied();
+    if id.is_none() && app.mixx.lib.drag.is_none() { return; }
     let Some(pp) = ui.ctx().pointer_latest_pos() else { return };
     if crate::ui_feel::drop_glow(ui, ui.id().with(("deck_drop", app.px.active)), rect, rect.contains(pp), 0.0) {
         ui.painter().rect_stroke(rect.shrink(1.0), 0.0, Stroke::new(2.0_f32, BLUE), egui::StrokeKind::Inside);
@@ -211,9 +212,14 @@ pub fn drop_to_load(app: &mut App, ui: &mut Ui, rect: Rect) {
     if !rect.contains(pp) {
         return;
     }
-    if ui.input(|i| i.pointer.any_released()) {
-        if let Some(id) = ids.first() {
-            app.load_track_here(*id);
+    if ui.input(|i| i.pointer.primary_released()) {
+        if let Some(rows) = app.mixx.lib.drag.take() {
+            app.drag = None;
+            if let Some(sample) = rows.first() {
+                app.drop_sample_here(sample);
+            }
+        } else if let Some(id) = id {
+            app.load_track_here(id);
         }
     }
 }
