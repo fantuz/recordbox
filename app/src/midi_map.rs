@@ -341,12 +341,20 @@ pub struct MidiMap {
     /// whether that side's DUAL DECK switch is on.
     ddj_rx: bool,
     pub(super) rx3: bool,
+    /// Physical bank layout at load time. MIDI Learn can replace individual switches.
+    pub(super) rx3_layout: Option<Rx3Layout>,
     hercules: Option<crate::midi::hercules::Model>,
     mixtrack_pro_fx: bool,
     numark: Option<Box<crate::midi::numark::State>>,
     host: [u8; 2],
     dual_on: [bool; 2],
     mirrored_presses: HashMap<usize, Event>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rx3Layout {
+    Bundled,
+    Native,
 }
 
 fn key_of(msg: &[u8]) -> Option<usize> {
@@ -364,7 +372,7 @@ impl MidiMap {
         let mixtrack_pro_fx = profile == Some(crate::midi_csv::TrialProfile::MixtrackProFx);
         let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
         MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), user_params: BTreeMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
-                  ddj_rx, rx3, hercules, mixtrack_pro_fx, numark: None, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
+                  ddj_rx, rx3, rx3_layout: None, hercules, mixtrack_pro_fx, numark: None, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
     }
 
     /// The factory file, when the installed rekordbox has one for the device, then the user's
@@ -385,6 +393,21 @@ impl MidiMap {
             for r in u.rows() {
                 m.add_row(r, true, true);
             }
+        }
+        if m.rx3 {
+            // Inspect all deck layers once. A saved override on one deck must not
+            // break alternate SHIFT releases for every other physical pad.
+            m.rx3_layout = (0..4u16).find_map(|n| {
+                let code = 0x9000 + (n << 8);
+                let name = |key| m.input_at(code + key).map(|e| e.name.as_str());
+                match name(0x24u16) {
+                    Some("RX3SlipLoopMode") => Some(Rx3Layout::Bundled),
+                    Some("PadFx1") if name(0x22) == Some("HotCue") => Some(Rx3Layout::Native),
+                    _ if name(0x22) == Some("RX3HotCueMode")
+                        && name(0x26) == Some("RX3GateCueMode") => Some(Rx3Layout::Bundled),
+                    _ => None,
+                }
+            });
         }
         Ok(m)
     }

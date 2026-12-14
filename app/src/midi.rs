@@ -1063,6 +1063,7 @@ pub enum UiEvent {
 const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
 
 fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: impl FnOnce() -> Instant) -> Option<Instant> {
+    use rx3_controls::Action as Rx3;
     let pending = match value {
         Val::On(true, _) => matches!(act,
             Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
@@ -1071,12 +1072,17 @@ fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: imp
             | Act::KeyShift(_) | Act::KeyReset
             | Act::FxOn(..) | Act::FxSelect(..) | Act::FxBeat(..) | Act::CfxSelect(_)
             | Act::NumarkFx(numark_fx::Action::Select(..) | numark_fx::Action::Paddle)
+            | Act::Rx3(Rx3::Loop(..) | Rx3::Jump(..) | Rx3::Gate(_) | Rx3::Slip(_) | Rx3::Release(..))
             | Act::Stub(Stub::PadFx(..) | Stub::SlicerPad(..))
             | Act::Performance(performance::Action::Jump(_) | performance::Action::KeyPad(_))
         ),
         Val::Rel(delta) => delta != 0 && matches!(act,
             Act::LoopSize | Act::LoopMoveRot | Act::FxSelect(..) | Act::FxUnitBeatRot(_)
+            | Act::Opus(opus_controls::Action::FxTime(_))
             | Act::NumarkFx(numark_fx::Action::Beat)),
+        // X-PAD is touch-relative to the effect selected at that instant. Unlike
+        // a physical fader, a finger position does not persist after release.
+        Val::Abs { .. } | Val::Raw(_) => matches!(act, Act::Rx3(Rx3::Slider | Rx3::Beat)),
         _ => false,
     };
     (!fast_done && pending).then(|| clock() + DEFERRED_TRANSPORT_MAX_AGE)
@@ -4235,6 +4241,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         Act::CfxColor(ch) => {
             if let Some(p) = unit {
                 app.px.fxx.hardware_color[ch as usize] = from_midi && p != 0.5;
+                app.px.fxx.touch_colour(usize::from(ch));
                 if ch as usize == crate::fx::SAMPLER {
                     app.px.sampler.cfx_color = p;
                 } else {
@@ -5355,12 +5362,15 @@ mod tests {
 
     #[test]
     fn stale_deferred_transport_presses_expire_but_fast_actions_and_releases_do_not() {
+        use rx3_controls::Action as Rx3;
         let at = Instant::now();
         for act in [Act::AutoLoop, Act::LoopIn, Act::LoopOut, Act::Reloop, Act::BeatLoop(4.0),
             Act::BeatJumpPad(0), Act::Sync, Act::Master, Act::KeySync, Act::LoopResize(0.5), Act::Stub(Stub::LoopMove(1)),
             Act::KeyShift(1), Act::KeyReset, Act::Performance(performance::Action::KeyPad(1)),
             Act::Performance(performance::Action::Jump(-4)), Act::NumarkFx(numark_fx::Action::Paddle),
             Act::NumarkFx(numark_fx::Action::Select(crate::fx::Kind::Echo, false)),
+            Act::Rx3(Rx3::Loop(1, 0)), Act::Rx3(Rx3::Jump(0, 1)), Act::Rx3(Rx3::Gate(0)),
+            Act::Rx3(Rx3::Slip(1)), Act::Rx3(Rx3::Release(2, false)), Act::Rx3(Rx3::Release(6, true)),
             Act::FxOn(0, 1), Act::FxSelect(0, 0, 1), Act::CfxSelect(-1),
             Act::Stub(Stub::PadFx(1, 0)), Act::Stub(Stub::SlicerPad(false, 0))] {
             let press = Val::On(true, 127);
@@ -5379,7 +5389,8 @@ mod tests {
     fn stale_loop_and_effect_turns_expire_without_affecting_browser_rotaries() {
         let at = Instant::now();
         for act in [Act::LoopSize, Act::LoopMoveRot, Act::FxSelect(0, 0, 1),
-            Act::FxUnitBeatRot(0), Act::NumarkFx(numark_fx::Action::Beat)] {
+            Act::FxUnitBeatRot(0), Act::NumarkFx(numark_fx::Action::Beat),
+            Act::Opus(opus_controls::Action::FxTime(0)), Act::Opus(opus_controls::Action::FxTime(1))] {
             for delta in [-1, 1] {
                 let turn = Val::Rel(delta);
                 let deadline = deferred_transport_deadline(act, turn, false, || at);

@@ -25,6 +25,16 @@ The RX3 can control four recordbox software decks from its two physical decks. T
 
 The hardware serializes shift combinations into separate messages. A layer switch or a pad-bank change releases holds from that connection on the affected deck. Recordbox also releases an active gate if a pad comes up on its alternate SHIFT address. [Bundled mapping](../../app/src/midi/profiles/XDJ-RX3.csv)
 
+Changing the left Slip Loop mode switch in MIDI Learn keeps the pad release layout. After a UI stall, queued pad actions, TIME turns and X-PAD positions expire after 500 ms. Releases still reach the original owner. In multi Color FX, turn the channel’s COLOR knob before using the shared PARAMETER control.
+
+### X-PAD and TIME
+
+The bundled profile maps both TIME (`B4 2D`) and the shifted address from the factory mapping (`B4 3C`) to the same relative adjustment. Confirm the shifted encoder on your firmware. The X-PAD press shares `B4 72` with ON/OFF. Moving a finger changes only the parameter.
+
+- **Slider** (`B4 71`) moves across the selected effect’s TIME range. Pitch spans −50% to +100%, with unison at the center.
+- **Beat** (`B4 73`) selects a step from that effect’s beat or pitch table and clears the millisecond override. The target is FX1 in single mode or its first slot in multi mode.
+- **Reverb** keeps its current settings. The RX3 uses X-PAD for a dedicated cutoff control that the software reverb lacks. Slider calibration and touch behavior still need a physical comparison. [E1 table, page 2](https://downloads.support.alphatheta.com/software_info/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_MIDI_Message_List_E1.pdf#page=2) · [Effect ranges, pages 104–108](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=104)
+
 ## Performance pads
 
 The table follows the positions printed on the RX3. The primary bank and its SHIFT pad-mode button use separate notes. An imported software mapping may assign these same physical banks to Keyboard, Key Shift, Pad FX or Sampler. The imported function names determine what those banks do. [Operating instructions, pp. 76–84](https://downloads.support.alphatheta.com/manuals/all-in-one-dj-systems/XDJ-RX3/XDJ-RX3_DRI1702C_manual.pdf#page=76)

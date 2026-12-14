@@ -162,6 +162,18 @@ impl Action {
     }
 }
 
+/// Millisecond limits shared by TIME encoders and the RX3 slider.
+pub(super) fn time_range(kind: crate::fx::Kind) -> Option<(f32, f32)> {
+    use crate::fx::Kind::*;
+    Some(match kind {
+        Delay | Echo => (1.0, 4000.0),
+        PingPong | Spiral | SlipRoll | Roll | VinylBrake | Helix => (10.0, 4000.0),
+        Trans => (10.0, 16000.0),
+        Filter | Flanger | Phaser => (10.0, 32000.0),
+        _ => return None,
+    })
+}
+
 fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
     use crate::fx::Kind::*;
     let params = &mut fx.params;
@@ -189,11 +201,10 @@ fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
             if params.single { sp.knob[0] = 0.5; }
             return;
         }
-        Delay | Echo => (1.0, 4000.0),
-        PingPong | Spiral | SlipRoll | Roll | VinylBrake | Helix => (10.0, 4000.0),
-        Trans => (10.0, 16000.0),
-        Filter | Flanger | Phaser => (10.0, 32000.0),
-        _ => return,
+        other => match time_range(other) {
+            Some(range) => range,
+            None => return,
+        },
     };
     let from = sp.time_ms.unwrap_or_else(|| {
         let bpm = if bpm.is_finite() && bpm > 0.0 { bpm.clamp(20.0, 1000.0) } else { 120.0 };
