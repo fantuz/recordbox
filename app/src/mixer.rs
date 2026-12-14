@@ -185,6 +185,14 @@ pub struct Eq3 {
 }
 
 impl Eq3 {
+    /// Use the exact coefficients of the deck's EQ for a parallel signal.
+    /// The histories are signal-specific and the knob ramps advance only once.
+    pub(crate) fn match_response(&mut self, deck: &Self) {
+        for (band, src) in self.bands.iter_mut().zip(&deck.bands) {
+            *band = Biquad { z: band.z, ..*src };
+        }
+    }
+
     pub fn new() -> Eq3 {
         Eq3 { bands: [Biquad::unity(); 3], made: ([-1.0; 3], 0), cur: [0.5; 3], nxs: false, made_nxs: false }
     }

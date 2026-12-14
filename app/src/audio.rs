@@ -3,6 +3,9 @@
 pub(crate) mod aiff;
 mod flac_tail;
 pub(crate) mod mixer_route;
+mod stem_fx;
+#[cfg(test)]
+mod stem_fx_rack_tests;
 mod wav_bounds;
 
 use anyhow::{anyhow, Result};
@@ -615,6 +618,8 @@ pub struct PlayState {
     pub stems: Option<Arc<crate::stems::Stems>>,
     pub stem_preview: Option<Arc<crate::stems::Live>>,
     pub stem_on: [bool; 4],
+    /// Which audible parts enter this deck's effects, in the same order as stem_on.
+    pub stem_fx: [bool; 4],
     /// STEM ISO gain of each source (same order): 0 kills it, 1 leaves it, up to +6 dB
     /// (`stem_iso_gain` turns a knob position into this).
     pub stem_iso: [f32; 4],
@@ -727,6 +732,7 @@ impl Default for PlayState {
             stems: None,
             stem_preview: None,
             stem_on: [true; 4],
+            stem_fx: [true; 4],
             stem_iso: [1.0; 4],
             search: 0.0,
             muted: false,
@@ -2052,6 +2058,14 @@ impl Src<'_> {
     /// Left and right at source frame `p` (fractional).
     #[inline]
     fn at(&self, p: f64) -> (f32, f32) {
+        self.read::<false>(p, [0.0; 4]).0
+    }
+
+    /// Full deck and its dry contribution, interpolated at the same position.
+    /// The normal player and sampler never request the second signal.
+    // Inline so non-split readers can discard the additional return value.
+    #[inline(always)]
+    fn read<const SPLIT: bool>(&self, p: f64, bypass: [f32; 4]) -> ((f32, f32), [f32; 2]) {
         let p = p.max(0.0);
         // 4-point cubic (Catmull-Rom) between frames: exact at whole positions, far less
         // high-frequency loss than linear interpolation when the file's rate differs from
@@ -2063,23 +2077,27 @@ impl Src<'_> {
         let ii = i as isize;
         let (ol, or) = (cubic(at(ii - 1, 0), at(ii, 0), at(ii + 1, 0), at(ii + 2, 0), fr), cubic(at(ii - 1, 1), at(ii, 1), at(ii + 1, 1), at(ii + 2, 1), fr));
         let g = self.g.get();
-        if g == [1.0, 0.0, 0.0, 0.0, 0.0] {
-            return (ol, or);
+        let original = g == [1.0, 0.0, 0.0, 0.0, 0.0];
+        if !SPLIT && original {
+            return ((ol, or), [0.0; 2]);
         }
+        // Never send an unfinished part of a progressive separation into a
+        // selective effect. A seek may jump beyond the ready prefix mid-block.
+        let unavailable = ((ol, or), [ol, or]);
         let sp = p * self.stem_ratio;
         let (len, ready) = match (self.stems, self.preview) {
             (Some(st), _) => (st.len, st.len),
             (None, Some((live, ready))) => (live.len(), ready),
-            _ => return (ol * g[0], or * g[0]),
+            _ => return ((ol * g[0], or * g[0]), [ol * g[0], or * g[0]]),
         };
-        if len < 2 { return (ol, or); }
+        if len < 2 { return unavailable; }
         let sp = sp.min((len - 1) as f64);
         let si = sp as usize;
         let sf = (sp - si as f64) as f32;
         let taps = [si.saturating_sub(1), si, (si+1).min(len-1), (si+2).min(len-1)];
         if taps[3] >= ready {
             // A seek, loop or jog can immediately reach an unfinished portion of the track.
-            return (ol, or);
+            return unavailable;
         }
         let plane = |index: usize| -> Option<f32> {
             if let Some(st) = self.stems {
@@ -2097,16 +2115,24 @@ impl Src<'_> {
         // Isolate a bad separation sample before deriving the instruments
         // residual. Even a muted part would otherwise contribute 0 * NaN.
         let part = |src: usize| Some((finite_or_silence(plane(2*src)?), finite_or_silence(plane(2*src+1)?)));
-        let (Some(d), Some(b), Some(v)) = (part(0), part(1), part(3)) else { return (ol, or) };
+        let (Some(d), Some(b), Some(v)) = (part(0), part(1), part(3)) else { return unavailable };
         // Instruments: the mix less drums, bass and vocals.
         let o = (ol - d.0 - b.0 - v.0, or - d.1 - b.1 - v.1);
-        let mixed = (g[0] * ol + g[1] * d.0 + g[2] * b.0 + g[3] * o.0 + g[4] * v.0, g[0] * or + g[1] * d.1 + g[2] * b.1 + g[3] * o.1 + g[4] * v.1);
+        let mixed = if SPLIT && original { (ol, or) } else {
+            (g[0] * ol + g[1] * d.0 + g[2] * b.0 + g[3] * o.0 + g[4] * v.0, g[0] * or + g[1] * d.1 + g[2] * b.1 + g[3] * o.1 + g[4] * v.1)
+        };
+        let dry = if SPLIT {
+            // Gain from both sides of the original-to-stems crossfade.
+            let [gd, gb, go, gv] = std::array::from_fn(|i| bypass[i] * (g[0] + g[i + 1]));
+            [gd*d.0 + gb*b.0 + go*o.0 + gv*v.0, gd*d.1 + gb*b.1 + go*o.1 + gv*v.1]
+        } else { [0.0; 2] };
         if ready < len {
             // Blend into the original over the last 3.3 ms of a growing prefix.
             let wet = (((ready - 1) as f64 - sp) / (STEM_RAMP_SECS as f64 * crate::stems::htdemucs::SAMPLE_RATE as f64)).clamp(0.0, 1.0) as f32;
-            (ol + wet * (mixed.0 - ol), or + wet * (mixed.1 - or))
+            ((ol + wet * (mixed.0 - ol), or + wet * (mixed.1 - or)),
+             [ol + wet * (dry[0] - ol), or + wet * (dry[1] - or)])
         } else {
-            mixed
+            (mixed, dry)
         }
     }
     /// Left + right of whole source frame `i` (for aligning grains).
@@ -2298,6 +2324,11 @@ impl Stretch {
     /// frames per output frame (the pitch); `hop` output frames per grain step.
     #[inline]
     fn frame(&mut self, src: &Src, pos: f64, ps: f64, hop: usize) -> (f32, f32) {
+        self.read::<false>(src, pos, ps, hop, [0.0; 4]).0
+    }
+
+    #[inline]
+    fn read<const SPLIT: bool>(&mut self, src: &Src, pos: f64, ps: f64, hop: usize, bypass: [f32; 4]) -> ((f32, f32), [f32; 2]) {
         let h = hop as f64;
         if !self.active || self.hop != hop {
             // Start: both grains are the audio from here on.
@@ -2328,19 +2359,21 @@ impl Stretch {
         }
         let n = self.n as f64;
         self.n += 1;
-        let i = src.at(self.cur + n * self.ps);
+        let (i, dry_in) = src.read::<SPLIT>(self.cur + n * self.ps, bypass);
         if self.same {
-            return i;
+            return (i, dry_in);
         }
-        let o = src.at(self.prev + (h + n) * self.ps);
+        let (o, dry_out) = src.read::<SPLIT>(self.prev + (h + n) * self.ps, bypass);
         let w = 0.5 - 0.5 * (std::f32::consts::PI * ((n as f32 + 0.5) / h as f32)).cos();
-        (o.0 + (i.0 - o.0) * w, o.1 + (i.1 - o.1) * w)
+        ((o.0 + (i.0 - o.0) * w, o.1 + (i.1 - o.1) * w),
+         std::array::from_fn(|ch| dry_out[ch] + (dry_in[ch] - dry_out[ch]) * w))
     }
 }
 
 /// Per-deck signal processing state owned by the audio callback.
 struct DeckDsp {
     st: Stretch,
+    parts: stem_fx::Route,
     eq: Iso3,
     /// Crossfader gain in use (moving toward the deck's `fader`).
     fader: f32,
@@ -2381,7 +2414,7 @@ struct DeckDsp {
 
 impl DeckDsp {
     fn new() -> DeckDsp {
-        DeckDsp { st: Stretch::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, track_level: None, cue_level: None, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, fade_top: (crate::deck::FADE_N - 1) as u8, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new(), live_pitch: crate::live_pitch::LivePitch::new(), live_pitch_selected: false }
+        DeckDsp { st: Stretch::new(), parts: stem_fx::Route::new(), eq: Iso3::new(), fader: 1.0, stem_g: [1.0, 0.0, 0.0, 0.0, 0.0], eq3: crate::mixer::Eq3::new(), trim: 1.0, ch_fader: 1.0, track_level: None, cue_level: None, expect: 0.0, snd: 0.0, pending: false, vel: 0.0, ramp: 0, att: 0, fade_top: (crate::deck::FADE_N - 1) as u8, since: u8::MAX, was_playing: false, was_jog: crate::deck::Jog::None, xfade: crate::deck::Ramp::at(1.0), assign: crate::deck::Ramp::at(1.0), route: 255, cfx: crate::cfx::Cfx::new(), live_pitch: crate::live_pitch::LivePitch::new(), live_pitch_selected: false }
     }
 
     /// Preserve both settled unity and a partially completed seek/loop envelope
@@ -2512,6 +2545,7 @@ impl DeckRecovery {
             if gain == 1.0 { continue; }
             for i in frame * 2..frame * 2 + 2 {
                 out[i] = previous[i] + (out[i] - previous[i]) * gain;
+                if let Some(dry) = render.dry.as_deref_mut() { dry[i] *= gain; }
                 if has_cue {
                     cue[i] = previous_cue[i] + (cue[i] - previous_cue[i]) * gain;
                 }
@@ -2756,7 +2790,7 @@ fn render_external(states: &[Arc<Mutex<PlayState>>; 4], a: &mut [f32], b: &mut [
         sync_decks(&mut guards[..2], MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize, rate);
         for (index, (guard, out)) in guards.into_iter().zip([left, right]).enumerate() {
             let Some(mut s) = guard else { continue };
-            let mut route = DeckRoute { index, silent: silent & (1 << index) != 0, wait: &mut wait };
+            let mut route = DeckRoute { dry: None, index, silent: silent & (1 << index) != 0, wait: &mut wait };
             recovery[index].render_to::<true>(&mut s, out, &mut [], 2, rate, &mut route);
             activity.publish(index, &s);
         }
@@ -2856,7 +2890,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     }
     for (index, guard) in guards.into_iter().enumerate() {
         let Some(mut s) = guard else { continue };
-        let mut route = DeckRoute { index, silent: silent_decks & (1 << index) != 0, wait: &mut wait };
+        let silent = silent_decks & (1 << index) != 0;
+        let mut bypass;
+        let mut route = DeckRoute { dry: None, index, silent, wait: &mut wait };
         if let Some(rack) = active_rack.as_deref_mut() {
             // The fixed mixer slot owns the bus. UI metadata can lag or be unpublished
             // on hidden decks, which must never advance another deck's FX history.
@@ -2870,6 +2906,16 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
                     rack.beat[crate::fx::MASTER] = rack.beat[i];
                 }
             }
+            // Each deck is finished before the next one starts. Borrow a second
+            // slot only for selective FX. Clear it even for a stopped or short deck.
+            let split = s.split_rack();
+            if split {
+                bypass = std::mem::take(&mut rack.scratch[i ^ 1]);
+                bypass[..out.len()].fill(0.0);
+                route.dry = Some(&mut bypass[..out.len()]);
+            } else {
+                bypass = Vec::new();
+            }
             recovery[index].render(&mut s, &mut buf[..out.len()], cue, channels, rate, &mut route);
             rec_lift.restore_deck(index, &mut s);
             if let Some(activity) = activity { activity.publish(index, &s); }
@@ -2877,8 +2923,16 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
             crate::fx_health::RACK_HEALTH.process_bus(i, &mut buf[..out.len()], |samples| {
                 rack.process(i, samples, rate);
             });
-            // Decaying per-deck Beat FX must not leak into either Master or REC.
-            if !route.silent {
+            // Recombine after Pad / Beat FX, before the master bus and REC.
+            // Neither dry audio nor a decaying effect may escape a silent route.
+            if split {
+                if !silent {
+                    for ((o, wet), dry) in out.iter_mut().zip(&buf).zip(&bypass) {
+                        *o += *wet + *dry;
+                    }
+                }
+                rack.scratch[i ^ 1] = bypass;
+            } else if !silent {
                 for (o, v) in out.iter_mut().zip(&buf) {
                     *o += *v;
                 }
@@ -2987,6 +3041,8 @@ fn clear_zero_gain_tail(gain: &mut f32, target: f32) {
 
 /// One physical mixer slot and its slice of the shared callback lock budget.
 struct DeckRoute<'a> {
+    /// Preallocated bypass for the post-fader deck effects, when requested.
+    dry: Option<&'a mut [f32]>,
     index: usize,
     silent: bool,
     wait: &'a mut std::time::Duration,
@@ -3008,7 +3064,7 @@ fn deck_at_rest(index: usize, s: &PlayState) -> bool {
 #[cfg(test)]
 fn render_deck_cue(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32) {
     let mut wait = audio_wait_budget(out.len() / channels.max(1), rate);
-    let mut route = DeckRoute { silent: false, index: usize::from(s.deck_no).min(3), wait: &mut wait };
+    let mut route = DeckRoute { dry: None, silent: false, index: usize::from(s.deck_no).min(3), wait: &mut wait };
     render_deck_cue_on::<false>(s, out, cue, channels, rate, &mut route);
 }
 
@@ -3024,7 +3080,7 @@ fn mix_point_silent_route_keeps_master_and_recording_silent() {
     deck.strip = 1;
     deck.cue_gain = 0.5;
     let mut wait = std::time::Duration::ZERO;
-    let mut route = DeckRoute { index: 1, silent: true, wait: &mut wait };
+    let mut route = DeckRoute { dry: None, index: 1, silent: true, wait: &mut wait };
     let mut master = [0.0f32; 128];
     let mut cue = [0.0f32; 128];
     render_deck_cue_on::<false>(&mut deck, &mut master, &mut cue, 2, 48_000, &mut route);
@@ -3044,6 +3100,17 @@ fn mix_point_silent_route_keeps_master_and_recording_silent() {
 
 /// Add deck audio and its pre-fader CUE feed using the caller's fixed slot (not UI metadata).
 fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
+    if !DIRECT && s.selective_fx() {
+        render_signal::<false, true>(s, out, cue, channels, rate, route);
+    } else {
+        s.dsp.parts.clear();
+        render_signal::<DIRECT, false>(s, out, cue, channels, rate, route);
+    }
+}
+
+// Specialize once per block. The ordinary and direct-output builds have no
+// per-frame part-routing branches, extra interpolation or second EQ pass.
+fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
     use crate::deck::{Jog, BEND_LIMIT};
     s.peak = [0.0; 2];
     let searching = s.search != 0.0;
@@ -3066,6 +3133,7 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
         s.dsp.ramp = 0;
         s.dsp.att = 0;
         s.dsp.was_playing = false;
+        s.dsp.parts.clear();
         s.dsp.was_jog = jog;
         s.dk.vel = 0.0;
         if !s.slip {
@@ -3084,6 +3152,10 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
     s.dsp.track_level.get_or_insert_with(|| crate::deck::Ramp::at(track_target))
         .set(track_target, gain_frames);
     let click_len = (rate as f64 * 0.03) as usize;
+    let bypass_target = s.stem_fx.map(|enabled| if enabled { 0.0 } else { 1.0 });
+    if SPLIT {
+        s.dsp.parts.begin(bypass_target, s.dsp.was_playing);
+    }
     let stems = s.stems.clone();
     let live = s.stem_preview.clone();
     let preview = live.as_deref().map(|p| (p, p.ready_frames()));
@@ -3147,6 +3219,7 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
     let mut eq_on = !DIRECT && (s.eq_on || strip == 2);
     if eq_on {
         s.dsp.eq.prepare(rate);
+        if SPLIT { s.dsp.parts.eq.prepare(rate); }
     }
     if strip != 3 {
         s.dk.nxs.ready = false;
@@ -3161,6 +3234,9 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
     let cfx_on = strip != 0;
     // Stored Color FX kind 4 is the live deck PITCH choice. Its renderer is
     // independent of the other Color FX engines and does not affect master or pads.
+    // NOISE can generate sound with no input. Use the effect's own return
+    // to center when the last selected part is switched off.
+    let color = if SPLIT && s.stem_fx == [false; 4] { 0.5 } else { s.cfx_color };
     let live_pitch = cfx_on && s.cfx_kind == 4;
     if s.dsp.live_pitch_selected && !live_pitch {
         s.reset_live_pitch();
@@ -3439,16 +3515,17 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
         // Key lock only while the deck plays at its own speed: ramps, scratching and a sound
         // that is fading out are plain resampling (rekordbox's `updateTimeStretchMode`).
         let plain = !stretch || d.pending || d.ramp != 0 || jog != Jog::None || searching || d.vel != dir * speed;
-        let (mut l, mut r) = if plain {
+        let bypass = if SPLIT { d.parts.advance(bypass_target, stem_k) } else { [0.0; 4] };
+        let ((mut l, mut r), mut dry) = if plain {
             d.st.active = false;
             if counted && target == 0.0 {
                 // Holding a nonzero PCM sample would produce a DC offset.
-                (0.0, 0.0)
+                ((0.0, 0.0), [0.0; 2])
             } else {
-                src.at(p)
+                src.read::<SPLIT>(p, bypass)
             }
         } else {
-            d.st.frame(&src, p, pitch * step * dir, hop)
+            d.st.read::<SPLIT>(&src, p, pitch * step * dir, hop, bypass)
         };
         // The settled attenuator is unity. Skip the trigonometric curve on ordinary
         // playback, while still applying seek/loop dips and a moving stop ramp.
@@ -3457,6 +3534,7 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
             let g = fade_curve(d.att as usize) * dip * g_stop;
             l *= g;
             r *= g;
+            if SPLIT { dry = dry.map(|x| x * g); }
         }
         // (Groove Circuit's slots after the deck's own fades: a slot also sounds while the
         // deck stands.)
@@ -3464,32 +3542,46 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
             let (gl, gr) = g.at(fi);
             l += gl;
             r += gr;
+            if SPLIT {
+                dry[0] += gl * bypass[0];
+                dry[1] += gr * bypass[0];
+            }
         }
         // Stem and Groove sources do not necessarily originate in the file decoder.
         // Catch bad samples before writing them into the deck's persistent DSP state.
         l = finite_or_silence(l);
         r = finite_or_silence(r);
+        if SPLIT { dry = dry.map(finite_or_silence); }
         if eq_on {
             for k in 0..3 {
                 d.eq.g[k] += (iso_gain[k] - d.eq.g[k]) * fader_k;
             }
             l = d.eq.run(0, l);
             r = d.eq.run(1, r);
+            if SPLIT {
+                d.parts.eq.g = d.eq.g;
+                dry = [d.parts.eq.run(0, dry[0]), d.parts.eq.run(1, dry[1])];
+            }
         }
         if strip != 0 {
             d.trim += (trim - d.trim) * fader_k;
             l *= d.trim;
             r *= d.trim;
+            if SPLIT { dry = dry.map(|x| x * d.trim); }
             if strip == 1 || strip == 3 {
                 if fi >= next_eq {
                     let count = n_out.saturating_sub(fi).min(EQ_QUANTUM);
                     let knobs = if strip == 3 { s.dk.nxs.advance(eq_pos, count, rate) } else { eq_pos };
                     d.eq3.nxs = strip == 3;
                     d.eq3.prepare(rate, knobs, count);
+                    if SPLIT { d.parts.eq3.match_response(&d.eq3); }
                     next_eq = fi + count;
                 }
                 l = d.eq3.run(0, l);
                 r = d.eq3.run(1, r);
+                if SPLIT {
+                    dry = [d.parts.eq3.run(0, dry[0]), d.parts.eq3.run(1, dry[1])];
+                }
             }
             let (eg, switched) = s.dk.eqsw.next(want_strip, rate);
             if let Some(m) = switched {
@@ -3499,19 +3591,34 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
                 d.eq = Iso3::new();
                 d.eq.prepare(rate);
                 d.eq3 = crate::mixer::Eq3::new();
+                if SPLIT {
+                    d.parts.eq = Iso3::new();
+                    d.parts.eq.prepare(rate);
+                    d.parts.eq3 = crate::mixer::Eq3::new();
+                }
                 s.dk.nxs.ready = false;
                 next_eq = fi + 1;
                 iso_gain = iso_of(strip, eq_pos, eq_gain);
             }
             l *= eg;
             r *= eg;
+            if SPLIT {
+                dry = dry.map(|x| finite_or_silence(x * eg));
+                l -= dry[0];
+                r -= dry[1];
+            }
             // Sound Color FX: after the EQ, before the meter, the CUE feed and the faders.
             if live_pitch {
-                [l, r] = d.live_pitch.process([l, r], s.cfx_color, s.cfx_param, rate);
+                [l, r] = d.live_pitch.process([l, r], color, s.cfx_param, rate);
             } else if cfx_on {
                 let mut fr = [l, r];
-                d.cfx.process_live(s.cfx_kind, s.cfx_color, s.cfx_param, &mut fr, rate);
+                d.cfx.process_live(s.cfx_kind, color, s.cfx_param, &mut fr, rate);
                 [l, r] = fr;
+            }
+            // Both meter and pre-fader CUE hear the whole deck after Color FX.
+            if SPLIT {
+                l += dry[0];
+                r += dry[1];
             }
             // The level meter's tap: after the EQ, before the faders (with the track's gain).
             peak[0] = peak[0].max((l * s.gain).abs());
@@ -3561,6 +3668,14 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
                 let env = 1.0 - s.click_phase as f32 / click_len as f32;
                 click = (s.click_phase as f32 * 2.0 * std::f32::consts::PI * 1500.0 / rate as f32).sin() * env * s.metronome_vol * if muted { 0.0 } else { 1.0 };
                 s.click_phase += 1;
+            }
+        }
+        if SPLIT {
+            if let Some(buf) = route.dry.as_deref_mut() {
+                buf[fi * 2] = dry[0] * vol;
+                buf[fi * 2 + 1] = dry[1] * vol;
+                l -= dry[0];
+                r -= dry[1];
             }
         }
         if channels >= 2 {
@@ -3978,7 +4093,7 @@ mod deck_mix_tests {
         let held = second.lock();
         let mut out = [0.0; FRAMES * 2];
         let mut deck = recovery[0].lock(&first, &mut wait, true, 44_100).unwrap();
-        recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
+        recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { dry: None, silent: false, index: 0, wait: &mut Default::default() });
         assert!(recovery[1].lock(&second, &mut wait, true, 44_100).is_none());
         assert_eq!(out, [0.25; FRAMES * 2]);
         assert_eq!(held.pos, 0.0);
@@ -3989,9 +4104,9 @@ mod deck_mix_tests {
         const RECOVERY_BLOCKS: usize = FADE_N.div_ceil(FRAMES);
         for block in 0..=RECOVERY_BLOCKS {
             out.fill(0.0);
-            recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
+            recovery[0].render(&mut deck, &mut out, &mut [], 2, 44100, &mut DeckRoute { dry: None, silent: false, index: 0, wait: &mut Default::default() });
             let mut recovered = recovery[1].lock(&second, &mut wait, true, 44_100).unwrap();
-            recovery[1].render(&mut recovered, &mut out, &mut [], 2, 44100, &mut DeckRoute { silent: false, index: 1, wait: &mut Default::default() });
+            recovery[1].render(&mut recovered, &mut out, &mut [], 2, 44100, &mut DeckRoute { dry: None, silent: false, index: 1, wait: &mut Default::default() });
             for (frame, pair) in out.chunks_exact(2).enumerate() {
                 let gain = fade_curve(block * FRAMES + frame);
                 let expected = 0.25 + 0.5 * gain;
@@ -4019,7 +4134,7 @@ mod deck_mix_tests {
         let mut out = [0.25; SAMPLES];
         let mut cue = [0.125; SAMPLES];
         recovery.miss(44_100);
-        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
+        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { dry: None, silent: false, index: 0, wait: &mut Default::default() });
         for i in 0..SAMPLES {
             let gain = fade_curve(i / 2);
             assert_eq!(out[i], 0.25 + (plain[i] - 0.25) * gain);
@@ -4030,7 +4145,7 @@ mod deck_mix_tests {
 
         recovery.miss(44_100);
         deck.playing = false;
-        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { silent: false, index: 0, wait: &mut Default::default() });
+        recovery.render(&mut deck, &mut out, &mut cue, 2, 44100, &mut DeckRoute { dry: None, silent: false, index: 0, wait: &mut Default::default() });
         assert_eq!(recovery.remaining, 0);
     }
 
@@ -4054,7 +4169,7 @@ mod deck_mix_tests {
                 let mut out = [0.25; BLOCK * 2];
                 let (_, allocations) = forbid_alloc(|| {
                     recovery.render(&mut deck, &mut out, &mut [], 2, rate,
-                        &mut DeckRoute { silent: false, index: 0, wait: &mut wait });
+                        &mut DeckRoute { dry: None, silent: false, index: 0, wait: &mut wait });
                 });
                 assert_eq!(allocations, 0, "{rate} Hz");
                 if block == 0 {
@@ -4469,7 +4584,7 @@ mod stem_mix_tests {
 
     /// A track whose parts are known: original = drums + bass + other + vocals, where the
     /// stored "other" is deliberately wrong (the instruments are taken as the residual).
-    fn deck() -> (PlayState, Vec<f32>, [Vec<f32>; 4]) {
+    pub(super) fn deck() -> (PlayState, Vec<f32>, [Vec<f32>; 4]) {
         let n = 44100;
         let tone = |f: f32, a: f32| -> Vec<f32> { (0..n).map(|i| (i as f32 * f * std::f32::consts::TAU / 44100.0).sin() * a).collect() };
         let parts = [tone(60.0, 0.2), tone(110.0, 0.15), tone(440.0, 0.1), tone(880.0, 0.12)];

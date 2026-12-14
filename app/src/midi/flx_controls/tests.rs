@@ -224,6 +224,32 @@ fn imported_pads_change_the_correct_deck_and_scratch_honors_gates_and_load_repla
         let mut out = dev.out.lock();
         std::iter::from_fn(|| out.queue.pop()).collect::<Vec<_>>()
     };
+    // The three hardware buttons must be able to select vocals alone even
+    // with the default four-part separator. Note Off must not toggle again.
+    app.prefs.stem_parts = 4;
+    app.prefs.rb.mixer_external = false;
+    send(&mut app, &ten, [0x96, 0x1c, 127]);
+    send(&mut app, &ten, [0x86, 0x1c, 0]);
+    let lamps = send(&mut app, &ten, [0x96, 0x1d, 127]);
+    assert!(lamps.contains(&[0x96, 0x1d, 0]));
+    send(&mut app, &ten, [0x86, 0x1d, 0]);
+    assert_eq!(app.px.stem_fx, [true, false, false, false]);
+    app.push_deck_controls();
+    for deck in &hub.decks {
+        assert_eq!(deck.lock().stem_fx, [false, false, false, true]);
+    }
+    app.px.stem_fx[2] = true;
+    app.push_deck_controls();
+    assert_eq!(hub.decks[0].lock().stem_fx, [false, true, false, true]);
+    app.prefs.stem_parts = 3;
+    app.push_deck_controls();
+    assert_eq!(hub.decks[0].lock().stem_fx, [false, false, false, true]);
+    let lamps = send(&mut app, &ten, [0x96, 0x1d, 127]);
+    assert!(lamps.contains(&[0x96, 0x1d, 127]));
+    send(&mut app, &ten, [0x96, 0x1c, 127]);
+    app.prefs.stem_parts = 4;
+    app.push_deck_controls();
+    assert_eq!(hub.decks[0].lock().stem_fx, [true; 4]);
     let out = send(&mut app, &two, [0x91, 0x2a, 127]);
     assert!(out.contains(&[0x91, 0x78, 127]));
     send(&mut app, &two, [0x81, 0x2a, 0]);

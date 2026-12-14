@@ -16,7 +16,7 @@ Open **PERFORMANCE → MIDI** and select the controller’s primary USB input. U
 | FLX2 | Shift + Cue returns to track start. Try channel fader start. Shift + channel Cue selects the previous or next software Color FX. Shift + Master Cue toggles it. A track replacement requests a single load flash. |
 | FLX4 | Try shifted transport, fader start, browser zoom and focus, four-beat loop, channel selection, Beat FX and 14-bit depth. Smart CFX controls Recordbox's Color FX selection. The manufacturer’s compound presets and Smart Fader remain unavailable. Load flashes and both channel meters use the FLX4 addresses. |
 | FLX6 and GT | Try shifted pads, memory, fader starts, browser, both Merge FX units, both Beat FX units, four meters and four jog positions. Choose multi mode for the three FX slots per unit. Selecting the same slot again keeps it selected. Jog Cutter, dual-deck mirroring and the channel 4 sampler switch remain unqualified. |
-| FLX10 | Try Active Part, Part ISO, six Color FX buttons, all 14 Beat FX positions, channel meters, deck jumps and browser controls. Use three-part stems to include bass in INST, and single FX for the effect selector. FX Part Select changes the selection and lamps only. Effects still process the whole channel. Shift + platter seeks. Slip Reverse follows the held button. Part Instant Doubles, Mix Point Link controls and hardware source switches remain unmapped. |
+| FLX10 | Try Active Part, Part ISO, six Color FX buttons, all 14 Beat FX positions, channel meters, deck jumps and browser controls. Use three-part stems to include bass in INST, and single FX for the effect selector. Use FX Part Select for deck effects on separated tracks. INST also selects bass on the FLX10. Shift + platter seeks. Slip Reverse follows the held button. Part Instant Doubles, Mix Point Link controls and hardware source switches remain unmapped. |
 
 On FLX2, FLX4 and FLX6 the eight Beat Loop pads select ¼, ½, 1, 2, 4, 8, 16
 and 32 beats. FLX10 uses its two-page bank starting at 1/64 beat. Check the
@@ -47,6 +47,36 @@ The [FLX2 manual](https://downloads.support.alphatheta.com/manuals/DDJ_FLX2_DRI1
 and [FLX6-GT overview](https://www.pioneerdj.com/en/product/dj-controllers/ddj-flx6-gt/)
 supplement the manufacturer tables below. The GT uses the FLX6 profile.
 Independent hardware confirmation of that shared layout is still pending.
+
+## FLX10 FX Part Select
+
+The three buttons above the mixer select the parts sent to Sound Color FX,
+Pad FX and Beat FX on each assigned deck. This follows the
+[FLX10 instructions, p. 101](https://downloads.support.alphatheta.com/manuals/dj-controllers/DDJ-FLX10/DDJ-FLX10_DRI1822D_manual.pdf#page=101).
+The selection is shared. Each deck still has its own audio, FX assignments
+and filter history. For example, assign Beat FX to channel 2 and leave only
+VOCAL lit to process deck 2's vocals while its instruments and drums play dry.
+
+1. In Performance mode with internal mixing, load a track and prepare stems.
+   Start with all three FX buttons lit. Use the deck channel as the FX target.
+2. Toggle DRUMS and INST off. Listen for dry percussion and instruments while
+   applying a filter or a rhythmic gate to vocals. INST controls instruments
+   and bass together even in four-part mode. The on-screen four-part panel
+   can select bass separately. The INST lamp indicates the whole group.
+3. Switch to drums only. Compare the master and headphone cue. Cue includes
+   the deck Color FX before faders. Pad FX and Beat FX follow the faders.
+4. Restore all three buttons for ordinary channel effects. Check a second
+   deck, then try a tempo change with Master Tempo, a loop and a hot cue.
+
+The existing separation supplies both signals. This switch does not start
+another model, change the GPU provider or write another stem cache. Tracks
+without separation use whole-channel effects. During progressive separation,
+an unfinished section plays dry under selective routing. Previous effect
+tails can still decay. Effects on Master process the recombined signal.
+The sampler and direct external mixer outputs keep their existing routes.
+When Active Censor has configured regions, the post-fader rack receives the
+censored channel as a whole to avoid restoring censored audio. Real controller
+timing, GPU throughput and hardware monitoring still need device checks.
 
 ## FLX10 performance pads
 

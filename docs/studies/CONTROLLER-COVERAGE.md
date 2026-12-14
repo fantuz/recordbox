@@ -72,10 +72,15 @@ lamp address alone does not demonstrate that a physical LED or screen responds.
 ## Other connections
 
 - The [optional USB HID probe](../CDJ-2000-HID-PROBE.md) can record reports
-  from original CDJ-850, CDJ-900 and CDJ-2000 players. It provides diagnostics only.
+  from original CDJ-850, CDJ-900 and CDJ-2000 players and from a CDJ-2000NXS2
+  with the documented interface. Additional CDJ and XDJ identities, including
+  CDJ-3000 and CDJ-3000X, are listed for identification only. The probe does
+  not send controls or open these inventory-only interfaces for capture.
 - The [passive LINK tempo follower](../PRO-DJ-LINK-TEMPO.md) filters by address
   and player. It can distinguish two XDJ-XZ players sharing one address and
   translate OPUS-QUAD beat IDs 9–12 to decks 1–4 when those packets are present.
+  CDJ-3000 position reports update a display only. For a DJM clock, explicitly
+  choose the mixer source and disarm it when done. Beats can outlast playback.
 - [USB Link Export](../PRO-DJ-LINK-LIBRARY.md#xdj-rx3-usb-link-export)
   remains limited to the XDJ-RX3. Neither controller detection nor the tempo
   listener sends activation messages. No Numark model needs the RX3 activation.

@@ -4194,7 +4194,17 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         Act::StemFx(row) => {
             if press {
                 let r = (row as usize).min(3);
-                app.px.stem_fx[r] = !app.px.stem_fx[r];
+                // The FLX10 has three FX buttons even when the software shows
+                // four parts. INST owns bass too. A learned Bass button, the UI
+                // and other controllers can still change it independently.
+                let grouped = r == 1 && f.name == "FXPartSelectInst"
+                    && hub.device(device).is_some_and(|dev| dev.feedback == feedback::Codec::Flx10);
+                if grouped {
+                    let next = !(app.px.stem_fx[1] && (app.prefs.stem_parts == 3 || app.px.stem_fx[2]));
+                    app.px.stem_fx[1..=2].fill(next);
+                } else {
+                    app.px.stem_fx[r] = !app.px.stem_fx[r];
+                }
             }
         }
         Act::FxLevel(u, s) => {
@@ -5126,6 +5136,8 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
                 }
                 Act::DrumSwap(_) | Act::DrumCapture | Act::DrumBeat(_) => Led::Off,
                 Act::StemPart(src) => on(d.stem_on[usize::from(src).min(3)]),
+                Act::StemFx(1) if dev.feedback == feedback::Codec::Flx10 && f.name == "FXPartSelectInst" =>
+                    on(app.px.stem_fx[1] && (app.prefs.stem_parts == 3 || app.px.stem_fx[2])),
                 Act::StemFx(row) => on(app.px.stem_fx[(row as usize).min(3)]),
                 Act::StemSolo => on(app.prefs.stem_solo),
                 Act::FxOn(u, s) => {

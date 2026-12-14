@@ -1300,7 +1300,7 @@ fn main() -> eframe::Result<()> {
         println!("  --x1-usb              Use the first Native Instruments Traktor Kontrol X1 over USB (needs WinUSB on Windows).\n  --x1-usb-probe        Light each X1 lamp, print its reports for up to ten seconds and exit.");
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
-        println!("  --link-follow IPv4:PLAYER:DECK  Enable the experimental listen-only PRO DJ LINK tempo panel for this session.\n                               Arm the selected local deck in Preferences > DJ System > Others.");
+        println!("  --link-follow IPv4:SOURCE:DECK  Listen for PRO DJ LINK tempo from player 1-6 or mixer.\n                               Arm the selected local deck in Preferences > DJ System > Others.");
         println!("  --package-check       Say which download suits this computer, and why, then exit.");
         return Ok(());
     }

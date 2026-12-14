@@ -865,6 +865,13 @@ impl App {
         let master_bpm = if smp_master { self.prefs.sampler.bpm.clamp(40.0, 499.0) as f64 } else { bpms[usize::from(master)] * (1.0 + m_adj) };
         let master_key = shift_key(keys_at_deck[usize::from(master)], m_shift);
         let engines = self.prepare_deck_engine(bpms, master_bpm);
+        // Panel rows are VOCAL / INST / BASS / DRUMS. The separator publishes
+        // drums / bass / residual instruments / vocals. The hidden fourth
+        // switch must never leave bass behind in three-part mode.
+        let [vocal, inst, bass, drums] = self.px.stem_fx;
+        let stem_fx = if perf && !self.prefs.rb.mixer_external {
+            [drums, if self.prefs.stem_parts == 3 { inst } else { bass }, inst, vocal]
+        } else { [true; 4] };
         for n in 0..count {
             let index = usize::from(n);
             let engine = engines[index];
@@ -920,8 +927,8 @@ impl App {
                 let ch_fader = if perf { crate::mixer::channel_fader_gain(pending.channel_fader.unwrap_or(m.fader), curve) } else { 1.0 };
                 // In STEM ISO mode the knobs set the parts' levels (INST also sets BASS).
                 let (eq_pos, stem_iso) = if perf && m.stem_iso_on {
-                    let [vocal, inst, drums] = std::array::from_fn(|i| crate::audio::stem_iso_gain(pending.eq[i].unwrap_or(m.stem_iso[i])));
-                    ([0.5; 3], [vocal, inst, inst, drums])
+                    let [drums, inst, vocal] = std::array::from_fn(|i| crate::audio::stem_iso_gain(pending.eq[i].unwrap_or(m.stem_iso[i])));
+                    ([0.5; 3], [drums, inst, inst, vocal])
                 } else if perf {
                     (std::array::from_fn(|i| pending.eq[i].unwrap_or(m.eq[i])), [1.0; 4])
                 } else {
@@ -948,6 +955,7 @@ impl App {
                 s.ch_fader = ch_fader;
                 s.eq_pos = eq_pos;
                 s.stem_iso = stem_iso;
+                s.stem_fx = stem_fx;
                 s.eq_on = dual;
                 s.eq_gain = eq_gain;
                 s.sync_follow = synced;
