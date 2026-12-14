@@ -293,8 +293,9 @@ pub(crate) fn inspect(source: &Path, mapping: Option<&MediaMapping>) -> Result<R
     let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     ensure!(check == "ok", "The snapshot failed quick_check.");
     let elapsed = start.elapsed().as_millis();
-    let page: u64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-    let free: u64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    let page: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let free: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    ensure!(page > 0 && free >= 0, "Invalid snapshot page statistics.");
     let size = file.metadata()?.len();
     let setting = |sql| {
         c.query_row(sql, [], |r| r.get::<_, Value>(0))
