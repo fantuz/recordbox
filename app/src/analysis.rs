@@ -465,7 +465,16 @@ fn comb_score(env: &[f32], p: f64) -> (f64, f64) {
     best
 }
 
+/// Set PREPDECK_CLASSIC_EXCERPT=1 only for a process analysing mid-stream
+/// excerpts. A loud opening alone cannot distinguish a cut from a real first kick.
 pub fn tempo_and_grid(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64) -> (f64, Option<BeatGrid>) {
+    let excerpt = std::env::var("PREPDECK_CLASSIC_EXCERPT").as_deref() == Ok("1");
+    classic_grid_for_input(mono, sr, bpm_min, bpm_max, excerpt)
+}
+
+fn classic_grid_for_input(
+    mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64, excerpt: bool,
+) -> (f64, Option<BeatGrid>) {
     if mono.len() < (sr * 4.0) as usize {
         return (0.0, None);
     }
@@ -545,20 +554,21 @@ pub fn tempo_and_grid(mono: &[f32], sr: f64, bpm_min: f64, bpm_max: f64) -> (f64
     if low_at(phase + period / 2.0) > low_at(phase) * 1.15 {
         phase += period / 2.0;
     }
-    // The first kick of a track is almost always on a beat: if it sits on the half-beat
-    // of the chosen phase, move the grid by half a beat.
-    let lpeak = o.low.iter().cloned().fold(0f32, f32::max).max(1e-6);
-    if let Some(f0) = o.low.iter().position(|v| *v > 0.35 * lpeak) {
-        // refine to the local maximum just after crossing
-        let mut fm = f0;
-        for k in f0..(f0 + 6).min(o.low.len()) {
-            if o.low[k] > o.low[fm] {
-                fm = k;
+    // Keep the first-hit vote for tracks, even if the first kick lands within 100 ms.
+    // On known excerpts, only allow the vote after an apparent quiet lead-in.
+    let power = |n: usize| {
+        let samples = &mono[..n.min(mono.len())];
+        samples.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / samples.len().max(1) as f64
+    };
+    if !excerpt || power((sr * 0.1).round_ties_even() as usize) < 0.01 * power((sr * 8.0) as usize).max(1e-15) {
+        let lpeak = o.low.iter().cloned().fold(0f32, f32::max).max(1e-6);
+        if let Some(f0) = o.low.iter().position(|v| *v > 0.35 * lpeak) {
+            let mut fm = f0;
+            for k in f0..(f0 + 6).min(o.low.len()) {
+                if o.low[k] > o.low[fm] { fm = k; }
             }
-        }
-        let rel = ((fm as f64 - phase) / period).rem_euclid(1.0);
-        if (rel - 0.5).abs() < 0.2 {
-            phase += period / 2.0;
+            let rel = ((fm as f64 - phase) / period).rem_euclid(1.0);
+            if (rel - 0.5).abs() < 0.2 { phase += period / 2.0; }
         }
     }
 
@@ -1151,6 +1161,68 @@ mod tests {
             t += p;
         }
         v
+    }
+
+    // A steady 120 BPM train with a second bass sound halfway between kicks.
+    // Starting at 175 ms leaves the first 100 ms quiet. A cut at 387 ms
+    // brings the next offbeat to 38 ms and the next kick to 288 ms.
+    fn alternating_bass(sr: usize, kick: f32, offbeat: f32) -> Vec<f32> {
+        let mut x = vec![0.0; 16 * sr];
+        for i in 0..64 {
+            let start = 175 * sr / 1000 + i * (sr / 4);
+            let amp = if i % 2 == 0 { kick } else { offbeat };
+            for (j, v) in x[start..].iter_mut().take(80 * sr / 1000).enumerate() {
+                let t = j as f64 / sr as f64;
+                *v = amp * ((std::f64::consts::TAU * 60.0 * t).sin() * (-t / 0.015).exp()) as f32;
+            }
+        }
+        x
+    }
+
+    #[test]
+    fn classic_keeps_kick_phase_on_a_known_excerpt() {
+        for sr in [44_100, 48_000] {
+            let x = alternating_bass(sr, 0.8, 0.3);
+            for cut in [0, 387 * sr / 1000] {
+                let (bpm, grid) = classic_grid_for_input(&x[cut..], sr as f64, 70.0, 180.0, true);
+                assert!((bpm - 120.0).abs() < 0.02, "sr={sr}, cut={cut}, bpm={bpm}");
+                let offset = cut as f64 / sr as f64;
+                let beats = grid.unwrap().beats(16.0 - offset);
+                let skipped = usize::from(cut > 0);
+                assert_eq!(beats.len(), 32 - skipped);
+                for (i, beat) in beats.iter().enumerate() {
+                    let target = 0.175 + 0.5 * (i + skipped) as f64;
+                    assert!((beat.time + offset - target).abs() < 0.005,
+                        "sr={sr}, cut={cut}, beat={i}, time={}", beat.time);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn classic_keeps_quiet_intro_vote_with_louder_offbeats() {
+        for sr in [44_100, 48_000] {
+            let x = alternating_bass(sr, 0.2, 0.78);
+            let (_, grid) = classic_grid_for_input(&x, sr as f64, 70.0, 180.0, true);
+            let first = grid.unwrap().anchors[0].time;
+            assert!((first - 0.175).abs() < 0.005, "sr={sr}, first={first}");
+        }
+    }
+
+    #[test]
+    fn classic_keeps_first_kick_after_trimming_only_silence() {
+        for sr in [44_100, 48_000] {
+            let x = alternating_bass(sr, 0.2, 0.78);
+            // Leave 50 ms before the first kick. Every beat is still present.
+            let track = &x[125 * sr / 1000..];
+            let (_, grid) = classic_grid_for_input(track, sr as f64, 70.0, 180.0, false);
+            let beats = grid.unwrap().beats(track.len() as f64 / sr as f64);
+            assert_eq!(beats.len(), 32);
+            for (i, beat) in beats.iter().enumerate() {
+                let target = 0.05 + 0.5 * i as f64;
+                assert!((beat.time - target).abs() < 0.005, "sr={sr}, beat={i}, time={}", beat.time);
+            }
+        }
     }
 
     #[test]
