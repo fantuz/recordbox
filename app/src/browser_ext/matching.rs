@@ -304,19 +304,16 @@ impl Association {
 }
 
 pub(super) fn mood_features(preview: &[u8]) -> Option<[f64; 4]> {
-    let count = preview.len() / 8;
-    if count < 16 {
-        return None;
-    }
+    let columns = crate::model::WavePreview::read(preview)?.linear_columns();
     let mut sums = [0u64; 4];
     let mut squares = 0u64;
-    for column in preview.chunks_exact(8) {
+    for column in columns.iter() {
         for (sum, &v) in sums.iter_mut().zip(&column[4..]) {
             *sum += u64::from(v);
         }
         squares += u64::from(column[4]).pow(2);
     }
-    let n = count as f64;
+    let n = columns.len() as f64;
     let [full, low, mid, high] = sums.map(|s| s as f64 / n);
     let bands = low + mid + high;
     if full <= 0.5 || bands <= 0.5 {
@@ -659,6 +656,20 @@ mod tests {
         assert_eq!(m(&half).tempo, Some((0.0, 2.0)));
         assert_eq!(m(&off).key_score(), Some(0.0));
         assert_eq!(m(&tr(12, 0.0, -1, 0, "", "", "")).tempo, None);
+    }
+
+    #[test]
+    fn mood_reads_each_legacy_display_column_and_only_modern_rms_levels() {
+        // A bass hit in every other column used to disappear from the legacy preview.
+        let old = [200u8, 120, 0, 0, 0, 0, 0, 0].repeat(200);
+        let restored = crate::model::Waveform::from_bytes(&old);
+        assert_eq!(mood_features(&old), Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(mood_features(&old), mood_features(restored.frames.as_flattened()));
+        let modern = [255u8, 255, 0, 0, 120, 0, 0, 75].repeat(400);
+        assert_eq!(mood_features(&modern), Some([0.0, 0.0, 1.0, 0.0]));
+        assert_eq!(mood_features(&old[..1599]), None);
+        assert_eq!(mood_features(&modern[..3199]), None);
+        assert_eq!(mood_features(&[0; 3200]), None);
     }
 
     #[test]

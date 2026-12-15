@@ -561,7 +561,12 @@ impl ToolPanel {
         }
     }
 
-    pub(crate) fn window(&mut self, ctx: &eframe::egui::Context, exporting: bool) {
+    pub(crate) fn window(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        exporting: bool,
+        hub: Option<&std::sync::Arc<crate::midi::Hub>>,
+    ) {
         if !self.window_open {
             return;
         }
@@ -573,9 +578,9 @@ impl ToolPanel {
             .resizable(true)
             .scroll([false, true])
             .show(ctx, |ui| {
-                ui.label("Share a prepared USB export to CDJs without playing audio on this computer.");
+                ui.label("Share a prepared Device Library export with CDJs or an XDJ-RX3 for playback on the decks.");
                 ui.weak("Closing this window does not stop sharing. Reopen it and use Stop Sharing before disconnecting.");
-                self.ui(ui, exporting);
+                self.ui(ui, exporting, hub);
             });
         self.window_open = open;
     }
@@ -785,7 +790,7 @@ impl ToolPanel {
                     if self.interfaces.is_empty() {
                         "No adapter has a 169.254.x.x address. Check the cable and the dedicated adapter's IPv4 link-local setting.".into()
                     } else {
-                        "Choose the Ethernet adapter connected to the CDJs.".into()
+                        "Choose the isolated CDJ Ethernet adapter or the RX3 USB network adapter.".into()
                     }
                 }
                 Ok(ToolOutput::Text(out)) if out.is_empty() => "No devices reported.".into(),
@@ -800,16 +805,21 @@ impl ToolPanel {
         }
     }
 
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, exporting: bool) {
+    fn ui(
+        &mut self,
+        ui: &mut eframe::egui::Ui,
+        exporting: bool,
+        hub: Option<&std::sync::Arc<crate::midi::Hub>>,
+    ) {
         use eframe::egui;
         ui.separator();
-        ui.strong("1. Find decks");
+        ui.strong("1. Select a LINK adapter");
 
         let tool = packaged_tool();
         if tool.is_none() && !cfg!(windows) {
             ui.label("The standalone LINK tool is not included in this build.");
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            self.share.ui(ui, None, None, false);
+            self.share.ui(ui, None, None, false, hub);
             return;
         }
         let idle = self.pending.is_none();
@@ -818,15 +828,16 @@ impl ToolPanel {
             ui.label("This build can find decks on a selected wired adapter, but does not include the sharing helper.");
         }
         {
-            ui.label("Connect the CDJs and this computer to the same isolated Ethernet switch. Finding decks does not share a library.");
+            ui.label("Use an isolated Ethernet switch for CDJs. For RX3 USB Link Export, install the Link Export driver if needed and connect the rear USB-B port. Finding adapters does not start sharing.");
+            let can_scan = idle && !self.sharing_in_progress();
             if ui
-                .add_enabled(idle, egui::Button::new("Find network adapters"))
+                .add_enabled(can_scan, egui::Button::new("Find network adapters"))
                 .clicked()
             {
                 self.start(Action::Interfaces, None);
             }
             let before = self.selected.clone();
-            ui.add_enabled_ui(idle, |ui| {
+            ui.add_enabled_ui(can_scan, |ui| {
                 egui::ComboBox::from_id_salt("prolink-explicit-interface")
                     .selected_text(
                         self.selected
@@ -839,7 +850,7 @@ impl ToolPanel {
                                     format!("{id} ({detail})")
                                 }
                             })
-                            .unwrap_or_else(|| "Select LINK Ethernet adapter".into()),
+                            .unwrap_or_else(|| "Select LINK adapter".into()),
                     )
                     .show_ui(ui, |ui| {
                         for (name, ip) in &self.interfaces {
@@ -860,8 +871,8 @@ impl ToolPanel {
             }
             if ui
                 .add_enabled(
-                    idle && self.selected.is_some(),
-                    egui::Button::new("Find decks (listen only)"),
+                    can_scan && self.selected.is_some(),
+                    egui::Button::new("Find CDJs (optional, listen only)"),
                 )
                 .clicked()
             {
@@ -920,9 +931,10 @@ impl ToolPanel {
                 .as_deref()
                 .filter(|_| self.selected_from_live_tool),
             idle && !exporting,
+            hub,
         );
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        let _ = tool;
+        let _ = (tool, hub);
         if self.pending.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
@@ -939,7 +951,7 @@ mod tests {
         panel.open_window();
         let ctx = eframe::egui::Context::default();
         let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
-            panel.window(ctx, false)
+            panel.window(ctx, false, None)
         });
         assert!(!output.shapes.is_empty());
         assert!(panel.window_open);

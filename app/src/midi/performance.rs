@@ -21,6 +21,7 @@ pub enum Action {
     EqCurve,
     SamplerTap,
     FxBeatTarget(Option<(usize, usize)>),
+    FxBeatSelect(usize, usize),
     ReleaseFxLed(usize),
     Record,
     PadFxPage(u8),
@@ -142,6 +143,9 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         for slot in 0..3 {
             add(Tab::None, "", "", &format!("Fx{}-{}_BeatTarget", unit + 1, slot + 1),
                 T_BUTTON, false, P(FxBeatTarget(Some((unit, slot)))));
+            // FLX6 E1 2-1 reports the selected slot, unlike a toggle button.
+            add(Tab::None, "", "", &format!("Fx{}-{}_BeatSelect", unit + 1, slot + 1),
+                T_BUTTON, false, P(FxBeatSelect(unit, slot)));
         }
     }
     add(Tab::None, "", "", "DeselectAllFxBeatTarget", T_BUTTON, false, P(FxBeatTarget(None)));
@@ -222,11 +226,6 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         }
     }
     add(Tab::Fx, "", "MFX Sample Volume", "MFXSampleVolume", T_ROTARY, false, P(MfxVolume));
-}
-
-fn selected_cfx(app: &App) -> usize {
-    let kind = if app.px.cfx_user { app.px.cfx_kind } else { crate::cfx::DEFAULT_LIST[0] };
-    usize::from(kind) % app.px.fxx.cfx_params.len()
 }
 
 /// Cycle the enabled loop of one cue kind in timeline order, or clear that kind.
@@ -321,9 +320,7 @@ impl Action {
             }
             CfxSub => {
                 if let Some(value) = val.unit() {
-                    app.px.cfx_param = value;
-                    let kind = selected_cfx(app);
-                    app.px.fxx.cfx_params[kind] = value;
+                    crate::ui_fx::set_cfx_param(app, value);
                 }
             }
             VinylState => {
@@ -365,6 +362,13 @@ impl Action {
                 let target = &mut app.midi.fx_beat_targets[unit];
                 *target = (*target != Some(slot)).then_some(slot);
             }
+            FxBeatSelect(unit, slot) => {
+                // A deselection accompanies every change. Only the new
+                // selector's full-scale report determines the destination.
+                if val == Val::On(true, 127) {
+                    app.midi.fx_beat_targets[unit] = Some(slot);
+                }
+            }
             Record => {
                 if !app.deck_options.disable_play {
                     app.rec_button();
@@ -402,7 +406,7 @@ impl Action {
             Bank(bank) => app.sampler_action(SmpAct::Bank(bank)),
             CfxOn => {
                 app.px.cfx_user = !app.px.cfx_user;
-                app.px.cfx_param = app.px.fxx.cfx_params[selected_cfx(app)];
+                app.px.cfx_param = app.px.fxx.cfx_params[crate::ui_fx::single_cfx_index(app)];
             }
             FxAuto(auto) => {
                 for unit in &mut app.px.fx {
@@ -535,7 +539,11 @@ mod tests {
         app.prefs.perf_four = true;
         // Addresses are invented for this custom test map, not a physical controller profile.
         const DEVICE: &str = "Performance test";
-        const MAP: &[u8] = b"@file,1,Performance test\nMFX2On,Switch,Button,9018,0,,,,9018,0,,,,,\n";
+        const MAP: &[u8] = b"@file,1,Performance test\n\
+            MFX2On,Switch,Button,9018,0,,,,9018,0,,,,,\n\
+            CFXParameterCH1,,KnobSlider,B010,,,,,,,,,,,\n\
+            CFXParameterCH2,,KnobSlider,B011,,,,,,,,,,,\n\
+            CFXSubParameter,,KnobSlider,B012,,,,,,,,,,,\n";
         let (mut hub, rx) = Hub::new(app.player.decks.clone(), profile.into(), true);
         let setup = Arc::get_mut(&mut hub).unwrap();
         setup.factory_dirs.clear();
@@ -621,6 +629,16 @@ mod tests {
         fire(&mut app, "DeselectAllFxBeatTarget", 0, press);
         fire(&mut app, "FX1BeatUp", 0, press);
         assert_eq!(app.px.fx[0].idx, [1, 3, 1]);
+        for packet in [press, release, press, release, Val::On(true, 1)] {
+            fire(&mut app, "Fx1-2_BeatSelect", 0, packet);
+        }
+        fire(&mut app, "Fx2-3_BeatSelect", 0, press);
+        fire(&mut app, "Fx1-3_BeatSelect", 0, Val::On(true, 1));
+        assert_eq!(app.midi.fx_beat_targets, [Some(1), Some(2)]);
+        fire(&mut app, "FX1BeatUp", 0, press);
+        assert_eq!(app.px.fx[0].idx, [1, 4, 1]);
+        fire(&mut app, "Fx1-2_BeatTarget", 0, press);
+        assert_eq!(app.midi.fx_beat_targets, [None, Some(2)]);
         let release_led = Action::ReleaseFxLed(0);
         assert_eq!(release_led.led(&app, &hub, 0, false), Some(false));
         app.px.fx[0].params.release = Some((0, 1.0));
@@ -674,6 +692,39 @@ mod tests {
         assert_eq!(app.px.fxx.cfx_params[0], 0.0);
         fire(&mut app, "CFXOn", 0, press);
         assert_eq!(app.px.cfx_param, 0.75);
+
+        // With the panel closed, COLOR still selects which effect the shared PARAMETER edits.
+        let send = |app: &mut App, cc, value| {
+            hub.input_message(&device, [0xB0, cc, value], 0.0, 0, 0);
+            apply_pending(app, &hub);
+        };
+        app.prefs.perf_fx = false;
+        app.px.fxx.cfx_multi = true;
+        app.px.fxx.cfx_multi_kind[..2].copy_from_slice(&[2, 3]);
+        send(&mut app, 0x10, 127);
+        send(&mut app, 0x12, 127);
+        send(&mut app, 0x11, 0);
+        send(&mut app, 0x12, 0);
+        assert_eq!(crate::ui_fx::routed_color(&app, 0), (2, 1.0, 1.0));
+        assert_eq!(crate::ui_fx::routed_color(&app, 1), (3, 0.0, 0.0));
+        assert_eq!((app.px.cfx_kind, app.px.cfx_param), (1, 0.75));
+
+        // Touching a channel on screen can retarget the hardware knob and vice versa.
+        app.px.fxx.touch_colour(0);
+        send(&mut app, 0x12, 64);
+        assert_eq!(app.px.fxx.cfx_params[2], 0.5);
+        send(&mut app, 0x11, 64);
+        crate::ui_fx::set_cfx_param(&mut app, 0.25);
+        assert_eq!(app.px.fxx.cfx_params[3], 0.25);
+        assert!(!app.px.fxx.hardware_color[1]);
+        app.px.fxx.cfx_multi = false;
+        assert_eq!(crate::ui_fx::cfx_for(&app, 0), (1, 1.0, 0.75));
+        let saved = crate::ui_fx::snapshot(&app);
+        crate::ui_fx::restore(&mut app, &saved);
+        app.px.fxx.cfx_multi = true;
+        send(&mut app, 0x12, 127);
+        assert_eq!(&app.px.fxx.cfx_params[..4], &[1.0, 0.75, 0.5, 0.25]);
+        app.px.fxx.cfx_multi = false;
         let cfx = app.px.cfx_user;
         app.prefs.app_mode = 0;
         fire(&mut app, "CFXOn", 0, press);

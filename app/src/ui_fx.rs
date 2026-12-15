@@ -286,6 +286,8 @@ pub struct FxExtra {
     pub(crate) hardware_color: [bool; fx::CHANNELS],
     pub cfx_multi_kind: [u8; 6],
     pub cfx_multi_on: [bool; 6],
+    /// Multi mode's last touched effect. Single mode keeps its own USER selection.
+    cfx_focus: u8,
     /// PARAM of each CFX effect.
     pub cfx_params: [f32; 9],
     /// PAD FX as it is being played, and MERGE FX.
@@ -295,7 +297,38 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+    }
+}
+
+impl FxExtra {
+    pub(crate) fn touch_colour(&mut self, channel: usize) {
+        if self.cfx_multi {
+            if let Some(&kind) = self.cfx_multi_kind.get(channel) {
+                self.cfx_focus = kind;
+            }
+        }
+    }
+}
+
+pub(crate) fn single_cfx_index(app: &App) -> usize {
+    let kind = if app.px.cfx_user { app.px.cfx_kind } else { crate::cfx::DEFAULT_LIST[0] };
+    usize::from(kind) % app.px.fxx.cfx_params.len()
+}
+
+fn cfx_param_index(app: &App) -> usize {
+    let x = &app.px.fxx;
+    if x.cfx_multi { usize::from(x.cfx_focus) % x.cfx_params.len() } else { single_cfx_index(app) }
+}
+
+/// The panel and hardware share one PARAM value per effect, even across mode changes.
+pub(crate) fn set_cfx_param(app: &mut App, value: f32) {
+    if !value.is_finite() { return; }
+    let index = cfx_param_index(app);
+    let value = value.clamp(0.0, 1.0);
+    app.px.fxx.cfx_params[index] = value;
+    if index == single_cfx_index(app) {
+        app.px.cfx_param = value;
     }
 }
 
@@ -309,6 +342,7 @@ enum BeatFxLogValue {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BeatFxLogSlot {
     kind: Kind,
+    high_pass: bool,
     on: bool,
     value: BeatFxLogValue,
 }
@@ -322,7 +356,7 @@ impl From<fx::SlotParams> for BeatFxLogSlot {
         } else {
             BeatFxLogValue::None
         };
-        Self { kind: slot.kind, on: slot.on, value }
+        Self { kind: slot.kind, high_pass: slot.kind == Kind::Filter && slot.btn[0], on: slot.on, value }
     }
 }
 
@@ -369,6 +403,9 @@ impl BeatFxLogState {
                 BeatFxLogValue::Milliseconds(ms) => format!("{ms} ms"),
             };
             let _ = write!(line, " · slot {} {} (id {id}) {enabled}, setting {setting}", i + 1, info.name);
+            if single && slot.kind == Kind::Filter {
+                line.push_str(if slot.high_pass { " HPF" } else { " LPF" });
+            }
         }
         line
     }
@@ -422,10 +459,11 @@ pub fn restore(app: &mut App, s: &FxSaved) {
     let x = &mut app.px.fxx;
     x.cfx_multi = s.cfx.multi_shown;
     x.cfx_multi_kind = s.cfx.multi_fx.map(cfx_ok);
+    x.cfx_focus = crate::cfx::DEFAULT_LIST[0];
     x.cfx_params = s.cfx.params.map(|p| if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.5 });
     app.px.cfx_user = s.cfx.user;
     app.px.cfx_kind = cfx_ok(s.cfx.user_fx);
-    app.px.cfx_param = x.cfx_params[(if app.px.cfx_user { app.px.cfx_kind } else { 0 }) as usize % 9];
+    app.px.cfx_param = app.px.fxx.cfx_params[single_cfx_index(app)];
 }
 
 /// The Sound Color FX of a channel (0..3 = decks 1 to 4, 4 = master, 5 = sampler): effect,
@@ -705,7 +743,8 @@ pub fn sync(app: &mut App) {
         app.px.fx[0].hardware_release.or(if panel { app.px.fx[0].params.release } else { None })
     } else { None };
     let depth_limit = app.prefs.fx.effect.live_depth_limit;
-    let settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
+    let mut settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
+    if perf { app.midi.numark_fx.route(&mut settings[0]); }
     // This uses the same routed settings as the audio rack. Sending a
     // changed snapshot is best-effort and does not wait for disk or the rack.
     beat_fx_changes(&mut app.px.fxx.logged_beat_fx, &settings, |unit, state| {
@@ -1114,6 +1153,19 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
         let l = whole.sub(if u == 0 { 0.0 } else { 641.0 }, 639.0);
         let _ = k;
         p.text(pos2(l.x0 + 10.5, l.y0 + 12.0), Align2::LEFT_CENTER, format!("FX{}", u + 1), bold(12.5), gy(0x8C8C8C));
+        if u == 0 {
+            if let Some((name, decks)) = app.midi.numark_fx.active() {
+                let badge = l.r(4.0, 25.0, 56.0, 17.0);
+                p.rect_filled(badge, 2.0, BLUE.c());
+                p.text(badge.center(), Align2::CENTER_CENTER, name, caps(8.75 * l.k.min(1.0)), WHITE.c());
+                let _ = ui.interact(badge, ui.id().with("numark_fx"), Sense::hover()).on_hover_ui(|ui| {
+                    let targets = decks.iter().enumerate().filter(|(_, on)| **on)
+                        .map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>();
+                    ui.label(format!("Mixtrack {name} on deck {}", targets.join(" + ")));
+                    ui.label("Centre both paddles to restore the FX1 panel settings.");
+                });
+            }
+        }
         // Assign: decks, the sampler (S) and the master (M alone, as in rekordbox: lighting M
         // clears the others, lighting another clears M). Decks 3 and 4 exist in the 4-deck
         // layout.
@@ -1236,6 +1288,7 @@ fn color_knob(app: &mut App, ui: &mut Ui, kc: egui::Pos2, c: usize) {
     let v = if c == fx::SAMPLER { app.px.sampler.cfx_color } else { app.px.cfx_color[c] };
     if let Some(nv) = fx_knob(ui, kc, ("cfxcolor", c), v, 0.5, true) {
         app.px.fxx.hardware_color[c] = false;
+        app.px.fxx.touch_colour(c);
         let nv = if (nv - 0.5).abs() < 0.015 { 0.5 } else { nv };
         if c == fx::SAMPLER {
             app.px.sampler.cfx_color = nv;
@@ -1270,12 +1323,10 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
     let smp = if app.prefs.sampler.cfx_on_sampler { Some(fx::SAMPLER) } else { None };
     let channels = [("S", smp), ("3", if four { Some(2usize) } else { None }), ("1", Some(0)), ("2", Some(1)), ("4", if four { Some(3) } else { None }), ("M", Some(4))];
     if multi {
-        // PARAM is the shown effect's... each effect keeps its own; the knob here sets the
-        // one of the effect last touched (FILTER until then).
-        let pk = app.px.cfx_kind as usize % 9;
+        let pk = cfx_param_index(app);
         p.text(l.r(143.0, 1.0, 42.0, 22.0).center(), Align2::CENTER_CENTER, "PARAM", caps(9.0), WHITE.c());
         if let Some(v) = fx_knob(ui, l.r(185.0, 1.0, 22.0, 22.0).center(), "cfxparam", app.px.fxx.cfx_params[pk], 0.5, false) {
-            app.px.fxx.cfx_params[pk] = v;
+            set_cfx_param(app, v);
         }
         for (i, (label, ch)) in channels.into_iter().enumerate() {
             let c = Lay { x0: l.x0 + [227.0, 366.0, 505.0, 644.0, 783.0, 922.0][i] * l.k, ..l };
@@ -1293,7 +1344,7 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
             p.text(er.center(), Align2::CENTER_CENTER, crate::cfx::name(kind), caps(9.0), WHITE.c());
             if eresp.clicked() {
                 app.px.fxx.cfx_multi_on[ch] = !on;
-                app.px.cfx_kind = kind;
+                app.px.fxx.touch_colour(ch);
             }
             let _ = eresp.on_hover_text("Turns the effect on/off.");
             let lr = c.r(89.0, 3.0, 18.0, 18.0).shrink2(vec2(0.5, 0.0));
@@ -1306,7 +1357,7 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
                     if ui.selectable_label(kind == kd, name).clicked() {
                         app.px.fxx.cfx_multi_kind[ch] = kd;
                         app.px.fxx.cfx_bypassed = false;
-                    app.px.cfx_kind = kd;
+                        app.px.fxx.touch_colour(ch);
                         ui.memory_mut(|m| m.close_popup());
                     }
                 }
@@ -1354,8 +1405,7 @@ fn cfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
     }
     p.text(l.r(439.0, 1.0, 42.0, 22.0).center(), Align2::CENTER_CENTER, "PARAM", caps(9.0), WHITE.c());
     if let Some(v) = fx_knob(ui, l.r(481.0, 1.0, 22.0, 22.0).center(), "cfxparam", app.px.cfx_param, 0.5, false) {
-        app.px.cfx_param = v;
-        app.px.fxx.cfx_params[kind as usize % 9] = v;
+        set_cfx_param(app, v);
     }
     for (i, (label, ch)) in channels.into_iter().enumerate() {
         p.text(l.r([538.0, 618.0, 698.0, 777.0, 857.0, 937.0][i], 0.0, 21.0, 24.0).center(), Align2::CENTER_CENTER, label, caps(10.0), if ch.is_some() { WHITE.c() } else { OFF.c() });
@@ -1866,6 +1916,14 @@ mod tests {
         assert!(single[0].contains("unit 1 single"));
         assert!(single[0].contains("slot 1 DELAY (id 0) on, setting 125 ms"));
         assert!(!single[0].contains("slot 2"));
+
+        // Both Mixtrack filter buttons use the same DSP kind and setting.
+        fx[0].params.one.kind = Kind::Filter;
+        fx[0].params.one.btn[0] = true;
+        assert!(memo(&mut prior, &fx, false)[0].ends_with(" HPF"));
+        fx[0].params.one.btn[0] = false;
+        assert!(memo(&mut prior, &fx, false)[0].ends_with(" LPF"));
+        assert!(memo(&mut prior, &fx, false).is_empty());
     }
 
     #[test]

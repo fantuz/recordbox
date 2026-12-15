@@ -1,18 +1,117 @@
 //! Lifecycle shared by the direct HID and USB readers. The worker owns its
 //! transport, and holds no strong hub reference across an I/O wait.
-use std::sync::{atomic::Ordering::Relaxed, Arc, Weak};
+use parking_lot::Mutex;
+use std::sync::{
+    atomic::{AtomicU64, Ordering::Relaxed},
+    Arc, Weak,
+};
 
 use super::{reader_retry::Retry, wake, Device, Hub, UiEvent};
 
+/// One worker per transport, even if a switch is toggled during a blocking read.
+/// An odd revision enables the transport. A quick off/on still retires the old
+/// USB handle and its held controls before opening a new one.
+#[derive(Default)]
+pub(crate) struct Control {
+    revision: AtomicU64,
+    worker: Mutex<Option<std::thread::Thread>>,
+    error: Mutex<Option<String>>,
+}
+
+impl Control {
+    pub(crate) fn enabled(&self) -> bool {
+        self.revision.load(Relaxed) % 2 == 1
+    }
+
+    pub(crate) fn status(&self, connected: bool) -> String {
+        if !self.enabled() {
+            return "Off".into();
+        }
+        if connected {
+            return "Connected".into();
+        }
+        self.error
+            .lock()
+            .clone()
+            .unwrap_or_else(|| "Searching…".into())
+    }
+
+    fn set(&self, on: bool) -> bool {
+        if self.enabled() == on {
+            return false;
+        }
+        self.revision.fetch_add(1, Relaxed);
+        *self.error.lock() = None;
+        if let Some(thread) = self.worker.lock().as_ref() {
+            thread.unpark();
+        }
+        true
+    }
+}
+
+pub(super) struct Session<'a>(&'a Control, u64);
+
+impl Session<'_> {
+    pub(super) fn active(&self) -> bool {
+        self.0.revision.load(Relaxed) == self.1
+    }
+}
+
+impl Hub {
+    #[cfg(feature = "rmx-hid")]
+    pub(crate) fn rmx_status(&self) -> String {
+        self.rmx.status(
+            self.devices
+                .lock()
+                .iter()
+                .any(|d| super::rmx_hid::is_device(d)),
+        )
+    }
+
+    #[cfg(feature = "x1-usb")]
+    pub(crate) fn x1_status(&self) -> String {
+        self.x1.status(
+            self.devices
+                .lock()
+                .iter()
+                .any(|d| super::x1_usb::is_device(d)),
+        )
+    }
+
+    pub(crate) fn configure_direct(self: &Arc<Self>, prefs: &super::MidiPrefs) {
+        // Scripted runs and diagnostics own only their designated input.
+        if self.only.lock().is_some() {
+            return;
+        }
+        #[cfg(feature = "rmx-hid")]
+        if self.rmx.set(prefs.rmx_hid || super::rmx_hid::requested()) {
+            self.retry_midi_ports();
+            if self.rmx.enabled() {
+                super::rmx_hid::start(self);
+            }
+        }
+        #[cfg(feature = "x1-usb")]
+        if self.x1.set(prefs.x1_usb || super::x1_usb::requested()) && self.x1.enabled() {
+            super::x1_usb::start(self);
+        }
+    }
+}
+
 pub(super) fn start<T>(
     hub: &Arc<Hub>,
+    control: &Arc<Control>,
     thread_name: &'static str,
     label: &'static str,
     open: fn() -> anyhow::Result<T>,
-    run: fn(&Weak<Hub>, T) -> anyhow::Result<()>,
+    run: fn(&Weak<Hub>, T, &Session<'_>) -> anyhow::Result<()>,
 ) where
     T: 'static,
 {
+    let mut worker = control.worker.lock();
+    if worker.is_some() {
+        return;
+    }
+    let state = control.clone();
     let hub = Arc::downgrade(hub);
     let result = std::thread::Builder::new()
         .name(thread_name.into())
@@ -21,14 +120,28 @@ pub(super) fn start<T>(
             let mut last_error = String::new();
             let mut retry = Retry::default();
             while hub.strong_count() != 0 {
-                let result = open().and_then(|handle| {
+                let session = Session(&state, state.revision.load(Relaxed));
+                if session.1 % 2 == 0 {
                     retry.connected();
-                    run(&hub, handle)
+                    std::thread::park_timeout(std::time::Duration::from_secs(1));
+                    continue;
+                }
+                let result = open().and_then(|handle| {
+                    if !session.active() {
+                        return Ok(());
+                    }
+                    retry.connected();
+                    *state.error.lock() = None;
+                    run(&hub, handle, &session)
                 });
+                if !session.active() {
+                    continue;
+                }
                 match result {
                     Ok(()) => last_error.clear(),
                     Err(error) => {
                         let detail = format!("{error:#}");
+                        *state.error.lock() = Some(detail.clone());
                         if detail != last_error {
                             warn(label, &detail);
                             last_error = detail;
@@ -36,12 +149,17 @@ pub(super) fn start<T>(
                     }
                 }
                 if hub.strong_count() != 0 {
-                    std::thread::sleep(retry.delay());
+                    std::thread::park_timeout(retry.delay());
                 }
             }
         });
-    if let Err(error) = result {
-        warn(label, &format!("Could not start reader: {error}"));
+    match result {
+        Ok(handle) => *worker = Some(handle.thread().clone()),
+        Err(error) => {
+            let detail = format!("Could not start reader: {error}");
+            warn(label, &detail);
+            *control.error.lock() = Some(detail);
+        }
     }
 }
 
@@ -91,6 +209,68 @@ impl Drop for Registration<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_settings_are_opt_in_persist_and_cannot_open_a_scripted_session() {
+        let mut prefs: super::super::MidiPrefs = serde_json::from_str("{}").unwrap();
+        assert!(!prefs.rmx_hid && !prefs.x1_usb);
+        prefs.rmx_hid = true;
+        prefs.x1_usb = true;
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let restored = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(prefs, restored);
+        assert!(super::super::direct_requested(&restored));
+        let (hub, _) = Hub::new(Default::default(), Default::default(), false);
+        *hub.only.lock() = Some(Vec::new());
+        hub.configure_direct(&restored);
+        #[cfg(feature = "rmx-hid")]
+        assert!(!hub.rmx.enabled());
+        #[cfg(feature = "x1-usb")]
+        assert!(!hub.x1.enabled());
+    }
+
+    #[test]
+    fn turning_a_reader_off_releases_the_port_and_invalidates_old_sessions() {
+        use std::time::Duration;
+        let (hub, rx) = Hub::new(Default::default(), Default::default(), false);
+        let control = Arc::new(Control::default());
+        assert!(control.set(true));
+        let session = Session(&control, control.revision.load(Relaxed));
+        start(
+            &hub,
+            &control,
+            "mock-reader",
+            "Test",
+            || Ok(()),
+            |weak, _, session| {
+                let port = Device::mapped(
+                    "Test",
+                    "test".into(),
+                    super::super::MidiMap::new("Test"),
+                    false,
+                    None,
+                );
+                let _registered = Registration::new(weak, &port, "Test");
+                while session.active() && weak.strong_count() != 0 {
+                    std::thread::park_timeout(Duration::from_millis(20));
+                }
+                Ok(())
+            },
+        );
+        let wait = Duration::from_secs(5);
+        assert!(matches!(rx.recv_timeout(wait), Ok(UiEvent::Ports { .. })));
+        let port = hub.device("Test").unwrap();
+        assert!(control.set(false));
+        assert!(
+            matches!(rx.recv_timeout(wait), Ok(UiEvent::Ports { removed, .. }) if removed == ["Test"])
+        );
+        assert!(!port.alive.load(Relaxed));
+        assert!(hub.devices.lock().is_empty());
+        assert!(control.set(true));
+        assert!(!session.active());
+        assert!(matches!(rx.recv_timeout(wait), Ok(UiEvent::Ports { .. })));
+        assert!(control.set(false));
+    }
 
     #[test]
     fn direct_registration_cleans_up_only_its_own_port_and_keeps_paused_inputs() {

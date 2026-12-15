@@ -276,7 +276,7 @@ pub fn header_bar(app: &mut App, ui: &mut Ui) -> (bool, Option<f32>) {
     if link.right() + 8.0 < r.right() - 272.0 {
         let sharing = app.link_tool.sharing_in_progress();
         let response = ui.put(link, egui::Button::new(egui::RichText::new("PRO DJ LINK").size(10.5)).selected(sharing));
-        if response.on_hover_text("Find CDJs and share a prepared USB export. Opening this window sends nothing.").clicked() {
+        if response.on_hover_text("Find CDJs or start XDJ-RX3 USB Link Export. Opening this window sends nothing.").clicked() {
             app.link_tool.open_window();
         }
     }
@@ -490,9 +490,9 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
     } else if let Some(job) = &app.export_job {
         let (d, t, txt) = &job.last;
         message(ui, mid, &format!("Exporting {d}/{t} · {txt}"), TEXT.c());
-    } else if app.analysis_total > 0 {
+    } else if let Some((done, total)) = app.analysis_progress() {
         let operation = if app.analysis_save_waiting() { "Waiting to save analysis" } else { "Analyzing…" };
-        if footer_operation(ui, mid, &format!("{operation} {} of {}", app.analysis_done, app.analysis_total),
+        if footer_operation(ui, mid, &format!("{operation} {done} of {total}"),
                             "Stop Analyzing", "stopan", tooltips) {
             app.pool.stop();
         }
@@ -3023,8 +3023,8 @@ pub(crate) fn draw_cell(app: &mut App, ui: &mut Ui, c: Col, t: &Track, r: Rect, 
                     if let Some(m) = cached_preview_mesh(&mut c, key, stamp, at) {
                         return m;
                     }
-                    // Stored preview: 400 display-level columns of 4 bytes; resample to the cell width.
-                    let src: Vec<[u8; 4]> = pv.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+                    // Convert the peaks of each current column or reuse legacy display levels.
+                    let src = WavePreview::read(pv).map(WavePreview::display_columns).unwrap_or_default();
                     let len = src.len().max(1);
                     let cols: Vec<[u8; 4]> = (0..n)
                         .map(|i| {

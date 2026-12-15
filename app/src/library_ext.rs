@@ -684,6 +684,9 @@ impl App {
 
     /// Audition `track` from `frac` (0–1) of its length without loading it.
     pub fn preview_play(&mut self, track: i64, frac: f64) {
+        if self.prefs.rb.mixer_external {
+            return self.toast("Browser preview is unavailable on direct deck outputs. Use the hardware mixer to cue a deck.");
+        }
         if self.deck_options.disable_play { return self.toast_err("Preview is disabled for this session (--disable-play)."); }
         if self.prefs.hp_channel.is_some() && !self.px.hp_preview_cue {
             return self.toast("Turn on LINK CUE to monitor the browser preview in headphones.");

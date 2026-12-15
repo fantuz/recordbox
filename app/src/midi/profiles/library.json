@@ -1,11 +1,113 @@
 {
   "profiles": [
     {
+      "model": "DDJ-RB",
+      "labels": [
+        "DDJ-RB",
+        "Pioneer DDJ-RB",
+        "Pioneer DJ DDJ-RB"
+      ],
+      "file": "authored/DDJ-RB.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ DDJ-RB List of MIDI Messages",
+      "tip": "Use USB and two decks. Choose a pad mode on each side. Try the FX controls with FX1 and FX2 assigned to the corresponding decks."
+    },
+    {
+      "model": "DDJ-REV1",
+      "labels": [
+        "DDJ-REV1",
+        "Pioneer DDJ-REV1",
+        "Pioneer DJ DDJ-REV1"
+      ],
+      "file": "authored/DDJ-REV1.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ DDJ-REV1 List of MIDI Messages E1",
+      "tip": "Choose four decks for all MIDI layers. Use FX slot buttons in multi mode. The levers and hardware layer switching are unverified."
+    },
+    {
+      "model": "XDJ-700",
+      "labels": [
+        "XDJ-700",
+        "Pioneer XDJ-700",
+        "Pioneer DJ XDJ-700"
+      ],
+      "file": "authored/XDJ-700.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ XDJ-700 operating instructions, MIDI message list",
+      "tip": "Use USB MIDI control mode and a distinct channel (1–4) per deck. Three hot cues and six beat loops. Input only. Jog response needs hardware testing."
+    },
+    {
+      "model": "XDJ-1000",
+      "labels": [
+        "XDJ-1000",
+        "Pioneer XDJ-1000",
+        "Pioneer DJ XDJ-1000"
+      ],
+      "file": "authored/XDJ-1000.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ XDJ-1000 operating instructions, MIDI message list",
+      "tip": "Use USB MIDI control mode and a distinct channel (1–4) per deck. Three hot cues and beat jumps of 1, 2 or 4 beats. Input only. Jog response needs hardware testing."
+    },
+    {
+      "model": "XDJ-1000MK2",
+      "labels": [
+        "XDJ-1000MK2",
+        "Pioneer XDJ-1000MK2",
+        "Pioneer DJ XDJ-1000MK2",
+        "XDJ-1000 MK2",
+        "Pioneer XDJ-1000 MK2",
+        "Pioneer DJ XDJ-1000 MK2"
+      ],
+      "file": "authored/XDJ-1000MK2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ XDJ-1000MK2 operating instructions, MIDI message list",
+      "tip": "Use USB MIDI control mode and a distinct channel (1–4) per deck. Eight hot cues and beat jumps of 1–32 beats. Input only. Jog response needs hardware testing."
+    },
+    {
+      "model": "XDJ-XZ",
+      "labels": [
+        "XDJ-XZ",
+        "Pioneer XDJ-XZ",
+        "Pioneer DJ XDJ-XZ",
+        "XDJ-XZ (1)",
+        "Pioneer DJ XDJ-XZ (1)"
+      ],
+      "file": "authored/XDJ-XZ.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ XDJ-XZ List of MIDI Messages E3",
+      "tip": "Press BROWSE, LINK and then LOAD for each deck. Use the primary USB deck port. Mixer MIDI, Link Export and screen transfer are separate."
+    },
+    {
+      "model": "Party Mix II",
+      "labels": [
+        "Party Mix II",
+        "Numark Party Mix II",
+        "Party Mix MKII",
+        "Numark Party Mix MKII",
+        "Party Mix MK2",
+        "Numark Party Mix MK2"
+      ],
+      "file": "authored/Party Mix II.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Numark Party Mix II manual and community MIDI references",
+      "tip": "Use two decks over USB. Pad Mode selects cues, loops, samples or Pad FX independently on each side. Light show control is separate."
+    },
+    {
       "model": "XDJ-AZ",
       "labels": [
         "XDJ-AZ",
         "Pioneer XDJ-AZ",
-        "AlphaTheta XDJ-AZ"
+        "AlphaTheta XDJ-AZ",
+        "Pioneer DJ XDJ-AZ",
+        "XDJ-AZ MIDI",
+        "AlphaTheta XDJ-AZ MIDI"
       ],
       "file": "authored/XDJ-AZ.csv",
       "origin": "authored",
@@ -18,7 +120,8 @@
       "labels": [
         "DDJ-FLX2",
         "Pioneer DDJ-FLX2",
-        "AlphaTheta DDJ-FLX2"
+        "AlphaTheta DDJ-FLX2",
+        "Pioneer DJ DDJ-FLX2"
       ],
       "file": "authored/DDJ-FLX2.csv",
       "origin": "authored",
@@ -31,13 +134,14 @@
       "labels": [
         "DDJ-FLX4",
         "Pioneer DDJ-FLX4",
-        "AlphaTheta DDJ-FLX4"
+        "AlphaTheta DDJ-FLX4",
+        "Pioneer DJ DDJ-FLX4"
       ],
       "file": "authored/DDJ-FLX4.csv",
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, from AlphaTheta's DDJ-FLX4 List of MIDI messages ver. 1.0",
-      "tip": "Connect the DDJ-FLX4 by USB and use its MIDI controller mode for DJ software. Choose the audio output in Preferences."
+      "tip": "Choose USB MIDI control and set the audio output separately. Smart CFX toggles the selected software Color FX. Smart Fader is unmapped."
     },
     {
       "model": "DDJ-FLX6",
@@ -48,20 +152,22 @@
         "AlphaTheta DDJ-FLX6",
         "Pioneer DDJ-FLX6-GT",
         "Pioneer DJ DDJ-FLX6-GT",
-        "AlphaTheta DDJ-FLX6-GT"
+        "AlphaTheta DDJ-FLX6-GT",
+        "Pioneer DJ DDJ-FLX6"
       ],
       "file": "authored/DDJ-FLX6.csv",
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, from AlphaTheta's DDJ-FLX6 List of MIDI messages",
-      "tip": "Connect the DDJ-FLX6 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. The DECK buttons switch each side between decks 1/3 and 2/4."
+      "tip": "Connect the DDJ-FLX6 or FLX6-GT by USB. Select a four-deck layout for decks 3 and 4 and multi FX to control all three slots in each unit."
     },
     {
       "model": "DDJ-1000SRT",
       "labels": [
         "DDJ-1000SRT",
         "Pioneer DDJ-1000SRT",
-        "AlphaTheta DDJ-1000SRT"
+        "AlphaTheta DDJ-1000SRT",
+        "Pioneer DJ DDJ-1000SRT"
       ],
       "file": "authored/DDJ-1000SRT.csv",
       "origin": "authored",
@@ -74,20 +180,22 @@
       "labels": [
         "DDJ-FLX10",
         "Pioneer DDJ-FLX10",
-        "AlphaTheta DDJ-FLX10"
+        "AlphaTheta DDJ-FLX10",
+        "Pioneer DJ DDJ-FLX10"
       ],
       "file": "authored/DDJ-FLX10.csv",
       "origin": "authored",
       "licence": "MIT",
       "source": "recordbox, generated from AlphaTheta's DDJ-FLX10 List of MIDI messages",
-      "tip": "Connect the DDJ-FLX10 by USB and select a four-deck PERFORMANCE layout for decks 3 and 4. Controls the published list doesn't confirm are left for MIDI Learn."
+      "tip": "Use USB and four decks for all layers. Select single FX for the Beat FX selector and three-part stems for INST to include bass."
     },
     {
       "model": "DDJ-RR",
       "labels": [
         "DDJ-RR",
         "Pioneer DDJ-RR",
-        "AlphaTheta DDJ-RR"
+        "AlphaTheta DDJ-RR",
+        "Pioneer DJ DDJ-RR"
       ],
       "file": "authored/DDJ-RR.csv",
       "origin": "authored",
@@ -100,7 +208,8 @@
       "labels": [
         "DDJ-RX",
         "Pioneer DDJ-RX",
-        "AlphaTheta DDJ-RX"
+        "AlphaTheta DDJ-RX",
+        "Pioneer DJ DDJ-RX"
       ],
       "file": "authored/DDJ-RX.csv",
       "origin": "authored",
@@ -113,7 +222,8 @@
       "labels": [
         "DDJ-RZ",
         "Pioneer DDJ-RZ",
-        "AlphaTheta DDJ-RZ"
+        "AlphaTheta DDJ-RZ",
+        "Pioneer DJ DDJ-RZ"
       ],
       "file": "authored/DDJ-RZ.csv",
       "origin": "authored",
@@ -126,7 +236,8 @@
       "labels": [
         "DDJ-RZX",
         "Pioneer DDJ-RZX",
-        "AlphaTheta DDJ-RZX"
+        "AlphaTheta DDJ-RZX",
+        "Pioneer DJ DDJ-RZX"
       ],
       "file": "authored/DDJ-RZX.csv",
       "origin": "authored",
@@ -139,7 +250,8 @@
       "labels": [
         "DDJ-SR",
         "Pioneer DDJ-SR",
-        "AlphaTheta DDJ-SR"
+        "AlphaTheta DDJ-SR",
+        "Pioneer DJ DDJ-SR"
       ],
       "file": "authored/DDJ-SR.csv",
       "origin": "authored",
@@ -152,7 +264,8 @@
       "labels": [
         "DDJ-SR2",
         "Pioneer DDJ-SR2",
-        "AlphaTheta DDJ-SR2"
+        "AlphaTheta DDJ-SR2",
+        "Pioneer DJ DDJ-SR2"
       ],
       "file": "authored/DDJ-SR2.csv",
       "origin": "authored",
@@ -165,7 +278,8 @@
       "labels": [
         "DDJ-SX2",
         "Pioneer DDJ-SX2",
-        "AlphaTheta DDJ-SX2"
+        "AlphaTheta DDJ-SX2",
+        "Pioneer DJ DDJ-SX2"
       ],
       "file": "authored/DDJ-SX2.csv",
       "origin": "authored",
@@ -178,7 +292,8 @@
       "labels": [
         "DDJ-SX3",
         "Pioneer DDJ-SX3",
-        "AlphaTheta DDJ-SX3"
+        "AlphaTheta DDJ-SX3",
+        "Pioneer DJ DDJ-SX3"
       ],
       "file": "authored/DDJ-SX3.csv",
       "origin": "authored",
@@ -191,7 +306,8 @@
       "labels": [
         "DDJ-SZ",
         "Pioneer DDJ-SZ",
-        "AlphaTheta DDJ-SZ"
+        "AlphaTheta DDJ-SZ",
+        "Pioneer DJ DDJ-SZ"
       ],
       "file": "authored/DDJ-SZ.csv",
       "origin": "authored",
@@ -204,7 +320,8 @@
       "labels": [
         "DDJ-SZ2",
         "Pioneer DDJ-SZ2",
-        "AlphaTheta DDJ-SZ2"
+        "AlphaTheta DDJ-SZ2",
+        "Pioneer DJ DDJ-SZ2"
       ],
       "file": "authored/DDJ-SZ2.csv",
       "origin": "authored",
@@ -744,7 +861,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark MIXTRACK.midi.xml by Matteo (matteo@magm3.com), RAWRR, and uncleeugene",
-      "tip": "Connect the Numark MIXTRACK by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Use USB and two decks. Try jog touch, Vinyl, pitch and browse. Choose the audio device separately."
     },
     {
       "model": "MixTrack (Pro) II",
@@ -758,7 +875,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark Mixtrack 2.midi.xml by SNOWY, Armen Rizal, ninomp, special thanks to Thomas Preston and Ricecows (rj@ricecows.net)",
-      "tip": "Connect the Numark MixTrack (Pro) II by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Use two decks and multi FX. The pads control cues, samples and FX slots. Hold Shift with FX or Tap for loops."
     },
     {
       "model": "Mixtrack Platinum FX",
@@ -770,7 +887,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark Mixtrack Platinum FX.midi.xml by Evoixmr mixxx 2.4 version updated from - QGazQ tweaks of Octopussy based on mapping from h67ma, bad1dea5, photoenix, Matthew Nicholson, Ending, Kaj Bostrom",
-      "tip": "Connect the Numark Mixtrack Platinum FX by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog and platter touch are mapped; not all Shift/mode layers are included."
+      "tip": "Choose four decks for all layers. Try Pad Mode and both paddles. The jog display remains unverified."
     },
     {
       "model": "MixTrack Pro",
@@ -782,7 +899,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark Mixtrack Pro.midi.xml by Matteo (matteo@magm3.com), James Ralston, and D. J. Freije (dario2004@gmail.com)",
-      "tip": "Connect the Numark MixTrack Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Use USB and two decks. Try jog touch, pitch, browse, Load and the first three hot cues."
     },
     {
       "model": "N4",
@@ -793,7 +910,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark N4.midi.xml by Swiftb0y",
-      "tip": "Connect the Numark N4 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Select the Numark N4 USB input and four decks for all layers. Check the mixer source switches and channel order at low volume."
     },
     {
       "model": "Mixstream Pro",
@@ -805,7 +922,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark-Mixstream-Pro.midi.xml by danielkinahan and ptrex (aka audministrator)",
-      "tip": "Connect the Numark Mixstream Pro by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Open Control Center, select Source and switch to Computer Mode. Use the pads and FX paddles on two decks. Display transfer is unavailable."
     },
     {
       "model": "Mixtrack (Pro) 3",
@@ -819,7 +936,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark-Mixtrack-3.midi.xml by Stéphane Morin",
-      "tip": "Connect the Numark Mixtrack (Pro) 3 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Choose two decks. Try the four pads per side. Assign multi FX1 and FX2 to decks 1 and 2 for the FX buttons."
     },
     {
       "model": "Party Mix",
@@ -831,7 +948,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark-Party-Mix.midi.xml by olaf",
-      "tip": "Connect the Numark Party Mix by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Use the original Party Mix on USB. Pad Mode selects cues, loops, samples or Pad FX. Party Mix II has its own profile."
     },
     {
       "model": "DJ2GO2 Touch",
@@ -843,7 +960,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Numark_DJ2GO2_Touch.midi.xml by tandy1000",
-      "tip": "Connect the Numark DJ2GO2 Touch by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "Choose two decks. Use Pad Mode for cues, loops or samples. Check the separate headphone output before playback."
     },
     {
       "model": "CDJ-2000",
@@ -872,6 +989,20 @@
       "tip": "Connect by USB in MIDI control mode. MIDI channels 1–4 address decks 1–4; choose a distinct channel per player. Jog response is a hardware-test candidate. Native HID and display feedback are not included."
     },
     {
+      "model": "CDJ-2000NXS2",
+      "labels": [
+        "CDJ-2000NXS2",
+        "Pioneer CDJ-2000NXS2",
+        "CDJ-2000nexus2",
+        "Pioneer CDJ-2000nexus2"
+      ],
+      "file": "authored/CDJ-2000NXS2.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from Pioneer DJ CDJ-2000NXS2 operating instructions, p. 38",
+      "tip": "Choose USB MIDI control and channel 1–4 for the matching deck. Check Hot Cues A–D and E–H separately. Input only. Jog response needs a hardware check."
+    },
+    {
       "model": "CDJ-3000",
       "labels": [
         "CDJ-3000",
@@ -883,6 +1014,19 @@
       "licence": "MIT",
       "source": "Recordbox, from AlphaTheta CDJ-3000 published MIDI input table",
       "tip": "Connect by USB in MIDI control mode. MIDI channels 1–4 address decks 1–4; choose a distinct channel per player. Jog response is a hardware-test candidate. Native HID and display feedback are not included."
+    },
+    {
+      "model": "CDJ-3000X",
+      "labels": [
+        "CDJ-3000X",
+        "AlphaTheta CDJ-3000X",
+        "Pioneer CDJ-3000X"
+      ],
+      "file": "authored/CDJ-3000X.csv",
+      "origin": "authored",
+      "licence": "MIT",
+      "source": "Recordbox, from AlphaTheta CDJ-3000X MIDI Message List",
+      "tip": "Choose USB MIDI control and channel 1–4 for the matching deck. The physical Beat Jump buttons use 16 beats. Input only. Jog response needs a hardware check."
     },
     {
       "model": "CDJ-850",
@@ -900,7 +1044,8 @@
       "model": "DDJ-SX",
       "labels": [
         "DDJ-SX",
-        "Pioneer DDJ-SX"
+        "Pioneer DDJ-SX",
+        "Pioneer DJ DDJ-SX"
       ],
       "file": "mixxx/DDJ-SX.csv",
       "origin": "mixxx",
@@ -912,7 +1057,8 @@
       "model": "DDJ-SB",
       "labels": [
         "DDJ-SB",
-        "Pioneer DDJ-SB"
+        "Pioneer DDJ-SB",
+        "Pioneer DJ DDJ-SB"
       ],
       "file": "mixxx/DDJ-SB.csv",
       "origin": "mixxx",
@@ -924,7 +1070,8 @@
       "model": "DDJ-SB2",
       "labels": [
         "DDJ-SB2",
-        "Pioneer DDJ-SB2"
+        "Pioneer DDJ-SB2",
+        "Pioneer DJ DDJ-SB2"
       ],
       "file": "mixxx/DDJ-SB2.csv",
       "origin": "mixxx",
@@ -936,7 +1083,8 @@
       "model": "DDJ-SB3",
       "labels": [
         "DDJ-SB3",
-        "Pioneer DDJ-SB3"
+        "Pioneer DDJ-SB3",
+        "Pioneer DJ DDJ-SB3"
       ],
       "file": "mixxx/DDJ-SB3.csv",
       "origin": "mixxx",

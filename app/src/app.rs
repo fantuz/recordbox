@@ -28,6 +28,7 @@ mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
 mod analysis_save;
+mod key_analysis;
 
 #[cfg(test)]
 #[test]
@@ -1877,6 +1878,26 @@ struct AudioRecovery {
     generation: u64,
     route: Option<String>,
     paused: bool,
+    playing_before_loss: [bool; 4],
+}
+
+fn output_ready_notice(playing: [bool; 4]) -> String {
+    let decks = playing.into_iter().enumerate()
+        .filter(|&(_, active)| active)
+        .map(|(index, _)| (index + 1).to_string())
+        .collect::<Vec<_>>();
+    if decks.is_empty() {
+        return "Selected audio output ready. Press Play to resume.".into();
+    }
+    let label = if decks.len() == 1 { "Deck" } else { "Decks" };
+    format!("Selected audio output ready. {label} {} paused on disconnect. Press Play to resume.", decks.join(", "))
+}
+
+#[test]
+fn output_recovery_names_only_the_decks_that_were_playing() {
+    assert!(output_ready_notice([false, true, false, false]).contains("Deck 2 paused"));
+    assert!(output_ready_notice([true, false, false, true]).contains("Decks 1, 4 paused"));
+    assert!(!output_ready_notice([false; 4]).contains("Deck"));
 }
 
 pub struct App {
@@ -2014,8 +2035,8 @@ pub struct App {
     audio_panics_seen: u64,
     /// Folder scan for Relocate Missing Files: file names (folded) to paths.
     pub relocate_rx: Option<RelocationSearch>,
-    /// Tracks whose key was asked for with Analyze Key (their next result replaces the key).
-    pub key_requested: HashSet<i64>,
+    /// Explicit key-only jobs own a snapshot until their result is consumed.
+    key_requested: HashMap<i64, key_analysis::Request>,
     /// Unlocked grids explicitly requested for replacement by Analyze Track.
     pub grid_requested: HashMap<i64, Option<BeatGrid>>,
     /// Tracks whose vocal detection failed this session (not retried on every load).
@@ -2317,7 +2338,7 @@ impl App {
             edits_checked: HashSet::new(),
             key_job: None,
             vocal_failed: HashSet::new(),
-            key_requested: HashSet::new(),
+            key_requested: HashMap::new(),
             grid_requested: HashMap::new(),
             relocate_rx: None,
             audio_retry: None,
@@ -3468,91 +3489,6 @@ impl App {
         if worker.is_ok() { self.deck.vocal_rx = Some(rx); }
     }
 
-/// Track > Analyze Key. With a downloaded separation model and a GPU the key is found on the
-    /// mix without its drums (the drums stem subtracted), which agrees with rekordbox more
-    /// often; otherwise with the ordinary analysis.
-    pub fn analyze_key_tracks(&mut self, ids: &[i64]) {
-        let stems_ok = !manual_stems() && crate::stems::CATALOG.iter().any(crate::stems::model_ready) && self.stem.gpu_available();
-        // Locked tracks keep their key (Analysis Lock).
-        let ids: Vec<i64> = ids.iter().copied().filter(|id| self.track(*id).map(|t| !(t.grid_locked && t.analyzed == 1)).unwrap_or(false)).collect();
-        let ids = &ids[..];
-        if !stems_ok || self.key_job.is_some() {
-            // Ordinary analysis with key detection on whatever the preference says; the key is
-            // replaced only when detection succeeds (the old one stays otherwise).
-            // Only tracks actually submitted get the request (missing or already queued ones
-            // would otherwise carry it to some later, unrelated analysis).
-            let submitted = self.analyze_forcing_key(ids);
-            self.key_requested.extend(submitted);
-            return;
-        }
-        let jobs: Vec<(i64, String)> = ids.iter().filter_map(|id| self.track(*id).filter(|t| !t.missing).map(|t| (t.id, t.path.clone()))).collect();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let ctx = self.ctx.clone();
-        let n = jobs.len();
-        let worker = std::thread::Builder::new().name("rb-stem-key-analysis".into()).spawn(move || {
-            lower_background_priority();
-            let _ = guard_stem_work("Key analysis", || {
-                for (id, path) in jobs {
-                    let key = (|| {
-                        let d = crate::audio::decode_file(&path).ok()?;
-                        let mono = crate::stems::mono_44k(&d.samples, d.sr);
-                        if !crate::stems::gpu_active() { return Some(crate::key::detect_key(&mono, 44100.0)); }
-                        let drums = match crate::stems::separate_one(0, &d.samples, d.sr, &mut |_| true) {
-                            Ok(drums) => drums,
-                            Err(_) if crate::stems::backend_hold().is_some() => return Some(crate::key::detect_key(&mono, 44100.0)),
-                            Err(_) => return None,
-                        };
-                        let harm: Vec<f32> = mono.iter().zip(&drums).map(|(m, dr)| m - dr).collect();
-                        Some(crate::key::detect_key(&harm, 44100.0))
-                    })()
-                    .unwrap_or(-1);
-                    if tx.send((id, key)).is_err() {
-                        break;
-                    }
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                }
-                Ok(())
-            });
-            drop(tx);
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        });
-        if let Err(e) = worker { return self.toast_err(format!("Cannot start key analysis: {e}")); }
-        self.key_job = Some((rx, n, 0));
-        self.toast(format!("Analyzing the key of {n} track(s) with the stem model (about a minute each)…"));
-    }
-
-    pub fn poll_key_job(&mut self) {
-        let Some((rx, n, done)) = &mut self.key_job else { return };
-        let mut results = vec![];
-        let disconnected = loop {
-            match rx.try_recv() {
-                Ok(r) => { results.push(r); *done += 1; }
-                Err(crossbeam_channel::TryRecvError::Empty) => break false,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => break true,
-            }
-        };
-        let completed = *done;
-        let total = *n;
-        for (id, key) in results {
-            if key >= 0 && self.track(id).map(|t| t.key != key || t.key_manual).unwrap_or(false) {
-                if let Some(t) = self.track_mut(id) {
-                    t.set_key(key);
-                    t.key_manual = false;
-                }
-                self.save_track(id);
-            }
-        }
-        if completed >= total || disconnected {
-            self.key_job = None;
-            self.list_dirty = true;
-            if completed < total {
-                self.toast_err(format!("Key analysis stopped after {completed} of {total} tracks. Completed results were kept."));
-            } else {
-                self.toast(format!("Key analysis finished for {total} track(s)."));
-            }
-        }
-    }
-
     /// On real loss pause the whole set and reconnect only to the configured route.
     /// Format invalidations also reopen that route, preserving transport if available.
     pub fn poll_audio_device(&mut self) {
@@ -3579,15 +3515,16 @@ impl App {
             let invalidated = self.player.invalidated.swap(false, Relaxed);
             self.player.retire_lost_output();
             self.audio_recovery_generation = self.audio_recovery_generation.wrapping_add(1);
+            let playing_before_loss = if invalidated { [false; 4] } else { self.pause_for_output_loss() };
             self.audio_retry = Some(AudioRecovery {
                 next_try: now,
                 stream_lost: Arc::clone(&self.player.lost),
                 generation: self.audio_recovery_generation,
                 route: self.prefs.audio_device.clone(),
                 paused: !invalidated,
+                playing_before_loss,
             });
             if !invalidated {
-                self.pause_for_output_loss();
                 self.toast_err("Audio output disconnected. Playback paused; waiting for the selected output.");
             }
         }
@@ -3606,6 +3543,7 @@ impl App {
         }
         if let Some(Outcome::Ready(device)) = outcome {
             let paused = recovery.paused;
+            let playing = recovery.playing_before_loss;
             if paused {
                 // A player or sampler action may have been queued during the outage.
                 self.pause_for_output_loss();
@@ -3614,9 +3552,9 @@ impl App {
                 Ok(()) => {
                     self.audio_retry = None;
                     self.toast(if paused {
-                        "Selected audio output ready. Press Play to resume."
+                        output_ready_notice(playing)
                     } else {
-                        "Selected audio output ready."
+                        "Selected audio output ready.".to_owned()
                     });
                     return;
                 }
@@ -3629,7 +3567,10 @@ impl App {
         let Some(recovery) = self.audio_retry.as_mut() else { return };
         if missing && !recovery.paused {
             recovery.paused = true;
-            self.pause_for_output_loss();
+            let playing = self.pause_for_output_loss();
+            if let Some(recovery) = &mut self.audio_retry {
+                recovery.playing_before_loss = playing;
+            }
             self.toast_err("The selected audio output is unavailable. Playback paused; waiting for that output.");
         }
         let Some(recovery) = self.audio_retry.as_mut() else { return };
@@ -3645,12 +3586,12 @@ impl App {
         self.ctx.request_repaint_after(Duration::from_millis(250));
     }
 
-    fn pause_for_output_loss(&mut self) {
+    fn pause_for_output_loss(&mut self) -> [bool; 4] {
         if self.automix_processing() { self.automix_finish(); }
         if self.mixx.mpl.any_linked() {
             crate::mpl::finish_for(self, "Mix Point Link stopped because the audio output was disconnected.");
         }
-        self.player.pause_after_output_loss();
+        let playing = self.player.pause_after_output_loss();
         {
             let mut edit = crate::edit_audio::EDIT.lock();
             edit.main.playing = false;
@@ -3658,6 +3599,7 @@ impl App {
         }
         if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
         self.rec_output_lost();
+        playing
     }
 
     pub fn poll_vocal(&mut self) {
@@ -4428,13 +4370,6 @@ impl App {
     }
 
     // ------------------------------------------------------------------ analysis
-    /// Re-analyse with key detection on, whatever Preferences > Analysis says.
-    pub fn analyze_forcing_key(&mut self, ids: &[i64]) -> Vec<i64> {
-        let mut s = self.analysis_settings();
-        s.do_key = true;
-        self.analyze_with(ids, true, s)
-    }
-
     pub fn analyze(&mut self, ids: &[i64], force: bool) {
         let s = self.analysis_settings();
         self.analyze_with(ids, force, s);
@@ -4453,6 +4388,7 @@ impl App {
         let mut submitted = vec![];
         let mut n = 0;
         for id in ids {
+            if self.key_requested.contains_key(id) { continue; }
             let Some(t) = self.track_mut(*id) else { continue };
             // Analysis Lock: a locked track is never re-analysed (its grid, key, waveform and
             // gain stay as they are), even by "Re-analyze".
@@ -4461,7 +4397,7 @@ impl App {
             }
             let previous = t.analyzed;
             let job = AnalysisJob {
-                track_id: *id, path: t.path.clone(), duration: t.duration, sample_rate: t.sample_rate, settings: s.clone(),
+                track_id: *id, path: t.path.clone(), duration: t.duration, sample_rate: t.sample_rate, settings: s.clone(), key_only: None,
             };
             t.analyzed = 3;
             self.analysis_previous_status.insert(*id, previous);
@@ -4487,6 +4423,7 @@ impl App {
         self.cleared_analysis_hot_slots.clear();
         self.grid_requested.clear();
         self.key_requested.clear();
+        self.key_job = None;
         self.analysis_failures = None;
         self.analysis_total = 0;
         self.analysis_done = 0;
@@ -4527,7 +4464,7 @@ impl App {
             let attempt = if matches!(&pending.result, Some(Ok(_))) && pending.expired(now) {
                 Err(anyhow::anyhow!("the library stayed busy past the save deadline. Retry analysis."))
             } else {
-                self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), true)
+                self.apply_analysis_checked(id, &mut pending.result, timing.as_deref_mut(), analysis_save::Origin::Queued)
             };
             let save_error = match attempt {
                 Err(error) if pending.result.is_some() && analysis_save::is_busy(&error)
@@ -4572,7 +4509,7 @@ impl App {
     }
 
     pub(crate) fn suppress_pending_analysis_hot_slot(&mut self, track: i64, slot: i32) {
-        if (0..8).contains(&slot) && self.track(track).is_some_and(|t| t.analyzed == 3) {
+        if (0..crate::cue_tools::SLOTS).contains(&slot) && self.track(track).is_some_and(|t| t.analyzed == 3) {
             self.cleared_analysis_hot_slots.entry(track).or_default().insert(slot);
         }
     }
@@ -4622,7 +4559,11 @@ impl App {
     }
 
     pub fn apply_analysis(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>) {
-        if let Err(error) = self.apply_analysis_checked(id, &mut Some(result.map(PreparedAnalysis::new)), None, false) {
+        self.apply_analysis_from(id, result, analysis_save::Origin::Direct);
+    }
+
+    fn apply_analysis_from(&mut self, id: i64, result: Result<crate::analysis::AnalysisResult, String>, origin: analysis_save::Origin) {
+        if let Err(error) = self.apply_analysis_checked(id, &mut Some(result.map(PreparedAnalysis::new)), None, origin) {
             let title = self.track(id).map(Track::display_title).unwrap_or_else(|| format!("Track {id}"));
             self.toast_err(format!("Could not save analysis for {title}: {error}"));
         }
@@ -4633,7 +4574,7 @@ impl App {
         id: i64,
         result: &mut Option<Result<PreparedAnalysis, String>>,
         timing: Option<&mut crate::frame_stats::AnalysisSaves>,
-        queued: bool,
+        origin: analysis_save::Origin,
     ) -> anyhow::Result<()> {
         struct DisplayAnalysis {
             wave: Waveform,
@@ -4641,6 +4582,17 @@ impl App {
             grid: Option<BeatGrid>,
             preview: Vec<u8>,
             cues: Option<Vec<Cue>>,
+        }
+
+        let queued = matches!(origin, analysis_save::Origin::Queued);
+        let usb = matches!(origin, analysis_save::Origin::Usb(_));
+        if queued && self.key_requested.get(&id).is_some_and(|request| !request.stems) {
+            if let Some(Ok(PreparedAnalysis { data: AnalysisData::Key(key), .. })) = result.as_ref() {
+                // A busy writer leaves the request and result intact for the usual bounded retry.
+                self.save_requested_key(id, *key)?;
+            }
+            self.key_requested.remove(&id);
+            return Ok(());
         }
 
         if queued && (result.as_ref().is_some_and(|r| r.as_ref().is_err_and(|e| e == "stopped"))
@@ -4657,10 +4609,16 @@ impl App {
         let mut commit_started = None;
         // Until the write reservation succeeds, leave the outcome and its UI
         // state untouched. Every retry sees the latest grid/cue/lock choices.
-        let busy = queued.then(|| analysis_save::ScopedBusy::new(&self.db.conn)).transpose()?;
-        let admitted = if queued {
+        let busy = (queued || usb).then(|| analysis_save::ScopedBusy::new(&self.db.conn)).transpose()?;
+        let admitted = if queued || usb {
             match rusqlite::Transaction::new_unchecked(&self.db.conn, rusqlite::TransactionBehavior::Immediate) {
-                Ok(tx) => Some(tx),
+                Ok(tx) => {
+                    if usb {
+                        let Some(track) = self.track(id) else { return Ok(()) };
+                        if !analysis_save::usb_target_current(&tx, track)? { return Ok(()); }
+                    }
+                    Some(tx)
+                }
                 Err(error) => {
                     if let (Some(timing), Some(started)) = (timing, save_started) {
                         timing.record(started.elapsed(), None);
@@ -4696,7 +4654,6 @@ impl App {
 
         let cleared_hot_slots = self.cleared_analysis_hot_slots.remove(&id).unwrap_or_default();
         let previous = self.analysis_previous_status.remove(&id);
-        let key_requested = self.key_requested.remove(&id);
         let requested_grid = self.grid_requested.remove(&id);
         let Some(mut t) = self.track(id).cloned() else { return Ok(()) };
         let was_queued = t.analyzed == 3;
@@ -4725,14 +4682,15 @@ impl App {
             // A stored waveform indicates previous analysis. An import may supply only a grid.
             let first_analysis = !self.db.has_wave(id)?;
             let keep_locked_analysis = t.grid_locked && !first_analysis;
-            let stamp = if keep_locked_analysis {
-                None
-            } else if queued {
-                prepared.source_stamp()
-            } else {
-                std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata))
+            let stamp = match origin {
+                _ if keep_locked_analysis => None,
+                analysis_save::Origin::Queued => prepared.source_stamp(),
+                analysis_save::Origin::Usb(stamp) => Some(stamp),
+                analysis_save::Origin::Direct => std::fs::metadata(&t.path).ok().map(|metadata| media_stamp(&metadata)),
             };
-            let PreparedAnalysis { result: res, preview, .. } = prepared;
+            let AnalysisData::Track { result: res, preview } = prepared.data else {
+                anyhow::bail!("Unexpected key-only result for a full analysis job");
+            };
             save_started = save_started.or_else(|| measure_save.then(Instant::now));
             let tx = match admitted {
                 Some(tx) => tx,
@@ -4762,12 +4720,14 @@ impl App {
             t.sample_rate = res.sample_rate;
             t.raw_samples = res.raw_samples;
             t.gain_db = res.gain_db;
-            // A key set by the user or imported from a library normally survives analysis.
-            if res.key >= 0 && (key_requested || (!t.key_manual && (t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)))) {
+            // USB preparation only fills an empty key. A tag may have arrived since export began.
+            let replace_key = if usb {
+                t.key < 0 && t.key_text.trim().is_empty()
+            } else {
+                t.key < 0 || (first_analysis && !keep_grid && !self.prefs.keep_tag_key)
+            };
+            if (0..24).contains(&res.key) && !t.grid_locked && !t.key_manual && replace_key {
                 t.set_key(res.key);
-                if key_requested {
-                    t.key_manual = false;
-                }
             }
             let new_grid = if keep_grid {
                 // A manually edited or imported collection BPM may differ from the first beat.
@@ -5002,16 +4962,23 @@ impl App {
         self.load_track_to(self.load_target, id);
     }
 
-    /// Load a track into the active deck.
-    pub fn load_track_here(&mut self, id: i64) {
+    /// Check the destination before importing a dropped sample and again before loading.
+    pub(crate) fn can_load_here(&mut self) -> bool {
         if self.deck_options.disable_load {
-            return self.toast_err("Deck loading is disabled for this session (--disable-load).");
+            self.toast_err("Deck loading is disabled for this session (--disable-load).");
+            return false;
         }
         // Eject/Load Lock (Performance): not while the deck plays, unless it stands at the end.
         if self.performance() && self.prefs.deck_load_lock && self.playing() && self.pos() < self.deck.duration - 0.05 {
             self.toast_err("Load Lock. Not available during playback.");
-            return;
+            return false;
         }
+        true
+    }
+
+    /// Load a track into the active deck.
+    pub fn load_track_here(&mut self, id: i64) {
+        if !self.can_load_here() { return; }
         let Some(t) = self.track(id).cloned() else { return };
         if t.missing {
             self.toast_err(format!("The file for \"{}\" cannot be found.", t.display_title()));
@@ -5454,7 +5421,7 @@ impl App {
     }
 
     pub(crate) fn edit_hot_cue(&mut self, slot: i32, replacement: Option<&Cue>) {
-        if !(0..8).contains(&slot) { return; }
+        if !(0..crate::cue_tools::SLOTS).contains(&slot) { return; }
         let Some(track) = self.deck.track else { return };
         let (before, after) = match self.db.edit_hot_cue(track, slot, replacement) {
             Ok(cues) => cues,
@@ -6241,11 +6208,17 @@ impl App {
             }
             // Cues are replaced, so only the exact local file Recordbox exported counts as a match.
             let Some(track) = (!edit.source.is_empty()).then(|| self.db.track_by_path(&edit.source)).flatten() else { continue };
-            let local = crate::export::anlz::local_cue_fingerprint(&self.db.cues(track).unwrap_or_default());
+            let Ok(cues) = self.db.cues(track) else { continue };
+            let local = crate::export::anlz::local_cue_fingerprint(&cues);
             if local == edit.now {
                 continue;
             }
-            let conflict = local != edit.exported;
+            // The export fingerprint covers A–H. An explicit I–P replacement has no
+            // baseline for comparison, so ask before overwriting a local slot.
+            let conflict = local != edit.exported || edit.cues.iter().any(|incoming| {
+                incoming.kind == CueKind::Hot && (8..crate::cue_tools::SLOTS).contains(&incoming.slot)
+                    && cues.iter().any(|old| old.kind == CueKind::Hot && old.slot == incoming.slot)
+            });
             items.push(PlayerEditItem { track, edit, conflict, pick: !conflict });
         }
         if items.is_empty() {
@@ -6258,29 +6231,53 @@ impl App {
         true
     }
 
-    /// Replace the chosen tracks' cues with the ones on the drive.
+    /// Classic USB exports omit I–P. Keep those rows unless the player supplied
+    /// the corresponding slot explicitly. An absent A–H or memory cue is a deletion.
+    fn apply_player_cues(&mut self, track: i64, incoming: &[Cue]) -> anyhow::Result<()> {
+        let tx = self.db.conn.unchecked_transaction()?;
+        let mut cleared = Vec::new();
+        for old in self.db.cues(track)? {
+            if old.kind == CueKind::Hot && !incoming.iter().any(|c| c.kind == CueKind::Hot && c.slot == old.slot) {
+                if (8..crate::cue_tools::SLOTS).contains(&old.slot) {
+                    continue;
+                }
+                cleared.push(old.slot);
+            }
+            self.db.delete_cue(old.id)?;
+        }
+        for cue in incoming {
+            self.db.save_cue(&Cue { id: 0, track_id: track, ..cue.clone() })?;
+        }
+        let saved = self.db.cues(track)?;
+        tx.commit()?;
+        for slot in cleared {
+            self.suppress_pending_analysis_hot_slot(track, slot);
+        }
+        self.set_track_cues(track, saved);
+        Ok(())
+    }
+
+    /// Apply the chosen tracks' player edits.
     pub fn apply_player_edits(&mut self, pe: &PlayerEdits) {
         let root = std::path::Path::new(&pe.root);
         let mut record = crate::export::usb::read_cue_record(root);
         let mut n = 0;
         for it in pe.items.iter().filter(|i| i.pick) {
-            if self.db.replace_cues(it.track, &it.edit.cues).is_ok() {
+            if self.apply_player_cues(it.track, &it.edit.cues).is_ok() {
                 record.insert(it.edit.file_path.clone(), it.edit.now.clone());
                 n += 1;
             }
         }
-        if crate::export::usb::check_export_target(root).is_ok() {
+        // A newer record timestamp could hide a failed edit on the next scan.
+        let failed = pe.items.iter().filter(|i| i.pick).count() - n;
+        if failed == 0 && crate::export::usb::check_export_target(root).is_ok() {
             let _ = crate::export::usb::write_cue_record(root, &record);
         }
-        self.dismiss_player_edits(pe, false);
-        self.cue_counts = self.db.tracks_with_cues().unwrap_or_default();
-        self.hot_positions = self.db.hot_positions().unwrap_or_default();
-        if let Some(t) = self.deck.track {
-            if pe.items.iter().any(|i| i.pick && i.track == t) {
-                self.deck.cues = self.db.cues(t).unwrap_or_default();
-            }
-        }
+        self.dismiss_player_edits(pe, failed != 0);
         self.list_dirty = true;
+        if failed != 0 {
+            return self.toast_err(format!("Imported cue changes for {n} tracks from {}. Could not save {failed} tracks.", pe.device));
+        }
         self.toast(format!("Imported cue changes for {n} track{} from {}.", if n == 1 { "" } else { "s" }, pe.device));
     }
 
@@ -6583,16 +6580,22 @@ impl App {
         while let Ok(p) = job.rx.try_recv() {
             match p {
                 crate::export::usb::Progress::Step { done, total, text } => job.last = (done, total, text),
-                crate::export::usb::Progress::Analyzed(id, r) => analyzed.push((id, *r)),
+                crate::export::usb::Progress::Analyzed(id, path, identity, r) => analyzed.push((id, path, identity, *r)),
                 crate::export::usb::Progress::Report(r) => report = Some(r),
                 crate::export::usb::Progress::Finished(r) => finished = Some(r),
             }
         }
-        for (id, r) in analyzed {
-            // The library worker owns any explicit grid/key request for this track.
-            // An overlapping USB export uses its own analysis settings.
-            if self.track(id).is_some_and(|t| t.analyzed != 3) {
-                self.apply_analysis(id, r);
+        for (id, path, identity, r) in analyzed {
+            // The library worker owns explicit grid and key requests. Ignore a late USB result
+            // if the source was relinked, replaced or locked while the export was running.
+            if self.key_requested.contains_key(&id)
+                || !self.track(id).is_some_and(|t| t.analyzed != 3 && !t.grid_locked && !t.missing && t.path == path)
+            {
+                continue;
+            }
+            let (Some((size, modified)), Ok(metadata)) = (identity, std::fs::metadata(&path)) else { continue };
+            if metadata.len() == size && metadata.modified().ok() == Some(modified) {
+                self.apply_analysis_from(id, r, analysis_save::Origin::Usb(media_stamp(&metadata)));
             }
         }
         if let Some(r) = report {

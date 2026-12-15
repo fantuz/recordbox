@@ -1,7 +1,11 @@
 # PRO DJ LINK offline replay pilot
 
 This opt-in developer tool reports observed peer announcements, beats and
-optional CDJ-3000 position details from offline input. It is not a Recordbox audio/control backend and makes no claim
+optional CDJ-3000 and CDJ-3000X position details from offline input. See
+[CDJ family evidence](../../docs/CDJ-FAMILIES.md) for tested packet types.
+The [XDJ tests](../../docs/XDJ-PLAYERS.md) reconstruct measured XDJ-700
+announcement and timing fields independently of the CDJ capture corpus.
+It is not a Recordbox audio/control backend and makes no claim
 of native HID compatibility, master detection, synchronization, or track/file
 access. The tool has no network API and does not open sockets, capture traffic,
 send packets, announce an identity, request status, or implement Link Export.
@@ -15,6 +19,23 @@ rustc --edition=2021 tools/pro-dj-link/replay.rs -o /tmp/pro-dj-link-replay
 rustc --edition=2021 --test tools/pro-dj-link/replay.rs -o /tmp/pro-dj-link-tests
 /tmp/pro-dj-link-tests
 ```
+
+## Replay the CDJ-2000NXS hardware sessions
+
+With a local checkout of [Prolink's recorded sessions](https://github.com/fantuz/prolink/tree/ac7a2ba6db0178727398f86aadc7e80abe01ded3/captures)
+and the compiled reader above, run the following from the Recordbox root.
+
+```sh
+python3 tools/pro-dj-link/check_corpus.py /tmp/pro-dj-link-replay ../prolink/captures
+```
+
+This optional check uses Python 3.10+ and the standard library. It reads
+Ethernet frames from the recorded hardware sessions, derives expected rows
+independently and compares all fields in order. It fails on an incomplete
+corpus, missing or extra records or incorrect timing. It does not open a
+network socket, include emulator runs or print packet contents.
+
+## Single-session input
 
 Supply one preselected UDP datagram per line from an existing capture you
 are permitted to use from your own equipment and LAN. The capture example

@@ -2,6 +2,36 @@
 
 The integration brings Adam Sardo’s EDIT timeline, additional Performance layouts, MIDI and keyboard mappings, recorder, sampler and effects into the fork. New beat analysis also uses his port of the AlphaTheta Rekordbox 7.2.19 Normal and Dynamic detector. The fork’s library and device-export tools continue to use its existing database and ANLZ checks. [Upstream beat detector](https://github.com/adamsardo/recordbox/blob/74ba5e9/app/src/analysis/rb_beat1.rs) · [Integration PR](https://github.com/fantuz/recordbox/pull/28)
 
+## Selected December changes through 0a739b6
+
+We reviewed [38 upstream commits after fcffc8d](https://github.com/adamsardo/recordbox/compare/fcffc8d3733f7eba0f1545344d36b99572e2800d...0a739b62f3a46dc28c3bf7fea891a5bfdfeee6e7). The fork adapts the following parts of Adam Sardo’s work. Other changes in the same commits still need separate evaluation.
+
+| Area | What to try | What is preserved |
+| --- | --- | --- |
+| [Key labels](https://github.com/adamsardo/recordbox/commit/a3237db0ba48cfdc048a58a9eefdad81f770960b) | Import Open Key 1m and 1d and check for Camelot 8A and 8B. | Existing library keys are left in place. |
+| [Analyze Key](https://github.com/adamsardo/recordbox/blob/0a739b62f3a46dc28c3bf7fea891a5bfdfeee6e7/app/src/app/key_analysis.rs) | Analyze a selection with saved grids. Edit or lock a track before the job completes. A late key must yield to the edit. | The CPU and drum-free GPU paths can use a valid saved grid. A key-only job writes only key fields. The full analyzer retains its own memory and cancellation limits. |
+| [USB preparation](https://github.com/adamsardo/recordbox/commit/81e002e2ef4fbe64fed9021cf295b676c0c00ce6) | Export a previously unanalyzed track with key detection enabled and read the first device snapshot back. Refresh a missing waveform on a track with a measured grid. | Preserve manual keys, locks, signed timing, finite beat lists and staged device writes. |
+| [Playlist cues](https://github.com/adamsardo/recordbox/blob/0a739b62f3a46dc28c3bf7fea891a5bfdfeee6e7/app/src/browser_ext.rs) | Learn a pattern across a tempo change and place cues A–P on another track. | Use each recorded downbeat, starting with the first beat numbered 1. Stop at the end of a finite list. No new grid format is required. |
+| [High-precision timing](https://github.com/adamsardo/recordbox/blob/0a739b62f3a46dc28c3bf7fea891a5bfdfeee6e7/app/src/analysis/rb_hp_focus.rs) | Compare midpoint conflicts before and after gap repair. | Both phase votes can use all positions before the list is shortened. Existing libraries keep their grids. |
+| [Phrase analysis](https://github.com/adamsardo/recordbox/blob/0a739b62f3a46dc28c3bf7fea891a5bfdfeee6e7/app/src/phrase_rb_dsp.rs) | Split the same input at different sample boundaries. | The three decimators append directly to the stage buffers and retain filter state across blocks. |
+| [Multi Color FX](https://github.com/adamsardo/recordbox/commit/46cf623c5cab8f235f47fbed8e22be03ab4f577e) | Choose different effects on the two channels. Touch COLOR with a controller or the mouse, then move PARAMETER. | The shared knob follows the touched effect. Each effect keeps its setting. The controller’s single-mode choice survives. |
+| [Sampler and Groove Circuit](https://github.com/adamsardo/recordbox/tree/0a739b62f3a46dc28c3bf7fea891a5bfdfeee6e7/app/src/sampler_lib) | Cancel a sample drag, then drop a sample on a free deck. Import two kits with matching filenames. | A cancelled drag creates no collection entry. Deck loading respects Load Lock. Kits use the same bounded ZIP reader as the sampler and get separate folders. |
+
+The [XDJ-RX3 guide](studies/XDJ-RX3.md) describes the fork’s additional controller changes. Waveform previews handle legacy display levels and current peak/RMS data. Opening the app with recording preferences closed avoids activating the preferences meter. The optional HTDemucs reconstruction test requires a matching local checkpoint and at least 20 seconds of 44.1 kHz stereo audio. Set `PREPDECK_STEM_TEST_CHECKPOINT` and `PREPDECK_STEM_TEST_AUDIO` before running it.
+
+### Performance check
+
+On Windows with a Ryzen 5 3500U, optimized Rust 1.100.1 GNU builds ran on one logical processor. Each side ran 48 warmed trials in alternating ABBA and BAAB blocks. The baseline was [aa51d21](https://github.com/fantuz/recordbox/commit/aa51d21e8125f8c7dede9fcfec7b8c8fd39f4164). The middle halves of the timing distributions overlapped in both comparisons.
+
+| Isolated workload | Baseline median | Integration median | Output check |
+| --- | ---: | ---: | --- |
+| [GRV6 replay](studies/midi-replay/README.md), 6,001,826 packets per trial | 32.89 ns/packet | 32.09 ns/packet | 1,773 events from 2,173 packets and all 12 light cases matched on both sides. |
+| Stage C filters, synthetic 12 seconds plus 11 frames at 48 kHz | 138.74 ms | 137.39 ms | Bit-identical samples at 44.1, 48 and 96 kHz, including the final short block. |
+
+After the final RX3 layout adjustment a second 48-trial MIDI run measured 30.54 ns on the baseline and 30.69 ns on the integration. The middle 50% ranges were 30.20–31.94 and 30.03–31.71 ns. The small difference changed direction between runs. Neither comparison shows a consistent speed change.
+
+The MIDI harness uses the production map and parser with stand-ins for unrelated persistence and registry calls. These checks cover two CPU workloads. They cannot establish end-to-end audio latency, GPU throughput or results on a physical controller. The default loudness algorithm stays in place pending validation against reference audio. A separate comparison of upstream’s faster implementation changed the result by 0.118 LUFS for the same five-minute test signal.
+
 ## Performance FX and the November 28 upstream changes
 
 Six upstream commits followed the optional beat-grid update through `fcffc8d`. They add virtual controller tests and an opt-in MIDI event log, refine jog distance and tempo-slider takeover, add waveform scratching and update pointer and keyboard feedback. The FX panel adopts upstream's hover and release feedback here. The release effect still responds directly to the physical or mouse press. These six commits contain no change to the effect DSP kernels. [Upstream comparison](https://github.com/adamsardo/recordbox/compare/4b4756e6a015da6c155063667279f995d3435482...fcffc8d)

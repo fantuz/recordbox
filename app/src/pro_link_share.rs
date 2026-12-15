@@ -1,5 +1,7 @@
-//! Experimental legacy player-source sharing. A private, bounded snapshot;
-//! the live library directory and user data are never passed to the helper.
+//! Opt-in LINK sharing from a private, bounded snapshot. The helper never
+//! receives the live library directory or the user's original export path.
+mod rx3;
+
 use crate::export::usb::{parse_pdb, player_supported};
 use eframe::egui;
 use std::{
@@ -296,8 +298,9 @@ fn prepare(root: PathBuf) -> io::Result<Snapshot> {
 }
 
 const READY_LINE: &[u8] = b"press LINK on a CDJ; we should be listed as a source";
+const RX3_READY_LINE: &[u8] = b"LINK_EXPORT_READY";
 
-fn read_readiness(mut input: impl Read, mut on_ready: impl FnMut()) {
+fn read_readiness(mut input: impl Read, line: &[u8], mut on_ready: impl FnMut()) {
     let mut buf = [0u8; 2048];
     let mut seen = 0;
     let mut candidate = true;
@@ -311,7 +314,7 @@ fn read_readiness(mut input: impl Read, mut on_ready: impl FnMut()) {
         }
         for &byte in &buf[..n] {
             if byte == b'\n' {
-                if candidate && seen >= READY_LINE.len() {
+                if candidate && seen >= line.len() {
                     on_ready();
                     reported = true;
                     break;
@@ -319,10 +322,8 @@ fn read_readiness(mut input: impl Read, mut on_ready: impl FnMut()) {
                 seen = 0;
                 candidate = true;
             } else if candidate {
-                candidate = READY_LINE
-                    .get(seen)
-                    .is_some_and(|&expected| expected == byte)
-                    || (seen == READY_LINE.len() && byte == b'\r');
+                candidate = line.get(seen).is_some_and(|&expected| expected == byte)
+                    || (seen == line.len() && byte == b'\r');
                 if candidate {
                     seen += 1;
                 }
@@ -335,13 +336,43 @@ fn read_readiness(mut input: impl Read, mut on_ready: impl FnMut()) {
 struct Output {
     ready: bool,
     error: Vec<u8>,
+    failure: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Source {
+    #[default]
+    Player,
+    Cdj3000,
+    Rx3,
+}
+
+impl Source {
+    fn command(self, tool: &Path, interface: &str, root: &Path) -> Command {
+        let mut cmd = Command::new(tool);
+        if self == Self::Rx3 {
+            cmd.args(["--interface", interface, "link-export", "--usb"])
+                .arg(root)
+                .arg("--stop-on-stdin-eof")
+                .stdin(Stdio::piped());
+        } else {
+            cmd.args(["serve", "--interface", interface, "--usb"])
+                .arg(root)
+                .stdin(Stdio::null());
+            if self == Self::Cdj3000 {
+                cmd.args(["--generation", "100"]);
+            }
+        }
+        cmd
+    }
 }
 
 struct Session {
     child: Child,
     snapshot: Snapshot,
+    rx3: Option<mpsc::Sender<rx3::Signal>>,
     #[cfg(windows)]
-    stop_marker: tempfile::TempDir,
+    stop_marker: Option<tempfile::TempDir>,
     output: Arc<Mutex<Output>>,
     started: Instant,
     stopping: Option<Instant>,
@@ -350,26 +381,32 @@ struct Session {
 }
 
 impl Session {
-    fn spawn(tool: &Path, snapshot: Snapshot, interface: &str, cdj3000: bool) -> io::Result<Self> {
-        let mut command = Command::new(tool);
-        command
-            .args(["serve", "--interface", interface, "--usb"])
-            .arg(snapshot.dir.path());
-        if cdj3000 {
-            command.args(["--generation", "100"]);
-        }
+    fn spawn(
+        tool: &Path,
+        snapshot: Snapshot,
+        interface: &str,
+        source: Source,
+        hub: Option<&Arc<crate::midi::Hub>>,
+    ) -> io::Result<Self> {
+        let target = (source == Source::Rx3)
+            .then(|| rx3::Target::detect(hub))
+            .transpose()?;
+        let mut command = source.command(tool, interface, snapshot.dir.path());
         #[cfg(windows)]
         let stop_marker = {
             use std::os::windows::process::CommandExt;
-            let dir = tempfile::Builder::new()
-                .prefix("recordbox-link-stop-")
-                .tempdir()?;
-            command.arg("--stop-file").arg(dir.path().join("stop"));
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            dir
+            if target.is_none() {
+                let dir = tempfile::Builder::new()
+                    .prefix("recordbox-link-stop-")
+                    .tempdir()?;
+                command.arg("--stop-file").arg(dir.path().join("stop"));
+                Some(dir)
+            } else {
+                None
+            }
         };
         let mut child = command
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -377,12 +414,35 @@ impl Session {
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");
         let ready = Arc::clone(&output);
-        std::thread::spawn(move || {
-            read_readiness(stdout, || {
-                if let Ok(mut out) = ready.lock() {
-                    out.ready = true;
+        let rx3 = if let Some(target) = target {
+            let stdin = child.stdin.take().expect("Link Export stdin was piped");
+            match target.start(stdin, Arc::clone(&output)) {
+                Ok(tx) => Some(tx),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
                 }
-            });
+            }
+        } else {
+            None
+        };
+        let signals = rx3.clone();
+        std::thread::spawn(move || {
+            if let Some(tx) = signals {
+                read_readiness(stdout, RX3_READY_LINE, || {
+                    let _ = tx.send(rx3::Signal::Ready);
+                });
+                // EOF also ends activation when the helper dies while the
+                // application is minimised and no UI ticks are delivered.
+                let _ = tx.send(rx3::Signal::Stop);
+            } else {
+                read_readiness(stdout, READY_LINE, || {
+                    if let Ok(mut out) = ready.lock() {
+                        out.ready = true;
+                    }
+                });
+            }
         });
         let errors = Arc::clone(&output);
         std::thread::spawn(move || {
@@ -401,6 +461,7 @@ impl Session {
         Ok(Self {
             child,
             snapshot,
+            rx3,
             #[cfg(windows)]
             stop_marker,
             output,
@@ -415,12 +476,16 @@ impl Session {
         if self.stopping.is_some() {
             return;
         }
-        if let Ok(None) = self.child.try_wait() {
+        if let Some(tx) = &self.rx3 {
+            let _ = tx.send(rx3::Signal::Stop);
+        } else if let Ok(None) = self.child.try_wait() {
             #[cfg(windows)]
-            let _ = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(self.stop_marker.path().join("stop"));
+            if let Some(dir) = &self.stop_marker {
+                let _ = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dir.path().join("stop"));
+            }
             #[cfg(unix)]
             if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
                 // The child has not been reaped, so its pid cannot have been reused.
@@ -463,7 +528,7 @@ pub(crate) struct SharePanel {
     running: Option<Session>,
     accepted: bool,
     accepted_interface: Option<String>,
-    cdj3000: bool,
+    source: Source,
     message: String,
 }
 
@@ -499,28 +564,37 @@ impl SharePanel {
             }
         }
         if let Some(session) = self.running.as_mut() {
-            let mut startup_timeout = false;
             if session.stopping.is_none()
                 && !session.ready()
                 && session.started.elapsed() > READY_WAIT
             {
+                if let Ok(mut out) = session.output.lock() {
+                    out.failure.get_or_insert_with(|| "The LINK helper didn’t become ready. Check the selected adapter, driver and ports.".into());
+                }
                 session.signal_stop();
-                self.message = "The LINK helper didn’t become ready. Check the selected adapter and that UDP 111 and TCP 12523 are available.".into();
-                startup_timeout = true;
+            }
+            if session.output.lock().is_ok_and(|out| out.failure.is_some()) {
+                session.signal_stop();
             }
             if !session.forced_stop && session.stopping.is_some_and(|t| t.elapsed() >= STOP_WAIT) {
                 session.forced_stop = session.child.kill().is_ok();
             }
             if let Ok(Some(status)) = session.child.try_wait() {
                 let stopped = session.stopping.is_some();
-                self.message = if startup_timeout
-                    || (stopped && self.message.contains("didn’t become ready"))
-                {
-                    self.message.clone()
+                let failure = session
+                    .output
+                    .lock()
+                    .ok()
+                    .and_then(|out| out.failure.clone());
+                self.message = if let Some(reason) = failure {
+                    format!("Sharing stopped. {reason}")
                 } else if session.forced_stop {
-                    "The helper stopped responding and was closed. Check that the USB source disappeared on each CDJ.".into()
+                    "The helper stopped responding and was closed. Check that the source disappeared on the decks.".into()
                 } else if stopped && status.success() {
                     "Sharing stopped.".into()
+                } else if session.rx3.is_some() && status.success() {
+                    "USB Link Export ended. Check the RX3 USB connection before starting again."
+                        .into()
                 } else {
                     let detail = session
                         .output
@@ -532,7 +606,11 @@ impl SharePanel {
                     } else {
                         detail
                     };
-                    format!("Share didn’t stay active: {reason}\nCheck the selected adapter and availability of UDP 111 and TCP 12523. Recordbox does not elevate privileges.")
+                    if session.rx3.is_some() {
+                        format!("USB Link Export stopped. {reason}\nCheck the RX3 driver and selected USB network adapter.")
+                    } else {
+                        format!("Share didn’t stay active: {reason}\nCheck the selected adapter and availability of UDP 111 and TCP 12523. Recordbox does not elevate privileges.")
+                    }
                 };
                 self.running = None;
             }
@@ -548,12 +626,19 @@ impl SharePanel {
         tool: Option<&Path>,
         interface: Option<&str>,
         idle: bool,
+        hub: Option<&Arc<crate::midi::Hub>>,
     ) {
         ui.separator();
         ui.strong("3. Share a test export");
         if let Some(session) = self.running.as_mut() {
-            ui.label(if session.stopping.is_some() {
+            ui.label(if session.stopping.is_some() && session.rx3.is_some() {
+                "Stopping USB Link Export…"
+            } else if session.stopping.is_some() {
                 "Stopping and ejecting media…"
+            } else if session.rx3.is_some() && session.ready() {
+                "USB Link Export ready. Waiting for the RX3 to select the computer under SOURCE. Verify browsing and playback on the unit."
+            } else if session.rx3.is_some() {
+                "Starting USB Link Export and checking RX3 MIDI…"
             } else if session.ready() {
                 "Sharing as a player’s USB source. Press LINK on the deck."
             } else {
@@ -583,7 +668,26 @@ impl SharePanel {
             self.accepted = false;
             self.accepted_interface = interface.map(str::to_owned);
         }
-        ui.label("Use Device Sync to export a small test playlist to an empty folder. Only the exported tracks and referenced assets are copied to the share.");
+        let previous = self.source;
+        ui.radio_value(&mut self.source, Source::Player, "CDJ player source");
+        ui.radio_value(
+            &mut self.source,
+            Source::Cdj3000,
+            "CDJ-3000 compatibility mode",
+        );
+        ui.radio_value(
+            &mut self.source,
+            Source::Rx3,
+            "XDJ-RX3 USB Link Export (experimental)",
+        );
+        if previous != self.source {
+            self.accepted = false;
+            self.message.clear();
+        }
+        if self.source == Source::Rx3 {
+            ui.label("Connect one XDJ-RX3 by rear USB-B and select its USB network adapter above. This shares music for playback on the RX3. Its MIDI output temporarily switches from lamp feedback to Link Export.");
+        }
+        ui.label("Use Device Sync to export a small test playlist to an empty folder. Only the catalog, referenced tracks and assets are copied to the share (up to 128 tracks and 1 GiB).");
         if ui
             .add_enabled(
                 idle && self.pending.is_none(),
@@ -616,14 +720,17 @@ impl SharePanel {
                 snap.source.display()
             ));
             if let Some(iface) = interface {
-                ui.label(format!("Ethernet adapter: {iface}"));
+                ui.label(format!("Selected adapter: {iface}"));
             } else {
-                ui.label("Select the isolated LINK Ethernet adapter above.");
+                ui.label("Select the isolated LINK adapter above.");
             }
-            ui.checkbox(&mut self.cdj3000, "CDJ-3000 compatibility mode");
             ui.checkbox(
                 &mut self.accepted,
-                "I’ve checked this test export and this is an isolated DJ network.",
+                if self.source == Source::Rx3 {
+                    "I’ve checked the export and selected the RX3 USB adapter. Allow RX3 MIDI activation while sharing."
+                } else {
+                    "I’ve checked this test export and this is an isolated DJ network."
+                },
             );
             if ui
                 .add_enabled(
@@ -635,7 +742,7 @@ impl SharePanel {
                 if let (Some(interface), Some(snapshot)) = (interface, self.snapshot.take()) {
                     self.accepted = false;
                     self.message.clear();
-                    match Session::spawn(tool, snapshot, interface, self.cdj3000) {
+                    match Session::spawn(tool, snapshot, interface, self.source, hub) {
                         Ok(session) => self.running = Some(session),
                         Err(e) => self.message = format!("Couldn’t start the LINK helper: {e}"),
                     }
@@ -714,11 +821,91 @@ mod tests {
         output.extend_from_slice(READY_LINE);
         output.extend_from_slice(b"\n");
         let mut milestones = 0;
-        read_readiness(&output[..], || milestones += 1);
+        read_readiness(&output[..], READY_LINE, || milestones += 1);
         assert_eq!(milestones, 1);
-        read_readiness(READY_LINE, || {
+        read_readiness(READY_LINE, READY_LINE, || {
             panic!("an incomplete line cannot signal readiness")
         });
+        read_readiness(&output[..], RX3_READY_LINE, || {
+            panic!("a player is not an RX3 session")
+        });
+        read_readiness(
+            &b"LINK_EXPORT_READY soon\nLINK_EXPORT_READY"[..],
+            RX3_READY_LINE,
+            || panic!("unexpected activation"),
+        );
+        read_readiness(
+            &b"LINK_EXPORT_READY\r\nLINK_EXPORT_READY\n"[..],
+            RX3_READY_LINE,
+            || milestones += 1,
+        );
+        assert_eq!(milestones, 2);
+    }
+
+    #[test]
+    fn link_export_requires_an_explicit_adapter_and_literal_snapshot_path() {
+        let root = Path::new("temporary folder ; private");
+        let command = Source::Rx3.command(Path::new("prolink"), "USB adapter", root);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--interface",
+                "USB adapter",
+                "link-export",
+                "--usb",
+                "temporary folder ; private",
+                "--stop-on-stdin-eof"
+            ]
+        );
+        assert!(rx3::Target::detect(None).is_err());
+        let command = Source::Cdj3000.command(Path::new("prolink"), "isolated", root);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "serve",
+                "--interface",
+                "isolated",
+                "--usb",
+                "temporary folder ; private",
+                "--generation",
+                "100"
+            ]
+        );
+    }
+
+    #[test]
+    fn changing_the_rx3_adapter_revokes_consent_without_starting_a_share() -> io::Result<()> {
+        let mut panel = SharePanel {
+            snapshot: Some(Snapshot {
+                dir: tempfile::tempdir()?,
+                source: PathBuf::from("Test export"),
+                tracks: 1,
+                playlists: 1,
+                bytes: 1024,
+            }),
+            accepted: true,
+            accepted_interface: Some("old adapter".into()),
+            source: Source::Rx3,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel.ui(
+                    ui,
+                    Some(Path::new("prolink")),
+                    Some("USB adapter"),
+                    true,
+                    None,
+                );
+            });
+        });
+        assert!(!output.shapes.is_empty());
+        assert!(!panel.accepted);
+        assert_eq!(panel.accepted_interface.as_deref(), Some("USB adapter"));
+        assert!(panel.snapshot.is_some());
+        assert!(!panel.is_running());
+        Ok(())
     }
 
     #[test]
@@ -842,7 +1029,7 @@ while :; do sleep 0.02; done
             playlists: 1,
             bytes: 0,
         };
-        let mut session = Session::spawn(&helper, snapshot, "test-only", false)?;
+        let mut session = Session::spawn(&helper, snapshot, "test-only", Source::Player, None)?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while !session.ready() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));

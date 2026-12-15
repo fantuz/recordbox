@@ -47,7 +47,7 @@ fn every_rx3_wire_matches_a_supported_function_and_has_a_single_owner() {
             assert!(ins.insert(e.code + 0x20));
         }
     }
-    assert_eq!(ins.len(), 778); // the four tempo faders have coarse and fine addresses
+    assert_eq!(ins.len(), 781); // the four tempo faders have coarse and fine addresses
     let codec = feedback::Codec::for_port(NAME);
     let mut outs = HashSet::new();
     for e in &m.outputs {
@@ -94,7 +94,9 @@ fn every_rx3_wire_matches_a_supported_function_and_has_a_single_owner() {
         );
     }
     // RX3-only protocol. The screen and mixer-mode setting stay in the hardware.
-    assert!(!outs.contains(&0xb465) && !outs.contains(&0xb471));
+    for address in [0xb465, 0xb471, 0xb473, 0xb43c] {
+        assert!(!outs.contains(&address));
+    }
     let cue = &m.outputs_at(0xbb07)[0];
     assert_eq!(
         codec.messages(cue, 359),
@@ -104,6 +106,107 @@ fn every_rx3_wire_matches_a_supported_function_and_has_a_single_owner() {
         codec.messages(cue, codec.idle_value(cue)),
         Some(([0xbb, 7, 127], Some([0xbb, 0x27, 127])))
     );
+}
+
+#[test]
+fn rx3_layout_survives_learn_and_saved_overrides_without_claiming_custom_maps() {
+    let overlay = b"@file,1,XDJ-RX3\nSync,,Button,,9024,,,,,,,,,,\n";
+    let custom = MidiMap::load(NAME, None, Some(overlay)).unwrap();
+    assert!(rx3_controls::Transition::from_wire(&custom, [0x85, 0x48, 64], None).is_none());
+    let (hub, _, _rx) = controller();
+    let mut edited = MidiMap::load(NAME, Some(PROFILE), Some(overlay)).unwrap();
+    assert_eq!(edited.input_at(0x9024).unwrap().name, "Sync");
+    // Also remove the remaining switches after loading, as a live edit would.
+    for layer in 1..4 {
+        edited.remove_input_code(0x9024 + 256 * layer).unwrap();
+    }
+    let dev = Device::mapped(NAME, NAME.into(), edited, true, None);
+    for layer in 0..4u8 {
+        let n = usize::from(layer);
+        hub.snap.lock().decks[n].hot[0] = Some((0.5, None));
+        hub.input_message(&dev, [0x95 + layer, 0x40, 127], 0.0, 0, 0);
+        assert!(hub.decks[n].lock().playing);
+        hub.input_message(&dev, [0x85 + layer, 0x48, 64], 0.0, 0, 0);
+        let state = hub.decks[n].lock();
+        assert!(!state.playing);
+        assert_eq!(state.pos, 22050.0);
+    }
+}
+
+#[test]
+fn rx3_xpad_and_shift_time_use_distinct_position_and_button_packets() {
+    use rx3_controls::Action::{Beat, Slider};
+    let (hub, dev, rx) = controller();
+    let send = |cc, byte| {
+        hub.input_message(&dev, [0xb4, cc, byte], 0.0, 0, 0);
+        let UiEvent::Control { tag, val, expires, .. } = rx.try_recv().unwrap() else {
+            panic!("missing control");
+        };
+        assert!(expires.is_some());
+        assert!(rx.is_empty());
+        (registry().get(tag).unwrap().act, val)
+    };
+    for (cc, mode) in [(0x71, Slider), (0x73, Beat)] {
+        for (byte, expected) in [(0, 0.0), (64, 0.5), (127, 1.0)] {
+            let (act, val) = send(cc, byte);
+            assert_eq!(act, Act::Rx3(mode));
+            assert_eq!(val.unit(), Some(expected));
+        }
+    }
+    for cc in [0x2d, 0x3c] {
+        assert_eq!(send(cc, 1), (Act::Opus(opus_controls::Action::FxTime(0)), Val::Rel(1)));
+        assert_eq!(send(cc, 127).1, Val::Rel(-1));
+    }
+    assert_eq!(send(0x72, 127).0, Act::FxOn(0, 0));
+}
+
+#[test]
+fn rx3_xpad_respects_effect_limits_and_leaves_other_slots_and_latches_alone() {
+    use crate::fx::Kind::*;
+    use rx3_controls::{xpad, Action::{Beat, Slider}};
+    let mut fx = crate::ui_fx::FxUi::new();
+    for single in [true, false] {
+        fx.params.single = single;
+        let index = if single { 3 } else { 0 };
+        let read = |fx: &crate::ui_fx::FxUi| {
+            if single { fx.params.one } else { fx.params.slots[0] }
+        };
+        for kind in [Delay, Echo, PingPong, Spiral, Roll, SlipRoll, VinylBrake, Helix,
+                     Trans, Filter, Flanger, Phaser] {
+            fx.set_kind(index, kind);
+            if single { fx.params.one.on = true } else { fx.params.slots[0].on = true }
+            let (lo, hi) = opus_controls::time_range(kind).unwrap();
+            for p in [0.0, 0.5, 1.0] {
+                xpad(&mut fx, Slider, p);
+                assert_eq!(read(&fx).time_ms, Some((lo + (hi - lo) * p).round()));
+                assert!(read(&fx).on);
+            }
+            let beats = crate::fx::beat_table(kind).0;
+            for (p, i) in [(0.0, 0), (0.5, beats.len() / 2), (1.0, beats.len() - 1)] {
+                xpad(&mut fx, Beat, p);
+                assert_eq!(read(&fx).time_ms, None);
+                assert_eq!(read(&fx).value, beats[i]);
+                assert!(read(&fx).on);
+            }
+        }
+        fx.set_kind(index, Pitch);
+        for (p, expected) in [(0.0, -50.0), (0.5, 0.0), (0.7, 40.0), (1.0, 100.0)] {
+            xpad(&mut fx, Slider, p);
+            assert_eq!(read(&fx).value, expected);
+            assert!(!read(&fx).on);
+        }
+        fx_beat(&mut fx, Some(0), -1);
+        assert_eq!(read(&fx).value, 50.0);
+        fx.set_kind(index, Reverb);
+        let initial = read(&fx);
+        for action in [Slider, Beat] {
+            xpad(&mut fx, action, 1.0);
+            assert_eq!(read(&fx).value, initial.value);
+            assert_eq!(read(&fx).knob, initial.knob);
+            assert_eq!(read(&fx).time_ms, None);
+        }
+        assert!(fx.params.slots[1..].iter().all(|s| s.time_ms.is_none() && !s.on));
+    }
 }
 
 #[test]
@@ -264,6 +367,9 @@ fn fx_selector_handles_crossfader_groups_and_external_inputs() {
 fn an_imported_rx3_bank_releases_even_when_the_new_address_has_no_mapping() {
     let csv = b"@file,1,XDJ-RX3\nHotCue,,Button,,9022,,,,,9022,,,,,\nPadFx1,,Button,,9024,,,,,,,,,,\nPAD1_PadFx1,,Pad,,9520,,,,,9520,,,,,\n";
     let imported = MidiMap::load(NAME, None, Some(csv)).unwrap();
+    let edited = MidiMap::load(NAME, Some(csv), Some(b"@file,1,XDJ-RX3\nSync,,Button,,9024,,,,,,,,,,\n")).unwrap();
+    assert_eq!(edited.rx3_layout, Some(crate::midi_map::Rx3Layout::Native));
+    assert!(rx3_controls::Transition::from_wire(&edited, [0x85, 0x48, 63], None).is_some());
     for code in [0x9022, 0x9520] {
         let out = &imported.outputs_at(code)[0];
         assert!((1..=126).contains(&imported.led_message(out, 127)[2]));

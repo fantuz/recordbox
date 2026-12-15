@@ -18,10 +18,15 @@ pub(super) enum Codec {
     Az,
     Rr,
     Rx2,
+    Xz,
     Ddj200,
     Ddj400,
     Ddj800,
     Ddj1000,
+    Flx2,
+    Flx4,
+    Flx6,
+    Flx10,
 }
 
 impl Codec {
@@ -36,10 +41,15 @@ impl Codec {
             Some("XDJ-AZ") => Self::Az,
             Some("XDJ-RR") => Self::Rr,
             Some("XDJ-RX2") => Self::Rx2,
+            Some("XDJ-XZ") => Self::Xz,
             Some("DDJ-200") => Self::Ddj200,
             Some("DDJ-400") => Self::Ddj400,
             Some("DDJ-800") => Self::Ddj800,
             Some("DDJ-1000") => Self::Ddj1000,
+            Some("DDJ-FLX2") => Self::Flx2,
+            Some("DDJ-FLX4") => Self::Flx4,
+            Some("DDJ-FLX6") => Self::Flx6,
+            Some("DDJ-FLX10") => Self::Flx10,
             _ => Self::Generic,
         }
     }
@@ -52,6 +62,7 @@ impl Codec {
         let (position, marker, spacing) = match self {
             Self::Rx3 => (0xbb00, 0xbb04, 1),
             Self::Az => (0xbd00, 0xbd04, 1),
+            Self::Flx10 => (0xbf10, 0xbf1c, 1),
             Self::Ddj800 | Self::Ddj1000 => (0xb014, 0xb017, 0x100),
             _ => return false,
         };
@@ -81,6 +92,8 @@ impl Codec {
             }
             "FX1BeatMultiplier" => self == Self::Grv6 && e.kind == Kind::Indicator && e.code == 0xb464 && e.deck == 0,
             "LoadIllumination" => self.load_trigger(e),
+            "TempoResetIndicator" if self == Self::Xz => e.kind == Kind::Indicator && fixed_deck(e, 0x9013, 0x100),
+            "TempoResetIndicator" if self == Self::Flx10 => e.kind == Kind::Indicator && fixed_deck(e, 0x9041, 0x100),
             "TempoResetIndicator" | "ReverseIndicator" => {
                 self == Self::OpusQuad
                     && e.kind == Kind::Indicator
@@ -104,7 +117,7 @@ impl Codec {
             // The imported OPUS file declares its trigger four notes below the E1 profile.
             (Self::OpusQuad, "LoadedIndicator") => e.code == 0x9b00 + channel || e.code == 0x9b04 + channel,
             (Self::Grv6, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9f00 + channel,
-            (Self::Ddj200 | Self::Ddj400, "LoadIllumination" | "LoadedIndicator") => {
+            (Self::Ddj200 | Self::Ddj400 | Self::Flx2 | Self::Flx4, "LoadIllumination" | "LoadedIndicator") => {
                 e.deck <= 2 && e.code == 0x9f00 + channel
             }
             (Self::Ddj1000, "LoadIllumination" | "LoadedIndicator") => e.code == 0x9f00 + channel,
@@ -132,6 +145,11 @@ impl Codec {
     }
 
     pub(super) fn messages(self, e: &Entry, value: u16) -> Option<Packets> {
+        // FLX2/4 E1 document a one-shot track-load command (7F). The pulse's
+        // falling edge rearms our cache but must not send a device command.
+        if matches!(self, Self::Flx2 | Self::Flx4) && self.load_trigger(e) && value != 127 {
+            return None;
+        }
         if self.degree_display(e) {
             midi_map::named_messages_with_lsb(e, value, 0x20)
         } else {
@@ -140,6 +158,9 @@ impl Codec {
     }
 
     pub(super) fn paired_lsb(self, first: [u8; 3]) -> Option<u8> {
+        if self == Self::Flx10 && first[0] == 0xbf && matches!(first[1], 0x10..=0x13 | 0x1c..=0x1f) {
+            return Some(first[1] + 0x20);
+        }
         if matches!(self, Self::Ddj800 | Self::Ddj1000)
             && (0xb0..=0xb3).contains(&first[0])
             && matches!(first[1], 0x14 | 0x17)
@@ -150,7 +171,7 @@ impl Codec {
     }
 
     pub(super) fn idle_value(self, e: &Entry) -> u16 {
-        // Zero degrees is a visible RX3 current-cue marker. E1 specifies 7F/7F to hide it.
+        // Zero degrees is visible. The degree displays use 7F/7F to hide a cue.
         if matches!(e.name.as_str(), "JogCueMarker" | "JogCurrentCueIndicator") && self.degree_display(e) {
             0x3fff
         } else {
@@ -185,6 +206,7 @@ impl Codec {
             Self::Az => fixed_deck(e, 0xbd00, 1) || fixed_deck(e, 0xbd04, 1),
             Self::Rx2 => fixed_deck(e, 0xbb00, 1),
             Self::Grv6 => fixed_deck(e, 0xbf00, 1),
+            Self::Flx6 => fixed_deck(e, 0xbb00, 1),
             _ => false,
         };
         let native_range = (e.opts.min, e.opts.max) == (1, 72) || (e.opts.min, e.opts.max) == (-1, -1);
@@ -229,7 +251,9 @@ impl Codec {
         }
         match self {
             Self::Rx3 => rx3_meter(peak),
-            Self::Grv6 => grv6_meter(peak),
+            Self::Grv6 => five_segment_meter(peak),
+            Self::Flx4 | Self::Flx6 if !e.user && fixed_deck(e, 0xb002, 0x100)
+                && (self == Self::Flx6 || e.deck <= 2) => five_segment_meter(peak),
             _ => channel_meter_value(e, peak),
         }
     }
@@ -375,8 +399,8 @@ fn rx3_meter(peak: f32) -> u16 {
         .map_or(0, |&(_, value)| value)
 }
 
-fn grv6_meter(peak: f32) -> u16 {
-    // GRV6 M15 defines five lamp bands without a dB scale. Map the normalized
+fn five_segment_meter(peak: f32) -> u16 {
+    // GRV6, FLX4 and FLX6 define five lamp bands without a dB scale. Map the normalized
     // pre-fader peak to a 7-bit level and send the lower edge of the matching band.
     if !peak.is_finite() {
         return 0;

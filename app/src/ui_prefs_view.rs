@@ -468,7 +468,7 @@ fn pair(it: &mut Item, y: f32, title: &str, cur: Option<u16>, chans: u16, taken:
                     pick = Some(None);
                 }
                 let mut first = 0;
-                while first + 1 < chans {
+                while first < chans.saturating_sub(1) {
                     if !taken.contains(&first) && ui.selectable_label(cur == Some(first), name(first + side as u16)).clicked() {
                         pick = Some(Some(first));
                     }
@@ -483,24 +483,65 @@ fn pair(it: &mut Item, y: f32, title: &str, cur: Option<u16>, chans: u16, taken:
     pick
 }
 
-/// Audio > Input/Output. `chans` and `dev` describe the output device in use.
+/// Audio > Input/Output. The external route owns its own stereo pair choices.
 /// Returns true when the output stream has to be reopened.
-pub fn audio_io(app: &mut App, ui: &mut Ui, mode: Mode, chans: u16, dev: &str) -> bool {
+pub fn audio_io(app: &mut App, ui: &mut Ui, mode: Mode, caps: Option<&crate::prefs_ext::AudioCaps>) -> bool {
     let perf = mode == Mode::Performance;
+    let chans = caps.map_or(2, |c| c.channels);
+    let dev = caps.map_or("", |c| c.name.as_str());
+    if perf || app.prefs.rb.mixer_external {
+        let wide = caps.map_or(0, |c| c.external_channels);
+        let id = caps.map_or("", |c| c.device_id.as_str());
+        let available = app.prefs.audio_device.is_some() && !id.is_empty() && wide >= 4;
+        item(ui, "AudioMixerMode", 155.0, |it| {
+            it.title("Mixer Mode");
+            let external = app.prefs.rb.mixer_external;
+            if it.radio(52.0, 56.0, !external, "Internal") && external {
+                crate::ui_prefs::change_mixer(app, None);
+            }
+            it.en = available && perf;
+            it.hint("Stop playback and lower the hardware trims first. Each deck sends a full-level stereo signal.");
+            if it.radio(52.0, 82.0, external, "External") && !external {
+                let saved = app.prefs.rb.mixer_pairs;
+                let valid = app.prefs.rb.mixer_device_id == id && saved[0] != saved[1]
+                    && saved.iter().all(|c| c % 2 == 0 && *c < wide.saturating_sub(1));
+                crate::ui_prefs::change_mixer(app, Some((id, if valid { saved } else { [0, 2] })));
+            }
+            it.en = true;
+            it.no_hint();
+            let help = if available {
+                "External sends decks 1 and 2 at line level. Use hardware EQ, faders, FX and cue."
+            } else {
+                "Select a named device with at least four output channels under Configuration."
+            };
+            it.text(52.0, 110.0, 570.0, 28.0, help, 12.5, Just::Left);
+        });
+        if app.prefs.rb.mixer_external {
+            let mut pairs = app.prefs.rb.mixer_pairs;
+            let usable = available && app.prefs.rb.mixer_device_id == id;
+            item(ui, "AudioOutputChannel3", 326.0, |it| {
+                it.title("External mixer outputs");
+                it.en = usable;
+                it.hint("Choosing the other deck's pair swaps both assignments.");
+                for deck in 0..2 {
+                    let title = if deck == 0 { "Deck 1" } else { "Deck 2" };
+                    let selected = Some(pairs[deck]).filter(|c| usable && *c < wide.saturating_sub(1));
+                    if let Some(Some(first)) = pair(it, 56.0 + 120.0 * deck as f32, title, selected, wide, &[], dev, false, 478.0) {
+                        crate::audio::mixer_route::assign_pair(&mut pairs, deck, first);
+                    }
+                }
+                it.en = true;
+                it.no_hint();
+                it.text(52.0, 282.0, 570.0, 25.0, "No decks 3/4, sampler, editor, browser preview or internal recording.", 12.5, Just::Left);
+            });
+            if usable && pairs != app.prefs.rb.mixer_pairs {
+                crate::ui_prefs::change_mixer(app, Some((id, pairs)));
+            }
+            return false;
+        }
+    }
     let before = app.prefs.rb.clone();
     let mut reopen = false;
-    if perf {
-        item(ui, "AudioMixerMode", 118.0, |it| {
-            it.title("Mixer Mode");
-            let p = &mut app.prefs.rb;
-            it.radio(52.0, 56.0, !p.mixer_external, "Internal");
-            // (External hands every deck to its own output of a DJ mixer; recordbox mixes
-            // the decks itself.)
-            it.en = false;
-            it.hint("recordbox mixes the decks itself; it has no external mixer mode.");
-            it.radio(52.0, 82.0, p.mixer_external, "External");
-        });
-    }
     // Input channels: Setting Utility and Input Record, and the four deck inputs in
     // Performance mode. recordbox records its own master output and has no audio inputs.
     let why = "recordbox has no audio inputs: it records its own master output.";

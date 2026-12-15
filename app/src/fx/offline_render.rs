@@ -10,11 +10,14 @@ use std::{f64::consts::TAU, io, path::Path};
 const RATES: [u32; 3] = [48_000, 96_000, 192_000];
 const BLOCKS: [usize; 2] = [64, 512];
 const SIGNALS: [&str; 4] = ["impulse", "sine_440", "log_sweep", "pink_noise"];
-const EFFECTS: [(&str, Kind); 4] = [
+const EFFECTS: [(&str, Kind); 7] = [
     ("echo", Kind::Echo),
     ("reverb_up", Kind::ReverbUp),
     ("trans", Kind::Trans),
     ("flanger", Kind::Flanger),
+    ("filter", Kind::Filter),
+    ("phaser", Kind::Phaser),
+    ("reverb", Kind::Reverb),
 ];
 
 #[derive(Serialize)]
@@ -327,6 +330,9 @@ fn fx_render_signal_matrix() {
             }
         }
     }
+    let comparisons = RATES.len() * SIGNALS.len() * (1 + EFFECTS.len());
+    assert_eq!(report.block_comparisons.len(), comparisons);
+    assert_eq!(report.cases.len(), comparisons * BLOCKS.len());
     if let Some(dir) = dir {
         let mut file = tempfile::NamedTempFile::new_in(&dir).unwrap();
         serde_json::to_writer_pretty(file.as_file_mut(), &report).unwrap();

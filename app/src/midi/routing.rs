@@ -126,6 +126,7 @@ pub(super) fn momentary(act: Act) -> bool {
             | Act::PitchBend(_)
             | Act::SamplerPad(..) | Act::SequenceSamplerPad(_)
             | Act::FxReleaseOn(_)
+            | Act::NumarkFx(numark_fx::Action::Paddle)
             | Act::DrumRelease
             | Act::DrumBeat(_)
             | Act::DrumCaptureLength
@@ -145,6 +146,7 @@ struct Held {
 #[derive(Default)]
 pub(super) struct Routing {
     pub(super) performance: bool,
+    pub(super) external_mixer: bool,
     held: Vec<Held>,
     // A note-off (including disconnect) belongs to the bank its note-on started.
     sequence_banks: [Option<usize>; crate::sampler::PADS],
@@ -541,6 +543,7 @@ pub(crate) fn change_mode(app: &mut App, mode: u8) {
         if !performance {
             // The bounded UI drain may not reach all synthetic note-offs during
             // this frame; releases in Export mode are intentionally ignored.
+            app.midi.numark_fx.disarm();
             for n in 0..4 {
                 app.with_deck(n, |a| {
                     a.forget_keyboard_midi_route();

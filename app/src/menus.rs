@@ -547,7 +547,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "layout_browser" => (app.library_window.is_none(), layout == 4),
             "perf_2h" | "perf_2v" | "perf_4h" | "perf_4v" | "perf_browse" => {
                 let k = ["perf_2h", "perf_2v", "perf_4h", "perf_4v", "perf_browse"].iter().position(|x| *x == id).unwrap_or(0) as u8;
-                (perf && crate::app_hooks::perf_layout_available(k), perf && crate::app_hooks::perf_layout(app) == k)
+                (perf && crate::app_hooks::perf_layout_available(&app.prefs, usize::from(k)), perf && crate::app_hooks::perf_layout(app) == k)
             }
             "pad_platter" => (perf && crate::app_hooks::pad_platter_available(app), false),
             "split_screen" => (true, app.library_window.is_some()),
@@ -574,7 +574,7 @@ pub fn state(app: &App) -> HashMap<&'static str, (bool, bool)> {
             "lock_off" => (has_sel && !unlocked, false),
             "auto_on" => (true, app.prefs.auto_analysis),
             "auto_off" => (true, !app.prefs.auto_analysis),
-            "stop_analysis" => (app.analysis_total > app.analysis_done, false),
+            "stop_analysis" => (app.analysis_progress().is_some_and(|(done, total)| done < total), false),
             "load" => (one && !app.deck_options.disable_load, false),
             "relocate" | "show_finder" | "property" => (one, false),
             "delete_playlist" | "rename_playlist" => (node.is_some(), false),

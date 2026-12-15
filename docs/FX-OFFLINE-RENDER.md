@@ -9,17 +9,17 @@ RECORDBOX_FX_RENDER_REPORT_DIR="$PWD/reports/fx-render" \
 ```
 
 The test exercises the production Performance Beat FX rack on Deck 1 with a dry
-control, Echo, Reverb Up, Trans and Flanger. It uses synthesized stereo impulse,
+control, Echo, Reverb Up, Trans, Flanger, Filter, Phaser and Reverb. It uses synthesized stereo impulse,
 440 Hz sine, log sweep and seeded pink noise at 48, 96 and 192 kHz, in 64- and
 512-frame blocks. The signal is followed by an equal silent interval to observe
 what happens after OFF. The OFF command lands on the same sample for both block
 sizes.
 
-The version-1 JSON reports 120 renders and their 60 block comparisons. It
+The version-1 JSON reports 192 renders and their 96 block comparisons. It
 contains peak, RMS, residual RMS relative to dry, post-OFF tail RMS, the
 same-channel residual step at OFF and the largest such step anywhere, plus
 maximum and RMS differences between block sizes. Amplitudes are normalized;
-no timing, real-world loudness or listening grade is inferred from them. Five
+no timing, real-world loudness or listening grade is inferred from them. Eight
 short stereo float WAVs at 48 kHz contain the impulse/control pairings. Set an
 output directory to write the artifacts; the test runs without exporting by
 default.

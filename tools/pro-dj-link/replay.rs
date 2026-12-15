@@ -160,6 +160,67 @@ mod tests {
     }
 
     #[test]
+    fn modern_cdj_peer_and_legacy_peer_decode_without_enabling_unknown_formats() {
+        // Structural fields from the two CDJ-3000X firmware 1.31 keep-alives
+        // in key2/libdjlink tests/test_wire.c. No network identifiers needed.
+        for (name, variant, generation) in [
+            ("CDJ-2000NXS", 2, 0),
+            ("CDJ-3000", 3, 0x64),
+            ("CDJ-3000X", 3, 0xe4),
+        ] {
+            for player in [1, 2] {
+                let mut p = announcement();
+                p[0x0c..0x0c + name.len()].copy_from_slice(name.as_bytes());
+                p[0x21] = variant;
+                p[0x24] = player;
+                p[0x35] = generation;
+                assert_eq!(
+                    decode(50000, &p),
+                    Some(Event::Peer {
+                        name,
+                        number: player
+                    })
+                );
+                assert_eq!(decode(50001, &p), None);
+                for (offset, byte) in [(0x20, 0), (0x21, 1), (0x21, 4), (0x22, 1), (0x23, 0)] {
+                    let mut bad = p;
+                    bad[offset] = byte;
+                    assert_eq!(decode(50000, &bad), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xdj_700_discovery_and_nominal_beat_intervals_replay_at_pitched_tempo() {
+        // Discovery layout (addresses removed) and device 2 timing values from
+        // https://alekappa75.github.io/aggeggino/docs/protocol-notes.html
+        // Reconstruct the beat at index 3. This is not a raw packet recording.
+        let mut peer = announcement();
+        peer[0x0c..0x14].copy_from_slice(b"XDJ-700\0");
+        peer[0x24..0x26].copy_from_slice(&[1, 1]);
+        peer[0x30..].copy_from_slice(&[2, 0, 0, 0, 1, 0]);
+        let mut b = beat();
+        b[0x0b..0x13].copy_from_slice(b"XDJ-700\0");
+        b[0x21] = 2;
+        b[0x5f] = 2;
+        let pitch = (1.056 * f64::from(UNITY_PITCH)).round() as u32;
+        b[0x54..0x58].copy_from_slice(&pitch.to_be_bytes());
+        b[0x5a..0x5c].copy_from_slice(&12_500u16.to_be_bytes());
+        b[0x24..0x28].copy_from_slice(&480u32.to_be_bytes());
+        b[0x2c..0x30].copy_from_slice(&960u32.to_be_bytes());
+        let mut out = Vec::new();
+        let input = row(50000, &peer) + &row(50001, &b);
+        replay(input.as_bytes(), &mut out, true).unwrap();
+        assert_eq!(
+            out,
+            b"peer\t1\tXDJ-700\nbeat\t2\tXDJ-700\t3\t125.00\t132.00\t454.55\t909.09\n"
+        );
+        b[0x5f] = 1;
+        assert_eq!(decode(50001, &b), None);
+    }
+
+    #[test]
     fn offline_replay_decodes_peer_and_pitch_adjusted_beat() {
         let mut out = Vec::new();
         let input = row(50000, &announcement()) + &row(50001, &beat());

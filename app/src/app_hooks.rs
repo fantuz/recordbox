@@ -11,8 +11,8 @@ pub fn perf_layout(app: &App) -> u8 {
     crate::ui_perf_layouts::layout(app).row() as u8
 }
 
-pub fn perf_layout_available(k: u8) -> bool {
-    k < 5
+pub fn perf_layout_available(prefs: &Prefs, k: usize) -> bool {
+    k < 5 && !(prefs.rb.mixer_external && matches!(k, 2 | 3))
 }
 
 pub fn set_perf_layout(app: &mut App, k: u8) {

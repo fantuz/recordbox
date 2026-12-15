@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -73,7 +73,7 @@ impl PendingInfo {
 
 #[cfg(windows)]
 static COMMIT_WARNING: AtomicBool = AtomicBool::new(false);
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 static GROWTH_WARNING: AtomicBool = AtomicBool::new(false);
 
 struct Log {
@@ -270,7 +270,7 @@ pub fn init(data: &Path) {
         let mut next_sync = next_sample;
         #[cfg(windows)]
         let mut commit = CommitPressure::default();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let mut growth = AllocationGrowth::default();
         loop {
             let now = Instant::now();
@@ -281,6 +281,8 @@ pub fn init(data: &Path) {
             if now >= next_sync {
                 #[cfg(windows)]
                 check_system_commit(&mut commit, &mut growth, now);
+                #[cfg(target_os = "linux")]
+                check_anonymous_growth(&mut growth, now);
                 if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(SYNC_INTERVAL)) {
                     let oversized = crate::audio::OVERSIZED_OUTPUT_BUFFERS.swap(0, Ordering::Relaxed);
                     if oversized != 0 {
@@ -344,7 +346,7 @@ impl CommitPressure {
 /// Warn before global pressure if this process alone has been accumulating private memory
 /// fast enough to consume the remaining system commit soon. A single track or model load
 /// must not trip this: require three consecutive rising samples and use the slowest rate.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 #[derive(Default)]
 struct AllocationGrowth {
     last: Option<(Instant, usize)>,
@@ -353,7 +355,7 @@ struct AllocationGrowth {
     warned: bool,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 impl AllocationGrowth {
     fn observe(&mut self, now: Instant, private: usize, headroom: usize) -> bool {
         const MIB: usize = 1 << 20;
@@ -427,9 +429,38 @@ pub fn take_commit_warning() -> bool {
     COMMIT_WARNING.swap(false, Ordering::Relaxed)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn take_growth_warning() -> bool {
     GROWTH_WARNING.swap(false, Ordering::Relaxed)
+}
+
+// File-backed library pages can grow during ordinary browsing. Count only
+// anonymous resident memory and compare with the tightest cgroup or host limit.
+#[cfg(any(target_os = "linux", test))]
+fn anonymous_bytes(status: &str) -> Option<usize> {
+    let mut fields = status.lines().find_map(|line| line.strip_prefix("RssAnon:"))?.split_whitespace();
+    let kib = fields.next()?.parse::<usize>().ok()?;
+    if fields.next()? != "kB" { return None; }
+    kib.checked_mul(1024)
+}
+
+#[cfg(target_os = "linux")]
+fn check_anonymous_growth(growth: &mut AllocationGrowth, now: Instant) {
+    let Some(bytes) = std::fs::read_to_string("/proc/self/status").ok()
+        .and_then(|s| anonymous_bytes(&s)) else { return };
+    let Some(available) = crate::jobs::linux_available_bytes() else { return };
+    if growth.observe(now, bytes, usize::try_from(available).unwrap_or(usize::MAX)) {
+        GROWTH_WARNING.store(true, Ordering::Relaxed);
+        warn(format!("Recordbox anonymous memory is growing quickly · {} MiB resident · {} MiB available", bytes >> 20, available >> 20));
+    }
+}
+
+#[test]
+fn linux_growth_ignores_file_cache_and_rejects_missing_or_unbounded_counts() {
+    assert_eq!(anonymous_bytes("VmRSS: 888 kB\nRssAnon:\t20 kB\nRssFile: 868 kB"), Some(20 * 1024));
+    assert_eq!(anonymous_bytes("VmRSS: 2000 kB"), None);
+    assert_eq!(anonymous_bytes("RssAnon: 1 MB"), None);
+    assert_eq!(anonymous_bytes(&format!("RssAnon: {} kB", usize::MAX)), None);
 }
 
 fn system_summary(cpu: Option<&str>, memory: Option<u64>, build: Option<u32>) -> String {

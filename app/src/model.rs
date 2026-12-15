@@ -44,21 +44,26 @@ pub fn key_name(k: i32, alnum: bool) -> String {
     }
 }
 
-/// Parse a key written either way ("Am", "A#m", "8A", "08A", "C major", "Ebm").
+/// Parse classic, Camelot and Open Key labels ("Am", "08A" and "1m").
 pub fn parse_key(s: &str) -> i32 {
     let t = s.trim();
     if t.is_empty() {
         return -1;
     }
     let up = t.to_ascii_uppercase();
-    // Alphanumeric / Camelot.
+    // Both wheels follow fifths. Open Key starts on Am/C, Camelot's 8A/8B.
     let digits: String = up.chars().take_while(|c| c.is_ascii_digit()).collect();
     if !digits.is_empty() {
         let rest = &up[digits.len()..];
         if let Ok(n) = digits.parse::<i32>() {
-            if (1..=12).contains(&n) && (rest == "A" || rest == "B" || rest == "M" || rest == "D") {
-                let minor = rest == "A" || rest == "M";
-                return if minor { n - 1 } else { 12 + n - 1 };
+            if (1..=12).contains(&n) {
+                return match rest {
+                    "A" => n - 1,
+                    "B" => 12 + n - 1,
+                    "M" => (n - 1 + 7) % 12,
+                    "D" => 12 + (n - 1 + 7) % 12,
+                    _ => -1,
+                };
             }
         }
         return -1;
@@ -310,7 +315,7 @@ pub struct Cue {
     pub id: i64,
     pub track_id: i64,
     pub kind: CueKind,
-    /// Hot cue slot 0..7 (A..H); -1 for memory cues.
+    /// Hot cue slot 0..15 (A..P), with A..H shown in Export. Memory cues use -1.
     pub slot: i32,
     pub start: f64,
     pub end: Option<f64>,
@@ -539,6 +544,43 @@ pub const WAVE_FPS: f64 = 150.0;
 /// Display gains per band applied before the display curve (estimated for legibility).
 const DISP_GAIN: [f32; 4] = [1.0, 1.0, 1.5, 2.6];
 
+/// A catalog preview has 400 columns. Older rows contain display levels,
+/// current rows contain linear peaks followed by RMS levels in each column.
+pub(crate) enum WavePreview<'a> {
+    Display(&'a [[u8; 4]]),
+    Linear(&'a [[u8; 8]]),
+}
+
+impl<'a> WavePreview<'a> {
+    pub(crate) fn read(bytes: &'a [u8]) -> Option<Self> {
+        match bytes.len() {
+            1600 => Some(Self::Display(bytes.as_chunks::<4>().0)),
+            3200 => Some(Self::Linear(bytes.as_chunks::<8>().0)),
+            _ => None,
+        }
+    }
+
+    /// Reuse legacy data and convert current peaks only on a preview mesh miss.
+    pub(crate) fn display_columns(self) -> std::borrow::Cow<'a, [[u8; 4]]> {
+        match self {
+            Self::Display(columns) => std::borrow::Cow::Borrowed(columns),
+            Self::Linear(columns) => {
+                static TABLE: std::sync::LazyLock<[[u8; 4]; 256]> =
+                    std::sync::LazyLock::new(|| std::array::from_fn(|v| Waveform::disp(&[v as u8; 8])));
+                let table = &*TABLE;
+                std::borrow::Cow::Owned(columns.iter().map(|c| std::array::from_fn(|k| table[c[k] as usize][k])).collect())
+            }
+        }
+    }
+
+    pub(crate) fn linear_columns(self) -> std::borrow::Cow<'a, [[u8; 8]]> {
+        match self {
+            Self::Linear(columns) => std::borrow::Cow::Borrowed(columns),
+            Self::Display(columns) => std::borrow::Cow::Owned(Waveform::from_bytes(columns.as_flattened()).frames),
+        }
+    }
+}
+
 impl Waveform {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut v = vec![2u8];
@@ -700,6 +742,21 @@ mod tests {
         assert_eq!((h2.anchors[0].bpm, h2.anchors[1].bpm), (60.0, 50.0));
     }
     #[test]
+    fn preview_display_uses_each_linear_peak_once_and_preserves_legacy_columns() {
+        let frames: Vec<[u8; 8]> = (0..400).map(|i| [i as u8, 75, 109, 29, 10, 20, 30, 40]).collect();
+        let wave = Waveform { frames };
+        let stored = wave.frames.as_flattened();
+        let display = wave.preview_bytes(400);
+        for preview in [stored, display.as_slice()] {
+            let columns = WavePreview::read(preview).unwrap().display_columns();
+            assert_eq!(columns.len(), 400);
+            assert_eq!(columns.as_flattened(), display.as_slice());
+        }
+        assert!(WavePreview::read(&stored[..3199]).is_none());
+        assert!(WavePreview::read(&display[..1599]).is_none());
+    }
+
+    #[test]
     fn imported_key_spelling_is_shown_until_the_key_changes() {
         let mut t = Track { key: parse_key("7A"), key_text: "7A".into(), ..Default::default() };
         // Shown as imported whatever the notation preference (as rekordbox lists "7A" beside "Fm").
@@ -724,6 +781,27 @@ mod tests {
             assert_eq!(parse_key(KEY_CLASSIC[k as usize]), k);
         }
     }
+    #[test]
+    fn open_key_uses_the_relative_minor_and_major_at_each_position() {
+        let minor = ["Am", "Em", "Bm", "F#m", "C#m", "G#m", "Ebm", "Bbm", "Fm", "Cm", "Gm", "Dm"];
+        let major = ["C", "G", "D", "A", "E", "B", "Gb", "Db", "Ab", "Eb", "Bb", "F"];
+        for (number, camelot) in (1..=12).zip([8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6, 7]) {
+            for (suffix, letter, names) in [('m', 'A', minor), ('d', 'B', major)] {
+                let label = format!("{number}{suffix}");
+                let key = parse_key(&label);
+                assert_eq!(key, parse_key(names[number - 1]), "{label}");
+                assert_eq!(key_alnum(key), format!("{camelot}{letter}"), "{label}");
+                assert_eq!(parse_key(&format!(" {number:02}{} ", suffix.to_ascii_uppercase())), key);
+                assert_eq!(parse_key(&format!("{camelot:02}{letter}")), key);
+            }
+        }
+        for invalid in ["0m", "13d", "1md", "1min", "2 d"] {
+            assert_eq!(parse_key(invalid), -1);
+        }
+        let imported = Track { key: parse_key("1d"), key_text: "1d".into(), ..Default::default() };
+        assert_eq!(imported.stored_key_label(true), "1d");
+    }
+
     #[test]
     fn grid() {
         let g = BeatGrid::constant(0.25, 120.0, 1);

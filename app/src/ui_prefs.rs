@@ -684,10 +684,17 @@ fn reset_row(app: &mut App, ui: &mut Ui) {
                     let mode = prefs_mode(app);
                     crate::ui_prefs_keys::reset_current(&mut app.prefs, mode);
                 } else {
+                    let external = app.prefs.rb.mixer_external;
+                    if external && !prepare_mixer_change(app) { return; }
                     app.prefs = reset_prefs(&app.prefs);
                     app.pool.set_threads(app.prefs.analysis_threads);
                     crate::prefs_ext::set_stream_opts(&app.prefs);
-                    let _ = app.player.switch_device(app.prefs.audio_device.as_deref());
+                    if external {
+                        app.midi.set_external_mixer(false);
+                        app.player.reopen_mixer();
+                    } else {
+                        let _ = app.player.switch_device(app.prefs.audio_device.as_deref());
+                    }
                     app.list_dirty = true;
                 }
                 app.save_prefs();
@@ -735,6 +742,38 @@ fn page_view(app: &mut App, ui: &mut Ui, tab: usize) {
 // ------------------------------------------------------------------ Audio
 
 mod output_status;
+
+/// Switching topology can turn a cued track into a full-level line feed. Do it
+/// only with transport stopped, and discard auxiliary sounds before reopening.
+fn prepare_mixer_change(app: &mut App) -> bool {
+    if app.rec.recording() || app.rec.armed || app.player.transport_running()
+        || app.automix_processing() || app.mixx.mpl.any_linked()
+    {
+        app.toast_err("Stop the decks, recording, Automix and Mix Point Link before changing mixer outputs.");
+        return false;
+    }
+    app.preview_stop();
+    if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
+    let mut edit = crate::edit_audio::EDIT.lock();
+    edit.main.playing = false;
+    for voice in &mut edit.pals { voice.playing = false; }
+    true
+}
+
+pub(crate) fn change_mixer(app: &mut App, external: Option<(&str, [u16; 2])>) {
+    if !prepare_mixer_change(app) { return; }
+    let rb = &mut app.prefs.rb;
+    rb.mixer_external = external.is_some();
+    app.midi.set_external_mixer(rb.mixer_external);
+    if let Some((id, pairs)) = external {
+        rb.mixer_device_id = id.to_owned();
+        rb.mixer_pairs = pairs;
+    }
+    crate::prefs_ext::set_stream_opts(&app.prefs);
+    app.player.reopen_mixer();
+    app.poll_decks();
+    app.save_prefs();
+}
 
 fn apply_audio(app: &mut App) {
     crate::prefs_ext::set_stream_opts(&app.prefs);
@@ -808,7 +847,8 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
         _ => vec![],
     };
     let current = app.prefs.audio_device.clone();
-    let caps_id = egui::Id::new(("audio_caps", current.clone()));
+    let rate = app.prefs.audio_rate;
+    let caps_id = egui::Id::new(("audio_caps", current.clone(), rate));
     let cap_slot: CapSlot = match ui.ctx().data(|d| d.get_temp::<CapSlot>(caps_id)) {
         Some(s) => s,
         None => {
@@ -816,7 +856,7 @@ fn audio_info(app: &App, ui: &Ui) -> AudioInfo {
             let s2 = s.clone();
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
-                *s2.lock() = Some(crate::prefs_ext::audio_caps_within(current, std::time::Duration::from_secs(5)));
+                *s2.lock() = Some(crate::prefs_ext::audio_caps_within(current, rate, std::time::Duration::from_secs(5)));
                 ctx.request_repaint();
             });
             ui.ctx().data_mut(|m| m.insert_temp(caps_id, s.clone()));
@@ -833,19 +873,22 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
     let info = audio_info(app, ui);
     let mode = prefs_mode(app);
     if tab == 1 {
-        let chans = info.caps.as_ref().map(|c| c.channels).unwrap_or(2);
-        let dev = info.caps.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-        if crate::ui_prefs_view::audio_io(app, ui, mode, chans, &dev) {
+        if crate::ui_prefs_view::audio_io(app, ui, mode, info.caps.as_ref()) {
             apply_audio(app);
         }
         return;
     }
     let AudioInfo { state, devices, caps, list_id, caps_id } = info;
     let current = app.prefs.audio_device.clone();
+    let external = app.prefs.rb.mixer_external;
     card(ui, "Audio", |ui| {
+        if external {
+            note(ui, "External mixer active. Select Internal under Input/Output to change the device, sample rate or buffer.");
+        }
         let shown = current.clone().or_else(|| caps.as_ref().map(|c| c.name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| "System default".to_string());
         let mut pick: Option<Option<String>> = None;
         kit::combo_row(ui, 22.0, |ui| {
+            if external { ui.disable(); }
             kit::combo("audio_dev", 386.0, shown, 14.0).show_ui(ui, |ui| {
                 if ui.selectable_label(current.is_none(), "System default").clicked() {
                     pick = Some(None);
@@ -907,7 +950,7 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         let sel = rate_text(if app.prefs.audio_rate == 0 { app.player.device_rate } else { app.prefs.audio_rate });
         let mut new_rate = None;
         kit::combo_row(ui, 22.0, |ui| {
-            ui.add_enabled_ui(caps.is_some(), |ui| {
+            ui.add_enabled_ui(caps.is_some() && !external, |ui| {
                 kit::combo("audio_rate", 536.0, sel, 14.0).show_ui(ui, |ui| {
                     if ui.selectable_label(app.prefs.audio_rate == 0, "Device setting").clicked() {
                         new_rate = Some(0);
@@ -940,10 +983,11 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         });
         ui.add_space(5.0);
         let mut t = if b == 0 { 0.0 } else { crate::prefs_ext::buffer_to_slider(b) };
-        let resp = ui.add_enabled_ui(caps.is_some(), |ui| kit::slider(ui, &mut t)).inner;
+        let resp = ui.add_enabled_ui(caps.is_some() && !external, |ui| kit::slider(ui, &mut t)).inner;
         // The stream is reopened when the handle is let go, not at every step on the way.
         let drag_id = egui::Id::new("audio_buffer_drag");
         let mut pending: Option<u32> = ui.ctx().data(|d| d.get_temp(drag_id)).flatten();
+        if external { pending = None; }
         if resp.changed() {
             pending = Some(crate::prefs_ext::slider_to_buffer(t, range));
         }

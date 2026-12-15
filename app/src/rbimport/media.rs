@@ -59,6 +59,18 @@ impl MediaMapping {
         })
     }
 
+    pub(super) fn candidate(
+        &self,
+        recorded: &str,
+        original: Option<&str>,
+        expected_bytes: u64,
+    ) -> Option<PathBuf> {
+        self.translate(recorded, expected_bytes).or_else(|| {
+            let previous = original.filter(|p| corroborates(recorded, p))?;
+            self.translate(previous, expected_bytes)
+        })
+    }
+
     fn translate(&self, raw: &str, expected_bytes: u64) -> Option<PathBuf> {
         let (candidate, windows) = source_path(raw)?;
         if windows != self.windows {
@@ -120,7 +132,7 @@ fn windows_filename(s: &str) -> bool {
 
 /// A cloud-relative FolderPath may still have its complete Dropbox / Drive path
 /// in OrgFolderPath. Follow that field only when the *entire* current tail matches.
-fn corroborates(current: &str, previous: &str) -> bool {
+pub(super) fn corroborates(current: &str, previous: &str) -> bool {
     let Some((tail, false)) = source_path(current) else {
         return false;
     };
@@ -150,7 +162,7 @@ fn corroborates(current: &str, previous: &str) -> bool {
 
 // Only an exact audio reference from the collection may touch a mounted network
 // drive or UNC share. Database discovery and mapping destinations stay local.
-fn native_audio_path(path: &Path) -> bool {
+pub(super) fn native_audio_path(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }
@@ -239,11 +251,7 @@ pub(crate) fn resolve(
             remapped: false,
         });
     }
-    let mapping = mapping?;
-    let path = mapping.translate(recorded, expected_bytes).or_else(|| {
-        let previous = original.filter(|p| corroborates(recorded, p))?;
-        mapping.translate(previous, expected_bytes)
-    })?;
+    let path = mapping?.candidate(recorded, original, expected_bytes)?;
     Some(ResolvedMedia {
         path,
         remapped: true,

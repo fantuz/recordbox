@@ -260,13 +260,16 @@ fn clearing_hot_a_during_first_analysis_affects_only_that_track_and_job() -> Res
 fn a_learned_cue_pattern_excludes_only_the_hot_slot_cleared_during_analysis() -> Result<()> {
     isolated(concat!(module_path!(), "::a_learned_cue_pattern_excludes_only_the_hot_slot_cleared_during_analysis"), |profile| {
         let mut app = open_app();
-        app.prefs.bx.cue_tendency = CueTendency { tracks: 1, hot: vec![(0, 0), (7, 1)], memory: vec![2] };
-        let id = add_track(&mut app, &profile.join("tendency.wav"))?;
-        clear_while_analysis_is_queued(&mut app, id, 7)?;
-        let cues = complete_first_analysis(&mut app, id)?;
-        assert_eq!(cues.len(), 2);
-        assert!(cues.iter().any(|cue| cue.kind == CueKind::Hot && cue.slot == 0));
-        assert!(cues.iter().any(|cue| cue.kind == CueKind::Memory && cue.start == 4.0));
+        app.prefs.bx.cue_tendency = CueTendency { tracks: 1, hot: vec![(0, 0), (7, 1), (15, 3)], memory: vec![2] };
+        for (cleared, preserved) in [(7, 15), (15, 7)] {
+            let id = add_track(&mut app, &profile.join(format!("tendency-{cleared}.wav")))?;
+            clear_while_analysis_is_queued(&mut app, id, cleared)?;
+            let cues = complete_first_analysis(&mut app, id)?;
+            assert_eq!(cues.len(), 3);
+            assert!(cues.iter().any(|cue| cue.kind == CueKind::Hot && cue.slot == 0));
+            assert!(cues.iter().any(|cue| cue.kind == CueKind::Hot && cue.slot == preserved));
+            assert!(cues.iter().any(|cue| cue.kind == CueKind::Memory && cue.start == 4.0));
+        }
         Ok(())
     })
 }

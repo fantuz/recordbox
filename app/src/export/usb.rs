@@ -745,6 +745,16 @@ pub struct ExportTrack {
 }
 
 impl ExportTrack {
+    /// USB preparation fills gaps. Carry the saved grid into key detection and
+    /// keep tag spellings, manual choices and analysis locks in both snapshots.
+    fn preparation_settings(&self, base: &crate::analysis::AnalysisSettings) -> crate::analysis::AnalysisSettings {
+        let mut settings = base.clone();
+        settings.do_grid &= !self.track.grid_locked && self.grid.is_none();
+        settings.do_key &= !self.track.grid_locked && !self.track.key_manual
+            && self.track.key < 0 && self.track.key_text.trim().is_empty();
+        settings
+    }
+
     /// rekordbox's own phrase section can be used (its grid is unchanged and it has one).
     fn has_rb_phrases(&self) -> bool {
         self.phrases.is_none() && self.grid_same && self.rb_anlz.as_ref().is_some_and(|b| anlz::read_pssi(&b.with_extension("EXT")).is_some())
@@ -785,8 +795,8 @@ pub enum Progress {
     Step { done: usize, total: usize, text: String },
     /// Sent once, just before `Finished(Ok)`.
     Report(ExportReport),
-    /// A track that had no analysis was analysed on the export thread; the app stores it.
-    Analyzed(i64, Box<Result<crate::analysis::AnalysisResult, String>>),
+    /// The library checks the original path and file metadata before storing this result.
+    Analyzed(i64, String, Option<(u64, std::time::SystemTime)>, Box<Result<crate::analysis::AnalysisResult, String>>),
     Finished(Result<String, String>),
 }
 
@@ -1452,6 +1462,10 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
     let mut skipped: Vec<String> = std::mem::take(&mut req.skipped);
     // Tracks whose grid is still the one rekordbox analysed can use its phrases/extended grid.
     for et in req.tracks.values_mut() {
+        if et.grid.as_ref().is_some_and(BeatGrid::is_empty) {
+            et.grid = None;
+            et.grid_same = false;
+        }
         if let (Some(b), Some(g)) = (&et.rb_anlz, &et.grid) {
             et.grid_same = crate::export::anlz::grid_pair::matches_source(&b.with_extension("DAT"), g);
         }
@@ -1461,7 +1475,7 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
     // here on the export thread so the window stays responsive.
     // (Tracks whose file is missing are not analysed: they can only keep a copy already on the drive.)
     let needs: Vec<i64> = req.tracks.values()
-        .filter(|t| (t.wave.is_none() || (req.analysis.do_grid && t.grid.is_none())) && Path::new(&t.track.path).is_file())
+        .filter(|t| (t.wave.is_none() || (req.analysis.do_grid && !t.track.grid_locked && t.grid.is_none())) && Path::new(&t.track.path).is_file())
         .map(|t| t.track.id).collect();
     let mut preparation_failures = HashMap::new();
     let n_needs = needs.len();
@@ -1472,9 +1486,19 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         let Some(et) = req.tracks.get_mut(&id) else { continue };
         progress(Progress::Step { done: i, total: n_needs, text: format!("Analyzing {}", et.track.display_title()) });
         let stopped = || cancel.load(Relaxed);
-        let analysis = crate::analysis::analyze_file_bounded(
-            &et.track.path, &req.analysis, crate::jobs::analysis_memory_budget(), false, stopped,
-        );
+        let settings = et.preparation_settings(&req.analysis);
+        let identity = crate::analysis::audio_identity(&et.track.path);
+        let saved = et.grid.as_ref().map(|g| (g, et.track.bpm));
+        let analysis = if et.grid.as_ref().is_some_and(|g| !crate::analysis::valid_saved_grid(g)) {
+            Err(anyhow!("The saved beat grid has invalid timing"))
+        } else {
+            crate::analysis::analyze_file_bounded_with_grid(
+                &et.track.path, &settings, crate::jobs::analysis_memory_budget(), false, stopped, saved,
+            ).and_then(|result| {
+                anyhow::ensure!(crate::analysis::audio_identity(&et.track.path) == identity, "The audio file changed during analysis");
+                Ok(result)
+            })
+        };
         if stopped() { return Err(anyhow!("Export was stopped. The device library was not changed.")); }
         let res = match analysis {
             Ok(res) => res,
@@ -1489,12 +1513,16 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         };
         if et.grid.is_none() { et.grid = res.grid.clone(); }
         if et.wave.is_none() { et.wave = Some(res.wave.clone()); }
+        // The device row is built from this snapshot before the library refreshes.
+        if settings.do_key && (0..24).contains(&res.key) {
+            et.track.set_key(res.key);
+        }
         et.track.raw_samples = res.raw_samples;
         et.track.sample_rate = res.sample_rate;
         if et.track.duration <= 0.0 { et.track.duration = res.duration; }
         if et.track.bpm <= 0.0 { et.track.bpm = res.bpm; }
         if et.vocal.is_none() { et.vocal = res.vocal.clone(); }
-        progress(Progress::Analyzed(id, Box::new(Ok(res))));
+        progress(Progress::Analyzed(id, et.track.path.clone(), identity, Box::new(Ok(res))));
     }
 
     // Phrases for tracks without rekordbox's own (computed on the track's grid).
@@ -1735,7 +1763,15 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
         // Analysis files: a track already on the device keeps its analysis path; a new one
         // gets the next free number in its hashed folder.
         let full_len = if t.raw_samples > 0 && t.sample_rate > 0 { t.raw_samples as f64 / t.sample_rate as f64 } else { t.duration };
-        let beats = et.grid.as_ref().map(|g| g.beats(full_len.max(t.duration))).unwrap_or_default();
+        let beats = et.grid.as_ref().map(|g| {
+            let end = full_len.max(t.duration);
+            // A supplied closing marker may be up to one millisecond past the
+            // last sample. Only extend a finite list, never a tempo segment.
+            let limit = g.anchors.last().map(|b| b.time)
+                .filter(|&last| last > end && last <= end + 0.001 && g.has_listed_beats())
+                .unwrap_or(end);
+            g.beats(limit)
+        }).unwrap_or_default();
         let wave = et.wave.clone().unwrap_or_default();
         let mut sections = std::collections::HashMap::new();
         if let Some(b) = &et.rb_anlz {
@@ -2845,6 +2881,35 @@ fn write_device_journaled(root: &Path, lib: &DeviceLibrary, created: &mut Create
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usb_analysis_respects_track_and_detector_settings() {
+        let blank = Track { key: -1, ..Default::default() };
+        let mut item = ExportTrack {
+            track: blank.clone(), grid: None, wave: None, cues: vec![], tags: vec![],
+            rb_anlz: None, grid_same: false, vocal: None, phrases: None,
+        };
+        let mut settings = crate::analysis::AnalysisSettings::default();
+        assert!(item.preparation_settings(&settings).do_key);
+        assert!(item.preparation_settings(&settings).do_grid);
+        for track in [
+            Track { key: 0, ..blank.clone() },
+            Track { key_text: "custom".into(), ..blank.clone() },
+            Track { key_manual: true, ..blank.clone() },
+            Track { grid_locked: true, ..blank.clone() },
+        ] {
+            item.track = track;
+            let selected = item.preparation_settings(&settings);
+            assert!(!selected.do_key);
+            assert_eq!(selected.do_grid, !item.track.grid_locked);
+        }
+        item.track = blank;
+        item.grid = Some(BeatGrid::constant(0.125, 120.0, 2));
+        assert!(!item.preparation_settings(&settings).do_grid);
+        assert!(item.preparation_settings(&settings).do_key);
+        settings.do_key = false;
+        assert!(!item.preparation_settings(&settings).do_key);
+    }
+
     /// Rewriting a rekordbox-made export.pdb keeps every track's unmanaged bytes and strings.
     #[test]
     fn rewrite_keeps_unmanaged_track_fields() {

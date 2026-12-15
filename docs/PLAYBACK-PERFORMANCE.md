@@ -160,6 +160,12 @@ outgrows its share, it can retry once with the full batch budget. If that
 still falls short, recordbox reports the failure and keeps the track’s prior
 analysis.
 
+On Linux, the log worker checks anonymous resident memory once a second.
+Recordbox warns after three consecutive increases of at least 16 MiB per second
+when the slowest rate would use the remaining host or cgroup headroom within
+90 seconds. A single large load or growth in file-backed pages alone does not
+trigger the warning. The warning does not unload tracks or stop playback.
+
 **For recordbox 0.9.0**, if a large selection closes the app, reopen it, set
 **Analysis workers** to **1** before starting another batch, select a small
 group of tracks and run **Add New Analysis Data** from their context menu.

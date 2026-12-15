@@ -527,6 +527,14 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     while fixed.len() > list.len() {
         list.push(BeatInfo { pos: v3978, zero: 0, interval: v87 as f32, num: v3969, minus1: -1, flag: false });
     }
+    // The midpoints between outlier stretches index the original network beats, even
+    // when repairing the gaps shortens the list. analyzeFocus still reads those original
+    // positions in both conflict votes. Vote before truncating.
+    let count10 = st10.iter().position(|&x| x == 0).unwrap_or(0);
+    let count20 = if v3957 != 0 { (1..128).find(|&k| st20[k] == 0).unwrap_or(0) } else { 0 };
+    let v2600 = half_beat_conflict(&st10, &en10, count10, &list, v3967);
+    let v2666 = half_beat_conflict(&st20, &en20, count20, &list, v3967);
+    let conflict = v2600 || v2666;
     // what the original's vector still holds past its end after shrinking (`+120 -= 24 * n`):
     // later reads of the run's last beat can land there on short tracks
     let mut stale: Vec<BeatInfo> = vec![];
@@ -537,11 +545,6 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
         list.truncate(keep);
     }
     let len = list.len();
-    let count10 = st10.iter().position(|&x| x == 0).unwrap_or(0);
-    let count20 = if v3957 != 0 { (1..128).find(|&k| st20[k] == 0).unwrap_or(0) } else { 0 };
-    let v2600 = half_beat_conflict(&st10, &en10, count10, &list, v3967);
-    let v2666 = half_beat_conflict(&st20, &en20, count20, &list, v3967);
-    let conflict = v2600 || v2666;
     if std::env::var("PREPDECK_HP_FOCUSTRACE").is_ok() {
         eprintln!("focus: len {len} run {v3908}..{v3905} v2319 {v2319} bpm72 {bpm72} conflict10 {v2600} conflict20 {v2666} st10 {:?} en10 {:?} st20 {:?} en20 {:?}", &st10[..count10], &en10[..count10], &st20[..count20.max((v3957 != 0) as usize)], &en20[..count20.max((v3957 != 0) as usize)]);
     }
@@ -835,4 +838,39 @@ pub(super) fn analyze_focus_cancellable(env: &Uba, inp: &FocusInput, cancelled: 
     let bpm100 = ((bpm72 * 100.0) + 0.5) as i32;
     let beats = list.iter().map(|b| (b.pos, b.num, ((6000000.0f32 / b.interval) + 0.5) as i32)).collect();
     Ok(FocusOutput { beats, bpm100, adaptive: false, flag, #[cfg(test)] csv })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_repair_keeps_the_original_phase_votes() {
+        // Forty seconds of clicks at 120 BPM. Double-time model beats shorten
+        // the list to 63. The second voting midpoint still uses model[75].
+        let sr = 44100;
+        let total = 40 * sr - 1;
+        let mut pcm = vec![0i16; 2 * total as usize];
+        for beat in pcm.chunks_mut(sr as usize) {
+            beat[1764..1766].fill(18000);
+        }
+        let env = Uba::new(sr, &pcm);
+        let mut ms = 20;
+        let model: Vec<_> = (0..80)
+            .map(|i| {
+                let interval = if i < 40 || (71..76).contains(&i) { 500 } else { 250 };
+                let row = (ms * sr / 1000, i % 4 + 1, 6000000 / interval);
+                ms += interval;
+                row
+            })
+            .collect();
+        let input = FocusInput {
+            sr, total, offset: 0, hendou: false, legacy_bpm100: 12000,
+            legacy_count: 80, madmom: &model, madmom_bpm: 12000,
+        };
+        let out = analyze_focus(&env, &input).unwrap();
+        assert_eq!(out.beats.len(), 80);
+        assert_eq!(out.beats[0], (892, 1, 12000));
+        assert_eq!(out.beats[79], (1742844, 4, 12000));
+    }
 }

@@ -41,6 +41,8 @@ pub enum Action {
     TimeMode,
     Needle,
     FxTarget(u8),
+    Slider,
+    Beat,
     DeckLayer,
     SoftwareControl,
 }
@@ -60,14 +62,8 @@ impl Transition {
         event: Option<Event>,
     ) -> Option<Self> {
         let [status, key, value] = msg;
-        if !map.rx3 || key > 127 || value > 127 {
-            return None;
-        }
-        let slip_mode = map.input_at(0x9024).map(|row| row.name.as_str());
-        let bundled = slip_mode == Some("RX3SlipLoopMode");
-        let native = slip_mode == Some("PadFx1")
-            && map.input_at(0x9022).is_some_and(|row| row.name == "HotCue");
-        if !bundled && !native {
+        let native = map.rx3_layout? == crate::midi_map::Rx3Layout::Native;
+        if key > 127 || value > 127 {
             return None;
         }
         match (status, key, value) {
@@ -415,6 +411,9 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
     ] {
         register(name.to_string(), action, T_BUTTON);
     }
+    for (name, action) in [("RX3XPadSlider", Action::Slider), ("RX3XPadBeat", Action::Beat)] {
+        add(Tab::None, "", "", name, super::T_KNOB7, false, Act::Rx3(action));
+    }
     for (i, name) in ["CFA", "CFB", "MIC", "AUX", "CH1", "CH2", "MASTER"]
         .iter()
         .enumerate()
@@ -428,6 +427,45 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
             false,
             Act::Rx3(Action::FxTarget(i as u8)),
         );
+    }
+}
+
+/// E1 carries independent position and ON/OFF packets. Position never changes
+/// the latch. Use the same slot as TIME and leave other multi-FX slots alone.
+pub(super) fn xpad(unit: &mut crate::ui_fx::FxUi, mode: Action, position: f32) {
+    use crate::fx::{beat_table, Kind};
+    let single = unit.params.single;
+    let slot = if single { &mut unit.params.one } else { &mut unit.params.slots[0] };
+    let range = super::opus_controls::time_range(slot.kind);
+    if range.is_none() && slot.kind != Kind::Pitch {
+        // The hardware's Reverb X-PAD controls cutoff. Neither room size nor
+        // decay is an equivalent control in the software effect.
+        return;
+    }
+    let p = position.clamp(0.0, 1.0);
+    if mode == Action::Beat {
+        let len = beat_table(slot.kind).0.len();
+        if single && slot.kind == Kind::Pitch {
+            slot.knob[0] = 0.5;
+        }
+        unit.set_index(if single { 3 } else { 0 }, (p * len as f32) as usize);
+    } else if let Some((min, max)) = range {
+        slot.time_ms = Some((min + (max - min) * p).round());
+    } else {
+        // Keep the midpoint at unison across the asymmetric pitch range.
+        let pitch = ((p - 0.5) * if p < 0.5 { 100.0 } else { 200.0 }).round();
+        // The panel and the next BEAT step use the table index, while the
+        // audio processor uses the unquantized slider percentage.
+        let nearest = beat_table(Kind::Pitch).0.iter().enumerate()
+            .min_by(|(_, a), (_, b)| (**a - pitch).abs().total_cmp(&(**b - pitch).abs()))
+            .map_or(0, |(i, _)| i);
+        unit.set_index(if single { 3 } else { 0 }, nearest);
+        if single {
+            unit.params.one.knob[0] = 0.5;
+            unit.params.one.value = pitch;
+        } else {
+            unit.params.slots[0].value = pitch;
+        }
     }
 }
 
@@ -529,7 +567,7 @@ impl Action {
     }
 
     pub(super) fn accepts(self, class: InClass) -> bool {
-        if self == Self::Needle {
+        if matches!(self, Self::Needle | Self::Slider | Self::Beat) {
             class == InClass::Abs
         } else {
             class == InClass::Press
@@ -686,6 +724,12 @@ impl Action {
         if let (Self::Needle, Val::Needle { step, held }) = (self, val) {
             let lock = app.prefs.midi.needle_lock;
             app.with_deck(n, |a| a.needle_at_step(step, lock, held));
+            return;
+        }
+        if matches!(self, Self::Slider | Self::Beat) {
+            if let Some(position) = val.unit() {
+                xpad(&mut app.px.fx[0], self, position);
+            }
             return;
         }
         let Val::On(down, _) = val else { return };

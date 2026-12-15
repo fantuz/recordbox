@@ -108,6 +108,34 @@ fn alternate_touch_release_layer_and_pc_exit_release_only_the_owning_source() {
 }
 
 #[test]
+fn xdj_needle_uses_the_full_strip_and_never_seeks_on_release() {
+    let decks = std::array::from_fn(|_| Arc::new(Mutex::new(PlayState::default())));
+    let (hub, rx) = Hub::new(decks, PathBuf::new(), true);
+    hub.snap.lock().count = 4;
+    hub.routing.lock().performance = true;
+    for model in ["XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
+        let profile = crate::midi_csv::trial_profile(model).unwrap();
+        let map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
+        let dev = Device::mapped(model, model.into(), map, true, None);
+        for n in 0..4 {
+            let send = |packet| hub.input_message(&dev, packet, 1.0, 0, 0);
+            send([0xb0 + n, 0x1c, 1]);
+            send([0xb0 + n, 0x1c, 64]);
+            send([0x90 + n, 0x20, 127]);
+            send([0xb0 + n, 0x1c, 127]);
+            send([0xb0 + n, 0x1c, 0]);
+            send([0x90 + n, 0x20, 0]);
+            let needle: Vec<_> = rx.try_iter().filter_map(|e| match e {
+                UiEvent::Control { deck, val: Val::Needle { step, held }, .. } => Some((deck, step, held)),
+                _ => None,
+            }).collect();
+            let d = n + 1;
+            assert_eq!(needle, [(d, 0, false), (d, 200, false), (d, 400, true)], "{model} deck {d}");
+        }
+    }
+}
+
+#[test]
 fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
     const TEST: &str = "midi::opus_tests::four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages";
     const CHILD: &str = "RECORDBOX_OPUS_TEST_PROFILE";

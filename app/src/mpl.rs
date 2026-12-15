@@ -994,6 +994,9 @@ impl App {
     /// The MIX POINT LINK button: link every pair that has both points
     /// (`doMixPointLinkStart` 0x1014fa050).
     pub fn mpl_request_link(&mut self) {
+        if self.prefs.rb.mixer_external {
+            return self.toast_err("Select Internal mixer mode before starting Mix Point Link.");
+        }
         if self.deck_options.disable_play {
             return self.toast_err("Mix Point Link playback is disabled for this session (--disable-play).");
         }

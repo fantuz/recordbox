@@ -838,7 +838,6 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
         // port name; a template is applied here, for this connection only.
         let r = at(240.0, 40.0, 152.0, 24.0);
         let label = if trial { "Stop template" } else { "Template…" };
-        #[cfg(test)]
         app.midi.win.at.insert("controller_template".into(), r.center());
         let button = text_button(ui, r, "controller_template", label, trial, live, (false, false));
         let button = tip(button, "Apply a built-in template for a general-purpose controller to this connection. Your own mapping comes back when you stop it or reconnect.");
@@ -854,7 +853,14 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
             let templates: Vec<_> = crate::midi_csv::TrialProfile::templates().collect();
             let names: Vec<String> = templates.iter().map(|t| t.template_menu_label()).collect();
             let mut at_map = std::mem::take(&mut app.midi.win.at);
-            let chosen = menu_popup(ui, &button, ui.id().with("template_pop"), 240.0, &names, &mut at_map);
+            let popup = ui.id().with("template_pop");
+            let chosen = menu_popup(ui, &button, popup, 240.0, &names, &mut at_map);
+            if app.screenshot.as_ref().is_some_and(|(_, frame)| *frame == 120)
+                && ui.memory(|m| m.is_popup_open(popup))
+                && names.first().is_some_and(|name| at_map.contains_key(&format!("item:{name}")))
+            {
+                eprintln!("MIDI gallery: Template menu open");
+            }
             app.midi.win.at = at_map;
             if let Some(i) = chosen {
                 set_learn(&mut app.midi, false);
@@ -1414,7 +1420,7 @@ impl App {
         format!("open {} device {:?} tab {} learn {} sel {:?} rows {} {:?} alert {:?} ask {:?}", w.open, w.device, TABS[w.tab.min(9)].1, w.learn, w.sel.get(w.tab).copied().flatten(), rows.len(), rows, w.alert.as_ref().map(|a| a.1.replace('\n', " | ")), w.ask)
     }
 
-    /// PREPDECK_SHOT_MIDI=window|learn|add|alert|empty (with --screenshot,
+    /// PREPDECK_SHOT_MIDI=window|learn|add|alert|empty|template (with --screenshot,
     /// PREPDECK_SHOT_VIEW=performance): the MIDI setting window in that state, with a test
     /// controller. PREPDECK_SHOT_PLAYER=miditest (with PREPDECK_BENCH=<frames> to keep the
     /// window up): the scripted pointer run, which prints what each step did.
@@ -1432,7 +1438,7 @@ impl App {
         if shot.is_empty() && !test {
             return;
         }
-        if frame == 2 && !test_ctl_start() {
+        if frame == 2 && shot != "template" && !test_ctl_start() {
             eprintln!("miditest: virtual MIDI ports are unavailable");
         }
         let Some(name) = self.midi.devices.iter().find(|name| crate::midi::is_test_input(name, TEST_NAME)).cloned() else { return };
@@ -1458,6 +1464,17 @@ impl App {
                 }
                 if shot == "alert" {
                     self.midi.win.alert = Some((String::new(), "This MIDI code is already assigned.\n\nDECK: \nPlayPause\n\nMIDI IN: 900B\nMIDI OUT: 900B".into()));
+                }
+            }
+            if shot == "template" {
+                if let Some(p) = self.midi.win.at.get("controller_template").copied() {
+                    match frame {
+                        90 => raw.events.push(egui::Event::PointerMoved(p)),
+                        91 => click(raw, p, true),
+                        92 => click(raw, p, false),
+                        93 => raw.events.push(egui::Event::PointerGone),
+                        _ => {}
+                    }
                 }
             }
             if shot == "add" {

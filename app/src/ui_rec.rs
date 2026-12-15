@@ -192,7 +192,7 @@ pub struct RecUi {
     noise_hold: [(f32, f64); 2],
     noise_at: f64,
     colours: Option<Vec<Color32>>,
-    prefs_seen: f64,
+    prefs_seen: Option<f64>,
     ready: bool,
     /// Where the tag information window's title field and OK button are (the scripted run).
     tag_pts: Option<(Pos2, Pos2)>,
@@ -248,6 +248,10 @@ pub fn redraw_after(frames: RecFrames, transport_running: bool, minimized: bool)
 }
 
 impl RecUi {
+    fn preferences_visible(&self, now: f64) -> bool {
+        self.prefs_seen.is_some_and(|seen| (0.0..0.5).contains(&(now - seen)))
+    }
+
     pub fn recording(&self) -> bool {
         self.session.is_some()
     }
@@ -328,6 +332,10 @@ impl App {
 
     /// Start a recording now (`RecControlPanel::startRecording`).
     pub fn rec_start(&mut self) -> bool {
+        if self.prefs.rb.mixer_external {
+            self.toast_err("External mixer mode has no software master to record. Record at the hardware mixer.");
+            return false;
+        }
         if self.rec.saving_on_quit.is_some() {
             return false;
         }
@@ -426,6 +434,10 @@ impl App {
     /// first press arms the recording and a second one takes that back; a press while
     /// recording stops it.
     pub fn rec_button(&mut self) {
+        if self.prefs.rb.mixer_external {
+            self.toast_err("External mixer mode has no software master to record. Record at the hardware mixer.");
+            return;
+        }
         if self.rec.saving_on_quit.is_some() {
             return;
         }
@@ -485,8 +497,7 @@ impl App {
             return;
         }
         let now = self.ctx.input(|i| i.time);
-        let prefs_open = now - self.rec.prefs_seen < 0.5;
-        let wanted = self.rec_panel_shown() || self.rec.session.is_some() || self.rec.armed || prefs_open;
+        let wanted = self.rec_panel_shown() || self.rec.session.is_some() || self.rec.armed || self.rec.preferences_visible(now);
         if !wanted {
             self.rec_post();
             return;
@@ -1427,7 +1438,7 @@ fn sub_t(ui: &mut Ui, text: &str, tracking: f32) {
 /// Preferences > Controller > Recordings, laid out as rekordbox's (reference preferences/11).
 pub fn prefs_page(app: &mut App, ui: &mut Ui) {
     let now = ui.input(|i| i.time);
-    app.rec.prefs_seen = now;
+    app.rec.prefs_seen = Some(now);
     let mut changed = false;
     // (The card's heading is set a little wider than the kit's other headings: drawn here.)
     let top = ui.cursor().min;
@@ -1969,6 +1980,16 @@ mod tests {
     const METER: RecFrames = RecFrames { busy: false, meter: true };
     const BUSY: RecFrames = RecFrames { busy: true, meter: false };
     const BOTH: RecFrames = RecFrames { busy: true, meter: true };
+
+    #[test]
+    fn recording_preferences_only_activate_the_meter_after_the_page_is_drawn() {
+        let mut ui = RecUi::default();
+        assert!(!ui.preferences_visible(0.0));
+        assert!(!ui.preferences_visible(0.25));
+        ui.prefs_seen = Some(0.0);
+        assert!(ui.preferences_visible(0.25));
+        assert!(!ui.preferences_visible(0.5));
+    }
 
     #[test]
     fn running_decks_keep_the_playback_frame_cap_while_the_recorder_shows_a_level() {

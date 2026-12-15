@@ -281,6 +281,7 @@ struct Baseline {
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
     pub track: String,
+    pub owner: String,
     pub local_id: i64,
     pub companion: Option<Field>,
     pub field: Field,
@@ -296,6 +297,7 @@ pub(crate) struct Row {
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     pub rows: Vec<Row>,
+    pub sync: super::audit::Evidence,
     pub tracked: usize,
     source: Source,
     local_library: PathBuf,
@@ -760,6 +762,7 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
     read_counter(&remote)?;
     let mut plan = Plan {
         rows: vec![],
+        sync: super::audit::Evidence::read(&remote),
         tracked: 0,
         source: source.clone(),
         local_library,
@@ -791,6 +794,7 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
             continue;
         }
         let mut row = Row {
+            owner: String::new(),
             track: if t.title.is_empty() {
                 t.path.clone()
             } else {
@@ -861,6 +865,17 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
         }
     }
     local_read.commit()?;
+    // This is advisory and stays entirely outside the eligibility and apply paths.
+    if !plan.rows.is_empty() {
+        let wanted = plan.rows.iter().map(|row| row.baseline.id.as_str()).collect();
+        if let Ok(owners) = super::audit::owners(&remote, &plan.sync, &wanted) {
+            for row in &mut plan.rows {
+                if let Some(owner) = owners.get(&row.baseline.id) {
+                    row.owner.clone_from(owner);
+                }
+            }
+        }
+    }
     if let Some(mut t) = timings {
         t.extract = started.elapsed();
         t.record(Some(local_db_path), &source_dir.join("master.db"), Operation::WriteReview,

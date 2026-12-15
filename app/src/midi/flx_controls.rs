@@ -10,6 +10,12 @@ use std::sync::{
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod flx6_tests;
+#[cfg(test)]
+mod flx10_tests;
+#[cfg(test)]
+mod family_tests;
 
 const DEFAULTS: [&str; 8] = [
     "HotCue", "PadFx1", "BeatJump", "Sampler", "Keyboard", "PadFx2", "BeatLoop", "KeyShift",

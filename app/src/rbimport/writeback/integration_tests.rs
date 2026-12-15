@@ -108,6 +108,44 @@ pub(crate) fn review_fixture() -> Result<Plan> {
 }
 
 #[test]
+fn preview_shows_owner_twin_and_only_allowlisted_sync_evidence() -> Result<()> {
+    let f = Libraries::new()?;
+    f.edit()?;
+    let master = f.source.join("master.db");
+    let db = native(&master)?;
+    db.execute_batch("
+        ALTER TABLE djmdContent ADD COLUMN DeviceID;
+        ALTER TABLE djmdContent ADD COLUMN MasterDBID;
+        ALTER TABLE djmdContent ADD COLUMN OrgFolderPath;
+        CREATE TABLE djmdDevice (ID, Name);
+        INSERT INTO djmdDevice VALUES (1,'Studio'),(2,'Laptop');
+        CREATE TABLE djmdProperty (DBID,DeviceID);
+        INSERT INTO djmdProperty VALUES (42,1);
+        UPDATE djmdContent SET DeviceID=2, MasterDBID=24 WHERE ID='10';
+        INSERT INTO djmdContent(ID,UUID,FolderPath,OrgFolderPath,ServiceID)
+            SELECT '20','f0214d3b-d66c-46a1-8927-04de39519c40','/album/song.wav',FolderPath,2
+            FROM djmdContent WHERE ID='10';
+        ALTER TABLE agentRegistry ADD COLUMN date_1 TEXT;
+        INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES
+            ('lastSyncTime',NULL,'2026-12-13'),('lastUpdateCount',250,NULL),
+            ('agentCredentials',98392,'fixture-value-never-display');
+    ")?;
+    drop(db);
+    let before = std::fs::read(&master)?;
+    let plan = preview(&f.local, &f.source)?;
+    assert_eq!(std::fs::read(&master)?, before);
+    assert_eq!(plan.sync.last_sync.as_deref(), Some("2026-12-13"));
+    assert_eq!((plan.sync.received, plan.sync.local), (Some(250), Some(1)));
+    assert_eq!(plan.sync.devices, ["Studio (1)", "Laptop (2)"]);
+    assert!(!format!("{plan:?}").contains("fixture-value-never-display"));
+    let row = plan.rows.iter().find(|r| r.field == Field::Rating).unwrap();
+    assert!(row.owner.contains("Owned by another device"));
+    assert!(row.owner.contains("Created in another database"));
+    assert!(row.owner.contains("ambiguous path"));
+    Ok(())
+}
+
+#[test]
 fn desktop_read_and_confirmed_write_timings_stay_in_recordbox_only() -> Result<()> {
     let f = Libraries::new()?;
     let master = f.source.join("master.db");

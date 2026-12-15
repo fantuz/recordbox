@@ -182,6 +182,9 @@ fn disconnected_auxiliary_stem_workers_release_their_slots_and_keep_completed_ke
         let (tx, rx) = crossbeam_channel::unbounded();
         tx.send((id, 4))?;
         drop(tx);
+        let request = super::key_analysis::Request::capture(&app, app.track(id).unwrap(), true)?;
+        request.timing.begin(&app.track(id).unwrap().path)?;
+        app.key_requested.insert(id, request);
         app.key_job = Some((rx, 2, 0));
         app.poll_key_job();
         assert!(app.key_job.is_none());

@@ -691,6 +691,21 @@ build_archive.main()
         self.assertFalse(report["profile_created"])
         self.assertFalse(report["database_created"])
 
+    def test_ui_review_rejects_a_closed_template_menu(self):
+        self.output.mkdir()
+
+        def render(argv, *, env, **kwargs):
+            profile = Path(env["PREPDECK_DATA"])
+            profile.mkdir()
+            (profile / "library.db").touch()
+            Path(argv[-1]).write_bytes(png(1280, 800, red=42, marker=True))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(smoke_app, "UI_REVIEW_VIEWS", (("midi-template", "performance"),)), \
+             patch.object(smoke_app.subprocess, "run", side_effect=render), \
+             self.assertRaisesRegex(package.PackageError, "did not open the Template menu"):
+            smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
+
     def test_ui_review_uses_distinct_profiles_and_fixed_hidpi_geometry(self):
         self.output.mkdir()
         calls = []
@@ -703,6 +718,12 @@ build_archive.main()
             (profile / "library.db").touch()
             size = tuple(map(int, env["PREPDECK_SHOT_SIZE"].split("x")))
             view, scale = env["PREPDECK_SHOT_VIEW"], float(env["WINIT_X11_SCALE_FACTOR"])
+            self.assertEqual(env["PREPDECK_MIDI"], "off")
+            if shot.name.startswith("midi-template-"):
+                self.assertEqual(view, "performance")
+                self.assertEqual(env["PREPDECK_SHOT_MIDI"], "template")
+                kwargs["stdout"].write(b"MIDI gallery: Template menu open\n")
+                view = "midi-template"
             self.assertNotIn("WAYLAND_DISPLAY", env)
             self.assertNotIn("WAYLAND_SOCKET", env)
             calls.append((size, view, scale, profile))
@@ -714,15 +735,15 @@ build_archive.main()
             shots = smoke_app.capture_ui_review(self.binary, self.output, self.root, inherited, 45)
         self.assertEqual([(size, view, scale) for size, view, scale, _ in calls],
                          [(size, view, scale) for size, scale in (((1280, 800), 1), ((1920, 1080), 1), ((1280, 800), 1.5))
-                          for view in ("", "performance", "prefs", "about")])
-        self.assertEqual(len({profile for _, _, _, profile in calls}), 12)
+                          for view in ("", "performance", "prefs", "about", "midi-template")])
+        self.assertEqual(len({profile for _, _, _, profile in calls}), 15)
         self.assertEqual(shots["preferences-1280x800"]["width"], 1280)
         self.assertEqual(shots["performance-1920x1080"]["height"], 1080)
         hidpi = shots["performance-1280x800-150pct"]
         self.assertEqual((hidpi["width"], hidpi["height"]), (1920, 1200))
         self.assertEqual(hidpi["logical_size"], [1280, 800])
         self.assertEqual(hidpi["x11_scale_factor"], 1.5)
-        self.assertEqual(len(list(self.output.glob("*.log"))), 12)
+        self.assertEqual(len(list(self.output.glob("*.log"))), 15)
         with self.assertRaisesRegex(package.PackageError, "overwrite"):
             smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
 

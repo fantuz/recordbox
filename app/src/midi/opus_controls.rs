@@ -33,6 +33,8 @@ pub(super) fn register(add: &mut impl FnMut(Tab, &'static str, &str, &str, u8, b
         ("OpusDeckSelect", DeckSelect, T_BUTTON, true),
         ("OpusControlMode", ControlMode, T_BUTTON, true),
         ("OpusNeedlePosition", Needle, T_VALUE, true),
+        // XDJ players also reserve zero for release and use 1..=127 for position.
+        ("XDJNeedlePosition", Needle, T_VALUE, true),
         ("OpusMemory", Memory, T_BUTTON, true),
         ("OpusMemoryPrev", MemoryCall(-1), T_BUTTON, true),
         ("OpusMemoryNext", MemoryCall(1), T_BUTTON, true),
@@ -96,7 +98,7 @@ impl Action {
                     Val::Abs { .. } => ((value.position14().unwrap_or(0) * 127 + 8191) / 16383) as u8,
                     _ => return false,
                 };
-                if byte == 0 { return false; } // finger-up
+                if !(1..=127).contains(&byte) { return false; } // finger-up or malformed data
                 let Some(n) = hub.deck_ix(ev.deck) else { return false };
                 ev.deck = n as u8 + 1;
                 let step = (u16::from(byte - 1) * 400 + 63) / 126;
@@ -162,6 +164,18 @@ impl Action {
     }
 }
 
+/// Millisecond limits shared by TIME encoders and the RX3 slider.
+pub(super) fn time_range(kind: crate::fx::Kind) -> Option<(f32, f32)> {
+    use crate::fx::Kind::*;
+    Some(match kind {
+        Delay | Echo => (1.0, 4000.0),
+        PingPong | Spiral | SlipRoll | Roll | VinylBrake | Helix => (10.0, 4000.0),
+        Trans => (10.0, 16000.0),
+        Filter | Flanger | Phaser => (10.0, 32000.0),
+        _ => return None,
+    })
+}
+
 fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
     use crate::fx::Kind::*;
     let params = &mut fx.params;
@@ -189,11 +203,10 @@ fn adjust_time(fx: &mut crate::ui_fx::FxUi, steps: i32, bpm: f32) {
             if params.single { sp.knob[0] = 0.5; }
             return;
         }
-        Delay | Echo => (1.0, 4000.0),
-        PingPong | Spiral | SlipRoll | Roll | VinylBrake | Helix => (10.0, 4000.0),
-        Trans => (10.0, 16000.0),
-        Filter | Flanger | Phaser => (10.0, 32000.0),
-        _ => return,
+        other => match time_range(other) {
+            Some(range) => range,
+            None => return,
+        },
     };
     let from = sp.time_ms.unwrap_or_else(|| {
         let bpm = if bpm.is_finite() && bpm > 0.0 { bpm.clamp(20.0, 1000.0) } else { 120.0 };

@@ -341,11 +341,20 @@ pub struct MidiMap {
     /// whether that side's DUAL DECK switch is on.
     ddj_rx: bool,
     pub(super) rx3: bool,
+    /// Physical bank layout at load time. MIDI Learn can replace individual switches.
+    pub(super) rx3_layout: Option<Rx3Layout>,
     hercules: Option<crate::midi::hercules::Model>,
     mixtrack_pro_fx: bool,
+    numark: Option<Box<crate::midi::numark::State>>,
     host: [u8; 2],
     dual_on: [bool; 2],
     mirrored_presses: HashMap<usize, Event>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rx3Layout {
+    Bundled,
+    Native,
 }
 
 fn key_of(msg: &[u8]) -> Option<usize> {
@@ -363,16 +372,20 @@ impl MidiMap {
         let mixtrack_pro_fx = profile == Some(crate::midi_csv::TrialProfile::MixtrackProFx);
         let ddj_rx = device.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-').any(|word| word.eq_ignore_ascii_case("DDJ-RX"));
         MidiMap { device: device.to_string(), inputs: vec![], outputs: vec![], table: vec![Slot::Empty; 65536], params: HashMap::new(), user_params: BTreeMap::new(), family: pad_family(device), stamp: [None; 4], rejected: 0,
-                  ddj_rx, rx3, hercules, mixtrack_pro_fx, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
+                  ddj_rx, rx3, rx3_layout: None, hercules, mixtrack_pro_fx, numark: None, host: [1, 2], dual_on: [false; 2], mirrored_presses: HashMap::new() }
     }
 
     /// The factory file, when the installed rekordbox has one for the device, then the user's
     /// file on top. `Err` when the user's file is not a mapping of this device.
     pub fn load(device: &str, factory: Option<&[u8]>, user: Option<&[u8]>) -> Result<MidiMap, ()> {
         let mut m = MidiMap::new(device);
-        if let Some(f) = factory.and_then(|b| CsvFile::parse(b).ok()) {
+        if let Some((base, f)) = factory.and_then(|b| CsvFile::parse(b).ok().map(|f| (b, f))) {
             for r in f.rows() {
                 m.add_row(r, false, false);
+            }
+            m.numark = crate::midi::numark::install(&mut m, base);
+            if m.rx3 {
+                m.rx3_layout = m.detect_rx3_layout();
             }
         }
         if let Some(b) = user {
@@ -383,8 +396,27 @@ impl MidiMap {
             for r in u.rows() {
                 m.add_row(r, true, true);
             }
+            if m.rx3 {
+                // A full user map may change banks. A learned override can erase
+                // the last switch identifying the original physical layout.
+                m.rx3_layout = m.detect_rx3_layout().or(m.rx3_layout);
+            }
         }
         Ok(m)
+    }
+
+    fn detect_rx3_layout(&self) -> Option<Rx3Layout> {
+        (0..4u16).find_map(|n| {
+            let code = 0x9000 + (n << 8);
+            let name = |key| self.input_at(code + key).map(|e| e.name.as_str());
+            match name(0x24u16) {
+                Some("RX3SlipLoopMode") => Some(Rx3Layout::Bundled),
+                Some("PadFx1") if name(0x22) == Some("HotCue") => Some(Rx3Layout::Native),
+                _ if name(0x22) == Some("RX3HotCueMode")
+                    && name(0x26) == Some("RX3GateCueMode") => Some(Rx3Layout::Bundled),
+                _ => None,
+            }
+        })
     }
 
     /// Put a row's codes in the tables. `overlay`: a code already there is replaced (the
@@ -447,6 +479,7 @@ impl MidiMap {
             Slot::Empty => return None,
         };
         let e = self.inputs[i as usize].take()?.e;
+        if let Some(state) = &mut self.numark { state.forget(i as usize); }
         self.mirrored_presses.remove(&(i as usize));
         self.table[e.code as usize] = Slot::Empty;
         if e.kind.is_14bit() {
@@ -469,7 +502,8 @@ impl MidiMap {
             source
         };
         let input = self.inputs.get(entry)?.as_ref()?;
-        (input.tag == event.tag).then_some((input.e.code, input.e.deck, input.e.kind))
+        (input.tag == event.tag || self.numark.as_ref().is_some_and(|state| state.owns(event)))
+            .then_some((input.e.code, input.e.deck, input.e.kind))
     }
 
     /// The entry a code belongs to (for a 14-bit pair: either of its two codes).
@@ -512,8 +546,14 @@ impl MidiMap {
         if msg.len() < 3 && m[0] <= 0xDF {
             return None;
         }
+        if self.numark.is_some() && (m[1] >= 128 || m[2] >= 128) { return None; }
         if m[0] & 0xF0 == 0x80 {
             m = [0x90 | (m[0] & 0x0F), m[1], 0];
+        }
+        if m[2] == 0 {
+            if let Some(state) = &mut self.numark {
+                if let Some(release) = state.release_pad(m[0], m[1]) { return Some(release); }
+            }
         }
         self.note_host(&m);
         let k = key_of(&m)?;
@@ -542,6 +582,11 @@ impl MidiMap {
         let b = m[2];
         if (self.hercules.is_some() || self.mixtrack_pro_fx) && b >= 128 { return None; }
         let signed_steps = || {
+            if !inp.e.user {
+                if let Some(steps) = self.numark.as_ref().and_then(|state| state.relative(inp.e.code, b)) {
+                    return Some(steps);
+                }
+            }
             if self.mixtrack_pro_fx {
                 let last_positive = match inp.e.code {
                     0xb006 | 0xb106 => 63, // Jog wheel
@@ -652,7 +697,11 @@ impl MidiMap {
             Kind::Toggle | Kind::Indicator | Kind::IndicatorHiRes | Kind::JogIndicator | Kind::JogIndicatorHiRes | Kind::Parameter => return None,
         };
         let fast = o.fast || matches!(kind, Kind::JogRotate | Kind::JogRotateAbsPos | Kind::JogTouch | Kind::Difference);
-        Some(Event { entry: i, deck, val, fast, tag: inp.tag })
+        let event = Event { entry: i, deck, val, fast, tag: inp.tag };
+        if let Some(state) = &mut self.numark {
+            return state.route(&inp.e, event);
+        }
+        Some(event)
     }
 
     /// Dual deck (`DeviceMidi::midiInDataForThread` 0x1021bbe7c with `getMidiInputDataDual`
@@ -691,6 +740,7 @@ impl MidiMap {
 
     /// Clear input state that cannot be carried across a routing boundary.
     pub fn reset_transient_input(&mut self) {
+        if let Some(state) = &mut self.numark { state.reset(); }
         self.mirrored_presses.clear();
         self.dual_on = [false; 2];
         for input in self.inputs.iter_mut().flatten() {
@@ -1661,7 +1711,16 @@ mod tests {
             let profile = trial_profile(port).unwrap();
             let csv = CsvFile::parse(profile.csv()).unwrap();
             for row in csv.rows() {
-                assert!(mapped_input_acts(port, row), "{port} input: {}", row.name);
+                if row.name == "LoadIllumination" {
+                    // FLX2 E1 specifies a host-to-device pulse, never an input.
+                    assert_eq!(profile.model(), "DDJ-FLX2");
+                    assert_eq!(row.kind, Kind::Indicator);
+                    assert_eq!(row.input, [None; 5]);
+                    assert_eq!(row.output, [None, Some(0x9f00), Some(0x9f01), None, None]);
+                    assert!(!mapped_input_acts(port, row));
+                } else {
+                    assert!(mapped_input_acts(port, row), "{port} input: {}", row.name);
+                }
                 assert!(mapped_output_acts(port, row), "{port} output: {}", row.name);
             }
             let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
@@ -1684,6 +1743,10 @@ mod tests {
                 assert_eq!((e.tag, e.deck), (registry().tag("PAD8_HotCue"), 2));
                 assert!(map.handle(&[0x92, play, 127], 1.0).is_none());
                 assert!(map.handle(&[0x96, 1, 127], 1.0).is_none(), "Smart Fader stays untouched");
+                for channel in 0..2 {
+                    assert!(map.handle(&[0x9f, channel, 127], 1.0).is_none());
+                    assert_eq!(map.outputs_at(0x9f00 + u16::from(channel))[0].name, "LoadIllumination");
+                }
             } else {
                 for n in 0..4u8 {
                     let low = map.handle(&[0xb4, 0x11+n, 127], 1.0).unwrap();
@@ -1894,13 +1957,56 @@ mod tests {
     }
 
     #[test]
-    fn cdj_profiles_replay_model_specific_input_without_channel_aliases() {
+    fn cdj_and_xdj_every_published_binding_reaches_its_deck_and_releases() {
+        use crate::midi::registry;
+        use crate::midi_csv::trial_profile;
+        for model in ["CDJ-2000", "CDJ-2000NXS", "CDJ-2000NXS2", "CDJ-3000", "CDJ-3000X",
+                      "XDJ-700", "XDJ-1000", "XDJ-1000MK2"] {
+            let profile = trial_profile(model).unwrap();
+            assert_eq!(profile.model(), model);
+            let csv = CsvFile::parse(profile.csv()).unwrap();
+            let mut map = MidiMap::load(model, Some(profile.csv()), None).unwrap();
+            map.tag_inputs(|key| registry().tag(key));
+            let mut seen = std::collections::HashSet::new();
+            for row in csv.rows() {
+                assert_eq!(row.input[0], None);
+                let deck_count = if matches!(row.name.as_str(), "VinylAdjustBrake" | "VinylAdjustStart" | "VinylAdjustTouchRelease") { 2 } else { 4 };
+                for deck in 1..=4 {
+                    let Some(code) = row.input[deck] else {
+                        assert!(deck > deck_count, "{model} {} missing deck {deck}", row.name);
+                        continue;
+                    };
+                    assert!(deck <= deck_count && seen.insert(code), "{model} {code:04X}");
+                    let [status, data] = code.to_be_bytes();
+                    assert_eq!(usize::from(status & 15) + 1, deck);
+                    let note = status & 0xf0 == 0x90;
+                    let message = [status, data, if note { 127 } else { 1 }];
+                    let event = map.handle(&message, 0.0).unwrap_or_else(|| panic!("{model} {code:04X}"));
+                    assert_eq!(usize::from(event.deck), deck);
+                    assert_eq!(event.tag, registry().tag(&row.name), "{model} {code:04X}");
+                    if note {
+                        assert_eq!(event.val, Val::On(true, 127));
+                        let release = map.handle(&[status - 0x10, data, 64], 1.0).unwrap();
+                        assert_eq!((release.tag, release.deck, release.val), (event.tag, event.deck, Val::On(false, 0)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cdj_and_xdj_profiles_replay_model_specific_input_without_channel_aliases() {
         use crate::midi::{Act, mapped_input_acts, registry};
         use crate::midi_csv::{Opts, trial_profile};
         for (name, touch, cue_a, cue_count, loop4) in [
             ("CDJ-2000", 0x20, 0x18, 3, 0x2a),
             ("CDJ-2000nexus", 0x20, 0x18, 3, 0x2a),
+            ("CDJ-2000NXS2", 0x20, 0x18, 8, 0x2a),
             ("CDJ-3000", 0x17, 0x1b, 8, 0x2c),
+            ("CDJ-3000X", 0x17, 0x1b, 8, 0x2c),
+            ("XDJ-700", 0x20, 0x18, 3, 0x2a),
+            ("XDJ-1000", 0x20, 0x18, 3, 0x2a),
+            ("XDJ-1000MK2", 0x20, 0x18, 8, 0x2a),
         ] {
             let profile = trial_profile(name).unwrap();
             assert_eq!(trial_profile(&format!("MIDIIN (Pioneer {name})")), Some(profile));
@@ -1931,14 +2037,40 @@ mod tests {
                 check(&mut map, [cc, 0x4f, 127], "Browse", Val::Rel(-1));
                 check(&mut map, [cc, 0x4f, 30], "Browse", Val::Rel(30));
                 for i in 0..cue_count {
-                    check(&mut map, [note, cue_a + i, 127], &format!("PAD{}_HotCue", i + 1), Val::On(true, 127));
+                    // The NXS2 and MK2 put the second bank before the first on the wire.
+                    let code = if matches!(name, "CDJ-2000NXS2" | "XDJ-1000MK2") && i >= 4 { 0x14 + i - 4 } else { cue_a + i };
+                    let key = format!("PAD{}_HotCue", i + 1);
+                    check(&mut map, [note, code, 127], &key, Val::On(true, 127));
+                    check(&mut map, [note, code, 0], &key, Val::On(false, 0));
                 }
                 let loop_button = map.handle(&[note, loop4, 127], 12.0);
                 match name {
-                    "CDJ-3000" => {
+                    "XDJ-700" | "XDJ-1000" | "XDJ-1000MK2" => {
+                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
+                        let mk2 = name == "XDJ-1000MK2";
+                        check(&mut map, [note, if mk2 { 0x3a } else { 0x2d }, 127], "Slip", Val::On(true, 127));
+                        // Hot Cue Call (note 1D) must never become tempo reset.
+                        for key in [0x0f, 0x1d, 0x22, if mk2 { 0x2d } else { 0x1b }] {
+                            assert!(map.handle(&[note, key, 127], 12.0).is_none(), "{name} {key:02x}");
+                        }
+                        let knob = map.handle(&[cc, 0x1e, 64], 12.0);
+                        assert_eq!(knob.map(|e| e.tag), (name != "XDJ-700" && n < 2).then(|| registry().tag("VinylAdjustTouchRelease")));
+                    }
+                    "CDJ-3000" | "CDJ-3000X" => {
                         assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
                         let jump = map.handle(&[note, 0x37, 127], 12.0).unwrap();
                         assert_eq!(registry().get(jump.tag).unwrap().act, Act::BeatJumpFixed(-16.0));
+                        check(&mut map, [note, 0x18, 127], "SlipReverse", Val::On(true, 127));
+                        check(&mut map, [note, 0x3a, 127], "BeatJumpFixedForward1", Val::On(true, 127));
+                        check(&mut map, [note, 0x09, 127], "TempoReset", Val::On(true, 127));
+                    }
+                    "CDJ-2000NXS2" => {
+                        assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::BeatLoop(4.0));
+                        check(&mut map, [note, 0x2c, 127], "BeatLoop16", Val::On(true, 127));
+                        check(&mut map, [note, 0x3a, 127], "Slip", Val::On(true, 127));
+                        check(&mut map, [note, 0x3b, 127], "SlipReverse", Val::On(true, 127));
+                        check(&mut map, [note, 0x0f, 127], "TempoReset", Val::On(true, 127));
+                        assert!(map.handle(&[note, 0x1d, 127], 12.0).is_none());
                     }
                     "CDJ-2000" => {
                         assert_eq!(registry().get(loop_button.unwrap().tag).unwrap().act, Act::CdjFourBeatOrCut);
@@ -1948,6 +2080,8 @@ mod tests {
                     _ => {
                         // NXS 0x2a opens the deck's beat-selection screen, unlike 2000.
                         assert!(loop_button.is_none());
+                        check(&mut map, [note, 0x2c, 127], "Slip", Val::On(true, 127));
+                        check(&mut map, [note, 0x1d, 127], "TempoReset", Val::On(true, 127));
                         assert!(map.handle(&[note, 0x1c, 127], 12.0).is_none());
                     }
                 }
@@ -1956,12 +2090,57 @@ mod tests {
             assert!(map.handle(&[0xbf, 0x10, 65], 12.0).is_none());
             assert!(map.handle(&[0xb2, 0x1e, 127], 12.0).is_none());
         }
-        for unsupported in ["CDJ-2000NXS2", "Pioneer CDJ-2000nexus2", "CDJ-3000X", "MIDIOUT (CDJ-2000)"] {
+        for (port, model) in [
+            ("Pioneer CDJ-2000nexus2", "CDJ-2000NXS2"),
+            ("MIDIIN (AlphaTheta CDJ-3000X)", "CDJ-3000X"),
+            ("CDJ-3000X:CDJ-3000X MIDI 1 51:0", "CDJ-3000X"),
+            ("XDJ-700:XDJ-700 MIDI 1 51:0", "XDJ-700"),
+            ("Pioneer DJ XDJ-1000", "XDJ-1000"),
+            ("MIDIIN (Pioneer XDJ-1000 MK2)", "XDJ-1000MK2"),
+        ] {
+            assert_eq!(trial_profile(port).map(|p| p.model()), Some(model), "{port}");
+        }
+        for unsupported in [
+            "CDJ-1000", "Pioneer CDJ-1000MK2", "MIDIIN (CDJ-1000MK3)",
+            "CDJ-2000NXS20", "CDJ-3000XX", "MIDIOUT (CDJ-2000)",
+            "MIDIIN2 (CDJ-2000NXS2)", "CDJ-3000X:CDJ-3000X MIDI 2 51:1",
+            "XDJ-1000MK20", "XDJ-1000MK3", "MIDIOUT (XDJ-700)",
+            "MIDIIN2 (XDJ-1000)", "XDJ-1000MK2:XDJ-1000MK2 MIDI 2 51:1",
+        ] {
             assert!(trial_profile(unsupported).is_none(), "{unsupported}");
         }
         let speed = Opts::parse("JogSpeed=50;");
         assert_eq!(Opts::parse(&speed.text()).jog_speed, 50);
         assert_eq!(Opts::parse("JogSpeed=999;").jog_speed, 0);
+    }
+
+    #[test]
+    fn xdj_jump_addresses_follow_each_players_chart() {
+        use crate::midi::{Act, registry};
+        use crate::midi_csv::trial_profile;
+        // Notes 38..45. Zero denotes a gap, except for Slip on MK2.
+        for (model, beats) in [
+            ("XDJ-700", [0; 14]),
+            ("XDJ-1000", [1, 2, 4, -1, -2, -4, 0, 0, 0, 0, 0, 0, 0, 0]),
+            ("XDJ-1000MK2", [1, -1, 0, 0, 2, -2, 4, -4, 8, -8, 16, -16, 32, -32]),
+        ] {
+            let mut map = MidiMap::load(model, Some(trial_profile(model).unwrap().csv()), None).unwrap();
+            map.tag_inputs(|key| registry().tag(key));
+            for channel in 0..4 {
+                for (note, beats) in (0x38..=0x45).zip(beats) {
+                    let event = map.handle(&[0x90 + channel, note, 127], 1.0);
+                    if model == "XDJ-1000MK2" && note == 0x3a {
+                        assert_eq!(event.unwrap().tag, registry().tag("Slip"));
+                    } else if beats == 0 {
+                        assert!(event.is_none(), "{model} {note:02X}");
+                    } else {
+                        let e = event.unwrap();
+                        assert_eq!(e.deck, channel + 1);
+                        assert_eq!(registry().get(e.tag).unwrap().act, Act::BeatJumpFixed(beats as f64));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2057,7 +2236,7 @@ mod tests {
             }
             check(&mut map, [0xbf, 0, 1], "Browse", 0, Val::Rel(1));
             check(&mut map, [0xbf, 0, 127], "Browse", 0, Val::Rel(-1));
-            // Shared pad addresses and the effect paddles need their own mode routing.
+            // A standalone user CSV does not opt into the built-in bank and paddle logic.
             assert!(map.handle(&[0x94, 0x14, 127], 1.0).is_none());
             assert!(map.handle(&[0xb8, 3, 2], 1.0).is_none());
         }

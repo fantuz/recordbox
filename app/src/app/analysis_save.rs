@@ -7,6 +7,26 @@ use std::time::{Duration, Instant};
 pub(super) const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 const RETRY_WINDOW: Duration = Duration::from_millis(750);
 
+#[derive(Clone, Copy)]
+pub(super) enum Origin {
+    Queued,
+    Direct,
+    /// File size and modification time checked before acquiring the library writer.
+    Usb((i64, i64)),
+}
+
+/// The USB worker fills gaps in the library. A second connection may have
+/// changed a key or tempo without changing the audio file or the lock.
+pub(super) fn usb_target_current(tx: &rusqlite::Transaction<'_>, track: &crate::model::Track) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?1 AND path=?2 AND COALESCE(grid_locked,0)=0
+            AND key=?3 AND COALESCE(key_manual,0)=?4 AND COALESCE(key_text,'')=?5
+            AND bpm=?6 AND analyzed=?7)",
+        rusqlite::params![track.id, track.path, track.key, track.key_manual, track.key_text, track.bpm, track.analyzed],
+        |row| row.get(0),
+    )
+}
+
 pub(super) struct Pending {
     pub id: i64,
     pub result: Option<Result<PreparedAnalysis, String>>,
@@ -98,6 +118,75 @@ mod tests {
 
     fn timeout(c: &Connection) -> rusqlite::Result<u32> {
         c.query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+    }
+
+    #[test]
+    fn usb_analysis_does_not_overwrite_edits_from_another_writer() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::usb_analysis_does_not_overwrite_edits_from_another_writer"), |dir| {
+            let mut app = App::open_library(&Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true });
+            let path = dir.join("export.wav");
+            crate::demo::write_wav(&path, 44_100, &vec![0.1; 44_100 * 2])?;
+            let path = path.to_string_lossy().into_owned();
+            let identity = crate::analysis::audio_identity(&path);
+            let id = app.db.insert_track(&Track { path: path.clone(), key: -1, ..Default::default() })?;
+            assert!(app.reload_all());
+            app.prefs.keep_tag_key = false;
+            app.db.conn.busy_timeout(Duration::from_secs(5))?;
+            let writer = Connection::open(dir.join("library.db"))?;
+            let (tx, rx) = crossbeam_channel::unbounded();
+            app.export_job = Some(crate::jobs::ExportJob { rx, cancel: Default::default(), last: Default::default() });
+            let submit = || {
+                let result = AnalysisResult {
+                    duration: 1.0, raw_samples: 44_100, sample_rate: 44_100, bpm: 126.0,
+                    grid: Some(BeatGrid::constant(0.125, 126.0, 1)), key: 7,
+                    wave: Waveform { frames: vec![[173; 8]; 150] },
+                    gain_db: 0.0, peak: 0.5, vocal: None,
+                };
+                let event = crate::export::usb::Progress::Analyzed(id, path.clone(), identity, Box::new(Ok(result)));
+                assert!(tx.send(event).is_ok());
+            };
+            // One delivery while the other writer holds the reservation, then a
+            // late delivery after its edit is durable but absent from our UI.
+            writer.execute_batch("BEGIN IMMEDIATE")?;
+            writer.execute("UPDATE tracks SET key=11,key_manual=1,key_text='12A' WHERE id=?1", [id])?;
+            submit();
+            let started = Instant::now();
+            app.poll_export();
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!(timeout(&app.db.conn)?, 5000);
+            writer.execute_batch("COMMIT")?;
+            submit();
+            app.poll_export();
+            let edited = app.db.track(id).unwrap();
+            assert_eq!((edited.key, edited.key_manual, edited.key_text.as_str()), (11, true, "12A"));
+            assert_eq!(app.track(id).unwrap().analyzed, 0);
+            assert!(!app.db.has_wave(id)?);
+
+            for (key, manual, text, bpm) in [
+                (11, false, "", 0.0), (-1, true, "", 0.0), (-1, false, "custom", 0.0), (-1, false, "", 103.0),
+            ] {
+                submit();
+                writer.execute("UPDATE tracks SET key=?2,key_manual=?3,key_text=?4,bpm=?5 WHERE id=?1",
+                    rusqlite::params![id, key, manual, text, bpm])?;
+                app.poll_export();
+                let saved = app.db.track(id).unwrap();
+                assert_eq!((saved.key, saved.key_manual, saved.key_text.as_str(), saved.bpm), (key, manual, text, bpm));
+                assert!(!app.db.has_wave(id)?);
+                assert!(app.db.conn.is_autocommit());
+            }
+
+            // A tag already visible in both copies survives the first analysis.
+            submit();
+            writer.execute("UPDATE tracks SET key=19,key_text='1d',bpm=0 WHERE id=?1", [id])?;
+            assert!(app.reload_all());
+            app.poll_export();
+            assert!(app.db.has_wave(id)?);
+            let current = app.db.track(id).unwrap();
+            assert_eq!((current.key, current.key_text.as_str(), current.analyzed), (19, "1d", 1));
+            assert_eq!(app.track(id).unwrap().key, 19);
+            Ok(())
+        })
     }
 
     #[test]

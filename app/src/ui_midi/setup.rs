@@ -52,6 +52,53 @@ fn check_status(mapped: bool, observed: bool) -> &'static str {
     }
 }
 
+#[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
+fn direct_switch(ui: &mut egui::Ui, saved: &mut bool, forced: bool, label: &str, status: Option<String>) -> bool {
+    let mut active = forced || *saved;
+    let changed = ui.add_enabled(!forced, egui::Checkbox::new(&mut active, label)).changed();
+    if changed {
+        *saved = active;
+    }
+    if forced {
+        ui.small("Enabled by a command-line flag for this session.");
+    }
+    if active {
+        ui.label(status.as_deref().unwrap_or("Controller input is inactive."));
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+    changed
+}
+
+#[cfg(all(test, any(feature = "rmx-hid", feature = "x1-usb")))]
+#[test]
+fn direct_input_switch_honours_session_flags_without_overwriting_preferences() {
+    let ctx = egui::Context::default();
+    let mut saved = false;
+    let mut click = |forced| {
+        let mut point = egui::Pos2::ZERO;
+        for press in [None, Some(true), Some(false)] {
+            let mut input = egui::RawInput::default();
+            if let Some(pressed) = press {
+                input.events.push(egui::Event::PointerMoved(point));
+                input.events.push(egui::Event::PointerButton {
+                    pos: point, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    point = ui.next_widget_position() + egui::vec2(8.0, 8.0);
+                    direct_switch(ui, &mut saved, forced, "USB", Some("Searching…".into()));
+                });
+            });
+        }
+        saved
+    };
+    assert!(!click(true));
+    assert!(click(false));
+    assert!(click(true));
+    assert!(!click(false));
+}
+
 fn show_check(ui: &mut egui::Ui, dev: &midi::Device) {
     let report = dev.input_check_report();
     let remaining = report.remaining(Instant::now());
@@ -123,7 +170,7 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
     egui::Window::new("Controller setup").id(egui::Id::new("recordbox_controller_setup"))
         .open(&mut open).default_width(550.0).resizable(true).vscroll(true).order(egui::Order::Tooltip)
         .show(ctx, |ui| {
-            ui.label("recordbox matches the primary MIDI input when a controller connects. Reconnect the controller to apply setup changes. Your saved MIDI Learn assignments take priority.");
+            ui.label("recordbox matches the primary MIDI input when a controller connects. Reconnect to change MIDI mappings. Your saved MIDI Learn assignments take priority.");
             ui.separator();
             ui.strong("Mapping folder");
             if let Some(path) = &prefs.mapping_folder { ui.label(path.display().to_string()); }
@@ -215,12 +262,34 @@ pub(super) fn window(app: &mut App, ctx: &egui::Context) {
                 }
                 for name in &app.midi.paused_inputs { ui.label(format!("{name} · paused because multiple inputs share this name")); }
             } else { ui.label("MIDI input is inactive."); }
+            #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
+            {
+                ui.separator();
+                ui.strong("Direct controller input");
+                ui.label("Changes take effect immediately. Direct input uses a fixed mapping.");
+                let hub = app.midi.hub.as_ref();
+                #[cfg(feature = "rmx-hid")]
+                {
+                    changed |= direct_switch(ui, &mut prefs.rmx_hid, midi::rmx_hid::requested(),
+                        "Hercules DJ Console Rmx · HID", hub.map(|h| h.rmx_status()));
+                    ui.small("Enabling HID hides the original Rmx MIDI port until you switch it off.");
+                }
+                #[cfg(feature = "x1-usb")]
+                {
+                    changed |= direct_switch(ui, &mut prefs.x1_usb, midi::x1_usb::requested(),
+                        "Traktor Kontrol X1 MK1 · USB", hub.map(|h| h.x1_status()));
+                    #[cfg(target_os = "windows")]
+                    ui.small("The original X1 requires WinUSB. Check its driver in Device Manager.");
+                }
+            }
         });
     state.open = open;
     if !open { state.stop_check(); }
     if changed {
         if let Some(hub) = &app.midi.hub {
             hub.set_auto_setup(&app.prefs.midi);
+            #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
+            hub.configure_direct(&app.prefs.midi);
         }
         app.save_prefs();
     }

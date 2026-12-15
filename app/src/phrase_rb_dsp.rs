@@ -139,23 +139,67 @@ impl Decimator {
     /// `filter_8th_ds::downsample`: filter the block, keep every factor-th sample (the last of
     /// each group).
     pub fn downsample(&mut self, x: &[f64], out: &mut Vec<f64>) -> bool {
-        let d = self.factor;
-        if d < 2 {
+        if self.factor < 2 {
             return false;
         }
-        let n = x.len();
         out.clear();
-        out.resize(n, 0.0);
-        self.f[0].filter2(x, out);
-        for k in 1..4 {
-            self.f[k].filter2_inplace(out);
-        }
-        let m = n / d as usize;
-        for i in 0..m {
-            out[i] = out[(i + 1) * d as usize - 1];
-        }
-        out.truncate(m);
+        self.append(x, out);
         true
+    }
+
+    /// Keep only the last value in each group. All four sections retain
+    /// their own history and process the trailing incomplete group too.
+    pub fn append(&mut self, x: &[f64], out: &mut Vec<f64>) -> usize {
+        if self.factor < 2 {
+            return 0;
+        }
+        let d = self.factor as usize;
+        let n = x.len() / d;
+        out.reserve(n);
+        let [a, b, c, e] = &mut self.f;
+        let mut left = d;
+        for &value in x {
+            let y = e.step2(c.step2(b.step2(a.step2(value))));
+            left -= 1;
+            if left == 0 {
+                out.push(y);
+                left = d;
+            }
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod decimator_tests {
+    use super::*;
+
+    #[test]
+    fn appending_retains_state_after_a_partial_group() {
+        let data: Vec<_> = (0..257).map(|i| (i as f64 * 0.73).sin()).collect();
+        for factor in [2, 8, 32] {
+            let mut reference = Decimator::default();
+            if factor == 2 {
+                reference.init_highpass(12000., 44100., factor);
+            } else {
+                reference.init_lowpass(500., 48000., factor);
+            }
+            let mut actual = reference.clone();
+            let mut out = vec![42.];
+            let mut expected = out.clone();
+            for n in [0, 1, 7, 9, 32, 57, 256, 257] {
+                let mut block = data[..n].to_vec();
+                for f in &mut reference.f {
+                    f.filter2_inplace(&mut block);
+                }
+                expected.extend(block.chunks_exact(factor as usize).map(|g| *g.last().unwrap()));
+                assert_eq!(actual.append(&data[..n], &mut out), n / factor as usize);
+                assert_eq!(expected, out);
+                for (a, b) in reference.f.iter().zip(&actual.f) {
+                    assert_eq!(a.s, b.s);
+                }
+            }
+        }
     }
 }
 

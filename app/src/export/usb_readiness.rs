@@ -16,6 +16,9 @@ const CLASSIC_MODELS: &[&str] = &[
     "CDJ-2000NXS",
     "CDJ-2000NXS2",
     "CDJ-3000",
+    // Original model predates the current compatibility notice. Pioneer DJ lists
+    // rekordbox USB Export at https://www.pioneerdj.com/en/news/2014/xdj-1000/
+    "XDJ-1000",
     "XDJ-1000MK2",
     "XDJ-700",
     "XDJ-XZ",
@@ -553,6 +556,23 @@ mod tests {
             assert!(!ONE_LIBRARY_MODELS.contains(model));
         }
         assert!(CLASSIC_MODELS.contains(&"CDJ-3000") && !CLASSIC_MODELS.contains(&"CDJ-3000X"));
+        for player in [
+            "XDJ-700",
+            "XDJ-1000",
+            "XDJ-1000MK2",
+            "XDJ-XZ",
+            "XDJ-RX3",
+            "XDJ-RR",
+        ] {
+            assert!(report.deck_compatibility.classic.models.contains(&player));
+        }
+        assert!(
+            report
+                .deck_compatibility
+                .one_library
+                .models
+                .contains(&"XDJ-AZ")
+        );
         assert!(
             ONE_LIBRARY_MODELS.contains(&"CDJ-3000X") && ONE_LIBRARY_MODELS.contains(&"CDJ-1500X")
         );

@@ -55,8 +55,13 @@ pub(crate) fn decode(port: u16, payload: &[u8]) -> Option<Event<'_>> {
     }
     match (port, *payload.get(0x0a)?, payload.len()) {
         (50000, 0x06, ANNOUNCE_LEN) => {
+            // The CDJ-3000X broadcasts 01 03, older players use 01 02.
+            // See KA_CDJ1/2 in github.com/key2/libdjlink/blob/main/tests/test_wire.c.
+            // This is a peer observation only, never a source of tempo.
             if payload[0x0b] != 0
-                || payload[0x20..0x24] != [1, 2, 0, ANNOUNCE_LEN as u8]
+                || payload[0x20] != 1
+                || !matches!(payload[0x21], 2 | 3)
+                || payload[0x22..0x24] != [0, ANNOUNCE_LEN as u8]
                 || payload[0x24] == 0
             {
                 return None;

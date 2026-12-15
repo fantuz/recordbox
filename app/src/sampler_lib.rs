@@ -18,6 +18,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod deck_drop;
+
 /// `Attribute` of a sampler list row, as in the pack format.
 pub const ATTR_LIST: i64 = 2;
 pub const ATTR_FOLDER: i64 = 3;
@@ -95,8 +97,8 @@ pub struct LibState {
     pub slots_ui: Vec<(usize, eframe::egui::Rect)>,
     /// Sampler list rows being dragged (to a sampler slot, a deck or a playlist).
     pub drag: Option<Vec<Sample>>,
-    /// A dragged sample that is not in the collection: imported first for a deck or playlist.
-    pub drag_import: Option<String>,
+    /// At most one pending sample load for each deck, independent of folder imports.
+    deck_drops: [Option<deck_drop::Pending>; 4],
     /// Where the tree's rows were drawn (for the scripted run).
     pub ui: Vec<(String, eframe::egui::Rect)>,
 }
@@ -393,7 +395,7 @@ pub fn parse_pack_xml(xml: &str) -> Pack {
 }
 
 /// Both ZIP names and XML locations must be portable, relative paths owned by this pack.
-fn relative_sample_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn relative_sample_path(name: &str) -> Option<PathBuf> {
     let mut result = PathBuf::new();
     for part in name.split(['/', '\\']) {
         if part.is_empty() || part == "." || part == ".." || part.ends_with([' ', '.'])
@@ -429,11 +431,11 @@ fn new_pack_dir(parent: &Path, name: &str) -> std::io::Result<PathBuf> {
     unreachable!()
 }
 
-pub fn unpack(zip_path: &Path, dest: &Path) -> Result<(PathBuf, Pack), String> {
+/// The ordinary sampler and Groove Circuit have different manifest formats
+/// but share one bounded archive reader.
+pub(crate) fn read_archive(zip_path: &Path) -> Result<(zip::ZipArchive<std::fs::File>, String), String> {
     use std::io::Read;
     const MAX_XML: u64 = 8 << 20;
-    const MAX_SAMPLE: u64 = 512 << 20;
-    const MAX_PACK: u64 = 4 << 30;
     let f = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("Cannot read the sample pack: {e}"))?;
     if archive.len() > 16_384 {
@@ -451,12 +453,28 @@ pub fn unpack(zip_path: &Path, dest: &Path) -> Result<(PathBuf, Pack), String> {
         return Err("The sample pack manifest size is inconsistent.".into());
     }
     drop(manifest);
+    Ok((archive, xml))
+}
+
+pub fn unpack(zip_path: &Path, dest: &Path) -> Result<(PathBuf, Pack), String> {
+    let (archive, xml) = read_archive(zip_path)?;
     let pack = parse_pack_xml(&xml);
     let samples: std::collections::HashSet<_> = pack.tracks.iter()
         .filter_map(|t| relative_sample_path(&t.location))
         .filter(|p| crate::audio::has_audio_extension(p)).collect();
     let stem = zip_path.file_stem().and_then(|s| s.to_str())
         .filter(|s| relative_sample_path(s).is_some_and(|p| p.components().count() == 1)).unwrap_or("pack");
+    let dir = extract_samples(archive, dest, stem, &samples, false)?;
+    Ok((dir, pack))
+}
+
+pub(crate) fn extract_samples(
+    mut archive: zip::ZipArchive<std::fs::File>, dest: &Path, stem: &str,
+    samples: &std::collections::HashSet<PathBuf>, require_all: bool,
+) -> Result<PathBuf, String> {
+    use std::io::Read;
+    const MAX_SAMPLE: u64 = 512 << 20;
+    const MAX_PACK: u64 = 4 << 30;
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let dir = new_pack_dir(dest, stem).map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
@@ -480,13 +498,16 @@ pub fn unpack(zip_path: &Path, dest: &Path) -> Result<(PathBuf, Pack), String> {
             }
             total += size;
         }
+        if require_all && !samples.iter().all(|p| dir.join(p).is_file()) {
+            return Err("The kit is missing a listed sample. No slots were changed.".into());
+        }
         Ok(())
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_dir_all(&dir);
         return Err(e);
     }
-    Ok((dir, pack))
+    Ok(dir)
 }
 
 /// Put an unpacked pack into the database. Returns the id of its first top-level row (the
@@ -750,7 +771,6 @@ impl App {
                 self.smplib_load_slot(idx, s);
             }
         }
-        self.mixx.lib.drag_import = None;
     }
 
     /// Load one sample into a slot, in the play mode its Track Type says.
@@ -787,6 +807,7 @@ impl App {
     /// Once per frame in PERFORMANCE mode: the OSC pack is imported the first time (when the
     /// installed rekordbox has it), unpacked in the background.
     pub fn smplib_poll(&mut self) {
+        self.poll_sample_drops();
         if !self.performance() {
             return;
         }

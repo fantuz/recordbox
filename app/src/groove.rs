@@ -1147,39 +1147,48 @@ pub fn parse_pack_xml(xml: &str) -> Vec<(String, f32)> {
     out
 }
 
-/// Unpack rekordbox's factory pack (a plain zip archive) from the installed rekordbox into
-/// `dir`, unless it is there already, and list its samples in the kit's order. The archive's
-/// entries are deflated, which the app's own zip reader is not built to read, so macOS's
-/// `unzip` does it.
+/// A missing entry would move every subsequent drum to a different pad. Only
+/// publish a complete kit and never overwrite a previous import during a repair.
 pub fn import_factory(pack: &std::path::Path, dir: &std::path::Path) -> Result<Vec<FactorySample>, String> {
+    use crate::sampler_lib::{extract_samples, read_archive, relative_sample_path};
     if !pack.is_file() {
-        return Err("rekordbox's GROOVE CIRCUIT factory samples were not found (rekordbox 7 is not installed in Applications).".into());
+        return Err("The GROOVE CIRCUIT factory pack was not found. Choose an installed .spp or .zip pack to import.".into());
     }
-    let run = |args: &[&std::ffi::OsStr]| std::process::Command::new("/usr/bin/unzip").args(args).output().map_err(|e| format!("unzip could not be started: {e}"));
-    let os = std::ffi::OsStr::new;
-    let listing = run(&[os("-p"), pack.as_os_str(), os("sampler_pack.xml")])?;
-    let rows = parse_pack_xml(&String::from_utf8_lossy(&listing.stdout));
+    let (archive, xml) = read_archive(pack)?;
+    let mut rows = Vec::new();
+    for (name, bpm) in parse_pack_xml(&xml) {
+        let path = relative_sample_path(&name)
+            .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav")))
+            .ok_or_else(|| "Invalid sample location in the Groove Circuit kit.".to_string())?;
+        let tempo = if bpm.is_finite() && bpm > 0.0 { bpm } else { 0.0 };
+        rows.push((path, tempo));
+    }
     if rows.is_empty() {
         return Err("The factory pack holds no sample list.".into());
     }
-    // (Paths that would leave the folder are not taken.)
-    let safe = |loc: &str| !loc.starts_with('/') && !loc.split('/').any(|p| p == "..") && loc.to_ascii_lowercase().ends_with(".wav");
-    let missing = rows.iter().any(|(loc, _)| safe(loc) && !dir.join(loc).is_file());
-    if missing {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let out = run(&[os("-o"), os("-q"), pack.as_os_str(), os("*.wav"), os("-d"), dir.as_os_str()])?;
-        if !out.status.success() {
-            return Err(format!("The factory pack could not be unpacked: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    let installed = pack == std::path::Path::new(FACTORY_PACK);
+    let samples = rows.iter().map(|(p, _)| p.clone()).collect();
+    let root = if installed {
+        let complete = |base: &std::path::Path| rows.iter().all(|(p, _)| base.join(p).is_file());
+        if complete(dir) {
+            dir.to_owned()
+        } else if dir.exists() {
+            // A partial installation may include local edits. Repair beside them.
+            let repair = dir.join("Recovered kit");
+            if complete(&repair) { repair }
+            else { extract_samples(archive, dir, "Recovered kit", &samples, true)? }
+        } else {
+            let parent = dir.parent().ok_or("Invalid factory kit directory.")?;
+            extract_samples(archive, parent, "PRESET", &samples, true)?
         }
-    }
-    Ok(rows
-        .into_iter()
-        .filter(|(loc, _)| safe(loc) && dir.join(loc).is_file())
-        .map(|(loc, bpm)| {
-            let p = dir.join(&loc);
-            (p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), p, bpm)
-        })
-        .collect())
+    } else {
+        // A user pack can reuse factory filenames with entirely different audio.
+        extract_samples(archive, dir, "Imported kit", &samples, true)?
+    };
+    Ok(rows.into_iter().map(|(path, bpm)| {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        (name, root.join(path), bpm)
+    }).collect())
 }
 
 // ------------------------------------------------------------------------------- the interface's state
@@ -1311,7 +1320,7 @@ impl App {
 
     /// Height the panels add to the Performance player area.
     pub fn groove_extra_height(&self) -> f32 {
-        self.groove_row_height() * if self.prefs.perf_four { 2.0 } else { 1.0 }
+        self.groove_row_height() * if self.prefs.four_decks() { 2.0 } else { 1.0 }
     }
 
     pub fn groove_save(&self) {
@@ -2462,6 +2471,38 @@ mod tests {
     fn the_factory_pack_list_is_read_in_the_kits_order() {
         let xml = "<?xml version=\"1.0\"?><GROOVE_CIRCUIT_FACTORY_SAMPLES Version=\"1.0.0\"><TRACKS num=\"2\"><TRACK id=\"1\" location=\"Kit/One.wav\" mode=\"1\" bpm=\"123.00\" /><TRACK id=\"2\" location=\"Kit/Two.wav\" mode=\"1\" bpm=\"125.00\" /></TRACKS><LISTS><LIST id=\"1\" name=\"x\"><TRACK key=\"1\" /></LIST></LISTS></GROOVE_CIRCUIT_FACTORY_SAMPLES>";
         assert_eq!(parse_pack_xml(xml), vec![("Kit/One.wav".to_string(), 123.0), ("Kit/Two.wav".to_string(), 125.0)]);
+    }
+
+    #[test]
+    fn groove_import_preserves_order_separates_collisions_and_rejects_partial_kits() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = tmp.path().join("kit.spp");
+        let dest = tmp.path().join("PRESET");
+        let write_pack = |second: &str, audio: &[u8]| {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&pack).unwrap());
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            zip.start_file("sampler_pack.xml", opts).unwrap();
+            write!(zip, r#"<TRACKS><TRACK location="Kit/B.wav" bpm="123"/><TRACK location="{second}" bpm="126"/></TRACKS>"#).unwrap();
+            for path in ["Kit/A.wav", "Kit/B.wav", "Kit/Unused.wav"] {
+                zip.start_file(path, opts).unwrap();
+                zip.write_all(audio).unwrap();
+            }
+            zip.finish().unwrap();
+        };
+        write_pack("Kit/A.wav", b"original");
+        let first = import_factory(&pack, &dest).unwrap();
+        assert_eq!(first.iter().map(|(n, _, bpm)| (n.as_str(), *bpm)).collect::<Vec<_>>(), [("B", 123.0), ("A", 126.0)]);
+        assert!(!first[0].1.with_file_name("Unused.wav").exists());
+        write_pack("Kit/A.wav", b"new");
+        let second = import_factory(&pack, &dest).unwrap();
+        assert_eq!(std::fs::read(&first[0].1).unwrap(), b"original");
+        assert_eq!(std::fs::read(&second[0].1).unwrap(), b"new");
+        for invalid in ["Kit/Missing.wav", "../Escape.wav", r"Kit\..\Escape.wav", "C:/outside.wav"] {
+            write_pack(invalid, b"ignored");
+            assert!(import_factory(&pack, &dest).is_err(), "{invalid}");
+            assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 2);
+        }
     }
 
     /// `cargo test --release factory_pack -- --ignored --nocapture`: unpack the installed
