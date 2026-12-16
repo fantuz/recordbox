@@ -5345,6 +5345,19 @@ mod callback_guard_tests {
     }
 
     #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn the_output_callback_runs_with_denormals_flushed() {
+        // Decaying FX tails cost about ten times as much CPU in subnormal arithmetic (#121,
+        // measured in #154); every output callback must keep running in flush-to-zero mode.
+        let panics = AtomicU64::new(0);
+        let mut seen = f32::NAN;
+        let mut data = [0.0f32; 4];
+        fill_guarded(&mut |_: &mut [f32]| { seen = std::hint::black_box(f32::MIN_POSITIVE) * std::hint::black_box(0.25); }, &mut data, OutputFaults::preview(&panics));
+        assert_eq!(seen, 0.0, "a subnormal result survived inside the output callback");
+        assert_ne!(std::hint::black_box(f32::MIN_POSITIVE) * std::hint::black_box(0.25), 0.0, "the mode leaked out of the callback");
+    }
+
+    #[test]
     fn a_panicking_preview_never_touches_master_fault_state() {
         let before = (super::AUDIO_PANICS.load(Relaxed), super::FX_BYPASSED.load(Relaxed));
         let preview_panics = AtomicU64::new(0);
