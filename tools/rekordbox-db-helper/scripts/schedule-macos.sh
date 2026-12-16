@@ -12,9 +12,10 @@
 #
 #   rekordbox-db-helper optimize --profile targeted --if-needed --keep-backups N
 #
-# It changes nothing while the rows are in place, and refuses to touch the library while
-# rekordbox, rekordboxAgent or recordbox is running; the next run tries again. Output goes to
-# ~/Library/Logs/rekordbox-db-helper.log. uninstall never removes library backups.
+# While rekordbox, rekordboxAgent or recordbox is running it skips without reading the
+# library, and while the rows are in place it changes nothing; the next run checks again.
+# Output goes to ~/Library/Logs/rekordbox-db-helper.log. run is a one-shot run now.
+# uninstall never removes library backups.
 set -eu
 
 LABEL=org.recordbox.rekordbox-db-helper
@@ -134,7 +135,7 @@ EOF
     if [ -d "$INSTALL_DIR" ]; then rm -rf "$INSTALL_DIR"; echo "Removed $INSTALL_DIR. Library backups beside master.db were left in place."; fi
     ;;
   -h|--help|help)
-    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *) die "unknown command $cmd (install, status, run, uninstall)" ;;
 esac

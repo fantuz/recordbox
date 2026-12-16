@@ -9,8 +9,8 @@ weekly and at logon:
 
     rekordbox-db-helper optimize --profile targeted --if-needed --keep-backups N
 
-It changes nothing while the rows are in place, and it refuses to touch the library while
-rekordbox, rekordboxAgent or recordbox is running; the next run tries again. Each run is
+While rekordbox, rekordboxAgent or recordbox is running it skips without reading the library,
+and while the rows are in place it changes nothing; the next run checks again. Each run is
 added to schedule.log in the install folder.
 
 -Status shows the task, the library and the end of the log. -RunNow runs the check once.
@@ -22,6 +22,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Inst
 
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Install -KeepBackups 2 -Day Friday -At 18:30
+
+.EXAMPLE
+powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -RunNow
+One-shot run now, logged like a scheduled one; works before or without -Install.
 
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Status

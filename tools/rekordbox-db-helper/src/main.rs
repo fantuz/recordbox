@@ -23,7 +23,8 @@ status, check, locations, bench, plans and pagemap never write to the library.
 optimize and restore refuse while rekordbox, rekordboxAgent or recordbox are running.
 The default vacuum profile preserves planner statistics. Experimental --profile targeted
 writes statistics for five indexes only; with --if-needed it changes nothing when those
-rows are already in place, so it can run on a schedule. --keep-backups N deletes all but
+rows are already in place, and skips without reading anything while rekordbox runs,
+so it can run on a schedule. --keep-backups N deletes all but
 the newest N backups that optimize made. Experimental --profile flags and
 --profile full replace more statistics and slowed Cloud Library Sync and startup in a
 measured test.
@@ -245,6 +246,16 @@ fn run(raw: Vec<String>) -> h::Result<()> {
             if a.has("if-needed") {
                 if profile != h::Profile::Targeted {
                     return Err("--if-needed works with --profile targeted only".into());
+                }
+                // A scheduled run must not compete with a DJ set: with rekordbox (or its
+                // agent, or recordbox) open, skip before even copying the library.
+                let running = h::library_programs_running()?;
+                if !running.is_empty() {
+                    println!(
+                        "Skipped: {} running. Nothing was read or changed; the next run checks again.",
+                        running.join(", ")
+                    );
+                    return Ok(());
                 }
                 // A private snapshot, so this check is safe while rekordbox runs.
                 let dir = tempfile::tempdir()?;

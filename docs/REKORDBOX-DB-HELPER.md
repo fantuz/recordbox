@@ -58,9 +58,38 @@ The `targeted` rows stay in the library through normal rekordbox sessions, so th
 
 `optimize --profile targeted --if-needed` checks a private snapshot first. When the five rows are in place it prints `already in place`, makes no backup and exits successfully; otherwise it optimizes as usual. That makes it safe to run on a schedule:
 
-- **rekordbox open:** the check still works. If the rows are missing, the helper refuses to change the library and exits with an error; the next run tries again.
+- **rekordbox open:** while `rekordbox`, `rekordboxAgent` or `recordbox` runs, `--if-needed` prints `Skipped: ... running`, reads nothing (not even the snapshot) and exits successfully, so a scheduled run never competes with a set. The next run checks again. Without `--if-needed`, `optimize` refuses with an error instead.
 - **Backups:** one `master.db.before-optimize-<UTC time>` backup is written only when the rows were actually re-applied. `--keep-backups N` then deletes all but the newest N backups that `optimize` made; files with any other name, including renamed backups, are never touched.
 - **Other profiles:** `--if-needed` works with `--profile targeted` only.
+
+### Run it once
+
+To apply or check the rows by hand, close rekordbox and run the same command the schedule uses. On Windows, from the extracted folder:
+
+```powershell
+.\rekordbox-db-helper.exe optimize --profile targeted --if-needed --keep-backups 3
+```
+
+On macOS:
+
+```sh
+./rekordbox-db-helper optimize --profile targeted --if-needed --keep-backups 3
+```
+
+It prints `already in place` when there is nothing to do; otherwise it optimizes, prints the new backup and the undo command. Add `--dry-run` to verify the change on a copy without replacing anything. The scripts have the same one-shot run, logged like a scheduled one: `.\schedule-windows.ps1 -RunNow` or `./schedule-macos.sh run`.
+
+To run it once at a set time instead, for example tonight after a gig, register a one-time Windows task:
+
+```powershell
+$exe = "$env:LOCALAPPDATA\Programs\rekordbox-db-helper\rekordbox-db-helper.exe"   # or the extracted folder
+Register-ScheduledTask -TaskName "rekordbox statistics check (once)" `
+  -Action (New-ScheduledTaskAction -Execute $exe -Argument "optimize --profile targeted --if-needed --keep-backups 3") `
+  -Trigger (New-ScheduledTaskTrigger -Once -At "23:30")
+```
+
+Remove it afterwards with `Unregister-ScheduledTask "rekordbox statistics check (once)"`. On macOS, `echo '<path>/rekordbox-db-helper optimize --profile targeted --if-needed' | at 23:30` works if `atrun` is enabled; otherwise run it by hand.
+
+### On a schedule
 
 Run it as the user who owns the library, not as an administrator or root, so that `MASTER_DB` resolves to that user's library. A weekly run, plus one at logon, is enough. The scripts below set that up.
 

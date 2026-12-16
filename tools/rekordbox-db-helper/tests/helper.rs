@@ -376,6 +376,51 @@ fn cli_keep_backups_prunes_only_after_a_replacement() {
     assert!(String::from_utf8_lossy(&real.stdout).contains("removed old backup"));
 }
 
+/// A stand-in process named like rekordbox, so the real process check sees it.
+#[cfg(unix)]
+#[test]
+fn cli_if_needed_skips_without_reading_while_rekordbox_runs() {
+    let _guard = CLI.lock().unwrap();
+    let (tmp, db, _) = setup();
+    add_targeted_schema(&db);
+    let fake = tmp.path().join("bin/rekordbox");
+    fs::create_dir(fake.parent().unwrap()).unwrap();
+    fs::copy("/bin/sleep", &fake).unwrap();
+    let mut rekordbox = std::process::Command::new(&fake).arg("30").spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let before = h::sha256_file(&db).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rekordbox-db-helper"))
+            .arg("optimize")
+            .arg(&db)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let skipped = run(&[
+        "--profile",
+        "targeted",
+        "--if-needed",
+        "--keep-backups",
+        "1",
+    ]);
+    let refused = run(&["--profile", "targeted"]);
+    rekordbox.kill().unwrap();
+    rekordbox.wait().unwrap();
+    assert!(skipped.status.success(), "{skipped:?}");
+    let stdout = String::from_utf8_lossy(&skipped.stdout);
+    assert!(stdout.contains("Skipped: rekordbox running"), "{stdout}");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("close these first"));
+    assert_eq!(h::sha256_file(&db).unwrap(), before);
+    let extra: Vec<_> = fs::read_dir(db.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "master.db")
+        .collect();
+    assert!(extra.is_empty(), "{extra:?}");
+}
+
 #[test]
 fn targeted_refuses_a_library_without_the_measured_indexes() {
     let (_tmp, db, _) = setup();
