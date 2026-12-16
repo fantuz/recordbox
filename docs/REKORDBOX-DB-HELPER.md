@@ -18,8 +18,9 @@ Sources are in [`tools/rekordbox-db-helper`](../tools/rekordbox-db-helper). The 
 
 The default `vacuum` profile runs `VACUUM` and checkpoints the working copy. It preserves existing planner statistics and leaves them absent when they were absent. Try `rekordbox-db-helper optimize "/path/to/master.db" --dry-run` to see how much space compaction could recover. A smaller file does not guarantee faster startup or sync.
 
-Two experimental profiles require an explicit option and print a warning. Test them only on disposable copies. Both run `ANALYZE`, drop `sqlite_stat4` histograms and compact the file. They can change query plans for every program that reads the database.
+Three experimental profiles require an explicit option and print a warning. Test them only on disposable copies. All three run `ANALYZE`, drop `sqlite_stat4` histograms and compact the file. They replace existing statistics and can change query plans for every program that reads the database.
 
+- `--profile targeted` keeps `sqlite_stat1` estimates for five indexes only: `content_cue_rb_local_deleted`, `content_file_rb_local_deleted`, the composite `contentFile` flag index, `djmd_content__u_u_i_d` and `djmd_content_rb_local_deleted`. It refuses a library that lacks any of them. Every other index keeps SQLite's default estimates.
 - `--profile flags` keeps `sqlite_stat1` estimates for low-selectivity indexes with roughly 20 or fewer distinct values in the leading column.
 - `--profile full` retains all `sqlite_stat1` estimates.
 
@@ -53,6 +54,18 @@ The [real application comparison](https://github.com/fantuz/recordbox/issues/197
 
 These results contradict the early impression of faster operation. The [follow-up investigation](https://github.com/fantuz/recordbox/issues/217) still needs the same measurements with the new compaction-only default.
 
+### rekordboxAgent's own queries on SQLite 3.33
+
+rekordboxAgent 3.3.0 ships its SQL as compiled JavaScript in `resources/app.asar` and bundles SQLite 3.33.0 (`@journeyapps/sqlcipher` 5.3.1). On 16 December 2026 its queries ran against a copy of a 39,280-track library in SQLCipher 4.4.1, which carries the same SQLite 3.33.0. Times include about 0.27 s to open and decrypt the copy.
+
+| Query | No statistics | `targeted` rows | `flags` rule (176 rows) |
+| --- | ---: | ---: | ---: |
+| Cues whose track is gone (`contentCue` joined to `djmdContent` on `UUID`) | about 24 min (100 cues: 9.3 s) | 0.72 s | 0.70 s |
+| Files of deleted tracks (`contentFile` joined to `djmdContent`) | 0.63 s | 0.57 s | 0.62 s |
+| Download poll on `contentFile` and `imageFile`, album duplicates, sync chunk, counts | 0.26–0.31 s | same plans | album and censor plans change |
+
+Without statistics, SQLite 3.33 joins each cue to `djmdContent` through `djmd_content_rb_local_deleted`, which walks every active track per cue. The `targeted` rows make it use the `UUID` index and leave the other listed plans unchanged. The agent also builds queries from table names at run time, so this list is not its whole workload. The effect on rekordbox itself still needs the real application comparison described below.
+
 ### Synthetic queries
 
 These are stand-in queries shaped after the schema (in [`queries/rekordbox-like.sql`](../tools/rekordbox-db-helper/queries/rekordbox-like.sql)); rekordbox's own SQL isn't visible. Each figure is the median of 3 runs on a fresh connection, on a 39,278-track library.
@@ -74,7 +87,7 @@ The stand-in queries did not predict the slowdown in the real application. The `
 ```
 rekordbox-db-helper status    [MASTER_DB]
 rekordbox-db-helper check     [MASTER_DB] [--full]
-rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|flags|full] [--dry-run]
+rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run]
 rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
 rekordbox-db-helper bench     --queries FILE [--reps N] DB...
 rekordbox-db-helper plans     --queries FILE DB

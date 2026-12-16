@@ -10,7 +10,7 @@ rekordbox-db-helper: inspect, verify and optimize rekordbox's master.db without 
 USAGE:
   rekordbox-db-helper status    [MASTER_DB]
   rekordbox-db-helper check     [MASTER_DB] [--full]
-  rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|flags|full] [--dry-run]
+  rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run]
   rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
   rekordbox-db-helper bench     --queries FILE [--reps N] DB...
   rekordbox-db-helper plans     --queries FILE DB
@@ -20,8 +20,9 @@ USAGE:
 MASTER_DB defaults to rekordbox's usual location for this user.
 status, check, locations, bench, plans and pagemap never write to the library.
 optimize and restore refuse while rekordbox, rekordboxAgent or recordbox are running.
-The default vacuum profile preserves planner statistics. Experimental --profile flags
-and --profile full replace statistics and can slow Cloud Library Sync and startup.
+The default vacuum profile preserves planner statistics. Experimental --profile targeted
+writes statistics for five indexes only. Experimental --profile flags and --profile full
+replace more statistics and slowed Cloud Library Sync and startup in a measured test.
 ";
 
 struct Args {
@@ -156,7 +157,7 @@ fn status(db: &Path) -> h::Result<()> {
         flags_with_stats
     );
     println!("Default optimize compacts the file and preserves planner statistics.");
-    println!("Experimental flags and full profiles can slow Cloud Library Sync and startup.");
+    println!("Experimental targeted, flags and full profiles replace statistics; flags and full slowed Cloud Library Sync and startup in a measured test.");
     Ok(())
 }
 
@@ -202,11 +203,15 @@ fn run(raw: Vec<String>) -> h::Result<()> {
         "check" => check(&a.master_db()?, a.has("full")),
         "optimize" => {
             let profile = match a.value("profile") {
-                Some(p) => h::Profile::parse(p).ok_or("--profile is vacuum, flags or full")?,
+                Some(p) => {
+                    h::Profile::parse(p).ok_or("--profile is vacuum, targeted, flags or full")?
+                }
                 None => h::Profile::default(),
             };
             if profile == h::Profile::VacuumOnly {
                 println!("Compaction only. Existing planner statistics are preserved.");
+            } else if profile == h::Profile::Targeted {
+                eprintln!("WARNING: Experimental profile replaces planner statistics with rows for five indexes. Its effect on rekordbox has not been measured yet. Test on a copy and keep the backup.");
             } else {
                 eprintln!("WARNING: Experimental profile replaces planner statistics and can slow Cloud Library Sync and startup. Test on a copy.");
             }

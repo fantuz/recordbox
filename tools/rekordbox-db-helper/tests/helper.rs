@@ -98,6 +98,124 @@ fn opts() -> h::Options {
     }
 }
 
+/// Adds the columns, tables and indexes that `--profile targeted` describes, shaped as in
+/// rekordbox 7.3.0: `contentCue.ID` holds the track's `UUID`.
+fn add_targeted_schema(db: &Path) {
+    let c = Connection::open(db).unwrap();
+    c.pragma_update(None, "key", h::MASTER_DB_KEY).unwrap();
+    c.execute_batch(
+        "ALTER TABLE djmdContent ADD COLUMN UUID VARCHAR(255);
+         UPDATE djmdContent SET UUID = 'u' || ID;
+         CREATE INDEX djmd_content__u_u_i_d ON djmdContent(UUID);
+         ALTER TABLE contentFile ADD COLUMN rb_in_progress TINYINT(1) DEFAULT 0;
+         ALTER TABLE contentFile ADD COLUMN rb_local_file_status INTEGER DEFAULT 0;
+         ALTER TABLE contentFile ADD COLUMN rb_process_type INTEGER DEFAULT 0;
+         ALTER TABLE contentFile ADD COLUMN rb_priority INTEGER DEFAULT 0;
+         CREATE INDEX content_file_rb_local_deleted_rb_in_progress_rb_local_file_status_rb_process_type_rb_priority
+             ON contentFile(rb_local_deleted, rb_in_progress, rb_local_file_status, rb_process_type, rb_priority);
+         CREATE TABLE contentCue (ID VARCHAR(255) PRIMARY KEY, ContentID VARCHAR(255),
+             rb_local_deleted TINYINT(1) DEFAULT 0);
+         CREATE INDEX content_cue_rb_local_deleted ON contentCue(rb_local_deleted);
+         INSERT INTO contentCue (ID, ContentID) SELECT 'u' || ID, ID FROM djmdContent;",
+    )
+    .unwrap();
+    drop(c);
+    for s in ["-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{s}", db.display()));
+        if p.exists() {
+            fs::remove_file(p).unwrap();
+        }
+    }
+}
+
+/// rekordboxAgent 3.3.0's check for cues whose track is gone.
+const ORPHAN_CUES: &str = "SELECT T3.ContentUUID AS ContentUUID FROM (SELECT T2.ContentUUID AS ContentUUID, \
+    C.ID AS ID FROM (SELECT T.ID AS ContentUUID FROM contentCue T WHERE T.rb_local_deleted = false) T2 \
+    LEFT OUTER JOIN djmdContent C ON T2.ContentUUID = C.UUID AND C.rb_local_deleted = false) T3 \
+    WHERE T3.ID IS NULL";
+
+#[test]
+fn targeted_writes_only_its_five_rows_and_joins_cues_by_uuid() {
+    let (_tmp, db, _) = setup();
+    add_targeted_schema(&db);
+    let before_sha = h::sha256_file(&db).unwrap();
+    let (digest, cipher) = {
+        let c = h::open_immutable(&db).unwrap();
+        assert!(h::missing_targeted_indexes(&c).unwrap().is_empty());
+        // Without statistics the planner joins cues through the flag index, as on 16 December.
+        let plan = h::query_plan(&c, ORPHAN_CUES).unwrap();
+        assert!(plan.contains("djmd_content_rb_local_deleted"), "{plan}");
+        (h::logical_digest(&c).unwrap(), h::cipher_settings(&c))
+    };
+
+    let r = h::optimize(
+        &db,
+        &h::Options {
+            profile: Some(h::Profile::Targeted),
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(r.replaced);
+    assert_eq!(r.stat1_rows, 5);
+    assert_eq!(h::sha256_file(&r.backup.unwrap()).unwrap(), before_sha);
+
+    let c = h::open_immutable(&db).unwrap();
+    assert_eq!(h::logical_digest(&c).unwrap(), digest);
+    assert_eq!(h::cipher_settings(&c), cipher);
+    let mut idx: Vec<String> = c
+        .prepare("SELECT idx FROM sqlite_stat1 ORDER BY idx")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    idx.dedup();
+    assert_eq!(idx, h::TARGETED_INDEXES);
+    let stat4: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat4'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stat4, 0);
+    let plan = h::query_plan(&c, ORPHAN_CUES).unwrap();
+    assert!(plan.contains("djmd_content__u_u_i_d"), "{plan}");
+    let orphans: i64 = c
+        .query_row(&format!("SELECT count(*) FROM ({ORPHAN_CUES})"), [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(orphans, 0);
+}
+
+#[test]
+fn targeted_refuses_a_library_without_the_measured_indexes() {
+    let (_tmp, db, _) = setup();
+    let before_sha = h::sha256_file(&db).unwrap();
+    let err = h::optimize(
+        &db,
+        &h::Options {
+            profile: Some(h::Profile::Targeted),
+            ..opts()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("lacks") && err.contains("djmd_content__u_u_i_d"),
+        "{err}"
+    );
+    assert_eq!(h::sha256_file(&db).unwrap(), before_sha);
+    let leftovers: Vec<_> = fs::read_dir(db.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "master.db")
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
 #[test]
 fn explicit_flags_keeps_content_and_encryption_and_changes_the_fixture_plan() {
     let (_tmp, db, _) = setup();
@@ -298,6 +416,14 @@ fn cli_identifies_default_and_warns_before_experimental_profiles() {
         assert!(result.status.success(), "{result:?}");
         assert!(String::from_utf8_lossy(&result.stderr).contains("can slow Cloud Library Sync"));
     }
+    // The plain fixture lacks the indexes the targeted profile describes.
+    let result = run(&["--profile", "targeted", "--dry-run"]);
+    assert!(!result.status.success(), "{result:?}");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("five indexes") && stderr.contains("lacks"),
+        "{stderr}"
+    );
     for options in [
         &["--dryrun"][..],
         &["--profile"],

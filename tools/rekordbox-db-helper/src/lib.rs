@@ -418,6 +418,9 @@ impl Checks {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
+    /// Experimental statistics for the five indexes in [`TARGETED_INDEXES`] only, then
+    /// compaction. Every other index keeps SQLite's default estimates.
+    Targeted,
     /// Experimental statistics for flag indexes only, then compaction.
     Flags,
     /// Experimental statistics for every index (`sqlite_stat1` only), then compaction.
@@ -430,12 +433,41 @@ pub enum Profile {
 impl Profile {
     pub fn parse(s: &str) -> Option<Profile> {
         match s {
+            "targeted" => Some(Profile::Targeted),
             "flags" => Some(Profile::Flags),
             "full" => Some(Profile::Full),
             "vacuum" => Some(Profile::VacuumOnly),
             _ => None,
         }
     }
+}
+
+/// The indexes that `--profile targeted` describes. Without statistics, SQLite 3.33 (the
+/// version rekordboxAgent 3.3.0 bundles) joins `contentCue` to `djmdContent` through the
+/// `rb_local_deleted` flag index instead of `UUID`, which walks every active track for every
+/// cue. These rows tell the planner that the flags are unselective and `UUID` is unique.
+pub const TARGETED_INDEXES: [&str; 5] = [
+    "content_cue_rb_local_deleted",
+    "content_file_rb_local_deleted",
+    "content_file_rb_local_deleted_rb_in_progress_rb_local_file_status_rb_process_type_rb_priority",
+    "djmd_content__u_u_i_d",
+    "djmd_content_rb_local_deleted",
+];
+
+/// The targeted indexes this library lacks. `--profile targeted` refuses unless it is empty.
+pub fn missing_targeted_indexes(c: &Connection) -> Result<Vec<&'static str>> {
+    let mut missing = vec![];
+    for idx in TARGETED_INDEXES {
+        let n: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [idx],
+            |r| r.get(0),
+        )?;
+        if n == 0 {
+            missing.push(idx);
+        }
+    }
+    Ok(missing)
 }
 
 fn checkpoint(c: &Connection) -> Result<()> {
@@ -448,10 +480,29 @@ fn checkpoint(c: &Connection) -> Result<()> {
 
 /// Applies `profile` to a working copy opened read-write.
 pub fn apply_profile(c: &Connection, profile: Profile) -> Result<()> {
+    if profile == Profile::Targeted {
+        let missing = missing_targeted_indexes(c)?;
+        if !missing.is_empty() {
+            return fail(format!(
+                "this library lacks {}; the targeted profile was measured on rekordbox 7.3.0's schema. Nothing was changed",
+                missing.join(", ")
+            ));
+        }
+    }
     if profile != Profile::VacuumOnly {
         // stat4 is left out on purpose: rekordbox's own SQLite build may ignore it, and
         // the measurements behind this tool were taken with stat1 alone.
         c.execute_batch("ANALYZE; DROP TABLE IF EXISTS sqlite_stat4;")?;
+        if profile == Profile::Targeted {
+            let list = TARGETED_INDEXES
+                .iter()
+                .map(|i| format!("'{i}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            c.execute_batch(&format!(
+                "DELETE FROM sqlite_stat1 WHERE idx IS NULL OR idx NOT IN ({list});"
+            ))?;
+        }
         if profile == Profile::Flags {
             c.execute_batch(
                 "WITH p AS (SELECT rowid r, CAST(stat AS INTEGER) n, \
