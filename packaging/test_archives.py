@@ -146,7 +146,7 @@ class Archives(unittest.TestCase):
         with self.assertRaises(ValueError):
             db_helper_kit.assemble(self.root / "other", helper, {"x.dll": helper}, self.source, "linux")
         archive = self.root / "kit.zip"
-        db_helper_kit.zip_folder(folder, archive)
+        db_helper_kit.zip_folder(folder, archive, "macos")
         with zipfile.ZipFile(archive) as zipped:
             self.assertEqual({n.split("/")[0] for n in zipped.namelist()}, {db_helper_kit.KIT_DIR})
             modes = {n.split("/", 1)[1]: (i.external_attr >> 16) & 0o777 for i in zipped.infolist() for n in [i.filename] if not n.endswith("/")}

@@ -563,9 +563,26 @@ jobs:
         if: runner.os == 'Linux' || runner.os == 'macOS'
         shell: bash
         run: bash packaging/build_prolink_companion.sh "$RUNNER_TEMP/prolink-companion"
-      - name: Build rekordbox-db-helper for the release archive
+      - name: Build rekordbox-db-helper and its standalone ZIP
         shell: bash
-        run: cargo build --locked --release --manifest-path tools/rekordbox-db-helper/Cargo.toml
+        run: |
+          cargo build --locked --release --manifest-path tools/rekordbox-db-helper/Cargo.toml
+          bin=tools/rekordbox-db-helper/target/release/rekordbox-db-helper
+          out="$RUNNER_TEMP/db-helper-zip"
+          args=(--zip --version "$(cat VERSION)" --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --output "$out")
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            args+=(--binary "$bin.exe" --runtime-dir "$RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$RECORDBOX_VC_CRT")
+          else
+            args+=(--binary "$bin")
+          fi
+          if [ "${{ runner.os }}" = "macOS" ]; then args+=(--macos-ad-hoc-sign); fi
+          python packaging/db_helper_kit.py "${args[@]}"
+          # Run the helper from its extracted ZIP, as a user would.
+          check="$RUNNER_TEMP/db-helper-check"
+          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$out"/rekordbox-db-helper-*.zip "$check"
+          exe="$check/rekordbox-db-helper/rekordbox-db-helper"
+          if [ "${{ runner.os }}" != "Windows" ]; then chmod 755 "$exe"; fi
+          "$exe" help | grep -F -- '--if-needed'
       - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
         run: >-
@@ -947,6 +964,16 @@ jobs:
           "${launcher[0]}" --stems-cpu --stems-device | grep -F 'CPU · selected for this session'
           "${launcher[0]}" --package-check | tee "$RUNNER_TEMP/package-check.log"
           grep -F 'Download: Recordbox' "$RUNNER_TEMP/package-check.log"
+      - name: Add the standalone rekordbox-db-helper ZIP to the release files
+        # After every check that expects one archive in dist. Releases before the helper's
+        # first one keep exactly their published assets.
+        shell: bash
+        run: |
+          if python packaging/db_helper_kit.py --released "$(cat VERSION)"; then
+            cp "$RUNNER_TEMP"/db-helper-zip/rekordbox-db-helper-*.zip "$RUNNER_TEMP"/db-helper-zip/rekordbox-db-helper-*.zip.sha256 dist/
+          else
+            echo "Release $(cat VERSION) predates the standalone helper ZIP; it stays in extras/ only."
+          fi
       - name: Upload archives and checksums
         if: ${{ !cancelled() && hashFiles('dist/*.sha256') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -10,10 +10,36 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
+import subprocess
+import sys
 import zipfile
 
 KIT_DIR = "rekordbox-db-helper"
 TOOL = Path("tools/rekordbox-db-helper")
+# The release targets whose package job builds the helper. Windows on Arm has none yet.
+TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"))
+# Releases before this version were published without helper ZIPs; keep them reproducible.
+FIRST_RELEASE = (0, 11, 4)
+
+
+def released(version: str) -> bool:
+    """Whether release `version` carries standalone rekordbox-db-helper ZIPs."""
+    base = re.split(r"[-+]", version, maxsplit=1)[0]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", base):
+        raise ValueError(f"Not a release version: {version}")
+    return tuple(int(part) for part in base.split(".")) >= FIRST_RELEASE
+
+
+def archive_name(platform: str, architecture: str, version: str | None = None) -> str:
+    return f"{KIT_DIR}-{version}-{platform}-{architecture}.zip" if version else f"{KIT_DIR}-{platform}-{architecture}.zip"
+
+
+def release_assets(version: str):
+    """(platform, architecture, name) of every helper ZIP that release `version` publishes."""
+    if released(version):
+        for platform, architecture in TARGETS:
+            yield platform, architecture, archive_name(platform, architecture, version)
 
 
 def executable_name(platform: str) -> str:
@@ -119,20 +145,28 @@ def assemble(target: Path, binary: Path, libraries: dict[str, Path], source_root
     return names
 
 
-def zip_folder(folder: Path, archive: Path) -> None:
-    """A ZIP whose single top-level folder is `folder`'s name, with POSIX modes kept."""
+def mode_of(name: str, platform: str) -> int:
+    """The POSIX mode a kit file has in every archive, whatever the build OS reports."""
+    return 0o755 if name == executable_name(platform) or name.endswith(".sh") else 0o644
+
+
+def zip_folder(folder: Path, archive: Path, platform: str) -> None:
+    """A reproducible ZIP whose single top-level folder is `folder`'s name, with POSIX modes."""
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as out:
         for path in [folder, *sorted(folder.rglob("*"))]:
             name = path.relative_to(folder.parent).as_posix() + ("/" if path.is_dir() else "")
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.create_system = 3
-            mode = 0o755 if path.is_dir() or (path.stat().st_mode & 0o111) else 0o644
+            mode = 0o755 if path.is_dir() else mode_of(path.name, platform)
             info.external_attr = ((0o040000 if path.is_dir() else 0o100000) | mode) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             out.writestr(info, b"" if path.is_dir() else path.read_bytes())
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--released":
+        # Exit 0 when this release version publishes helper ZIPs, 1 when it does not.
+        return 0 if released(sys.argv[2]) else 1
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--platform", choices=["windows", "macos", "linux"], required=True)
@@ -141,7 +175,9 @@ def main() -> int:
     parser.add_argument("--runtime-dir", type=Path, action="append", default=[],
                         help="Windows: folders holding the DLLs the helper links (OpenSSL, VC++ runtime)")
     parser.add_argument("--output", type=Path, required=True, help="Folder to create the kit in")
-    parser.add_argument("--zip", action="store_true", help="Also write rekordbox-db-helper-PLATFORM-ARCH.zip beside it")
+    parser.add_argument("--zip", action="store_true", help="Also write rekordbox-db-helper[-VERSION]-PLATFORM-ARCH.zip and its .sha256 beside it")
+    parser.add_argument("--version", help="Put this release version in the ZIP name")
+    parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Ad-hoc sign the macOS helper in the folder")
     args = parser.parse_args()
     import build_archive  # Same folder; imported here so build_archive can import this module.
 
@@ -150,10 +186,18 @@ def main() -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     folder = args.output / KIT_DIR
     assemble(folder, args.binary, bundled, args.source_root, args.platform)
+    if args.macos_ad_hoc_sign:
+        if args.platform != "macos":
+            parser.error("--macos-ad-hoc-sign needs --platform macos")
+        exe = str(folder / executable_name("macos"))
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", exe], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", exe], check=True)
     print(folder)
     if args.zip:
-        archive = args.output / f"rekordbox-db-helper-{args.platform}-{args.arch}.zip"
-        zip_folder(folder, archive)
+        archive = args.output / archive_name(args.platform, args.arch, args.version)
+        zip_folder(folder, archive, args.platform)
+        checksum = build_archive.sha256(archive)
+        (args.output / (archive.name + ".sha256")).write_text(f"{checksum}  {archive.name}\n", encoding="utf-8", newline="\n")
         print(archive)
     return 0
 

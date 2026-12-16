@@ -58,7 +58,8 @@ class PinTests(unittest.TestCase):
         self.git("push", "origin", "main", self.tag)
         self.release = {"tag_name":self.tag, "draft":False, "prerelease":False, "published_at":"today",
                         "target_commitish":self.src, "body":f"<!-- recordbox-release-source: {self.src} -->"}
-        subjects = [n for _, _, _, n in pin.release_archives(self.tag[1:])] + ["COMMIT-LOG.txt"]
+        subjects = ([n for _, _, _, n in pin.release_archives(self.tag[1:])]
+                    + [n for *_, n in pin.db_helper_kit.release_assets(self.tag[1:])] + ["COMMIT-LOG.txt"])
         digests = {name: ("b" if "-macos-arm64." in name else "c" if "-macos-x86_64." in name else "a") * 64
                    for name in subjects}
         self.manifest = "".join(f"{digests[name]}  {name}\n" for name in subjects).encode()
@@ -228,6 +229,13 @@ class PinTests(unittest.TestCase):
         self.manifest += b" "
         with self.assertRaisesRegex(pin.PinError, "checksum manifest digest"):
             pin.reconcile("prepare", "main")
+
+    def test_release_without_its_helper_zips_is_never_pinned(self):
+        helper = [a for a in self.release["assets"] if a["name"].startswith("rekordbox-db-helper-")]
+        self.assertEqual(len(helper), 4)
+        with patch.dict(self.release, {"assets": [a for a in self.release["assets"] if a not in helper]}):
+            with self.assertRaisesRegex(pin.PinError, "missing"):
+                pin.reconcile("prepare", "main")
 
     def test_promote_cannot_recreate_a_deleted_default_branch(self):
         candidate = self.staged()

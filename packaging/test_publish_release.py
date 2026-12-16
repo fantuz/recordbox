@@ -345,6 +345,21 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(publisher.ReleaseError, "every expected archive"):
             self.publish()
 
+    def test_helper_zips_are_required_assets_from_their_first_release(self):
+        from unittest.mock import patch
+        import db_helper_kit
+        with patch.object(db_helper_kit, "FIRST_RELEASE", (0, 5, 0)):
+            with self.assertRaisesRegex(publisher.ReleaseError, "every expected archive"):
+                self.publish()
+            assets = self.directory / "assets"
+            for *_, name in db_helper_kit.release_assets("0.5.0"):
+                (assets / name).write_bytes(name.encode())
+            (assets / "SHA256SUMS").write_text("".join(
+                f"{publisher.file_digest(path)}  {path.name}\n" for path in sorted(assets.iterdir()) if path.name != "SHA256SUMS"))
+            self.publish()
+            self.assertEqual(len(self.github.assets), 10)
+        self.assertEqual(self.github.release["draft"], False)
+
     def test_duplicate_checksum_entry_is_rejected(self):
         path = self.directory / "assets" / "SHA256SUMS"
         with path.open("a") as stream:

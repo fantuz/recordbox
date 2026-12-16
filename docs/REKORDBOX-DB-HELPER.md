@@ -16,7 +16,7 @@ From the release after 0.11.3, the Windows x64, macOS and Linux x64 Recordbox ar
 | macOS ZIP | `Recordbox.app/Contents/Resources/extras/rekordbox-db-helper` |
 | Linux x64 archive | `extras/rekordbox-db-helper` |
 
-Copy the folder anywhere; it does not need Recordbox. The [db-helper workflow](../.github/workflows/db-helper.yml) builds the same folder as `rekordbox-db-helper-PLATFORM-ARCH.zip` for every change to the helper, including Apple Silicon and Windows x64 builds from pull requests.
+From 0.11.4 each release also lists the folder on its own, as `rekordbox-db-helper-VERSION-macos-arm64.zip`, `-macos-x86_64.zip`, `-windows-x86_64.zip` and `-linux-x86_64.zip`, covered by the release's `SHA256SUMS`. Copy the folder anywhere; it does not need Recordbox. The [db-helper workflow](../.github/workflows/db-helper.yml) builds the same folder as `rekordbox-db-helper-PLATFORM-ARCH.zip` for every change to the helper, including Apple Silicon and Windows x64 builds from pull requests.
 
 ## What one library contained
 

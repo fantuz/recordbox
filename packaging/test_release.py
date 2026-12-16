@@ -15,6 +15,7 @@ import zlib
 
 import build_cuda12
 import build_archive as package
+import db_helper_kit
 import prepare_release as release
 
 
@@ -616,3 +617,116 @@ class ReleaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DbHelperReleaseTests(ReleaseTests):
+    """The standalone helper ZIPs, with the release threshold moved to the fixture version."""
+
+    def setUp(self):
+        super().setUp()
+        threshold = patch.object(db_helper_kit, "FIRST_RELEASE", (0, 5, 0))
+        threshold.start(); self.addCleanup(threshold.stop)
+        (self.source / "docs/REKORDBOX-DB-HELPER.md").write_text("# helper guide\n")
+        tool = self.source / "tools/rekordbox-db-helper"
+        (tool / "queries").mkdir(parents=True); (tool / "scripts").mkdir()
+        (tool / "queries/rekordbox-like.sql").write_text("-- stand-in\nSELECT 1;\n")
+        (tool / "scripts/schedule-windows.ps1").write_text("param()\n")
+        (tool / "scripts/schedule-macos.sh").write_text("#!/bin/sh\n")
+        self.helpers = {}
+        for platform, architecture, name in db_helper_kit.release_assets("0.5.0"):
+            self.write_helper(platform, architecture, name)
+
+    def write_helper(self, platform, architecture, name, *, change=None):
+        build = self.root / f"helper-{platform}-{architecture}"
+        shutil.rmtree(build, ignore_errors=True); build.mkdir()
+        binary = build / "binary"; binary.write_bytes(executable(platform, architecture))
+        libraries = {}
+        if platform == "windows":
+            dll = build / "libcrypto-3-x64.dll"; dll.write_bytes(b"MZ fixture library"); libraries[dll.name] = dll
+        folder = build / "kit" / db_helper_kit.KIT_DIR
+        db_helper_kit.assemble(folder, binary, libraries, self.source, platform)
+        if change:
+            change(folder)
+        db_helper_kit.zip_folder(folder, self.packages / name, platform)
+        checksum = package.sha256(self.packages / name)
+        (self.packages / (name + ".sha256")).write_text(f"{checksum}  {name}\n")
+        self.helpers[platform, architecture] = name
+
+    # The inherited checks all run again with helper ZIPs present; this one counts assets
+    # without them, and test_release_publishes_and_links_the_four_helper_zips replaces it.
+    test_valid_four_platform_release_has_exact_assets_and_source_marker = None
+
+    def test_release_publishes_and_links_the_four_helper_zips(self):
+        self.stage()
+        assets = self.output / "assets"
+        expected = set(self.names.values()) | set(self.helpers.values()) | {"COMMIT-LOG.txt", "SHA256SUMS"}
+        self.assertEqual({p.name for p in assets.iterdir()}, expected)
+        self.assertEqual(self.helpers[("windows", "x86_64")], "rekordbox-db-helper-0.5.0-windows-x86_64.zip")
+        sums = dict(reversed(line.split("  ")) for line in (assets / "SHA256SUMS").read_text().splitlines())
+        for name in self.helpers.values():
+            self.assertEqual(sums[name], package.sha256(assets / name))
+        body = (self.output / "body.md").read_text()
+        for name in self.helpers.values():
+            self.assertIn(f"[`{name}`](https://github.com/fixture-owner/recordbox/releases/download/v0.5.0/{name})", body)
+        self.assertIn("| Linux x64 (for library copies) |", body)
+        self.assertIn("docs/REKORDBOX-DB-HELPER.md", body)
+
+    def test_missing_or_tampered_helper_zips_never_stage(self):
+        name = self.helpers[("linux", "x86_64")]
+
+        def refused(message):
+            with self.assertRaisesRegex(package.PackageError, message):
+                self.stage()
+            self.assertFalse(self.output.exists())
+
+        (self.packages / name).rename(self.root / name)
+        refused("Missing, duplicate or unexpected package files")
+        (self.root / name).rename(self.packages / name)
+        (self.packages / (name + ".sha256")).write_text("0" * 64 + f"  {name}\n")
+        refused("Helper archive checksum sidecar mismatch")
+        for change, message in (
+                (lambda f: (f / "README.md").write_text("# edited guide\n"), "README.md does not match the source"),
+                (lambda f: (f / "notes.txt").write_text("extra\n"), "Missing or unexpected rekordbox-db-helper files"),
+                (lambda f: (f / "rekordbox-like.sql").unlink(), "Missing or unexpected rekordbox-db-helper files"),
+                (lambda f: (f / "START-HERE.txt").write_text("run anything\n"), "Wrong helper START-HERE.txt"),
+                (lambda f: (f / "rekordbox-db-helper").write_bytes(executable("macos", "arm64")), "Expected a little-endian ELF64"),
+        ):
+            with self.subTest(message=message):
+                self.write_helper("linux", "x86_64", name, change=change)
+                refused(message)
+        self.write_helper("linux", "x86_64", name)
+        windows = self.helpers[("windows", "x86_64")]
+        self.write_helper("windows", "x86_64", windows,
+                          change=lambda f: (f / "rekordbox-db-helper.exe").write_bytes(executable("windows", "arm64")))
+        refused("Wrong PE architecture")
+        self.write_helper("windows", "x86_64", windows, change=lambda f: (f / "evil.dll").write_bytes(b"not a PE"))
+        refused("is not a PE file")
+        self.write_helper("windows", "x86_64", windows)
+        self.stage()
+
+    def test_helper_zip_modes_are_checked(self):
+        name = self.helpers[("macos", "arm64")]
+        path = self.packages / name
+        with zipfile.ZipFile(path) as source:
+            entries = [(copy.copy(m), source.read(m)) for m in source.infolist()]
+        for member, _ in entries:
+            if member.filename.endswith("/rekordbox-db-helper"):
+                member.external_attr = (stat.S_IFREG | 0o644) << 16
+        with zipfile.ZipFile(path, "w") as target:
+            for member, data in entries:
+                target.writestr(member, data)
+        (self.packages / (name + ".sha256")).write_text(f"{package.sha256(path)}  {name}\n")
+        with self.assertRaisesRegex(package.PackageError, "Wrong mode for helper file rekordbox-db-helper"):
+            self.stage()
+
+
+class DbHelperReleaseVersionTests(unittest.TestCase):
+    def test_helper_zips_start_with_0_11_4_and_older_tags_stay_reproducible(self):
+        self.assertFalse(db_helper_kit.released("0.11.3"))
+        self.assertEqual(list(db_helper_kit.release_assets("0.11.3")), [])
+        for version in ("0.11.4", "0.11.4-rc.1", "0.12.0", "1.0.0+build.5"):
+            self.assertTrue(db_helper_kit.released(version), version)
+        self.assertEqual([name for *_, name in db_helper_kit.release_assets("0.12.0")],
+                         [f"rekordbox-db-helper-0.12.0-{p}-{a}.zip" for p, a in release.TARGETS])
+        with self.assertRaises(ValueError):
+            db_helper_kit.released("v0.12")
