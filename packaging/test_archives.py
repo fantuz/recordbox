@@ -67,6 +67,93 @@ class Archives(unittest.TestCase):
                 self.assertEqual(archive.extractfile(member).read(), name.encode())
                 self.assertEqual(files[relative]["mode"], f"{mode:04o}")
 
+    def add_db_helper_sources(self):
+        (self.source / "docs").mkdir(exist_ok=True)
+        (self.source / "docs/REKORDBOX-DB-HELPER.md").write_text("# helper guide\n")
+        tool = self.source / "tools/rekordbox-db-helper"
+        (tool / "queries").mkdir(parents=True); (tool / "scripts").mkdir()
+        (tool / "queries/rekordbox-like.sql").write_text("-- stand-in\nSELECT 1;\n")
+        (tool / "scripts/schedule-windows.ps1").write_text("param()\n")
+        (tool / "scripts/schedule-macos.sh").write_text("#!/bin/sh\n")
+        helper = self.root / "helper-build" / "rekordbox-db-helper"
+        helper.parent.mkdir(); helper.write_bytes(b"helper executable fixture")
+        return helper
+
+    def test_linux_db_helper_kit_is_manifested_without_a_schedule_script(self):
+        helper = self.add_db_helper_sources()
+        result = self.build(platform="linux", architecture="x86_64", db_helper=helper)
+        files = {entry["path"]: entry for entry in result["manifest"]["files"]}
+        expected = {"rekordbox-db-helper": 0o755, "README.md": 0o644, "rekordbox-like.sql": 0o644,
+                    "LICENSE.txt": 0o644, "START-HERE.txt": 0o644}
+        listed = {path.split("/", 2)[2] for path in files if path.startswith("extras/rekordbox-db-helper/")}
+        self.assertEqual(listed, set(expected))
+        with tarfile.open(result["archive"], "r:gz") as archive:
+            for name, mode in expected.items():
+                member = archive.getmember(f"{Path(result['bundle']).name}/extras/rekordbox-db-helper/{name}")
+                self.assertEqual(member.mode, mode, name)
+                self.assertEqual(files[f"extras/rekordbox-db-helper/{name}"]["mode"], f"{mode:04o}")
+            start = archive.extractfile(f"{Path(result['bundle']).name}/extras/rekordbox-db-helper/START-HERE.txt").read().decode()
+            self.assertIn("rekordbox does not run on Linux", start)
+            self.assertEqual(archive.extractfile(f"{Path(result['bundle']).name}/extras/rekordbox-db-helper/rekordbox-db-helper").read(),
+                             b"helper executable fixture")
+
+    def test_windows_db_helper_kit_carries_its_own_libraries_and_script(self):
+        helper = self.add_db_helper_sources().rename(self.root / "helper-build/rekordbox-db-helper.exe")
+        runtime = self.root / "runtime"; runtime.mkdir()
+        (runtime / "libcrypto-3-x64.dll").write_bytes(b"crypto")
+        (runtime / "unused.dll").write_bytes(b"unused")
+
+        def inspector(path, _platform, arch="x86_64"):
+            if path.name == "rekordbox-db-helper.exe":
+                return package.BinaryInfo(arch, {"libcrypto-3-x64.dll": None, "kernel32.dll": None})
+            return package.BinaryInfo("x86_64")
+        result = self.build(platform="windows", architecture="x86_64", db_helper=helper, runtime_dirs=[runtime], inspector=inspector)
+        files = {entry["path"]: entry["mode"] for entry in result["manifest"]["files"]}
+        folder = "extras/rekordbox-db-helper/"
+        self.assertEqual({p[len(folder):] for p in files if p.startswith(folder)},
+                         {"rekordbox-db-helper.exe", "libcrypto-3-x64.dll", "README.md", "rekordbox-like.sql",
+                          "LICENSE.txt", "START-HERE.txt", "schedule-windows.ps1"})
+        self.assertEqual(files[folder + "rekordbox-db-helper.exe"], "0755")
+        self.assertNotIn("unused.dll", {Path(p).name for p in files})
+        with zipfile.ZipFile(result["archive"]) as archive:
+            start = next(n for n in archive.namelist() if n.endswith(folder + "START-HERE.txt"))
+            self.assertIn("schedule-windows.ps1 -Install", archive.read(start).decode())
+
+        shutil.rmtree(self.output)
+        with self.assertRaisesRegex(package.PackageError, "Architecture mismatch"):
+            self.build(platform="windows", architecture="x86_64", db_helper=helper, runtime_dirs=[runtime],
+                       inspector=lambda path, platform: inspector(path, platform, "arm64"))
+        (runtime / "libcrypto-3-x64.dll").unlink()
+        with self.assertRaisesRegex(package.PackageError, "Unresolved/non-system dependency"):
+            self.build(platform="windows", architecture="x86_64", db_helper=helper, runtime_dirs=[runtime], inspector=inspector)
+
+    def test_db_helper_kit_refuses_unsigned_macos_and_missing_sources(self):
+        helper = self.add_db_helper_sources()
+        with self.assertRaisesRegex(package.PackageError, "requires ad-hoc signing"):
+            self.build(platform="macos", architecture="arm64", db_helper=helper)
+        (self.source / "docs/REKORDBOX-DB-HELPER.md").unlink()
+        with self.assertRaisesRegex(package.PackageError, "Missing helper kit source"):
+            self.build(platform="linux", architecture="x86_64", db_helper=helper)
+
+    def test_db_helper_standalone_zip_keeps_one_folder_and_modes(self):
+        import db_helper_kit
+        helper = self.add_db_helper_sources()
+        folder = self.root / "kit" / db_helper_kit.KIT_DIR
+        names = db_helper_kit.assemble(folder, helper, {}, self.source, "macos")
+        self.assertIn("schedule-macos.sh", names)
+        with self.assertRaises(ValueError):
+            db_helper_kit.assemble(folder, helper, {}, self.source, "macos")
+        with self.assertRaises(ValueError):
+            db_helper_kit.assemble(self.root / "other", helper, {"x.dll": helper}, self.source, "linux")
+        archive = self.root / "kit.zip"
+        db_helper_kit.zip_folder(folder, archive)
+        with zipfile.ZipFile(archive) as zipped:
+            self.assertEqual({n.split("/")[0] for n in zipped.namelist()}, {db_helper_kit.KIT_DIR})
+            modes = {n.split("/", 1)[1]: (i.external_attr >> 16) & 0o777 for i in zipped.infolist() for n in [i.filename] if not n.endswith("/")}
+        self.assertEqual(modes["rekordbox-db-helper"], 0o755)
+        self.assertEqual(modes["schedule-macos.sh"], 0o755)
+        self.assertEqual(modes["README.md"], 0o644)
+
     def test_prolink_companion_rejects_missing_source_and_unexpected_or_linked_files(self):
         companion = self.root / "prolink-build"
         companion.mkdir()

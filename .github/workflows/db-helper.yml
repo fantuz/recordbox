@@ -10,6 +10,10 @@ on:
     paths:
       - tools/rekordbox-db-helper/**
       - .github/workflows/db-helper.yml
+      - packaging/db_helper_kit.py
+      - docs/REKORDBOX-DB-HELPER.md
+      - packaging/db_helper_kit.py
+      - docs/REKORDBOX-DB-HELPER.md
   workflow_dispatch:
 
 permissions:
@@ -84,6 +88,11 @@ jobs:
           $crt = "$vs/VC/Redist/MSVC/$redist/x64/Microsoft.VC143.CRT"
           if (-not (Test-Path $crt)) { throw "Missing official VC runtime: $crt" }
           "RECORDBOX_VC_CRT=$crt" >> $env:GITHUB_ENV
+          # The kit packager reads the helper's DLL imports with dumpbin.
+          $tools = (Get-Content "$vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt").Trim()
+          $toolsBin = "$vs/VC/Tools/MSVC/$tools/bin/Hostx64/x64"
+          if (-not (Test-Path "$toolsBin/dumpbin.exe")) { throw 'dumpbin is missing' }
+          "$toolsBin" >> $env:GITHUB_PATH
       - name: Test
         run: cargo test --locked --release --manifest-path "${{ env.MANIFEST }}"
         shell: bash
@@ -93,23 +102,55 @@ jobs:
       - name: Build
         run: cargo build --locked --release --manifest-path "${{ env.MANIFEST }}"
         shell: bash
-      - name: Package
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Package the self-contained folder
         shell: bash
         run: |
-          out="rekordbox-db-helper-${{ matrix.platform }}-${{ matrix.arch }}"
-          mkdir -p "dist/$out"
           bin=tools/rekordbox-db-helper/target/release/rekordbox-db-helper
-          cp tools/rekordbox-db-helper/queries/rekordbox-like.sql docs/REKORDBOX-DB-HELPER.md "dist/$out/"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cp "$bin.exe" "dist/$out/"
-            cp "$RECORDBOX_VCPKG"/installed/x64-windows/bin/libcrypto-*.dll "dist/$out/"
-            cp "$RECORDBOX_VC_CRT"/*.dll "dist/$out/"
+            python packaging/db_helper_kit.py --zip --binary "$bin.exe" --platform windows --arch "${{ matrix.arch }}" \
+              --runtime-dir "$RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$RECORDBOX_VC_CRT" --output dist
           else
-            cp "$bin" "dist/$out/"
+            python packaging/db_helper_kit.py --zip --binary "$bin" --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}" --output dist
           fi
-          "dist/$out/rekordbox-db-helper" help > /dev/null
+          dist/rekordbox-db-helper/rekordbox-db-helper help > /dev/null
+      - name: Check the macOS schedule script
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          sh -n dist/rekordbox-db-helper/schedule-macos.sh
+          dist/rekordbox-db-helper/schedule-macos.sh help | grep -q 'install'
+          if dist/rekordbox-db-helper/schedule-macos.sh install --keep-backups 0; then exit 1; fi
+          dist/rekordbox-db-helper/schedule-macos.sh status | grep -q 'not installed'
+      - name: Install, run, show and remove the Windows scheduled check
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = Resolve-Path 'dist/rekordbox-db-helper/schedule-windows.ps1'
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$script", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { throw "schedule-windows.ps1 does not parse: $errors" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File $script -Install -NoLogonRun -KeepBackups 2 -Day Monday -At 03:00
+          if ($LASTEXITCODE) { throw 'Install failed' }
+          $task = Get-ScheduledTask -TaskName 'rekordbox statistics check'
+          if ($task.Actions[0].Arguments -notmatch '-RunNow -KeepBackups 2') { throw "Unexpected action: $($task.Actions[0].Arguments)" }
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\rekordbox-db-helper\rekordbox-db-helper.exe'
+          if (-not (Test-Path $installed)) { throw 'The helper was not installed' }
+          # No rekordbox library on the runner: the run must fail cleanly and be logged.
+          powershell -NoProfile -ExecutionPolicy Bypass -File $script -RunNow -Library "$env:RUNNER_TEMP\missing\master.db"
+          if ($LASTEXITCODE -eq 0) { throw 'A run without a library should fail' }
+          $log = Join-Path $env:LOCALAPPDATA 'Programs\rekordbox-db-helper\schedule.log'
+          if (-not (Select-String -Path $log -Pattern 'run: exit' -Quiet)) { throw 'The run was not logged' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File $script -Status | Out-String | Write-Host
+          powershell -NoProfile -ExecutionPolicy Bypass -File $script -Uninstall
+          if (Get-ScheduledTask -TaskName 'rekordbox statistics check' -ErrorAction SilentlyContinue) { throw 'The task is still registered' }
+          if (Test-Path (Split-Path $installed)) { throw 'The installed copy is still there' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rekordbox-db-helper-${{ matrix.platform }}-${{ matrix.arch }}
-          path: dist/
+          # The ZIP keeps the executable bits that an artifact download would drop.
+          path: dist/rekordbox-db-helper-${{ matrix.platform }}-${{ matrix.arch }}.zip
           if-no-files-found: error

@@ -687,6 +687,58 @@ pub fn unused_name(dir: &Path, base: &str) -> PathBuf {
     p
 }
 
+/// The sort key of a backup that `optimize` made in `dir`: its UTC stamp and `-N` suffix.
+/// Any other file, including backups the person renamed or made by hand, gives `None`.
+fn optimize_backup_key(name: &str) -> Option<(String, u32)> {
+    let rest = name.strip_prefix("master.db.before-optimize-")?;
+    let (stamp, n) = match rest.get(15..) {
+        Some("") => (rest, 1),
+        Some(tail) => (
+            &rest[..15],
+            tail.strip_prefix('-')?
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n >= 2)?,
+        ),
+        None => return None,
+    };
+    let b = stamp.as_bytes();
+    let shape = b.len() == 15
+        && b[8] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 8 || c.is_ascii_digit());
+    shape.then(|| (stamp.to_string(), n))
+}
+
+/// Deletes the oldest backups that `optimize` left beside `live`, keeping the newest `keep`
+/// (at least one). Only files named exactly as `optimize` names them are considered.
+/// Returns the deleted paths.
+pub fn prune_optimize_backups(live: &Path, keep: usize) -> Result<Vec<PathBuf>> {
+    if keep == 0 {
+        return fail("keep at least one backup");
+    }
+    let dir = live.parent().ok_or("master.db has no parent folder")?;
+    let mut backups = vec![];
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(key) = optimize_backup_key(&name) {
+            if entry.file_type()?.is_file() {
+                backups.push((key, entry.path()));
+            }
+        }
+    }
+    backups.sort();
+    let excess = backups.len().saturating_sub(keep);
+    let mut removed = vec![];
+    for (_, path) in backups.into_iter().take(excess) {
+        fs::remove_file(&path)?;
+        removed.push(path);
+    }
+    Ok(removed)
+}
+
 /// A UTC timestamp `YYYYMMDD-HHMMSS` for backup names.
 pub fn stamp() -> String {
     let secs = SystemTime::now()

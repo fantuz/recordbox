@@ -563,6 +563,9 @@ jobs:
         if: runner.os == 'Linux' || runner.os == 'macOS'
         shell: bash
         run: bash packaging/build_prolink_companion.sh "$RUNNER_TEMP/prolink-companion"
+      - name: Build rekordbox-db-helper for the release archive
+        shell: bash
+        run: cargo build --locked --release --manifest-path tools/rekordbox-db-helper/Cargo.toml
       - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
         run: >-
@@ -570,12 +573,14 @@ jobs:
           --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }}
           --macos-ad-hoc-sign --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist
           --prolink-companion "${{ runner.temp }}/prolink-companion"
+          --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" --vulkan
           --platform linux --arch x86_64 --source-commit ${{ github.sha }} --output dist
           --prolink-companion "${{ runner.temp }}/prolink-companion"
+          --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper
           --runtime-notice /usr/share/doc/libssl3/copyright
           --runtime-notice /usr/share/doc/libasound2/copyright
       - name: Build and test both Windows prolink companions
@@ -595,7 +600,7 @@ jobs:
           foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
             $options += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
           }
-          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP" --winml-runtime "$runtime" --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --prolink-companion "$env:RUNNER_TEMP/prolink-companion" --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
+          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP" --winml-runtime "$runtime" --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --prolink-companion "$env:RUNNER_TEMP/prolink-companion" --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper.exe --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Prepare software OpenGL for the Windows CI display
         if: runner.os == 'Windows'

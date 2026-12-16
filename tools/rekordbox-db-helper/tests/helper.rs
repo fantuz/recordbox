@@ -282,6 +282,101 @@ fn cli_if_needed_changes_nothing_once_the_targeted_rows_are_in_place() {
 }
 
 #[test]
+fn pruning_keeps_the_newest_optimize_backups_and_nothing_else() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live = tmp.path().join("master.db");
+    fs::write(&live, b"library").unwrap();
+    let names = [
+        "master.db.before-optimize-20261210-120000",
+        "master.db.before-optimize-20261216-040440",
+        "master.db.before-optimize-20261216-040440-2",
+        "master.db.before-optimize-20261216-090000",
+        // Not made by optimize, or renamed: never touched.
+        "master.db.before-ab-B-compact-20261216-040440",
+        "master.db.before-optimize-20261216-0404",
+        "master.db.before-optimize-20261201-000000-keep",
+        "master.db.before-optimize-20261201-000000-1",
+        "other.db.before-optimize-20261201-000000",
+    ];
+    for n in names {
+        fs::write(tmp.path().join(n), b"x").unwrap();
+    }
+    fs::create_dir(tmp.path().join("master.db.before-optimize-20261101-000000")).unwrap();
+
+    assert!(h::prune_optimize_backups(&live, 0).is_err());
+    let mut removed: Vec<String> = h::prune_optimize_backups(&live, 2)
+        .unwrap()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    removed.sort();
+    assert_eq!(
+        removed,
+        [
+            "master.db.before-optimize-20261210-120000",
+            "master.db.before-optimize-20261216-040440",
+        ]
+    );
+    for kept in [
+        "master.db",
+        "master.db.before-optimize-20261216-040440-2",
+        "master.db.before-optimize-20261216-090000",
+        "master.db.before-ab-B-compact-20261216-040440",
+        "master.db.before-optimize-20261216-0404",
+        "master.db.before-optimize-20261201-000000-keep",
+        "master.db.before-optimize-20261201-000000-1",
+        "other.db.before-optimize-20261201-000000",
+        "master.db.before-optimize-20261101-000000",
+    ] {
+        assert!(tmp.path().join(kept).exists(), "{kept}");
+    }
+    assert!(h::prune_optimize_backups(&live, 2).unwrap().is_empty());
+}
+
+#[test]
+fn cli_keep_backups_prunes_only_after_a_replacement() {
+    let _guard = CLI.lock().unwrap();
+    let (_tmp, db, _) = setup();
+    let dir = db.parent().unwrap().to_path_buf();
+    for n in [
+        "master.db.before-optimize-20250101-000000",
+        "master.db.before-optimize-20250102-000000",
+    ] {
+        fs::write(dir.join(n), b"old").unwrap();
+    }
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rekordbox-db-helper"))
+            .arg("optimize")
+            .arg(&db)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let backups = || {
+        let mut v: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("master.db.before-optimize-"))
+            .collect();
+        v.sort();
+        v
+    };
+    for bad in ["0", "-1", "two"] {
+        assert!(!run(&["--keep-backups", bad]).status.success(), "{bad}");
+    }
+    let dry = run(&["--dry-run", "--keep-backups", "1"]);
+    assert!(dry.status.success(), "{dry:?}");
+    assert_eq!(backups().len(), 2);
+
+    let real = run(&["--keep-backups", "2"]);
+    assert!(real.status.success(), "{real:?}");
+    let left = backups();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(left[0], "master.db.before-optimize-20250102-000000");
+    assert!(String::from_utf8_lossy(&real.stdout).contains("removed old backup"));
+}
+
+#[test]
 fn targeted_refuses_a_library_without_the_measured_indexes() {
     let (_tmp, db, _) = setup();
     let before_sha = h::sha256_file(&db).unwrap();

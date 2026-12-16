@@ -4,7 +4,19 @@
 
 **Check the version before running `optimize`.** The standalone helper built from the 0.11.0 source defaulted to `flags`, which slowed Cloud Library Sync in a real application test. Even its `vacuum` profile removed existing statistics. Use the read-only checks on that version. In the updated helper, `help` says the default preserves planner statistics. Compaction will preserve statistics left by an earlier experiment too. It cannot undo that experiment.
 
-Sources are in [`tools/rekordbox-db-helper`](../tools/rekordbox-db-helper). The [db-helper workflow](../.github/workflows/db-helper.yml) tests it and builds downloads for Windows, macOS and Linux. Background and measurements are in #197 and #198.
+Sources are in [`tools/rekordbox-db-helper`](../tools/rekordbox-db-helper). Background and measurements are in #197 and #198.
+
+## Where to get it
+
+From the release after 0.11.3, the Windows x64, macOS and Linux x64 Recordbox archives carry a self-contained `rekordbox-db-helper` folder: the helper, the libraries it needs on Windows, this guide, `START-HERE.txt`, the stand-in queries and, on Windows and macOS, the script that schedules the targeted-statistics check.
+
+| Archive | Folder |
+| --- | --- |
+| Windows x64 ZIP | `extras\rekordbox-db-helper` |
+| macOS ZIP | `Recordbox.app/Contents/Resources/extras/rekordbox-db-helper` |
+| Linux x64 archive | `extras/rekordbox-db-helper` |
+
+Copy the folder anywhere; it does not need Recordbox. The [db-helper workflow](../.github/workflows/db-helper.yml) builds the same folder as `rekordbox-db-helper-PLATFORM-ARCH.zip` for every change to the helper, including Apple Silicon and Windows x64 builds from pull requests.
 
 ## What one library contained
 
@@ -47,58 +59,40 @@ The `targeted` rows stay in the library through normal rekordbox sessions, so th
 `optimize --profile targeted --if-needed` checks a private snapshot first. When the five rows are in place it prints `already in place`, makes no backup and exits successfully; otherwise it optimizes as usual. That makes it safe to run on a schedule:
 
 - **rekordbox open:** the check still works. If the rows are missing, the helper refuses to change the library and exits with an error; the next run tries again.
-- **Backups:** one `master.db.before-optimize-<UTC time>` backup is written only when the rows were actually re-applied. Delete old backups yourself once rekordbox has run well with the new file.
+- **Backups:** one `master.db.before-optimize-<UTC time>` backup is written only when the rows were actually re-applied. `--keep-backups N` then deletes all but the newest N backups that `optimize` made; files with any other name, including renamed backups, are never touched.
 - **Other profiles:** `--if-needed` works with `--profile targeted` only.
 
-Run it as the user who owns the library, not as an administrator or root, so that `MASTER_DB` resolves to that user's library. A weekly run, plus one at logon, is enough.
+Run it as the user who owns the library, not as an administrator or root, so that `MASTER_DB` resolves to that user's library. A weekly run, plus one at logon, is enough. The scripts below set that up.
 
-### Windows: Task Scheduler
+### Windows: `schedule-windows.ps1`
 
-In PowerShell, as yourself (adjust `$exe` to where you unpacked the helper):
+From the extracted `rekordbox-db-helper` folder, as yourself (no administrator rights needed):
 
 ```powershell
-$exe = "C:\Tools\rekordbox-db-helper\rekordbox-db-helper.exe"
-$log = "$env:LOCALAPPDATA\rekordbox-db-helper.log"
-$action = New-ScheduledTaskAction -Execute "cmd.exe" `
-  -Argument "/s /c `"`"$exe`" optimize --profile targeted --if-needed >> `"$log`" 2>&1`""
-$triggers = @(
-  New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 9am
-  New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-)
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
-Register-ScheduledTask -TaskName "rekordbox statistics check" -Action $action -Trigger $triggers -Settings $settings
+powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Install
 ```
 
-Check it with `Start-ScheduledTask "rekordbox statistics check"` and read the log. Remove it with `Unregister-ScheduledTask "rekordbox statistics check"`.
+`-Install` copies the folder to `%LOCALAPPDATA%\Programs\rekordbox-db-helper` and registers the task `rekordbox statistics check` for your account. It runs weekly (Sunday 09:00) and 2 minutes after logon, and keeps the newest 3 backups. Change those with `-Day Friday -At 18:30`, `-KeepBackups 2` or `-NoLogonRun`, and give `-Library "D:\path\master.db"` for a library outside the usual folder. Each run is added to `schedule.log` in the install folder.
 
-### macOS: launchd
+`-Status` shows the task's last and next run, the helper's `status` and the end of the log. `-RunNow` runs the check once. `-Uninstall` removes the task and the installed copy and leaves library backups alone.
 
-Save as `~/Library/LaunchAgents/org.recordbox.rekordbox-db-helper.plist`, replacing `USER` and the helper's path (launchd does not expand `~`):
+### macOS: `schedule-macos.sh`
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>org.recordbox.rekordbox-db-helper</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Users/USER/bin/rekordbox-db-helper</string>
-    <string>optimize</string>
-    <string>--profile</string>
-    <string>targeted</string>
-    <string>--if-needed</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>StartCalendarInterval</key>
-  <dict><key>Weekday</key><integer>0</integer><key>Hour</key><integer>9</integer></dict>
-  <key>StandardOutPath</key><string>/Users/USER/Library/Logs/rekordbox-db-helper.log</string>
-  <key>StandardErrorPath</key><string>/Users/USER/Library/Logs/rekordbox-db-helper.log</string>
-</dict>
-</plist>
+From the extracted folder (or from `Recordbox.app/Contents/Resources/extras/rekordbox-db-helper`):
+
+```sh
+./schedule-macos.sh install
 ```
 
-Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.recordbox.rekordbox-db-helper.plist`, run it once with `launchctl kickstart gui/$(id -u)/org.recordbox.rekordbox-db-helper`, and remove it with `launchctl bootout gui/$(id -u)/org.recordbox.rekordbox-db-helper`.
+`install` copies the helper to `~/Library/Application Support/rekordbox-db-helper`, removes the download quarantine from that copy and loads the launchd agent `org.recordbox.rekordbox-db-helper` for your account. It runs at login and weekly (Sunday 09:00), keeps the newest 3 backups and logs to `~/Library/Logs/rekordbox-db-helper.log`. Options: `--weekday 0-6` (0 is Sunday), `--hour 0-23`, `--keep-backups N`, `--library PATH`. `status`, `run` and `uninstall` work like their Windows counterparts.
+
+### Without the scripts
+
+Any scheduler can run the same command as the person who owns the library:
+
+```
+rekordbox-db-helper optimize --profile targeted --if-needed --keep-backups 3
+```
 
 ## Measured effect
 
@@ -166,7 +160,8 @@ The stand-in queries did not predict the slowdown in the real application. The `
 ```
 rekordbox-db-helper status    [MASTER_DB]
 rekordbox-db-helper check     [MASTER_DB] [--full]
-rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run] [--if-needed]
+rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run]
+                              [--if-needed] [--keep-backups N]
 rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
 rekordbox-db-helper bench     --queries FILE [--reps N] DB...
 rekordbox-db-helper plans     --queries FILE DB

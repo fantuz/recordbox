@@ -11,7 +11,7 @@ USAGE:
   rekordbox-db-helper status    [MASTER_DB]
   rekordbox-db-helper check     [MASTER_DB] [--full]
   rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run]
-                                [--if-needed]
+                                [--if-needed] [--keep-backups N]
   rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
   rekordbox-db-helper bench     --queries FILE [--reps N] DB...
   rekordbox-db-helper plans     --queries FILE DB
@@ -23,7 +23,8 @@ status, check, locations, bench, plans and pagemap never write to the library.
 optimize and restore refuse while rekordbox, rekordboxAgent or recordbox are running.
 The default vacuum profile preserves planner statistics. Experimental --profile targeted
 writes statistics for five indexes only; with --if-needed it changes nothing when those
-rows are already in place, so it can run on a schedule. Experimental --profile flags and
+rows are already in place, so it can run on a schedule. --keep-backups N deletes all but
+the newest N backups that optimize made. Experimental --profile flags and
 --profile full replace more statistics and slowed Cloud Library Sync and startup in a
 measured test.
 ";
@@ -43,12 +44,22 @@ impl Args {
             if let Some(name) = a.strip_prefix("--") {
                 let takes_value = matches!(
                     name,
-                    "profile" | "from" | "queries" | "reps" | "trace" | "remap" | "out"
+                    "profile"
+                        | "from"
+                        | "queries"
+                        | "reps"
+                        | "trace"
+                        | "remap"
+                        | "out"
+                        | "keep-backups"
                 );
                 let valid = matches!(
                     (cmd, name),
                     ("check", "full")
-                        | ("optimize", "dry-run" | "profile" | "if-needed")
+                        | (
+                            "optimize",
+                            "dry-run" | "profile" | "if-needed" | "keep-backups"
+                        )
                         | ("restore", "from")
                         | ("bench" | "plans", "queries")
                         | ("bench", "reps")
@@ -221,6 +232,15 @@ fn run(raw: Vec<String>) -> h::Result<()> {
                 }
                 None => h::Profile::default(),
             };
+            let keep_backups = match a.value("keep-backups") {
+                Some(n) => Some(
+                    n.parse::<usize>()
+                        .ok()
+                        .filter(|n| *n >= 1)
+                        .ok_or("--keep-backups needs a whole number of at least 1")?,
+                ),
+                None => None,
+            };
             let db = a.master_db()?;
             if a.has("if-needed") {
                 if profile != h::Profile::Targeted {
@@ -274,6 +294,11 @@ fn run(raw: Vec<String>) -> h::Result<()> {
                         db.display(),
                         b.display()
                     );
+                    if let Some(keep) = keep_backups {
+                        for old in h::prune_optimize_backups(&db, keep)? {
+                            println!("removed old backup  {}", old.display());
+                        }
+                    }
                 }
                 _ => println!("\nDry run: verified, nothing was replaced."),
             }
