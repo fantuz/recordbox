@@ -18,9 +18,9 @@ Sources are in [`tools/rekordbox-db-helper`](../tools/rekordbox-db-helper). The 
 
 The default `vacuum` profile runs `VACUUM` and checkpoints the working copy. It preserves existing planner statistics and leaves them absent when they were absent. Try `rekordbox-db-helper optimize "/path/to/master.db" --dry-run` to see how much space compaction could recover. A smaller file does not guarantee faster startup or sync.
 
-Three experimental profiles require an explicit option and print a warning. Test them only on disposable copies. All three run `ANALYZE`, drop `sqlite_stat4` histograms and compact the file. They replace existing statistics and can change query plans for every program that reads the database.
+Three experimental profiles require an explicit option and print a warning. Test `flags` and `full` only on disposable copies. `targeted` was measured on a live rekordbox 7.3.0 library (see [Measured in rekordbox 7.3.0](#measured-in-rekordbox-730)); keep its backup all the same. All three run `ANALYZE`, drop `sqlite_stat4` histograms and compact the file. They replace existing statistics and can change query plans for every program that reads the database.
 
-- `--profile targeted` keeps `sqlite_stat1` rows for five indexes only: `content_cue_rb_local_deleted`, `content_file_rb_local_deleted`, the composite `contentFile` flag index, `djmd_content__u_u_i_d` and `djmd_content_rb_local_deleted`. The flag rows record about 100 rows per value rather than the half of the table that `ANALYZE` measures, so the flags rank just behind any index without statistics (SQLite assumes 10). It refuses a library that lacks any of the five. Every other index keeps SQLite's default estimates.
+- `--profile targeted` keeps `sqlite_stat1` rows for five indexes only: `content_cue_rb_local_deleted`, `content_file_rb_local_deleted`, the composite `contentFile` flag index, `djmd_content__u_u_i_d` and `djmd_content_rb_local_deleted`. The flag rows record about 100 rows per value rather than the half of the table that `ANALYZE` measures, so the flags rank just behind any index without statistics (SQLite assumes 10). It refuses a library that lacks any of the five. Every other index keeps SQLite's default estimates. Add `--if-needed` to change nothing when the five rows are already in place; see [Keeping the targeted rows](#keeping-the-targeted-rows).
 - `--profile flags` keeps `sqlite_stat1` estimates for low-selectivity indexes with roughly 20 or fewer distinct values in the leading column.
 - `--profile full` retains all `sqlite_stat1` estimates.
 
@@ -40,6 +40,66 @@ The helper checks the working copy before replacing the live file.
 
 To undo, close rekordbox, preserve a copy of your current library and run `rekordbox-db-helper restore "/path/to/master.db" --from "/path/to/backup"`. The helper checks the staged backup for the rekordbox track table, database integrity and encryption integrity. It refuses if either file has a WAL, SHM or journal sidecar or changes during staging. Check that you chose the right library. Restoring loses any edits made after the backup.
 
+## Keeping the targeted rows
+
+The `targeted` rows stay in the library through normal rekordbox sessions, so they need applying once per computer. They are replaced if something runs `ANALYZE` on the library, if the helper's `flags` or `full` profile runs, or possibly when a rekordbox update rewrites the file. `status` shows a `targeted rows` line that says `in place` or `not in place`.
+
+`optimize --profile targeted --if-needed` checks a private snapshot first. When the five rows are in place it prints `already in place`, makes no backup and exits successfully; otherwise it optimizes as usual. That makes it safe to run on a schedule:
+
+- **rekordbox open:** the check still works. If the rows are missing, the helper refuses to change the library and exits with an error; the next run tries again.
+- **Backups:** one `master.db.before-optimize-<UTC time>` backup is written only when the rows were actually re-applied. Delete old backups yourself once rekordbox has run well with the new file.
+- **Other profiles:** `--if-needed` works with `--profile targeted` only.
+
+Run it as the user who owns the library, not as an administrator or root, so that `MASTER_DB` resolves to that user's library. A weekly run, plus one at logon, is enough.
+
+### Windows: Task Scheduler
+
+In PowerShell, as yourself (adjust `$exe` to where you unpacked the helper):
+
+```powershell
+$exe = "C:\Tools\rekordbox-db-helper\rekordbox-db-helper.exe"
+$log = "$env:LOCALAPPDATA\rekordbox-db-helper.log"
+$action = New-ScheduledTaskAction -Execute "cmd.exe" `
+  -Argument "/s /c `"`"$exe`" optimize --profile targeted --if-needed >> `"$log`" 2>&1`""
+$triggers = @(
+  New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 9am
+  New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+)
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+Register-ScheduledTask -TaskName "rekordbox statistics check" -Action $action -Trigger $triggers -Settings $settings
+```
+
+Check it with `Start-ScheduledTask "rekordbox statistics check"` and read the log. Remove it with `Unregister-ScheduledTask "rekordbox statistics check"`.
+
+### macOS: launchd
+
+Save as `~/Library/LaunchAgents/org.recordbox.rekordbox-db-helper.plist`, replacing `USER` and the helper's path (launchd does not expand `~`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.recordbox.rekordbox-db-helper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USER/bin/rekordbox-db-helper</string>
+    <string>optimize</string>
+    <string>--profile</string>
+    <string>targeted</string>
+    <string>--if-needed</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartCalendarInterval</key>
+  <dict><key>Weekday</key><integer>0</integer><key>Hour</key><integer>9</integer></dict>
+  <key>StandardOutPath</key><string>/Users/USER/Library/Logs/rekordbox-db-helper.log</string>
+  <key>StandardErrorPath</key><string>/Users/USER/Library/Logs/rekordbox-db-helper.log</string>
+</dict>
+</plist>
+```
+
+Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.recordbox.rekordbox-db-helper.plist`, run it once with `launchctl kickstart gui/$(id -u)/org.recordbox.rekordbox-db-helper`, and remove it with `launchctl bootout gui/$(id -u)/org.recordbox.rekordbox-db-helper`.
+
 ## Measured effect
 
 ### Cloud Library Sync in rekordbox 7.3.0
@@ -52,7 +112,7 @@ The [real application comparison](https://github.com/fantuz/recordbox/issues/197
 | Duration per sync pass | 1.6–1.9 s | 4.4–4.7 s |
 | Pages read by rekordbox at startup | 37,490 | 47,772 |
 
-These results contradict the early impression of faster operation. The [follow-up investigation](https://github.com/fantuz/recordbox/issues/217) still needs the same measurements with the new compaction-only default.
+These results contradict the early impression of faster operation. The [follow-up investigation](https://github.com/fantuz/recordbox/issues/217) measured the compaction-only default and the `targeted` profile on 16 December 2026; see [Measured in rekordbox 7.3.0](#measured-in-rekordbox-730).
 
 ### rekordboxAgent's own queries on SQLite 3.33
 
@@ -79,6 +139,9 @@ One Windows library with Cloud Library Sync on, idle for 5 minutes after start, 
 | Original | 1,542 MB | 155.7 MB |
 | Compacted (default profile) | 1,523 MB | 144.3 MB |
 | Compacted plus the five rows as `ANALYZE` writes them | 22 MB | 148.2 MB |
+| Compacted plus the `targeted` rows | 22 MB | 148.3 MB |
+
+The agent's CPU time over the 5 minutes fell from 19.0 s (compacted) to 11.5 s with the `targeted` rows. Rekordbox kept the rows through a full session and closed the library cleanly.
 
 A Windows Performance Recorder trace mapped with `pagemap` showed where the agent's reads went. Without the rows it read one pass of about 34,950 pages every 30 seconds, almost all `contentFile` through `content_file_rb_local_deleted`. With the rows it read 171 pages, all in its first 40 seconds.
 
@@ -103,7 +166,7 @@ The stand-in queries did not predict the slowdown in the real application. The `
 ```
 rekordbox-db-helper status    [MASTER_DB]
 rekordbox-db-helper check     [MASTER_DB] [--full]
-rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run]
+rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run] [--if-needed]
 rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
 rekordbox-db-helper bench     --queries FILE [--reps N] DB...
 rekordbox-db-helper plans     --queries FILE DB
@@ -120,7 +183,8 @@ rekordbox-db-helper locations [MASTER_DB] [--remap FROM=TO]... [--out FILE.csv]
   - tables and indexes;
   - free pages and journal mode;
   - encryption settings;
-  - whether statistics exist, and how many flag indexes they describe.
+  - whether statistics exist, and how many flag indexes they describe;
+  - whether the `targeted` rows are in place.
 - **`check`:** runs `quick_check`. Add `--full` for `integrity_check` plus `cipher_integrity_check`.
 - **`bench` / `plans`:** time or explain a file of `-- name` + SQL statements on one or more copies.
 - **`locations`** reports every active collection entry without relocating files or changing the library. `--out FILE.csv` creates a new report and refuses to overwrite an existing file. Repeated `--remap FROM=TO` options match whole directory prefixes in order, ignoring ASCII case and normalizing slashes. The first existing file wins. The report checks paths only and does not verify audio identity.

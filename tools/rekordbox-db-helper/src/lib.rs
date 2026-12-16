@@ -471,6 +471,67 @@ pub fn missing_targeted_indexes(c: &Connection) -> Result<Vec<&'static str>> {
     Ok(missing)
 }
 
+/// Whether the library already holds exactly what `--profile targeted` writes: one
+/// `sqlite_stat1` row for each of the five indexes in the tuned shape, no other rows and no
+/// `sqlite_stat4`. Anything else (no statistics, full `ANALYZE` output, older experiments)
+/// counts as not in place.
+pub fn targeted_statistics_in_place(c: &Connection) -> Result<bool> {
+    let exists = |name: &str| -> Result<bool> {
+        let n: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    };
+    if !exists("sqlite_stat1")? || exists("sqlite_stat4")? {
+        return Ok(false);
+    }
+    let rows: Vec<(Option<String>, String)> = c
+        .prepare("SELECT idx, stat FROM sqlite_stat1")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    if rows.len() != TARGETED_INDEXES.len() {
+        return Ok(false);
+    }
+    let mut seen = [false; 5];
+    for (idx, stat) in rows {
+        let Some(pos) = idx
+            .as_deref()
+            .and_then(|i| TARGETED_INDEXES.iter().position(|t| *t == i))
+        else {
+            return Ok(false);
+        };
+        let Ok(nums) = stat
+            .split_whitespace()
+            .map(str::parse::<i64>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+        else {
+            return Ok(false);
+        };
+        let Some(&n) = nums.first() else {
+            return Ok(false);
+        };
+        let cap = |k: i64| n.min(k);
+        let expected = match pos {
+            0 | 1 | 4 => vec![n, cap(100)],
+            2 => vec![n, cap(100), cap(100), cap(100), cap(100), cap(50)],
+            // The UUID row keeps whatever ANALYZE measured; only its shape is fixed.
+            _ => {
+                if nums.len() != 2 {
+                    return Ok(false);
+                }
+                nums.clone()
+            }
+        };
+        if seen[pos] || nums != expected {
+            return Ok(false);
+        }
+        seen[pos] = true;
+    }
+    Ok(true)
+}
+
 fn checkpoint(c: &Connection) -> Result<()> {
     let busy: i64 = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
     if busy != 0 {

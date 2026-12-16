@@ -11,6 +11,7 @@ USAGE:
   rekordbox-db-helper status    [MASTER_DB]
   rekordbox-db-helper check     [MASTER_DB] [--full]
   rekordbox-db-helper optimize  [MASTER_DB] [--profile vacuum|targeted|flags|full] [--dry-run]
+                                [--if-needed]
   rekordbox-db-helper restore   [MASTER_DB] --from BACKUP
   rekordbox-db-helper bench     --queries FILE [--reps N] DB...
   rekordbox-db-helper plans     --queries FILE DB
@@ -21,8 +22,10 @@ MASTER_DB defaults to rekordbox's usual location for this user.
 status, check, locations, bench, plans and pagemap never write to the library.
 optimize and restore refuse while rekordbox, rekordboxAgent or recordbox are running.
 The default vacuum profile preserves planner statistics. Experimental --profile targeted
-writes statistics for five indexes only. Experimental --profile flags and --profile full
-replace more statistics and slowed Cloud Library Sync and startup in a measured test.
+writes statistics for five indexes only; with --if-needed it changes nothing when those
+rows are already in place, so it can run on a schedule. Experimental --profile flags and
+--profile full replace more statistics and slowed Cloud Library Sync and startup in a
+measured test.
 ";
 
 struct Args {
@@ -45,7 +48,7 @@ impl Args {
                 let valid = matches!(
                     (cmd, name),
                     ("check", "full")
-                        | ("optimize", "dry-run" | "profile")
+                        | ("optimize", "dry-run" | "profile" | "if-needed")
                         | ("restore", "from")
                         | ("bench" | "plans", "queries")
                         | ("bench", "reps")
@@ -152,6 +155,16 @@ fn status(db: &Path) -> h::Result<()> {
         }
     );
     println!(
+        "targeted rows   {}",
+        if !h::missing_targeted_indexes(&c)?.is_empty() {
+            "not applicable (indexes missing)"
+        } else if h::targeted_statistics_in_place(&c)? {
+            "in place"
+        } else {
+            "not in place"
+        }
+    );
+    println!(
         "flag indexes    {} unselective, {} described by statistics",
         flags.len(),
         flags_with_stats
@@ -208,14 +221,29 @@ fn run(raw: Vec<String>) -> h::Result<()> {
                 }
                 None => h::Profile::default(),
             };
+            let db = a.master_db()?;
+            if a.has("if-needed") {
+                if profile != h::Profile::Targeted {
+                    return Err("--if-needed works with --profile targeted only".into());
+                }
+                // A private snapshot, so this check is safe while rekordbox runs.
+                let dir = tempfile::tempdir()?;
+                let copy = h::snapshot(&db, dir.path())?;
+                if h::targeted_statistics_in_place(&h::open_immutable(&copy)?)? {
+                    println!(
+                        "The targeted statistics are already in place in {}. Nothing was changed.",
+                        db.display()
+                    );
+                    return Ok(());
+                }
+            }
             if profile == h::Profile::VacuumOnly {
                 println!("Compaction only. Existing planner statistics are preserved.");
             } else if profile == h::Profile::Targeted {
-                eprintln!("WARNING: Experimental profile replaces planner statistics with rows for five indexes. Its effect on rekordbox has not been measured yet. Test on a copy and keep the backup.");
+                eprintln!("WARNING: Experimental profile replaces planner statistics with rows for five indexes. Measured on rekordbox 7.3.0 only. Keep the backup.");
             } else {
                 eprintln!("WARNING: Experimental profile replaces planner statistics and can slow Cloud Library Sync and startup. Test on a copy.");
             }
-            let db = a.master_db()?;
             let opts = h::Options {
                 profile: Some(profile),
                 dry_run: a.has("dry-run"),

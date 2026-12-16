@@ -142,6 +142,7 @@ fn targeted_writes_only_its_five_rows_and_joins_cues_by_uuid() {
     let (digest, cipher) = {
         let c = h::open_immutable(&db).unwrap();
         assert!(h::missing_targeted_indexes(&c).unwrap().is_empty());
+        assert!(!h::targeted_statistics_in_place(&c).unwrap());
         // Without statistics the planner joins cues through the flag index, as on 16 December.
         let plan = h::query_plan(&c, ORPHAN_CUES).unwrap();
         assert!(plan.contains("djmd_content_rb_local_deleted"), "{plan}");
@@ -194,6 +195,7 @@ fn targeted_writes_only_its_five_rows_and_joins_cues_by_uuid() {
         )
         .unwrap();
     assert_eq!(stat4, 0);
+    assert!(h::targeted_statistics_in_place(&c).unwrap());
     let plan = h::query_plan(&c, ORPHAN_CUES).unwrap();
     assert!(plan.contains("djmd_content__u_u_i_d"), "{plan}");
     let orphans: i64 = c
@@ -202,6 +204,81 @@ fn targeted_writes_only_its_five_rows_and_joins_cues_by_uuid() {
         })
         .unwrap();
     assert_eq!(orphans, 0);
+}
+
+#[test]
+fn targeted_rows_are_not_in_place_after_a_full_analyze_or_a_changed_row() {
+    let (_tmp, db, _) = setup();
+    add_targeted_schema(&db);
+    h::optimize(
+        &db,
+        &h::Options {
+            profile: Some(h::Profile::Targeted),
+            ..opts()
+        },
+    )
+    .unwrap();
+    for (sql, why) in [
+        (
+            "UPDATE sqlite_stat1 SET stat = '8000 4000' WHERE idx = 'content_file_rb_local_deleted'",
+            "ANALYZE's half-table value",
+        ),
+        (
+            "INSERT INTO sqlite_stat1 VALUES ('djmdContent', 'djmd_content_rb_local_deleted', '2000 100')",
+            "a duplicate row",
+        ),
+        ("ANALYZE", "full statistics"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("master.db");
+        fs::copy(&db, &copy).unwrap();
+        let c = h::open_rw(&copy).unwrap();
+        c.execute_batch(sql).unwrap();
+        assert!(!h::targeted_statistics_in_place(&c).unwrap(), "{why}");
+    }
+}
+
+#[test]
+fn cli_if_needed_changes_nothing_once_the_targeted_rows_are_in_place() {
+    let _guard = CLI.lock().unwrap();
+    let (_tmp, db, _) = setup();
+    add_targeted_schema(&db);
+    let bin = env!("CARGO_BIN_EXE_rekordbox-db-helper");
+    let run = |args: &[&str]| std::process::Command::new(bin).args(args).output().unwrap();
+    let path = db.to_str().unwrap();
+    let backups = || {
+        fs::read_dir(db.parent().unwrap())
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("master.db.before-optimize-")
+            })
+            .count()
+    };
+    let status = |db: &str| String::from_utf8_lossy(&run(&["status", db]).stdout).into_owned();
+    assert!(status(path).contains("targeted rows   not in place"));
+
+    let first = run(&["optimize", path, "--profile", "targeted", "--if-needed"]);
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(backups(), 1);
+    assert!(status(path).contains("targeted rows   in place"));
+
+    let after_first = h::sha256_file(&db).unwrap();
+    let second = run(&["optimize", path, "--profile", "targeted", "--if-needed"]);
+    assert!(second.status.success(), "{second:?}");
+    assert!(String::from_utf8_lossy(&second.stdout).contains("already in place"));
+    assert_eq!(backups(), 1);
+    assert_eq!(h::sha256_file(&db).unwrap(), after_first);
+
+    for profile in ["vacuum", "flags", "full"] {
+        let r = run(&["optimize", path, "--profile", profile, "--if-needed"]);
+        assert!(!r.status.success(), "{profile}: {r:?}");
+        assert!(String::from_utf8_lossy(&r.stderr).contains("targeted only"));
+    }
+    assert_eq!(h::sha256_file(&db).unwrap(), after_first);
 }
 
 #[test]
