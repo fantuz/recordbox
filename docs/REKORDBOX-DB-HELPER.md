@@ -8,7 +8,7 @@ Sources are in [`tools/rekordbox-db-helper`](../tools/rekordbox-db-helper). Back
 
 ## Where to get it
 
-From the release after 0.11.3, the Windows x64, macOS and Linux x64 Recordbox archives carry a self-contained `rekordbox-db-helper` folder: the helper, the libraries it needs on Windows, this guide, `START-HERE.txt`, the stand-in queries and, on Windows and macOS, the script that schedules the targeted-statistics check.
+From 0.11.4, the standard Windows x64, macOS and Linux x64 Recordbox archives carry a self-contained `rekordbox-db-helper` folder: the helper, the libraries it needs on Windows, this guide, `START-HERE.txt`, the stand-in queries and, on Windows and macOS, the script that schedules the targeted-statistics check.
 
 | Archive | Folder |
 | --- | --- |

@@ -358,7 +358,7 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
                          ("windows", "x86_64"): "Windows x64", ("linux", "x86_64"): "Linux x64 (for library copies)"}
         rows.extend(["", "**rekordbox-db-helper.** A standalone tool for AlphaTheta rekordbox's own `master.db`: it checks the library,",
                      "reports missing files and can apply the measured `targeted` statistics, by hand or on a schedule.",
-                     "The same folder is inside each archive above under `extras/rekordbox-db-helper`.",
+                     "The same folder is inside the standard macOS, Windows x64 and Linux x64 archives under `extras/rekordbox-db-helper`.",
                      f"[Helper guide]({base}/blob/{quote(tag, safe='')}/docs/REKORDBOX-DB-HELPER.md)", "",
                      "| Platform | rekordbox-db-helper |", "| --- | --- |"])
         rows.extend(f"| {helper_labels[platform, architecture]} | {link(name)} |" for platform, architecture, name in helpers)
