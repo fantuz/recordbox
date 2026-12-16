@@ -172,6 +172,20 @@ fn targeted_writes_only_its_five_rows_and_joins_cues_by_uuid() {
         .collect();
     idx.dedup();
     assert_eq!(idx, h::TARGETED_INDEXES);
+    let stat = |i: &str| -> String {
+        c.query_row("SELECT stat FROM sqlite_stat1 WHERE idx = ?1", [i], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(stat("content_file_rb_local_deleted"), "8000 100");
+    assert_eq!(stat("djmd_content_rb_local_deleted"), "2000 100");
+    assert_eq!(stat("content_cue_rb_local_deleted"), "2000 100");
+    assert_eq!(
+        stat("content_file_rb_local_deleted_rb_in_progress_rb_local_file_status_rb_process_type_rb_priority"),
+        "8000 100 100 100 100 50"
+    );
+    assert_eq!(stat("djmd_content__u_u_i_d"), "2000 1");
     let stat4: i64 = c
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat4'",

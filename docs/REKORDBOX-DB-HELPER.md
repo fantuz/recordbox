@@ -20,7 +20,7 @@ The default `vacuum` profile runs `VACUUM` and checkpoints the working copy. It 
 
 Three experimental profiles require an explicit option and print a warning. Test them only on disposable copies. All three run `ANALYZE`, drop `sqlite_stat4` histograms and compact the file. They replace existing statistics and can change query plans for every program that reads the database.
 
-- `--profile targeted` keeps `sqlite_stat1` estimates for five indexes only: `content_cue_rb_local_deleted`, `content_file_rb_local_deleted`, the composite `contentFile` flag index, `djmd_content__u_u_i_d` and `djmd_content_rb_local_deleted`. It refuses a library that lacks any of them. Every other index keeps SQLite's default estimates.
+- `--profile targeted` keeps `sqlite_stat1` rows for five indexes only: `content_cue_rb_local_deleted`, `content_file_rb_local_deleted`, the composite `contentFile` flag index, `djmd_content__u_u_i_d` and `djmd_content_rb_local_deleted`. The flag rows record about 100 rows per value rather than the half of the table that `ANALYZE` measures, so the flags rank just behind any index without statistics (SQLite assumes 10). It refuses a library that lacks any of the five. Every other index keeps SQLite's default estimates.
 - `--profile flags` keeps `sqlite_stat1` estimates for low-selectivity indexes with roughly 20 or fewer distinct values in the leading column.
 - `--profile full` retains all `sqlite_stat1` estimates.
 
@@ -64,7 +64,23 @@ rekordboxAgent 3.3.0 ships its SQL as compiled JavaScript in `resources/app.asar
 | Files of deleted tracks (`contentFile` joined to `djmdContent`) | 0.63 s | 0.57 s | 0.62 s |
 | Download poll on `contentFile` and `imageFile`, album duplicates, sync chunk, counts | 0.26–0.31 s | same plans | album and censor plans change |
 
-Without statistics, SQLite 3.33 joins each cue to `djmdContent` through `djmd_content_rb_local_deleted`, which walks every active track per cue. The `targeted` rows make it use the `UUID` index and leave the other listed plans unchanged. The agent also builds queries from table names at run time, so this list is not its whole workload. The effect on rekordbox itself still needs the real application comparison described below.
+Without statistics, SQLite 3.33 joins each cue to `djmdContent` through `djmd_content_rb_local_deleted`, which walks every active track per cue. The `targeted` rows make it use the `UUID` index.
+
+The agent's ORM also checks `contentFile` for files whose hash or size is dirty (`rb_local_deleted = 0 AND rb_file_hash_dirty = 1`, and the same for `rb_file_size_dirty`). Without statistics both walk `content_file_rb_local_deleted` over the whole table, about 295 ms each; with the `targeted` rows they use the dirty-flag indexes and take under 1 ms.
+
+**Regression check.** 203 queries ran on copies with no statistics, with the five rows as `ANALYZE` writes them, and with the tuned rows: every SQL string in the agent, the per-table queries it builds at run time for 47 tables, its ORM-style dirty and status checks, and 21 stand-ins for rekordbox's browsing (`queries/rekordbox-like.sql` and single-track lookups). They ran in SQLite 3.33.0 and in SQLite 3.45.3 (SQLCipher 4.6.0), the version `rekordbox.exe` loads from `sqlite3.dll`. All variants returned the same rows. With the `ANALYZE` values, a same-value check on `contentFile.UUID` became 4.6–7.4 times slower; with the tuned values it is 8–11% slower. A join of all `contentFile` rows to the collection is 20–26% slower with either set. Every other query kept its time or got faster.
+
+### Measured in rekordbox 7.3.0
+
+One Windows library with Cloud Library Sync on, idle for 5 minutes after start, sampled with process I/O counters (16 December 2026):
+
+| File | rekordboxAgent reads | rekordbox reads, first 60 s |
+| --- | ---: | ---: |
+| Original | 1,542 MB | 155.7 MB |
+| Compacted (default profile) | 1,523 MB | 144.3 MB |
+| Compacted plus the five rows as `ANALYZE` writes them | 22 MB | 148.2 MB |
+
+A Windows Performance Recorder trace mapped with `pagemap` showed where the agent's reads went. Without the rows it read one pass of about 34,950 pages every 30 seconds, almost all `contentFile` through `content_file_rb_local_deleted`. With the rows it read 171 pages, all in its first 40 seconds.
 
 ### Synthetic queries
 

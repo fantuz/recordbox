@@ -445,7 +445,8 @@ impl Profile {
 /// The indexes that `--profile targeted` describes. Without statistics, SQLite 3.33 (the
 /// version rekordboxAgent 3.3.0 bundles) joins `contentCue` to `djmdContent` through the
 /// `rb_local_deleted` flag index instead of `UUID`, which walks every active track for every
-/// cue. These rows tell the planner that the flags are unselective and `UUID` is unique.
+/// cue. These rows tell the planner that the flags match about 100 rows per value and
+/// that `UUID` is unique.
 pub const TARGETED_INDEXES: [&str; 5] = [
     "content_cue_rb_local_deleted",
     "content_file_rb_local_deleted",
@@ -501,6 +502,19 @@ pub fn apply_profile(c: &Connection, profile: Profile) -> Result<()> {
                 .join(", ");
             c.execute_batch(&format!(
                 "DELETE FROM sqlite_stat1 WHERE idx IS NULL OR idx NOT IN ({list});"
+            ))?;
+            // ANALYZE says each flag value matches half the table. That is true, but it
+            // also turns plans that walk a flag index (GROUP BY UUID, whole-table joins)
+            // into slower full-index scans. Recording about 100 rows per flag value keeps
+            // the flags just less attractive than an unanalyzed index (SQLite assumes 10),
+            // which is all the agent's queries need, and leaves those other plans alone.
+            c.execute_batch(&format!(
+                "UPDATE sqlite_stat1 SET stat = CAST(stat AS INTEGER) || ' ' || min(100, CAST(stat AS INTEGER)) \
+                 WHERE idx IN ('{}', '{}', '{}'); \
+                 UPDATE sqlite_stat1 SET stat = CAST(stat AS INTEGER) || ' ' || min(100, CAST(stat AS INTEGER)) || ' ' || \
+                 min(100, CAST(stat AS INTEGER)) || ' ' || min(100, CAST(stat AS INTEGER)) || ' ' || \
+                 min(100, CAST(stat AS INTEGER)) || ' ' || min(50, CAST(stat AS INTEGER)) WHERE idx = '{}';",
+                TARGETED_INDEXES[0], TARGETED_INDEXES[1], TARGETED_INDEXES[4], TARGETED_INDEXES[2]
             ))?;
         }
         if profile == Profile::Flags {
