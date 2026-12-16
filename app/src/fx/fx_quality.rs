@@ -1,0 +1,306 @@
+//! Beat FX quality baseline and A/B benchmark (#154, #182).
+//!
+//! Every Beat FX kind is driven through `Rack::process` on deck 0 at 48 kHz with a
+//! 440 Hz sine at -12 dBFS, as the interface routes it (`ab_shipped_unit`: the live path)
+//! and in the audio callback's floating-point mode (`ab_shipped_fp`: denormals flushed).
+//! Those two hooks live in `fx.rs`, so this file can also be dropped unchanged into another
+//! tree of the same rack (adamsardo/recordbox) with its own hooks, for an A/B comparison.
+//!
+//! - `fx_quality_matches_the_committed_baseline` (runs in the normal suite and in the native
+//!   FX batch) renders every kind and fails if a click grows, a tail is cut, the wet level
+//!   moves or the output starts to depend on the buffer size, compared with
+//!   `fx/fx_quality_baseline.json`. After an intended sound change (for instance fixing
+//!   #235), regenerate it with
+//!   `RECORDBOX_FX_BASELINE_WRITE=app/src/fx/fx_quality_baseline.json cargo test --bin recordbox fx_quality_matches -- --nocapture`
+//!   and commit the new file with the change, so a review sees each effect's numbers move.
+//! - `fx_ab_bench` (ignored; timing) prints one `FXAB` line per kind with the same metrics
+//!   and the CPU cost: median and p99 ns per stereo frame while playing, on silence with the
+//!   effect still on (where tails decay towards subnormals), and after OFF. It fails if any
+//!   kind costs more than `SILENT_RATIO_LIMIT` times as much on silence as while playing,
+//!   which is what a lost denormal flush looks like (about 10x).
+//!
+//! Metrics, all from the left channel:
+//! - clicks: the largest second difference (a high-pass that a 440 Hz sine barely excites)
+//!   in the 30 ms after ON, after a LEVEL step 0.55 -> 0.85 and after OFF, in dB relative to
+//!   the dry tone's. About 0 dB: nothing stands out; a hard step reads +40 dB or more.
+//! - wet: RMS of (output - dry) over the last second of a 2.5 s ON stretch, relative to the
+//!   dry tone. tail: wet RMS in the 300 ms after OFF relative to that ON wet level.
+//! - block: the largest difference between 64- and 512-frame renders of the same second.
+use super::*;
+use std::time::Instant;
+
+const RATE: u32 = 48_000;
+const BLOCK: usize = 512;
+
+/// How far a measurement may move from the baseline before the guard fails. Wide enough
+/// for platform differences in `sin`/`exp`/`tan` (Linux, macOS, Windows), narrow enough to
+/// catch a new click (+6 dB is twice the step), a cut tail or a level change.
+const CLICK_TOLERANCE_DB: f32 = 1.5;
+const WET_TOLERANCE_DB: f32 = 1.0;
+const TAIL_TOLERANCE_DB: f32 = 3.0;
+const BLOCK_TOLERANCE: f32 = 1e-3;
+const BLOCK_RATIO: f32 = 1.5;
+/// A lost denormal flush makes silence cost about ten times as much as playing.
+const SILENT_RATIO_LIMIT: f64 = 4.0;
+
+fn tone(frames: usize, start: usize) -> Vec<f32> {
+    (0..frames)
+        .flat_map(|i| {
+            let t = (start + i) as f32 / RATE as f32;
+            let v = 0.25 * (t * 440.0 * std::f32::consts::TAU).sin();
+            [v, v * 0.9]
+        })
+        .collect()
+}
+
+fn rack_for(kind: Kind, level: f32) -> Box<Rack> {
+    let mut rack = Box::new(Rack::new());
+    let mut unit = UnitParams::new();
+    unit.assign[0] = true;
+    unit.single = info_of(kind).single_id >= 0;
+    let slot = SlotParams { on: true, level, ..SlotParams::new(kind) };
+    if unit.single {
+        unit.one = slot;
+    } else {
+        unit.slots[0] = slot;
+    }
+    ab_shipped_unit(&mut unit);
+    rack.enabled = true;
+    rack.units[0].params = unit;
+    rack.units[0].prepare(&unit.assign);
+    rack.prepare_rev();
+    rack
+}
+
+fn slot_mut(rack: &mut Rack) -> &mut SlotParams {
+    let p = &mut rack.units[0].params;
+    if p.single {
+        &mut p.one
+    } else {
+        &mut p.slots[0]
+    }
+}
+
+/// Render `frames` of the tone (or silence) through the rack in `block`-frame calls.
+fn run(rack: &mut Rack, at: &mut usize, frames: usize, block: usize, silent: bool, out: &mut Vec<f32>) {
+    let mut done = 0;
+    while done < frames {
+        let n = block.min(frames - done);
+        let mut buf = if silent { vec![0.0; n * 2] } else { tone(n, *at) };
+        rack.process(0, &mut buf, RATE);
+        out.extend_from_slice(&buf);
+        *at += n;
+        done += n;
+    }
+}
+
+fn d2_peak(x: &[f32]) -> f32 {
+    let l: Vec<f32> = x.iter().step_by(2).copied().collect();
+    l.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0.0, f32::max)
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+fn db(r: f32) -> f32 {
+    20.0 * r.max(1e-9).log10()
+}
+
+fn ms(m: usize) -> usize {
+    m * RATE as usize / 1000
+}
+
+/// The sound metrics of one kind (see the module comment).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Quality {
+    wet_db: f32,
+    on_click_db: f32,
+    level_step_db: f32,
+    off_click_db: f32,
+    tail_db: f32,
+    block_diff: f32,
+}
+
+fn quality(kind: Kind) -> (Quality, bool) {
+    let dry_d2 = d2_peak(&tone(ms(100), 0)).max(1e-9);
+    let dry_rms = rms(&tone(ms(1000), 0));
+    // 100 ms off, 2.5 s ON at LEVEL 0.55, a step to 0.85 for 500 ms, OFF, 600 ms more.
+    let mut rack = rack_for(kind, 0.55);
+    slot_mut(&mut rack).on = false;
+    let (mut at, mut out) = (0usize, Vec::new());
+    run(&mut rack, &mut at, ms(100), BLOCK, false, &mut out);
+    slot_mut(&mut rack).on = true;
+    let on_at = out.len();
+    run(&mut rack, &mut at, ms(2500), BLOCK, false, &mut out);
+    slot_mut(&mut rack).level = 0.85;
+    let step_at = out.len();
+    run(&mut rack, &mut at, ms(500), BLOCK, false, &mut out);
+    slot_mut(&mut rack).on = false;
+    let off_at = out.len();
+    run(&mut rack, &mut at, ms(600), BLOCK, false, &mut out);
+    let finite = out.iter().all(|v| v.is_finite());
+    let w30 = ms(30) * 2;
+    let wet = |a: usize, b: usize| {
+        let d = tone((b - a) / 2, a / 2);
+        let diff: Vec<f32> = out[a..b].iter().zip(&d).map(|(o, d)| o - d).collect();
+        rms(&diff)
+    };
+    let wet_on = wet(step_at - ms(1000) * 2, step_at).max(1e-9);
+    let block_diff = {
+        let mut a = rack_for(kind, 0.55);
+        let mut b = rack_for(kind, 0.55);
+        let (mut ta, mut tb, mut oa, mut ob) = (0, 0, Vec::new(), Vec::new());
+        run(&mut a, &mut ta, ms(1000), 64, false, &mut oa);
+        run(&mut b, &mut tb, ms(1000), 512, false, &mut ob);
+        oa.iter().zip(&ob).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
+    };
+    let q = Quality {
+        wet_db: db(wet_on / dry_rms),
+        on_click_db: db(d2_peak(&out[on_at..on_at + w30]) / dry_d2),
+        level_step_db: db(d2_peak(&out[step_at..step_at + w30]) / dry_d2),
+        off_click_db: db(d2_peak(&out[off_at..off_at + w30]) / dry_d2),
+        tail_db: db(wet(off_at, off_at + ms(300) * 2) / wet_on),
+        block_diff,
+    };
+    (q, finite)
+}
+
+fn name_of(info: &Info) -> String {
+    info.name.replace(' ', "_")
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Baseline {
+    rate: u32,
+    kinds: std::collections::BTreeMap<String, Quality>,
+}
+
+/// Why `now` exceeds `base`, if it does.
+fn regressions(base: &Quality, now: &Quality) -> Vec<String> {
+    let mut out = Vec::new();
+    for (what, b, n) in [("ON click", base.on_click_db, now.on_click_db), ("LEVEL step click", base.level_step_db, now.level_step_db), ("OFF click", base.off_click_db, now.off_click_db)] {
+        if n > b + CLICK_TOLERANCE_DB {
+            out.push(format!("{what} {n:.1} dB > baseline {b:.1} dB + {CLICK_TOLERANCE_DB}"));
+        }
+    }
+    if (now.wet_db - base.wet_db).abs() > WET_TOLERANCE_DB {
+        out.push(format!("wet level {:.1} dB, baseline {:.1} dB (+/- {WET_TOLERANCE_DB})", now.wet_db, base.wet_db));
+    }
+    if now.tail_db < base.tail_db - TAIL_TOLERANCE_DB {
+        out.push(format!("tail {:.1} dB < baseline {:.1} dB - {TAIL_TOLERANCE_DB} (cut short?)", now.tail_db, base.tail_db));
+    }
+    if now.block_diff > base.block_diff * BLOCK_RATIO + BLOCK_TOLERANCE {
+        out.push(format!("64- vs 512-frame difference {:.2e} > baseline {:.2e} x {BLOCK_RATIO} + {BLOCK_TOLERANCE:e}", now.block_diff, base.block_diff));
+    }
+    out
+}
+
+#[test]
+fn fx_quality_matches_the_committed_baseline() {
+    let _fp = ab_shipped_fp();
+    let mut now = Baseline { rate: RATE, kinds: Default::default() };
+    let mut failures = Vec::new();
+    for info in INFO.iter() {
+        let (q, finite) = quality(info.kind);
+        if !finite {
+            failures.push(format!("{}: non-finite output", info.name));
+        }
+        now.kinds.insert(name_of(info), q);
+    }
+    let json = serde_json::to_string_pretty(&now).unwrap() + "\n";
+    if let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fx-quality.json"), &json).unwrap();
+    }
+    if let Some(path) = std::env::var_os("RECORDBOX_FX_BASELINE_WRITE") {
+        std::fs::write(&path, &json).unwrap();
+        println!("wrote the FX quality baseline to {}", std::path::Path::new(&path).display());
+        assert!(failures.is_empty(), "{failures:#?}");
+        return;
+    }
+    let base: Baseline = serde_json::from_str(include_str!("fx_quality_baseline.json")).unwrap();
+    assert_eq!(base.rate, RATE);
+    for (name, q) in &now.kinds {
+        let Some(b) = base.kinds.get(name) else {
+            failures.push(format!("{name}: no baseline entry; regenerate fx_quality_baseline.json (see fx_quality.rs)"));
+            continue;
+        };
+        for why in regressions(b, q) {
+            failures.push(format!("{name}: {why}"));
+        }
+        // Improvements pass; say so, so the baseline can be tightened with the change.
+        for (what, b, n) in [("ON click", b.on_click_db, q.on_click_db), ("LEVEL step click", b.level_step_db, q.level_step_db), ("OFF click", b.off_click_db, q.off_click_db)] {
+            if n < b - 3.0 {
+                println!("{name}: {what} improved from {b:.1} to {n:.1} dB; consider regenerating the baseline");
+            }
+        }
+    }
+    for name in base.kinds.keys() {
+        if !now.kinds.contains_key(name) {
+            failures.push(format!("{name}: in the baseline but no longer rendered"));
+        }
+    }
+    assert!(failures.is_empty(), "Beat FX quality left the committed baseline (fx/fx_quality_baseline.json):\n{}", failures.join("\n"));
+}
+
+#[test]
+fn the_quality_guard_flags_clicks_cut_tails_level_and_block_changes() {
+    let base = Quality { wet_db: -10.0, on_click_db: 3.0, level_step_db: 6.0, off_click_db: 2.0, tail_db: 10.0, block_diff: 0.0 };
+    assert!(regressions(&base, &base).is_empty());
+    let within = Quality { on_click_db: 4.4, wet_db: -10.9, tail_db: 7.5, block_diff: 9e-4, ..base };
+    assert!(regressions(&base, &within).is_empty());
+    let click = Quality { off_click_db: 40.0, ..base };
+    assert_eq!(regressions(&base, &click).len(), 1);
+    let cut = Quality { tail_db: -20.0, ..base };
+    assert_eq!(regressions(&base, &cut).len(), 1);
+    let louder = Quality { wet_db: -7.0, ..base };
+    assert_eq!(regressions(&base, &louder).len(), 1);
+    let blocky = Quality { block_diff: 0.01, ..base };
+    assert_eq!(regressions(&base, &blocky).len(), 1);
+}
+
+fn ns_per_frame(rack: &mut Rack, at: &mut usize, buffers: usize, silent: bool) -> (f64, f64) {
+    let mut t = Vec::with_capacity(buffers);
+    for _ in 0..buffers {
+        let mut buf = if silent { vec![0.0; BLOCK * 2] } else { tone(BLOCK, *at) };
+        let s = Instant::now();
+        rack.process(0, std::hint::black_box(&mut buf), RATE);
+        t.push(s.elapsed().as_nanos() as f64 / BLOCK as f64);
+        std::hint::black_box(&buf);
+        *at += BLOCK;
+    }
+    t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    (t[t.len() / 2], t[(t.len() * 99) / 100])
+}
+
+#[test]
+#[ignore = "timing; run alone with --release --test-threads=1 --nocapture"]
+fn fx_ab_bench() {
+    let _fp = ab_shipped_fp();
+    let mut slow = Vec::new();
+    for info in INFO.iter() {
+        let kind = info.kind;
+        let (q, finite) = quality(kind);
+        let mut rack = rack_for(kind, 0.55);
+        let mut at = 0;
+        let mut warm = Vec::new();
+        run(&mut rack, &mut at, ms(300), BLOCK, false, &mut warm);
+        let (on_p50, on_p99) = ns_per_frame(&mut rack, &mut at, 400, false);
+        // Tails decaying on silence with the effect still on, then OFF.
+        let (silent_p50, silent_p99) = ns_per_frame(&mut rack, &mut at, 800, true);
+        slot_mut(&mut rack).on = false;
+        let mut skip = Vec::new();
+        run(&mut rack, &mut at, ms(200), BLOCK, true, &mut skip);
+        let (off_p50, _) = ns_per_frame(&mut rack, &mut at, 200, true);
+        if silent_p50 > on_p50 * SILENT_RATIO_LIMIT {
+            slow.push(format!("{}: {silent_p50:.0} ns/frame on silence vs {on_p50:.0} while playing", info.name));
+        }
+        println!(
+            "FXAB kind={kind:?} name={} single={} finite={finite} wet_db={:.1} on_click_db={:.1} level_step_db={:.1} off_click_db={:.1} tail_db={:.1} block_diff={:.2e} cpu_on_p50_ns={on_p50:.1} cpu_on_p99_ns={on_p99:.1} cpu_silent_on_p50_ns={silent_p50:.1} cpu_silent_on_p99_ns={silent_p99:.1} cpu_off_p50_ns={off_p50:.1}",
+            name_of(info), info.single_id >= 0, q.wet_db, q.on_click_db, q.level_step_db, q.off_click_db, q.tail_db, q.block_diff
+        );
+    }
+    assert!(slow.is_empty(), "silence costs more than {SILENT_RATIO_LIMIT}x playing (denormals?):\n{}", slow.join("\n"));
+}

@@ -2,18 +2,33 @@
 cask "recordbox-app" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "0.11.2"
-  sha256 arm:   "fd70a46f867b4f08c1286900cdbe3500adc1261b3a476399a79efc299a425a1f",
-         intel: "b55ae47cbf5b4e9e86e467f776d8f3287d1cc22d737fb87fd4447d77aff58b22"
+  version "0.11.3"
+  sha256 arm:   "7f10b9020176a4e939df3eca5357ab211cdfcccccd444b800e31f6115e74311d",
+         intel: "32eb7112de23f8567b4647cb697a8ff13913436a90354d03ff173ecde69ded08"
 
   url "https://github.com/fantuz/recordbox/releases/download/v#{version}/Recordbox-#{version}-macos-#{arch}.zip"
   name "Recordbox"
   desc "Local DJ library, track analysis, set preparation and classic USB export"
   homepage "https://github.com/fantuz/recordbox"
 
-  depends_on :macos
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  # The Apple Silicon bundle's LSMinimumSystemVersion (11.0). Current Homebrew itself needs a
+  # newer macOS, so this never excludes a working Intel install.
+  depends_on macos: ">= :big_sur"
 
   app "Recordbox.app"
+
+  # Only `brew uninstall --zap` removes these, including the user's Recordbox library.
+  zap trash: [
+    "~/Library/Application Support/PrepDeck",
+    "~/Library/Application Support/Recordbox",
+    "~/Library/Preferences/io.github.adamsardo.recordbox.plist",
+    "~/Library/Saved Application State/io.github.adamsardo.recordbox.savedState",
+  ]
 
   caveats "Recordbox is ad-hoc signed and not notarized. macOS may ask for approval on first launch."
 end

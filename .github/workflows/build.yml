@@ -112,6 +112,14 @@ jobs:
         env:
           RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-render
         run: python packaging/run_tests.py --output reports
+      - name: FX benchmark (per-effect CPU and sound; fails if silence costs 4x playing)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p reports/fx-bench
+          cargo test --manifest-path app/Cargo.toml --locked --bin recordbox fx::fx_quality::fx_ab_bench -- --ignored --exact --nocapture --test-threads=1 2>&1 | tee reports/fx-bench/fx-bench.txt
+          python packaging/fx_bench_report.py reports/fx-bench/fx-bench.txt --expect 36 --json reports/fx-bench/fx-bench.json --markdown reports/fx-bench/fx-bench.md
+          { echo '### FX benchmark'; echo 'Debug test build on a shared runner: timings are indicative. Sound metrics are deterministic and gated by fx_quality_matches_the_committed_baseline.'; echo; cat reports/fx-bench/fx-bench.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Replay opt-in controller diagnostic fixtures
         run: |
           cargo test --locked --manifest-path app/Cargo.toml --features cdj-hid-probe --bin recordbox-cdj-hid-probe
@@ -485,6 +493,9 @@ jobs:
           spiral_aux_history_rejects_nonfinite_values_before_interpolation
           spiral_level_does_not_cancel_antiphase_stereo
           subnormal_samples_do_not_enter_feedback_or_quarantine_the_bus
+          fx_quality_matches_the_committed_baseline
+          the_quality_guard_flags_clicks_cut_tails_level_and_block_changes
+          the_output_callback_runs_with_denormals_flushed
       - name: Check oversized stereo callback allocation
         shell: bash
         run: >-

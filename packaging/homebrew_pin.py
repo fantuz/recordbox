@@ -159,9 +159,24 @@ cask "recordbox-app" do
   desc "Local DJ library, track analysis, set preparation and classic USB export"
   homepage "https://github.com/{REPOSITORY}"
 
-  depends_on :macos
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  # The Apple Silicon bundle's LSMinimumSystemVersion (11.0). Current Homebrew itself needs a
+  # newer macOS, so this never excludes a working Intel install.
+  depends_on macos: ">= :big_sur"
 
   app "Recordbox.app"
+
+  # Only `brew uninstall --zap` removes these, including the user's Recordbox library.
+  zap trash: [
+    "~/Library/Application Support/PrepDeck",
+    "~/Library/Application Support/Recordbox",
+    "~/Library/Preferences/io.github.adamsardo.recordbox.plist",
+    "~/Library/Saved Application State/io.github.adamsardo.recordbox.savedState",
+  ]
 
   caveats "Recordbox is ad-hoc signed and not notarized. macOS may ask for approval on first launch."
 end

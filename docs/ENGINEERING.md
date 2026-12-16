@@ -163,6 +163,11 @@ rules.
   (x64 and Arm64). This covers the selected render paths without requiring physical audio
   hardware; it does not replace device testing or a long-running soak.
 
+- **Beat FX quality baseline.** `fx_quality_matches_the_committed_baseline` renders every
+  Beat FX and fails if a click grows, a tail is cut, the wet level moves or the output
+  starts to depend on the buffer size. A separate test fails if the output callback stops
+  flushing denormals. See [FX-QUALITY-BASELINE.md](FX-QUALITY-BASELINE.md).
+
 When adding a path to the callback, add it to these tests. If something must allocate on
 first use, do it during preparation, not lazily in `process`.
 
