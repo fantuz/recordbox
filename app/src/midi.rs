@@ -4331,8 +4331,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::FxAssign(u, ch) => {
             if press {
-                let a = &mut app.px.fx[u as usize % 2].params.assign[(ch as usize).min(crate::fx::CHANNELS - 1)];
-                *a = !*a;
+                fx_assign_toggle(&mut app.px.fx[u as usize % 2].params.assign, ch as usize);
             }
         }
         Act::CfxColor(ch) => {
@@ -4762,6 +4761,36 @@ pub fn fx_assign_set(a: &mut [bool; crate::fx::CHANNELS], c: usize, on: bool) {
             a[crate::fx::MASTER] = false;
         }
     }
+}
+
+/// A mapped FX assign button: toggle channel `c` through `fx_assign_set`, as the panel and
+/// the keyboard do, so Master never stays assigned together with a deck.
+pub(crate) fn fx_assign_toggle(a: &mut [bool; crate::fx::CHANNELS], c: usize) {
+    let c = c.min(crate::fx::CHANNELS - 1);
+    let on = !a[c];
+    fx_assign_set(a, c, on);
+}
+
+#[cfg(test)]
+#[test]
+fn mapped_fx_assign_keeps_master_exclusive_of_the_decks() {
+    use crate::fx::{CHANNELS, MASTER};
+    let mut a = [false; CHANNELS];
+    fx_assign_toggle(&mut a, 0);
+    fx_assign_toggle(&mut a, 1);
+    assert_eq!((a[0], a[1], a[MASTER]), (true, true, false));
+    // Master clears every deck...
+    fx_assign_toggle(&mut a, MASTER);
+    assert!(a[MASTER] && a.iter().enumerate().all(|(i, on)| i == MASTER || !on));
+    // ...and a deck clears Master.
+    fx_assign_toggle(&mut a, 2);
+    assert_eq!((a[2], a[MASTER]), (true, false));
+    // A second press only turns the deck off.
+    fx_assign_toggle(&mut a, 2);
+    assert!(a.iter().all(|on| !on));
+    // Out-of-range channels act on the last one, as before.
+    fx_assign_toggle(&mut a, 99);
+    assert!(a[CHANNELS - 1]);
 }
 
 fn beat_loop(a: &mut App, beats: f64) {

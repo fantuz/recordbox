@@ -756,7 +756,11 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
             Hot(_) => on_deck(app, unit, |a| a.hot_cue_up()),
             Bend(_) => on_deck(app, unit, |a| a.pitch_bend(0)),
             Pad(i) => pad(app, unit, i, false),
-            FxReleaseOn => app.px.fx[unit as usize % 2].params.release = None,
+            FxReleaseOn => {
+                let fx = &mut app.px.fx[unit as usize % 2];
+                fx.key_release = None;
+                fx.params.release = None;
+            }
             Midi(n) => midi(app, n, unit, false),
             Action(a) => {
                 if let Some(n) = a.strip_prefix("smp_play").and_then(|n| n.parse::<usize>().ok()) {
@@ -1106,7 +1110,12 @@ pub fn run(app: &mut App, ka: Ka, unit: u8, press: bool) {
             let fx = &mut app.px.fx[unit as usize % 2];
             fx.release_kind = (fx.release_kind + 1) % 3;
         }
-        FxReleaseOn => midi(app, if unit == 0 { "FX1ReleaseFXOn" } else { "FX2ReleaseFXOn" }, 0, true),
+        FxReleaseOn => {
+            // Held until key-up (see `FxUi::key_release`), at the selected type and beat.
+            let fx = &mut app.px.fx[unit as usize % 2];
+            let k = fx.release_kind as usize % 3;
+            fx.key_release = Some((k as u8, crate::fx::RELEASE_BEATS[fx.release_idx[k].min(crate::fx::RELEASE_BEATS.len() - 1)]));
+        }
         FxReleaseBeat(d) => midi(app, &format!("FX{}ReleaseFXBeat{}", unit % 2 + 1, if d > 0 { "Up" } else { "Down" }), 0, true),
         FxSlotBeat(s, d) => midi(app, &format!("FX{}-{}Beat{}", unit % 2 + 1, s + 1, if d > 0 { "Up" } else { "Down" }), 0, true),
         FxSingleBeat(d) => midi(app, &format!("FX{}Beat{}", unit % 2 + 1, if d > 0 { "Up" } else { "Down" }), 0, true),

@@ -47,6 +47,9 @@ pub struct FxUi {
     /// Slots 0–2 are Multi and slot 3 is Single. These are session state.
     pub(crate) hardware_slots: [bool; 4],
     pub(crate) hardware_release: Option<(u8, f32)>,
+    /// RELEASE FX held from the computer keyboard (press to key-up), merged like
+    /// `hardware_release` so the next interface frame cannot drop it.
+    pub(crate) key_release: Option<(u8, f32)>,
     /// Index into each multi slot's beat table, and single mode's.
     pub idx: [usize; 3],
     pub one_idx: usize,
@@ -73,7 +76,7 @@ impl FxUi {
         let params = UnitParams::new();
         let defaults: [u8; 36] = std::array::from_fn(|i| fx::INFO[i].def as u8);
         let idx = [fx::beat_table(params.slots[0].kind).1, fx::beat_table(params.slots[1].kind).1, fx::beat_table(params.slots[2].kind).1];
-        FxUi { params, hardware_slots: [false; 4], hardware_release: None, idx, one_idx: fx::beat_table(params.one.kind).1, beats: [defaults; 4], snaps: [None; 36], release_kind: 0, release_idx: [fx::RELEASE[0].1, fx::RELEASE[1].1, fx::RELEASE[2].1], auto: true, tap: fx::Tap::new(), tap_bpm: 120.0 }
+        FxUi { params, hardware_slots: [false; 4], hardware_release: None, key_release: None, idx, one_idx: fx::beat_table(params.one.kind).1, beats: [defaults; 4], snaps: [None; 36], release_kind: 0, release_idx: [fx::RELEASE[0].1, fx::RELEASE[1].1, fx::RELEASE[2].1], auto: true, tap: fx::Tap::new(), tap_bpm: 120.0 }
     }
 
     /// Put effect `k` in slot `s` (0..2 = the multi slots, 3 = single mode): switched off,
@@ -122,11 +125,11 @@ impl FxUi {
         let mut p = self.params;
         p.live_depth = Some(depth_limit);
         if panel {
-            p.release = self.hardware_release.or(p.release);
+            p.release = self.hardware_release.or(self.key_release).or(p.release);
         } else {
             p.one.on &= self.hardware_slots[3];
             for (i, slot) in p.slots.iter_mut().enumerate() { slot.on &= self.hardware_slots[i]; }
-            p.release = self.hardware_release;
+            p.release = self.hardware_release.or(self.key_release);
         }
         if master_release { p.release = None; }
         let active = if p.single { p.one.on } else { p.slots.iter().any(|s| s.on) };
@@ -694,7 +697,6 @@ pub fn sync(app: &mut App) {
                     "user" => app.px.cfx_user = true,
                     "mfx" => {
                         app.prefs.fx.mfx.enabled = true;
-                        app.px.fxx.mfx.show = true;
                     }
                     "padfx" => app.px.pad_mode = [crate::ui_padfx::PAD_FX; 4],
                     _ => {}
@@ -734,13 +736,17 @@ pub fn sync(app: &mut App) {
         for unit in &mut app.px.fx {
             unit.hardware_slots = [false; 4];
             if unit.hardware_release.take().is_some() { unit.params.release = None; }
+            if unit.key_release.take().is_some() { unit.params.release = None; }
         }
         app.px.fxx.hardware_color.fill(false);
     }
     // A single Release FX belongs to the master bus, independently of the unit's assigns.
     let master_release = app.prefs.fx.effect.release_units == 1;
+    // Either unit's RELEASE (hardware, keyboard or its panel button) drives it, so FX2's
+    // controls are not dead in one-unit mode.
     let release = if master_release && perf {
-        app.px.fx[0].hardware_release.or(if panel { app.px.fx[0].params.release } else { None })
+        let held = |u: &FxUi| u.hardware_release.or(u.key_release).or(if panel { u.params.release } else { None });
+        held(&app.px.fx[0]).or_else(|| held(&app.px.fx[1]))
     } else { None };
     let depth_limit = app.prefs.fx.effect.live_depth_limit;
     let mut settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
@@ -1227,7 +1233,7 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
             p.rect_stroke(rel_r, 2.0, Stroke::new(1.0_f32, crate::motion::mix(OUTLINE.into(), BLUE.c(), press)), egui::StrokeKind::Inside);
             p.text(rel_r.center(), Align2::CENTER_CENTER, fx::RELEASE[rk].0, caps(8.75), crate::motion::mix(WHITE.c(), hex(0x3C8CFF), press));
             let ridx = app.px.fx[u].release_idx[rk].min(fx::RELEASE_BEATS.len() - 1);
-            app.px.fx[u].params.release = if held { Some((rk as u8, fx::RELEASE_BEATS[ridx])) } else { app.px.fx[u].hardware_release };
+            app.px.fx[u].params.release = if held { Some((rk as u8, fx::RELEASE_BEATS[ridx])) } else { app.px.fx[u].hardware_release.or(app.px.fx[u].key_release) };
             if held {
                 ui.ctx().request_repaint();
             }
@@ -1779,7 +1785,6 @@ pub fn selftest_call(app: &mut App, name: &str, f: u32, raw: &mut egui::RawInput
             app.px.pad_mode[0] = crate::ui_padfx::PAD_FX;
         } else if name.contains("mfx enabled") {
             app.prefs.fx.mfx.enabled = true;
-            app.px.fxx.mfx.show = true;
         } else if name.contains("play deck 1") {
             app.with_deck(0, |a| {
                 if !a.player.state.lock().playing {
@@ -1838,6 +1843,30 @@ pub fn selftest_state(app: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_release_hold_survives_the_panel_and_its_absence() {
+        let mut unit = FxUi::new();
+        unit.params.assign[0] = true;
+        // The panel button's frame writes `params.release` from what is held; a keyboard
+        // hold is merged there and in both routes, like a hardware one.
+        unit.key_release = Some((1, 2.0));
+        unit.params.release = unit.hardware_release.or(unit.key_release);
+        assert_eq!(unit.routed(true, false, LiveDepthLimit::Full).release, Some((1, 2.0)));
+        unit.params.release = None;
+        assert_eq!(unit.routed(true, false, LiveDepthLimit::Full).release, Some((1, 2.0)), "a frame without the panel button keeps the hold");
+        assert_eq!(unit.routed(false, false, LiveDepthLimit::Full).release, Some((1, 2.0)), "the collapsed panel keeps the hold");
+        let hidden = unit.routed(false, false, LiveDepthLimit::Full);
+        assert!(hidden.assign[0], "a held RELEASE keeps the collapsed unit routed");
+        // In one-unit mode the master bus takes it instead of the unit.
+        assert_eq!(unit.routed(true, true, LiveDepthLimit::Full).release, None);
+        // Hardware wins over the keyboard; key-up leaves nothing held.
+        unit.hardware_release = Some((0, 1.0));
+        assert_eq!(unit.routed(false, false, LiveDepthLimit::Full).release, Some((0, 1.0)));
+        unit.hardware_release = None;
+        unit.key_release = None;
+        assert_eq!(unit.routed(false, false, LiveDepthLimit::Full).release, None);
+    }
 
     #[test]
     fn beat_fx_limit_is_persisted_and_reaches_visible_and_hidden_hardware_routes() {
