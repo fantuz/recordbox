@@ -905,8 +905,6 @@ pub struct MfxState {
     /// The samples are being (or have been) read.
     loading: Option<std::sync::mpsc::Receiver<SampleTable>>,
     loaded: bool,
-    /// The bottom row of the FX panel shows MERGE FX instead of CFX.
-    pub show: bool,
     /// Each deck is playing (read before the rack is locked).
     pub playing: [bool; 4],
     /// When the engine could not be made (the FX memory budget had no room for it), so the
@@ -1188,6 +1186,31 @@ mod tests {
         let s = Arc::new(Sample { data: vec![0.5; 44100 * 2], rate: 44100.0 });
         e.set_samples(&FILES.map(|f| (f, s.clone())));
         e
+    }
+
+    #[test]
+    fn impact_snare_drops_on_the_exact_sample_across_callback_sizes() {
+        // Ported from adamsardo/recordbox 5fe6dda (mfx.rs). The first preset releases for
+        // 2.5 s. Listen for a drop marker after its one-second test sample has ended,
+        // including inside a callback.
+        for (rate, block) in [(44100usize, 257usize), (48000, 480), (96000, 2048)] {
+            let mut e = engine([2, 44, 36, 38]);
+            let mut out = vec![0.0; 2 * block];
+            e.cmd[0].on = true;
+            e.master(&mut out, rate as u32);
+            e.cmd[0].on = false;
+            let expected = rate * 5 / 2;
+            let mut first_drop = None;
+            for start in (0..expected + 2 * block).step_by(block) {
+                out.fill(0.0);
+                e.master(&mut out, rate as u32);
+                assert_eq!(e.dropped[0], u32::from(start + block >= expected));
+                if start > rate && first_drop.is_none() {
+                    first_drop = out.chunks_exact(2).position(|f| f[0] > 0.1).map(|i| start + i);
+                }
+            }
+            assert_eq!(first_drop, Some(expected), "{rate} Hz, {block} frame buffers");
+        }
     }
 
     #[test]

@@ -6804,6 +6804,17 @@ mod beat_fx_handoff;
 #[path = "fx/offline_render.rs"]
 mod offline_render;
 
+/// The audio callback's floating-point mode (`audio::fill_guarded`: denormals flushed), for
+/// `fx_quality`'s measurements.
+#[cfg(test)]
+fn ab_shipped_fp() -> crate::rt_fp::DenormalsFlushed { crate::rt_fp::DenormalsFlushed::enter() }
+/// What `ui_fx::routed` does to every unit it routes: the live path at the default limit.
+#[cfg(test)]
+fn ab_shipped_unit(u: &mut UnitParams) { u.live_depth = Some(LiveDepthLimit::Full); }
+#[cfg(test)]
+#[path = "fx/fx_quality.rs"]
+mod fx_quality;
+
 #[cfg(test)]
 mod logical_delay_clear_tests {
     use super::*;
