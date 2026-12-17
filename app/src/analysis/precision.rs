@@ -13,37 +13,9 @@ fn median(values: &mut [f64]) -> f64 {
     (values[(values.len() - 1) / 2] + values[middle]) * 0.5
 }
 
-// Compare the energy ahead of each half-millisecond block with the energy
-// behind it. Backtrack from the steep rise to the start of the audible attack.
-fn attack(mono: &[f32], sr: f64, predicted: f64) -> Option<f64> {
-    let block = (sr / 2000.0).round().max(1.0) as usize;
-    let start = ((predicted - SEARCH_SECONDS).max(0.0) * sr).round() as usize;
-    let end = (((predicted + SEARCH_SECONDS) * sr).round() as usize).min(mono.len());
-    let samples = mono.get(start..end)?;
-    let mut energy = [0.0_f64; 192];
-    let mut sum = [0.0_f64; 193];
-    let n = (samples.len() / block).min(energy.len());
-    for (i, chunk) in samples.chunks_exact(block).take(n).enumerate() {
-        energy[i] = chunk.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / block as f64;
-        sum[i + 1] = sum[i] + energy[i];
-    }
-    const W: usize = 8;
-    let (mut best, mut score, mut floor) = (0, 0.0, 0.0);
-    for i in W..n.saturating_sub(W) {
-        let before = (sum[i] - sum[i - W]) / W as f64;
-        let after = (sum[i + W] - sum[i]) / W as f64;
-        if after > 4.0 * before + 1e-9 && after - before > score {
-            best = i;
-            score = after - before;
-            floor = before + 0.02 * score;
-        }
-    }
-    if score == 0.0 { return None; }
-    let mut onset = best;
-    while onset > best - W && energy[onset - 1] > floor { onset -= 1; }
-    while onset < best + W && energy[onset] <= floor { onset += 1; }
-    Some((start + onset * block) as f64 / sr)
-}
+mod attack;
+use attack::attack;
+pub(crate) use attack::pulse_attack;
 
 fn fit_segment(mono: &[f32], sr: f64, anchor: GridAnchor, end: f64, bpm_range: (f64, f64)) -> Option<GridAnchor> {
     let period = 60.0 / anchor.bpm;
