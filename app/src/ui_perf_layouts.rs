@@ -994,6 +994,10 @@ pub(crate) fn grid_panel(app: &mut App, ui: &mut Ui, area: Rect, n: u8, right: b
         p.text(pos2(r.min.x, r.center().y), Align2::LEFT_CENTER, t, arial(12.0 * 0.87), grey);
     };
     label(&p, at(48.0, 256.0, 80.0, 11.0), "GRID EDIT");
+    let pulse = at(140.0, 254.0, 80.0, 16.0);
+    if area.contains_rect(pulse) {
+        crate::ui_player2::pulse_button(app, ui, pulse, &format!("grid_pulse_{n}"));
+    }
     let enabled = loaded && !locked;
     // A skin button: the image, dimmed while it cannot be used; returns the click (and true
     // while the press repeats, after 1 s every 100 ms as rekordbox's `setRepeatSpeed`).
