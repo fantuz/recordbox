@@ -209,6 +209,34 @@ on the cloud Linux machine. The seven timed runs per setting had overlapping
 ranges. To compare your collection, add `PREPDECK_PRECISE=1` to the worker
 timing command above and repeat it with the same files and workers.
 
+## Compare two pulse positions
+
+Open **GRID → PULSE A/B** on a loaded deck, including in Performance.
+Use **Compare pulses** in the enlarged waveform's context menu to inspect
+a specific position. The narrow GRID strip puts it in the strip menu.
+This read-only view works on locked grids. It leaves the metronome, stored
+grid, undo history and export untouched.
+
+**A** is the current grid. **B** is halfway from each beat to the next.
+At 120 BPM that is 250 ms later. As the tempo changes, the offset follows
+each local interval. The strip shows up to 16 intervals near the playhead
+or selected time. Its underline marks the current interval.
+
+The percentages show the share of complete intervals with a clearly
+stronger bass attack on each side. The [scorer](../app/src/ui_player2/pulse.rs)
+compares short first-channel windows and needs a 2.25× energy advantage
+to cast a vote. Tied and quiet intervals support neither choice. Gaps and
+incomplete windows are excluded. Scores require at least eight complete
+intervals and four with attacks. Strong support starts at 75%. A weaker
+preference needs at least 50% and a lead of 25 percentage points.
+
+Check by ear even at 100%. A strong bass note can land between the kicks.
+Neither score establishes the tempo octave, downbeat or exact alignment.
+For an audible A/B test, open the same audio and markers in
+[Beatgrid Studio](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/pull/26).
+Its `web/pulse.rs` is the matching implementation. Compare both files and
+run the synthetic pulse tests in each project when changing these rules.
+
 ## Simulate one deck without music or audio hardware
 
 From the source checkout, after installing the normal native build dependencies:
