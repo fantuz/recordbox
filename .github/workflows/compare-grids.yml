@@ -1,0 +1,26 @@
+name: Compare released grids
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/compare-grids.yml'
+      - 'app/src/analysis.rs'
+      - 'app/src/analysis/**'
+      - 'app/src/model.rs'
+      - 'app/src/ui_player2/pulse*.rs'
+      - 'app/Cargo.lock'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run all 22 programs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    uses: fantuz/rekordbox-beatgrid-reconstruction/.github/workflows/grid-regression.yml@8ec0a146b9d6533aa6fc6d765eb4e335d9b4cb4b
+    with:
+      harness_ref: 8ec0a146b9d6533aa6fc6d765eb4e335d9b4cb4b
+      full: ${{ inputs.full || false }}

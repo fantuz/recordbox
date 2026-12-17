@@ -87,9 +87,6 @@ fn inspect(
         }
     };
     let summary = entry.summary;
-    if summary.valid == 0 {
-        return Err("No complete audio intervals here. Choose another position.");
-    }
     if entry.selected != here {
         entry.selected = here;
         entry.attack_ms = if summary.preferred() == Some(2) && summary.votes[here] == 2 {
@@ -100,6 +97,9 @@ fn inspect(
             None
         };
         ctx.data_mut(|d| d.insert_temp(id, entry.clone()));
+    }
+    if summary.valid == 0 {
+        return Err("No complete audio intervals here. Choose another position.");
     }
     Ok(View {
         summary,
@@ -291,6 +291,9 @@ mod tests {
         let mut early = beats[..2].to_vec();
         early[0].time = 0.0;
         assert!(read(Some(&audio), &early, 0.0).is_err());
+        assert!(ctx
+            .data(|d| d.get_temp::<Cached>(id))
+            .is_some_and(|cached| cached.summary.valid == 0));
         beats[20].time = beats[19].time;
         assert!(read(Some(&audio), &beats, 9.9).is_err());
     }
