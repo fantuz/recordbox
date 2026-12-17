@@ -17,6 +17,9 @@ struct Cached {
     times: [f64; LIMIT + 1],
     count: usize,
     summary: Summary,
+    // The first and last several playhead positions share one vote window.
+    selected: usize,
+    attack_ms: Option<f64>,
 }
 
 struct View {
@@ -24,6 +27,7 @@ struct View {
     count: usize,
     here: usize,
     offset_ms: f64,
+    attack_ms: Option<f64>,
 }
 
 fn inspect(
@@ -63,29 +67,46 @@ fn inspect(
     }
     let points = &times[..=count];
     let period = pulse::interval(points, here).ok_or("Choose a continuous part of the grid.")?;
-    let summary = match ctx.data(|d| d.get_temp::<Cached>(id)) {
-        Some(c) if c.audio.as_ptr() == Arc::as_ptr(audio) && c.count == count && c.times == times => c.summary,
+    let mut entry = match ctx.data(|d| d.get_temp::<Cached>(id)) {
+        Some(c)
+            if c.audio.as_ptr() == Arc::as_ptr(audio) && c.count == count && c.times == times =>
+        {
+            c
+        }
         _ => {
             // No player lock or egui cache lock during sample access.
             let summary = pulse::compare(points, &audio.samples, audio.sr as usize, 2);
-            let entry = Cached {
+            Cached {
                 audio: Arc::downgrade(audio),
                 times,
                 count,
                 summary,
-            };
-            ctx.data_mut(|d| d.insert_temp(id, entry));
-            summary
+                selected: LIMIT,
+                attack_ms: None,
+            }
         }
     };
+    let summary = entry.summary;
     if summary.valid == 0 {
         return Err("No complete audio intervals here. Choose another position.");
+    }
+    if entry.selected != here {
+        entry.selected = here;
+        entry.attack_ms = if summary.preferred() == Some(2) && summary.votes[here] == 2 {
+            let midpoint = times[here] + period * 0.5;
+            crate::analysis::pulse_attack(&audio.samples, audio.sr, midpoint)
+                .map(|t| (t - times[here]) * 1000.0)
+        } else {
+            None
+        };
+        ctx.data_mut(|d| d.insert_temp(id, entry.clone()));
     }
     Ok(View {
         summary,
         count,
         here,
         offset_ms: 500.0 * period,
+        attack_ms: entry.attack_ms,
     })
 }
 
@@ -179,6 +200,12 @@ fn evidence(ui: &mut Ui, view: &View) {
         }
     }
     ui.strong(s.verdict());
+    if let Some(ms) = view.attack_ms {
+        ui.small(format!(
+            "B attack +{ms:.1} ms from A ({:+.1} ms from halfway)",
+            ms - view.offset_ms
+        ));
+    }
     ui.small(format!(
         "First channel · Bass attacks in {} of {} intervals",
         s.active, s.valid
@@ -232,9 +259,13 @@ mod tests {
         let ctx = egui::Context::default();
         let id = egui::Id::new("test");
         let (audio, mut beats) = fixture(true);
-        let read = |audio: Option<&Arc<Decoded>>, beats: &[Beat], t| inspect(&ctx, id, audio, beats, t);
+        let read =
+            |audio: Option<&Arc<Decoded>>, beats: &[Beat], t| inspect(&ctx, id, audio, beats, t);
         let original = read(Some(&audio), &beats, 10.5).unwrap();
-        assert_eq!((original.count, original.here, original.summary.a), (16, 8, 16));
+        assert_eq!(
+            (original.count, original.here, original.summary.a),
+            (16, 8, 16)
+        );
         assert_eq!(original.offset_ms, 250.0);
         assert_eq!(read(Some(&audio), &beats, 0.0).unwrap().here, 0);
         assert_eq!(read(Some(&audio), &beats, 20.25).unwrap().here, 15);
@@ -249,7 +280,10 @@ mod tests {
         }
         assert_eq!(read(Some(&audio), &beats, 10.5).unwrap().summary.a, 16);
         let (silence, _) = fixture(false);
-        assert_eq!(read(Some(&silence), &beats, 10.5).unwrap().summary.active, 0);
+        assert_eq!(
+            read(Some(&silence), &beats, 10.5).unwrap().summary.active,
+            0
+        );
         assert!(read(None, &beats, 10.5).is_err());
         assert!(read(Some(&audio), &beats[..1], 0.0).is_err());
         assert!(read(Some(&audio), &beats, 22.0).is_err());
@@ -259,6 +293,32 @@ mod tests {
         assert!(read(Some(&audio), &early, 0.0).is_err());
         beats[20].time = beats[19].time;
         assert!(read(Some(&audio), &beats, 9.9).is_err());
+    }
+
+    #[test]
+    fn pulse_attack_timing_follows_the_selected_interval_inside_one_cached_window() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("pulse-attack");
+        let (mut audio, beats) = fixture(false);
+        let samples = &mut Arc::get_mut(&mut audio).unwrap().samples;
+        for (i, b) in beats.iter().enumerate() {
+            if i == 3 {
+                continue;
+            }
+            let delay = if i == 0 { 0.010 } else { -0.008 };
+            let at = ((b.time + 0.25 + delay) * 8000.0) as usize;
+            for j in 0..400 {
+                samples[2 * (at + j)] = (0.05 * j as f32).sin();
+            }
+        }
+        let read = |t| inspect(&ctx, id, Some(&audio), &beats, t).unwrap();
+        let first = read(0.26);
+        assert_eq!(first.offset_ms, 250.0);
+        assert!((first.attack_ms.unwrap() - 260.0).abs() < 2.0);
+        assert!((read(0.76).attack_ms.unwrap() - 242.0).abs() < 2.0);
+        assert_eq!(read(0.26).attack_ms, first.attack_ms);
+        assert!(read(1.76).attack_ms.is_none());
+        assert_eq!(beats[0].time, 0.25);
     }
 
     #[test]
