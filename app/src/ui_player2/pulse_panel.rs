@@ -1,4 +1,6 @@
 //! Read-only evidence for the current pulse and its local half-beat alternative.
+#[path = "meter.rs"]
+mod meter;
 use super::pulse::{self, Summary, LIMIT};
 use crate::{
     app::App,
@@ -17,6 +19,7 @@ struct Cached {
     times: [f64; LIMIT + 1],
     count: usize,
     summary: Summary,
+    meter: meter::Summary,
     // The first and last several playhead positions share one vote window.
     selected: usize,
     attack_ms: Option<f64>,
@@ -24,6 +27,7 @@ struct Cached {
 
 struct View {
     summary: Summary,
+    meter: meter::Summary,
     count: usize,
     here: usize,
     offset_ms: f64,
@@ -81,6 +85,7 @@ fn inspect(
                 times,
                 count,
                 summary,
+                meter: meter::compare(points, &audio.samples, audio.sr as usize, 2),
                 selected: LIMIT,
                 attack_ms: None,
             }
@@ -103,6 +108,7 @@ fn inspect(
     }
     Ok(View {
         summary,
+        meter: entry.meter,
         count,
         here,
         offset_ms: 500.0 * period,
@@ -215,7 +221,48 @@ fn evidence(ui: &mut Ui, view: &View) {
     } else {
         "Scores need 8 valid intervals with bass attacks in at least 4 of them."
     });
-    ui.small("Strong bass can fall offbeat. Even 100% support leaves the musical pulse uncertain.");
+    ui.separator();
+    let m = view.meter;
+    if m.bpm > 0.0 {
+        let tempo = |rate: f64| {
+            if (60.0 / 1.1..=240.0).contains(&rate) {
+                format!("{rate:.1}")
+            } else {
+                "—".to_owned()
+            }
+        };
+        ui.label(format!(
+            "Pulse rate   {} / {:.1} / {} BPM",
+            tempo(m.bpm / 2.0),
+            m.bpm,
+            tempo(m.bpm * 2.0)
+        ));
+        if m.confident() {
+            let support = |n: usize, allowed| {
+                if allowed {
+                    format!("{}%", m.percent(n))
+                } else {
+                    "—".to_owned()
+                }
+            };
+            ui.small(format!(
+                "Half {}    Current {}    Double {}  ·  {} pairs",
+                support(m.half, m.bpm >= 120.0 / 1.1),
+                support(m.current, true),
+                support(m.double, m.bpm <= 120.0),
+                m.valid
+            ));
+        }
+        ui.small(match m.preferred() {
+            Some(1) => "Attacks repeat at half rate",
+            Some(2) => "Attacks repeat at the current rate",
+            Some(3) => "Attacks repeat at double rate",
+            _ => "No clear rate preference",
+        });
+    } else {
+        ui.small("Pulse rate needs steady marker spacing.");
+    }
+    ui.small("Bass can fall offbeat or follow subdivisions. Check the musical pulse by ear.");
 }
 
 #[cfg(test)]
@@ -267,6 +314,8 @@ mod tests {
             (16, 8, 16)
         );
         assert_eq!(original.offset_ms, 250.0);
+        assert_eq!(original.meter.preferred(), Some(2));
+        assert_eq!(original.meter.bpm, 120.0);
         assert_eq!(read(Some(&audio), &beats, 0.0).unwrap().here, 0);
         assert_eq!(read(Some(&audio), &beats, 20.25).unwrap().here, 15);
         assert_eq!(beats[0].time, 0.25);
@@ -283,6 +332,13 @@ mod tests {
         assert_eq!(
             read(Some(&silence), &beats, 10.5).unwrap().summary.active,
             0
+        );
+        assert_eq!(
+            read(Some(&silence), &beats, 10.5)
+                .unwrap()
+                .meter
+                .preferred(),
+            None
         );
         assert!(read(None, &beats, 10.5).is_err());
         assert!(read(Some(&audio), &beats[..1], 0.0).is_err());
@@ -327,7 +383,7 @@ mod tests {
     #[test]
     fn pulse_panel_renders_both_labels_and_withholds_silent_scores() {
         let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(312.0, 240.0));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(312.0, 350.0));
         for tones in [true, false] {
             let (audio, beats) = fixture(tones);
             let view = inspect(&ctx, egui::Id::new("test"), Some(&audio), &beats, 10.5).unwrap();
@@ -355,6 +411,12 @@ mod tests {
                 "B   Half-beat later",
                 "+250 ms",
                 view.summary.verdict(),
+                "Pulse rate   60.0 / 120.0 / 240.0 BPM",
+                if tones {
+                    "Attacks repeat at the current rate"
+                } else {
+                    "No clear rate preference"
+                },
             ] {
                 assert!(shown(label), "Missing or clipped label {label}");
             }

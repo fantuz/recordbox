@@ -12,6 +12,14 @@ A louder offbeat bass note can dominate the quieter kick. When both positions ha
 
 A bending bass, swing or a long drum tail can still be misleading. Check a passage with a clear kick and compare the bar accents before editing anything. The panel leaves the deck grid, tempo, bar labels and exports intact.
 
+## Half-time and double-time
+
+**Pulse rate** checks how often similar attacks recur. At a local 120 BPM the candidates are 60, 120 and 240 BPM. The B click is still a shift by half a beat at the original rate.
+
+Each pair of grid intervals supplies four positions, two markers and their midpoints. A single recurring hit in the same slot can support half rate. Alternating hits support the current rate. Four comparable attacks support double rate. A second check uses sharp broadband onsets when the bass pattern is sparse. Repeated hi-hats, contrasting timbres and unbalanced levels can suppress a vote. The percentages show pattern support after these checks, including quiet pairs in the denominator. Only rates from about 54.5 to 240 BPM are evaluated. A rate hint requires support from every complete pair, with at least four pairs available. The scores measure repeated attacks. Even 100% support cannot establish the musical tempo. Gaps, unstable intervals and missing evidence can suppress the suggestion.
+
+A kick played every other beat, regular bass subdivisions and syncopation can all suggest a different rate from the intended tempo. Listen across several phrases before adjusting the grid. The panel never applies a tempo change.
+
 ## Reproduce the checks
 
 The [Beatgrid comparison tools](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/tree/main/tests/recordbox) contain the [release check](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/main/tests/recordbox/RELEASES.md), [Classic comparison](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/main/tests/recordbox/CLASSIC.md) and [human drum performance test](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/main/tests/recordbox/GROOVE.md). The [workflow](../.github/workflows/compare-grids.yml) pins the tested harness. Run it manually with the full option to cover all 22 synthetic programs. Classic supplies an independent timing estimate for review. It can disagree on bar numbers, half-time or breaks and never overrides the panel.
