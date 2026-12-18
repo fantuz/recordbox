@@ -28,6 +28,14 @@ catalogue reload and export. These are unshifted examples. Signed edits,
 negative preroll and cleared mirrors have separate constructed controls.
 They test the representation and do not qualify a physical player.
 
+A synthetic 12-beat test takes a variable-tempo grid through the same
+import, catalogue reload and fresh export. It starts on beat three,
+resets the bar, steps from 120 to 128 to 112.50 BPM and applies a signed
+−1 ms edit. It verifies the fractional timing, beat numbers and tempo of
+every row. This checks the file representation. Confirmation of how
+rekordbox itself writes an edited fractional mirror still needs a paired
+capture from that application.
+
 ## Cross-project beatgrid checks
 
 Use the same beat index when comparing the three projects. For example, a

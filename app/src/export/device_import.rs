@@ -486,6 +486,113 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_classic_grid_survives_import_catalogue_reload_and_export() -> Result<()> {
+        // Synthetic PQTZ and fractional PQT2. Start on beat 3, reset the bar at
+        // the first tempo change and finish with a non-integer BPM. Times are
+        // raw microseconds, before a signed -1 ms edit in the DAT header.
+        let rows: [(u8, u16, u32); 12] = [
+            (3, 12_000, 100_501),
+            (4, 12_000, 600_501),
+            (1, 12_000, 1_100_501),
+            (2, 12_000, 1_600_501),
+            (1, 12_800, 2_100_501),
+            (2, 12_800, 2_569_251),
+            (3, 12_800, 3_038_001),
+            (4, 12_800, 3_506_751),
+            (1, 11_250, 3_975_501),
+            (2, 11_250, 4_508_834),
+            (3, 11_250, 5_042_168),
+            (4, 11_250, 5_575_501),
+        ];
+        let original: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, &(beat, tempo, us))| Beat {
+                index,
+                beat,
+                bpm: f64::from(tempo) / 100.0,
+                time: f64::from(us) / 1e6,
+            })
+            .collect();
+        let dir = tempfile::tempdir()?;
+        let device = dir.path().join("usb");
+        let mut track = device_track();
+        track.analyze_path = "/PIONEER/USBANLZ/P001/00000001/ANLZ0000.DAT".into();
+        let dat = device.join(track.analyze_path.trim_start_matches('/'));
+        let wave = Waveform::default();
+        let mut source = anlz::build(&track.file_path, &original, &wave, &[], 0, 44100);
+        let start = source
+            .dat
+            .windows(4)
+            .position(|tag| tag == b"PQTZ")
+            .unwrap();
+        source.dat[start + 18..start + 20].copy_from_slice(&(-1i16).to_be_bytes());
+        std::fs::create_dir_all(dat.parent().unwrap())?;
+        std::fs::write(device.join("song.mp3"), b"fixture")?;
+        std::fs::write(&dat, &source.dat)?;
+        std::fs::write(dat.with_extension("EXT"), &source.ext)?;
+        let mut lib = DeviceLibrary::default();
+        lib.tracks.insert(1, track);
+        let imported = import_track(
+            &device,
+            &lib,
+            1,
+            &dir.path().join("music"),
+            &dir.path().join("data"),
+            &dir.path().join("art"),
+        )?;
+        let check = |grid: &BeatGrid| {
+            assert!(grid.has_listed_beats());
+            let beats = grid.beats(20.0); // Do not extrapolate beyond the final row.
+            assert_eq!(beats.len(), rows.len());
+            for (i, (b, &(bar, tempo, us))) in beats.iter().zip(&rows).enumerate() {
+                assert_eq!((b.index, b.beat), (i, bar));
+                assert_eq!((b.bpm * 100.0).round() as u16, tempo, "tempo at {i}");
+                assert_eq!((b.time * 1e6).round() as u32, us - 1000, "time at {i}");
+            }
+        };
+        let grid = imported.grid.context("missing imported grid")?;
+        check(&grid);
+        let path = dir.path().join("library.db");
+        let id = {
+            let db = crate::db::Db::open(&path)?;
+            let id = db.insert_track(&imported.track)?;
+            db.save_grid(id, &grid)?;
+            id
+        };
+        let db = crate::db::Db::open(&path)?;
+        let saved = db.grid_checked(id)?.context("missing reloaded grid")?;
+        check(&saved);
+
+        // Regenerate without cached sections. Materialize the shift exactly
+        // once and recompute the two anchors and checksum from the moved rows.
+        let copy = anlz::build("/copy.mp3", &saved.beats(20.0), &wave, &[], 0, 44100);
+        let section = |bytes: &[u8], name: &str| {
+            anlz::section_list(bytes)
+                .into_iter()
+                .find(|(tag, _)| tag == name)
+                .unwrap()
+                .1
+        };
+        let raw = section(&copy.dat, "PQTZ");
+        let mirror = section(&copy.ext, "PQT2");
+        assert_eq!(&raw[18..20], &[0, 0]);
+        assert_eq!(
+            anlz::pqtz_entries(&raw),
+            rows.map(|(bar, tempo, us)| (u16::from(bar), tempo, us / 1000 - 1))
+        );
+        assert_eq!(&mirror[16..20], &anlz::FRACTIONAL_PQT2.to_be_bytes());
+        assert!(anlz::pqt2_matches(&raw, &mirror));
+        assert_eq!(
+            anlz::pqt2_fractions(&mirror),
+            rows.map(|(_, _, us)| (us % 1000) as u16)
+        );
+        assert_eq!(std::fs::read(&dat)?, source.dat);
+        assert_eq!(std::fs::read(dat.with_extension("EXT"))?, source.ext);
+        Ok(())
+    }
+
+    #[test]
     fn unknown_or_inconsistent_usb_mirrors_keep_the_dat_grid_and_original_bytes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let device = dir.path().join("usb");
