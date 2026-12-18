@@ -84,8 +84,7 @@ def png_dimensions(path: Path, *, scanlines: bytearray | None = None) -> tuple[i
     raise PackageError("Smoke PNG is incomplete")
 
 
-def review_fingerprint(compressed: bytes | bytearray, size: tuple[int, int]) -> bytes:
-    """Check the app's filtered RGBA rows, ignoring metadata and compression level."""
+def review_rows(compressed: bytes | bytearray, size: tuple[int, int]) -> bytes:
     width, height = size
     stride = 1 + 4 * width
     expected = stride * height
@@ -96,6 +95,16 @@ def review_fingerprint(compressed: bytes | bytearray, size: tuple[int, int]) -> 
         raise PackageError("Invalid UI review PNG data") from error
     if len(rows) != expected or not stream.eof or stream.unused_data:
         raise PackageError("Incomplete or oversized UI review PNG data")
+    if any(kind > 4 for kind in rows[::stride]):
+        raise PackageError("Unknown UI review PNG filter")
+    return rows
+
+
+def review_fingerprint(compressed: bytes | bytearray, size: tuple[int, int]) -> bytes:
+    """Check the app's filtered RGBA rows, ignoring metadata and compression level."""
+    width, _ = size
+    stride = 1 + 4 * width
+    rows = review_rows(compressed, size)
 
     # A solid frame has exactly one encoding for each of the five PNG row
     # filters. On the first row the missing Up and upper-left pixels are zero.
@@ -107,15 +116,99 @@ def review_fingerprint(compressed: bytes | bytearray, size: tuple[int, int]) -> 
     first = (raw, sub, raw, pixel + residual * (width - 1), sub)
     later = (raw, sub, zero, residual + zero[4:], zero)
     solid = True
-    for offset in range(0, expected, stride):
+    for offset in range(0, len(rows), stride):
         kind = rows[offset]
-        if kind > 4:
-            raise PackageError("Unknown UI review PNG filter")
         if solid and rows[offset + 1:offset + stride] != (later if offset else first)[kind]:
             solid = False
     if solid:
         raise PackageError("UI review capture is a single solid color")
     return hashlib.sha256(rows).digest()
+
+
+# Only the static interior of the synthetic MIDI window. The player clock,
+# waveforms and browser dates are outside this mask at both display scales.
+MIDI_REGION = (108, 134, 1090, 726)
+MIDI_REFERENCES = Path(__file__).with_name("ui-reference")
+MIDI_RENDERER = (b"renderer: OpenGL 4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4"
+                 b" | Mesa | llvmpipe (LLVM 15.0.7, 256 bits)")
+
+
+def midi_reference_runner(env, log):
+    return (env.get("RUNNER_OS") == "Linux" and env.get("RUNNER_ARCH") == "X64"
+            and env.get("GITHUB_EVENT_NAME") == "pull_request"
+            and env.get("LIBGL_ALWAYS_SOFTWARE") == "1" and MIDI_RENDERER in log.splitlines())
+
+
+def review_region(compressed, size, region):
+    """Undo PNG's five row filters up to the bottom-right corner of an RGBA crop."""
+    x0, y0, x1, y1 = region
+    width, height = size
+    if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+        raise PackageError("UI review region outside the screenshot")
+    data = review_rows(compressed, size)
+    prev = bytearray(4 * x1)
+    pixels = bytearray()
+    for y in range(y1):
+        start = y * (4 * width + 1)
+        kind = data[start]
+        line = bytearray(data[start + 1:start + 1 + 4 * x1])
+        if kind:
+            for i, value in enumerate(line):
+                left = line[i - 4] if i >= 4 else 0
+                up = prev[i]
+                if kind == 1:
+                    predictor = left
+                elif kind == 2:
+                    predictor = up
+                elif kind == 3:
+                    predictor = (left + up) // 2
+                else:  # Paeth
+                    corner = prev[i - 4] if i >= 4 else 0
+                    p = left + up - corner
+                    a, b, c = abs(p - left), abs(p - up), abs(p - corner)
+                    predictor = left if a <= b and a <= c else up if b <= c else corner
+                line[i] = (value + predictor) & 255
+        if y >= y0:
+            pixels.extend(line[4 * x0:])
+        prev = line
+    return pixels
+
+
+def review_png(size, pixels):
+    """Encode an unfiltered RGBA8 diagnostic image for the gallery artifact."""
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    width, height = size
+    stride = 4 * width
+    rows = b"".join(b"\0" + pixels[i:i + stride] for i in range(0, height * stride, stride))
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def compare_midi_template(shot, compressed, size, scale):
+    """Leave all three review crops beside the full screenshot on a mismatch."""
+    box = tuple(round(v * float(scale)) for v in MIDI_REGION)
+    crop_size = (box[2] - box[0], box[3] - box[1])
+    reference = MIDI_REFERENCES / f"midi-template-{round(100 * float(scale))}pct.png"
+    encoded = bytearray()
+    if png_dimensions(reference, scanlines=encoded) != crop_size:
+        raise PackageError(f"Wrong MIDI review reference dimensions in {reference.name}")
+    expected = review_region(encoded, crop_size, (0, 0, *crop_size))
+    actual = review_region(compressed, size, box)
+    if expected == actual:
+        return
+    diff = bytearray(b"\0\0\0\xff") * (len(expected) // 4)
+    changed = 0
+    for i in range(0, len(diff), 4):
+        if any(abs(expected[j] - actual[j]) > 8 for j in range(i, i + 4)):
+            diff[i] = 255
+            changed += 1
+    if changed >= 4:
+        shutil.copyfile(reference, shot.with_suffix(".expected.png"))
+        shot.with_suffix(".actual.png").write_bytes(review_png(crop_size, actual))
+        shot.with_suffix(".diff.png").write_bytes(review_png(crop_size, diff))
+        raise PackageError(f"MIDI Template review differs in {changed} pixels for {shot.name}")
 
 
 def windows_dll_preflight(bundle: Path, names: list[str], environment: dict, output: Path) -> None:
@@ -170,6 +263,7 @@ UI_REVIEW_VIEWS = (
 
 def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, timeout: int) -> dict:
     shots = {}
+    differences = []
     for logical, scale, expected in UI_REVIEW_GEOMETRIES:
         size = f"{logical[0]}x{logical[1]}"
         suffix = "-150pct" if scale == "1.5" else ""
@@ -195,8 +289,10 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
                     raise PackageError(f"UI review capture {stem} exceeded {timeout} seconds") from exc
             if result.returncode != 0 or not (profile / "library.db").is_file():
                 raise PackageError(f"UI review capture {stem} did not finish with a synthetic profile")
-            if name == "midi-template" and b"MIDI gallery: Template menu open" not in (output / f"{stem}.log").read_bytes():
-                raise PackageError(f"UI review capture {stem} did not open the Template menu")
+            if name == "midi-template":
+                log_data = (output / f"{stem}.log").read_bytes()
+                if b"MIDI gallery: Template menu open" not in log_data:
+                    raise PackageError(f"UI review capture {stem} did not open the Template menu")
             compressed = bytearray()
             actual = png_dimensions(shot, scanlines=compressed)
             if actual != expected:
@@ -207,6 +303,19 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
             hashes.add(fingerprint)
             shots[stem] = {"width": actual[0], "height": actual[1], "sha256": sha256(shot),
                            "logical_size": list(logical), "x11_scale_factor": float(scale)}
+            if name == "midi-template":
+                if midi_reference_runner(variables, log_data):
+                    try:
+                        compare_midi_template(shot, compressed, actual, scale)
+                        shots[stem]["reference"] = "passed"
+                    except PackageError as error:
+                        # Keep collecting every scale for the same review artifact.
+                        differences.append(str(error))
+                else:
+                    shots[stem]["reference"] = "skipped: different runner or renderer"
+                    print(f"::warning::{stem} captured on a different runner or renderer. Review the gallery manually.")
+    if differences:
+        raise PackageError("\n".join(differences))
     return shots
 
 

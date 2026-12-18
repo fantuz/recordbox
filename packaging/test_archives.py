@@ -722,7 +722,7 @@ build_archive.main()
             if shot.name.startswith("midi-template-"):
                 self.assertEqual(view, "performance")
                 self.assertEqual(env["PREPDECK_SHOT_MIDI"], "template")
-                kwargs["stdout"].write(b"MIDI gallery: Template menu open\n")
+                kwargs["stdout"].write(smoke_app.MIDI_RENDERER + b"\nMIDI gallery: Template menu open\n")
                 view = "midi-template"
             self.assertNotIn("WAYLAND_DISPLAY", env)
             self.assertNotIn("WAYLAND_SOCKET", env)
@@ -730,15 +730,22 @@ build_archive.main()
             shot.write_bytes(png(*(round(dimension * scale) for dimension in size), red=len(calls), marker=True))
             return subprocess.CompletedProcess(argv, 0)
 
-        inherited = {"WINIT_X11_SCALE_FACTOR": "2", "WAYLAND_DISPLAY": "wayland-0", "WAYLAND_SOCKET": "8"}
-        with patch.object(smoke_app.subprocess, "run", side_effect=render):
+        inherited = {"WINIT_X11_SCALE_FACTOR": "2", "WAYLAND_DISPLAY": "wayland-0", "WAYLAND_SOCKET": "8",
+                     "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_EVENT_NAME": "pull_request",
+                     "LIBGL_ALWAYS_SOFTWARE": "1"}
+        with patch.object(smoke_app.subprocess, "run", side_effect=render), \
+             patch.object(smoke_app, "compare_midi_template") as compare:
             shots = smoke_app.capture_ui_review(self.binary, self.output, self.root, inherited, 45)
+        self.assertEqual([(c.args[0].stem, c.args[3]) for c in compare.call_args_list],
+                         [("midi-template-1280x800", "1"), ("midi-template-1920x1080", "1"),
+                          ("midi-template-1280x800-150pct", "1.5")])
         self.assertEqual([(size, view, scale) for size, view, scale, _ in calls],
                          [(size, view, scale) for size, scale in (((1280, 800), 1), ((1920, 1080), 1), ((1280, 800), 1.5))
                           for view in ("", "performance", "prefs", "about", "midi-template")])
         self.assertEqual(len({profile for _, _, _, profile in calls}), 15)
         self.assertEqual(shots["preferences-1280x800"]["width"], 1280)
         self.assertEqual(shots["performance-1920x1080"]["height"], 1080)
+        self.assertEqual(shots["midi-template-1280x800-150pct"]["reference"], "passed")
         hidpi = shots["performance-1280x800-150pct"]
         self.assertEqual((hidpi["width"], hidpi["height"]), (1920, 1200))
         self.assertEqual(hidpi["logical_size"], [1280, 800])
@@ -746,6 +753,49 @@ build_archive.main()
         self.assertEqual(len(list(self.output.glob("*.log"))), 15)
         with self.assertRaisesRegex(package.PackageError, "overwrite"):
             smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
+
+    def test_template_reference_requires_the_reviewed_software_renderer(self):
+        env = {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_EVENT_NAME": "pull_request",
+               "LIBGL_ALWAYS_SOFTWARE": "1"}
+        self.assertTrue(smoke_app.midi_reference_runner(env, smoke_app.MIDI_RENDERER))
+        self.assertFalse(smoke_app.midi_reference_runner(env, b"renderer: OpenGL | hardware"))
+        for key in env:
+            self.assertFalse(smoke_app.midi_reference_runner({**env, key: ""}, smoke_app.MIDI_RENDERER))
+
+    def test_template_region_ignores_timers_but_rejects_a_clipped_label(self):
+        reference = smoke_app.MIDI_REFERENCES / "midi-template-100pct.png"
+        region = smoke_app.MIDI_REGION
+        encoded = bytearray()
+        size = smoke_app.png_dimensions(reference, scanlines=encoded)
+        crop = smoke_app.review_region(encoded, size, (0, 0, *size))
+        width, height = 1280, 800
+        rows = bytearray((4 * width + 1) * height)
+        for y in range(size[1]):
+            i = (4 * width + 1) * (region[1] + y) + 1 + 4 * region[0]
+            rows[i:i + 4 * size[0]] = crop[y * 4 * size[0]:(y + 1) * 4 * size[0]]
+        shot = self.root / "menu.png"
+        for clock in (80, 180):
+            rows[1] = clock
+            smoke_app.compare_midi_template(shot, zlib.compress(rows), (width, height), "1")
+        self.assertFalse(shot.with_suffix(".diff.png").exists())
+        # Hide the end of the first template label with the menu background.
+        for y in range(202, 219):
+            i = (4 * width + 1) * y + 1 + 4 * 535
+            rows[i:i + 4 * 32] = b"\x21\x21\x21\xff" * 32
+        with self.assertRaisesRegex(package.PackageError, "MIDI Template review differs"):
+            smoke_app.compare_midi_template(shot, zlib.compress(rows), (width, height), "1")
+        for kind in ("expected", "actual", "diff"):
+            self.assertEqual(smoke_app.png_dimensions(shot.with_suffix(f".{kind}.png")), size)
+        self.assertEqual(shot.with_suffix(".expected.png").read_bytes(), reference.read_bytes())
+
+    def test_review_region_undoes_each_png_filter_before_cropping(self):
+        # Two grayscale pixels per row. Sub, Up, Average and Paeth need
+        # unfiltered neighbours outside the requested right-hand column.
+        rows = b"".join(bytes([kind]) + bytes([left]) * 4 + bytes([right]) * 4
+                        for kind, left, right in [(0, 10, 20), (1, 30, 10), (2, 20, 20),
+                                                  (3, 45, 15), (4, 20, 10)])
+        crop = smoke_app.review_region(zlib.compress(rows), (2, 5), (1, 0, 2, 5))
+        self.assertEqual(crop, b"".join(bytes([p]) * 4 for p in (20, 40, 60, 80, 100)))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "The packaged launcher needs a Linux shell")
     def test_opt_in_linux_runtime_check_never_launches_the_binary(self):
