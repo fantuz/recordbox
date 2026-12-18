@@ -918,9 +918,11 @@ from pathlib import Path
 assert sys.argv[1] == "--screenshot"
 assert "PREPDECK_SHOT_SYNC" not in os.environ
 assert "PREPDECK_SHOT_STEMS" not in os.environ
-assert Path(__file__).resolve().is_relative_to(Path.cwd() / "unpacked application")
+# Windows can give the child a short (8.3) spelling of the temporary root.
+root = Path.cwd().resolve()
+assert Path(__file__).resolve().is_relative_to(root / "unpacked application")
 profile = Path(os.environ["PREPDECK_DATA"])
-assert profile.resolve() == Path.cwd() / "synthetic-data"
+assert profile.resolve() == root / "synthetic-data"
 profile.mkdir()
 (profile / "library.db").write_text("fixture")
 Path(sys.argv[2]).write_bytes({png()!r})
@@ -938,11 +940,18 @@ Path(sys.argv[2]).write_bytes({png()!r})
             return run(argv, **kwargs)
 
         launcher = patch.object(smoke_app.subprocess, "run", run_fixture) if host == "windows" else nullcontext()
+        output = self.root / "smoke"
         with launcher, patch.dict(os.environ, {"PREPDECK_DATA": str(private), "PREPDECK_SHOT_SYNC": "1", "PREPDECK_SHOT_STEMS": "1"}):
-            report = smoke_app.smoke(Path(result["archive"]), self.root / "smoke", 20)
+            try:
+                report = smoke_app.smoke(Path(result["archive"]), output, 20)
+            except package.PackageError as error:
+                log = output / "application.log"
+                if log.is_file():
+                    error.add_note(log.read_text(encoding="utf-8", errors="replace"))
+                raise
         self.assertEqual(report["status"], "passed")
         self.assertTrue(report["database_created"])
-        self.assertEqual((self.root / "smoke/synthetic-window.png").read_bytes(), png())
+        self.assertEqual((output / "synthetic-window.png").read_bytes(), png())
         if host == "windows":
             self.assertEqual(report["bundled_dll_load_preflight"], "passed")
         self.assertEqual(sentinel.read_text(), "keep")
