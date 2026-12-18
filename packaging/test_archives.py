@@ -903,15 +903,50 @@ build_archive.main()
             with self.assertRaisesRegex(package.PackageError, "expected"):
                 smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
 
+    def test_smoke_rejects_wrong_platform_before_launch(self):
+        other = "linux" if sys.platform == "win32" else "windows"
+        result = self.build(other, "x86_64")
+        with patch.object(smoke_app.subprocess, "run") as launch:
+            with self.assertRaisesRegex(package.PackageError, "native operating system"):
+                smoke_app.smoke(Path(result["archive"]), self.root / "wrong-host", 20)
+            launch.assert_not_called()
+
     def test_smoke_runs_extracted_entrypoint_with_isolated_data(self):
-        self.binary.write_text("#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\nassert 'PREPDECK_SHOT_SYNC' not in os.environ\nassert 'PREPDECK_SHOT_STEMS' not in os.environ\np=Path(os.environ['PREPDECK_DATA']);p.mkdir();(p/'synthetic.db').write_text('fixture')\nPath(sys.argv[2]).write_bytes(" + repr(png()) + ")\n")
-        result = self.build("linux", "x86_64")
+        self.binary.write_text(f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+assert sys.argv[1] == "--screenshot"
+assert "PREPDECK_SHOT_SYNC" not in os.environ
+assert "PREPDECK_SHOT_STEMS" not in os.environ
+assert Path(__file__).resolve().is_relative_to(Path.cwd() / "unpacked application")
+profile = Path(os.environ["PREPDECK_DATA"])
+assert profile.resolve() == Path.cwd() / "synthetic-data"
+profile.mkdir()
+(profile / "library.db").write_text("fixture")
+Path(sys.argv[2]).write_bytes({png()!r})
+""", encoding="utf-8", newline="\n")
+        host = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+        result = self.build(host, "x86_64")
         private = self.root / "private-data"; private.mkdir(); sentinel = private / "library.db"; sentinel.write_text("keep")
-        with patch.dict(os.environ, {"PREPDECK_DATA": str(private), "PREPDECK_SHOT_SYNC": "1", "PREPDECK_SHOT_STEMS": "1"}):
+        run = subprocess.run
+
+        def run_fixture(argv, **kwargs):
+            # Windows cannot execute a shebang. Run the extracted script in
+            # a real child and leave the separate DLL preflight unchanged.
+            if Path(argv[0]).name == "recordbox.exe":
+                argv = [sys.executable, "-I", "-B", *argv]
+            return run(argv, **kwargs)
+
+        launcher = patch.object(smoke_app.subprocess, "run", run_fixture) if host == "windows" else nullcontext()
+        with launcher, patch.dict(os.environ, {"PREPDECK_DATA": str(private), "PREPDECK_SHOT_SYNC": "1", "PREPDECK_SHOT_STEMS": "1"}):
             report = smoke_app.smoke(Path(result["archive"]), self.root / "smoke", 20)
         self.assertEqual(report["status"], "passed")
+        self.assertTrue(report["database_created"])
+        self.assertEqual((self.root / "smoke/synthetic-window.png").read_bytes(), png())
+        if host == "windows":
+            self.assertEqual(report["bundled_dll_load_preflight"], "passed")
         self.assertEqual(sentinel.read_text(), "keep")
-        self.assertFalse((private / "synthetic.db").exists())
+        self.assertEqual(list(private.iterdir()), [sentinel])
 
 
 if __name__ == "__main__": unittest.main()
