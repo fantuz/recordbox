@@ -367,13 +367,26 @@ fn check_successful_capture(app: &mut App, replay: &Replay, profile: &Path) {
     let captured = crate::audio::decode_file(path.to_str().unwrap()).unwrap();
     assert_eq!((captured.sr, captured.frames()), (RATE as u32, FRAMES));
     let source = crate::audio::decode_file(profile.join("Source.wav").to_str().unwrap()).unwrap();
-    let expected = &source.samples[2 * START..2 * (START + FRAMES)];
-    for (i, (&actual, &original)) in captured.samples.iter().zip(expected).enumerate() {
+    // Check the exact source window on both channels, including the 1 ms
+    // taper. Dither can move a rounded PCM16 value by one code in either direction.
+    let window = &source.samples[2 * START..2 * (START + FRAMES)];
+    assert_eq!(&captured.samples[..2], &[0.0; 2]);
+    assert_eq!(&captured.samples[2 * (FRAMES - 1)..], &[0.0; 2]);
+    let fade = RATE / 1000;
+    let mut dithered = false;
+    for (i, (&actual, &original)) in captured.samples.iter().zip(window).enumerate() {
+        let frame = i / 2;
+        let edge = frame.min(FRAMES - 1 - frame);
+        let t = edge.min(fade) as f32 / fade as f32;
+        let gain = t * t * (3.0 - 2.0 * t);
+        let expected = (original * gain * 32767.0).round() / 32768.0;
+        dithered |= edge >= fade && actual != expected;
         assert!(
-            (actual - original).abs() <= 1.0 / 32768.0,
-            "sample {i}: {actual} vs {original}"
+            (actual - expected).abs() <= 1.0 / 32768.0,
+            "sample {i}: {actual} vs {expected}"
         );
     }
+    assert!(dithered, "the saved loop should include PCM16 dither");
     // Only deck 2, bank B, slot 3 gains an assignment, including after reading the saved XML.
     let saved = crate::groove::Settings::load();
     let assigned: Vec<_> = saved
