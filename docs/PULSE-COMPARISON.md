@@ -20,6 +20,12 @@ Each pair of grid intervals supplies four positions, two markers and their midpo
 
 A kick played every other beat, regular bass subdivisions and syncopation can all suggest a different rate from the intended tempo. Listen across several phrases before adjusting the grid. The panel never applies a tempo change.
 
+## Review the bar
+
+**Accent review** follows A's existing four-beat count. With at least three complete groups, one position can stand out if all four attacks are present, one is clearly stronger than the others, and the same position wins in at least three groups with no conflicting winner. When the pattern has fewer strong kicks, you may instead see four counts. Each is the number of strong bass attacks at that grid position in four complete groups, in order from 1 to 4.
+
+The panel checks marker spacing, label continuity and competing midpoint attacks. It hides uncertain patterns. Bass can accent beat three or a syncopation. Listen for a phrase boundary before treating any accent as beat one. The panel leaves numbering intact.
+
 ## Reproduce the checks
 
 The [Beatgrid comparison tools](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/tree/main/tests/recordbox) contain the [release check](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/main/tests/recordbox/RELEASES.md), [Classic comparison](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/main/tests/recordbox/CLASSIC.md) and [human drum performance test](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/main/tests/recordbox/GROOVE.md). The [workflow](../.github/workflows/compare-grids.yml) pins the tested harness. Run it manually with the full option to cover all 22 synthetic programs. Classic supplies an independent timing estimate for review. It can disagree on bar numbers, half-time or breaks and never overrides the panel.

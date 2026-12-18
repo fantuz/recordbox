@@ -1,4 +1,6 @@
 //! Read-only evidence for the current pulse and its local half-beat alternative.
+#[path = "bar.rs"]
+mod bar;
 #[path = "meter.rs"]
 mod meter;
 use super::pulse::{self, Summary, LIMIT};
@@ -17,9 +19,11 @@ use std::sync::{Arc, Weak};
 struct Cached {
     audio: Weak<Decoded>,
     times: [f64; LIMIT + 1],
+    labels: [u8; LIMIT + 1],
     count: usize,
     summary: Summary,
     meter: meter::Summary,
+    bar: bar::Review,
     // The first and last several playhead positions share one vote window.
     selected: usize,
     attack_ms: Option<f64>,
@@ -28,6 +32,7 @@ struct Cached {
 struct View {
     summary: Summary,
     meter: meter::Summary,
+    bar: bar::Review,
     count: usize,
     here: usize,
     offset_ms: f64,
@@ -66,14 +71,19 @@ fn inspect(
     let start = at.saturating_sub(LIMIT / 2).min(beats.len() - 1 - count);
     let here = at - start;
     let mut times = [0.0; LIMIT + 1];
-    for (out, beat) in times.iter_mut().zip(&beats[start..=start + count]) {
-        *out = beat.time;
+    let mut labels = [0; LIMIT + 1];
+    for (i, beat) in beats[start..=start + count].iter().enumerate() {
+        times[i] = beat.time;
+        labels[i] = beat.beat;
     }
     let points = &times[..=count];
     let period = pulse::interval(points, here).ok_or("Choose a continuous part of the grid.")?;
     let mut entry = match ctx.data(|d| d.get_temp::<Cached>(id)) {
         Some(c)
-            if c.audio.as_ptr() == Arc::as_ptr(audio) && c.count == count && c.times == times =>
+            if c.audio.as_ptr() == Arc::as_ptr(audio)
+                && c.count == count
+                && c.times == times
+                && c.labels == labels =>
         {
             c
         }
@@ -83,9 +93,17 @@ fn inspect(
             Cached {
                 audio: Arc::downgrade(audio),
                 times,
+                labels,
                 count,
                 summary,
                 meter: meter::compare(points, &audio.samples, audio.sr as usize, 2),
+                bar: bar::compare(
+                    points,
+                    &labels[..=count],
+                    &audio.samples,
+                    audio.sr as usize,
+                    2,
+                ),
                 selected: LIMIT,
                 attack_ms: None,
             }
@@ -109,6 +127,7 @@ fn inspect(
     Ok(View {
         summary,
         meter: entry.meter,
+        bar: entry.bar,
         count,
         here,
         offset_ms: 500.0 * period,
@@ -262,7 +281,19 @@ fn evidence(ui: &mut Ui, view: &View) {
     } else {
         ui.small("Pulse rate needs steady marker spacing.");
     }
-    ui.small("Bass can fall offbeat or follow subdivisions. Check the musical pulse by ear.");
+    let bar = view.bar;
+    if bar.beat != 0 {
+        ui.small(format!(
+            "Strongest accent on A beat {} in {} of {} groups",
+            bar.beat, bar.support, bar.cycles
+        ));
+    } else if bar.counts != [0; 4] {
+        let [a, b, c, d] = bar.counts;
+        ui.small(format!(
+            "Bass hits on A beats 1–4 in four groups\n{a} / {b} / {c} / {d}"
+        ));
+    }
+    ui.small("Bass can fall offbeat or follow subdivisions. Check the pulse and beat one by ear.");
 }
 
 #[cfg(test)]
@@ -352,6 +383,31 @@ mod tests {
             .is_some_and(|cached| cached.summary.valid == 0));
         beats[20].time = beats[19].time;
         assert!(read(Some(&audio), &beats, 9.9).is_err());
+    }
+
+    #[test]
+    fn bar_review_invalidates_on_label_only_edits() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("bar");
+        let (mut audio, mut beats) = fixture(true);
+        let samples = &mut Arc::get_mut(&mut audio).unwrap().samples;
+        for b in beats.iter().step_by(4) {
+            let frame = (b.time * 8000.0) as usize;
+            for s in &mut samples[frame * 2..frame * 2 + 800] {
+                *s *= 2.0;
+            }
+        }
+        let read = |grid: &[Beat]| inspect(&ctx, id, Some(&audio), grid, 2.0).unwrap();
+        let original = read(&beats);
+        assert_eq!(original.bar.beat, 1);
+        for b in &mut beats {
+            b.beat = b.beat % 4 + 1;
+        }
+        let rotated = read(&beats);
+        assert_eq!(rotated.bar.beat, 2);
+        assert_eq!(rotated.meter, original.meter);
+        beats[8].beat = 1;
+        assert_eq!(read(&beats).bar, bar::Review::default());
     }
 
     #[test]
