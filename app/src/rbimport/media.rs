@@ -43,11 +43,33 @@ fn source_path(input: &str) -> Option<(Cow<'_, str>, bool)> {
     Some((normalized, windows))
 }
 
+/// A user-selected source may name a folder below a UNC share. Treat this
+/// as recorded text only. Never probe it or infer it from a cloud path.
+fn mapping_source(input: &str) -> Option<(Cow<'_, str>, bool)> {
+    if !input.starts_with(r"\\") && !input.starts_with("//") {
+        return source_path(input);
+    }
+    let unc = input.replace('\\', "/");
+    let mut parts = unc[2..].split('/').peekable();
+    let host = parts.next()?;
+    let share = parts.next()?;
+    if !crate::importer::uri_file_host(host)
+        || !windows_filename(host)
+        || share.is_empty()
+        || !windows_filename(share)
+        || parts.peek().is_none()
+        || !parts.all(|part| !part.is_empty() && windows_filename(part))
+    {
+        return None;
+    }
+    Some((Cow::Owned(unc), true))
+}
+
 impl MediaMapping {
     pub(crate) fn new(recorded_prefix: &str, local_root: PathBuf) -> Result<Self> {
         let prefix = recorded_prefix.trim_end_matches(['/', '\\']);
-        let (recorded, windows) = source_path(prefix)
-            .context("Enter a recorded folder such as C:\\Users\\Old\\Dropbox or /Music. A drive or / alone is too broad.")?;
+        let (recorded, windows) = mapping_source(prefix)
+            .context(r"Enter a recorded folder such as C:\Users\Old\Dropbox, \\NAS\Share\Music or /Music. Choose a folder below the drive or share root.")?;
         ensure!(
             plain_entry(&local_root)?.is_some_and(|m| m.is_dir()),
             "Choose a locally available music folder"
@@ -72,22 +94,25 @@ impl MediaMapping {
     }
 
     fn translate(&self, raw: &str, expected_bytes: u64) -> Option<PathBuf> {
-        let (candidate, windows) = source_path(raw)?;
+        let (candidate, windows) = mapping_source(raw)?;
         if windows != self.windows {
             return None;
         }
-        let head = candidate.get(..self.recorded.len())?;
-        let matches = if windows {
-            head.eq_ignore_ascii_case(&self.recorded)
-        } else {
-            head == self.recorded
-        };
-        if !matches {
-            return None;
+        // Consume whole components. A byte offset from a folded prefix could
+        // split a name or leave part of it in the local relative path.
+        let unc = self.recorded.starts_with("//");
+        let mut suffix = candidate.split('/').peekable();
+        for (index, expected) in self.recorded.split('/').enumerate() {
+            let actual = suffix.next()?;
+            // A NAS may distinguish folder case below //host/share.
+            let ascii_alias = windows && (!unc || index <= 3);
+            if actual != expected && !(ascii_alias && actual.eq_ignore_ascii_case(expected)) {
+                return None;
+            }
         }
-        let suffix = candidate[self.recorded.len()..].strip_prefix('/')?;
+        suffix.peek()?;
         let mut path = self.local.clone();
-        for part in suffix.split('/') {
+        for part in suffix {
             // Windows also treats reserved DOS basenames as devices when nested
             // under an explicitly chosen folder. Never probe those names.
             if (windows || cfg!(windows)) && !windows_filename(part) {
@@ -301,6 +326,47 @@ mod tests {
         let other = r"C:\Users\old\Dropbox (DJ team) personal\House\Café.wav";
         assert!(resolve(other, None, 0, Some(&map)).is_none());
         assert!(resolve("House/Café.wav", None, 0, Some(&map)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_unc_mapping_consumes_whole_components_and_keeps_unicode_distinct() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let local = temp.path().canonicalize()?;
+        for folder in ["x", "E/x", ""] {
+            fs::create_dir_all(local.join(folder))?;
+            fs::write(local.join(folder).join("a.wav"), b"fixture")?;
+        }
+        let wanted = local.join("x").join("a.wav");
+        // Use the translation path directly. The recorded hosts need never exist.
+        for (prefix, recorded, distinct) in [
+            (r"\\NAS\Music\Straße", r"//nas/MUSIC\Straße/x\a.wav", "//NAS/Music/STRASSE/x/a.wav"),
+            ("//NAS/Music/STRASSE", r"\\NAS\Music\STRASSE\x\a.wav", "//NAS/Music/Straße/x/a.wav"),
+            ("D:/Straße", r"d:\Straße\x\a.wav", "D:/STRASSE/x/a.wav"),
+            ("D:/SSSS", r"d:\SSSS\x\a.wav", "D:/ßß/x/a.wav"),
+        ] {
+            let map = MediaMapping::new(prefix, local.clone())?;
+            assert_eq!(map.candidate(recorded, None, 7), Some(wanted.clone()));
+            assert!(map.candidate(recorded, None, 8).is_none());
+            assert!(map.candidate(distinct, None, 7).is_none());
+        }
+        let map = MediaMapping::new("//NAS/Music/Straße", local.clone())?;
+        for invalid in [
+            "//other/Music/Straße/x/a.wav",
+            "//NAS/Musical/Straße/x/a.wav",
+            "//NAS/Music/straße/x/a.wav",
+            "//NAS/Music/Straßen/x/a.wav",
+            "//NAS/Music/Straße/../a.wav",
+            "//NAS/Music/Straße//a.wav",
+            "//NAS/Music/Straße/NUL.wav",
+            "//NAS/Music/Straße/file:stream",
+        ] {
+            assert!(map.candidate(invalid, None, 0).is_none(), "{invalid}");
+        }
+        for invalid in [r"\\?\UNC\NAS\Music\DJ", "//./pipe/DJ", "//NAS", "//NAS//DJ", "//NAS/../DJ"] {
+            assert!(MediaMapping::new(invalid, local.clone()).is_err(), "{invalid}");
+        }
+        assert!(MediaMapping::new("//NAS/Music/DJ", PathBuf::from("//NAS/other/DJ")).is_err());
         Ok(())
     }
 

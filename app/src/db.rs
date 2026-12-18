@@ -1844,6 +1844,32 @@ mod schema_tests {
     }
 
     #[test]
+    fn unc_relink_prefers_exact_spelling_and_refuses_ambiguous_aliases() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        // Simulate legacy rows without asking the host to resolve any UNC path.
+        let seed = |path: &str| db.insert_track_for_platform(
+            &Track { path: path.into(), ..Default::default() }, false);
+        let native = r"\\NAS\Music\Straße\x\a.wav";
+        let forward = "//NAS/Music/Straße/x/a.wav";
+        let mixed = r"//NAS/Music\Straße/x/a.wav";
+        let first = seed(native)?;
+        assert_eq!(db.track_by_path_for_platform(mixed, true)?, Some(first));
+        assert_eq!(db.track_by_path_for_platform(mixed, false)?, None);
+        assert_eq!(db.track_by_path_for_platform("//NAS/Music/STRASSE/x/a.wav", true)?, None);
+        let second = seed(forward)?;
+        let distinct = seed("//NAS/Music/STRASSE/x/a.wav")?;
+        assert_eq!(db.track_by_path_for_platform(native, true)?, Some(first));
+        assert_eq!(db.track_by_path_for_platform(forward, true)?, Some(second));
+        assert_eq!(db.track_by_path_for_platform(r"\\NAS\Music\STRASSE\x\a.wav", true)?, Some(distinct));
+        assert!(db.track_by_path_for_platform(mixed, true).is_err());
+        assert!(db.set_track_path_for_platform(distinct, mixed, true).is_err());
+        for (id, path) in [(first, native), (second, forward), (distinct, "//NAS/Music/STRASSE/x/a.wav")] {
+            assert_eq!(db.track(id).unwrap().path, path);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn windows_drive_paths_with_special_components_are_exact_only() -> Result<()> {
         let db = Db::open(Path::new(":memory:"))?;
         for (stored, alias) in [
