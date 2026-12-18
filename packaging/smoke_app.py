@@ -17,6 +17,10 @@ import time
 import zipfile
 import zlib
 
+# Isolated interpreters omit this script's directory from the import path.
+if __name__ == "__main__" and sys.flags.safe_path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from build_archive import (MACOS_ENTRYPOINT, PackageError, distribution_signature_files, library_candidates, runtime_closure, sha256,
                            verify_macos_ad_hoc_signature)
 

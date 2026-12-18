@@ -1,4 +1,5 @@
 """Small fixtures exercise packaging/extraction without compiling Rust or opening a GUI."""
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import os
@@ -74,11 +75,23 @@ class Archives(unittest.TestCase):
             (companion / name).write_text(name)
         with self.assertRaisesRegex(package.PackageError, "Incomplete"):
             package.copy_prolink_companion(companion, self.root / "staged")
-        (companion / "prolink-source.tar.gz").symlink_to(self.binary)
-        with self.assertRaisesRegex(package.PackageError, "Invalid prolink companion file"):
+        link = companion / "prolink-source.tar.gz"
+        check_link = nullcontext()
+        try:
+            link.symlink_to(self.binary)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            # Windows without symlink privilege. Keep a valid, nonempty file
+            # so only the link check can cause the expected rejection.
+            link.write_bytes(b"source")
+            is_link = Path.is_symlink
+            check_link = patch.object(Path, "is_symlink", lambda path: path == link or is_link(path))
+        with check_link, self.assertRaisesRegex(package.PackageError, "Invalid prolink companion file"):
             package.copy_prolink_companion(companion, self.root / "staged")
-        (companion / "prolink-source.tar.gz").unlink()
-        (companion / "prolink-source.tar.gz").write_bytes(b"source")
+        self.assertFalse((self.root / "staged").exists())
+        link.unlink()
+        link.write_bytes(b"source")
         (companion / "other.txt").write_bytes(b"unrelated")
         with self.assertRaisesRegex(package.PackageError, "unexpected"):
             package.copy_prolink_companion(companion, self.root / "staged")
@@ -340,11 +353,27 @@ build_archive.main()
                 expected = 0o755 if entry.is_dir() or Path(entry.filename).name == "recordbox.exe" else 0o644
                 self.assertEqual(stat.S_IMODE(entry.external_attr >> 16), expected, entry.filename)
 
+    def test_windows_staging_uses_exact_target_paths_for_posix_execute_bits(self):
+        with patch.object(package.sys, "platform", "win32"):
+            for target, executables in (
+                ("linux", ("recordbox", "bin/recordbox", "extras/prolink/prolink")),
+                ("macos", ("Contents/MacOS/recordbox", "Contents/Resources/extras/prolink/prolink")),
+            ):
+                bundle = self.root / target
+                bundle.mkdir()
+                for name in (*executables, "docs/recordbox", "docs/prolink", "runtime-manifest.json"):
+                    path = bundle / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"fixture")
+                    path.chmod(0o666)
+                    expected = 0o755 if name in executables else 0o644
+                    self.assertEqual(package.distribution_mode(path, target, bundle), expected, name)
+
     @unittest.skipIf(os.name == "nt", "POSIX filesystem permission semantics")
     def test_non_windows_distribution_mode_preserves_file_permissions(self):
         self.binary.chmod(0o640)
-        self.assertEqual(package.distribution_mode(self.binary, "macos"), 0o640)
-        self.assertEqual(package.distribution_mode(self.binary, "linux"), 0o640)
+        self.assertEqual(package.distribution_mode(self.binary, "macos", self.source), 0o640)
+        self.assertEqual(package.distribution_mode(self.binary, "linux", self.source), 0o640)
 
     def test_runtime_library_architecture_must_match(self):
         library = self.root / "custom.dll"; library.write_bytes(b"fixture")
@@ -565,6 +594,21 @@ build_archive.main()
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Release tag must be v0.1.0", result.stderr)
         self.assertFalse(self.output.exists())
+
+    def test_isolated_packaging_clis_load_siblings_outside_the_checkout(self):
+        for name in ("directml_runtime", "winml_runtime", "build_archive"):
+            (self.source / f"{name}.py").write_text("raise AssertionError('imported from source root')\n")
+        for module, args in ((package, ["--source-root", ".", "--check-version"]), (smoke_app, ["--help"])):
+            with self.subTest(script=module.__name__):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", str(Path(module.__file__).resolve()), *args],
+                    cwd=self.source, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if module is package:
+                    self.assertEqual(json.loads(result.stdout)["version"], "0.1.0")
+                else:
+                    self.assertIn("--archive", result.stdout)
 
     def test_existing_output_is_preserved(self):
         result = self.build(); digest = package.sha256(Path(result["archive"]))
