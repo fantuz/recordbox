@@ -200,7 +200,9 @@ impl RevLine {
     }
 
     fn set_live_delay(&mut self, ms: f32) {
-        if self.pend || self.gate.target == 0.0 {
+        // A periodic restart also closes the gate. Once the old delay is
+        // playable, keep using it until a longer request has enough history.
+        if self.pend || (!self.ready && self.gate.target == 0.0) {
             self.set_delay(ms, true);
             return;
         }
@@ -214,16 +216,17 @@ impl RevLine {
 
     /// A reverse repeat starts at the newest frame. Start the second head
     /// only at a piece boundary, after the previous input has been written.
-    fn start_retime(&mut self) {
-        if let Some((ms, frames)) = self.requested {
-            if self.retime.is_none() && self.valid >= frames as usize && gate_state(&self.gate) == Gs::Open {
-                self.retime = Some(ReverseRetime { old_rd: self.rd, step: 0 });
-                self.requested = None;
-                self.ms = ms;
-                self.frames = frames;
-                self.to_head();
-            }
+    fn start_retime(&mut self) -> bool {
+        let Some((ms, frames)) = self.requested else { return false };
+        if self.retime.is_some() || self.valid < frames as usize || gate_state(&self.gate) != Gs::Open {
+            return false;
         }
+        self.retime = Some(ReverseRetime { old_rd: self.rd, step: 0 });
+        self.requested = None;
+        self.ms = ms;
+        self.frames = frames;
+        self.to_head();
+        true
     }
 
     /// The read point back to the newest frame (`getValidSubscriptFloat(write, -1)`).
@@ -237,7 +240,7 @@ impl RevLine {
     pub fn jump_to_head(&mut self, smooth: bool) {
         if smooth {
             // A coincident beat restart is already covered by the new head.
-            if self.requested.is_some() || self.retime.is_some() {
+            if self.retime.is_some() {
                 return;
             }
             self.gate.set_target(0.0);
@@ -784,7 +787,7 @@ impl RevFx {
                 let (mut at, mut left, mut n) = (0i32, len, 0usize);
                 if self.run_self[0] {
                     while left > 0 {
-                        let per = frames_of(self.echo[0].ms, self.rate);
+                        let per = if live { self.rev[0].frames } else { frames_of(self.echo[0].ms, self.rate) };
                         let c = left.min(per - self.count[0]);
                         if c >= 1 {
                             self.push(0, &mut n, at, c);
@@ -848,7 +851,9 @@ impl RevFx {
                             }
                             self.count[c] = 0;
                             self.play[c] = true;
-                            self.play[1 - c] = false;
+                            // Both live channels can end a period at this same
+                            // callback boundary. Keep the other restart queued.
+                            if !live { self.play[1 - c] = false; }
                         }
                     } else if left > 0 {
                         self.push(c, &mut n, 0, left);
@@ -873,8 +878,35 @@ impl RevFx {
         }
     }
 
+    /// A new reverse head starts a new automatic period. Replace only the
+    /// unconsumed part of the call, even if the new tap became ready mid-call.
+    fn restart_period(&mut self, c: usize) {
+        let pending = &self.plan[c][self.next_chunk[c]..self.nplan[c]];
+        let remaining = (self.chunk_left[c] + pending.iter().map(|p| p.len).sum::<u32>()) as i32;
+        let period = self.rev[c].frames.max(1);
+        let (mut at, mut n) = (0, 0);
+        self.play[c] = false;
+        while at < remaining {
+            let frames = (remaining - at).min(period);
+            self.push(c, &mut n, at, frames);
+            at += frames;
+            self.play[c] = frames == period;
+        }
+        self.count[c] = remaining % period;
+        self.next_chunk[c] = 0;
+        self.nplan[c] = n;
+        self.chunk_left[c] = 0;
+    }
+
     /// The next block of side `c` (both for PITCH).
     fn next_block<const SILENT: bool>(&mut self, c: usize) {
+        let started = self.rev[c].start_retime();
+        if self.mode == RevMode::Pitch {
+            self.rev[1].start_retime();
+        }
+        if started && self.run_self[c] {
+            self.restart_period(c);
+        }
         if self.chunk_left[c] == 0 {
             if self.next_chunk[c] >= self.nplan[c] {
                 // (Past the planned call: a block of one frame at a time.)
@@ -892,10 +924,6 @@ impl RevFx {
                     }
                 }
             }
-        }
-        self.rev[c].start_retime();
-        if self.mode == RevMode::Pitch {
-            self.rev[1].start_retime();
         }
         let mut n = (self.chunk_left[c] as i32).min(self.rev[c].max_block());
         if self.mode != RevMode::Plain {
@@ -1037,6 +1065,64 @@ impl RevFx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_reverse_keeps_restarting_until_a_longer_tap_has_history() {
+        for block in [64, 511] {
+            for automatic in [false, true] {
+                let mut fx = RevFx::new();
+                fx.setup(RevMode::Plain, 48_000.0);
+                let mut at = 0;
+                let period = 3840; // 80 ms
+                let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                    while at < 100_000 {
+                        let offset = at % period;
+                        if !automatic && offset == 0 && at < 96_000 { fx.play_head_both(); }
+                        let len = block.min(period - offset);
+                        let ms = if at < 13_440 { 80.0 } else { 2_000.0 };
+                        fx.begin_call_mode(len, len, [ms; 2], [0.0; 2], [automatic; 2], 0.0, true);
+                        for _ in 0..len {
+                            let (l, r) = fx.next(0.5, -0.5);
+                            // Between restart ramps the old repeat must keep playing.
+                            if at >= 15_360 && at % period == period / 2 {
+                                assert!(l > 0.45 && r < -0.45, "block {block}, auto {automatic}, frame {at}: ({l}, {r})");
+                            }
+                            at += 1;
+                        }
+                        if (16_000..96_000).contains(&at) {
+                            assert!(fx.rev.iter().all(|line| line.ms == 80.0 && line.requested.is_some()));
+                        }
+                    }
+                });
+                assert_eq!(allocations, 0);
+                assert!(fx.rev.iter().all(|line| line.ms == 2_000.0 && line.retime.is_none() && line.requested.is_none()));
+            }
+        }
+    }
+
+    #[test]
+    fn live_reverse_automatic_restart_uses_the_new_period_from_the_crossfade() {
+        let render = |block: usize| {
+            let mut fx = RevFx::new();
+            fx.setup(RevMode::Plain, 48_000.0);
+            for _ in 0..247 {
+                fx.begin_call_mode(64, 64, [50.0; 2], [0.0; 2], [false, true], 0.0, true);
+                for _ in 0..64 { fx.next(0.5, -0.5); }
+            }
+            let mut out = Vec::new();
+            // The old phase (1408 frames) exceeds the whole new period (960).
+            for at in (0..900).step_by(block) {
+                let len = block.min(900 - at);
+                fx.begin_call_mode(len, len, [20.0; 2], [0.0; 2], [false, true], 0.0, true);
+                for _ in 0..len { out.push(fx.next(0.5, -0.5).1); }
+            }
+            out
+        };
+        let small = render(64);
+        let large = render(511);
+        assert!(small == large, "unexpected restart at {:?}", small.iter().zip(&large).position(|(a,b)| a != b));
+        assert!(small.into_iter().all(|v| v < -0.45));
+    }
 
     #[test]
     fn live_reverse_retime_keeps_both_heads_moving_across_blocks_and_rapid_updates() {
