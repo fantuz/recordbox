@@ -18,9 +18,10 @@ the **raw** DAT records. Apply the signed millisecond shift once, then add the
 matching microsecond remainder. An edited 56-byte header with cleared anchors,
 count and checksum supplies no fractions. Bytes 48–51 store the one-based beat
 index of an explicit bar origin, or zero for automatic numbering. Reject an
-out-of-range origin. Whole-grid nudges retain this field. Rebuilding a grid
-with an explicit origin or a cleared mirror is blocked because the original
-beat correspondence could be lost.
+out-of-range origin. Desktop write-back preserves this field for whole-grid
+nudges and blocks rebuilding a grid with an explicit origin or a cleared
+mirror. USB export can retain a valid, unchanged pair. A newly generated
+USB grid uses automatic bar numbering.
 
 The public P016 and P053 tests replay 368 and 257 beats through import,
 catalogue reload and export. These are unshifted examples. Signed edits,
