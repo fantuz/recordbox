@@ -21,3 +21,11 @@ Tick what applies; see [docs/ENGINEERING.md](../docs/ENGINEERING.md). Delete thi
 ## Remaining limitations
 
 <!-- What this change does not cover yet. -->
+
+## Playback and library evidence
+
+Name the affected deck, grid, export, controller or provider. Give the fixture and
+baseline, audio continuity or preservation result and any physical or GPU check
+still outstanding.
+
+- [ ] I compared the applicable [engineering practices](https://github.com/fantuz/recordbox/blob/main/docs/development-practices.md) with the change and recorded evidence, exceptions and remaining risks for the current revision.
