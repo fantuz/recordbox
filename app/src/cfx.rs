@@ -13,6 +13,8 @@
 //! (`InstFxLPF` / `InstFxHPF`, for the PAD FX pads, MERGE FX and the echoes' FILTER knob) use
 //! rekordbox's cutoff tables, read from the installed binary when the effects are made.
 
+use crate::fx::finite_feedback;
+
 /// The USER menu's nine types in rekordbox's order (the effect if recordbox has it).
 pub const LIST: [(&str, Option<u8>); 9] = [("FILTER", Some(0)), ("JET", Some(1)), ("CRUSH", Some(2)), ("NOISE", Some(3)), ("PITCH", Some(4)), ("SPACE", Some(5)), ("DUB ECHO", Some(6)), ("SWEEP", Some(7)), ("GATE COMP", Some(8))];
 
@@ -908,9 +910,9 @@ impl TapeEcho {
     fn read(&self, d: f32, ch: usize) -> f32 {
         let i = d as usize;
         let t = d - i as f32;
-        let a = self.line[((self.w + self.len - i) % self.len) * 2 + ch];
-        let b = self.line[((self.w + self.len - i - 1) % self.len) * 2 + ch];
-        a + (b - a) * t
+        let a = finite_feedback(self.line[((self.w + self.len - i) % self.len) * 2 + ch]);
+        let b = finite_feedback(self.line[((self.w + self.len - i - 1) % self.len) * 2 + ch]);
+        finite_feedback(a + (b - a) * t)
     }
 
     #[inline]
@@ -939,8 +941,8 @@ impl TapeEcho {
             }
         }
         let fb = self.fb;
-        self.line[self.w * 2] = (v[0] + y[0] * fb).clamp(-64.0, 64.0);
-        self.line[self.w * 2 + 1] = (v[1] + y[1] * fb).clamp(-64.0, 64.0);
+        self.line[self.w * 2] = finite_feedback(finite_feedback(v[0]) + y[0] * fb).clamp(-64.0, 64.0);
+        self.line[self.w * 2 + 1] = finite_feedback(finite_feedback(v[1]) + y[1] * fb).clamp(-64.0, 64.0);
         self.w = (self.w + 1) % self.len;
         y
     }
@@ -979,7 +981,8 @@ impl DubCore {
 
     #[inline]
     fn iir(c: &[f32; 5], h: &mut [f32; 4], x: f32) -> f32 {
-        let y = ((h[0] * c[1] + h[1] * c[2]) - (h[2] * c[3] + h[3] * c[4])) + x * c[0];
+        let x = finite_feedback(x);
+        let y = finite_feedback(((h[0] * c[1] + h[1] * c[2]) - (h[2] * c[3] + h[3] * c[4])) + x * c[0]);
         h[1] = h[0];
         h[0] = x;
         h[3] = h[2];
@@ -1226,6 +1229,8 @@ impl Cfx {
             self.jet_g[0].set(d);
             self.jet_g[1].set(w);
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
+                f[0] = finite_feedback(f[0]);
+                f[1] = finite_feedback(f[1]);
                 let y = self.jet.run([f[0], f[1]], r);
                 let (gd, gw) = (self.jet_g[0].next(), self.jet_g[1].next());
                 f[0] = f[0] * gd + y[0] * gw;
@@ -1264,7 +1269,7 @@ impl Cfx {
                 len = len.min(self.sp.count.max(1) as usize);
             }
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
-                let x = [f[0], f[1]];
+                let x = [finite_feedback(f[0]), finite_feedback(f[1])];
                 let a = self.dub[0].run(x, r);
                 let b = self.dub[1].run(x, r);
                 let (wl, wr) = (b[0] + a[0] * 0.7, b[1] + a[1] * 0.7);
@@ -1948,6 +1953,29 @@ mod tests {
         f.process(&mut z, 0, 128, 48000);
         assert_eq!(f.c.cur, 0);
         assert_eq!(f.g, [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn color_delay_faults_match_a_silent_sample_before_filters_and_stereo_mix() {
+        for rate in [48_000, 96_000] {
+            for (kind, color) in [(1, -1.0), (5, 1.0), (6, -1.0), (6, 1.0)] {
+                let render = |bad| {
+                    let mut fx = Cfx::new();
+                    let mut buf = vec![0.0; rate as usize];
+                    buf[1024..1030].copy_from_slice(&[bad, 0.25, -0.25, bad, 0.5, -0.5]);
+                    for block in buf.chunks_mut(512) {
+                        fx.process(kind, color, 0.5, block, rate);
+                    }
+                    buf
+                };
+                let clean = render(0.0);
+                assert!(clean[1030..].iter().any(|v| v.abs() > 1e-6), "{kind} {color} {rate}");
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let actual = render(bad);
+                    assert!(actual == clean, "{kind} {color} {rate} {bad}");
+                }
+            }
+        }
     }
 
     #[test]
