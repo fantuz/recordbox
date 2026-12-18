@@ -17,6 +17,8 @@ pub mod net;
 pub mod dbn;
 #[path = "rb_hp_uba.rs"]
 pub mod uba;
+#[path = "rb_hp_phase.rs"]
+mod phase;
 
 #[path = "rb_hp_focus.rs"]
 pub mod focus;
@@ -360,11 +362,17 @@ fn analyze_model(dec: &crate::audio::Decoded, mode: u8, shared: Option<super::rb
         legacy_bpm100: bpm100, legacy_count: legacy.beats.len() as i32, madmom: &ml, madmom_bpm: mbpm };
     let failed = if varying { DYNAMIC_FALLBACK } else { NO_GRID };
     let out = focus::analyze_focus_cancellable(&env, &input, cancelled).map_err(|_| failed)?;
-    let beats = out.beats;
+    let mut beats = out.beats;
     if !valid_model_beats(&beats, out.bpm100, analysed) { return Err(failed); }
+    // Only new Auto and Dynamic estimates are eligible. A phase change
+    // moves markers without changing the tempo or the selected BPM range.
+    let repaired = matches!(mode, MODE_AUTO | MODE_DYNAMIC)
+        && phase::recover(&env, sr, &mut beats, analysed, cancelled);
+    if cancelled() { return Err(NO_GRID); }
+    if repaired && !valid_model_beats(&beats, out.bpm100, analysed) { return Err(failed); }
     let bpm = f64::from(out.bpm100) / 100.0;
     let grid = grid_from_list(&beats, sr, total);
-    if out.adaptive && !grid_replays(&grid, &beats, sr, total) { return Err(failed); }
+    if (out.adaptive || repaired) && !grid_replays(&grid, &beats, sr, total) { return Err(failed); }
     Ok(HpOutcome { bpm, grid, beats, adaptive: out.adaptive, offset, window: (start as usize, len as usize) })
 }
 

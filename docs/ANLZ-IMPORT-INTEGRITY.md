@@ -60,6 +60,23 @@ first source record. Its corrected grid is still imported, but native phrases
 are then held rather than attached to the wrong beats; the existing phrase
 analysis fallback remains available. Anchor equality alone is insufficient.
 
+## Recovering a shifted beat in new analyses
+
+A cut in a recording can move the kick while leaving the tempo unchanged.
+After high-precision Auto or Dynamic analysis, Recordbox checks for one
+sustained shift on an otherwise regular four-beat grid. It compares the
+level and frequency balance of the attacks at each position in the bar.
+At least three bars must support the old position and at least three must
+support the new one. A section can return to its original timing.
+
+The check leaves the model result alone when attacks compete, the tempo
+varies, the break is brief or the evidence is weak. It keeps the measured
+tempo, beat numbering and the model's usual delay relative to the attack.
+A late shift can drop a final predicted beat at a quiet file boundary.
+A complete replay verifies the adjusted list before use. Normal and
+Classic skip this step. It runs on newly estimated grids, outside playback.
+Import, manual grid edits and lock handling have no new write path.
+
 ## Beat timing and phrase boundaries
 
 To compare a detector with a local reference, set `PREPDECK_GT` to a TSV
