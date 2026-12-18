@@ -44,6 +44,7 @@ pub enum PlusKind {
 /// one beat in ms (`EffectBase::getOneBeatTimeMs`).
 #[derive(Clone, Copy, Debug)]
 pub struct PlusPar {
+    pub live: bool,
     pub on: bool,
     pub main: f32,
     pub echo: f32,
@@ -271,6 +272,9 @@ pub struct Rmx4 {
     rev_c: Vec<Box<RevFx>>,
     /// This call's input weights.
     w: [f32; 4],
+    /// Frames of zero writes still required before both histories are empty.
+    tail: [usize; 4],
+    idle: [bool; 4],
 }
 
 impl Rmx4 {
@@ -295,6 +299,8 @@ impl Rmx4 {
             fwd: (0..n).map(|_| EchoCore::try_new_at(rate)).collect::<Option<_>>()?,
             rev_c: (0..if four { 4 } else { 0 }).map(|_| RevFx::try_new_at(rate)).collect::<Option<_>>()?,
             w: [0.0; 4],
+            tail: [0; 4],
+            idle: [false; 4],
         };
         m.setup(48000);
         Some(m)
@@ -309,6 +315,8 @@ impl Rmx4 {
     /// `samplingRateChanged` 0x1029ec334 (the cores made at the rate).
     pub fn setup(&mut self, rate: i32) {
         self.rate = rate;
+        self.tail = [0; 4];
+        self.idle = [false; 4];
         self.filled = false;
         self.count = 0;
         self.lim = (rate as f32 * 4.0).ceil() as i32;
@@ -327,6 +335,8 @@ impl Rmx4 {
     /// `reset` 0x1029ecb04: the count, every core, the gates shut.
     pub fn reset(&mut self) {
         self.filled = false;
+        self.tail = [0; 4];
+        self.idle = [false; 4];
         self.count = 0;
         self.lim = (self.rate as f32 * 4.0).ceil() as i32;
         let t = self.times();
@@ -351,8 +361,13 @@ impl Rmx4 {
         self.count = 0;
     }
 
-    /// The start of a `processEffect` call of `len` frames (0x1029ecbf4).
+    #[cfg(test)]
     pub fn call(&mut self, len: usize) {
+        self.call_mode(len, false);
+    }
+
+    /// The start of a `processEffect` call of `len` frames (0x1029ecbf4).
+    fn call_mode(&mut self, len: usize, live: bool) {
         let t = self.times();
         if self.four {
             if self.rev {
@@ -382,11 +397,11 @@ impl Rmx4 {
         };
         if self.four {
             for (c, ms) in self.fwd.iter_mut().zip(t) {
-                c.set([ms; 2], [fb; 2]);
+                if live { c.set_live([ms; 2], [fb; 2]); } else { c.set([ms; 2], [fb; 2]); }
                 c.call(len);
             }
             for (c, ms) in self.rev_c.iter_mut().zip(t) {
-                c.begin_call(len, len, [ms; 2], [fb; 2], [true; 2], 0.0);
+                c.begin_call_mode(len, len, [ms; 2], [fb; 2], [true; 2], 0.0, live);
             }
             let m = self.mix;
             let x = m * 4.0;
@@ -399,8 +414,23 @@ impl Rmx4 {
             } else {
                 [0.0, 0.0, 4.0 - x, x + -3.0]
             };
+            for i in 0..4 {
+                // MIX weights the inputs. A muted lane can still have a
+                // sounding (even frozen) feedback tail on either side.
+                self.idle[i] = self.w[i] == 0.0 && self.tail[i] == 0 && len > 0;
+                if self.idle[i] {
+                    self.fwd[i].advance_silent(len);
+                    self.rev_c[i].advance_silent(len);
+                } else if self.w[i] != 0.0 {
+                    self.tail[i] = self.rev_c[i].history_frames();
+                }
+            }
         } else {
-            self.fwd[0].set([t[1]; 2], [fb; 2]);
+            if live {
+                self.fwd[0].set_live([t[1]; 2], [fb; 2]);
+            } else {
+                self.fwd[0].set([t[1]; 2], [fb; 2]);
+            }
             self.fwd[0].call(len);
         }
     }
@@ -416,9 +446,22 @@ impl Rmx4 {
         let mut y = [(0.0f32, 0.0f32); 4];
         let mut v = [(0.0f32, 0.0f32); 4];
         for i in 0..4 {
+            if self.idle[i] {
+                continue;
+            }
             let (a, b) = (el * self.w[i], er * self.w[i]);
             y[i] = self.fwd[i].next(a, b);
             v[i] = self.rev_c[i].next(a, b);
+            if self.w[i] == 0.0 {
+                // With no input, zero output in BOTH directions means only
+                // zeros went back into the lines. Require an entire ring,
+                // so a later TIME increase cannot uncover an older repeat.
+                self.tail[i] = if y[i] == (0.0, 0.0) && v[i] == (0.0, 0.0) {
+                    self.tail[i].saturating_sub(1)
+                } else {
+                    self.rev_c[i].history_frames()
+                };
+            }
         }
         let (gf, gr) = (self.g_fwd.take(), self.g_rev.take());
         let fl = ((y[1].0 + y[0].0) + (y[2].0 + y[3].0)) * gf;
@@ -749,7 +792,7 @@ impl FxPlusEcho {
             s.advance(len as i32);
             self.rmx.mix = s.cur as f32 * 0.0039216;
         }
-        self.rmx.call(len);
+        self.rmx.call_mode(len, p.live);
     }
 
     /// One frame of the call: the effect's output (the dry share, the filtered sound, echoes).
@@ -805,7 +848,7 @@ mod tests {
     const R: f32 = 48000.0;
 
     fn par(main: f32, echo: f32, modu: f32) -> PlusPar {
-        PlusPar { on: true, main, echo, modu, rev: false, freeze: false, beat_ms: 500.0 }
+        PlusPar { live: false, on: true, main, echo, modu, rev: false, freeze: false, beat_ms: 500.0 }
     }
 
     /// Run `f` over `x` (stereo interleaved) in 480-frame calls.
@@ -870,6 +913,97 @@ mod tests {
                 assert!(x.iter().zip(&y0).all(|(a, b)| a == b), "{k:?} single {single}");
             }
         }
+    }
+
+    #[test]
+    fn live_fx_plus_retimes_keep_the_repeat_audible_in_both_modes() {
+        for four in [false, true] {
+            let render = |block: usize| {
+                let mut m = Rmx4::new(four);
+                m.beat_ms = 100.0;
+                m.reset();
+                let mut out = Vec::new();
+                for (ms, frames) in [(100.0, 12_000), (80.0, 50), (115.0, 4096)] {
+                    m.beat_ms = ms;
+                    // The original startup gate opens at a piece boundary.
+                    // Prime both renders identically, then vary TIME blocks.
+                    let size = if out.is_empty() { 256 } else { block };
+                    for first in (0..frames).step_by(size) {
+                        let n = size.min(frames - first);
+                        m.call_mode(n, true);
+                        for _ in 0..n {
+                            let y = m.next(0.5, -0.5);
+                            if out.len() >= 12_000 {
+                                assert!(y.0 >= 0.35 && y.1 <= -0.35, "dip at {}: {y:?}", out.len());
+                            }
+                            out.push(y);
+                        }
+                    }
+                }
+                out
+            };
+            let a = render(64);
+            let b = render(511);
+            assert!(a == b, "four={four}, first difference: {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
+        }
+    }
+
+    #[test]
+    fn idle_echo_lanes_match_continuous_processing_through_wake_freeze_and_reset() {
+        let (mut fast, mut full) = (Rmx4::new(true), Rmx4::new(true));
+        for pass in 0..2 {
+            for m in [&mut fast, &mut full] {
+                m.beat_ms = 64.0;
+                m.reset();
+                m.turn_on();
+            }
+            let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                for block in 0..220 {
+                    let n = [64, 257, 511, 128][block % 4];
+                    // Force the reference through all eight cores.
+                    full.tail = [usize::MAX; 4];
+                    for m in [&mut fast, &mut full] {
+                        m.mix = [0.5, 0.0, 0.25, 0.8, 1.0][block / 44];
+                        m.rev = (block / 17) % 2 == 1;
+                        m.freeze = (52..80).contains(&block);
+                        m.beat_ms = [64.0, 96.0, 44.0][(block / 35) % 3];
+                        m.call_mode(n, pass == 1);
+                    }
+                    if block == 0 {
+                        assert_eq!(fast.idle, [true, false, true, true]);
+                    } else if block == 44 {
+                        assert!(!fast.idle[1], "zero weight must not cut an existing tail");
+                    }
+                    for i in 0..n {
+                        let x = ((i * 13 + block + pass) % 131) as f32 / 256.0 - 0.25;
+                        let a = fast.next(x, -x * 0.7);
+                        let b = full.next(x, -x * 0.7);
+                        assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()], "{pass}/{block}/{i}");
+                    }
+                }
+            });
+            assert_eq!(allocations, 0);
+        }
+    }
+
+    #[test]
+    fn idle_echo_lane_sleeps_again_only_after_overwriting_the_entire_history() {
+        let mut m = Rmx4::new(true);
+        m.reset();
+        m.mix = 0.25;
+        m.call(64);
+        for _ in 0..64 { m.next(0.0, 0.0); }
+        m.mix = 0.0;
+        let mut left = m.rev_c[0].history_frames();
+        while left > 0 {
+            let n = left.min(512);
+            m.call(n);
+            assert!(!m.idle[0]);
+            for _ in 0..n { m.next(0.0, 0.0); }
+            left -= n;
+        }
+        m.call(512);
+        assert_eq!(m.idle, [true; 4]);
     }
 
     #[test]

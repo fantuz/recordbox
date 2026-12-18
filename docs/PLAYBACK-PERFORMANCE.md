@@ -331,6 +331,11 @@ effects rack mutex released. The audio callback can keep using the previous
 settings during setup. Later assignments reuse the prepared buffers and their
 delay history.
 
+An idle master RELEASE FX preference reuses the last fully prepared rack
+settings. Pressing or releasing the control still reaches the rack. Changes
+to the sample rate, tempo or effect settings invalidate the cached values.
+Active PAD FX and MERGE FX retain their per-frame updates.
+
 With a test track loaded, the screenshot benchmark can report how often the
 audio callback timed out waiting for the sampler, a deck, or the effects rack.
 On Linux, run `PREPDECK_BENCH=240 ./recordbox --screenshot fx-check.png`

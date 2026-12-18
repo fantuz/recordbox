@@ -119,6 +119,20 @@ impl EchoCore {
         self.pos = self.len;
     }
 
+    /// Consume a whole FX+ call known to have empty lines and zero input.
+    pub(crate) fn advance_silent(&mut self, frames: usize) {
+        for c in 0..2 {
+            crate::fx_rev::advance_ramp(&mut self.fb[c], frames);
+            crate::fx_rev::advance_ramp(&mut self.out[c], frames);
+            while self.left[c] > 0 {
+                let n = (self.line[c].max_block().min(self.left[c]).max(1) as usize).min(PIECE_CAP);
+                self.line[c].advance_silent(&mut self.piece[c][..n]);
+                self.left[c] -= n as i32;
+            }
+            self.pos[c] = self.len[c];
+        }
+    }
+
     /// One frame: the core's output, and `read x feedback + input` written.
     #[inline]
     pub fn next(&mut self, l: f32, r: f32) -> (f32, f32) {
@@ -277,11 +291,19 @@ impl PitchEchoCore {
     }
 }
 
+/// The live rack crossfades two fixed sets of taps. A new request during
+/// the fade replaces the queued destination, never either audible set.
+struct MtRetime {
+    times: [i32; 2],
+    delays: [[usize; 8]; 2],
+    mix: GainSm,
+}
+
 /// MT DELAY's core, `MultiTapDelayCore` (0x102a04fdc; `processWithOffset` 0x102a06448,
 /// `updateParameter` 0x102a06198, `isFinishedSmoothing` 0x102a068d4): a 4 s mono ring a side
 /// and eight taps at whole milliseconds of k/8 of each side's time (whole ms: base + (int)(2 x
 /// base x swing)), each at a `GainSmoother` (3.3 ms, made at 0), summed, then the output gain
-/// (`GainSmoother` 712, 3.3 ms). A new time is not glided: the output fades to 0, the times are
+/// (`GainSmoother` 712, 3.3 ms). In parity mode the output fades to 0, the new times are
 /// taken (held to 10 .. 4000 ms) and it fades back. The call is worked in pieces of at most an
 /// eighth of the shorter side (and, while fading, the fade's frames left); the input goes into
 /// the rings unscaled after each piece.
@@ -296,6 +318,8 @@ pub struct MtCore {
     /// Each side's time in use (ms, `f740` / `f744`) and the change under way (`f736`).
     t: [i32; 2],
     changing: bool,
+    retime: Option<MtRetime>,
+    requested: Option<[i32; 2]>,
     /// The parameters: base time (ms), swing per side, tap gains, output gain.
     base: i32,
     swing: [f32; 2],
@@ -322,6 +346,8 @@ impl MtCore {
             out: GainSm::new(1.0),
             t: [500; 2],
             changing: false,
+            retime: None,
+            requested: None,
             base: 500,
             swing: [0.0; 2],
             gain: [0.0; 8],
@@ -351,6 +377,8 @@ impl MtCore {
         self.taps = [GainSm::new(0.0); 8];
         self.out = GainSm::new(1.0);
         self.changing = false;
+        self.retime = None;
+        self.requested = None;
         self.piece = 0;
         self.left = 0;
     }
@@ -369,19 +397,35 @@ impl MtCore {
         }
         self.out = GainSm::new(level);
         self.changing = false;
+        self.retime = None;
+        self.requested = None;
         self.piece = 0;
     }
 
-    /// `updateParameter` at the start of a call of `len` frames.
+    #[cfg(test)]
     pub fn call(&mut self, len: usize, base_ms: i32, swing: [f32; 2], gain: [f32; 8], level: f32) {
+        self.call_mode(len, base_ms, swing, gain, level, false);
+    }
+
+    /// `updateParameter` at the start of a call of `len` frames.
+    pub(crate) fn call_mode(&mut self, len: usize, base_ms: i32, swing: [f32; 2], gain: [f32; 8], level: f32, live: bool) {
         self.base = base_ms.clamp(10, 4000);
         self.swing = swing;
         self.gain = gain;
         self.level = level;
         let r = self.rate;
-        if !self.changing && (self.side_ms(0) != self.t[0] || self.side_ms(1) != self.t[1]) {
-            self.changing = true;
-            self.out.set(0.0, r, 3.3);
+        let times = [self.side_ms(0), self.side_ms(1)];
+        if live {
+            self.changing = false;
+            let target = self.retime.as_ref().map_or(self.t, |fade| fade.times);
+            self.requested = (times != target).then_some(times);
+        } else {
+            self.retime = None;
+            self.requested = None;
+            if !self.changing && times != self.t {
+                self.changing = true;
+                self.out.set(0.0, r, 3.3);
+            }
         }
         for k in 0..8 {
             self.taps[k].set(gain[k], r, 3.3);
@@ -407,6 +451,14 @@ impl MtCore {
         }
     }
 
+    fn delays(&self, times: [i32; 2]) -> [[usize; 8]; 2] {
+        let k = self.rate * 0.001;
+        times.map(|ms| std::array::from_fn(|j| {
+            let f = (j + 1) as f32 * 0.125;
+            ((k * (f * ms as f32).trunc()) as usize).clamp(1, self.size - 1)
+        }))
+    }
+
     /// One frame: the taps' sum at the output gain, and the input written.
     #[inline]
     pub fn next(&mut self, l: f32, r: f32) -> (f32, f32) {
@@ -422,10 +474,17 @@ impl MtCore {
             }
             self.piece = n.max(1);
             self.left -= self.piece;
-            for c in 0..2 {
-                for j in 0..8 {
-                    let f = (j + 1) as f32 * 0.125;
-                    self.d[c][j] = ((k * (f * self.t[c] as f32).trunc()) as usize).clamp(1, self.size - 1);
+            self.d = self.delays(self.t);
+        }
+        if self.retime.is_none() {
+            if let Some(times) = self.requested {
+                // A longer delay must have real history before the fade starts.
+                let needed = ((self.rate * 0.001) * times[0].max(times[1]) as f32) as usize;
+                if self.valid >= needed {
+                    let mut mix = GainSm::new(0.0);
+                    mix.set(1.0, self.rate, 3.3);
+                    self.retime = Some(MtRetime { times, delays: self.delays(times), mix });
+                    self.requested = None;
                 }
             }
         }
@@ -442,6 +501,21 @@ impl MtCore {
             y[c] = s;
         }
         let o = self.out.next();
+        if let Some(fade) = &mut self.retime {
+            let mix = fade.mix.next();
+            for c in 0..2 {
+                let mut to = 0.0;
+                for j in 0..8 {
+                    to += self.ring[c][(self.w + self.size - fade.delays[c][j]) % self.size] * g[j];
+                }
+                y[c] += (to - y[c]) * mix;
+            }
+            if fade.mix.left == 0 {
+                self.t = fade.times;
+                self.d = fade.delays;
+                self.retime = None;
+            }
+        }
         self.ring[0][self.w] = l;
         self.ring[1][self.w] = r;
         self.valid = (self.valid + 1).min(self.size);
@@ -1013,6 +1087,42 @@ mod tests {
         assert!((4801..12000).contains(&first), "the repeat after 100 ms: {first}");
         assert_eq!(a, b, "3.9 % plays as 3 %");
         assert!(a.iter().zip(&c).any(|(x, y)| (x - y).abs() > 1e-4), "4 % differs");
+    }
+
+    #[test]
+    fn live_multi_tap_retimes_without_a_dip_at_any_block_size() {
+        for rate in [44_100, 48_000, 96_000] {
+            let render = |block: usize| {
+                let mut m = MtCore::try_new_at(rate).unwrap();
+                m.setup(rate as f32);
+                let gains = [0.125; 8];
+                m.reset(40, [0.0; 2], gains, 1.0);
+                let mut out = Vec::with_capacity(rate);
+                let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                    // The first increase needs more history. Later requests
+                    // arrive before the preceding crossfade has finished.
+                    for (ms, frames) in [(40, rate / 16), (120, rate / 6), (32, 49), (96, 57), (64, rate / 16)] {
+                        for start in (0..frames).step_by(block) {
+                            let n = block.min(frames - start);
+                            m.call_mode(n, ms, [0.0, 0.125], gains, 1.0, true);
+                            for _ in 0..n {
+                                let x = 0.88 + 0.12 * (out.len() as f32 * 0.01).sin();
+                                let y = m.next(x, -x);
+                                if out.len() >= rate / 16 {
+                                    assert!(y.0 > 0.75 && y.1 < -0.75, "dip at {}: {y:?}", out.len());
+                                }
+                                out.push(y);
+                            }
+                        }
+                    }
+                });
+                assert_eq!(allocations, 0);
+                assert_eq!(m.t, [64, 80]);
+                assert!(m.retime.is_none() && m.requested.is_none());
+                out
+            };
+            assert_eq!(render(64), render(511), "{rate} Hz");
+        }
     }
 
     /// `MultiTapDelayCore`: taps at whole ms of k/8 of the time; a new time fades the output
