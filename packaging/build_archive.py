@@ -11,10 +11,16 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
 import zipfile
+
+# Embedded Python and -I omit the script directory. Only trust the helpers
+# next to this script, regardless of the working directory or --source-root.
+if __name__ == "__main__" and sys.flags.safe_path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import directml_runtime
 import winml_runtime
@@ -377,10 +383,20 @@ def bundle_mp3_sources(source_root: Path, destination: Path, commit: str) -> Non
     write_file(destination / "recordbox-source.txt", f"https://github.com/fantuz/recordbox/archive/{commit}.tar.gz\n".encode())
 
 
-def distribution_mode(path: Path, platform: str) -> int:
-    """Archive metadata; Windows stat/chmod do not describe POSIX permissions."""
+POSIX_EXECUTABLES = {
+    "macos": {MACOS_ENTRYPOINT, "Contents/Resources/extras/prolink/prolink"},
+    "linux": {"recordbox", "bin/recordbox", "extras/prolink/prolink"},
+}
+
+
+def distribution_mode(path: Path, platform: str, bundle: Path | None = None) -> int:
+    """Use the same permissions for the manifest and the archive entry."""
     if path.is_dir(): return 0o755
     if platform == "windows": return 0o755 if path.name.lower() in {"recordbox.exe", "prolink.exe", "prolink-offline.exe"} else 0o644
+    if sys.platform == "win32" and bundle is not None:
+        # Windows chmod cannot store the staged POSIX execute bits. Match full
+        # member paths so similarly named resources remain non-executable.
+        return 0o755 if path.relative_to(bundle).as_posix() in POSIX_EXECUTABLES[platform] else 0o644
     return stat.S_IMODE(path.stat().st_mode)
 
 
@@ -393,14 +409,14 @@ def archive_bundle(bundle: Path, archive: Path, platform: str) -> None:
             for path in paths:
                 name = path.relative_to(bundle.parent).as_posix() + ("/" if path.is_dir() else "")
                 entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)); entry.create_system = 3
-                entry.external_attr = ((stat.S_IFDIR if path.is_dir() else stat.S_IFREG) | distribution_mode(path, platform)) << 16
+                entry.external_attr = ((stat.S_IFDIR if path.is_dir() else stat.S_IFREG) | distribution_mode(path, platform, bundle)) << 16
                 entry.compress_type = zipfile.ZIP_DEFLATED
                 output.writestr(entry, b"" if path.is_dir() else path.read_bytes())
     else:
         with archive.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed, tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as output:
             for path in paths:
                 entry = tarfile.TarInfo(path.relative_to(bundle.parent).as_posix()); entry.mtime = 0
-                entry.mode = distribution_mode(path, platform)
+                entry.mode = distribution_mode(path, platform, bundle)
                 if path.is_dir():
                     entry.type = tarfile.DIRTYPE; output.addfile(entry)
                 else:
@@ -670,7 +686,7 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         for path in sorted(bundle.rglob("*")):
             if path.is_dir(): path.chmod(0o755)
             elif (name := path.relative_to(bundle).as_posix()) not in signature_files:
-                files.append({"path": name, "sha256": sha256(path), "size": path.stat().st_size, "mode": f"{distribution_mode(path, platform):04o}"})
+                files.append({"path": name, "sha256": sha256(path), "size": path.stat().st_size, "mode": f"{distribution_mode(path, platform, bundle):04o}"})
         bundle.chmod(0o755)
         metadata = {"schema": 1, "product": "Recordbox", "version": version,
                     "source": {"commit": source_commit.lower(), "cargo_manifest_sha256": sha256(manifest_path), "cargo_lock_sha256": sha256(source_root / "app/Cargo.lock")},

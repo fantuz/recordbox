@@ -13,6 +13,53 @@ EXT paths, anchors, count and checksum before using the PQT2 revision
 `0x01000002` microsecond fractions. A newly generated PQTZ can continue
 to write a zero shift because its timestamps are already materialized.
 
+For a populated fractional mirror, validate the anchors and checksum against
+the **raw** DAT records. Apply the signed millisecond shift once, then add the
+matching microsecond remainder. An edited 56-byte header with cleared anchors,
+count and checksum supplies no fractions. Bytes 48–51 store the one-based beat
+index of an explicit bar origin, or zero for automatic numbering. Reject an
+out-of-range origin. Desktop write-back preserves this field for whole-grid
+nudges and blocks rebuilding a grid with an explicit origin or a cleared
+mirror. USB export can retain a valid, unchanged pair. A newly generated
+USB grid uses automatic bar numbering.
+
+The public P016 and P053 tests replay 368 and 257 beats through import,
+catalogue reload and export. These are unshifted examples. Signed edits,
+negative preroll and cleared mirrors have separate constructed controls.
+They test the representation and do not qualify a physical player.
+
+A synthetic 12-beat test takes a variable-tempo grid through the same
+import, catalogue reload and fresh export. It starts on beat three,
+resets the bar, steps from 120 to 128 to 112.50 BPM and applies a signed
+−1 ms edit. It verifies the fractional timing, beat numbers and tempo of
+every row. This checks the file representation. Confirmation of how
+rekordbox itself writes an edited fractional mirror still needs a paired
+capture from that application.
+
+## Cross-project beatgrid checks
+
+Use the same beat index when comparing the three projects. For example, a
+100 ms DAT record with a +414 ms edit and a validated 999 µs remainder has
+a playback time of 514,999 µs. The raw record still says 100 ms.
+
+- [Prolink's full reply test](https://github.com/fantuz/prolink/pull/51)
+  checks the raw DAT records in `0x4602`, including signed edits and a cleared
+  mirror. The [long-session check](https://github.com/fantuz/prolink/pull/63)
+  bounds the uptime counter separately. Both ship in the pinned 0.8.3
+  companion. [Hardware capture](https://github.com/fantuz/prolink/issues/49)
+  remains a separate check.
+- [Beatgrid Reconstruction](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/pull/22)
+  reports raw and edited times separately. Its
+  [native-clock tests](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/50f430774b3d9aa11086390b00026c27075a0c80/tests/test_native_clocks.py)
+  cover the two public lists. The
+  [shared scorer check](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/pull/29)
+  detects differing implementations across repositories.
+- Recordbox checks the complete classic import, catalogue reload and export
+  in `public_classic_grids_survive_import_catalogue_reload_and_export`.
+  The detector comparison below checks the playable output of the application
+  decoder. Matching a saved list or the shared scorer alone cannot establish
+  the correct musical phase or downbeat on new audio.
+
 Native phrase reuse also requires every source PQTZ record to match the
 audible grid at the same positional index, including bar beat and tempo,
 within the documented millisecond quantization tolerance. A valid positive
@@ -21,7 +68,38 @@ first source record. Its corrected grid is still imported, but native phrases
 are then held rather than attached to the wrong beats; the existing phrase
 analysis fallback remains available. Anchor equality alone is insufficient.
 
+## Recovering a shifted beat in new analyses
+
+A cut in a recording can move the kick while leaving the tempo unchanged.
+After high-precision Auto or Dynamic analysis, Recordbox checks for one
+sustained shift on an otherwise regular four-beat grid. It compares the
+level and frequency balance of the attacks at each position in the bar.
+At least three bars must support the old position and at least three must
+support the new one. A section can return to its original timing.
+
+The check leaves the model result alone when attacks compete, the tempo
+varies, the break is brief or the evidence is weak. It keeps the measured
+tempo, beat numbering and the model's usual delay relative to the attack.
+A late shift can drop a final predicted beat at a quiet file boundary.
+A complete replay verifies the adjusted list before use. Normal and
+Classic skip this step. It runs on newly estimated grids, outside playback.
+Import, manual grid edits and lock handling have no new write path.
+
 ## Beat timing and phrase boundaries
+
+To compare a detector with a local reference, set `PREPDECK_GT` to a TSV
+with one audio path, a tab and a semicolon-separated list of
+`bar,centi-BPM,time` triples per track. Set `PREPDECK_GT_UNIT` to `ms` or
+`us`, `PREPDECK_GT_MP3` to `legacy` or `rekordbox` and `PREPDECK_HP_MODE`
+to 2 (Auto), 3 (Normal) or 4 (Dynamic). Run from the repository root with
+the local models available.
+
+```sh
+cargo test --locked --manifest-path app/Cargo.toml --bin recordbox hp_reference_grids -- --ignored --nocapture
+```
+
+Compare every row and report missing or skipped tracks as failures. Keep
+private audio, local library paths and captures out of published logs.
 
 AlphaTheta exposes BPM/Grid and Phrase as separate analysis choices. Its Normal
 mode targets tracks with relatively consistent tempo, Dynamic targets significant

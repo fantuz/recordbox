@@ -124,6 +124,7 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
             return None;
         }
         let (mut rate, mut ch, mut enc): (c_long, c_int, c_int) = (0, 0, 0);
+        let mut clean = true;
         let mut pcm: Vec<i16> = Vec::new();
         let mut buf = vec![0u8; 1 << 16];
         loop {
@@ -133,7 +134,7 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
                 (a.getformat)(h, &mut rate, &mut ch, &mut enc);
             }
             if done > 0 {
-                if enc != MPG123_ENC_SIGNED_16 || !(1..=2).contains(&ch) {
+                if enc != MPG123_ENC_SIGNED_16 || !(1..=2).contains(&ch) || done % (2 * ch as usize) != 0 {
                     return None;
                 }
                 let s = buf[..done].chunks_exact(2).map(|c| i16::from_ne_bytes([c[0], c[1]]));
@@ -150,11 +151,7 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
                 break;
             }
             if r != MPG123_OK && r != MPG123_NEW_FORMAT {
-                // A decode error after audio was read ends the file there (as a damaged tail);
-                // one before any audio means the file is not usable.
-                if pcm.is_empty() {
-                    return None;
-                }
+                clean = false;
                 break;
             }
         }
@@ -168,8 +165,13 @@ pub fn decode(path: &str) -> Option<(Vec<i16>, u32)> {
         }
         // A last frame cut short by the end of the file still takes its length of the timeline
         // in rekordbox (its frame table counts it; mpg123 can't decode it): silence.
-        if let Some(spf) = std::fs::read(path).ok().and_then(|d| truncated_last_frame(&d)) {
+        let data = std::fs::read(path).ok();
+        if let Some(spf) = data.as_deref().and_then(truncated_last_frame) {
             pcm.extend(std::iter::repeat(0i16).take(2 * spf));
+        } else if !clean && !crate::analysis::mp3_timebase::complete_before_ape(data.as_deref()?, rate as u32, pcm.len() / 2) {
+            // mpg123 can return an error on an APEv2 tag after delivering
+            // all audio. Do not pass a partial decode off as a whole track.
+            return None;
         }
         Some((pcm, rate as u32))
     }

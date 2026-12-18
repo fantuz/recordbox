@@ -17,6 +17,8 @@ The chooser can also suggest local copies in known Dropbox or Google Drive layou
 
 If your music moved, enable **Map a music folder for this import**. For example, enter the saved folder `D:\DJ\Music` and choose its local counterpart `/Users/dj/Music`. recordbox first tries the recorded path, then looks under the chosen folder using the same relative path. The mapping applies to this import. It changes where recordbox looks for audio and gives those remapped tracks no native write-back association. When the collection records a file size, the mapped file must match it. The import result shows up to three unavailable recorded paths so you can choose the right folder. These examples stay in the review on this computer.
 
+For a recording on a Windows network share, enter a folder below the share root, such as `\\NAS\Music\Straße`, and choose a **local** destination. Both slash styles work. Recordbox compares complete folder names and preserves case below the share. It keeps `Straße` and `STRASSE` distinct. If several files match during **Relocate Missing Files**, the exact recorded path takes priority after ownership and size checks. Ambiguous matches and existing duplicate rows stay available for manual review.
+
 Choose **Import into recordbox** and read the result in the review. A source with zero active tracks can indicate a different or empty AlphaTheta profile. If there are active records but no accessible audio, check the music drive, offline cloud availability and the saved folder prefix. An import with no eligible tracks stops before replacing managed playlists, histories or local edits. [Desktop reader](../app/src/rbimport.rs) · [Collection merge](../app/src/rbimport/merge.rs)
 
 | What Recordbox touches | What happens |

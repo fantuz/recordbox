@@ -70,7 +70,11 @@ fn location_for_platform(path: &str, windows: bool) -> String {
         path
     };
     let windows_path;
-    let path = if is_drive_absolute(path) || path.starts_with(r"\\") {
+    // A Windows library can retain either UNC prefix with mixed separators.
+    // Split off the authority before emitting its share, even on a Unix host.
+    let mixed_unc = path.strip_prefix("//").and_then(|s| s.split_once(['/', '\\']))
+        .is_some_and(|(host, tail)| uri_file_host(host) && tail.contains(['/', '\\']));
+    let path = if is_drive_absolute(path) || path.starts_with(r"\\") || mixed_unc {
         windows_path = path.replace('\\', "/");
         windows_path.as_str()
     } else {
@@ -427,6 +431,22 @@ mod location_tests {
         ] {
             assert_eq!(location(path), uri);
             let expected = if cfg!(windows) { windows } else { unix };
+            assert_eq!(crate::importer::decode_location(uri), expected);
+        }
+    }
+
+    #[test]
+    fn unc_xml_keeps_windows_components_and_distinct_unicode_spellings() {
+        for (path, uri, decoded) in [
+            (r"//NAS/Music\Straße\x\a.wav", "file://NAS/Music/Stra%C3%9Fe/x/a.wav", "//NAS/Music/Straße/x/a.wav"),
+            (r"//NAS\Music\STRASSE/x\a.wav", "file://NAS/Music/STRASSE/x/a.wav", "//NAS/Music/STRASSE/x/a.wav"),
+            (r"D:\Straße\x\a.wav", "file://localhost/D:/Stra%C3%9Fe/x/a.wav", "D:/Straße/x/a.wav"),
+            (r"D:\STRASSE\x\a.wav", "file://localhost/D:/STRASSE/x/a.wav", "D:/STRASSE/x/a.wav"),
+        ] {
+            for windows in [true, false] {
+                assert_eq!(location_for_platform(path, windows), uri);
+            }
+            let expected = if cfg!(windows) { decoded.replace('/', r"\") } else { decoded.to_owned() };
             assert_eq!(crate::importer::decode_location(uri), expected);
         }
     }

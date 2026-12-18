@@ -21,8 +21,6 @@ pub struct Out {
     pub hendou: bool,
     /// The `bool&` of `Analyzer::analyze`: set when a tempo above 180 BPM was halved.
     pub halved: bool,
-    /// The tempo-change check reached a branch that is not ported (see `post::Verdict`).
-    pub unported: bool,
 }
 
 /// `judgeHendouDynamicPeak` (0x1011a6714): the low-band envelope (`low`, at sr / 4) summed over
@@ -105,13 +103,13 @@ pub fn analyze(sr: i32, sensor: &[BeatInfo], total: i32, low: Option<&[i16]>) ->
     // caller's `info`, whose list the constant pass filtered in place)
     let vbpm = bia_analyze(sr, &mut lv, &mut v, total, true, Some(&lc));
     if cbpm.abs() <= 1.1920929e-7 || vbpm.abs() <= 1.1920929e-7 || v.is_empty() || sr == 0 {
-        return Out { bpm: 0.0, list: vec![], hendou: false, halved: false, unported: false };
+        return Out { bpm: 0.0, list: vec![], hendou: false, halved: false };
     }
     let p = post::check(sr, &v, cbpm, vbpm, judge);
     if p.hendou {
-        Out { bpm: p.vbpm, list: v, hendou: true, halved: p.halved, unported: p.unported }
+        Out { bpm: p.vbpm, list: v, hendou: true, halved: p.halved }
     } else {
-        Out { bpm: p.cbpm, list: c, hendou: false, halved: p.halved, unported: p.unported }
+        Out { bpm: p.cbpm, list: c, hendou: false, halved: p.halved }
     }
 }
 
@@ -131,9 +129,6 @@ mod post {
         pub cbpm: f32,
         pub vbpm: f32,
         pub halved: bool,
-        /// A branch reached that is not ported (jumps in the regression residuals): the verdict
-        /// there is the one without that branch.
-        pub unported: bool,
     }
 
     const EPS: f64 = 2.22044605e-16;
@@ -237,7 +232,6 @@ mod post {
         let mut cbpm = cbpm0;
         let mut vbpm = vbpm0;
         let mut halved = false;
-        let mut unported = false;
         let n = v.len() as i32;
         let nu = n as usize;
         // beat times in seconds, rounded to whole ms (vector part: pos * (1000 / sr), the last
@@ -421,7 +415,7 @@ mod post {
             tb *= 0.5;
         }
         if dev_hendou || judge || seg_hendou {
-            return Verdict { hendou: true, cbpm, vbpm, halved, unported };
+            return Verdict { hendou: true, cbpm, vbpm, halved };
         }
         // --- the regression part (LABEL_2027 onwards)
         let mut tm = vec![0f64; nu];
@@ -441,7 +435,7 @@ mod post {
                 ran = true;
             }
         }
-        let mut iv = srf * 60.0 / tb as f64; // v1585
+        let mut beat_interval = srf * 60.0 / tb as f64; // v1585
         let in10: i32 = s10.iter().zip(&e10).map(|(s, e)| e - s + 1).sum();
         let inv = 1.0 / refv;
         // the positions the regression works on: the varied list, made as long as the count
@@ -453,9 +447,9 @@ mod post {
         let nf = n as f64;
         let lo = (nf * 0.05 + 0.5) as i32;
         let hi = (nf * 0.8 + 0.5) as i32;
-        let verdict = |h: bool, cbpm: f32, vbpm: f32, unported: bool| Verdict { hendou: h, cbpm, vbpm, halved, unported };
+        let verdict = |h: bool, cbpm: f32, vbpm: f32| Verdict { hendou: h, cbpm, vbpm, halved };
         if hi - lo < 65 {
-            return verdict(true, cbpm, vbpm, unported);
+            return verdict(true, cbpm, vbpm);
         }
         // windows between the 10 ms stretches, inside [5 %, 80 %] of the list
         let mut mm = (0..128).find(|&k| { let s = s10.get(k).copied().unwrap_or(0); s == 0 || s > hi }).map(|k| k as i32).unwrap_or(0);
@@ -490,16 +484,16 @@ mod post {
             }
         }
         if mm < 0 {
-            return verdict(true, cbpm, vbpm, unported);
+            return verdict(true, cbpm, vbpm);
         }
         let q3: Vec<i32> = (0..=mm as usize).map(|k| q2[k] - q1[k] + 1).collect();
         let total: i32 = q3.iter().sum();
         if total <= 0 {
-            return verdict(true, cbpm, vbpm, unported);
+            return verdict(true, cbpm, vbpm);
         }
         // Read the logical truncated or last-beat-padded list in place.
         let p = |i: i32| if (0..total_exp).contains(&i) { v[i.min(n - 1) as usize].pos } else { 0 };
-        // deviations of the beats from a grid at `iv`, window by window
+        // deviations of the beats from a grid at `beat_interval`, window by window
         let mut r = vec![0i32; total as usize];
         if q3[0] >= 1 {
             let b0 = q1[0];
@@ -509,10 +503,10 @@ mod post {
             if q3[0] < 2 {
                 w = 1;
             } else {
-                let off = (iv * b0 as f64 + 0.5) as i32;
+                let off = (beat_interval * b0 as f64 + 0.5) as i32;
                 w = 1;
                 while q3[0] > w {
-                    r[w as usize] = p(w + b0) + off - (p0 + (iv * (w + b0) as f64 + 0.5) as i32);
+                    r[w as usize] = p(w + b0) + off - (p0 + (beat_interval * (w + b0) as f64 + 0.5) as i32);
                     w += 1;
                 }
             }
@@ -527,10 +521,10 @@ mod post {
                         if q3[g] < 2 {
                             w = base_w + 1;
                         } else {
-                            let base = prev - pg + (iv * bg as f64 + 0.5) as i32;
+                            let base = prev - pg + (beat_interval * bg as f64 + 0.5) as i32;
                             let mut t2 = 1;
                             while t2 < q3[g] {
-                                r[(base_w + t2) as usize] = base + p(t2 + bg) - (iv * (t2 + bg) as f64 + 0.5) as i32;
+                                r[(base_w + t2) as usize] = base + p(t2 + bg) - (beat_interval * (t2 + bg) as f64 + 0.5) as i32;
                                 t2 += 1;
                             }
                             w = base_w + t2;
@@ -558,20 +552,20 @@ mod post {
             for (i, y) in r.iter_mut().enumerate() {
                 *y -= ((i as f64 - xm).mul_add(slope, ym)).round() as i32;
             }
-            if (iv - slope).abs() > EPS {
+            if (beat_interval - slope).abs() > EPS {
                 // refine both tempi by the slope (0x1011a2d20 ..)
-                let iv2 = iv - slope;
+                let iv2 = beat_interval - slope;
                 let srd = srf;
                 let s60 = srd * 60.0;
                 let ds = slope / srd;
                 let vcorr: f32 = if (beat_s - ds).abs() <= EPS { 0.0 } else { (60.0 / (beat_s - ds)) as f32 };
-                let b_iv = s60 / iv;
+                let b_iv = s60 / beat_interval;
                 let c_period = 60.0 / cbpm as f64;
                 let b_iv2 = s60 / iv2;
                 let ccorr: f32 = if (c_period - ds).abs() > EPS { (60.0 / (c_period - ds)) as f32 } else { 0.0 };
                 let (r1, r2) = (b_iv.round(), b_iv2.round());
                 if r1 == r2 && (b_iv - r1).abs() > (b_iv2 - r2).abs() {
-                    iv = iv2;
+                    beat_interval = iv2;
                 }
                 let rc = vcorr.round();
                 if rv == rc && (vbpm - rv).abs() > (vcorr - rc).abs() {
@@ -583,10 +577,10 @@ mod post {
                     cbpm = ccorr;
                 }
                 let s600 = srd * 600.0;
-                let q = s600 / iv;
+                let q = s600 / beat_interval;
                 let qr = q.round();
                 if !(q > qr * 1.001 || q < qr * 0.999) {
-                    iv = s600 / qr;
+                    beat_interval = s600 / qr;
                 }
                 let snap = |bpm: f32| -> f32 {
                     let f = (bpm * 10.0).round();
@@ -601,79 +595,12 @@ mod post {
             }
         }
         if total < 2 {
-            return verdict(true, cbpm, vbpm, unported);
+            return verdict(true, cbpm, vbpm);
         }
-        // jumps in the detrended deviations
-        let nd = (total - 1) as usize;
-        let mut dd: Vec<i32> = (0..nd).map(|i| (r[i + 1] - r[i]).abs()).collect();
-        let mut mn = dd[0];
-        if total >= 3 {
-            for &y in &dd[1..] {
-                if mn >= y {
-                    mn = y;
-                }
-            }
-        }
-        dd[0] -= mn;
-        for y in dd.iter_mut().skip(1) {
-            *y -= mn;
-        }
-        let jumps: Vec<i32> = (0..nd as i32).filter(|&i| iv * 0.0625 < dd[i as usize] as f64).collect();
-        if !jumps.is_empty() {
-            // phase jumps: the original drops short stretches between them (more than one jump)
-            // and measures the deviations per stretch (any jump; 0x1011a3.. "v1843 != 0"), not
-            // ported; never reached on the benchmark tracks or the synthetic programs
-            unported = true;
-        }
-        // deviations relative to their minimum (all but the last), then to the grid
-        let r0 = r[0];
-        let mut mn2 = r0;
-        if total >= 3 {
-            for &y in &r[1..(total - 1) as usize] {
-                if mn2 >= y {
-                    mn2 = y;
-                }
-            }
-        }
-        let cnt = (total - 1) as usize;
-        r[0] = r0 - mn2;
-        for y in r.iter_mut().skip(1) {
-            *y -= mn2;
-        }
-        let s_r: f64 = r[..cnt].iter().map(|&y| y as f64).sum();
-        let qv = s_r / (iv * cnt as f64);
-        let tq = qv.trunc();
-        let fr = qv - tq;
-        let off = if fr < 0.1 && fr > -0.1 {
-            Some(iv * tq)
-        } else if fr > 0.9 {
-            Some(iv + tq * iv)
-        } else if fr < -0.9 {
-            Some(-(iv - tq * iv))
-        } else if fr > 0.4 && fr < 0.6 {
-            Some((tq + 0.5) * iv)
-        } else if fr > -0.6 && fr < -0.4 {
-            Some((tq + -0.5) * iv)
-        } else if fr > 0.15 && fr < 0.35 {
-            Some((tq + 0.25) * iv)
-        } else if fr > -0.35 && fr < -0.15 {
-            Some((tq + -0.25) * iv)
-        } else if fr > 0.65 && fr < 0.85 {
-            Some((tq + 0.75) * iv)
-        } else if fr > -0.85 && fr < -0.65 {
-            Some((tq + -0.75) * iv)
-        } else {
-            None
-        };
-        let (u, w): (Vec<i32>, Vec<i32>) = r[..cnt]
-            .iter()
-            .map(|&y| match off {
-                Some(o) => ((0.5 - o + y as f64) as i32, ((y as f64 - o).abs() + 0.5) as i32),
-                None => (y, y),
-            })
-            .unzip();
-        if (cnt as i32) < 64 {
-            return verdict(true, cbpm, vbpm, unported);
+        let (u, w) = phase_deviations(r, beat_interval);
+        let cnt = u.len();
+        if cnt < 64 {
+            return verdict(true, cbpm, vbpm);
         }
         let n2 = cnt - 31;
         let mut mu = vec![0f64; n2];
@@ -709,8 +636,140 @@ mod post {
         let var_du: f64 = du.iter().map(|&y| (y - mean_du) * (y - mean_du)).sum();
         let n4 = cnt - 63;
         let s_d2: f64 = (0..n4).map(|i| (dw[i + 16] - dw[i]).abs()).sum();
-        let h = mx * nf > iv * 0.13 * n2 as f64 && s_dw * nf / n3f > n3f * 380.0 && s_d2 * nf / n4 as f64 > n4 as f64 * 130.0 && var_du * nf / n3f > iv * 6.4 * n3f;
-        verdict(h, cbpm, vbpm, unported)
+        let h = mx * nf > beat_interval * 0.13 * n2 as f64 && s_dw * nf / n3f > n3f * 380.0 && s_d2 * nf / n4 as f64 > n4 as f64 * 130.0 && var_du * nf / n3f > beat_interval * 6.4 * n3f;
+        verdict(h, cbpm, vbpm)
+    }
+
+    // As in BeatInfoAnalyzer (upstream 195a1bf), a group of jumps at most
+    // 19 deviations apart counts as one. Compact the intervening samples
+    // in a single pass so a dense set of jumps cannot trigger repeated shifts.
+    fn merge_jumps(r: &mut Vec<i32>, jumps: &mut Vec<usize>) {
+        let mut read = 0;
+        let mut write = 0;
+        let mut kept = 0;
+        let mut i = 0;
+        while i < jumps.len() {
+            let start = jumps[i];
+            let len = start + 1 - read;
+            if read != write {
+                r.copy_within(read..=start, write);
+            }
+            write += len;
+            jumps[kept] = write - 1;
+            kept += 1;
+            let mut last = start;
+            i += 1;
+            while i < jumps.len() && jumps[i] - last <= 19 {
+                last = jumps[i];
+                i += 1;
+            }
+            read = last + 1;
+        }
+        if read != write {
+            r.copy_within(read.., write);
+            r.truncate(r.len() - (read - write));
+        }
+        jumps.truncate(kept);
+    }
+
+    /// Nearest recognised whole, half or quarter interval, in samples.
+    fn phase_offset(qv: f64, beat_interval: f64) -> Option<f64> {
+        let tq = qv.trunc();
+        let fr = qv - tq;
+        if fr < 0.1 && fr > -0.1 {
+            Some(beat_interval * tq)
+        } else if fr > 0.9 {
+            Some(tq.mul_add(beat_interval, beat_interval))
+        } else if fr < -0.9 {
+            Some(tq.mul_add(beat_interval, -beat_interval))
+        } else if fr > 0.4 && fr < 0.6 {
+            Some((tq + 0.5) * beat_interval)
+        } else if fr > -0.6 && fr < -0.4 {
+            Some((tq + -0.5) * beat_interval)
+        } else if fr > 0.15 && fr < 0.35 {
+            Some((tq + 0.25) * beat_interval)
+        } else if fr > -0.35 && fr < -0.15 {
+            Some((tq + -0.25) * beat_interval)
+        } else if fr > 0.65 && fr < 0.85 {
+            Some((tq + 0.75) * beat_interval)
+        } else if fr > -0.85 && fr < -0.65 {
+            Some((tq + -0.75) * beat_interval)
+        } else {
+            None
+        }
+    }
+
+    /// Signed and absolute deviations, with a separate phase estimate for
+    /// each stable stretch. Skip the final sample and five around each jump.
+    fn phase_deviations(mut r: Vec<i32>, beat_interval: f64) -> (Vec<i32>, Vec<i32>) {
+        let deltas = r.windows(2).map(|p| (p[1] - p[0]).abs());
+        let smallest = deltas.clone().min().unwrap_or(0);
+        let mut jumps: Vec<usize> = deltas.enumerate()
+            .filter_map(|(i, d)| (beat_interval * 0.0625 < (d - smallest) as f64).then_some(i))
+            .collect();
+        merge_jumps(&mut r, &mut jumps);
+
+        let end = r.len() - 1;
+        let first_end = jumps.first().map_or(end, |j| j.saturating_sub(5));
+        let last_start = jumps.last().map_or(end, |j| (j + 5).min(end));
+        // For each interior stretch k, the reference compares r[k] to the
+        // minimum, even if k is outside that stretch. Keep that behaviour.
+        let minimum = r[..first_end].iter().chain(&r[last_start..end])
+            .chain(&r[..jumps.len().saturating_sub(1)]).copied().fold(r[0], i32::min);
+        for y in &mut r {
+            *y -= minimum;
+        }
+
+        let mut u = Vec::with_capacity(end);
+        let mut w = Vec::with_capacity(end);
+        let mut measure = |stretch: &[i32], interior: bool| {
+            if stretch.is_empty() {
+                return;
+            }
+            let sum: f64 = stretch.iter().map(|&y| y as f64).sum();
+            let n = stretch.len() as f64;
+            let mean = if interior { sum / n * (1.0 / beat_interval) } else { sum / (beat_interval * n) };
+            let offset = phase_offset(mean, beat_interval);
+            for &y in stretch {
+                if let Some(o) = offset {
+                    u.push((0.5 - o + y as f64) as i32);
+                    w.push(((y as f64 - o).abs() + 0.5) as i32);
+                } else {
+                    u.push(y);
+                    w.push(y);
+                }
+            }
+        };
+        measure(&r[..first_end], false);
+        for pair in jumps.windows(2) {
+            measure(&r[pair[0] + 5..pair[1] - 5], true);
+        }
+        measure(&r[last_start..end], false);
+        (u, w)
+    }
+
+    #[test]
+    fn phase_jumps_collapse_transitively_through_nineteen_deviations() {
+        let mut r = (0..100).collect();
+        let mut jumps = vec![1, 20, 39, 59, 60, 98];
+        merge_jumps(&mut r, &mut jumps);
+        assert_eq!(jumps, [1, 21, 59]);
+        assert_eq!(r, (0..=1).chain(40..=59).chain(61..100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn phase_jumps_measure_each_stable_stretch_against_its_own_offset() {
+        let mut r = vec![0; 160];
+        r[40..80].fill(-250);
+        r[80..120].fill(750);
+        r[120..].fill(500);
+        let (signed, absolute) = phase_deviations(r, 1000.0);
+        assert_eq!(signed, vec![0; 159 - 3 * 10]);
+        assert_eq!(absolute, signed);
+        // Closely spaced jumps at both ends leave no measurable stretch.
+        assert_eq!(phase_deviations(vec![0, 250, 250, 750], 1000.0), (vec![], vec![]));
+        // A clean stream still uses the whole list except the final sample.
+        assert_eq!(phase_deviations(vec![13; 80], 1000.0), (vec![0; 79], vec![0; 79]));
     }
 
     /// Segments of one tempo between interval jumps (0x1011a07.. to 0x1011a14..): each

@@ -1,7 +1,7 @@
 //! A classic USB DAT/EXT pair can carry the finite beats, including microseconds.
 //! Unknown revisions retain the existing DAT tempo-segment import and raw companions.
 
-use super::{parse_ppth, pqt2, pqt2_fractions, pqtz_entries};
+use super::{parse_ppth, pqt2_matches, pqtz_entries, FRACTIONAL_PQT2};
 use crate::model::{BeatGrid, GridAnchor};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -51,27 +51,30 @@ fn member(mut file: impl Read + Seek, tag: &[u8; 4], limit: usize) -> Option<(St
     Some((media?, grid?))
 }
 
-/// Recognize only the paired fractional layout that the classic USB writer emits.
-/// The desktop revision's 16-bit row values have a different interpretation.
+/// Only the classic fractional layout has known sub-millisecond units. An
+/// edited header-only mirror has no fractions, whichever revision wrote it.
 pub(crate) fn read(dat: impl Read + Seek, ext: impl Read + Seek) -> Option<BeatGrid> {
     let (media, dat) = member(dat, b"PQTZ", 24 + MAX_RECORDS * 8)?;
     let (mirror_media, ext) = member(ext, b"PQT2", 56 + MAX_RECORDS * 2)?;
     if super::super::usb::path_key(&media) != super::super::usb::path_key(&mirror_media) ||
-        dat.get(12..20)? != [0, 0, 0, 0, 0, 8, 0, 0] || ext.get(16..20)? != 0x0100_0002u32.to_be_bytes() {
+        dat.get(12..18)? != [0, 0, 0, 0, 0, 8] ||
+        (ext.len() != 56 && ext.get(16..20)? != FRACTIONAL_PQT2.to_be_bytes()) {
         return None;
     }
-    // Validate the count and ordering before allocating either record list.
-    if !crate::rbimport::valid_pqtz_section(&dat) { return None; }
-    let entries = pqtz_entries(&dat);
-    if ext.len() != 56 + entries.len() * 2 { return None; }
-    let fractions = pqt2_fractions(&ext);
-    // Includes first/last record, count, checksum, reserved bytes and fraction range.
-    if pqt2(&entries, &fractions) != ext { return None; }
-    let beats = entries.into_iter().zip(fractions).map(|((bar, bpm, ms), fraction)| GridAnchor {
-        time: (u64::from(ms) * 1000 + u64::from(fraction)) as f64 / 1e6,
-        bpm: f64::from(bpm) / 100.0,
-        beat: bar as u8,
-    }).collect();
+    // Validate the untouched records before applying the offset. A nudge on
+    // the fractional profile changes only those two bytes, leaving EXT intact.
+    if !crate::rbimport::valid_pqtz_section(&dat) || !pqt2_matches(&dat, &ext) { return None; }
+    let shift = i64::from(i16::from_be_bytes([dat[18], dat[19]]));
+    let mut fractions = ext[56..].chunks_exact(2);
+    let beats = pqtz_entries(&dat).into_iter().map(|(bar, bpm, ms)| {
+        let effective = u32::try_from(i64::from(ms) + shift).ok()?;
+        let fraction = fractions.next().map_or(0, |r| u16::from_be_bytes([r[0], r[1]]));
+        Some(GridAnchor {
+            time: (u64::from(effective) * 1000 + u64::from(fraction)) as f64 / 1e6,
+            bpm: f64::from(bpm) / 100.0,
+            beat: bar as u8,
+        })
+    }).collect::<Option<Vec<_>>>()?;
     Some(BeatGrid::from_listed(beats))
 }
 
@@ -99,6 +102,50 @@ pub(crate) fn matches_source(dat: &Path, grid: &BeatGrid) -> bool {
 mod tests {
     use super::*;
     use std::io::{Cursor, Result as IoResult};
+
+    #[test]
+    fn shifted_pairs_validate_raw_records_and_preserve_source_phrase_indices() {
+        use crate::export::anlz;
+        use crate::model::Beat;
+
+        let path = anlz::ppth("/Contents/test.wav");
+        for (start, shift, first_us) in [
+            (100u32, 414i16, 514_999u64),
+            (200, -166, 34_999),
+            (166, -166, 999),
+            (100, 0, 100_999),
+        ] {
+            let source: Vec<_> = (0..5).map(|index| Beat {
+                index, beat: (index % 4 + 1) as u8, bpm: 120.,
+                time: f64::from(start) / 1000. + index as f64 * 0.5,
+            }).collect();
+            let mut raw = anlz::pqtz(&source);
+            let mut mirror = anlz::pqt2(&pqtz_entries(&raw), &[999; 5]);
+            mirror[48..52].copy_from_slice(&5u32.to_be_bytes());
+            raw[18..20].copy_from_slice(&shift.to_be_bytes());
+            let dat = anlz::file(vec![path.clone(), raw.clone()]);
+            let ext = anlz::file(vec![path.clone(), mirror]);
+            let grid = read(Cursor::new(dat), Cursor::new(&ext)).unwrap();
+            let beats = grid.beats(10.);
+            assert_eq!(beats.len(), 5);
+            assert!(crate::rbimport::pqtz_matches_all_beats(&raw, &beats));
+            for (index, beat) in beats.iter().enumerate() {
+                assert_eq!((beat.time * 1e6).round() as u64, first_us + index as u64 * 500_000);
+            }
+            if shift != 0 {
+                // A checksum over already shifted times must never license the fractions.
+                let wrong = anlz::pqt2(&pqtz_entries(&anlz::pqtz(&beats)), &[999; 5]);
+                assert!(!pqt2_matches(&raw, &wrong));
+            }
+            if start == 100 {
+                // -65,001 us cannot be clipped or dropped without moving all PSSI indices.
+                raw[18..20].copy_from_slice(&(-166i16).to_be_bytes());
+                let preroll = anlz::file(vec![path.clone(), raw]);
+                assert!(read(Cursor::new(&preroll), Cursor::new(&ext)).is_none());
+                assert!(crate::rbimport::parse_pqtz_grid(&preroll).is_none());
+            }
+        }
+    }
 
     #[test]
     fn only_reads_the_path_and_grid_and_rejects_ambiguous_members() {

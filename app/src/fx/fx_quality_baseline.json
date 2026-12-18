@@ -66,11 +66,11 @@
       "block_diff": 0.0
     },
     "HELIX": {
-      "wet_db": -3.489347,
-      "on_click_db": 0.056615118,
-      "level_step_db": 13.157736,
-      "off_click_db": 18.932487,
-      "tail_db": -19.266047,
+      "wet_db": -3.4886122,
+      "on_click_db": 0.24068715,
+      "level_step_db": 5.3948565,
+      "off_click_db": 4.960566,
+      "tail_db": -17.1923,
       "block_diff": 0.0
     },
     "HPF_ECHO": {
@@ -171,10 +171,10 @@
     },
     "REVERB": {
       "wet_db": -19.887407,
-      "on_click_db": 0.0020281875,
-      "level_step_db": -0.08199704,
-      "off_click_db": 18.861994,
-      "tail_db": 10.199919,
+      "on_click_db": 0.0020281877,
+      "level_step_db": -0.08231218,
+      "off_click_db": 0.6364069,
+      "tail_db": 10.184382,
       "block_diff": 0.026362732
     },
     "REVERB_DOWN": {

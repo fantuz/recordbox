@@ -5,7 +5,7 @@
 //! and an unambiguous last beat from its detailed waveform. Entries derived from
 //! beat indices (e.g. phrases) must never be copied across a reindexing.
 use super::storage::FileChange;
-use crate::export::anlz;
+use crate::export::anlz::{self, DESKTOP_PQT2, FRACTIONAL_PQT2};
 use crate::model::BeatGrid;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
-const FRACTIONAL_PQT2: u32 = 0x0100_0002;
-const DESKTOP_PQT2: u32 = 0x0200_0002;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GridSnapshot {
@@ -361,24 +359,8 @@ fn native_grid(
             matches!(revision, FRACTIONAL_PQT2 | DESKTOP_PQT2),
             "Unsupported PQT2 revision 0x{revision:08X}. Use rekordbox to edit timing for this track"
         );
-        // Desktop edits leave a canonical 56-byte empty mirror alongside a
-        // populated DAT. Otherwise the anchors, count and checksum must match it.
-        let cleared = revision == DESKTOP_PQT2 && extended.len() == 56;
-        let count = if cleared { 0 } else { (raw.len() - 24) / 8 };
         ensure!(
-            extended.len() == 56 + count * 2,
-            "PQT2 count differs from the DAT grid"
-        );
-        let entries = if cleared {
-            Vec::new()
-        } else {
-            anlz::pqtz_entries(raw)
-        };
-        let fractions = anlz::pqt2_fractions(extended);
-        let mut expected = anlz::pqt2(&entries, &fractions);
-        expected[16..20].copy_from_slice(&revision.to_be_bytes());
-        ensure!(
-            extended == expected,
+            anlz::pqt2_matches(raw, extended),
             "PQT2 header fields, beat records, checksum or fractions disagree with the DAT grid"
         );
         Some(revision)
@@ -648,13 +630,25 @@ pub fn plan(
         !desired.anchors.is_empty() && desired.anchors.len() == source.anchors.len(),
         "Grid segment insertion or removal requires native reanalysis"
     );
-    if source.anchors.len() == 1 && (desired.anchors[0].bpm - source.anchors[0].bpm).abs() > 1e-9 {
+    let rotation =
+        (i32::from(desired.anchors[0].beat) - i32::from(source.anchors[0].beat)).rem_euclid(4);
+    let tempo_change = source.anchors.len() == 1
+        && (desired.anchors[0].bpm - source.anchors[0].bpm).abs() > 1e-9;
+    if tempo_change || rotation != 0 {
         baseline.ensure_timing_editable()?;
+        // A nudge preserves the meaning of the origin. Rebuilding the grid or
+        // rotating its bars could silently assign beat 1.1 to a different row.
+        if let (Some(ext), Some(range)) = (&native.ext, &native.pqt2) {
+            ensure!(
+                range.len() > 56 && ext[range.start + 48..range.start + 52] == [0; 4],
+                "Only whole-grid shifts are supported for an explicit bar origin or cleared PQT2"
+            );
+        }
+    }
+    if tempo_change {
         return retime(native, desired);
     }
     let shift = (desired.anchors[0].time - source.anchors[0].time) * 1000.;
-    let rotation =
-        (i32::from(desired.anchors[0].beat) - i32::from(source.anchors[0].beat)).rem_euclid(4);
     for (from, to) in source.anchors.iter().zip(&desired.anchors) {
         ensure!(
             to.time.is_finite()
@@ -719,6 +713,7 @@ pub fn plan(
         let replacement = if shift_records && range.len() > 56 {
             let mut empty = anlz::pqt2(&[], &[]);
             empty[16..20].copy_from_slice(&DESKTOP_PQT2.to_be_bytes());
+            empty[48..52].copy_from_slice(&ext[range.start + 48..range.start + 52]);
             Some(empty)
         } else if rotation != 0 {
             let entries = anlz::pqtz_entries(&native.dat[native.pqtz]);
@@ -862,7 +857,7 @@ mod tests {
         let ext = dat.with_extension("EXT");
         let bytes = fs::read(&ext)?;
         let offset = grid_section(&bytes, b"PQT2")?.unwrap().start;
-        for field in [16, 24, 40, 44, 56] {
+        for field in [16, 24, 40, 44, 48, 52, 56] {
             let mut changed = bytes.clone();
             changed[offset + field] ^= 0x80;
             fs::write(&ext, changed)?;
@@ -895,6 +890,55 @@ mod tests {
     }
 
     #[test]
+    fn fractional_nudge_keeps_set_one_origin_and_reimports_the_same_rows() -> Result<()> {
+        use std::io::Cursor;
+
+        for header_only in [false, true] {
+            let (_root, share, dat) = fixture();
+            let ext = dat.with_extension("EXT");
+            let mut bytes = fs::read(&ext)?;
+            let mirror = grid_section(&bytes, b"PQT2")?.unwrap();
+            if header_only {
+                replace_section(&mut bytes, mirror.clone(), &anlz::pqt2(&[], &[]))?;
+            }
+            bytes[mirror.start + 48..mirror.start + 52].copy_from_slice(&5u32.to_be_bytes());
+            fs::write(&ext, &bytes)?;
+            let original = fs::read(&dat)?;
+            let raw = grid_section(&original, b"PQTZ")?.unwrap();
+            let baseline = inspect(&share, LOCATION)?;
+            for desired in [
+                BeatGrid::constant(0.1, 120., 2),
+                BeatGrid::constant(0.1, 130., 1),
+            ] {
+                assert!(plan(&share, LOCATION, &baseline, &desired).is_err());
+            }
+            for shift in [414i16, -100] {
+                let mut desired = baseline.grid.clone();
+                desired.anchors[0].time = f64::from(100 + shift) / 1000.;
+                let patches = plan(&share, LOCATION, &baseline, &desired)?;
+                assert_eq!(patches.len(), 1);
+                let mut expected = original.clone();
+                expected[raw.start + 18..raw.start + 20].copy_from_slice(&shift.to_be_bytes());
+                assert_eq!(patches[0].contents, expected);
+                fs::write(&dat, &patches[0].contents)?;
+                let edited = inspect(&share, LOCATION)?;
+                let paired = anlz::grid_pair::read(Cursor::new(&expected), Cursor::new(&bytes)).unwrap();
+                let beats = paired.beats(11.);
+                assert_eq!(beats.len(), 20);
+                assert!(crate::rbimport::pqtz_matches_all_beats(&expected[raw.clone()], &beats));
+                let fraction = if header_only { 0 } else { 250 };
+                assert_eq!((beats[0].time * 1e6).round() as i64, i64::from(100 + shift) * 1000 + fraction);
+                let undo = plan(&share, LOCATION, &edited, &baseline.grid)?;
+                assert_eq!(undo.len(), 1);
+                assert_eq!(undo[0].contents, original);
+                fs::write(&dat, &undo[0].contents)?;
+                assert_eq!(fs::read(&ext)?, bytes);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn desktop_nudge_matches_native_timestamps_and_empties_only_the_mirror() -> Result<()> {
         let (root, share, dat) = fixture();
         let ext = dat.with_extension("EXT");
@@ -902,6 +946,7 @@ mod tests {
         let mirror = grid_section(&original_ext, b"PQT2")?.unwrap();
         original_ext[mirror.start + 16..mirror.start + 20]
             .copy_from_slice(&DESKTOP_PQT2.to_be_bytes());
+        original_ext[mirror.start + 48..mirror.start + 52].copy_from_slice(&5u32.to_be_bytes());
         fs::write(&ext, &original_ext)?;
         let original = fs::read(&dat)?;
         let section = grid_section(&original, b"PQTZ")?.unwrap();
@@ -913,7 +958,7 @@ mod tests {
         let mut expected_ext = original_ext.clone();
         let mut header = original_ext[mirror.start..mirror.start + 56].to_vec();
         header[8..12].copy_from_slice(&56u32.to_be_bytes());
-        header[24..].fill(0);
+        header[24..48].fill(0);
         replace_section(&mut expected_ext, mirror.clone(), &header)?;
 
         let baseline = inspect(&share, LOCATION)?;
@@ -926,6 +971,10 @@ mod tests {
         }
         assert_eq!(fs::read(&dat)?, expected);
         assert_eq!(fs::read(&ext)?, expected_ext);
+        let paired = anlz::grid_pair::read(std::io::Cursor::new(&expected), std::io::Cursor::new(&expected_ext)).unwrap();
+        let beats = paired.beats(11.);
+        assert_eq!(beats.len(), 20);
+        assert_eq!(beats[0].time, 0.101, "A cleared desktop mirror has no fraction");
         let cleared = inspect(&share, LOCATION)?;
         assert!(crate::app::grids_match(&cleared.grid, &desired));
         let back = plan(&share, LOCATION, &cleared, &baseline.grid)?;

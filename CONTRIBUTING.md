@@ -1,5 +1,9 @@
 # Contributing to Recordbox
 
+Start with the [engineering agreement](docs/development-practices.md) for live
+playback, analysis, device integration and library integrity. Coding agents also
+read [AGENTS.md](AGENTS.md).
+
 Keep changes small enough to review independently. Preserve existing rekordbox
 libraries and original audio files, and use generated or redistributable test
 data instead of personal music, databases or credentials. Explain the behavior

@@ -20,20 +20,49 @@ use serde::{Deserialize, Serialize};
 
 /// Height of the FX panel: the Beat FX row (52 pt) and the CFX row (26 pt).
 pub const FX_H: f32 = 78.0;
-/// MERGE FX's row under the CFX row (rekordbox shows it as a further row; its own height was
-/// not traced, so it takes the CFX row's 24 pt and the 3 pt gap above it).
+/// MERGE FX takes a 24 pt row and the 3 pt gap above it.
 pub const MFX_ROW_H: f32 = 27.0;
 
-/// The FX panel's height as laid out now: with MERGE FX enabled its row is added.
-pub fn fx_h(app: &App) -> f32 {
-    // (View > Layout > Effect Panel chooses the rows; MERGE FX hangs under the CFX row.)
-    let (beat, color) = app.prefs.rb.fx_rows();
+/// Both performance layouts reserve one trailing point outside the painted panel.
+/// Position MERGE from the bottom of the last visible row in every layout.
+fn fx_rows_height((beat, color): (bool, bool), merge: bool) -> f32 {
     let base = match (beat, color) {
         (true, true) => FX_H,
         (true, false) => FX_H - 27.0,
         _ => FX_H - 53.0,
     };
-    if app.prefs.fx.mfx.enabled && color { base + MFX_ROW_H } else { base }
+    if merge { base + MFX_ROW_H } else { base }
+}
+
+pub fn fx_h(app: &App) -> f32 {
+    fx_rows_height(app.prefs.rb.fx_rows(), app.prefs.fx.mfx.enabled)
+}
+
+fn merge_row(panel: Rect) -> Rect {
+    Rect::from_min_max(pos2(panel.left(), panel.bottom() - 24.0), panel.max)
+}
+
+fn merge_deck_enabled(on: bool, upper: bool, four: bool) -> bool {
+    !on && (!upper || four)
+}
+
+#[test]
+fn merge_fx_has_an_independent_row_and_locks_its_deck_while_on() {
+    for (rows, last_bottom) in [((true, true), 77.0), ((true, false), 50.0), ((false, true), 24.0)] {
+        let height = fx_rows_height(rows, false);
+        assert_eq!(height, last_bottom + 1.0);
+        let panel = Rect::from_min_size(pos2(30.0, 17.0), vec2(1280.0, fx_rows_height(rows, true) - 1.0));
+        let row = merge_row(panel);
+        assert_eq!(row.top(), panel.top() + last_bottom + 3.0);
+        assert_eq!(row.height(), 24.0);
+        assert_eq!(row.bottom(), panel.bottom());
+    }
+    for four in [true, false] {
+        for upper in [true, false] {
+            assert!(!merge_deck_enabled(true, upper, four));
+            assert_eq!(merge_deck_enabled(false, upper, four), !upper || four);
+        }
+    }
 }
 const BEAT_H: f32 = 52.0;
 
@@ -546,6 +575,7 @@ enum RackUiState {
         rate: u32,
         decks: u8,
         master_bpm: f32,
+        prepare_master_release: bool,
         units: [UnitParams; 2],
         color: [(u8, f32, f32); 2],
     },
@@ -559,14 +589,15 @@ impl RackUiState {
         master_bpm: f32,
         units: [UnitParams; 2],
         color: [(u8, f32, f32); 2],
-        master_release: bool,
+        prepare_master_release: bool,
+        release_held: bool,
         pad_active: bool,
         merge: bool,
     ) -> Option<Self> {
-        if master_release || pad_active || merge || units.iter().any(|unit| unit.release.is_some()) {
+        if release_held || pad_active || merge || units.iter().any(|unit| unit.release.is_some()) {
             return None;
         }
-        Some(Self::Mixer { rate, decks, master_bpm, units, color })
+        Some(Self::Mixer { rate, decks, master_bpm, prepare_master_release, units, color })
     }
 }
 
@@ -588,7 +619,7 @@ mod rack_sync_tests {
     use super::*;
 
     fn mixer(units: [UnitParams; 2], bpm: f32, rate: u32) -> Option<RackUiState> {
-        RackUiState::mixer(rate, 2, bpm, units, [(0, 0.75, 0.5); 2], false, false, false)
+        RackUiState::mixer(rate, 2, bpm, units, [(0, 0.75, 0.5); 2], false, false, false, false)
     }
 
     fn color(bpm: f32, rate: u32) -> Option<RackUiState> {
@@ -665,12 +696,35 @@ mod rack_sync_tests {
     }
 
     #[test]
+    fn prepared_master_release_skips_idle_repaints_but_never_hides_a_press_or_release() {
+        let shared = parking_lot::Mutex::new(None);
+        let units = [UnitParams::new(); 2];
+        let state = |prepare, held| RackUiState::mixer(
+            48_000, 2, 120.0, units, [(0, 0.5, 0.5); 2], prepare, held, false, false,
+        );
+        let idle = state(true, false);
+        let mut cache = RackSyncCache(state(false, false));
+        assert!(!cache.matches(idle), "changing the preference requires preparation");
+        assert!(!fx::Rack::new().master_release_prepared());
+        let rack = fx::lock_prepared(&shared, units, [false; 4], [fx::PadSet::NONE; 4], true, false);
+        assert!(rack.master_release_prepared());
+        cache.applied(idle);
+        for _ in 0..1000 {
+            assert!(cache.matches(idle));
+            assert!(shared.try_lock().is_none());
+        }
+        assert!(!cache.matches(state(true, true)));
+        cache.applied(state(true, true));
+        assert!(!cache.matches(idle), "the falling edge must reach the rack");
+    }
+
+    #[test]
     fn transient_effects_are_not_cached() {
         let mut p = UnitParams::new();
         p.release = Some((0, 1.0));
         assert!(mixer([p; 2], 120.0, 48_000).is_none());
         for (release, pad, merge) in [(true, false, false), (false, true, false), (false, false, true)] {
-            assert!(RackUiState::mixer(48_000, 2, 120.0, [UnitParams::new(); 2], [(0, 0.5, 0.5); 2], release, pad, merge).is_none());
+            assert!(RackUiState::mixer(48_000, 2, 120.0, [UnitParams::new(); 2], [(0, 0.5, 0.5); 2], release, release, pad, merge).is_none());
         }
     }
 }
@@ -843,7 +897,7 @@ pub fn sync(app: &mut App) {
     let master_bpm = if app.px.fx[0].auto { bpm[fx::MASTER] } else { app.px.fx[0].tap_bpm };
     let state = if panic_reset.is_none() {
         RackUiState::mixer(rate, decks, master_bpm, settings, [master_cfx, sampler_cfx],
-            prepare_master_release, pad_active, merge)
+            prepare_master_release, release.is_some(), pad_active, merge)
     } else {
         None
     };
@@ -867,14 +921,21 @@ pub fn sync(app: &mut App) {
             rack.pad_quantize[d] = quantize[d];
         }
         rack.pad_set = pad_sets;
-        if merge || rack.merge.is_some() {
+        let stop = if merge || rack.merge.is_some() {
             crate::mfx::sync(app, &mut rack, &bpm, &mut samples)
         } else {
-            if app.px.fxx.limited_fx_capacity.is_none() && rack.beat_fx_prepared(&settings) {
-                app.px.fxx.rack_sync.applied(state);
-            }
             Vec::new()
+        };
+        // Keep preparing a missing engine after an allocation failure. A disabled
+        // MERGE engine can remain allocated after sync has stopped it.
+        if state.is_some() && app.px.fxx.limited_fx_capacity.is_none()
+            && (!prepare_master_release || rack.master_release_prepared())
+            && (!app.prefs.fx.mfx.enabled || rack.merge.is_none())
+            && rack.beat_fx_prepared(&settings)
+        {
+            app.px.fxx.rack_sync.applied(state);
         }
+        stop
     };
     // MERGE FX has dropped: "Stop playing the operating deck after MERGE FX finishes".
     for d in stop {
@@ -921,9 +982,14 @@ const ARROW_OFF: egui::Color32 = hex(0x464646);
 const OUTLINE: egui::Color32 = hex(0x646464);
 
 fn small(ui: &mut Ui, r: Rect, id: impl std::hash::Hash, label: &str, lit: bool, enabled: bool) -> egui::Response {
-    let resp = ui.interact(r, ui.id().with(id), Sense::click());
+    let resp = ui.interact(r, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
-    p.rect_filled(r, 2.0, if lit { BLUE.c() } else { crate::ui_feel::hl_if(&resp, enabled, gy(0x282828), lighten(BTN.c())) });
+    let fill = match (lit, enabled) {
+        (true, true) => BLUE.c(),
+        (true, false) => BLUE.c().gamma_multiply(0.45),
+        (false, _) => crate::ui_feel::hl_if(&resp, enabled, gy(0x282828), lighten(BTN.c())),
+    };
+    p.rect_filled(r, 2.0, fill);
     p.text(r.center(), Align2::CENTER_CENTER, label, caps(9.0), if enabled { WHITE.c() } else { OFF.c() });
     resp
 }
@@ -1141,11 +1207,9 @@ pub fn panel(app: &mut App, ui: &mut Ui, r: Rect) {
     let bottom = Rect::from_min_max(pos2(full.min.x, full.min.y + top), pos2(full.max.x, full.min.y + top + 24.0));
     if color_row {
         cfx_row(app, ui, bottom);
-        if app.prefs.fx.mfx.enabled {
-            // MERGE FX's own row under the CFX row.
-            let mrow = Rect::from_min_max(pos2(full.min.x, bottom.max.y + 3.0), pos2(full.max.x, bottom.max.y + 3.0 + 24.0));
-            mfx_row(app, ui, mrow);
-        }
+    }
+    if app.prefs.fx.mfx.enabled {
+        mfx_row(app, ui, merge_row(full));
     }
     if !beat_row {
         return;
@@ -1442,8 +1506,9 @@ fn mfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
         for (i, upper) in [false, true].into_iter().enumerate() {
             let deck = u + if upper { 2 } else { 0 };
             let lit = app.prefs.fx.mfx.upper[u] == upper;
-            let resp = small(ui, h.r(64.0 + i as f32 * 20.0, 3.0, 18.0, 18.0), ("mfxdeck", u, i), &format!("{}", deck + 1), lit, !upper || four);
-            if resp.clicked() && (!upper || four) && !lit && !app.px.fxx.mfx.units[u].on {
+            let enabled = merge_deck_enabled(app.px.fxx.mfx.units[u].on, upper, four);
+            let resp = small(ui, h.r(64.0 + i as f32 * 20.0, 3.0, 18.0, 18.0), ("mfxdeck", u, i), &format!("{}", deck + 1), lit, enabled);
+            if enabled && !lit && resp.clicked() {
                 app.prefs.fx.mfx.upper[u] = upper;
                 app.save_prefs();
             }

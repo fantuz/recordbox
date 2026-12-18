@@ -269,6 +269,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
+      - name: Test Windows archive staging and isolated packaging CLIs
+        if: runner.os == 'Windows'
+        run: python -I -B -m unittest discover -s packaging -p 'test_archives.py' -v
       - name: Pin the macOS deployment target to the toolchain's default
         if: runner.os == 'macOS'
         # rustc links for this target; exporting it makes C dependencies built by `cc` use the

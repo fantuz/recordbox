@@ -23,6 +23,7 @@
 
 use crate::fx_core::{bq, iir_bpf2, iir_hpf2, iir_lpf2};
 use crate::fx_echo::GainSm;
+use crate::fx::finite_feedback;
 
 #[derive(Clone, Copy)]
 pub struct SpiralCore {
@@ -358,14 +359,14 @@ impl FourEcho {
             let a = if self.w >= k { self.w - k } else { self.len - (k - self.w) };
             let b = if a == 0 { self.len - 1 } else { a - 1 };
             let read = |frame, channel| {
-                if frame < self.valid { line[(base + frame) * 2 + channel] } else { 0.0 }
+                if frame < self.valid { finite_feedback(line[(base + frame) * 2 + channel]) } else { 0.0 }
             };
             let (left_a, right_a) = (read(a, 0), read(a, 1));
             let (left_b, right_b) = (read(b, 0), read(b, 1));
             for (c, (a, b)) in [(left_a, left_b), (right_a, right_b)].into_iter().enumerate() {
-                let y = (a + (b - a) * t) * o;
-                let wv = x[c] * g + self.fbk[fb + c];
-                line[(base + self.w) * 2 + c] = wv.clamp(-64.0, 64.0);
+                let y = finite_feedback((a + (b - a) * t) * o);
+                let wv = finite_feedback(x[c]) * g + finite_feedback(self.fbk[fb + c]);
+                line[(base + self.w) * 2 + c] = finite_feedback(wv).clamp(-64.0, 64.0);
                 self.fbk[fb + c] = y * 0.75;
                 out[c] += y;
             }
@@ -524,6 +525,37 @@ mod tests {
 
     /// `RmxFourOrderEcho`: echoes at 125 / 250 / 375 / 500 ms whatever the tempo, at 0.70795,
     /// the feedback (0.75) a block late; ECHO MIX crossfades the input between neighbours.
+    #[test]
+    fn four_echo_poisoned_taps_and_input_match_silence_through_repeats() {
+        for rate in [48_000, 96_000] {
+            let render = |bad: f32| {
+                let mut echo = FourEcho::new(rate, 512);
+                let mut line = vec![0.0; rate * 8];
+                echo.setup(rate as f32);
+                echo.set_mix(false, 1.0);
+                echo.fbk[3 * 512 * 2] = bad;
+                let mut out = Vec::new();
+                for j in 0..rate + 4096 {
+                    if j == 1010 { line[(3 * rate + 1004) * 2 + 1] = bad; }
+                    let input = match j {
+                        1000 => [bad, 0.25],
+                        1001 => [0.125, bad],
+                        1100 => [0.5, -0.5],
+                        _ => [0.0; 2],
+                    };
+                    out.push(echo.next(&mut line, input, j % 512));
+                }
+                assert!(line.iter().all(|v| v.is_finite()));
+                out
+            };
+            let clean = render(0.0);
+            assert!(clean[rate..].iter().any(|v| v[0].abs() > 0.01));
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(render(bad), clean);
+            }
+        }
+    }
+
     #[test]
     fn four_echo_times_gains_and_late_feedback() {
         let rate = 48000.0;
