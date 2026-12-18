@@ -435,7 +435,7 @@ mod post {
                 ran = true;
             }
         }
-        let mut iv = srf * 60.0 / tb as f64; // v1585
+        let mut beat_interval = srf * 60.0 / tb as f64; // v1585
         let in10: i32 = s10.iter().zip(&e10).map(|(s, e)| e - s + 1).sum();
         let inv = 1.0 / refv;
         // the positions the regression works on: the varied list, made as long as the count
@@ -493,7 +493,7 @@ mod post {
         }
         // Read the logical truncated or last-beat-padded list in place.
         let p = |i: i32| if (0..total_exp).contains(&i) { v[i.min(n - 1) as usize].pos } else { 0 };
-        // deviations of the beats from a grid at `iv`, window by window
+        // deviations of the beats from a grid at `beat_interval`, window by window
         let mut r = vec![0i32; total as usize];
         if q3[0] >= 1 {
             let b0 = q1[0];
@@ -503,10 +503,10 @@ mod post {
             if q3[0] < 2 {
                 w = 1;
             } else {
-                let off = (iv * b0 as f64 + 0.5) as i32;
+                let off = (beat_interval * b0 as f64 + 0.5) as i32;
                 w = 1;
                 while q3[0] > w {
-                    r[w as usize] = p(w + b0) + off - (p0 + (iv * (w + b0) as f64 + 0.5) as i32);
+                    r[w as usize] = p(w + b0) + off - (p0 + (beat_interval * (w + b0) as f64 + 0.5) as i32);
                     w += 1;
                 }
             }
@@ -521,10 +521,10 @@ mod post {
                         if q3[g] < 2 {
                             w = base_w + 1;
                         } else {
-                            let base = prev - pg + (iv * bg as f64 + 0.5) as i32;
+                            let base = prev - pg + (beat_interval * bg as f64 + 0.5) as i32;
                             let mut t2 = 1;
                             while t2 < q3[g] {
-                                r[(base_w + t2) as usize] = base + p(t2 + bg) - (iv * (t2 + bg) as f64 + 0.5) as i32;
+                                r[(base_w + t2) as usize] = base + p(t2 + bg) - (beat_interval * (t2 + bg) as f64 + 0.5) as i32;
                                 t2 += 1;
                             }
                             w = base_w + t2;
@@ -552,20 +552,20 @@ mod post {
             for (i, y) in r.iter_mut().enumerate() {
                 *y -= ((i as f64 - xm).mul_add(slope, ym)).round() as i32;
             }
-            if (iv - slope).abs() > EPS {
+            if (beat_interval - slope).abs() > EPS {
                 // refine both tempi by the slope (0x1011a2d20 ..)
-                let iv2 = iv - slope;
+                let iv2 = beat_interval - slope;
                 let srd = srf;
                 let s60 = srd * 60.0;
                 let ds = slope / srd;
                 let vcorr: f32 = if (beat_s - ds).abs() <= EPS { 0.0 } else { (60.0 / (beat_s - ds)) as f32 };
-                let b_iv = s60 / iv;
+                let b_iv = s60 / beat_interval;
                 let c_period = 60.0 / cbpm as f64;
                 let b_iv2 = s60 / iv2;
                 let ccorr: f32 = if (c_period - ds).abs() > EPS { (60.0 / (c_period - ds)) as f32 } else { 0.0 };
                 let (r1, r2) = (b_iv.round(), b_iv2.round());
                 if r1 == r2 && (b_iv - r1).abs() > (b_iv2 - r2).abs() {
-                    iv = iv2;
+                    beat_interval = iv2;
                 }
                 let rc = vcorr.round();
                 if rv == rc && (vbpm - rv).abs() > (vcorr - rc).abs() {
@@ -577,10 +577,10 @@ mod post {
                     cbpm = ccorr;
                 }
                 let s600 = srd * 600.0;
-                let q = s600 / iv;
+                let q = s600 / beat_interval;
                 let qr = q.round();
                 if !(q > qr * 1.001 || q < qr * 0.999) {
-                    iv = s600 / qr;
+                    beat_interval = s600 / qr;
                 }
                 let snap = |bpm: f32| -> f32 {
                     let f = (bpm * 10.0).round();
@@ -597,7 +597,7 @@ mod post {
         if total < 2 {
             return verdict(true, cbpm, vbpm);
         }
-        let (u, w) = phase_deviations(r, iv);
+        let (u, w) = phase_deviations(r, beat_interval);
         let cnt = u.len();
         if cnt < 64 {
             return verdict(true, cbpm, vbpm);
@@ -636,7 +636,7 @@ mod post {
         let var_du: f64 = du.iter().map(|&y| (y - mean_du) * (y - mean_du)).sum();
         let n4 = cnt - 63;
         let s_d2: f64 = (0..n4).map(|i| (dw[i + 16] - dw[i]).abs()).sum();
-        let h = mx * nf > iv * 0.13 * n2 as f64 && s_dw * nf / n3f > n3f * 380.0 && s_d2 * nf / n4 as f64 > n4 as f64 * 130.0 && var_du * nf / n3f > iv * 6.4 * n3f;
+        let h = mx * nf > beat_interval * 0.13 * n2 as f64 && s_dw * nf / n3f > n3f * 380.0 && s_d2 * nf / n4 as f64 > n4 as f64 * 130.0 && var_du * nf / n3f > beat_interval * 6.4 * n3f;
         verdict(h, cbpm, vbpm)
     }
 
@@ -673,27 +673,27 @@ mod post {
     }
 
     /// Nearest recognised whole, half or quarter interval, in samples.
-    fn phase_offset(qv: f64, iv: f64) -> Option<f64> {
+    fn phase_offset(qv: f64, beat_interval: f64) -> Option<f64> {
         let tq = qv.trunc();
         let fr = qv - tq;
         if fr < 0.1 && fr > -0.1 {
-            Some(iv * tq)
+            Some(beat_interval * tq)
         } else if fr > 0.9 {
-            Some(tq.mul_add(iv, iv))
+            Some(tq.mul_add(beat_interval, beat_interval))
         } else if fr < -0.9 {
-            Some(tq.mul_add(iv, -iv))
+            Some(tq.mul_add(beat_interval, -beat_interval))
         } else if fr > 0.4 && fr < 0.6 {
-            Some((tq + 0.5) * iv)
+            Some((tq + 0.5) * beat_interval)
         } else if fr > -0.6 && fr < -0.4 {
-            Some((tq + -0.5) * iv)
+            Some((tq + -0.5) * beat_interval)
         } else if fr > 0.15 && fr < 0.35 {
-            Some((tq + 0.25) * iv)
+            Some((tq + 0.25) * beat_interval)
         } else if fr > -0.35 && fr < -0.15 {
-            Some((tq + -0.25) * iv)
+            Some((tq + -0.25) * beat_interval)
         } else if fr > 0.65 && fr < 0.85 {
-            Some((tq + 0.75) * iv)
+            Some((tq + 0.75) * beat_interval)
         } else if fr > -0.85 && fr < -0.65 {
-            Some((tq + -0.75) * iv)
+            Some((tq + -0.75) * beat_interval)
         } else {
             None
         }
@@ -701,11 +701,11 @@ mod post {
 
     /// Signed and absolute deviations, with a separate phase estimate for
     /// each stable stretch. Skip the final sample and five around each jump.
-    fn phase_deviations(mut r: Vec<i32>, iv: f64) -> (Vec<i32>, Vec<i32>) {
+    fn phase_deviations(mut r: Vec<i32>, beat_interval: f64) -> (Vec<i32>, Vec<i32>) {
         let deltas = r.windows(2).map(|p| (p[1] - p[0]).abs());
         let smallest = deltas.clone().min().unwrap_or(0);
         let mut jumps: Vec<usize> = deltas.enumerate()
-            .filter_map(|(i, d)| (iv * 0.0625 < (d - smallest) as f64).then_some(i))
+            .filter_map(|(i, d)| (beat_interval * 0.0625 < (d - smallest) as f64).then_some(i))
             .collect();
         merge_jumps(&mut r, &mut jumps);
 
@@ -728,8 +728,8 @@ mod post {
             }
             let sum: f64 = stretch.iter().map(|&y| y as f64).sum();
             let n = stretch.len() as f64;
-            let mean = if interior { sum / n * (1.0 / iv) } else { sum / (iv * n) };
-            let offset = phase_offset(mean, iv);
+            let mean = if interior { sum / n * (1.0 / beat_interval) } else { sum / (beat_interval * n) };
+            let offset = phase_offset(mean, beat_interval);
             for &y in stretch {
                 if let Some(o) = offset {
                     u.push((0.5 - o + y as f64) as i32);
