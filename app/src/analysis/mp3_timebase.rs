@@ -132,6 +132,41 @@ fn scan(d: &[u8], max_start: usize) -> Option<usize> {
     None
 }
 
+/// The optional macOS mpg123 comparison can fail while reading metadata
+/// after all audio. Account for every sample on the analysis timeline
+/// (including an accepted Info lead) before accepting that error.
+#[cfg(test)]
+pub(crate) fn complete_before_ape(mut data: &[u8], rate: u32, frames: usize) -> bool {
+    if !matches!(rate, 44100 | 48000) || frames < 3 * 1152 || frames % 1152 != 0 {
+        return false;
+    }
+    while let Some(size) = id3_span(data) {
+        let Some(rest) = data.get(size..) else { return false };
+        data = rest;
+    }
+    for _ in 0..frames / 1152 {
+        let Some((size, 1152, true)) = frame(data) else { return false };
+        if SR1[((data[2] >> 2) & 3) as usize] != rate {
+            return false;
+        }
+        let Some(rest) = data.get(size..) else { return false };
+        data = rest;
+    }
+    if data.len() >= 128 && data[data.len() - 128..].starts_with(b"TAG") {
+        data = &data[..data.len() - 128];
+    }
+    // The declared APEv2 size includes its footer but excludes its header.
+    if data.len() < 64 || !data.starts_with(b"APETAGEX") {
+        return false;
+    }
+    let footer = &data[data.len() - 32..];
+    data[..20] == footer[..20]
+        && data[8..12] == 2000u32.to_le_bytes()
+        && u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize == data.len() - 32
+        && data[20..24] == 0xa0000000u32.to_le_bytes()
+        && footer[20..24] == 0x80000000u32.to_le_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +180,42 @@ mod tests {
             f[43] = 1;
         }
         f
+    }
+
+    #[test]
+    fn ape_recovery_requires_complete_audio_at_the_decoder_rate_and_a_matching_tag() {
+        for (rate, size, header) in [(44100, 1044, 0xe0), (48000, 960, 0xe4)] {
+            let mut data = b"ID3\x04\0\0\0\0\0\x02xx".to_vec();
+            for tag in [Some(b"Info"), None, None, None] {
+                let mut packet = frame_bytes(0x40, tag);
+                packet[2] = header;
+                data.extend(&packet[..size]);
+            }
+            let end = data.len();
+            let mut tag = [0; 32];
+            tag[..8].copy_from_slice(b"APETAGEX");
+            tag[8..12].copy_from_slice(&2000u32.to_le_bytes());
+            tag[12..16].copy_from_slice(&32u32.to_le_bytes());
+            tag[23] = 0xa0;
+            data.extend(tag);
+            tag[23] = 0x80;
+            data.extend(tag);
+            let frames = 3 * 1152 + lead_frames_in(&data);
+            assert!(complete_before_ape(&data, rate, frames));
+            data.extend(b"TAG");
+            data.extend([0; 125]);
+            assert!(complete_before_ape(&data, rate, frames));
+            assert!(!complete_before_ape(&data, 44100 + 48000 - rate, frames));
+            for wrong in [frames - 1, frames - 1152, frames + 1152] {
+                assert!(!complete_before_ape(&data, rate, wrong));
+            }
+            assert!(!complete_before_ape(&data[..end + 63], rate, frames));
+            for i in [12 + size, end + 12, end + 23, end + 32 + 23] {
+                data[i] ^= 1;
+                assert!(!complete_before_ape(&data, rate, frames));
+                data[i] ^= 1;
+            }
+        }
     }
 
     #[test]

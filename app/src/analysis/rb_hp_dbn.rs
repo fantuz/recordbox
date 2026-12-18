@@ -295,15 +295,42 @@ pub struct ListBeat {
 
 /// `madmom::get_beat_list(beats, n_samples, sr, 4)`.
 pub fn get_beat_list(beats: &[(f32, i32)], n_samples: i64, sr: i32, beats_per_bar: i32) -> Vec<ListBeat> {
+    if sr <= 0 || beats_per_bar <= 0 {
+        return Vec::new();
+    }
     let mut v: Vec<(f32, i32)> = beats.to_vec();
+    // Overlapping windows can detect an onset twice, including at either
+    // end of the track. Keep the first hit on the millisecond clock used
+    // below, within the signed sample positions accepted by analyzeFocus.
+    let mut last_ms = -1;
+    v.retain(|&(time, _)| {
+        let ms = (time * 1000.0).round() as i64;
+        if !time.is_finite() || time < 0.0 || ms <= last_ms || ms > i64::from(i32::MAX) * 1000 / i64::from(sr) {
+            return false;
+        }
+        last_ms = ms;
+        true
+    });
     if v.len() >= 2 {
         let d = v[0].0 - v[1].0;
         let mut t = v[0].0 + d;
         let mut num = v[0].1;
+        let mut previous_ms = (v[0].0 * 1000.0).round() as i64;
+        let mut prefix = Vec::new();
         while t >= 0.0 {
+            // A sub-millisecond interval can cross one rounding boundary
+            // but fail to advance on the following step.
+            let ms = (t * 1000.0).round() as i64;
+            if ms >= previous_ms {
+                break;
+            }
             num = if num >= 2 { num - 1 } else { beats_per_bar };
-            v.insert(0, (t, num));
+            prefix.push((t, num));
+            previous_ms = ms;
             t += d;
+        }
+        if !prefix.is_empty() {
+            v.splice(..0, prefix.into_iter().rev());
         }
     }
     let n = v.len();
@@ -329,7 +356,7 @@ pub fn get_beat_list(beats: &[(f32, i32)], n_samples: i64, sr: i32, beats_per_ba
         let mut p = lastb.pos + step;
         let mut index = lastb.index + 1;
         let mut num = lastb.num_bar;
-        while p < n_samples {
+        while step > 0 && p < n_samples {
             out.push(ListBeat {
                 index,
                 bpm: lastb.bpm,
@@ -394,6 +421,26 @@ mod tests {
             assert_eq!(f % 50, 10, "{beats:?}");
             assert_eq!(*num, ((f / 50) % 4 + 1) as i32, "{beats:?}");
         }
+    }
+
+    #[test]
+    fn overlapping_windows_keep_first_hits_at_both_edges() {
+        let clean = [(1.0, 4), (1.5, 1), (2.0, 2)];
+        let joined = [
+            (f32::NAN, 2), (1.0, 4), (1.0, 3), (0.99, 1), (1.5, 1), (1.5002, 2),
+            (2.0, 2), (2.0001, 3), (1.99, 4), (f32::INFINITY, 1), (f32::MAX, 2),
+        ];
+        for sr in [32000, 44100, 48000, 88200, 96000] {
+            let list = |b: &[(f32, i32)]| get_beat_list(b, 3 * i64::from(sr), sr, 4);
+            assert_eq!(list(&joined), list(&clean));
+            assert_eq!(list(&[(1.0, 3), (1.0, 4), (0.99, 1)]), list(&[(1.0, 3)]));
+            assert_eq!(list(&joined).iter().map(|b| b.num_bar).collect::<Vec<_>>(), [2, 3, 4, 1, 2, 3]);
+            let near = get_beat_list(&[(0.01049, 3), (0.01051, 4)], i64::from(sr) / 90, sr, 4);
+            assert_eq!(near.len(), 2);
+            assert!(near[0].pos < near[1].pos && near[0].bpm > 0 && near[0].bpm < i32::MAX);
+        }
+        // Distinct milliseconds can still map to the same sample at a low rate.
+        assert_eq!(get_beat_list(&[(0.0, 1), (0.001, 2)], 10, 100, 4).len(), 2);
     }
 
     #[test]

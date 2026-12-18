@@ -13,6 +13,20 @@ EXT paths, anchors, count and checksum before using the PQT2 revision
 `0x01000002` microsecond fractions. A newly generated PQTZ can continue
 to write a zero shift because its timestamps are already materialized.
 
+For a populated fractional mirror, validate the anchors and checksum against
+the **raw** DAT records. Apply the signed millisecond shift once, then add the
+matching microsecond remainder. An edited 56-byte header with cleared anchors,
+count and checksum supplies no fractions. Bytes 48–51 store the one-based beat
+index of an explicit bar origin, or zero for automatic numbering. Reject an
+out-of-range origin. Whole-grid nudges retain this field. Rebuilding a grid
+with an explicit origin or a cleared mirror is blocked because the original
+beat correspondence could be lost.
+
+The public P016 and P053 tests replay 368 and 257 beats through import,
+catalogue reload and export. These are unshifted examples. Signed edits,
+negative preroll and cleared mirrors have separate constructed controls.
+They test the representation and do not qualify a physical player.
+
 Native phrase reuse also requires every source PQTZ record to match the
 audible grid at the same positional index, including bar beat and tempo,
 within the documented millisecond quantization tolerance. A valid positive
@@ -22,6 +36,20 @@ are then held rather than attached to the wrong beats; the existing phrase
 analysis fallback remains available. Anchor equality alone is insufficient.
 
 ## Beat timing and phrase boundaries
+
+To compare a detector with a local reference, set `PREPDECK_GT` to a TSV
+with one audio path, a tab and a semicolon-separated list of
+`bar,centi-BPM,time` triples per track. Set `PREPDECK_GT_UNIT` to `ms` or
+`us`, `PREPDECK_GT_MP3` to `legacy` or `rekordbox` and `PREPDECK_HP_MODE`
+to 2 (Auto), 3 (Normal) or 4 (Dynamic). Run from the repository root with
+the local models available.
+
+```sh
+cargo test --locked --manifest-path app/Cargo.toml --bin recordbox hp_reference_grids -- --ignored --nocapture
+```
+
+Compare every row and report missing or skipped tracks as failures. Keep
+private audio, local library paths and captures out of published logs.
 
 AlphaTheta exposes BPM/Grid and Phrase as separate analysis choices. Its Normal
 mode targets tracks with relatively consistent tempo, Dynamic targets significant

@@ -836,81 +836,187 @@ mod stage_tests {
 
 #[cfg(test)]
 mod reference_benchmark {
-    /// End to end against rekordbox's stored high precision grids, exact in rekordbox's own units:
-    /// BPM x100, first beat in whole ms (`convertToMicrosec`), beat number of the first beat.
-    /// PREPDECK_GT = oracle/rbgrids.tsv; PREPDECK_HP_MODE = 2 | 3 (default 2).
-    /// Also times the standard analysis and the high precision one per track.
+    use crate::audio::Mp3Timeline;
+    use crate::model::Beat;
+
+    // Beat number in bar, centi-BPM, time in the reference's stored ticks.
+    type Row = (u8, i32, i64);
+
+    fn reference(line: &str) -> Option<(&str, Vec<Row>)> {
+        let (path, list) = line.split_once('\t')?;
+        if path.is_empty() {
+            return None;
+        }
+        let mut beats = Vec::new();
+        for entry in list.strip_suffix(';').unwrap_or(list).split(';') {
+            let mut fields = entry.split(',');
+            let row: Row = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+            if fields.next().is_some() || !(1..=4).contains(&row.0) || row.1 <= 0 || row.2 < 0 {
+                return None;
+            }
+            beats.push(row);
+        }
+        Some((path, beats))
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Errors {
+        missing: usize,
+        extra: usize,
+        indices: usize,
+        bars: usize,
+        tempos: usize,
+        times: usize,
+        first_us: i64,
+        last_us: i64,
+        max_abs_us: i64,
+    }
+
+    /// Compare the playable output, after the model's sample positions
+    /// have been converted using the analysis rate in grid_from_list.
+    /// The same index must agree even when an adjacent beat would be closer.
+    fn compare(expected: &[Row], beats: &[Beat], tick_us: i64) -> Errors {
+        let mut errors = Errors {
+            missing: expected.len().saturating_sub(beats.len()),
+            extra: beats.len().saturating_sub(expected.len()),
+            ..Default::default()
+        };
+        for (i, (&(bar, bpm, time), b)) in expected.iter().zip(beats).enumerate() {
+            let actual = (b.time * 1e6).round() as i64 / tick_us;
+            let error = (actual - time).saturating_mul(tick_us);
+            errors.indices += usize::from(b.index != i);
+            errors.bars += usize::from(b.beat != bar);
+            errors.tempos += usize::from((b.bpm * 100.0).round() as i32 != bpm);
+            errors.times += usize::from(error != 0);
+            if i == 0 {
+                errors.first_us = error;
+            }
+            errors.last_us = error;
+            errors.max_abs_us = errors.max_abs_us.max(error.saturating_abs());
+        }
+        errors
+    }
+
+    #[test]
+    fn full_list_detects_middle_edits_missing_beats_and_drift() {
+        let (_, rows) = reference("a.wav\t3,12000,100;4,12000,600;1,12000,1100;2,12000,1600;").unwrap();
+        assert!(reference("a.wav\t3,12000,100;broken;1,12000,1100").is_none());
+        assert!(reference("a.wav\t").is_none());
+        let input = [(4800, 3, 12000), (28801, 4, 12000), (52840, 1, 12000), (76820, 2, 12000)];
+        let mut beats = super::grid_from_list(&input, 48000, 81600).beats(1.7);
+        assert_eq!(compare(&rows, &beats, 1000), Errors::default());
+        let (_, precise) = reference("a.wav\t3,12000,100000;4,12000,600020;1,12000,1100833;2,12000,1600416").unwrap();
+        assert_eq!(compare(&precise, &beats, 1), Errors::default());
+        beats[0].time += 0.001;
+        beats[1].index = 7;
+        beats[1].beat = 2;
+        beats[2].time -= 0.005;
+        beats[2].bpm += 0.01;
+        beats[3].time += 0.003;
+        assert_eq!(compare(&rows, &beats, 1000), Errors {
+            indices: 1, bars: 1, tempos: 1, times: 3, first_us: 1000, last_us: 3000, max_abs_us: 5000,
+            ..Default::default()
+        });
+        assert_eq!(compare(&rows, &beats[..3], 1000).missing, 1);
+        assert_eq!(compare(&rows[..3], &beats, 1000).extra, 1);
+    }
+
+    #[test]
+    fn replay_uses_analysis_rate_through_focus_window_boundaries() {
+        for (source, rate) in [(32000, 48000), (44100, 44100), (48000, 48000), (88200, 44100), (96000, 48000)] {
+            assert_eq!(super::super::rb_beat1::analysis_rate(source), rate);
+            for seconds in [60, 61, 89, 90, 150, 200] {
+                let total = seconds * rate + 1;
+                let frames = i64::from(total);
+                let sr = i64::from(rate);
+                let offset = 30 * sr;
+                let normal = super::madmom_window(frames, sr, offset, false);
+                assert_eq!(normal, (offset.min(frames - 1 - 60 * sr), 60 * sr));
+                assert_eq!(super::madmom_window(frames, sr, offset, true), (0, frames - 1));
+                // A 250 ms pickup followed by 120 BPM through the window join.
+                let input: Vec<_> = (0..seconds * 2)
+                    .map(|i| ((rate / 4 + i * rate / 2) as i32, (i % 4 + 1) as i32, 12000))
+                    .collect();
+                let rows: Vec<_> = (0..seconds * 2)
+                    .map(|i| ((i % 4 + 1) as u8, 12000, 250000 + i64::from(i) * 500000))
+                    .collect();
+                let actual = super::grid_from_list(&input, rate, total as usize).beats(f64::from(seconds));
+                assert_eq!(compare(&rows, &actual, 1), Errors::default(), "{source} Hz, {seconds}s");
+            }
+        }
+    }
+
+    /// Compare a complete reference TSV with the output grid. Each line is
+    /// path TAB bar,bpm100,ms;bar,bpm100,ms;... . Use PREPDECK_GT_UNIT=us
+    /// for microsecond captures. PREPDECK_GT_MP3=rekordbox selects that
+    /// decoder timeline without changing the process clock or adding a
+    /// second offset. PREPDECK_HP_MODE = 2 (Auto), 3 (Normal), 4 (Dynamic).
     #[test]
     #[ignore]
     fn hp_reference_grids() {
-        let Ok(f) = std::env::var("PREPDECK_GT") else { return };
-        let mode: u8 = std::env::var("PREPDECK_HP_MODE").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-        let text = std::fs::read_to_string(f).unwrap();
-        let rows: Vec<(String, (i64, i64, i64))> = text
-            .lines()
-            .filter_map(|l| {
-                let (p, b) = l.split_once('\t')?;
-                let v: Vec<i64> = b.split(';').next()?.split(',').filter_map(|n| n.parse().ok()).collect();
-                (v.len() == 3).then(|| (p.to_string(), (v[0], v[1], v[2])))
-            })
-            .collect();
-        let results = std::sync::Mutex::new(vec![]);
-        let threads: usize = std::env::var("PREPDECK_HP_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
-        let chunks: Vec<_> = rows.chunks(rows.len().div_ceil(threads).max(1)).collect();
-        std::thread::scope(|s| {
-            for ch in chunks {
+        let file = std::env::var("PREPDECK_GT").expect("set PREPDECK_GT to a full reference TSV");
+        let mode = std::env::var("PREPDECK_HP_MODE").map_or(2, |v| v.parse::<u8>().expect("invalid mode"));
+        let tick_us = match std::env::var("PREPDECK_GT_UNIT").as_deref() {
+            Ok("ms") | Err(_) => 1000,
+            Ok("us") => 1,
+            _ => panic!("PREPDECK_GT_UNIT must be ms or us"),
+        };
+        let timeline = match std::env::var("PREPDECK_GT_MP3").as_deref() {
+            Ok("rekordbox") => Mp3Timeline::Rekordbox,
+            Ok("legacy") => Mp3Timeline::Legacy,
+            Err(_) => crate::audio::mp3_timeline(),
+            _ => panic!("PREPDECK_GT_MP3 must be legacy or rekordbox"),
+        };
+        let text = std::fs::read_to_string(file).unwrap();
+        let rows: Vec<_> = text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()).collect();
+        let threads = std::env::var("PREPDECK_HP_THREADS").map_or(4, |v| v.parse::<usize>().unwrap()).clamp(1, 16);
+        let results = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for chunk in rows.chunks(rows.len().div_ceil(threads).max(1)) {
                 let results = &results;
-                s.spawn(move || {
-                    for (p, (rb, rbpm, rms)) in ch {
-                        let Ok(dec) = crate::audio::decode_file(p) else { continue };
-                        let mono = dec.mono();
-                        let t0 = std::time::Instant::now();
-                        let (bpm, grid) = super::super::tempo_and_grid(&mono, dec.sr as f64, 70.0, 180.0);
-                        let t_std = t0.elapsed().as_secs_f64();
-                        let Some(g) = grid else { continue };
-                        let t1 = std::time::Instant::now();
-                        let out = super::analyze_model(&dec, mode, None, &|| false).ok();
-                        let t_hp = t1.elapsed().as_secs_f64();
-                        let row = match out {
-                            Some(o) => {
-                                let (pos, num, _) = o.beats[0];
-                                let ms = (1_000_000i64 * pos as i64 / dec.sr as i64) / 1000;
-                                (p.clone(), *rb, *rbpm, *rms, Some(((o.bpm * 100.0).round() as i64, ms, num as i64)), t_std, t_hp)
-                            }
-                            None => (p.clone(), *rb, *rbpm, *rms, None, t_std, t_hp),
+                scope.spawn(move || {
+                    for &(i, line) in chunk {
+                        let Some((path, expected)) = reference(line) else {
+                            eprintln!("skipped row {}, invalid reference", i + 1);
+                            continue;
                         };
-                        results.lock().unwrap().push(row);
+                        let Ok((dec, skip, lead)) = crate::audio::decode_reference(path, timeline) else {
+                            eprintln!("skipped row {}, decode failed", i + 1);
+                            continue;
+                        };
+                        let mono = dec.mono();
+                        let start = std::time::Instant::now();
+                        let _ = super::super::tempo_and_grid(&mono, dec.sr as f64, 70.0, 180.0);
+                        let standard = start.elapsed().as_secs_f64();
+                        let start = std::time::Instant::now();
+                        let out = match super::analyze_model(&dec, mode, None, &|| false) {
+                            Ok(o) => o,
+                            Err(reason) => {
+                                eprintln!("skipped row {}, {reason}", i + 1);
+                                continue;
+                            }
+                        };
+                        let high = start.elapsed().as_secs_f64();
+                        let beats = out.grid.beats(dec.duration());
+                        let errors = compare(&expected, &beats, tick_us);
+                        let analysis_rate = super::super::rb_beat1::analysis_rate(dec.sr);
+                        let drift = errors.last_us.saturating_sub(errors.first_us);
+                        eprintln!("row {} source={} analysis={analysis_rate} skip_frames={skip} lead_frames={lead} \
+                            expected={} actual={} {errors:?} drift_us={drift}", i + 1, dec.sr, expected.len(), beats.len());
+                        results.lock().unwrap().push((errors, standard, high));
                     }
                 });
             }
         });
-        let mut res = results.into_inner().unwrap();
-        res.sort_by(|a, b| a.0.cmp(&b.0));
-        let (mut n, mut bpm_ok, mut ms_ok, mut num_ok, mut all_ok, mut none) = (0, 0, 0, 0, 0, 0);
-        let (mut ts, mut th) = (0f64, 0f64);
-        for (p, rb, rbpm, rms, got, t_std, t_hp) in &res {
-            n += 1;
-            ts += t_std;
-            th += t_hp;
-            let name = p.rsplit('/').next().unwrap_or("");
-            match got {
-                None => {
-                    none += 1;
-                    eprintln!("  no high precision result :: {name}");
-                }
-                Some((b, ms, num)) => {
-                    let (a, m, u) = (b == rbpm, ms == rms, num == rb);
-                    bpm_ok += a as usize;
-                    ms_ok += m as usize;
-                    num_ok += u as usize;
-                    all_ok += (a && m && u) as usize;
-                    if !(a && m && u) {
-                        eprintln!("  mine bpm {b} first {ms} ms beat {num} | rekordbox bpm {rbpm} first {rms} ms beat {rb} :: {name}");
-                    }
-                }
-            }
-        }
-        eprintln!("high precision mode {mode}: tracks {n}, no result {none}, bpm identical {bpm_ok}, first beat ms identical {ms_ok}, beat number identical {num_ok}, all three {all_ok}");
-        eprintln!("time per track: standard {:.2} s, high precision extra {:.2} s ({:+.0} %)", ts / n.max(1) as f64, th / n.max(1) as f64, 100.0 * th / ts.max(1e-9));
+        let results = results.into_inner().unwrap();
+        let analyzed = results.len();
+        let skipped = rows.len() - analyzed;
+        let failed = results.iter().filter(|(e, _, _)| *e != Errors::default()).count();
+        let standard: f64 = results.iter().map(|r| r.1).sum();
+        let high: f64 = results.iter().map(|r| r.2).sum();
+        let n = analyzed.max(1) as f64;
+        eprintln!("mode {mode} {timeline:?} analyzed={analyzed} skipped={skipped} mismatched={failed}");
+        eprintln!("time per track: standard {:.2} s, high precision {:.2} s", standard / n, high / n);
+        assert!(analyzed > 0 && skipped == 0 && failed == 0, "reference comparison incomplete or different");
     }
 }
