@@ -422,6 +422,70 @@ mod tests {
     }
 
     #[test]
+    fn public_classic_grids_survive_import_catalogue_reload_and_export() -> Result<()> {
+        use sha2::{Digest, Sha256};
+
+        // Numeric PQTZ || PQT2 from fantuz/rekordbox-beatgrid-reconstruction
+        // tests/public_grids.json @ 9f5b9b178fe75fba431ca2b6b1c2f8e6558850a4.
+        // Reconstruct the two fitted 11025 Hz sample clocks offline. Pin both
+        // complete sections so a shared import/export bug cannot pass by symmetry.
+        let sections = |files: &anlz::AnlzFiles| {
+            let find = |bytes: &[u8], name: &str| anlz::section_list(bytes)
+                .into_iter().find(|(tag, _)| tag == name).unwrap().1;
+            (find(&files.dat, "PQTZ"), find(&files.ext, "PQT2"))
+        };
+        for (name, count, start, step, bpm, digest) in [
+            ("P016", 368usize, 285u64, 5_167_944_365u64, 128.0,
+                "9d0819aa7dc189c9cb41ba09af908326c6c0b8c503820ba207998701f59abf33"),
+            ("P053", 257, 281, 5_512_557_861, 120.0,
+                "508518a42f015b770bfc5b2066d27d9968deb48337f6be1d194a054e682ca458"),
+        ] {
+            let expected: Vec<_> = (0..count).map(|index| {
+                let sample = start + (index as u64 * step + 500_000) / 1_000_000;
+                let micros = sample * 1_000_000 / 11_025;
+                Beat { index, beat: (index % 4 + 1) as u8, bpm, time: micros as f64 / 1e6 }
+            }).collect();
+            let dir = tempfile::tempdir()?;
+            let device = dir.path().join("usb");
+            let mut track = device_track();
+            track.analyze_path = format!("/PIONEER/USBANLZ/{name}/00000001/ANLZ0000.DAT");
+            let dat = device.join(track.analyze_path.trim_start_matches('/'));
+            let source = anlz::build(&track.file_path, &expected, &Waveform::default(), &[], 0, 44100);
+            let (raw, mirror) = sections(&source);
+            let hash = Sha256::new().chain_update(&raw).chain_update(&mirror).finalize();
+            assert_eq!(format!("{hash:x}"), digest, "{name} source grid");
+            std::fs::create_dir_all(dat.parent().unwrap())?;
+            std::fs::write(device.join("song.mp3"), b"fixture")?;
+            std::fs::write(&dat, &source.dat)?;
+            std::fs::write(dat.with_extension("EXT"), &source.ext)?;
+            let mut lib = DeviceLibrary::default();
+            lib.tracks.insert(1, track);
+            let imported = import_track(&device, &lib, 1, &dir.path().join("music"),
+                &dir.path().join("data"), &dir.path().join("art"))?;
+            let path = dir.path().join("library.db");
+            let id = {
+                let db = crate::db::Db::open(&path)?;
+                let id = db.insert_track(&imported.track)?;
+                db.save_grid(id, &imported.grid.context("missing imported grid")?)?;
+                id
+            };
+            let db = crate::db::Db::open(&path)?;
+            let grid = db.grid_checked(id)?.context("missing reloaded grid")?;
+            assert!(grid.has_listed_beats());
+            let actual = grid.beats(200.0);
+            assert_eq!(actual.len(), count, "{name}");
+            let row = |b: &Beat| (b.index, b.beat, (b.bpm * 100.).round() as u16, (b.time * 1e6).round() as u64);
+            for (beat, reference) in actual.iter().zip(&expected) {
+                assert_eq!(row(beat), row(reference), "{name} row {}", reference.index);
+            }
+            // No cached sections. Exercise the export writer on the reloaded grid.
+            let exported = anlz::build("/copy.mp3", &actual, &Waveform::default(), &[], 0, 44100);
+            assert_eq!(sections(&exported), (raw, mirror), "{name} export");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn unknown_or_inconsistent_usb_mirrors_keep_the_dat_grid_and_original_bytes() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let device = dir.path().join("usb");
