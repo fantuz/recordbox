@@ -28,6 +28,30 @@ catalogue reload and export. These are unshifted examples. Signed edits,
 negative preroll and cleared mirrors have separate constructed controls.
 They test the representation and do not qualify a physical player.
 
+## Cross-project beatgrid checks
+
+Use the same beat index when comparing the three projects. For example, a
+100 ms DAT record with a +414 ms edit and a validated 999 µs remainder has
+a playback time of 514,999 µs. The raw record still says 100 ms.
+
+- [Prolink's full reply test](https://github.com/fantuz/prolink/pull/51)
+  checks the raw DAT records in `0x4602`, including signed edits and a cleared
+  mirror. The [long-session check](https://github.com/fantuz/prolink/pull/63)
+  bounds the uptime counter separately. Both ship in the pinned 0.8.3
+  companion. [Hardware capture](https://github.com/fantuz/prolink/issues/49)
+  remains a separate check.
+- [Beatgrid Reconstruction](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/pull/22)
+  reports raw and edited times separately. Its
+  [native-clock tests](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/blob/50f430774b3d9aa11086390b00026c27075a0c80/tests/test_native_clocks.py)
+  cover the two public lists. The
+  [shared scorer check](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/pull/29)
+  detects differing implementations across repositories.
+- Recordbox checks the complete classic import, catalogue reload and export
+  in `public_classic_grids_survive_import_catalogue_reload_and_export`.
+  The detector comparison below checks the playable output of the application
+  decoder. Matching a saved list or the shared scorer alone cannot establish
+  the correct musical phase or downbeat on new audio.
+
 Native phrase reuse also requires every source PQTZ record to match the
 audible grid at the same positional index, including bar beat and tempo,
 within the documented millisecond quantization tolerance. A valid positive
