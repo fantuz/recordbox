@@ -207,6 +207,31 @@ fn targeted_writes_only_its_five_rows_and_joins_cues_by_uuid() {
 }
 
 #[test]
+fn targeted_refuses_incomplete_statistics_without_replacing_or_backing_up() {
+    let (_tmp, db, _) = setup();
+    add_targeted_schema(&db);
+    h::open_rw(&db)
+        .unwrap()
+        .execute_batch("DELETE FROM contentCue; PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    let before = h::sha256_file(&db).unwrap();
+    let err = h::optimize(
+        &db,
+        &h::Options {
+            profile: Some(h::Profile::Targeted),
+            ..opts()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("five targeted statistics"),
+        "{err}"
+    );
+    assert_eq!(h::sha256_file(&db).unwrap(), before);
+    assert_eq!(fs::read_dir(db.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
 fn targeted_rows_are_not_in_place_after_a_full_analyze_or_a_changed_row() {
     let (_tmp, db, _) = setup();
     add_targeted_schema(&db);
@@ -303,8 +328,9 @@ fn pruning_keeps_the_newest_optimize_backups_and_nothing_else() {
     }
     fs::create_dir(tmp.path().join("master.db.before-optimize-20261101-000000")).unwrap();
 
-    assert!(h::prune_optimize_backups(&live, 0).is_err());
-    let mut removed: Vec<String> = h::prune_optimize_backups(&live, 2)
+    let fresh = tmp.path().join("master.db.before-optimize-20261216-090000");
+    assert!(h::prune_optimize_backups(&live, &fresh, 0).is_err());
+    let mut removed: Vec<String> = h::prune_optimize_backups(&live, &fresh, 2)
         .unwrap()
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
@@ -330,7 +356,47 @@ fn pruning_keeps_the_newest_optimize_backups_and_nothing_else() {
     ] {
         assert!(tmp.path().join(kept).exists(), "{kept}");
     }
-    assert!(h::prune_optimize_backups(&live, 2).unwrap().is_empty());
+    assert!(h::prune_optimize_backups(&live, &fresh, 2)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn pruning_protects_the_current_rollback_copy_even_after_clock_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live = tmp.path().join("master.db");
+    let fresh = tmp.path().join("master.db.before-optimize-20261216-090000");
+    let future = tmp.path().join("master.db.before-optimize-20271216-090000");
+    fs::write(&live, b"library").unwrap();
+    fs::write(&future, b"previous").unwrap();
+    assert!(h::prune_optimize_backups(&live, &fresh, 1).is_err());
+    assert!(future.exists());
+    fs::write(&fresh, b"rollback").unwrap();
+    assert_eq!(
+        h::prune_optimize_backups(&live, &fresh, 1).unwrap(),
+        [future]
+    );
+    assert_eq!(fs::read(fresh).unwrap(), b"rollback");
+}
+
+#[test]
+fn optimizing_a_named_backup_never_prunes_it_or_the_original_library_backups() {
+    let (_tmp, db, _) = setup();
+    let dir = db.parent().unwrap();
+    let input = dir.join("master.db.before-optimize-20261201-000000");
+    let sibling = dir.join("master.db.before-optimize-20261202-000000");
+    fs::copy(&db, &input).unwrap();
+    fs::write(&sibling, b"sibling").unwrap();
+    let before = h::sha256_file(&db).unwrap();
+    let report = h::optimize(&input, &opts()).unwrap();
+    let backup = report.backup.unwrap();
+    assert!(h::prune_optimize_backups(&input, &backup, 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(h::sha256_file(&input).unwrap(), report.after_sha256);
+    assert_eq!(h::sha256_file(&backup).unwrap(), before);
+    assert_eq!(h::sha256_file(&db).unwrap(), before);
+    assert_eq!(fs::read(sibling).unwrap(), b"sibling");
 }
 
 #[test]

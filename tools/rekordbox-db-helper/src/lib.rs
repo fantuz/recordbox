@@ -577,6 +577,11 @@ pub fn apply_profile(c: &Connection, profile: Profile) -> Result<()> {
                  min(100, CAST(stat AS INTEGER)) || ' ' || min(50, CAST(stat AS INTEGER)) WHERE idx = '{}';",
                 TARGETED_INDEXES[0], TARGETED_INDEXES[1], TARGETED_INDEXES[4], TARGETED_INDEXES[2]
             ))?;
+            // ANALYZE emits no index rows for empty tables. Never replace the library
+            // with a result that the next scheduled check would immediately rewrite.
+            if !targeted_statistics_in_place(c)? {
+                return fail("could not produce all five targeted statistics. A target table may be empty. Nothing was changed");
+            }
         }
         if profile == Profile::Flags {
             c.execute_batch(
@@ -687,19 +692,28 @@ pub fn unused_name(dir: &Path, base: &str) -> PathBuf {
     p
 }
 
-/// The sort key of a backup that `optimize` made in `dir`: its UTC stamp and `-N` suffix.
-/// Any other file, including backups the person renamed or made by hand, gives `None`.
-fn optimize_backup_key(name: &str) -> Option<(String, u32)> {
-    let rest = name.strip_prefix("master.db.before-optimize-")?;
+// Keep a disposable copy's backups separate from those of master.db in the same folder.
+fn optimize_backup_prefix(live: &Path) -> Result<String> {
+    let name = live
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("expected a UTF-8 database filename")?;
+    Ok(format!("{name}.before-optimize-"))
+}
+
+/// Sort matching backup names by UTC stamp and numeric suffix.
+fn optimize_backup_key(name: &str, prefix: &str) -> Option<(String, u32)> {
+    let rest = name.strip_prefix(prefix)?;
     let (stamp, n) = match rest.get(15..) {
         Some("") => (rest, 1),
-        Some(tail) => (
-            &rest[..15],
-            tail.strip_prefix('-')?
-                .parse::<u32>()
-                .ok()
-                .filter(|n| *n >= 2)?,
-        ),
+        Some(tail) => {
+            let suffix = tail.strip_prefix('-')?;
+            let n = suffix.parse::<u32>().ok()?;
+            if n < 2 || n.to_string() != suffix {
+                return None;
+            }
+            (&rest[..15], n)
+        }
         None => return None,
     };
     let b = stamp.as_bytes();
@@ -711,26 +725,35 @@ fn optimize_backup_key(name: &str) -> Option<(String, u32)> {
     shape.then(|| (stamp.to_string(), n))
 }
 
-/// Deletes the oldest backups that `optimize` left beside `live`, keeping the newest `keep`
-/// (at least one). Only files named exactly as `optimize` names them are considered.
-/// Returns the deleted paths.
-pub fn prune_optimize_backups(live: &Path, keep: usize) -> Result<Vec<PathBuf>> {
+/// Keep this operation's rollback copy even if the clock went backwards, plus the
+/// newest `keep - 1` matching backups of this database. Return the deleted paths.
+pub fn prune_optimize_backups(live: &Path, fresh: &Path, keep: usize) -> Result<Vec<PathBuf>> {
     if keep == 0 {
         return fail("keep at least one backup");
     }
     let dir = live.parent().ok_or("master.db has no parent folder")?;
+    let prefix = optimize_backup_prefix(live)?;
+    let mut found_fresh = false;
     let mut backups = vec![];
-    for entry in fs::read_dir(dir)? {
+    for entry in fs::read_dir(dir.join("."))? {
         let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(key) = optimize_backup_key(&name) {
-            if entry.file_type()?.is_file() {
+        let name = entry.file_name();
+        if let Some(key) = name.to_str().and_then(|s| optimize_backup_key(s, &prefix)) {
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if fresh.parent() == Some(dir) && fresh.file_name() == Some(name.as_os_str()) {
+                found_fresh = true;
+            } else {
                 backups.push((key, entry.path()));
             }
         }
     }
+    if !found_fresh {
+        return fail("could not confirm the new backup. No backups were removed");
+    }
     backups.sort();
-    let excess = backups.len().saturating_sub(keep);
+    let excess = backups.len().saturating_sub(keep - 1);
     let mut removed = vec![];
     for (_, path) in backups.into_iter().take(excess) {
         fs::remove_file(&path)?;
@@ -846,7 +869,10 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
     }
 
     guard(live, opts)?;
-    let backup = unused_name(dir, &format!("master.db.before-optimize-{}", stamp()));
+    let backup = unused_name(
+        dir,
+        &format!("{}{}", optimize_backup_prefix(live)?, stamp()),
+    );
     let mut staged_backup = tempfile::NamedTempFile::new_in(dir)?;
     io::copy(&mut fs::File::open(live)?, &mut staged_backup)?;
     staged_backup.as_file().sync_all()?;

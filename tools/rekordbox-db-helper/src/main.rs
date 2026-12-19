@@ -24,8 +24,9 @@ optimize and restore refuse while rekordbox, rekordboxAgent or recordbox are run
 The default vacuum profile preserves planner statistics. Experimental --profile targeted
 writes statistics for five indexes only; with --if-needed it changes nothing when those
 rows are already in place, and skips without reading anything while rekordbox runs,
-so it can run on a schedule. --keep-backups N deletes all but
-the newest N backups that optimize made. Experimental --profile flags and
+so it can run on a schedule. --keep-backups N keeps the new rollback copy and
+up to N - 1 earlier backups for this filename.
+Experimental --profile flags and
 --profile full replace more statistics and slowed Cloud Library Sync and startup in a
 measured test.
 ";
@@ -306,7 +307,7 @@ fn run(raw: Vec<String>) -> h::Result<()> {
                         b.display()
                     );
                     if let Some(keep) = keep_backups {
-                        for old in h::prune_optimize_backups(&db, keep)? {
+                        for old in h::prune_optimize_backups(&db, b, keep)? {
                             println!("removed old backup  {}", old.display());
                         }
                     }
