@@ -337,7 +337,7 @@ fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -379,8 +379,8 @@ fn database(ui: &mut Ui, db: &Database) {
     } else {
         ui.colored_label(ui.visuals().error_fg_color, check);
     }
-    match &db.cipher {
-        Some(cipher) => {
+    match (db.encrypted, &db.cipher) {
+        (true, Some(cipher)) => {
             let text = format!(
                 "{} · {} {} · {} · {} {} · {}",
                 if cipher.as_rekordbox() {
@@ -401,7 +401,10 @@ fn database(ui: &mut Ui, db: &Database) {
                 ui.colored_label(ui.visuals().warn_fg_color, text);
             }
         }
-        None => {
+        (true, None) => {
+            ui.colored_label(ui.visuals().warn_fg_color, t::ENCRYPTED_OTHER);
+        }
+        (false, _) => {
             ui.label(t::UNENCRYPTED);
         }
     }
