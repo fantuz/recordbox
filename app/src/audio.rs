@@ -1764,6 +1764,8 @@ pub(crate) fn build_output_stream(
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
+    // The decks' interpolation tables, built here rather than on the first callback.
+    crate::sinc::warm();
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
     let scratch_samples = conversion_capacity(config, supported_buffer);
@@ -2111,27 +2113,23 @@ struct Src<'a> {
 }
 
 impl Src<'_> {
-    /// Left and right at source frame `p` (fractional).
+    /// Left and right at source frame `p` (fractional), read at `rate` source frames per
+    /// output frame (which sets the band-limiting filter's cutoff, `sinc::read`).
     #[inline]
-    fn at(&self, p: f64) -> (f32, f32) {
-        self.read::<false>(p, [0.0; 4]).0
+    fn at(&self, p: f64, rate: f64) -> (f32, f32) {
+        self.read::<false>(p, rate, [0.0; 4]).0
     }
 
     /// Full deck and its dry contribution, interpolated at the same position.
     /// The normal player and sampler never request the second signal.
     // Inline so non-split readers can discard the additional return value.
     #[inline(always)]
-    fn read<const SPLIT: bool>(&self, p: f64, bypass: [f32; 4]) -> ((f32, f32), [f32; 2]) {
+    fn read<const SPLIT: bool>(&self, p: f64, rate: f64, bypass: [f32; 4]) -> ((f32, f32), [f32; 2]) {
         let p = p.max(0.0);
-        // 4-point cubic (Catmull-Rom) between frames: exact at whole positions, far less
-        // high-frequency loss than linear interpolation when the file's rate differs from
-        // the device's (e.g. 44.1 kHz files on a 48 kHz output).
-        let i = p as usize;
-        let fr = (p - i as f64) as f32;
-        let frames = self.frames as isize;
-        let at = |k: isize, c: usize| self.audio.samples[(k.clamp(0, frames - 1) as usize) * 2 + c];
-        let ii = i as isize;
-        let (ol, or) = (cubic(at(ii - 1, 0), at(ii, 0), at(ii + 1, 0), at(ii + 2, 0), fr), cubic(at(ii - 1, 1), at(ii, 1), at(ii + 1, 1), at(ii + 2, 1), fr));
+        // Band-limited (windowed-sinc) interpolation whose cutoff follows the read rate, so a
+        // file at another rate, a tempo or a key change leaves no images or aliases (#123).
+        // Whole frames at the file's own rate are the samples themselves.
+        let (ol, or) = crate::sinc::read(&self.audio.samples, self.frames, p, rate);
         let g = self.g.get();
         let original = g == [1.0, 0.0, 0.0, 0.0, 0.0];
         if !SPLIT && original {
@@ -2238,7 +2236,7 @@ impl ClipReader {
             out
         } else {
             self.st.active = false;
-            src.at(pos)
+            src.at(pos, step)
         }
     }
 }
@@ -2415,11 +2413,11 @@ impl Stretch {
         }
         let n = self.n as f64;
         self.n += 1;
-        let (i, dry_in) = src.read::<SPLIT>(self.cur + n * self.ps, bypass);
+        let (i, dry_in) = src.read::<SPLIT>(self.cur + n * self.ps, self.ps, bypass);
         if self.same {
             return (i, dry_in);
         }
-        let (o, dry_out) = src.read::<SPLIT>(self.prev + (h + n) * self.ps, bypass);
+        let (o, dry_out) = src.read::<SPLIT>(self.prev + (h + n) * self.ps, self.ps, bypass);
         let w = 0.5 - 0.5 * (std::f32::consts::PI * ((n as f32 + 0.5) / h as f32)).cos();
         ((o.0 + (i.0 - o.0) * w, o.1 + (i.1 - o.1) * w),
          std::array::from_fn(|ch| dry_out[ch] + (dry_in[ch] - dry_out[ch]) * w))
@@ -3578,7 +3576,7 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 // Holding a nonzero PCM sample would produce a DC offset.
                 ((0.0, 0.0), [0.0; 2])
             } else {
-                src.read::<SPLIT>(p, bypass)
+                src.read::<SPLIT>(p, step * d.vel, bypass)
             }
         } else {
             d.st.read::<SPLIT>(&src, p, pitch * step * dir, hop, bypass)
@@ -3875,6 +3873,10 @@ mod fx_latency_bench;
 #[cfg(test)]
 #[path = "audio/playback_quality.rs"]
 mod playback_quality;
+
+#[cfg(test)]
+#[path = "audio/resample_tests.rs"]
+mod resample_tests;
 
 #[cfg(test)]
 #[path = "audio/realtime_tests.rs"]
@@ -4628,11 +4630,11 @@ mod stem_mix_tests {
             stem_ratio: 1.0,
         };
         for frame in [1000, 8191, 8192, 12000] {
-            assert_eq!(src.at(frame as f64), (parts[0][frame], parts[0][frame]));
+            assert_eq!(src.at(frame as f64, 1.0), (parts[0][frame], parts[0][frame]));
         }
         // Forward seek past the completed prefix and a cubic read straddling its end.
         for frame in [16383, 20000] {
-            assert_eq!(src.at(frame as f64), (original[frame], original[frame]));
+            assert_eq!(src.at(frame as f64, 1.0), (original[frame], original[frame]));
         }
         player.stem_preview = None;
         assert!(!player.has_playable_stems());
