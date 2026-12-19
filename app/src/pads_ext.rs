@@ -149,41 +149,6 @@ fn decode_beats(s: &str) -> [(u16, u16); 4] {
 /// `kSlipOperateErrorSlipOff`).
 pub const SLIP_OFF_BY_SLICER: &str = "Slip off. Slip can not be turned on when Slicer is on.";
 
-/// A captured slice can be played outside the sampler, without its playback
-/// fades. Taper both channels together over 1 ms, retaining the frame count
-/// and at least half the slice at unity. Keep silent samples exactly silent.
-fn capture_samples(samples: &[f32], rate: u32) -> impl ExactSizeIterator<Item = f32> + '_ {
-    let frames = samples.len() / 2;
-    let fade = (rate as usize / 1000).min(frames / 4);
-    // Two independent draws per sample give triangular dither of ±1 PCM16 step.
-    // A reproducible stream keeps successive exports of the same slice identical.
-    let mut seed = 0x92b8_76e1u32;
-    let mut uniform = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        (seed >> 8) as f32 / 16_777_216.0
-    };
-    samples.iter().enumerate().map(move |(i, &sample)| {
-        let frame = i / 2;
-        let edge = frame.min(frames.saturating_sub(frame + 1));
-        let gain = if edge < fade {
-            let x = edge as f32 / fade as f32;
-            x * x * (3.0 - 2.0 * x)
-        } else {
-            1.0
-        };
-        let value = sample * gain;
-        if !value.is_finite() || value == 0.0 {
-            0.0
-        } else if value.abs() >= 1.0 {
-            value
-        } else {
-            value + (uniform() - uniform()) / 32767.0
-        }
-    })
-}
-
 impl App {
     fn pd(&mut self) -> &mut DeckPadState {
         let n = (self.px.active as usize).min(3);
@@ -758,7 +723,7 @@ impl App {
                 continue;
             }
             let suffix = format!("_capture_s{}", i + 1);
-            let samples = capture_samples(&audio.samples[f0 * 2..f1 * 2], audio.sr);
+            let samples = crate::sampler_ext::capture_samples(&audio.samples[f0 * 2..f1 * 2], audio.sr);
             let Ok(path) = crate::sampler_ext::save_capture_iter(&dir, &title, &suffix, audio.sr, samples) else {
                 self.toast_err("The captured slices could not be written.");
                 return false;
@@ -1330,7 +1295,7 @@ mod tests {
             let fade = rate as usize / 1000;
             let samples = [0.5, -0.25].repeat(10 * fade);
             let path = crate::sampler_ext::save_capture_iter(
-                dir.path(), "slice", "_capture_s1", rate, capture_samples(&samples, rate),
+                dir.path(), "slice", "_capture_s1", rate, crate::sampler_ext::capture_samples(&samples, rate),
             ).unwrap();
             let wav = std::fs::read(path).unwrap();
             assert_eq!(wav.len(), 44 + samples.len() * 2);
@@ -1350,14 +1315,14 @@ mod tests {
             }
         }
         let quiet = [0.25 / 32767.0, 0.0].repeat(8192);
-        let wav = crate::player_ext::wav16_from_iter(48_000, 2, capture_samples(&quiet, 48_000));
+        let wav = crate::player_ext::wav16_from_iter(48_000, 2, crate::sampler_ext::capture_samples(&quiet, 48_000));
         let mut sum = 0;
         for frame in wav[44..].chunks_exact(4) {
             assert_eq!(&frame[2..], &[0, 0]);
             sum += i16::from_le_bytes([frame[0], frame[1]]) as i32;
         }
         assert!((1800..2300).contains(&sum), "lost sub-LSB detail: {sum}");
-        assert_eq!(capture_samples(&[1.0; 4], 48_000).collect::<Vec<_>>(), [1.0; 4]);
+        assert_eq!(crate::sampler_ext::capture_samples(&[1.0; 4], 48_000).collect::<Vec<_>>(), [1.0; 4]);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build a standalone prolink CLI from a pinned revision.
 set -euo pipefail
-revision=c26ec362eb76ee6857c729deacd5f7bd61ff358e
+version=0.8.3
+revision=7e21f9740fb5c97f5bfb88fa4d57ce8890a04b04
 url=https://github.com/fantuz/prolink.git
 toolchain=1.100.0
 if [[ $# == 1 && "$1" == --print-revision ]]; then
@@ -23,6 +24,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 git init -q "$tmp/git"
 git -C "$tmp/git" fetch --quiet --no-tags --depth=1 "$url" "$revision"
 test "$(git -C "$tmp/git" rev-parse FETCH_HEAD)" = "$revision"
+test "$(git -C "$tmp/git" show "$revision:VERSION")" = "$version"
 source="$tmp/prolink-source"
 mkdir "$source"
 binary=prolink
@@ -71,6 +73,7 @@ install -m 0644 "$source/LICENSE" "$output/COPYING"
 tar -czf "$output/prolink-source.tar.gz" --exclude=prolink-source/target -C "$tmp" prolink-source
 cat > "$output/README.txt" <<EOF
 prolink CLI by usr-ein and contributors (standalone, GPL-3.0-only)
+Version: $version
 Source revision: $revision
 Source fork: https://github.com/fantuz/prolink
 Original upstream: https://github.com/usr-ein/prolink

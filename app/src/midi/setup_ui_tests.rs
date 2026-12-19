@@ -27,15 +27,25 @@ fn draw_at(ctx: &egui::Context, app: &mut App, events: Vec<Event>, size: egui::V
 }
 
 /// Inspect the rendered glyphs, including text inside nested groups.
-fn label_fits(frame: &egui::FullOutput, screen: Rect, label: &str) -> bool {
-    fn fits(shape: &egui::Shape, clip: Rect, label: &str) -> bool {
+fn label_fits(frame: &egui::FullOutput, screen: Rect, label: &str, allow_ellipsis: bool) -> bool {
+    fn fits(shape: &egui::Shape, clip: Rect, label: &str, allow_ellipsis: bool) -> bool {
         match shape {
-            egui::Shape::Text(t) => t.galley.text() == label && clip.contains_rect(t.visual_bounding_rect()),
-            egui::Shape::Vec(items) => items.iter().any(|s| fits(s, clip, label)),
+            egui::Shape::Text(t) => t.galley.text() == label && (allow_ellipsis || !t.galley.elided)
+                && clip.contains_rect(t.visual_bounding_rect()),
+            egui::Shape::Vec(items) => items.iter().any(|s| fits(s, clip, label, allow_ellipsis)),
             _ => false,
         }
     }
-    frame.shapes.iter().any(|s| fits(&s.shape, screen.intersect(s.clip_rect), label))
+    frame.shapes.iter().any(|s| fits(&s.shape, screen.intersect(s.clip_rect), label, allow_ellipsis))
+}
+
+fn review_template_labels(frame: &egui::FullOutput, size: egui::Vec2, scale: f32, templates: &[String]) {
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    for label in ["Function", "Deck", "MIDI IN", "Type", "MIDI OUT", "Comment",
+                  "Template…", "Controller setup…", "DEFAULT", "LEARN", "ADD", "DUPLICATE",
+                  "DELETE", "IMPORT", "EXPORT"].into_iter().chain(templates.iter().map(String::as_str)) {
+        assert!(label_fits(frame, screen, label, false), "Missing or clipped {label:?} at {size:?} × {scale}");
+    }
 }
 
 #[test]
@@ -50,8 +60,8 @@ fn a_visible_fragment_is_not_a_passing_label() {
             ui.label("Unclipped");
         });
     });
-    assert!(label_fits(&frame, Rect::EVERYTHING, "Unclipped"));
-    assert!(!label_fits(&frame, Rect::EVERYTHING, "Template…"));
+    assert!(label_fits(&frame, Rect::EVERYTHING, "Unclipped", false));
+    assert!(!label_fits(&frame, Rect::EVERYTHING, "Template…", false));
 }
 
 fn review_track_headers(ctx: &egui::Context, app: &mut App) {
@@ -68,7 +78,8 @@ fn review_track_headers(ctx: &egui::Context, app: &mut App) {
             });
         });
         for label in app.prefs.columns.iter().map(|c| c.label()).filter(|s| !s.is_empty()) {
-            assert!(label_fits(&frame, screen, label), "Missing or clipped track heading {label:?} at {size:?} × {scale}");
+            assert!(label_fits(&frame, screen, label, app.prefs.tooltips),
+                "Missing or clipped track heading {label:?} at {size:?} × {scale}");
         }
     }
 }
@@ -148,15 +159,10 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     let templates: Vec<_> = crate::midi_csv::TrialProfile::templates().map(|p| p.template_menu_label()).collect();
     assert!(!templates.is_empty());
     for (size, scale) in REVIEW_SIZES {
-        let screen = Rect::from_min_size(Pos2::ZERO, size);
         draw_at(&ctx, &mut app, vec![], size, scale);
         for _ in 0..2 {
             let painted = draw_at(&ctx, &mut app, vec![], size, scale);
-            for label in ["Function", "Deck", "MIDI IN", "Type", "MIDI OUT", "Comment",
-                          "Template…", "Controller setup…", "DEFAULT", "LEARN", "ADD", "DUPLICATE",
-                          "DELETE", "IMPORT", "EXPORT"].into_iter().chain(templates.iter().map(String::as_str)) {
-                assert!(label_fits(&painted, screen, label), "Missing or clipped {label:?} at {size:?} × {scale}");
-            }
+            review_template_labels(&painted, size, scale, &templates);
         }
     }
     ctx.memory_mut(|memory| memory.close_popup());
@@ -212,18 +218,20 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     assert_eq!(std::fs::read(hub.user_file(NAME)).unwrap(), saved);
 
     // Exercise the actual screenshot script without an ALSA or CoreMIDI driver.
-    let ctx = egui::Context::default();
-    crate::theme::apply(&ctx);
-    app.midi = Default::default();
-    for frame in [0, 2, 11, 12, 13, 90, 91, 92, 93, 94, 120] {
-        app.screenshot = Some(("test.png".into(), frame));
-        let mut raw = egui::RawInput::default();
-        app.shot_midi_events(frame, &mut raw);
-        poll(&mut app);
-        let painted = draw_at(&ctx, &mut app, raw.events, REVIEW_SIZES[0].0, 1.0);
-        if frame == 120 {
-            assert_eq!(app.midi.devices, [crate::ui_midi::TEST_NAME]);
-            assert!(label_fits(&painted, Rect::EVERYTHING, &templates[0]));
+    for (size, scale) in REVIEW_SIZES {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        app.midi = Default::default();
+        for frame in [0, 2, 11, 12, 13, 90, 91, 92, 93, 94, 120] {
+            app.screenshot = Some(("test.png".into(), frame));
+            let mut raw = egui::RawInput::default();
+            app.shot_midi_events(frame, &mut raw);
+            poll(&mut app);
+            let painted = draw_at(&ctx, &mut app, raw.events, size, scale);
+            if frame == 120 {
+                assert_eq!(app.midi.devices, [crate::ui_midi::TEST_NAME]);
+                review_template_labels(&painted, size, scale, &templates);
+            }
         }
     }
 }

@@ -3,6 +3,7 @@
 //! sections of `IirFilter` and `Filter`, and the small helpers the effects share. Everything
 //! here allocates when it is made and never in `process`.
 
+use crate::fx::finite_feedback;
 use std::f64::consts::PI;
 
 /// `rbxfrm::PitchShifter`: a delay-line pitch shifter. The read point moves through a short
@@ -392,6 +393,7 @@ impl EnigmaJet {
     /// `on`: the effect is on (off ramps the wet sound out).
     #[inline]
     pub fn process(&mut self, l: f32, r: f32, main: f32, fbk: f32, modk: f32, beat_ms: f32, freeze: bool, on: bool, rate: f32) -> (f32, f32) {
+        let (l, r) = (finite_feedback(l), finite_feedback(r));
         if self.lines.is_empty() {
             return (l, r);
         }
@@ -448,10 +450,12 @@ impl EnigmaJet {
                 let i = (pos as usize).min(self.len - 1);
                 let j = if i + 1 >= self.len { 0 } else { i + 1 };
                 let line = &mut self.lines[k * EJ_LINE..k * EJ_LINE + self.len];
-                let t = win * win * (line[i] + (pos - i as f32) * (line[j] - line[i]));
+                let a = finite_feedback(line[i]);
+                let b = finite_feedback(line[j]);
+                let t = finite_feedback(win * win * (a + (pos - i as f32) * (b - a)));
                 let ch = if k == 0 || k == 1 { 0 } else { 1 };
                 let sign = if k == 0 || k == 2 { 1.0 } else { -1.0 };
-                line[self.w] = hi[ch] + sign * t * fbg;
+                line[self.w] = finite_feedback(hi[ch] + sign * t * fbg);
                 taps[ch] += sign * t;
             }
         } else {
@@ -673,14 +677,14 @@ impl Mobius {
         let (mut el, mut er) = (0.0, 0.0);
         if self.filled {
             self.send = (self.send + if self.send <= ceil { k } else { -k }).clamp(0.0, ceil);
-            let a = self.l1[self.i1];
-            let b = self.l2[self.i2];
-            self.l1[self.i1] = fb * b + dry_tone * self.send;
+            let a = finite_feedback(self.l1[self.i1]);
+            let b = finite_feedback(self.l2[self.i2]);
+            self.l1[self.i1] = finite_feedback(fb * b + dry_tone * self.send);
             self.l2[self.i2] = a;
             el = a * 0.3;
             er = b * 0.3;
         } else {
-            self.l1[self.i1] = dry_tone;
+            self.l1[self.i1] = finite_feedback(dry_tone);
             self.l2[self.i2] = 0.0;
         }
         self.i1 += 1;
@@ -1268,6 +1272,41 @@ mod tests {
             }
         }
         y
+    }
+
+    #[test]
+    fn jet_and_mobius_keep_invalid_values_out_of_feedback() {
+        for rate in [48_000., 96_000.] {
+            let render = |bad| {
+                let mut jet = EnigmaJet::new();
+                let mut mob = Mobius::new();
+                jet.prepare(rate);
+                mob.prepare(rate);
+                let mut out = Vec::new();
+                for j in 0..rate as usize / 4 {
+                    if j == 8000 {
+                        jet.lines.fill(bad);
+                        mob.l1[mob.i1] = bad;
+                        mob.l2[mob.i2] = bad;
+                    }
+                    let (l, r) = match j {
+                        1 | 8010 => (bad, 0.5),
+                        2 | 8011 => (-0.25, bad),
+                        8012 => (0.25, -0.5),
+                        _ => (0.0, 0.0),
+                    };
+                    out.push((
+                        jet.process(l, r, 0.8, 0.7, 0.5, 500.0, false, true, rate),
+                        mob.process(false, 0.8, 0.7, 0.5, 500.0, false, true, rate),
+                    ));
+                }
+                out
+            };
+            let clean = render(0.0);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(render(bad) == clean, "{bad} at {rate}");
+            }
+        }
     }
 
     #[test]

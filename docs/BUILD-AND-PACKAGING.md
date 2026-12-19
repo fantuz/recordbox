@@ -4,6 +4,21 @@ Recordbox currently starts as a desktop app. The packaging helpers use Python 3.
 and its standard library to package an **already-built release executable**. They do
 not change Rust code, install dependencies, import a library, or download models.
 
+The Windows x64 package job checks archive construction, extraction and the
+isolated command-line tools before the native build. To repeat the check from
+the repository root, run
+`python -I -B -m unittest discover -s packaging -p "test_archives.py" -v`.
+Windows staging derives Linux and macOS executable permissions from the
+intended paths inside the bundle. The manifest and archive use the same modes.
+Native POSIX builds keep the staged file permissions.
+
+The fixture launches a synthetic script from the extracted host archive. On
+Windows the test uses Python to launch that script and runs the DLL preflight
+in its usual child process. If Windows denies symlink creation (error 1314),
+the companion test simulates the link attribute on one file. The production
+link check and the requirement to smoke-test a release on its native OS still
+apply.
+
 | Artifact | Native build/inspection tools | Status |
 | --- | --- | --- |
 | macOS ARM64 `.app` + ZIP | Rust, Xcode SDK/Clang, `lipo`, `otool` | Primary platform |

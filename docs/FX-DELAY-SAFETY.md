@@ -1,6 +1,12 @@
 # A safe delay core for Beat FX
 
-The current rack guard contains a non-finite result after it leaves an effect. It prevents a bad deck bus from corrupting a sum and allows restarting the rack, but cannot repair invalid values already in an individual delay buffer. A replacement delay should enforce finite values at its own boundaries.
+The rack guard contains a non-finite result after it leaves an effect. It prevents a bad deck bus from corrupting a sum. A quarantined bus still requires Reset FX rack.
+
+## Feedback checks
+
+SPIRAL, SPACE, DUB ECHO, JET, ENIGMA JET, MOBIUS and the MERGE pitch echoes now check samples inside their delay paths. Invalid inputs or history taps contribute silence. SPACE checks both inputs before the shared mono sum. A new MERGE pitch release invalidates the old delay history at the write cursor and never reads an unwritten frame.
+
+At 48 and 96 kHz the tests compare NaN and both infinities with silence at the same sample. Check the healthy channel and subsequent repeats together. A finite output alone could hide a muted or missing repeat. Persistent-fault recovery and timing reverb tails with denormal flushing disabled remain separate checks.
 
 ## Independently authored option
 

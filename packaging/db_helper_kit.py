@@ -179,6 +179,9 @@ def main() -> int:
     parser.add_argument("--version", help="Put this release version in the ZIP name")
     parser.add_argument("--macos-ad-hoc-sign", action="store_true", help="Ad-hoc sign the macOS helper in the folder")
     args = parser.parse_args()
+    # Embedded Python and -I omit the script directory. Import only from this kit.
+    if __name__ == "__main__" and sys.flags.safe_path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
     import build_archive  # Same folder; imported here so build_archive can import this module.
 
     candidates = build_archive.library_candidates([], args.runtime_dir, args.platform)

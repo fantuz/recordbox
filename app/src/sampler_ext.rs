@@ -137,6 +137,58 @@ pub fn capture_dir(chosen: &str) -> std::path::PathBuf {
     if chosen.trim().is_empty() { crate::db::data_dir().join("Sampler").join("Capture") } else { std::path::PathBuf::from(chosen.trim()) }
 }
 
+/// A captured loop or slice can be played outside the sampler, without its playback
+/// fades. Taper both channels together over 1 ms, retaining the frame count
+/// and at least half the slice at unity. Keep silent samples exactly silent.
+pub(crate) fn capture_samples(samples: &[f32], rate: u32) -> impl ExactSizeIterator<Item = f32> + '_ {
+    let frames = samples.len() / 2;
+    let fade = (rate as usize / 1000).min(frames / 4);
+    // Two independent draws per sample give triangular dither of ±1 PCM16 step.
+    // A reproducible stream keeps successive exports of the same slice identical.
+    let mut seed = 0x92b8_76e1u32;
+    let mut uniform = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed >> 8) as f32 / 16_777_216.0
+    };
+    samples.iter().enumerate().map(move |(i, &sample)| {
+        let frame = i / 2;
+        let edge = frame.min(frames.saturating_sub(frame + 1));
+        let gain = if edge < fade {
+            let x = edge as f32 / fade as f32;
+            x * x * (3.0 - 2.0 * x)
+        } else {
+            1.0
+        };
+        let value = sample * gain;
+        if !value.is_finite() || value == 0.0 {
+            0.0
+        } else if value.abs() >= 1.0 {
+            value
+        } else {
+            value + (uniform() - uniform()) / 32767.0
+        }
+    })
+}
+
+/// Use the very same PCM16 bytes for immediate playback and the saved file.
+/// Quantizing the original samples again would lose the edge taper and dither.
+pub(crate) fn save_groove_capture(
+    dir: &std::path::Path,
+    title: &str,
+    suffix: &str,
+    sr: u32,
+    samples: &mut [f32],
+) -> std::io::Result<std::path::PathBuf> {
+    let wav = crate::player_ext::wav16_from_iter(sr, 2, capture_samples(samples, sr));
+    let path = save_capture_wav(dir, title, suffix, &wav)?;
+    for (sample, bytes) in samples.iter_mut().zip(wav[44..].chunks_exact(2)) {
+        *sample = i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0;
+    }
+    Ok(path)
+}
+
 /// Publish a complete stereo WAV in the capture folder. If another capture already
 /// owns a name, retain its bytes and try the next numbered suffix.
 pub fn save_capture(dir: &std::path::Path, title: &str, suffix: &str, sr: u32, samples: &[f32]) -> std::io::Result<std::path::PathBuf> {
@@ -150,10 +202,19 @@ pub(crate) fn save_capture_iter(
     sr: u32,
     samples: impl ExactSizeIterator<Item = f32>,
 ) -> std::io::Result<std::path::PathBuf> {
+    save_capture_wav(dir, title, suffix, &crate::player_ext::wav16_from_iter(sr, 2, samples))
+}
+
+fn save_capture_wav(
+    dir: &std::path::Path,
+    title: &str,
+    suffix: &str,
+    wav: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
     use std::io::{Error, ErrorKind, Write};
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(&crate::player_ext::wav16_from_iter(sr, 2, samples))?;
+    file.write_all(wav)?;
     let mut pending = file.into_temp_path();
 
     let clean: String = title.chars().take(48).map(|c| if matches!(c, '/' | ':' | '\\' | '\0') { '_' } else { c }).collect();
@@ -322,7 +383,8 @@ impl App {
             return false;
         }
         let dir = capture_dir(&self.prefs.sampler.capture_dir);
-        let Ok(path) = save_capture(&dir, &title, "_capture", audio.sr, &audio.samples[f0 * 2..f1 * 2]) else {
+        let samples = capture_samples(&audio.samples[f0 * 2..f1 * 2], audio.sr);
+        let Ok(path) = save_capture_iter(&dir, &title, "_capture", audio.sr, samples) else {
             self.toast_err("The captured loop could not be written.");
             return false;
         };
@@ -608,6 +670,25 @@ mod tests {
         assert_eq!(save(&long).file_name().unwrap().to_string_lossy(), format!("{}_capture.wav", "A".repeat(48)));
         assert_eq!(save(&long).file_name().unwrap().to_string_lossy(), format!("{}_capture(1).wav", "A".repeat(48)));
         assert_eq!(save("a/b:c").file_name().unwrap(), "a_b_c_capture.wav");
+    }
+
+    #[test]
+    fn groove_capture_matches_the_saved_loop_including_taper_and_dither() {
+        let dir = tempfile::tempdir().unwrap();
+        for rate in [44_100, 48_000, 96_000] {
+            let mut samples = [0.5, -0.25].repeat(512);
+            samples[513] = f32::NAN;
+            let path = save_groove_capture(dir.path(), "test", "_capture", rate, &mut samples).unwrap();
+            let wav = std::fs::read(path).unwrap();
+            assert_eq!(wav.len(), 44 + 2 * samples.len());
+            assert_eq!(&samples[..2], &[0.0; 2]);
+            assert_eq!(&samples[samples.len() - 2..], &[0.0; 2]);
+            assert_eq!(samples[513], 0.0);
+            assert!((samples[512] - 0.5).abs() < 0.0001);
+            for (sample, bytes) in samples.iter().zip(wav[44..].chunks_exact(2)) {
+                assert_eq!(*sample, i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32768.0);
+            }
+        }
     }
 
     #[test]

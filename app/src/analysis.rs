@@ -27,6 +27,7 @@ pub struct AnalysisSettings {
 
 pub mod dynamic;
 mod precision;
+pub(crate) use precision::pulse_attack;
 pub mod mp3_timebase;
 pub mod rb_hp;
 pub mod rb_beat1;

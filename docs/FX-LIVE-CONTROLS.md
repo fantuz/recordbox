@@ -1,5 +1,24 @@
 # Live Beat FX and deck filtering
 
+Enabling **MERGE FX** adds its own row in the Beat FX, Color FX and combined
+layouts. Choose the target deck before switching the unit on. Both deck
+buttons are disabled while the unit is active. Decks 3 and 4 require the
+four-deck layout.
+
+On the live path, changing TIME blends between the old and new reads for
+reverse, Multi Tap and FX+ echoes. A reverse read can start on the next piece
+boundary. The reference path keeps its original timing. Silent FX+ lanes can
+skip sample processing after their feedback has drained. A muted input alone
+is insufficient because a frozen repeat can still be audible.
+
+REVERB fades its input on OFF while the return continues to ring. A separate
+render check guards that tail and the transitions at HELIX LEVEL and OFF.
+See the [quality measurements](FX-QUALITY-BASELINE.md).
+
+Sampler loop and Groove captures use the slicer's short edge taper and
+triangular dither when saving 16-bit WAVs. Groove plays the saved samples
+immediately, so a reload keeps the same edges and quantization.
+
 The live Beat FX units use a gentler LEVEL/DEPTH knob, whether it is moved in
 the app or by a mapped controller. At halfway, the difference from the dry
 signal is blended at 25% of the original amplitude for that knob position;

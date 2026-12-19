@@ -249,8 +249,9 @@ class ReleaseTests(unittest.TestCase):
         self.source = self.root / "source"; (self.source / "app/assets/fonts").mkdir(parents=True)
         (self.source / "packaging").mkdir(); (self.source / "docs/releases").mkdir(parents=True)
         (self.source / "VERSION").write_text("0.5.0\n")
-        (self.source / "app/Cargo.toml").write_text('[package]\nname="recordbox"\nversion="0.5.0"\n')
-        (self.source / "app/Cargo.lock").write_text('version=4\n[[package]]\nname="recordbox"\nversion="0.5.0"\n')
+        # The CRLF test converts this LF source into a simulated Windows checkout.
+        (self.source / "app/Cargo.toml").write_text('[package]\nname="recordbox"\nversion="0.5.0"\n', newline="\n")
+        (self.source / "app/Cargo.lock").write_text('version=4\n[[package]]\nname="recordbox"\nversion="0.5.0"\n', newline="\n")
         (self.source / "LICENSE").write_text("MIT fixture license\n")
         profiles = self.source / "app/src/midi/profiles/mixxx"
         profiles.mkdir(parents=True)
@@ -631,7 +632,7 @@ class DbHelperReleaseTests(ReleaseTests):
         (tool / "queries").mkdir(parents=True); (tool / "scripts").mkdir()
         (tool / "queries/rekordbox-like.sql").write_text("-- stand-in\nSELECT 1;\n")
         (tool / "scripts/schedule-windows.ps1").write_text("param()\n")
-        (tool / "scripts/schedule-macos.sh").write_text("#!/bin/sh\n")
+        (tool / "scripts/schedule-macos.sh").write_bytes(b"#!/bin/sh\n")
         self.helpers = {}
         for platform, architecture, name in db_helper_kit.release_assets("0.5.0"):
             self.write_helper(platform, architecture, name)

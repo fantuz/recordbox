@@ -1,4 +1,5 @@
 """Small fixtures exercise packaging/extraction without compiling Rust or opening a GUI."""
+from contextlib import nullcontext
 from pathlib import Path
 import json
 import os
@@ -74,7 +75,7 @@ class Archives(unittest.TestCase):
         (tool / "queries").mkdir(parents=True); (tool / "scripts").mkdir()
         (tool / "queries/rekordbox-like.sql").write_text("-- stand-in\nSELECT 1;\n")
         (tool / "scripts/schedule-windows.ps1").write_text("param()\n")
-        (tool / "scripts/schedule-macos.sh").write_text("#!/bin/sh\n")
+        (tool / "scripts/schedule-macos.sh").write_bytes(b"#!/bin/sh\n")
         helper = self.root / "helper-build" / "rekordbox-db-helper"
         helper.parent.mkdir(); helper.write_bytes(b"helper executable fixture")
         return helper
@@ -161,11 +162,23 @@ class Archives(unittest.TestCase):
             (companion / name).write_text(name)
         with self.assertRaisesRegex(package.PackageError, "Incomplete"):
             package.copy_prolink_companion(companion, self.root / "staged")
-        (companion / "prolink-source.tar.gz").symlink_to(self.binary)
-        with self.assertRaisesRegex(package.PackageError, "Invalid prolink companion file"):
+        link = companion / "prolink-source.tar.gz"
+        check_link = nullcontext()
+        try:
+            link.symlink_to(self.binary)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            # Windows without symlink privilege. Keep a valid, nonempty file
+            # so only the link check can cause the expected rejection.
+            link.write_bytes(b"source")
+            is_link = Path.is_symlink
+            check_link = patch.object(Path, "is_symlink", lambda path: path == link or is_link(path))
+        with check_link, self.assertRaisesRegex(package.PackageError, "Invalid prolink companion file"):
             package.copy_prolink_companion(companion, self.root / "staged")
-        (companion / "prolink-source.tar.gz").unlink()
-        (companion / "prolink-source.tar.gz").write_bytes(b"source")
+        self.assertFalse((self.root / "staged").exists())
+        link.unlink()
+        link.write_bytes(b"source")
         (companion / "other.txt").write_bytes(b"unrelated")
         with self.assertRaisesRegex(package.PackageError, "unexpected"):
             package.copy_prolink_companion(companion, self.root / "staged")
@@ -427,11 +440,31 @@ build_archive.main()
                 expected = 0o755 if entry.is_dir() or Path(entry.filename).name == "recordbox.exe" else 0o644
                 self.assertEqual(stat.S_IMODE(entry.external_attr >> 16), expected, entry.filename)
 
+    def test_windows_staging_uses_exact_target_paths_for_posix_execute_bits(self):
+        with patch.object(package.sys, "platform", "win32"):
+            for target, executables in (
+                ("linux", ("recordbox", "bin/recordbox", "extras/prolink/prolink",
+                           "extras/rekordbox-db-helper/rekordbox-db-helper")),
+                ("macos", ("Contents/MacOS/recordbox", "Contents/Resources/extras/prolink/prolink",
+                           "Contents/Resources/extras/rekordbox-db-helper/rekordbox-db-helper",
+                           "Contents/Resources/extras/rekordbox-db-helper/schedule-macos.sh")),
+            ):
+                bundle = self.root / target
+                bundle.mkdir()
+                for name in (*executables, "docs/recordbox", "docs/prolink", "runtime-manifest.json",
+                             "docs/rekordbox-db-helper", "docs/schedule-macos.sh"):
+                    path = bundle / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"fixture")
+                    path.chmod(0o666)
+                    expected = 0o755 if name in executables else 0o644
+                    self.assertEqual(package.distribution_mode(path, target, bundle), expected, name)
+
     @unittest.skipIf(os.name == "nt", "POSIX filesystem permission semantics")
     def test_non_windows_distribution_mode_preserves_file_permissions(self):
         self.binary.chmod(0o640)
-        self.assertEqual(package.distribution_mode(self.binary, "macos"), 0o640)
-        self.assertEqual(package.distribution_mode(self.binary, "linux"), 0o640)
+        self.assertEqual(package.distribution_mode(self.binary, "macos", self.source), 0o640)
+        self.assertEqual(package.distribution_mode(self.binary, "linux", self.source), 0o640)
 
     def test_runtime_library_architecture_must_match(self):
         library = self.root / "custom.dll"; library.write_bytes(b"fixture")
@@ -653,6 +686,31 @@ build_archive.main()
             self.assertIn("Release tag must be v0.1.0", result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_isolated_packaging_clis_load_siblings_outside_the_checkout(self):
+        for name in ("directml_runtime", "winml_runtime", "build_archive", "db_helper_kit"):
+            (self.source / f"{name}.py").write_text("raise AssertionError('imported from source root')\n")
+        for module, args in ((package, ["--source-root", ".", "--check-version"]), (smoke_app, ["--help"])):
+            with self.subTest(script=module.__name__):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", str(Path(module.__file__).resolve()), *args],
+                    cwd=self.source, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if module is package:
+                    self.assertEqual(json.loads(result.stdout)["version"], "0.1.0")
+                else:
+                    self.assertIn("--archive", result.stdout)
+        # A missing runtime directory exercises the helper's lazy sibling import
+        # before any native tool or executable can run.
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(Path(package.db_helper_kit.__file__).resolve()),
+             "--platform", "windows", "--arch", "x86_64", "--binary", "helper.exe",
+             "--runtime-dir", "missing", "--output", "out"],
+            cwd=self.source, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Runtime directory does not exist", result.stderr)
+
     def test_existing_output_is_preserved(self):
         result = self.build(); digest = package.sha256(Path(result["archive"]))
         with self.assertRaisesRegex(package.PackageError, "Output already exists"): self.build()
@@ -809,7 +867,7 @@ build_archive.main()
             if shot.name.startswith("midi-template-"):
                 self.assertEqual(view, "performance")
                 self.assertEqual(env["PREPDECK_SHOT_MIDI"], "template")
-                kwargs["stdout"].write(b"MIDI gallery: Template menu open\n")
+                kwargs["stdout"].write(smoke_app.MIDI_RENDERER + b"\nMIDI gallery: Template menu open\n")
                 view = "midi-template"
             self.assertNotIn("WAYLAND_DISPLAY", env)
             self.assertNotIn("WAYLAND_SOCKET", env)
@@ -817,15 +875,22 @@ build_archive.main()
             shot.write_bytes(png(*(round(dimension * scale) for dimension in size), red=len(calls), marker=True))
             return subprocess.CompletedProcess(argv, 0)
 
-        inherited = {"WINIT_X11_SCALE_FACTOR": "2", "WAYLAND_DISPLAY": "wayland-0", "WAYLAND_SOCKET": "8"}
-        with patch.object(smoke_app.subprocess, "run", side_effect=render):
+        inherited = {"WINIT_X11_SCALE_FACTOR": "2", "WAYLAND_DISPLAY": "wayland-0", "WAYLAND_SOCKET": "8",
+                     "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_EVENT_NAME": "pull_request",
+                     "LIBGL_ALWAYS_SOFTWARE": "1"}
+        with patch.object(smoke_app.subprocess, "run", side_effect=render), \
+             patch.object(smoke_app, "compare_midi_template") as compare:
             shots = smoke_app.capture_ui_review(self.binary, self.output, self.root, inherited, 45)
+        self.assertEqual([(c.args[0].stem, c.args[3]) for c in compare.call_args_list],
+                         [("midi-template-1280x800", "1"), ("midi-template-1920x1080", "1"),
+                          ("midi-template-1280x800-150pct", "1.5")])
         self.assertEqual([(size, view, scale) for size, view, scale, _ in calls],
                          [(size, view, scale) for size, scale in (((1280, 800), 1), ((1920, 1080), 1), ((1280, 800), 1.5))
                           for view in ("", "performance", "prefs", "about", "midi-template")])
         self.assertEqual(len({profile for _, _, _, profile in calls}), 15)
         self.assertEqual(shots["preferences-1280x800"]["width"], 1280)
         self.assertEqual(shots["performance-1920x1080"]["height"], 1080)
+        self.assertEqual(shots["midi-template-1280x800-150pct"]["reference"], "passed")
         hidpi = shots["performance-1280x800-150pct"]
         self.assertEqual((hidpi["width"], hidpi["height"]), (1920, 1200))
         self.assertEqual(hidpi["logical_size"], [1280, 800])
@@ -833,6 +898,49 @@ build_archive.main()
         self.assertEqual(len(list(self.output.glob("*.log"))), 15)
         with self.assertRaisesRegex(package.PackageError, "overwrite"):
             smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
+
+    def test_template_reference_requires_the_reviewed_software_renderer(self):
+        env = {"RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_EVENT_NAME": "pull_request",
+               "LIBGL_ALWAYS_SOFTWARE": "1"}
+        self.assertTrue(smoke_app.midi_reference_runner(env, smoke_app.MIDI_RENDERER))
+        self.assertFalse(smoke_app.midi_reference_runner(env, b"renderer: OpenGL | hardware"))
+        for key in env:
+            self.assertFalse(smoke_app.midi_reference_runner({**env, key: ""}, smoke_app.MIDI_RENDERER))
+
+    def test_template_region_ignores_timers_but_rejects_a_clipped_label(self):
+        reference = smoke_app.MIDI_REFERENCES / "midi-template-100pct.png"
+        region = smoke_app.MIDI_REGION
+        encoded = bytearray()
+        size = smoke_app.png_dimensions(reference, scanlines=encoded)
+        crop = smoke_app.review_region(encoded, size, (0, 0, *size))
+        width, height = 1280, 800
+        rows = bytearray((4 * width + 1) * height)
+        for y in range(size[1]):
+            i = (4 * width + 1) * (region[1] + y) + 1 + 4 * region[0]
+            rows[i:i + 4 * size[0]] = crop[y * 4 * size[0]:(y + 1) * 4 * size[0]]
+        shot = self.root / "menu.png"
+        for clock in (80, 180):
+            rows[1] = clock
+            smoke_app.compare_midi_template(shot, zlib.compress(rows), (width, height), "1")
+        self.assertFalse(shot.with_suffix(".diff.png").exists())
+        # Hide the end of the first template label with the menu background.
+        for y in range(202, 219):
+            i = (4 * width + 1) * y + 1 + 4 * 535
+            rows[i:i + 4 * 32] = b"\x21\x21\x21\xff" * 32
+        with self.assertRaisesRegex(package.PackageError, "MIDI Template review differs"):
+            smoke_app.compare_midi_template(shot, zlib.compress(rows), (width, height), "1")
+        for kind in ("expected", "actual", "diff"):
+            self.assertEqual(smoke_app.png_dimensions(shot.with_suffix(f".{kind}.png")), size)
+        self.assertEqual(shot.with_suffix(".expected.png").read_bytes(), reference.read_bytes())
+
+    def test_review_region_undoes_each_png_filter_before_cropping(self):
+        # Two grayscale pixels per row. Sub, Up, Average and Paeth need
+        # unfiltered neighbours outside the requested right-hand column.
+        rows = b"".join(bytes([kind]) + bytes([left]) * 4 + bytes([right]) * 4
+                        for kind, left, right in [(0, 10, 20), (1, 30, 10), (2, 20, 20),
+                                                  (3, 45, 15), (4, 20, 10)])
+        crop = smoke_app.review_region(zlib.compress(rows), (2, 5), (1, 0, 2, 5))
+        self.assertEqual(crop, b"".join(bytes([p]) * 4 for p in (20, 40, 60, 80, 100)))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "The packaged launcher needs a Linux shell")
     def test_opt_in_linux_runtime_check_never_launches_the_binary(self):
@@ -896,15 +1004,59 @@ build_archive.main()
             with self.assertRaisesRegex(package.PackageError, "expected"):
                 smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
 
+    def test_smoke_rejects_wrong_platform_before_launch(self):
+        other = "linux" if sys.platform == "win32" else "windows"
+        result = self.build(other, "x86_64")
+        with patch.object(smoke_app.subprocess, "run") as launch:
+            with self.assertRaisesRegex(package.PackageError, "native operating system"):
+                smoke_app.smoke(Path(result["archive"]), self.root / "wrong-host", 20)
+            launch.assert_not_called()
+
     def test_smoke_runs_extracted_entrypoint_with_isolated_data(self):
-        self.binary.write_text("#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\nassert 'PREPDECK_SHOT_SYNC' not in os.environ\nassert 'PREPDECK_SHOT_STEMS' not in os.environ\np=Path(os.environ['PREPDECK_DATA']);p.mkdir();(p/'synthetic.db').write_text('fixture')\nPath(sys.argv[2]).write_bytes(" + repr(png()) + ")\n")
-        result = self.build("linux", "x86_64")
+        self.binary.write_text(f"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+assert sys.argv[1] == "--screenshot"
+assert "PREPDECK_SHOT_SYNC" not in os.environ
+assert "PREPDECK_SHOT_STEMS" not in os.environ
+# Windows can give the child a short (8.3) spelling of the temporary root.
+root = Path.cwd().resolve()
+assert Path(__file__).resolve().is_relative_to(root / "unpacked application")
+profile = Path(os.environ["PREPDECK_DATA"])
+assert profile.resolve() == root / "synthetic-data"
+profile.mkdir()
+(profile / "library.db").write_text("fixture")
+Path(sys.argv[2]).write_bytes({png()!r})
+""", encoding="utf-8", newline="\n")
+        host = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+        result = self.build(host, "x86_64")
         private = self.root / "private-data"; private.mkdir(); sentinel = private / "library.db"; sentinel.write_text("keep")
-        with patch.dict(os.environ, {"PREPDECK_DATA": str(private), "PREPDECK_SHOT_SYNC": "1", "PREPDECK_SHOT_STEMS": "1"}):
-            report = smoke_app.smoke(Path(result["archive"]), self.root / "smoke", 20)
+        run = subprocess.run
+
+        def run_fixture(argv, **kwargs):
+            # Windows cannot execute a shebang. Run the extracted script in
+            # a real child and leave the separate DLL preflight unchanged.
+            if Path(argv[0]).name == "recordbox.exe":
+                argv = [sys.executable, "-I", "-B", *argv]
+            return run(argv, **kwargs)
+
+        launcher = patch.object(smoke_app.subprocess, "run", run_fixture) if host == "windows" else nullcontext()
+        output = self.root / "smoke"
+        with launcher, patch.dict(os.environ, {"PREPDECK_DATA": str(private), "PREPDECK_SHOT_SYNC": "1", "PREPDECK_SHOT_STEMS": "1"}):
+            try:
+                report = smoke_app.smoke(Path(result["archive"]), output, 20)
+            except package.PackageError as error:
+                log = output / "application.log"
+                if log.is_file():
+                    error.add_note(log.read_text(encoding="utf-8", errors="replace"))
+                raise
         self.assertEqual(report["status"], "passed")
+        self.assertTrue(report["database_created"])
+        self.assertEqual((output / "synthetic-window.png").read_bytes(), png())
+        if host == "windows":
+            self.assertEqual(report["bundled_dll_load_preflight"], "passed")
         self.assertEqual(sentinel.read_text(), "keep")
-        self.assertFalse((private / "synthetic.db").exists())
+        self.assertEqual(list(private.iterdir()), [sentinel])
 
 
 if __name__ == "__main__": unittest.main()

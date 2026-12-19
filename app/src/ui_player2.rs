@@ -10,6 +10,9 @@ use crate::ui_player::{button, draw_detail_at, draw_note_icon, draw_overview, ic
 use eframe::egui;
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui};
 
+mod pulse;
+mod pulse_panel;
+
 /// Height of the Simple Player row.
 pub const SIMPLE_HEIGHT: f32 = 59.0;
 
@@ -27,6 +30,7 @@ pub fn wave_menu(app: &mut App, ui: &mut Ui, t: f64) {
         app.set_out_at(t);
         ui.close_menu();
     }
+    ui.menu_button("Compare pulses", |ui| pulse_panel::show(app, ui, t, "Waveform selection"));
     ui.separator();
     for slot in 0..4 {
         if ui.button(format!("Set Hot Cue {}", (b'A' + slot as u8) as char)).clicked() {
@@ -225,6 +229,14 @@ pub fn drop_to_load(app: &mut App, ui: &mut Ui, rect: Rect) {
 }
 
 // ---------------------------------------------------------------------- GRID panel
+
+/// Open a local, read-only comparison even when the grid is locked. Only
+/// sample the playhead while this particular deck's popup is visible.
+pub(crate) fn pulse_button(app: &App, ui: &mut Ui, r: Rect, id: &str) {
+    let resp = tip(button(ui, r, id, "PULSE A/B", BTN.c(), WHITE.c(), 10.5),
+        app, "Compare the grid and the pulses halfway between beats near the playhead.");
+    crate::ui_browser::dropdown(ui, &resp, id, |ui| pulse_panel::show(app, ui, app.pos(), "Playhead"));
+}
 
 /// Icons of the GRID panel, drawn after the original skin's 30 × 30 pt buttons
 /// (Grid_Export_Button_*): `m` maps a point of that 30 pt square into the button.
@@ -466,6 +478,14 @@ pub fn grid_strip(app: &mut App, ui: &mut Ui, s: Rect, main: Rect) {
         }
     }
 
+    // The lock has a fixed width, while the gap before PHRASE EDIT scales.
+    let gap = (x_of(663.0) + 30.0, x_of(880.0) - 6.0);
+    let fits_pulse = gap.1 - gap.0 >= 76.0;
+    if fits_pulse {
+        let r = Rect::from_center_size(pos2((gap.0 + gap.1) * 0.5, y), vec2((gap.1 - gap.0).min(94.0), 22.0));
+        pulse_button(app, ui, r, "grid_pulse");
+    }
+
     // ---- PHRASE EDIT: CUT, the type of the phrase under the playhead, CLEAR
     let cur = app.current_phrase();
     let has = cur.is_some();
@@ -512,6 +532,9 @@ pub fn grid_strip(app: &mut App, ui: &mut Ui, s: Rect, main: Rect) {
     }
     let menu_r = tip(icon_button(ui, Rect::from_center_size(pos2(x_of(1259.5), y - 0.5), vec2(21.0, 21.0)), "stripmenu", Some(BTN.c()), |p, r, c| crate::icons_player::menu(p, r.center(), 1.625, c)), app, "Show Menu items");
     crate::ui_browser::dropdown(ui, &menu_r, "gridpop", |ui: &mut Ui| {
+        if !fits_pulse {
+            ui.collapsing("Compare pulses", |ui| pulse_panel::show(app, ui, app.pos(), "Playhead"));
+        }
         if ui.button("Set a beat to the current position").clicked() {
             app.grid_center();
         }
