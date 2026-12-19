@@ -6,7 +6,7 @@
 //! to the library: a report goes to a file the user chooses outside the
 //! library folders, written by a worker.
 use super::*;
-use crate::rbimport::audit::locations::{self, Class, Filter, Remap, Row};
+use crate::rbimport::audit::locations::{self, Class, Filter, Progress, Remap, Row, Stage};
 use crate::rbimport::audit::{
     self,
     health::{text as t, Database, Report, SyncFacts},
@@ -17,7 +17,13 @@ use std::sync::Arc;
 pub(super) enum State {
     #[default]
     Idle,
-    Working(Receiver<anyhow::Result<View>>),
+    /// A running check. `discard` is set when the source or mapping changed
+    /// during the run: the worker is asked to stop and its result is dropped.
+    Working {
+        rx: Receiver<anyhow::Result<View>>,
+        progress: Arc<Progress>,
+        discard: bool,
+    },
     Done(Box<View>),
     Failed(String),
 }
@@ -56,8 +62,9 @@ impl View {
 
     fn refilter(&mut self) {
         let rows = &self.report.locations.rows;
+        let matches = self.filter.matcher();
         self.shown = (0..rows.len())
-            .filter(|&i| self.filter.matches(&rows[i], &self.search[i]))
+            .filter(|&i| matches(&rows[i], &self.search[i]))
             .collect();
     }
 
@@ -345,6 +352,17 @@ fn grouped(n: usize) -> String {
     out
 }
 
+fn duration(time: std::time::Duration) -> String {
+    let ms = time.as_secs_f64() * 1000.0;
+    if ms < 10.0 {
+        format!("{ms:.1} ms")
+    } else if ms < 10_000.0 {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{:.1} s", ms / 1000.0)
+    }
+}
+
 fn size(bytes: u64) -> String {
     const MIB: f64 = 1_048_576.0;
     if bytes as f64 >= MIB {
@@ -373,38 +391,32 @@ fn database(ui: &mut Ui, db: &Database) {
         size(db.reclaimable())
     ));
     ui.add(egui::Label::new(RichText::new(t::VACUUM).weak()).wrap());
-    let check = format!("quick_check: {} · {} ms", db.quick_check, db.quick_check_ms);
+    ui.label(format!("{}: {}", t::INTEGRITY, duration(db.integrity_time)));
+    let check = format!(
+        "{}: {} · {}",
+        t::QUICK_CHECK_WARM,
+        db.quick_check,
+        duration(db.quick_check_time)
+    );
     if db.quick_check == "ok" {
         ui.label(check);
     } else {
         ui.colored_label(ui.visuals().error_fg_color, check);
     }
-    match (db.encrypted, &db.cipher) {
-        (true, Some(cipher)) => {
-            let text = format!(
+    match &db.cipher {
+        Some(cipher) => {
+            ui.label(format!(
                 "{} · {} {} · {} · {} {} · {}",
-                if cipher.as_rekordbox() {
-                    t::ENCRYPTED_AS_REKORDBOX
-                } else {
-                    t::ENCRYPTED_OTHER
-                },
+                t::ENCRYPTED,
                 t::PAGE,
                 cipher.page_size,
                 cipher.kdf,
                 cipher.kdf_iter,
                 t::ITERATIONS,
                 cipher.hmac
-            );
-            if cipher.as_rekordbox() {
-                ui.label(text);
-            } else {
-                ui.colored_label(ui.visuals().warn_fg_color, text);
-            }
+            ));
         }
-        (true, None) => {
-            ui.colored_label(ui.visuals().warn_fg_color, t::ENCRYPTED_OTHER);
-        }
-        (false, _) => {
+        None => {
             ui.label(t::UNENCRYPTED);
         }
     }
@@ -506,12 +518,22 @@ pub(super) struct Panel {
 
 impl Panel {
     pub(super) fn running(&self) -> bool {
-        matches!(self.state, State::Working(_))
+        matches!(self.state, State::Working { .. })
     }
 
     /// The source or the import's mapping changed. The panel's folders stay.
+    /// A running check is asked to stop and stays "running" until its worker
+    /// ends, so a second worker never starts beside it.
     pub(super) fn invalidate(&mut self) {
-        self.state = State::Idle;
+        match &mut self.state {
+            State::Working {
+                progress, discard, ..
+            } => {
+                progress.cancel();
+                *discard = true;
+            }
+            state => *state = State::Idle,
+        }
         self.stale = false;
     }
 
@@ -519,10 +541,19 @@ impl Panel {
         if let State::Done(view) = &mut self.state {
             view.poll_export();
         }
-        let State::Working(rx) = &self.state else {
+        let State::Working {
+            rx,
+            progress,
+            discard,
+        } = &self.state
+        else {
             return;
         };
+        let (discard, cancelled) = (*discard, progress.cancelled());
         self.state = match rx.try_recv() {
+            Ok(_) if discard => State::Idle,
+            Ok(Err(_)) if cancelled => State::Failed(locations::text::CANCELLED.into()),
+            Err(crossbeam_channel::TryRecvError::Disconnected) if discard => State::Idle,
             Ok(Ok(view)) => State::Done(Box::new(view)),
             Ok(Err(error)) => State::Failed(format!("{} {error:#}", t::FAILED)),
             Err(crossbeam_channel::TryRecvError::Disconnected) => State::Failed(t::STOPPED.into()),
@@ -535,17 +566,24 @@ impl Panel {
         let mapping = mapping.cloned();
         let remaps = self.remaps.clone();
         let ctx = ctx.clone();
+        let progress = Arc::new(Progress::default());
+        let shared = Arc::clone(&progress);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let worker = std::thread::Builder::new()
             .name("rb-snapshot-check".into())
             .spawn(move || {
-                let result = audit::inspect(&dir, &share, mapping.as_ref(), &remaps).map(View::new);
+                let result =
+                    audit::inspect(&dir, &share, mapping.as_ref(), &remaps, &shared).map(View::new);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             });
         self.stale = false;
         self.state = match worker {
-            Ok(_) => State::Working(rx),
+            Ok(_) => State::Working {
+                rx,
+                progress,
+                discard: false,
+            },
             Err(e) => State::Failed(format!("{} {e}", t::NOT_STARTED)),
         };
     }
@@ -564,7 +602,8 @@ impl Panel {
         else {
             return;
         };
-        match Remap::new(recorded, folder) {
+        // The folder itself is checked by the worker when the check starts.
+        match Remap::parse(recorded, folder) {
             Ok(remap) => {
                 self.remaps.retain(|r| r.recorded != remap.recorded);
                 self.remaps.push(remap);
@@ -637,11 +676,30 @@ impl Panel {
         let mut look_under = None;
         match &mut self.state {
             State::Idle => {}
-            State::Working(_) => {
+            State::Working {
+                progress, discard, ..
+            } => {
+                let (stage, done, total) = progress.get();
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
-                    ui.label(t::WORKING);
+                    if *discard || progress.cancelled() {
+                        ui.label(t::CANCELLING);
+                        return;
+                    }
+                    ui.label(match stage {
+                        Stage::Copying => t::COPYING.to_owned(),
+                        Stage::Checking => t::CHECKING.to_owned(),
+                        Stage::Locating => {
+                            format!("{} {} / {}", t::LOCATING, grouped(done), grouped(total))
+                        }
+                    });
+                    if ui.small_button(t::CANCEL).clicked() {
+                        progress.cancel();
+                    }
                 });
+                // The worker repaints when it ends; progress needs a slow tick.
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
             }
             State::Failed(error) => {
                 ui.colored_label(ui.visuals().error_fg_color, error.as_str());
@@ -781,6 +839,7 @@ mod tests {
             class,
             cloud: None,
             found: None,
+            found_entry: None,
             twin: None,
             shared_path: false,
             sampler_slot: false,
@@ -789,6 +848,54 @@ mod tests {
             size_unchecked: false,
             root: "/Music".into(),
         }
+    }
+
+    fn working() -> (
+        Panel,
+        crossbeam_channel::Sender<anyhow::Result<View>>,
+        Arc<Progress>,
+    ) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let progress = Arc::new(Progress::default());
+        let panel = Panel {
+            state: State::Working {
+                rx,
+                progress: Arc::clone(&progress),
+                discard: false,
+            },
+            ..Panel::default()
+        };
+        (panel, tx, progress)
+    }
+
+    #[test]
+    fn invalidating_a_running_check_stops_it_without_starting_another() {
+        let (mut panel, tx, progress) = working();
+        panel.invalidate();
+        assert!(progress.cancelled(), "the worker is asked to stop");
+        assert!(panel.running(), "no second check can start until it ends");
+        panel.poll();
+        assert!(panel.running());
+        tx.send(Ok(View::new(Report::default()))).unwrap();
+        panel.poll();
+        assert!(matches!(panel.state, State::Idle), "its result is dropped");
+    }
+
+    #[test]
+    fn a_cancelled_check_says_so() {
+        let (mut panel, tx, progress) = working();
+        progress.cancel();
+        tx.send(Err(anyhow::anyhow!(locations::text::CANCELLED)))
+            .unwrap();
+        panel.poll();
+        assert!(
+            matches!(&panel.state, State::Failed(m) if m == locations::text::CANCELLED),
+            "{}",
+            match &panel.state {
+                State::Failed(m) => m.as_str(),
+                _ => "not failed",
+            }
+        );
     }
 
     #[test]

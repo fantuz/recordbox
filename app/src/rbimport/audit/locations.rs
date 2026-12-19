@@ -11,24 +11,31 @@
 //! reports rekordbox's cloud entries and never proposes to change them.
 //!
 //! Paths are compared the way rekordbox's computers spell them: a Windows
-//! drive or share path ignores letter case, slash direction, a `/` before
-//! the drive letter and the Unicode normalization form. A POSIX path keeps
-//! its case. These keys only group entries for the report. Stored paths and
-//! identities stay exact.
+//! drive or share path ignores letter case (a simple per-character case fold
+//! close to NTFS's upcase table), slash direction, a `/` before the drive
+//! letter and the Unicode normalization form. A POSIX path keeps its case.
+//! These keys only group entries for the report. Stored paths and identities
+//! stay exact. A move suggestion rests on the relative path and the recorded
+//! size only: it is advice, not proof that two files hold the same audio.
 //!
 //! TODO(#256): the write-back preflight (`writeback::preflight`) and its
 //! `writeback::path_key` read linked computers, sync progress and cloud twins
 //! for writes. Once #256 is merged, show the preflight's sync hold in the
 //! health panel and keep one spelling rule for both: this audit must still
 //! keep POSIX case.
-use super::super::{discovery, media};
+use super::super::{
+    discovery::{self, cloud::DriveState},
+    media,
+};
 use anyhow::{ensure, Context as _, Result};
 use rusqlite::{types::Value, Connection};
 use serde::Serialize;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use unicode_normalization::UnicodeNormalization;
 
 /// Recordbox's interface is in English. The audit's user-facing words live
@@ -65,20 +72,27 @@ pub(crate) mod text {
     pub const FLAG_SAMPLER_CAPTURE: &str = "Sampler capture";
     pub const FLAG_ONLINE_ONLY: &str = "Online-only placeholder";
     pub const FLAG_SIZE_UNCHECKED: &str = "No recorded size to compare";
+    pub const FLAG_COPY_HERE: &str = "A file with the same relative path is on this computer";
+    pub const FLAG_FOUND_TAKEN: &str = "The file found is another entry's file";
 
     pub const ROOT_AVAILABLE: &str = "connected";
     pub const ROOT_NOT_CONNECTED: &str = "not connected";
+    pub const ROOT_MISSING: &str = "not on this computer";
     pub const ROOT_UNKNOWN: &str = "cannot be checked here";
     pub const ROOT_UNPARSED: &str = "Unrecognised paths";
 
     pub const REMAP_FORMAT: &str = r"Enter a recorded drive, share or folder such as D:, \\NAS\Music, /Volumes/Music or /Users/old/Music.";
     pub const REMAP_LOCAL: &str = "Choose a folder on this computer.";
+    pub const REMAP_UNAVAILABLE: &str = "A folder to look under is not available on this computer";
+    pub const CANCELLED: &str = "The check was cancelled.";
 
     pub const REPORT_NAME: &str = "Choose a file name for the report.";
     pub const REPORT_DATABASE: &str =
         "Choose a report name that is not a database or one of its files.";
     pub const REPORT_FOLDER: &str = "The report folder does not exist.";
     pub const REPORT_LIBRARY: &str = "Save the report outside the rekordbox library folders.";
+    pub const REPORT_TARGET: &str =
+        "The chosen file is a database file or lies in a rekordbox library folder.";
 }
 
 /// One location class per active entry. The order is the display order.
@@ -224,8 +238,11 @@ pub(crate) struct Row {
     pub entry: Entry,
     pub class: Class,
     pub cloud: Option<CloudForm>,
-    /// The file found: a relocation candidate or a cloud entry's local copy.
+    /// The file found: a relocation candidate, a cloud entry's local copy, or
+    /// a copy of another computer's entry.
     pub found: Option<String>,
+    /// The entry whose recorded path is the file found, when there is one.
+    pub found_entry: Option<String>,
     /// The other entry of a cloud twin pair.
     pub twin: Option<String>,
     pub shared_path: bool,
@@ -258,6 +275,12 @@ impl Row {
         }
         if self.size_unchecked {
             flags.push(text::FLAG_SIZE_UNCHECKED);
+        }
+        if self.class == Class::OtherComputer && self.found.is_some() {
+            flags.push(text::FLAG_COPY_HERE);
+        }
+        if self.found_entry.is_some() {
+            flags.push(text::FLAG_FOUND_TAKEN);
         }
         flags
     }
@@ -292,7 +315,10 @@ impl Row {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RootState {
     Available,
+    /// A drive, volume or mount point that is not mounted here.
     NotConnected,
+    /// A folder that does not exist here, such as another computer's account.
+    Missing,
     Unknown,
 }
 
@@ -301,6 +327,7 @@ impl RootState {
         match self {
             RootState::Available => text::ROOT_AVAILABLE,
             RootState::NotConnected => text::ROOT_NOT_CONNECTED,
+            RootState::Missing => text::ROOT_MISSING,
             RootState::Unknown => text::ROOT_UNKNOWN,
         }
     }
@@ -346,13 +373,18 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
-    /// `search` is [`Row::search_text`] of the same row.
-    pub(crate) fn matches(&self, row: &Row, search: &str) -> bool {
-        if !self.classes.is_empty() && !self.classes.contains(&row.class) {
-            return false;
+    /// A test for many rows, with the filter text lowercased once. `search`
+    /// is [`Row::search_text`] of the same row.
+    pub(crate) fn matcher(&self) -> impl Fn(&Row, &str) -> bool + '_ {
+        let needle = self.text.trim().to_lowercase();
+        move |row, search| {
+            (self.classes.is_empty() || self.classes.contains(&row.class))
+                && (needle.is_empty() || search.contains(&needle))
         }
-        let needle = self.text.trim();
-        needle.is_empty() || search.contains(&needle.to_lowercase())
+    }
+
+    pub(crate) fn matches(&self, row: &Row, search: &str) -> bool {
+        self.matcher()(row, search)
     }
 }
 
@@ -408,15 +440,61 @@ fn nfc(s: &str) -> String {
     s.nfc().collect()
 }
 
+/// A simple case fold for Windows names: each character maps to its single
+/// upper-case character, as NTFS's upcase table does. Characters whose upper
+/// case is longer (`ß`) stay as they are, so `ß`, `ẞ` and `SS` stay distinct,
+/// and `ς` and `σ` meet in `Σ`. Names are put in NFC first, so canonical
+/// equivalents meet as well: the Kelvin sign is `K` there, which NTFS keeps
+/// apart. Tables of volumes formatted by older Windows versions can differ
+/// in rare letters.
 fn fold(s: &str) -> String {
-    nfc(s).to_lowercase()
+    nfc(s)
+        .chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
 }
+
+/// Top folders of macOS and Linux. A recorded `//Users/…` is a POSIX path
+/// with a doubled slash, not a share on a host named `Users`.
+const POSIX_TOP: [&str; 16] = [
+    "Users",
+    "Volumes",
+    "home",
+    "Applications",
+    "Library",
+    "System",
+    "private",
+    "tmp",
+    "var",
+    "opt",
+    "mnt",
+    "media",
+    "srv",
+    "usr",
+    "run",
+    "etc",
+];
 
 impl RecordedPath {
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         if raw.is_empty() || raw.chars().any(char::is_control) {
             return None;
         }
+        let raw = match raw.strip_prefix('/') {
+            Some(rest)
+                if rest.starts_with('/')
+                    && POSIX_TOP.contains(&rest[1..].split('/').next().unwrap_or("")) =>
+            {
+                rest
+            }
+            _ => raw,
+        };
         let (root, rest) = if let Some(verbatim) = raw
             .strip_prefix(r"\\?\")
             .or_else(|| raw.strip_prefix("//?/"))
@@ -493,12 +571,27 @@ impl RecordedPath {
             },
             Root::Share(host, share) => format!(r"\\{host}\{share}"),
             Root::Volume(name) => format!("/Volumes/{name}"),
-            Root::Unix => match (account(&["Users", "home"]), self.parts.first()) {
-                (Some((users, name)), _) => format!("/{users}/{name}"),
-                (None, Some(first)) => format!("/{first}"),
-                (None, None) => "/".into(),
+            Root::Unix => match self.mount() {
+                Some(depth) => format!("/{}", self.parts[..depth].join("/")),
+                None => match (account(&["Users", "home"]), self.parts.first()) {
+                    (Some((users, name)), _) => format!("/{users}/{name}"),
+                    (None, Some(first)) => format!("/{first}"),
+                    (None, None) => "/".into(),
+                },
             },
         }
+    }
+
+    /// How many leading names form a Linux mount point, for `/media/<user>/<disk>`,
+    /// `/run/media/<user>/<disk>` and `/mnt/<disk>` with a file below it.
+    fn mount(&self) -> Option<usize> {
+        let depth = match self.parts.as_slice() {
+            [first, ..] if first == "media" => 3,
+            [first, second, ..] if first == "run" && second == "media" => 4,
+            [first, ..] if first == "mnt" => 2,
+            _ => return None,
+        };
+        (self.parts.len() > depth).then_some(depth)
     }
 
     /// The file on this computer, when the path belongs to its kind of system.
@@ -517,17 +610,27 @@ impl RecordedPath {
         }
     }
 
+    /// Whether the recorded root of this path is here: the drive, volume or
+    /// Linux mount point, or for other POSIX paths the folder that names the
+    /// group (`/Users/old`, `/srv`).
     fn root_state(&self, host: Host, probe: &dyn Probe) -> RootState {
-        match (&self.root, host) {
-            (Root::Unix, Host::Unix) => RootState::Available,
+        let (path, absent) = match (&self.root, host) {
             (Root::Drive(_), Host::Windows) | (Root::Volume(_), Host::Unix) => {
-                match self.root_path(host).and_then(|p| probe.root(&p)) {
-                    Some(true) => RootState::Available,
-                    Some(false) => RootState::NotConnected,
-                    None => RootState::Unknown,
-                }
+                (self.root_path(host), RootState::NotConnected)
             }
-            _ => RootState::Unknown,
+            (Root::Unix, Host::Unix) if self.mount().is_some() => (
+                Some(PathBuf::from(self.root_label())),
+                RootState::NotConnected,
+            ),
+            (Root::Unix, Host::Unix) if !self.parts.is_empty() => {
+                (Some(PathBuf::from(self.root_label())), RootState::Missing)
+            }
+            _ => (None, RootState::Unknown),
+        };
+        match path.and_then(|p| probe.root(&p)) {
+            Some(true) => RootState::Available,
+            Some(false) => absent,
+            None => RootState::Unknown,
         }
     }
 }
@@ -572,18 +675,23 @@ pub(crate) struct Remap {
 }
 
 impl Remap {
-    /// Check the recorded root and that `local` is a folder on this computer.
-    pub(crate) fn new(recorded: &str, local: PathBuf) -> Result<Self> {
-        let remap = Self::parse(recorded, local)?;
+    /// Check that the local folder is a folder on this computer. This reads
+    /// file metadata, so it runs on the check's worker, not in the frame.
+    pub(crate) fn verify(&self) -> Result<()> {
         ensure!(
-            matches!(discovery::plain_entry(&remap.local), Ok(Some(m)) if m.is_dir()),
+            matches!(discovery::plain_entry(&self.local), Ok(Some(m)) if m.is_dir()),
+            "{} ({} → {}). {}",
+            text::REMAP_UNAVAILABLE,
+            self.recorded,
+            self.local.display(),
             text::REMAP_LOCAL
         );
-        Ok(remap)
+        Ok(())
     }
 
-    /// The recorded root only. The whole POSIX file system is refused.
-    fn parse(recorded: &str, local: PathBuf) -> Result<Self> {
+    /// The recorded root only, without touching the file system. The whole
+    /// POSIX file system is refused.
+    pub(crate) fn parse(recorded: &str, local: PathBuf) -> Result<Self> {
         let recorded = recorded.trim();
         let prefix = RecordedPath::parse(recorded).context(text::REMAP_FORMAT)?;
         ensure!(
@@ -666,12 +774,51 @@ pub(crate) trait Probe {
     fn mapped(&self, path: &str, original: &str, size: u64) -> Option<PathBuf>;
 }
 
+/// What a path that the file-system checks refused means. On a drive letter
+/// that nothing uses, or an empty card-reader slot, the file is absent: that
+/// is how a disk that was `D:` and is gone looks. Anything else refused (a
+/// network drive or share, a linked or online-only folder) is not checked.
+/// Shared by the real probe and the tests' table, so both answer alike.
+pub(crate) fn after_refusal(drive: Option<DriveState>, placeholder: Option<u64>) -> Lookup {
+    if let Some(len) = placeholder {
+        return Lookup::File {
+            len: Some(len),
+            online_only: true,
+        };
+    }
+    match drive {
+        Some(DriveState::Unused | DriveState::NoMedia) => Lookup::Absent,
+        _ => Lookup::Unchecked,
+    }
+}
+
+/// Whether a Windows drive root is here: an empty card-reader slot is not.
+pub(crate) fn drive_root(drive: Option<DriveState>) -> Option<bool> {
+    match drive? {
+        DriveState::Local => Some(true),
+        DriveState::Unused | DriveState::NoMedia => Some(false),
+        DriveState::Other => None,
+    }
+}
+
+/// A folder's verdict, cached so that each folder is checked once.
+#[derive(Clone, Copy)]
+enum Folder {
+    /// A plain local folder: every folder above it passed the importer's checks.
+    Plain,
+    Absent,
+    /// Refused, with what that means for the files in it.
+    Refused(Lookup),
+}
+
 /// The real file system. Metadata only, checked parent-first as the importer
-/// does, so an online-only folder is never listed or downloaded.
+/// does, so an online-only folder is never listed or downloaded. Each folder
+/// is checked once and its verdict reused for the files in it.
 pub(crate) struct HostProbe {
     mapping: Option<media::MediaMapping>,
     volumes: Vec<PathBuf>,
     cloud_roots: Vec<PathBuf>,
+    folders: RefCell<HashMap<PathBuf, Folder>>,
 }
 
 impl HostProbe {
@@ -683,38 +830,29 @@ impl HostProbe {
                 .into_iter()
                 .map(|(path, _)| path)
                 .collect(),
+            folders: RefCell::new(HashMap::new()),
         }
+    }
+
+    fn folder(&self, path: &Path) -> Folder {
+        if let Some(&verdict) = self.folders.borrow().get(path) {
+            return verdict;
+        }
+        let verdict = match discovery::plain_entry(path) {
+            Ok(Some(meta)) if meta.is_dir() => Folder::Plain,
+            Ok(_) => Folder::Absent,
+            // A file below a refused folder can be no placeholder of its own
+            // in a resident folder, so only the drive decides.
+            Err(_) => Folder::Refused(after_refusal(discovery::cloud::drive_state(path), None)),
+        };
+        self.folders.borrow_mut().insert(path.to_owned(), verdict);
+        verdict
     }
 }
 
-/// The logical size of a file that is itself an online-only placeholder,
-/// when every folder above it is resident. Nothing is opened or downloaded.
-fn placeholder(path: &Path) -> Option<u64> {
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        if !path.is_absolute() || !discovery::cloud::local_drive(path) {
-            return None;
-        }
-        for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-            if !part.is_absolute() {
-                continue;
-            }
-            let meta = std::fs::symlink_metadata(part).ok()?;
-            let offline = discovery::cloud::is_online_only_metadata(&meta);
-            if part == path {
-                return (offline && meta.is_file()).then(|| meta.len());
-            }
-            if offline || !meta.is_dir() {
-                return None;
-            }
-        }
-        None
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = path;
-        None
-    }
+/// The logical size of a file that is itself an online-only placeholder.
+fn placeholder_len(meta: &std::fs::Metadata) -> Option<u64> {
+    (discovery::cloud::is_online_only_metadata(meta) && meta.is_file()).then(|| meta.len())
 }
 
 fn same_root(a: &Path, b: &Path) -> bool {
@@ -724,6 +862,35 @@ fn same_root(a: &Path, b: &Path) -> bool {
     } else {
         trim(a) == trim(b)
     }
+}
+
+/// Whether a mount-point folder (`/Volumes/X`, `/media/user/X`, `/mnt/X`)
+/// has a file system mounted on it: an unmounted mount point can remain as
+/// an empty folder. Network mounts are not checked.
+#[cfg(unix)]
+fn mounted(path: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    if !discovery::cloud::local_drive(path) {
+        return None;
+    }
+    let parent = path.parent()?;
+    match (
+        std::fs::symlink_metadata(path),
+        std::fs::symlink_metadata(parent),
+    ) {
+        (Ok(meta), Ok(above)) => Some(meta.is_dir() && meta.dev() != above.dev()),
+        (Err(error), _) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn mount_point(path: &Path) -> bool {
+    let names: Vec<_> = path.iter().filter_map(|n| n.to_str()).collect();
+    matches!(
+        names.as_slice(),
+        ["/", "Volumes", _] | ["/", "media", _, _] | ["/", "run", "media", _, _] | ["/", "mnt", _]
+    )
 }
 
 impl Probe for HostProbe {
@@ -736,19 +903,38 @@ impl Probe for HostProbe {
     }
 
     fn file(&self, path: &Path) -> Lookup {
-        match discovery::plain_entry(path) {
-            Ok(Some(meta)) if meta.is_file() => Lookup::File {
-                len: Some(meta.len()),
-                online_only: false,
-            },
-            Ok(_) => Lookup::Absent,
-            Err(_) => match placeholder(path) {
-                Some(len) => Lookup::File {
-                    len: Some(len),
-                    online_only: true,
-                },
-                None => Lookup::Unchecked,
-            },
+        let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return Lookup::Unchecked;
+        };
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Lookup::Unchecked;
+        }
+        match self.folder(parent) {
+            Folder::Absent => return Lookup::Absent,
+            Folder::Refused(lookup) => return lookup,
+            Folder::Plain => {}
+        }
+        // The folder passed; check the file itself as `plain_entry` would.
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Lookup::Absent,
+            Err(_) => Lookup::Unchecked,
+            Ok(meta) => {
+                if let Some(len) = placeholder_len(&meta) {
+                    Lookup::File {
+                        len: Some(len),
+                        online_only: true,
+                    }
+                } else if discovery::cloud::redirected(path, &meta) {
+                    Lookup::Unchecked
+                } else if meta.is_file() {
+                    Lookup::File {
+                        len: Some(meta.len()),
+                        online_only: false,
+                    }
+                } else {
+                    Lookup::Absent
+                }
+            }
         }
     }
 
@@ -756,18 +942,23 @@ impl Probe for HostProbe {
         if self.volumes.iter().any(|v| same_root(v, path)) {
             return Some(true);
         }
-        if cfg!(windows) {
-            // A drive letter that is not a local volume is either unused or a
-            // network or optical drive, which is not checked.
-            return match discovery::cloud::drive_letter_in_use(path) {
-                Some(false) => Some(false),
-                _ => None,
-            };
+        if let Some(drive) = discovery::cloud::drive_state(path) {
+            return drive_root(Some(drive));
         }
-        match discovery::plain_entry(path) {
-            Ok(Some(meta)) => Some(meta.is_dir()),
-            Ok(None) => Some(false),
-            Err(_) => None,
+        #[cfg(unix)]
+        {
+            if mount_point(path) {
+                return mounted(path);
+            }
+            match discovery::plain_entry(path) {
+                Ok(Some(meta)) => Some(meta.is_dir()),
+                Ok(None) => Some(false),
+                Err(_) => None,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            None
         }
     }
 
@@ -993,11 +1184,13 @@ impl Locator<'_> {
         let moved = self
             .mapped(e)
             .or_else(|| recorded.and_then(|r| self.elsewhere(r, e.size)));
+        // Missing or moved is decided on the computer that owns the entry. A
+        // copy found here is only shown with it.
+        if self.other_owner(e) {
+            return (Class::OtherComputer, moved);
+        }
         if moved.is_some() {
             return (Class::Relocatable, moved);
-        }
-        if self.other_owner(e) {
-            return (Class::OtherComputer, None);
         }
         match exact {
             Some((Lookup::Absent, _)) => (Class::Missing, None),
@@ -1036,7 +1229,67 @@ impl Locator<'_> {
     }
 }
 
+/// Where a running check is, and its cancel request. Shared with the panel.
+#[derive(Debug, Default)]
+pub(crate) struct Progress {
+    stage: AtomicU8,
+    done: AtomicUsize,
+    total: AtomicUsize,
+    cancel: AtomicBool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Copying,
+    Checking,
+    Locating,
+}
+
+impl Progress {
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_stage(&self, stage: Stage) {
+        self.stage.store(stage as u8, Ordering::Relaxed);
+    }
+
+    /// The stage, and entries done of the total while locating files.
+    pub(crate) fn get(&self) -> (Stage, usize, usize) {
+        let stage = match self.stage.load(Ordering::Relaxed) {
+            0 => Stage::Copying,
+            1 => Stage::Checking,
+            _ => Stage::Locating,
+        };
+        (
+            stage,
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// Entries between two looks at the cancel request.
+const CANCEL_EVERY: usize = 256;
+
 pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> Audit {
+    classify_with(entries, cx, probe, &Progress::default()).unwrap_or_default()
+}
+
+/// [`classify`], reporting progress and returning `None` once cancelled.
+pub(crate) fn classify_with(
+    entries: Vec<Entry>,
+    cx: &Context,
+    probe: &dyn Probe,
+    progress: &Progress,
+) -> Option<Audit> {
+    progress.set_stage(Stage::Locating);
+    progress.total.store(entries.len(), Ordering::Relaxed);
+    progress.done.store(0, Ordering::Relaxed);
     let host = probe.host();
     let locator = Locator { cx, probe, host };
     let recorded: Vec<Option<RecordedPath>> = entries
@@ -1118,6 +1371,12 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
     let mut rows = Vec::with_capacity(entries.len());
     let mut unresolved: BTreeMap<String, (usize, RootState)> = BTreeMap::new();
     for (i, entry) in entries.iter().enumerate() {
+        if i % CANCEL_EVERY == 0 {
+            if progress.cancelled() {
+                return None;
+            }
+            progress.done.store(i, Ordering::Relaxed);
+        }
         let path = recorded[i].as_ref();
         let (class, found) = if let Some(form) = forms[i] {
             if twin[i].is_some() {
@@ -1138,9 +1397,23 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
             class,
             Class::Missing | Class::OtherComputer | Class::Unverified
         ) {
-            let state = path.map_or(RootState::Unknown, |p| p.root_state(host, probe));
-            unresolved.entry(root.clone()).or_insert((0, state)).0 += 1;
+            // Each root is looked at once, however many entries it holds.
+            unresolved
+                .entry(root.clone())
+                .or_insert_with(|| {
+                    let state = path.map_or(RootState::Unknown, |p| p.root_state(host, probe));
+                    (0, state)
+                })
+                .0 += 1;
         }
+        // A file found elsewhere may already be another entry's file.
+        let found_entry = found
+            .as_ref()
+            .filter(|_| class != Class::Present)
+            .and_then(|f| RecordedPath::parse(&f.path.to_string_lossy()))
+            .and_then(|p| locals.get(&p.key()))
+            .and_then(|list| list.iter().find(|&&j| j != i))
+            .map(|&j| entries[j].id.clone());
         let (online_only, size_unchecked) = found
             .as_ref()
             .map_or((false, false), |f| (f.online_only, f.size_unchecked));
@@ -1151,6 +1424,7 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
             found: found
                 .filter(|_| class != Class::Present)
                 .map(|f| f.path.display().to_string()),
+            found_entry,
             twin: twin[i].map(|t| entries[t].id.clone()),
             shared_path: shared[i],
             sampler_slot: cx.sampler_slots.contains(&entry.id),
@@ -1176,19 +1450,20 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
         })
         .collect();
     unresolved_roots.sort_by(|a, b| b.entries.cmp(&a.entries).then_with(|| a.root.cmp(&b.root)));
-    Audit {
+    progress.done.store(rows.len(), Ordering::Relaxed);
+    Some(Audit {
         counts,
         twins,
         shared_paths,
         unresolved_roots,
         rows,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Export
 
-const CSV_HEADER: [&str; 17] = [
+const CSV_HEADER: [&str; 18] = [
     "ID",
     "Class",
     "Title",
@@ -1196,6 +1471,7 @@ const CSV_HEADER: [&str; 17] = [
     "Path",
     "Original path",
     "Found at",
+    "Found file's entry",
     "Cloud form",
     "Twin entry",
     "Shared path",
@@ -1230,7 +1506,7 @@ pub(crate) fn to_csv<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
         } else {
             String::new()
         };
-        let fields: [&str; 17] = [
+        let fields: [&str; 18] = [
             e.id.as_str(),
             row.class.key(),
             &e.title,
@@ -1238,6 +1514,7 @@ pub(crate) fn to_csv<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
             &e.path,
             &e.original,
             row.found.as_deref().unwrap_or(""),
+            row.found_entry.as_deref().unwrap_or(""),
             row.cloud.map_or("", CloudForm::key),
             row.twin.as_deref().unwrap_or(""),
             yes(row.shared_path),
@@ -1297,29 +1574,39 @@ pub(crate) fn to_json<'a>(
     Ok(serde_json::to_string_pretty(&report)?)
 }
 
+fn database_name(name: &std::ffi::OsStr) -> bool {
+    let lower = name.to_string_lossy().to_lowercase();
+    lower.ends_with(".db")
+        || ["-wal", "-shm", "-journal"]
+            .iter()
+            .any(|s| lower.ends_with(s))
+}
+
 /// Write a report the user chose. Refuse the library's own folders and
 /// database names, so a mistyped name can never replace `master.db` or a
-/// sidecar. The file appears only when it is complete.
+/// sidecar. An existing target is judged by its resolved path too, so a link
+/// or a Windows short name (`MASTER~1.DB-`) cannot reach one. The file
+/// appears only when it is complete.
 pub(crate) fn write_report(path: &Path, bytes: &[u8], protected: &[&Path]) -> Result<()> {
     let name = path.file_name().context(text::REPORT_NAME)?;
-    let lower = name.to_string_lossy().to_lowercase();
-    ensure!(
-        !lower.ends_with(".db")
-            && !["-wal", "-shm", "-journal"]
-                .iter()
-                .any(|s| lower.ends_with(s)),
-        text::REPORT_DATABASE
-    );
+    ensure!(!database_name(name), text::REPORT_DATABASE);
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .context(text::REPORT_FOLDER)?
         .canonicalize()
         .context(text::REPORT_FOLDER)?;
-    for dir in protected {
-        if let Ok(dir) = dir.canonicalize() {
-            ensure!(!parent.starts_with(&dir), text::REPORT_LIBRARY);
-        }
+    let protected: Vec<PathBuf> = protected
+        .iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect();
+    let inside = |p: &Path| protected.iter().any(|dir| p.starts_with(dir));
+    ensure!(!inside(&parent), text::REPORT_LIBRARY);
+    if let Ok(real) = parent.join(name).canonicalize() {
+        ensure!(
+            !inside(&real) && !real.file_name().is_some_and(database_name),
+            text::REPORT_TARGET
+        );
     }
     let mut file = tempfile::NamedTempFile::new_in(&parent)?;
     file.write_all(bytes)?;

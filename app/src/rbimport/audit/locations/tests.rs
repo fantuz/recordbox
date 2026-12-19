@@ -1,15 +1,20 @@
 use super::*;
+use std::cell::Cell;
 
 /// A fixed file table. Windows-host paths compare without case and slash
-/// direction, as the Windows file system does. UNC paths are never checked,
-/// as on the real host.
+/// direction, as the Windows file system does. Paths the real probe refuses
+/// (UNC shares, letters that are not ready local drives) go through the same
+/// `after_refusal` and `drive_root` rules, so the table cannot answer
+/// differently from the host: a letter not in `drives` is unused.
 struct Fake {
     host: Host,
     files: HashMap<String, Lookup>,
     roots: HashMap<String, bool>,
+    drives: HashMap<char, DriveState>,
     volumes: Vec<PathBuf>,
     cloud: Vec<PathBuf>,
     mapped: HashMap<String, PathBuf>,
+    root_calls: Cell<usize>,
 }
 
 impl Fake {
@@ -18,9 +23,28 @@ impl Fake {
             host,
             files: HashMap::new(),
             roots: HashMap::new(),
+            drives: HashMap::new(),
             volumes: vec![],
             cloud: vec![],
             mapped: HashMap::new(),
+            root_calls: Cell::new(0),
+        }
+    }
+
+    fn drive(mut self, letter: char, state: DriveState) -> Self {
+        self.drives.insert(letter, state);
+        self
+    }
+
+    fn drive_of(&self, key: &str) -> Option<DriveState> {
+        match key.as_bytes() {
+            [d, b':', ..] => Some(
+                self.drives
+                    .get(&(d.to_ascii_uppercase() as char))
+                    .copied()
+                    .unwrap_or(DriveState::Unused),
+            ),
+            _ => None,
         }
     }
 
@@ -73,15 +97,24 @@ impl Probe for Fake {
         if let Some(found) = self.files.get(&key) {
             return *found;
         }
-        if key.starts_with("//") {
-            Lookup::Unchecked
-        } else {
-            Lookup::Absent
+        match self.host {
+            Host::Unix => Lookup::Absent,
+            // The real probe refuses shares and every letter that is not a
+            // ready local drive, then decides with `after_refusal`.
+            Host::Windows => match self.drive_of(&key) {
+                Some(DriveState::Local) => Lookup::Absent,
+                drive => after_refusal(drive, None),
+            },
         }
     }
 
     fn root(&self, path: &Path) -> Option<bool> {
-        self.roots.get(&self.norm(path)).copied()
+        self.root_calls.set(self.root_calls.get() + 1);
+        let key = self.norm(path);
+        match self.host {
+            Host::Windows => drive_root(self.drive_of(&key)),
+            Host::Unix => self.roots.get(&key).copied(),
+        }
     }
 
     fn volumes(&self) -> &[PathBuf] {
@@ -147,10 +180,8 @@ fn windows_library() -> (Vec<Entry>, Fake, HashSet<String>, Vec<Remap>) {
         .file(r"C:\Users\Me\Dropbox\Album folder\Track.flac", Some(30))
         .placeholder(r"C:\Music\placeholder.mp3")
         .file(r"C:\Music\Sampler\noise.wav", Some(5))
-        .root(r"C:\", true)
-        .root(r"E:\", true)
-        .root(r"D:\", false)
-        .root(r"F:\", false);
+        .drive('C', DriveState::Local)
+        .drive('E', DriveState::Local);
     probe.volumes = vec![PathBuf::from(r"C:\"), PathBuf::from(r"E:\")];
     probe.cloud = vec![PathBuf::from(r"C:\Users\Me\Dropbox")];
     let mut capture = entry("19", r"C:\Music\capture.rbsc");
@@ -242,6 +273,18 @@ fn recorded_windows_spellings_share_one_key_and_posix_keeps_case() {
     // A POSIX name may contain a backslash. It is not a separator there.
     assert_ne!(key(r"/Music/a\b.mp3"), key("/Music/a/b.mp3"));
     assert_eq!(key("D:"), key(r"d:\"));
+    // A simple per-character fold, as NTFS: ß and ẞ stay apart, final and
+    // medial sigma meet. NFC comes first, so the Kelvin sign is already K
+    // (a canonical equivalent) and groups with k, unlike on NTFS.
+    assert_ne!(key("C:/Straße.mp3"), key("C:/STRAẞE.mp3"));
+    assert_eq!(key("C:/\u{212A}ick.mp3"), key("C:/kick.mp3"));
+    assert_eq!(key("C:/ΟΔΟΣ.mp3"), key("C:/οδος.mp3"));
+    assert_eq!(key("C:/οδοσ.mp3"), key("C:/οδος.mp3"));
+    assert_eq!(key("C:/Été.mp3"), key("c:/été.MP3"));
+    // `//Users/…` is a POSIX path with a doubled slash, not a share.
+    assert_eq!(key("//Users/dj/a.mp3"), key("/Users/dj/a.mp3"));
+    assert_eq!(key("//Volumes/USB/a.mp3"), key("/Volumes/USB/a.mp3"));
+    assert_ne!(key("//NAS/Users/a.mp3"), key("/NAS/Users/a.mp3"));
     for refused in [
         "",
         "Music/a.mp3",
@@ -267,6 +310,10 @@ fn root_labels_name_the_drive_share_volume_or_account_folder() {
     assert_eq!(label("/Users/dj/Music/a.mp3"), "/Users/dj");
     assert_eq!(label("/home/dj/a.mp3"), "/home/dj");
     assert_eq!(label("/srv/music/a.mp3"), "/srv");
+    assert_eq!(label("/media/dj/USB/Music/a.mp3"), "/media/dj/USB");
+    assert_eq!(label("/run/media/dj/USB/a.mp3"), "/run/media/dj/USB");
+    assert_eq!(label("/mnt/disk/a.mp3"), "/mnt/disk");
+    assert_eq!(label("//Users/dj/Music/a.mp3"), "/Users/dj");
 }
 
 #[test]
@@ -286,12 +333,20 @@ fn remaps_accept_drive_share_and_folder_roots_but_not_the_whole_file_system() ->
             "{refused}"
         );
     }
+    // Parsing never touches the file system; the worker verifies the folder.
     let temp = tempfile::tempdir()?;
     let dir = temp.path().canonicalize()?;
-    assert_eq!(Remap::new("D:", dir.clone())?.local, dir);
-    assert!(Remap::new("D:", dir.join("absent")).is_err());
+    let ok = Remap::parse("D:", dir.clone())?;
+    assert_eq!(ok.local, dir);
+    ok.verify()?;
+    let absent = Remap::parse("D:", dir.join("absent"))?;
+    let error = absent.verify().unwrap_err().to_string();
+    assert!(
+        error.contains(text::REMAP_UNAVAILABLE) && error.contains("D:"),
+        "{error}"
+    );
     std::fs::write(dir.join("file"), b"x")?;
-    assert!(Remap::new("D:", dir.join("file")).is_err());
+    assert!(Remap::parse("D:", dir.join("file"))?.verify().is_err());
     Ok(())
 }
 
@@ -453,7 +508,8 @@ fn a_mac_finds_moved_volumes_and_windows_drives_and_keeps_posix_case() {
         .file("/Volumes/USB/Music/y.mp3", Some(4))
         .file("/Users/dj/Music/Café.mp3", Some(1))
         .root("/Volumes/OldDisk", false)
-        .root("/Volumes/USB", true);
+        .root("/Volumes/USB", true)
+        .root("/Users/dj", true);
     probe.volumes = vec![PathBuf::from("/Volumes/USB")];
     let entries = vec![
         sized(entry("1", "/Volumes/OldDisk/Music/x.mp3"), 9),
@@ -574,10 +630,10 @@ fn csv_and_json_exports_hold_every_row_and_quote_names() -> Result<()> {
     let mut lines = csv.trim_start_matches('\u{feff}').split("\r\n");
     assert_eq!(lines.next(), Some(CSV_HEADER.join(",").as_str()));
     assert!(csv.contains(
-        "1,present,\"Hello, \"\"World\"\"\nPart 2\",Artist,C:/Music/a.mp3,,,,11,yes,no,no,no,100,1,100,C:\r\n"
+        "1,present,\"Hello, \"\"World\"\"\nPart 2\",Artist,C:/Music/a.mp3,,,,,11,yes,no,no,no,100,1,100,C:\r\n"
     ));
     assert!(csv.contains(
-        "4,relocatable,Title 4,Artist,D:\\Sets\\b.mp3,,E:\\Sets\\b.mp3,,,no,no,no,no,200,1,100,D:\r\n"
+        "4,relocatable,Title 4,Artist,D:\\Sets\\b.mp3,,E:\\Sets\\b.mp3,,,,no,no,no,no,200,1,100,D:\r\n"
     ));
     assert_eq!(csv.matches("\r\n").count(), 22);
 
@@ -725,5 +781,265 @@ fn entries_are_read_from_optional_columns_and_tombstones_are_left_out() -> Resul
         read_sampler_slots(&c),
         HashSet::from(["7".to_string(), "9".to_string()])
     );
+    Ok(())
+}
+
+fn own(sampler: &HashSet<String>) -> Context<'_> {
+    Context {
+        dbid: Some("100"),
+        device: Some("1"),
+        sampler_slots: sampler,
+        remaps: &[],
+    }
+}
+
+#[test]
+fn refused_paths_on_unused_or_empty_letters_are_absent_and_their_roots_not_connected() {
+    // The rules the real probe applies after `plain_entry` refuses a path.
+    assert_eq!(
+        after_refusal(Some(DriveState::Unused), None),
+        Lookup::Absent
+    );
+    assert_eq!(
+        after_refusal(Some(DriveState::NoMedia), None),
+        Lookup::Absent
+    );
+    assert_eq!(
+        after_refusal(Some(DriveState::Other), None),
+        Lookup::Unchecked
+    );
+    assert_eq!(
+        after_refusal(Some(DriveState::Local), None),
+        Lookup::Unchecked
+    );
+    assert_eq!(after_refusal(None, None), Lookup::Unchecked);
+    assert_eq!(
+        after_refusal(None, Some(9)),
+        Lookup::File {
+            len: Some(9),
+            online_only: true
+        }
+    );
+    assert_eq!(drive_root(Some(DriveState::Local)), Some(true));
+    assert_eq!(drive_root(Some(DriveState::NoMedia)), Some(false));
+    assert_eq!(drive_root(Some(DriveState::Unused)), Some(false));
+    assert_eq!(drive_root(Some(DriveState::Other)), None);
+    assert_eq!(drive_root(None), None);
+
+    // #200: a disk that was D: is gone; G: is an empty card-reader slot;
+    // Z: is a network drive, which is never checked.
+    let probe = Fake::new(Host::Windows)
+        .drive('C', DriveState::Local)
+        .drive('G', DriveState::NoMedia)
+        .drive('Z', DriveState::Other);
+    let sampler = HashSet::new();
+    let audit = classify(
+        vec![
+            entry("1", r"D:\Sets\gone.mp3"),
+            entry("2", r"G:\Card\take.wav"),
+            entry("3", r"Z:\Share\song.mp3"),
+            entry("4", "d:/Sets/other.mp3"),
+        ],
+        &own(&sampler),
+        &probe,
+    );
+    assert_eq!(row(&audit, "1").class, Class::Missing);
+    assert_eq!(row(&audit, "2").class, Class::Missing);
+    assert_eq!(row(&audit, "3").class, Class::Unverified);
+    let roots: HashMap<_, _> = audit
+        .unresolved_roots
+        .iter()
+        .map(|r| (r.root.as_str(), (r.entries, r.state)))
+        .collect();
+    assert_eq!(roots["D:"], (2, RootState::NotConnected));
+    assert_eq!(roots["G:"], (1, RootState::NotConnected));
+    assert_eq!(roots["Z:"], (1, RootState::Unknown));
+}
+
+#[test]
+fn another_computers_entry_is_never_relocatable_only_flagged() {
+    let probe = Fake::new(Host::Windows)
+        .drive('C', DriveState::Local)
+        .drive('E', DriveState::Local)
+        .file(r"E:\Sets\b.mp3", Some(200))
+        .file(r"C:\Mirror\Old\c.mp3", Some(0));
+    let mut probe = probe;
+    probe.volumes = vec![PathBuf::from(r"C:\"), PathBuf::from(r"E:\")];
+    let mut theirs = sized(entry("1", r"D:\Sets\b.mp3"), 200);
+    theirs.device = "2".into();
+    let mut database = entry("2", r"F:\Old\c.mp3");
+    database.database = "200".into();
+    let mine = sized(entry("3", r"D:\Sets\b.mp3"), 200);
+    let sampler = HashSet::new();
+    let remaps = [Remap::parse("F:", PathBuf::from(r"C:\Mirror")).unwrap()];
+    let cx = Context {
+        remaps: &remaps,
+        ..own(&sampler)
+    };
+    let audit = classify(vec![theirs, database, mine], &cx, &probe);
+    for id in ["1", "2"] {
+        let r = row(&audit, id);
+        assert_eq!(r.class, Class::OtherComputer, "entry {id}");
+        assert!(r.found.is_some(), "entry {id}");
+        assert!(r.flags().contains(&text::FLAG_COPY_HERE), "entry {id}");
+    }
+    assert_eq!(row(&audit, "3").class, Class::Relocatable);
+    assert!(!row(&audit, "3").flags().contains(&text::FLAG_COPY_HERE));
+    assert_eq!(audit.count(Class::Relocatable), 1);
+}
+
+#[test]
+fn a_file_found_elsewhere_that_is_already_another_entry_is_flagged() {
+    let mut probe = Fake::new(Host::Windows)
+        .drive('E', DriveState::Local)
+        .file(r"E:\Sets\b.mp3", Some(200));
+    probe.volumes = vec![PathBuf::from(r"E:\")];
+    let sampler = HashSet::new();
+    let audit = classify(
+        vec![
+            sized(entry("1", r"D:\Sets\b.mp3"), 200),
+            sized(entry("2", "e:/sets/B.mp3"), 200),
+        ],
+        &own(&sampler),
+        &probe,
+    );
+    let moved = row(&audit, "1");
+    assert_eq!(moved.class, Class::Relocatable);
+    assert_eq!(moved.found_entry.as_deref(), Some("2"));
+    assert!(moved.flags().contains(&text::FLAG_FOUND_TAKEN));
+    let present = row(&audit, "2");
+    assert_eq!(present.class, Class::Present);
+    assert_eq!(present.found_entry, None);
+    assert!(to_csv(&audit.rows).contains(r"D:\Sets\b.mp3,,E:\Sets\b.mp3,2,"));
+}
+
+#[test]
+fn posix_roots_are_checked_like_drives() {
+    let probe = Fake::new(Host::Unix)
+        .root("/media/dj/USB", false)
+        .root("/Users/dj", false)
+        .root("/srv", true);
+    let sampler = HashSet::new();
+    let audit = classify(
+        vec![
+            entry("1", "/media/dj/USB/Music/a.mp3"),
+            entry("2", "/Users/dj/Music/b.mp3"),
+            entry("3", "//Users/dj/Music/c.mp3"),
+            entry("4", "/srv/music/d.mp3"),
+            entry("5", "/home/dj/e.mp3"),
+        ],
+        &own(&sampler),
+        &probe,
+    );
+    let roots: HashMap<_, _> = audit
+        .unresolved_roots
+        .iter()
+        .map(|r| (r.root.as_str(), (r.entries, r.state)))
+        .collect();
+    assert_eq!(roots["/media/dj/USB"], (1, RootState::NotConnected));
+    assert_eq!(roots["/Users/dj"], (2, RootState::Missing));
+    assert_eq!(roots["/srv"], (1, RootState::Available));
+    assert_eq!(roots["/home/dj"], (1, RootState::Unknown));
+    assert_eq!(row(&audit, "3").class, Class::Missing);
+}
+
+#[test]
+fn each_recorded_root_is_looked_at_once() {
+    let probe = Fake::new(Host::Windows).drive('C', DriveState::Local);
+    let sampler = HashSet::new();
+    let entries = (0..8)
+        .map(|i| {
+            let drive = if i < 5 { 'D' } else { 'E' };
+            entry(&i.to_string(), &format!(r"{drive}:\Sets\{i}.mp3"))
+        })
+        .collect();
+    let audit = classify(entries, &own(&sampler), &probe);
+    assert_eq!(audit.count(Class::Missing), 8);
+    assert_eq!(probe.root_calls.get(), 2);
+}
+
+#[test]
+fn a_cancelled_audit_stops_and_progress_counts_entries() {
+    let probe = Fake::new(Host::Unix);
+    let sampler = HashSet::new();
+    let entries: Vec<_> = (0..600)
+        .map(|i| entry(&i.to_string(), &format!("/Music/{i}.mp3")))
+        .collect();
+    let progress = Progress::default();
+    let audit = classify_with(entries.clone(), &own(&sampler), &probe, &progress);
+    assert_eq!(audit.map(|a| a.rows.len()), Some(600));
+    assert_eq!(progress.get(), (Stage::Locating, 600, 600));
+    let cancelled = Progress::default();
+    cancelled.cancel();
+    assert!(classify_with(entries, &own(&sampler), &probe, &cancelled).is_none());
+}
+
+#[test]
+fn the_host_probe_checks_each_folder_once_and_keeps_its_verdict() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().canonicalize()?;
+    std::fs::create_dir(dir.join("music"))?;
+    std::fs::write(dir.join("music").join("a.wav"), b"aa")?;
+    let probe = HostProbe::new(None);
+    assert_eq!(
+        probe.file(&dir.join("music").join("a.wav")),
+        Lookup::File {
+            len: Some(2),
+            online_only: false
+        }
+    );
+    assert_eq!(probe.file(&dir.join("music").join("b.wav")), Lookup::Absent);
+    assert_eq!(probe.file(&dir.join("gone").join("a.wav")), Lookup::Absent);
+    assert_eq!(probe.folders.borrow().len(), 2, "one verdict per folder");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("music"), dir.join("linked"))?;
+        assert_eq!(
+            probe.file(&dir.join("linked").join("a.wav")),
+            Lookup::Unchecked
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mount_point_counts_as_connected_only_with_a_file_system_on_it() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().canonicalize()?;
+    assert_eq!(mounted(Path::new("/proc")), Some(true));
+    assert_eq!(mounted(&dir), Some(false), "an empty folder is not a mount");
+    assert_eq!(mounted(&dir.join("absent")), Some(false));
+    assert!(mount_point(Path::new("/media/dj/USB")));
+    assert!(mount_point(Path::new("/run/media/dj/USB")));
+    assert!(mount_point(Path::new("/mnt/disk")));
+    assert!(!mount_point(Path::new("/media/dj")));
+    assert!(!mount_point(Path::new("/Users/dj")));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_name_that_resolves_to_a_database_or_the_library_is_refused() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().canonicalize()?;
+    let library = dir.join("rekordbox");
+    let out = dir.join("out");
+    std::fs::create_dir(&library)?;
+    std::fs::create_dir(&out)?;
+    let wal = dir.join("elsewhere").join("master.db-wal");
+    std::fs::create_dir(wal.parent().unwrap())?;
+    std::fs::write(&wal, b"wal")?;
+    std::fs::write(library.join("notes.txt"), b"keep")?;
+    // A link stands in for a Windows short name such as MASTER~1.DB-.
+    std::os::unix::fs::symlink(&wal, out.join("report.csv"))?;
+    std::os::unix::fs::symlink(library.join("notes.txt"), out.join("notes.csv"))?;
+    let protected = [library.as_path()];
+    for name in ["report.csv", "notes.csv"] {
+        let error = write_report(&out.join(name), b"x", &protected).unwrap_err();
+        assert!(error.to_string().contains(text::REPORT_TARGET), "{error}");
+    }
+    assert_eq!(std::fs::read(&wal)?, b"wal");
+    assert_eq!(std::fs::read(library.join("notes.txt"))?, b"keep");
     Ok(())
 }

@@ -214,14 +214,16 @@ pub(super) fn owners(
 
 /// The library health panel's check (#201): a private snapshot of the
 /// library in `dir`, its analysis folder `share`, the import's music folder
-/// `mapping` and the panel's folders to look under. See [`health`].
+/// `mapping` and the panel's folders to look under. `progress` reports where
+/// it is and carries the cancel request. See [`health`].
 pub(crate) fn inspect(
     dir: &Path,
     share: &Path,
     mapping: Option<&MediaMapping>,
     remaps: &[locations::Remap],
+    progress: &locations::Progress,
 ) -> Result<health::Report> {
-    health::inspect(dir, share, mapping, remaps)
+    health::inspect(dir, share, mapping, remaps, progress)
 }
 
 #[cfg(test)]

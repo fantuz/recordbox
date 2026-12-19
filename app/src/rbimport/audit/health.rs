@@ -15,22 +15,21 @@
 //! (rows not yet uploaded) to [`SyncFacts`] by calling `writeback::preflight`,
 //! rather than counting `usn` here a second time.
 use super::{
-    locations::{self, Audit, Remap},
+    locations::{self, Audit, Progress, Remap, Stage},
     Evidence,
 };
 use crate::rbimport::media::MediaMapping;
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context as _, Result};
 use rusqlite::{types::Value, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Recordbox's interface is in English. The panel's user-facing words live
 /// here so a later translation has one place to start.
 pub(crate) mod text {
     pub const BUTTON: &str = "Check library health and file locations";
     pub const BUTTON_HOVER: &str = "Read a private snapshot and file metadata. Nothing is imported, relocated, optimized or written.";
-    pub const WORKING: &str = "Checking the snapshot and file locations…";
     pub const FAILED: &str = "Library check failed.";
     pub const STOPPED: &str = "Library check stopped early.";
     pub const NOT_STARTED: &str = "Could not start library check.";
@@ -38,8 +37,14 @@ pub(crate) mod text {
 
     pub const DATABASE: &str = "Database file";
     pub const SNAPSHOT: &str = "Read from a private snapshot. The integrity check passed.";
-    pub const ENCRYPTED_AS_REKORDBOX: &str = "SQLCipher settings are the ones rekordbox uses";
-    pub const ENCRYPTED_OTHER: &str = "SQLCipher settings differ from the ones rekordbox uses";
+    pub const ENCRYPTED: &str = "Decrypted with rekordbox's SQLCipher 4 settings (a file with other settings would not open)";
+    pub const INTEGRITY: &str = "integrity_check on the copy";
+    pub const QUICK_CHECK_WARM: &str = "quick_check, run after it with the pages cached";
+    pub const COPYING: &str = "Copying the library and its write-ahead log…";
+    pub const CHECKING: &str = "Checking the copy's integrity…";
+    pub const LOCATING: &str = "Checking file locations…";
+    pub const CANCEL: &str = "Cancel";
+    pub const CANCELLING: &str = "Stopping the check…";
     pub const UNENCRYPTED: &str =
         "Unencrypted SQLite file. rekordbox's own master.db is encrypted.";
     pub const VACUUM: &str = "A VACUUM would reclaim the free pages. It makes the file smaller and does not change how rekordbox plans its queries.";
@@ -63,7 +68,7 @@ pub(crate) mod text {
     pub const NOT_READ: &str = "entries rekordbox never read (file type 0, no length). The file may be empty, cut short or not audio.";
 
     pub const LOCATIONS: &str = "File locations";
-    pub const LOCATIONS_NOTE: &str = "File metadata only. Nothing is moved, relocated, downloaded or removed, and rekordbox's cloud entries are left as they are. A matching size cannot prove that two files hold the same audio.";
+    pub const LOCATIONS_NOTE: &str = "File metadata only. Nothing is moved, relocated, downloaded or removed, and rekordbox's cloud entries are left as they are. A move suggestion rests on the relative path and the recorded size only: it is advice, not proof that two files hold the same audio.";
     pub const FILTER_HINT: &str = "Filter by title, artist, path or flag";
     pub const ALL: &str = "All";
     pub const EXPORT_TITLE: &str = "Save the location report";
@@ -123,9 +128,6 @@ pub(crate) mod text {
     pub const DATABASE_ID: &str = "database";
 }
 
-/// The SQLCipher 4 settings rekordbox 6 and 7 use for `master.db`.
-const REKORDBOX_CIPHER: [&str; 4] = ["4096", "PBKDF2_HMAC_SHA512", "256000", "HMAC_SHA512"];
-
 /// Indexes that `rekordbox-db-helper optimize --profile targeted` describes.
 const TARGETED_INDEXES: [&str; 5] = [
     "content_cue_rb_local_deleted",
@@ -135,21 +137,15 @@ const TARGETED_INDEXES: [&str; 5] = [
     "djmd_content_rb_local_deleted",
 ];
 
+/// The SQLCipher settings the copy was opened with. They are the
+/// connection's settings: a file written with other settings would not have
+/// opened, so they also describe the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Cipher {
     pub page_size: String,
     pub kdf: String,
     pub kdf_iter: String,
     pub hmac: String,
-}
-
-impl Cipher {
-    pub(crate) fn as_rekordbox(&self) -> bool {
-        [&self.page_size, &self.kdf, &self.kdf_iter, &self.hmac]
-            .into_iter()
-            .zip(REKORDBOX_CIPHER)
-            .all(|(have, want)| have.trim().eq_ignore_ascii_case(want))
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -175,8 +171,11 @@ pub(crate) struct Database {
     pub pages: u64,
     pub free_pages: u64,
     pub cipher: Option<Cipher>,
+    /// The full `integrity_check`, run first on the cold copy.
+    pub integrity_time: Duration,
     pub quick_check: String,
-    pub quick_check_ms: u128,
+    /// Run after the integrity check, so its pages are cached.
+    pub quick_check_time: Duration,
     pub statistics: Statistics,
 }
 
@@ -335,7 +334,7 @@ fn statistics(c: &Connection) -> Result<Statistics> {
 fn database(c: &Connection, encrypted: bool) -> Result<Database> {
     let start = Instant::now();
     let quick_check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    let quick_check_ms = start.elapsed().as_millis();
+    let quick_check_time = start.elapsed();
     let page_size = page_counter(c, "PRAGMA page_size")?;
     ensure!(page_size > 0, "Invalid snapshot page size.");
     let setting = |sql: &str| {
@@ -357,7 +356,7 @@ fn database(c: &Connection, encrypted: bool) -> Result<Database> {
         free_pages: page_counter(c, "PRAGMA freelist_count")?,
         cipher,
         quick_check,
-        quick_check_ms,
+        quick_check_time,
         statistics: statistics(c)?,
         ..Database::default()
     })
@@ -456,9 +455,12 @@ fn analysis_rows(c: &Connection) -> Result<Vec<(String, String, i64)>> {
 /// The importer's analysis check: the recorded analysis file must be a local
 /// file in this library's analysis folder. Sampler captures (`FileType` 64)
 /// are never analysed, so they are left out of the first count.
-fn analysis(rows: &[(String, String, i64)], share: &Path) -> Analysis {
+fn analysis(rows: &[(String, String, i64)], share: &Path, progress: &Progress) -> Option<Analysis> {
     let mut out = Analysis::default();
-    for (path, file_type, length) in rows {
+    for (i, (path, file_type, length)) in rows.iter().enumerate() {
+        if i % 256 == 0 && progress.cancelled() {
+            return None;
+        }
         let capture = file_type == "64";
         if path.trim().is_empty() {
             if !capture {
@@ -471,32 +473,48 @@ fn analysis(rows: &[(String, String, i64)], share: &Path) -> Analysis {
             out.not_read += 1;
         }
     }
-    out
+    Some(out)
 }
 
 /// Check the library in `dir`, whose analysis folder is `share`. `mapping`
 /// is the import's music folder mapping; `remaps` are the panel's folders.
-/// Runs on a worker: it copies the library and reads file metadata.
+/// Runs on a worker: it copies the library and reads file metadata. A cancel
+/// request is honoured between steps; the copy and its integrity check run
+/// to their end first.
 pub(super) fn inspect(
     dir: &Path,
     share: &Path,
     mapping: Option<&MediaMapping>,
     remaps: &[Remap],
+    progress: &Progress,
 ) -> Result<Report> {
+    let stop = || -> Result<()> {
+        ensure!(!progress.cancelled(), locations::text::CANCELLED);
+        Ok(())
+    };
     ensure!(
         !crate::rbimport::writeback::pending(dir)?,
         text::RECOVER_FIRST
     );
+    for remap in remaps {
+        remap.verify()?;
+    }
+    progress.set_stage(Stage::Copying);
     let root = tempfile::tempdir()?;
     let snapshot = crate::rbimport::snapshot(dir, root.path())?;
+    stop()?;
+    progress.set_stage(Stage::Checking);
     let file = snapshot.path().join("master.db");
     let file_bytes = file.metadata()?.len();
     let wal_bytes = std::fs::metadata(snapshot.path().join("master.db-wal")).map_or(0, |m| m.len());
     let encrypted = crate::rbimport::snapshot_cipher_salt(&file)?.is_some();
-    let c = crate::rbimport::open_checked_snapshot(&file, encrypted, false, None)?;
+    let mut timings = crate::db::desktop_timings::SnapshotTimings::default();
+    let c = crate::rbimport::open_checked_snapshot(&file, encrypted, false, Some(&mut timings))?;
+    stop()?;
     let database = Database {
         file_bytes,
         wal_bytes,
+        integrity_time: timings.integrity,
         ..database(&c, encrypted)?
     };
     let sync = sync(&c, Evidence::read(&c))?;
@@ -507,7 +525,7 @@ pub(super) fn inspect(
     // The copy is removed before any audio or analysis file is looked at.
     snapshot.close()?;
     drop(root);
-    let analysis = analysis(&analysis_rows, share);
+    let analysis = analysis(&analysis_rows, share, progress).context(locations::text::CANCELLED)?;
     let probe = locations::HostProbe::new(mapping.cloned());
     let cx = locations::Context {
         dbid: sync.evidence.dbid.as_deref(),
@@ -515,7 +533,8 @@ pub(super) fn inspect(
         sampler_slots: &sampler_slots,
         remaps,
     };
-    let locations = locations::classify(entries, &cx, &probe);
+    let locations = locations::classify_with(entries, &cx, &probe, progress)
+        .context(locations::text::CANCELLED)?;
     Ok(Report {
         database,
         sync,

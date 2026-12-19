@@ -72,10 +72,17 @@ fn library(encrypted: bool) -> Result<Fixture> {
          INSERT INTO djmdDevice VALUES (1, 'Studio', 0), (2, 'Laptop', NULL), (3, 'Gone', 1);
          CREATE TABLE djmdSongSampler(ContentID, rb_local_deleted);
          INSERT INTO djmdSongSampler VALUES (1, 0);
-         CREATE TABLE agentRegistry(registry_id, int_1, date_1);
-         INSERT INTO agentRegistry VALUES ('lastSyncTime', NULL, '2026-12-13 10:00:00'),
-            ('lastUpdateCount', 500, NULL), ('localUpdateCount', 900, NULL),
-            ('agentCredentials', 7, 'secret-never-read');
+         CREATE TABLE agentRegistry(registry_id VARCHAR(255) PRIMARY KEY, id_1 VARCHAR(255),
+            id_2 VARCHAR(255), int_1 INTEGER, int_2 INTEGER, str_1 VARCHAR(255),
+            str_2 VARCHAR(255), date_1 DATETIME, date_2 DATETIME, text_1 TEXT, text_2 TEXT,
+            created_at DATETIME, updated_at DATETIME);
+         INSERT INTO agentRegistry VALUES ('agentCredentials', 'secret-never-read',
+            'secret-never-read', 7, 8, 'secret-never-read', 'secret-never-read',
+            'secret-never-read', 'secret-never-read', 'secret-never-read', 'secret-never-read',
+            'secret-never-read', 'secret-never-read');
+         INSERT INTO agentRegistry(registry_id, int_1, date_1) VALUES
+            ('lastSyncTime', NULL, '2026-12-13 10:00:00'),
+            ('lastUpdateCount', 500, NULL), ('localUpdateCount', 900, NULL);
          WITH RECURSIVE n(i) AS (VALUES(1000) UNION ALL SELECT i+1 FROM n WHERE i < 1119)
          INSERT INTO djmdContent(ID, FolderPath, rb_local_deleted) SELECT i, '/removed/' || i, 1 FROM n;
          PRAGMA wal_checkpoint(TRUNCATE);",
@@ -113,8 +120,8 @@ fn a_wal_library_reports_health_and_locations_without_changing_a_byte() -> Resul
         let fx = library(encrypted)?;
         let before = fx.files();
         assert!(!before[1].is_empty(), "rows wait in the WAL");
-        let remaps = [Remap::new("/old", fx.mirror.clone())?];
-        let report = inspect(&fx.source, &fx.share, None, &remaps)?;
+        let remaps = [Remap::parse("/old", fx.mirror.clone())?];
+        let report = inspect(&fx.source, &fx.share, None, &remaps, &Progress::default())?;
         assert_eq!(fx.files(), before, "the source library is never written");
 
         let db = &report.database;
@@ -122,12 +129,26 @@ fn a_wal_library_reports_health_and_locations_without_changing_a_byte() -> Resul
         assert_eq!(db.file_bytes, before[0].len() as u64);
         assert_eq!(db.wal_bytes, before[1].len() as u64);
         assert_eq!(db.quick_check, "ok");
+        assert!(
+            db.integrity_time > Duration::ZERO,
+            "the cold check is timed"
+        );
         assert!(db.page_size >= 512 && db.pages > 0);
         assert_eq!(db.reclaimable(), db.free_pages * db.page_size);
         match &db.cipher {
             Some(cipher) => {
                 assert!(encrypted);
-                assert!(cipher.as_rekordbox(), "{cipher:?}");
+                // SQLCipher 4's settings, which rekordbox 6 and 7 use.
+                let settings = [
+                    &cipher.page_size,
+                    &cipher.kdf,
+                    &cipher.kdf_iter,
+                    &cipher.hmac,
+                ];
+                assert_eq!(
+                    settings.map(|s| s.trim().to_ascii_uppercase()),
+                    ["4096", "PBKDF2_HMAC_SHA512", "256000", "HMAC_SHA512"]
+                );
             }
             None => assert!(!encrypted),
         }
@@ -271,14 +292,31 @@ fn page_counters_accept_sqlite_integers_and_sqlcipher_text() -> Result<()> {
 }
 
 #[test]
-fn rekordbox_cipher_settings_are_recognised_and_others_are_not() {
-    let mut cipher = Cipher {
-        page_size: "4096".into(),
-        kdf: "PBKDF2_HMAC_SHA512".into(),
-        kdf_iter: "256000".into(),
-        hmac: "HMAC_SHA512".into(),
-    };
-    assert!(cipher.as_rekordbox());
-    cipher.kdf_iter = "64000".into();
-    assert!(!cipher.as_rekordbox());
+fn a_folder_to_look_under_that_is_gone_stops_the_check_with_its_name() -> Result<()> {
+    let fx = library(true)?;
+    let before = fx.files();
+    let remaps = [Remap::parse("/old", fx.mirror.join("unplugged"))?];
+    let error = inspect(&fx.source, &fx.share, None, &remaps, &Progress::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(locations::text::REMAP_UNAVAILABLE) && error.contains("/old"),
+        "{error}"
+    );
+    assert_eq!(fx.files(), before);
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_check_ends_without_a_report_and_leaves_the_library_alone() -> Result<()> {
+    let fx = library(true)?;
+    let before = fx.files();
+    let progress = Progress::default();
+    progress.cancel();
+    let error = inspect(&fx.source, &fx.share, None, &[], &progress)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(locations::text::CANCELLED), "{error}");
+    assert_eq!(fx.files(), before);
+    Ok(())
 }

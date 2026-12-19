@@ -359,17 +359,14 @@ fn local_roots(
 
 /// Local drive roots (Windows) or mounted local volumes (`/Volumes` on macOS,
 /// `/media/$USER` and `/run/media/$USER` on Linux), for the location audit.
-/// Network drives and shares are left out. Lists at most a few dozen roots.
+/// Network drives, shares and empty card-reader slots are left out. Lists at
+/// most a few dozen roots.
 pub(crate) fn local_volumes() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
-        // SAFETY: GetLogicalDrives takes no arguments and returns a bit mask.
-        let mask = unsafe { GetLogicalDrives() };
-        (0..26u8)
-            .filter(|n| mask & (1u32 << n) != 0)
-            .map(|n| PathBuf::from(format!("{}:\\", (b'A' + n) as char)))
-            .filter(|root| local_drive(root))
+        (b'A'..=b'Z')
+            .map(|letter| PathBuf::from(format!("{}:\\", letter as char)))
+            .filter(|root| drive_state(root) == Some(DriveState::Local))
             .collect()
     }
     #[cfg(not(windows))]
@@ -396,26 +393,52 @@ pub(crate) fn local_volumes() -> Vec<PathBuf> {
     }
 }
 
-/// Whether the drive letter of a root such as `D:\` is in use on this
-/// computer. `None` for other paths and on other systems.
-pub(crate) fn drive_letter_in_use(path: &Path) -> Option<bool> {
+/// What a Windows drive letter is on this computer, for the location audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DriveState {
+    /// No drive uses the letter, such as a disk that was `D:` and is gone.
+    Unused,
+    /// A removable drive without media, such as an empty card-reader slot.
+    NoMedia,
+    /// A fixed or removable local drive that is ready.
+    Local,
+    /// A network, optical or unknown drive, which the audit does not check.
+    Other,
+}
+
+/// The state of the drive letter of `path`. `None` for a path without a drive
+/// letter and on other systems.
+pub(crate) fn drive_state(path: &Path) -> Option<DriveState> {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+        use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
         let Some(Component::Prefix(prefix)) = path.components().next() else {
             return None;
         };
         let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
             return None;
         };
-        let index = letter
-            .to_ascii_uppercase()
-            .checked_sub(b'A')
-            .filter(|n| *n < 26)?;
+        let letter = letter.to_ascii_uppercase();
+        let index = letter.checked_sub(b'A').filter(|n| *n < 26)?;
         // SAFETY: GetLogicalDrives takes no arguments and returns a bit mask.
-        let mask = unsafe { GetLogicalDrives() };
-        Some(mask & (1u32 << index) != 0)
+        if unsafe { GetLogicalDrives() } & (1u32 << index) == 0 {
+            return Some(DriveState::Unused);
+        }
+        let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        // SAFETY: `root` is a NUL-terminated wide string that outlives the call.
+        Some(match unsafe { GetDriveTypeW(root.as_ptr()) } {
+            // DRIVE_NO_ROOT_DIR
+            1 => DriveState::Unused,
+            // DRIVE_REMOVABLE and DRIVE_FIXED. Only these are read, and an
+            // empty slot answers ERROR_NOT_READY at once.
+            2 | 3 => match fs::metadata(format!("{}:\\", letter as char)) {
+                Ok(_) => DriveState::Local,
+                Err(error) if error.raw_os_error() == Some(21) => DriveState::NoMedia,
+                Err(_) => DriveState::Other,
+            },
+            _ => DriveState::Other,
+        })
     }
     #[cfg(not(windows))]
     {
