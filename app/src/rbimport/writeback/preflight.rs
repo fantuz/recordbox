@@ -72,7 +72,10 @@ impl SyncState {
         let mut recorded = evidence.last_sync.is_some() || evidence.received.is_some();
         if !recorded {
             for table in tables_with(c, "usn")? {
-                let sql = format!("SELECT EXISTS(SELECT 1 FROM {} WHERE usn IS NOT NULL)", quoted(&table));
+                let sql = format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE usn IS NOT NULL)",
+                    quoted(&table)
+                );
                 if c.query_row(&sql, [], |r| r.get::<_, bool>(0))? {
                     recorded = true;
                     break;
@@ -82,7 +85,10 @@ impl SyncState {
         if !recorded {
             recorded = cloud_entries(c)?;
         }
-        Ok(Self { recorded, last_sync: evidence.last_sync.clone() })
+        Ok(Self {
+            recorded,
+            last_sync: evidence.last_sync.clone(),
+        })
     }
 
     /// A local change made after the last completed sync has not been uploaded,
@@ -92,8 +98,12 @@ impl SyncState {
         if !self.recorded {
             return false;
         }
-        let parse = |s: &str| chrono::DateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S%.f %:z").ok();
-        match (self.last_sync.as_deref().and_then(parse), updated_at.and_then(parse)) {
+        let parse =
+            |s: &str| chrono::DateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S%.f %:z").ok();
+        match (
+            self.last_sync.as_deref().and_then(parse),
+            updated_at.and_then(parse),
+        ) {
             (Some(last), Some(row)) => row > last,
             _ => true,
         }
@@ -110,9 +120,16 @@ fn cloud_entries(c: &Connection) -> Result<bool> {
             terms.push(format!("coalesce(CAST({col} AS TEXT),'') NOT IN ('','0')"));
         }
     }
-    let active = if has("rb_local_deleted") { "coalesce(rb_local_deleted,0)=0 AND " } else { "" };
+    let active = if has("rb_local_deleted") {
+        "coalesce(rb_local_deleted,0)=0 AND "
+    } else {
+        ""
+    };
     drop(probe);
-    let sql = format!("SELECT EXISTS(SELECT 1 FROM djmdContent WHERE {active}({}))", terms.join(" OR "));
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE {active}({}))",
+        terms.join(" OR ")
+    );
     Ok(c.query_row(&sql, [], |r| r.get(0))?)
 }
 
@@ -154,7 +171,11 @@ impl Preflight {
         }
         let mut linked = vec![];
         if !findings.devices.is_empty() {
-            linked.push(format!("{}: {}.", text::DEVICES, evidence.devices.join(", ")));
+            linked.push(format!(
+                "{}: {}.",
+                text::DEVICES,
+                evidence.devices.join(", ")
+            ));
         }
         if findings.synced {
             let last = evidence.last_sync.as_deref().unwrap_or("time not recorded");
@@ -169,11 +190,28 @@ impl Preflight {
         if findings.any() {
             linked.push(text::CANNOT_SEE.into());
         }
-        Self { hold, linked, findings }
+        Self {
+            hold,
+            linked,
+            findings,
+        }
     }
 
     pub(crate) fn needs_confirmation(&self) -> bool {
         self.findings.any()
+    }
+
+    /// A review that recorded sync, for interface tests.
+    #[cfg(test)]
+    pub(crate) fn synced_for_test(hold: Option<String>, line: &str) -> Self {
+        Self {
+            hold,
+            linked: vec![line.into()],
+            findings: Findings {
+                synced: true,
+                ..Findings::default()
+            },
+        }
     }
 
     /// Called under the writer lock with the selected rows. `reviewed` is the
@@ -277,12 +315,17 @@ fn foreign(c: &Connection, evidence: &Evidence, ids: &[&str]) -> Result<Option<B
     let mut out = BTreeSet::new();
     for id in ids {
         let owner = st
-            .query_row([id], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))
+            .query_row([id], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                ))
+            })
             .ok();
-        let Some((row_device, row_db)) = owner else { continue };
-        let differs = |row: Option<String>, mine: Option<&str>| {
-            matches!((row.as_deref(), mine), (Some(r), Some(m)) if !r.is_empty() && r != m)
+        let Some((row_device, row_db)) = owner else {
+            continue;
         };
+        let differs = |row: Option<String>, mine: Option<&str>| matches!((row.as_deref(), mine), (Some(r), Some(m)) if !r.is_empty() && r != m);
         if differs(row_device, device) || differs(row_db, dbid) {
             out.insert((*id).to_owned());
         }
@@ -330,27 +373,52 @@ mod tests {
         let p = Preflight::read(&c, &["1"]);
         let hold = p.hold.as_deref().expect("sync is unfinished");
         assert!(hold.starts_with("2 changed rows"), "{hold}");
-        assert!(p.enforce(&p, true).unwrap_err().to_string().contains("Write-back is held"));
-        c.execute("UPDATE agentRegistry SET int_1=102 WHERE registry_id='lastUpdateCount'", []).unwrap();
+        assert!(p
+            .enforce(&p, true)
+            .unwrap_err()
+            .to_string()
+            .contains("Write-back is held"));
+        c.execute(
+            "UPDATE agentRegistry SET int_1=102 WHERE registry_id='lastUpdateCount'",
+            [],
+        )
+        .unwrap();
         let p = Preflight::read(&c, &["1"]);
         assert_eq!(p.hold, None);
-        assert!(p.needs_confirmation(), "a synced library still needs the linked-computer confirmation");
+        assert!(
+            p.needs_confirmation(),
+            "a synced library still needs the linked-computer confirmation"
+        );
         assert!(!format!("{p:?}").contains("secret-never-read"));
     }
 
     #[test]
     fn a_sync_time_without_a_readable_update_count_holds() {
         let c = library();
-        c.execute("INSERT INTO agentRegistry VALUES ('lastSyncTime', NULL, '2026-12-13')", []).unwrap();
-        c.execute("INSERT INTO agentRegistry VALUES ('lastUpdateCount', NULL, NULL)", []).unwrap();
-        assert_eq!(Preflight::read(&c, &[]).hold.as_deref(), Some(text::SYNC_UNREADABLE));
+        c.execute(
+            "INSERT INTO agentRegistry VALUES ('lastSyncTime', NULL, '2026-12-13')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO agentRegistry VALUES ('lastUpdateCount', NULL, NULL)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            Preflight::read(&c, &[]).hold.as_deref(),
+            Some(text::SYNC_UNREADABLE)
+        );
     }
 
     #[test]
     fn rows_with_a_usn_or_cloud_entries_count_as_sync_and_hold_without_an_update_count() {
         // Rows with usn 500 and 900, no sync rows in agentRegistry.
         let c = library();
-        c.execute_batch("UPDATE djmdContent SET usn=500; INSERT INTO djmdCue VALUES ('c', 900, 11);").unwrap();
+        c.execute_batch(
+            "UPDATE djmdContent SET usn=500; INSERT INTO djmdCue VALUES ('c', 900, 11);",
+        )
+        .unwrap();
         let p = Preflight::read(&c, &["1"]);
         assert_eq!(p.hold.as_deref(), Some(text::SYNC_UNREADABLE));
         assert!(p.needs_confirmation());
@@ -366,15 +434,23 @@ mod tests {
         }
         // A removed cloud entry is not evidence.
         let c = library();
-        c.execute("INSERT INTO djmdContent VALUES ('2', '/contents_42/two.flac', 2, 1, 42, NULL, 12, 1)", []).unwrap();
+        c.execute(
+            "INSERT INTO djmdContent VALUES ('2', '/contents_42/two.flac', 2, 1, 42, NULL, 12, 1)",
+            [],
+        )
+        .unwrap();
         assert_eq!(Preflight::read(&c, &["1"]), Preflight::default());
     }
 
     #[test]
     fn a_local_counter_behind_its_rows_holds() {
         let c = library();
-        c.execute("INSERT INTO djmdCue VALUES ('c', NULL, 41)", []).unwrap();
-        assert_eq!(Preflight::read(&c, &[]).hold.as_deref(), Some(text::COUNTER_BEHIND));
+        c.execute("INSERT INTO djmdCue VALUES ('c', NULL, 41)", [])
+            .unwrap();
+        assert_eq!(
+            Preflight::read(&c, &[]).hold.as_deref(),
+            Some(text::COUNTER_BEHIND)
+        );
     }
 
     #[test]
@@ -388,15 +464,31 @@ mod tests {
         let mine = Preflight::read(&c, &["1"]);
         assert!(!mine.needs_confirmation(), "{mine:?}");
         let theirs = Preflight::read(&c, &["1", "2"]);
-        assert!(theirs.linked[0].starts_with("1 tracks in this write-back were created on another computer"));
-        assert!(theirs.enforce(&theirs, false).unwrap_err().to_string().contains("Confirm that AlphaTheta Rekordbox is closed"));
+        assert!(theirs.linked[0]
+            .starts_with("1 tracks in this write-back were created on another computer"));
+        assert!(theirs
+            .enforce(&theirs, false)
+            .unwrap_err()
+            .to_string()
+            .contains("Confirm that AlphaTheta Rekordbox is closed"));
         theirs.enforce(&theirs, true).unwrap();
         // A confirmation given for a review that showed nothing does not cover a new finding.
-        assert!(theirs.enforce(&mine, true).unwrap_err().to_string().contains("changed since the review"));
-        c.execute("INSERT INTO djmdDevice VALUES (2, 'Laptop')", []).unwrap();
+        assert!(theirs
+            .enforce(&mine, true)
+            .unwrap_err()
+            .to_string()
+            .contains("changed since the review"));
+        c.execute("INSERT INTO djmdDevice VALUES (2, 'Laptop')", [])
+            .unwrap();
         let devices = Preflight::read(&c, &["1"]);
-        assert!(devices.linked[0].contains("Studio (1), Laptop (2)"), "{devices:?}");
-        assert_eq!(devices.linked.last().map(String::as_str), Some(text::CANNOT_SEE));
+        assert!(
+            devices.linked[0].contains("Studio (1), Laptop (2)"),
+            "{devices:?}"
+        );
+        assert_eq!(
+            devices.linked.last().map(String::as_str),
+            Some(text::CANNOT_SEE)
+        );
     }
 
     #[test]
@@ -411,7 +503,9 @@ mod tests {
         let reviewed = Preflight::read(&c, &["1", "2"]);
         assert_eq!(reviewed.linked.len(), 2, "{reviewed:?}");
         // The same finding for the selected rows is covered by the confirmation.
-        Preflight::read(&c, &["2"]).enforce(&reviewed, true).unwrap();
+        Preflight::read(&c, &["2"])
+            .enforce(&reviewed, true)
+            .unwrap();
         // A new device and a recorded sync appear before the write.
         c.execute_batch(
             "CREATE TABLE djmdDevice(ID, Name); INSERT INTO djmdDevice VALUES (1, 'Studio'), (2, 'Laptop');
@@ -420,7 +514,11 @@ mod tests {
         .unwrap();
         let locked = Preflight::read(&c, &["2"]);
         assert_eq!(locked.hold, None);
-        assert!(locked.enforce(&reviewed, true).unwrap_err().to_string().contains("changed since the review"));
+        assert!(locked
+            .enforce(&reviewed, true)
+            .unwrap_err()
+            .to_string()
+            .contains("changed since the review"));
         // Another selected track owned elsewhere, on the same IDs, is new too.
         let c = library();
         c.execute_batch(
@@ -429,7 +527,11 @@ mod tests {
         )
         .unwrap();
         let reviewed = Preflight::read(&c, &["1", "2"]);
-        assert!(Preflight::read(&c, &["3"]).enforce(&reviewed, true).unwrap_err().to_string().contains("changed since the review"));
+        assert!(Preflight::read(&c, &["3"])
+            .enforce(&reviewed, true)
+            .unwrap_err()
+            .to_string()
+            .contains("changed since the review"));
     }
 
     #[test]
@@ -449,14 +551,20 @@ mod tests {
     fn a_track_changed_after_the_last_sync_has_not_been_uploaded() {
         let off = SyncState::default();
         assert!(!off.changed_since_sync(Some("anything")));
-        let on = SyncState { recorded: true, last_sync: Some("2026-12-13 10:00:00.000 +00:00".into()) };
+        let on = SyncState {
+            recorded: true,
+            last_sync: Some("2026-12-13 10:00:00.000 +00:00".into()),
+        };
         assert!(!on.changed_since_sync(Some("2026-12-13 09:59:59.999 +00:00")));
         assert!(on.changed_since_sync(Some("2026-12-13 10:00:00.001 +00:00")));
         assert!(!on.changed_since_sync(Some("2026-12-13 11:00:00.000 +01:00")));
         for unknown in [None, Some("next"), Some("")] {
             assert!(on.changed_since_sync(unknown), "{unknown:?}");
         }
-        let no_time = SyncState { recorded: true, last_sync: None };
+        let no_time = SyncState {
+            recorded: true,
+            last_sync: None,
+        };
         assert!(no_time.changed_since_sync(Some("2026-12-13 09:00:00.000 +00:00")));
     }
 }

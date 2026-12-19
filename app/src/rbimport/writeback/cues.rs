@@ -855,9 +855,25 @@ fn unused_cue_id(c: &Connection, taken: &mut HashSet<String>) -> Result<String> 
 /// order (public rbox v7 demo). Comment, ActiveLoop and ColorTableIndex appear
 /// only when assigned.
 const SPARSE_MIRROR_KEYS: [&str; 19] = [
-    "ID", "ContentID", "ContentUUID", "InMsec", "InFrame", "InMpegFrame", "InMpegAbs", "OutMsec",
-    "OutFrame", "OutMpegFrame", "OutMpegAbs", "Kind", "Color", "ColorTableIndex", "ActiveLoop",
-    "Comment", "UUID", "created_at", "updated_at",
+    "ID",
+    "ContentID",
+    "ContentUUID",
+    "InMsec",
+    "InFrame",
+    "InMpegFrame",
+    "InMpegAbs",
+    "OutMsec",
+    "OutFrame",
+    "OutMpegFrame",
+    "OutMpegAbs",
+    "Kind",
+    "Color",
+    "ColorTableIndex",
+    "ActiveLoop",
+    "Comment",
+    "UUID",
+    "created_at",
+    "updated_at",
 ];
 
 /// A new djmdCue row shaped like the ones rekordbox 7 creates in a deck (public
@@ -875,9 +891,19 @@ fn new_row(
     use rusqlite::types::Value as V;
     let (color, palette) = if p.slot < 0 {
         ensure!(label.color <= 8, "Unknown memory cue color");
-        (if label.color == 0 { -1 } else { i64::from(label.color - 1) }, None)
+        (
+            if label.color == 0 {
+                -1
+            } else {
+                i64::from(label.color - 1)
+            },
+            None,
+        )
     } else {
-        ensure!((1..=64).contains(&label.color), "Unknown hot cue palette index");
+        ensure!(
+            (1..=64).contains(&label.color),
+            "Unknown hot cue palette index"
+        );
         // Recordbox shows an unassigned rekordbox pad in its import default.
         let unassigned = label.color == crate::model::imported_hotcue_fallback(p.end.is_some());
         (-1, (!unassigned).then_some(i64::from(label.color)))
@@ -902,8 +928,14 @@ fn new_row(
         ("Kind", V::Integer(native_kind(p.slot))),
         ("Color", V::Integer(color)),
         ("ColorTableIndex", null_or(palette.map(V::Integer))),
-        ("ActiveLoop", null_or(label.active_loop.then_some(V::Integer(1)))),
-        ("Comment", null_or((!label.comment.is_empty()).then(|| V::Text(label.comment.clone())))),
+        (
+            "ActiveLoop",
+            null_or(label.active_loop.then_some(V::Integer(1))),
+        ),
+        (
+            "Comment",
+            null_or((!label.comment.is_empty()).then(|| V::Text(label.comment.clone()))),
+        ),
         ("BeatLoopSize", V::Null),
         ("CueMicrosec", V::Null),
         ("InPointSeekInfo", V::Null),
@@ -942,7 +974,9 @@ fn mirror_entry(
             .map(|(n, _)| *n)
             .filter(|n| template.contains_key(*n) && !keys.contains(n))
             .collect();
-        keys.retain(|n| template.contains_key(*n) || matches!(*n, "Comment" | "ActiveLoop" | "ColorTableIndex"));
+        keys.retain(|n| {
+            template.contains_key(*n) || matches!(*n, "Comment" | "ActiveLoop" | "ColorTableIndex")
+        });
         keys.append(&mut extra);
     }
     let mut parts = Vec::new();
@@ -958,7 +992,11 @@ fn mirror_entry(
             Some(V::Integer(n)) => (*n).into(),
             Some(_) => continue,
         };
-        parts.push(format!("{}:{}", serde_json::to_string(name)?, serde_json::to_string(&json)?));
+        parts.push(format!(
+            "{}:{}",
+            serde_json::to_string(name)?,
+            serde_json::to_string(&json)?
+        ));
     }
     Ok(format!("{{{}}}", parts.join(",")))
 }
@@ -971,7 +1009,10 @@ fn next_cue_revision(current: rusqlite::types::Value) -> Result<rusqlite::types:
         V::Null => V::Text("1".into()),
         V::Integer(n) => V::Integer(n.checked_add(1).context("CueUpdated overflow")?),
         V::Text(s) => {
-            let n: i64 = s.trim().parse().context("Unrecognized native CueUpdated value")?;
+            let n: i64 = s
+                .trim()
+                .parse()
+                .context("Unrecognized native CueUpdated value")?;
             V::Text(n.checked_add(1).context("CueUpdated overflow")?.to_string())
         }
         _ => bail!("Unrecognized native CueUpdated value"),
@@ -1342,7 +1383,10 @@ mod tests {
         let patch = plan(&base, &target)?;
         assert!(patch.changes_timing());
         assert_eq!(patch.edits.iter().filter(|e| e.retime.is_some()).count(), 1);
-        assert!(patch.edits.iter().any(|e| e.remove && e.id == "mem"), "a memory cue has no pad to keep");
+        assert!(
+            patch.edits.iter().any(|e| e.remove && e.id == "mem"),
+            "a memory cue has no pad to keep"
+        );
         assert_eq!(patch.creates.len(), 2);
         c.execute_batch("BEGIN IMMEDIATE")?;
         let mut usn = 5;
@@ -1354,11 +1398,17 @@ mod tests {
             &mut usn,
             "2026-12-19 10:00:00.000 +00:00",
         )?;
-        assert_eq!(usn, 9, "the retime, the removal, the mirror and the track; new rows keep rb_local_usn NULL");
+        assert_eq!(
+            usn, 9,
+            "the retime, the removal, the mirror and the track; new rows keep rb_local_usn NULL"
+        );
         let after = read(&c, "song")?;
         assert_eq!(after.view(), target);
         let ids: Vec<String> = after.cues.iter().map(|cue| cue.id.clone()).collect();
-        assert!(ids.contains(&"pad".to_owned()) && !ids.contains(&"mem".to_owned()), "the pad keeps its row");
+        assert!(
+            ids.contains(&"pad".to_owned()) && !ids.contains(&"mem".to_owned()),
+            "the pad keeps its row"
+        );
         let created: (i64, i64, String, i64) = c.query_row(
             "SELECT Kind,InMsec,Comment,ColorTableIndex FROM djmdCue WHERE ID NOT IN ('pad','mem') AND Kind=7",
             [],
@@ -1378,10 +1428,15 @@ mod tests {
         );
         assert_eq!(mirror.entries[1]["InMsec"], 8100);
         let (usn_new, cue_updated): (Option<i64>, i64) = c.query_row(
-            "SELECT (SELECT rb_local_usn FROM djmdCue WHERE Kind=7), CueUpdated FROM djmdContent", [],
+            "SELECT (SELECT rb_local_usn FROM djmdCue WHERE Kind=7), CueUpdated FROM djmdContent",
+            [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        assert_eq!((usn_new, cue_updated), (None, 1), "CueUpdated advances from 0");
+        assert_eq!(
+            (usn_new, cue_updated),
+            (None, 1),
+            "CueUpdated advances from 0"
+        );
         c.execute_batch("ROLLBACK")?;
 
         // Two memory targets for one moved memory cue cannot be paired.
@@ -1409,29 +1464,81 @@ mod tests {
     fn new_rows_and_sparse_mirror_entries_follow_rekordboxs_deck_cues() -> Result<()> {
         use rusqlite::types::Value as V;
         let stamp = "2026-12-19 10:00:00.000 +00:00";
-        let point = Position { slot: 1, start: 32025, end: None };
-        let plain = Label { comment: String::new(), color: imported_hotcue_default(), active_loop: false };
-        let row = new_row("3493244151", "73030455", Some("owner"), &point, &plain, stamp)?;
-        let get = |row: &[(&str, V)], name: &str| row.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
-        for null in ["ColorTableIndex", "ActiveLoop", "Comment", "BeatLoopSize", "CueMicrosec",
-                     "InPointSeekInfo", "OutPointSeekInfo", "rb_local_usn"] {
+        let point = Position {
+            slot: 1,
+            start: 32025,
+            end: None,
+        };
+        let plain = Label {
+            comment: String::new(),
+            color: imported_hotcue_default(),
+            active_loop: false,
+        };
+        let row = new_row(
+            "3493244151",
+            "73030455",
+            Some("owner"),
+            &point,
+            &plain,
+            stamp,
+        )?;
+        let get = |row: &[(&str, V)], name: &str| {
+            row.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
+        };
+        for null in [
+            "ColorTableIndex",
+            "ActiveLoop",
+            "Comment",
+            "BeatLoopSize",
+            "CueMicrosec",
+            "InPointSeekInfo",
+            "OutPointSeekInfo",
+            "rb_local_usn",
+        ] {
             assert_eq!(get(&row, null), Some(V::Null), "{null}");
         }
-        assert_eq!((get(&row, "Kind"), get(&row, "Color"), get(&row, "InFrame")),
-            (Some(V::Integer(2)), Some(V::Integer(-1)), Some(V::Integer(4803))));
+        assert_eq!(
+            (get(&row, "Kind"), get(&row, "Color"), get(&row, "InFrame")),
+            (
+                Some(V::Integer(2)),
+                Some(V::Integer(-1)),
+                Some(V::Integer(4803))
+            )
+        );
         // No template: the key set and order of rekordbox's own deck cue in the v7 demo.
         let entry = mirror_entry(&row, None, stamp)?;
         assert!(entry.starts_with(r#"{"ID":"3493244151","ContentID":"73030455","ContentUUID":"owner","InMsec":32025,"InFrame":4803,"InMpegFrame":0,"InMpegAbs":0,"OutMsec":-1,"OutFrame":0,"OutMpegFrame":0,"OutMpegAbs":0,"Kind":2,"Color":-1,"UUID":""#), "{entry}");
         assert!(entry.ends_with(r#","created_at":"2026-12-19T10:00:00.000+00:00","updated_at":"2026-12-19T10:00:00.000+00:00"}"#), "{entry}");
         // A memory cue without a colour has Color -1; assigned properties appear.
-        let memory = Position { slot: -1, start: 3000, end: Some(4500) };
-        let named = Label { comment: "Drop".into(), color: 0, active_loop: true };
+        let memory = Position {
+            slot: -1,
+            start: 3000,
+            end: Some(4500),
+        };
+        let named = Label {
+            comment: "Drop".into(),
+            color: 0,
+            active_loop: true,
+        };
         let row = new_row("1", "2", None, &memory, &named, stamp)?;
-        assert_eq!((get(&row, "Color"), get(&row, "ActiveLoop")), (Some(V::Integer(-1)), Some(V::Integer(1))));
+        assert_eq!(
+            (get(&row, "Color"), get(&row, "ActiveLoop")),
+            (Some(V::Integer(-1)), Some(V::Integer(1)))
+        );
         let entry: serde_json::Value = serde_json::from_str(&mirror_entry(&row, None, stamp)?)?;
-        assert_eq!((entry["Comment"].as_str(), entry["ActiveLoop"].as_i64(), entry.get("ColorTableIndex")), (Some("Drop"), Some(1), None));
+        assert_eq!(
+            (
+                entry["Comment"].as_str(),
+                entry["ActiveLoop"].as_i64(),
+                entry.get("ColorTableIndex")
+            ),
+            (Some("Drop"), Some(1), None)
+        );
         // CueUpdated advances from its current value and keeps its storage class.
-        assert_eq!(next_cue_revision(V::Text("9".into()))?, V::Text("10".into()));
+        assert_eq!(
+            next_cue_revision(V::Text("9".into()))?,
+            V::Text("10".into())
+        );
         assert_eq!(next_cue_revision(V::Null)?, V::Text("1".into()));
         assert_eq!(next_cue_revision(V::Integer(3))?, V::Integer(4));
         assert!(next_cue_revision(V::Text("x".into())).is_err());
@@ -1862,46 +1969,97 @@ mod tests {
         );
         let root = tempfile::tempdir()?;
         let master = root.path().join("master.db");
-        std::fs::copy(checkout.join(".testdata/RBv7/demo/rekordbox/master.db"), &master)?;
+        std::fs::copy(
+            checkout.join(".testdata/RBv7/demo/rekordbox/master.db"),
+            &master,
+        )?;
         let c = Connection::open(&master)?;
         c.pragma_update(None, "key", crate::rbimport::MASTER_DB_KEY)?;
         let (content, existing): (String, String) = c.query_row(
-            "SELECT ContentID, ID FROM djmdCue WHERE Kind=2 AND rb_local_deleted=0 LIMIT 1", [],
+            "SELECT ContentID, ID FROM djmdCue WHERE Kind=2 AND rb_local_deleted=0 LIMIT 1",
+            [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let cue_updated: String = c.query_row("SELECT CueUpdated FROM djmdContent WHERE ID=?", [&content], |r| r.get(0))?;
+        let cue_updated: String = c.query_row(
+            "SELECT CueUpdated FROM djmdContent WHERE ID=?",
+            [&content],
+            |r| r.get(0),
+        )?;
         let baseline = read(&c, &content)?;
         let mut desired = baseline.view().0;
         desired.push((
-            Position { slot: 4, start: 96_025, end: None },
-            Label { comment: String::new(), color: crate::model::imported_hotcue_fallback(false), active_loop: false },
+            Position {
+                slot: 4,
+                start: 96_025,
+                end: None,
+            },
+            Label {
+                comment: String::new(),
+                color: crate::model::imported_hotcue_fallback(false),
+                active_loop: false,
+            },
         ));
         let patch = plan(&baseline, &finish(desired)?)?;
         assert_eq!(patch.creates.len(), 1);
         c.execute_batch("BEGIN IMMEDIATE")?;
-        apply(&c, &content, &baseline, &patch, &mut 5000, "2026-12-19 10:00:00.000 +00:00")?;
-        let columns: Vec<String> = c.prepare("SELECT name FROM pragma_table_info('djmdCue')")?
-            .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        apply(
+            &c,
+            &content,
+            &baseline,
+            &patch,
+            &mut 5000,
+            "2026-12-19 10:00:00.000 +00:00",
+        )?;
+        let columns: Vec<String> = c
+            .prepare("SELECT name FROM pragma_table_info('djmdCue')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let classes = |id: &str| -> Result<Vec<(String, String)>> {
-            let sql = format!("SELECT {} FROM djmdCue WHERE ID=?",
-                columns.iter().map(|n| format!("typeof({n})")).collect::<Vec<_>>().join(","));
-            Ok(c.query_row(&sql, [id], |r| (0..columns.len()).map(|i| r.get::<_, String>(i)).collect::<rusqlite::Result<Vec<_>>>())?
-                .into_iter().zip(columns.iter().cloned()).map(|(t, n)| (n, t)).collect())
+            let sql = format!(
+                "SELECT {} FROM djmdCue WHERE ID=?",
+                columns
+                    .iter()
+                    .map(|n| format!("typeof({n})"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            Ok(c.query_row(&sql, [id], |r| {
+                (0..columns.len())
+                    .map(|i| r.get::<_, String>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })?
+            .into_iter()
+            .zip(columns.iter().cloned())
+            .map(|(t, n)| (n, t))
+            .collect())
         };
         let new_id: String = c.query_row(
-            "SELECT ID FROM djmdCue WHERE ContentID=? AND Kind=6 AND rb_local_deleted=0", [&content], |r| r.get(0))?;
+            "SELECT ID FROM djmdCue WHERE ContentID=? AND Kind=6 AND rb_local_deleted=0",
+            [&content],
+            |r| r.get(0),
+        )?;
         assert_eq!(classes(&new_id)?, classes(&existing)?);
         let mirror = read(&c, &content)?.mirror.context("mirror")?;
         let keys = |id: &str| -> Vec<String> {
-            let entry = mirror.entries.iter().find(|e| e["ID"].as_str() == Some(id)).unwrap();
+            let entry = mirror
+                .entries
+                .iter()
+                .find(|e| e["ID"].as_str() == Some(id))
+                .unwrap();
             let mut keys: Vec<String> = entry.as_object().unwrap().keys().cloned().collect();
             keys.sort();
             keys
         };
         assert_eq!(keys(&new_id), keys(&existing));
         let advanced: (String, String) = c.query_row(
-            "SELECT typeof(CueUpdated), CueUpdated FROM djmdContent WHERE ID=?", [&content], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        assert_eq!(advanced, ("text".into(), (cue_updated.parse::<i64>()? + 1).to_string()));
+            "SELECT typeof(CueUpdated), CueUpdated FROM djmdContent WHERE ID=?",
+            [&content],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(
+            advanced,
+            ("text".into(), (cue_updated.parse::<i64>()? + 1).to_string())
+        );
         c.execute_batch("ROLLBACK")?;
         Ok(())
     }

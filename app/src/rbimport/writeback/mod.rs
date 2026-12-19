@@ -542,8 +542,12 @@ impl Owners {
             cloud_originals: HashSet::new(),
             // An unreadable sync state counts as recorded with no known sync time,
             // which holds every track.
-            sync: preflight::SyncState::read(c, &super::audit::Evidence::read(c))
-                .unwrap_or(preflight::SyncState { recorded: true, last_sync: None }),
+            sync: preflight::SyncState::read(c, &super::audit::Evidence::read(c)).unwrap_or(
+                preflight::SyncState {
+                    recorded: true,
+                    last_sync: None,
+                },
+            ),
         };
         while let Some(r) = rows.next()? {
             let text = |i: usize| r.get::<_, Option<String>>(i);
@@ -604,7 +608,10 @@ fn checked_current(
     );
     if owners.sync.recorded {
         let updated = r.get::<_, Option<String>>("updated_at").ok().flatten();
-        ensure!(!owners.sync.changed_since_sync(updated.as_deref()), preflight::text::CHANGED_SINCE_SYNC);
+        ensure!(
+            !owners.sync.changed_since_sync(updated.as_deref()),
+            preflight::text::CHANGED_SINCE_SYNC
+        );
         if matches!(desired, Edit::Cues(_)) {
             let mut st = c.prepare_cached(
                 "SELECT updated_at FROM djmdCue WHERE ContentID=?1 AND rb_local_deleted=0
@@ -613,7 +620,9 @@ fn checked_current(
             let stamps = st.query_map([&baseline.id], |r| r.get::<_, Option<String>>(0))?;
             for stamp in stamps {
                 ensure!(
-                    !owners.sync.changed_since_sync(stamp.ok().flatten().as_deref()),
+                    !owners
+                        .sync
+                        .changed_since_sync(stamp.ok().flatten().as_deref()),
                     preflight::text::CHANGED_SINCE_SYNC
                 );
             }

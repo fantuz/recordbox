@@ -234,12 +234,27 @@ fn new_and_moved_cues_get_seek_fields_from_the_time_and_leave_other_rows_alone()
         ("deckcue-uuid".into(), 1, 1235, 185, -1, 0)
     );
     let (uuid, kind, start, frame, end, out) = cue("ContentID='10' AND Kind=3")?;
-    assert!(valid_uuid(&uuid) && uuid.as_bytes()[14] == b'4', "a new cue needs a version 4 UUID");
+    assert!(
+        valid_uuid(&uuid) && uuid.as_bytes()[14] == b'4',
+        "a new cue needs a version 4 UUID"
+    );
     assert_eq!((kind, start, frame, end, out), (3, 2000, 300, -1, 0));
     let (_, kind, start, frame, end, out) = cue("ContentID='10' AND Kind=0")?;
     assert_eq!((kind, start, frame, end, out), (0, 3000, 450, 4500, 675));
     /// MPEG frames and offsets, microseconds, seek info, owner, colors and comment.
-    type Created = (i64, i64, i64, i64, Option<i64>, Option<String>, Option<String>, String, i64, Option<i64>, Option<String>);
+    type Created = (
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+        i64,
+        Option<i64>,
+        Option<String>,
+    );
     let created: Vec<Created> = db
         .prepare(
             "SELECT InMpegFrame,InMpegAbs,OutMpegFrame,OutMpegAbs,CueMicrosec,InPointSeekInfo,OutPointSeekInfo,
@@ -255,8 +270,32 @@ fn new_and_moved_cues_get_seek_fields_from_the_time_and_leave_other_rows_alone()
     assert_eq!(
         created,
         [
-            (0, 0, 0, 0, None, None, None, OWNER.into(), -1, Some(41), None),
-            (0, 0, 0, 0, None, None, None, OWNER.into(), 2, None, Some("Drop ♫".into())),
+            (
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                OWNER.into(),
+                -1,
+                Some(41),
+                None
+            ),
+            (
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                OWNER.into(),
+                2,
+                None,
+                Some("Drop ♫".into())
+            ),
         ]
     );
     let ids: Vec<String> = db
@@ -469,7 +508,10 @@ fn unfinished_sync_holds_the_write_before_any_recovery_copy() -> Result<()> {
     // uploaded, and the next write-back to the same track is held.
     x.edit_cues(|cues, id| cues.push(new_cue(id, 4, 6.0, None, 12, "")))?;
     let (next, row) = x.cue_row()?;
-    assert_eq!(next.rows[row].reason.as_deref(), Some(preflight::text::CHANGED_SINCE_SYNC));
+    assert_eq!(
+        next.rows[row].reason.as_deref(),
+        Some(preflight::text::CHANGED_SINCE_SYNC)
+    );
     Ok(())
 }
 
@@ -531,8 +573,13 @@ fn a_local_grid_changed_after_review_stops_the_cue_write_under_the_lock() -> Res
     db.save_grid(id, &grid)?;
     drop(db);
     let before = x.native_state()?;
-    let error = apply(&x.f.local, &x.f.source, &plan, &[row]).err().context("the write must stop")?;
-    assert!(format!("{error:#}").contains("local beat grid changed since review"), "{error:#}");
+    let error = apply(&x.f.local, &x.f.source, &plan, &[row])
+        .err()
+        .context("the write must stop")?;
+    assert!(
+        format!("{error:#}").contains("local beat grid changed since review"),
+        "{error:#}"
+    );
     assert_eq!(x.native_state()?, before);
     Ok(())
 }
@@ -545,13 +592,29 @@ fn a_native_grid_changed_after_review_stops_the_cue_write_under_the_lock() -> Re
     assert_eq!(plan.rows[row].reason, None);
     // rekordbox moves its grid by 10 ms before the write.
     let beats: Vec<_> = (0..64)
-        .map(|index| Beat { index, beat: (index % 4) as u8 + 1, time: 0.26 + 0.5 * index as f64, bpm: 120.0 })
+        .map(|index| Beat {
+            index,
+            beat: (index % 4) as u8 + 1,
+            time: 0.26 + 0.5 * index as f64,
+            bpm: 120.0,
+        })
         .collect();
-    let dat = x.f.source.join("share").join(ANALYSIS.trim_start_matches('/'));
-    std::fs::write(&dat, anlz::build(&x.f.audio, &beats, &Default::default(), &[], 0, 44100).dat)?;
+    let dat =
+        x.f.source
+            .join("share")
+            .join(ANALYSIS.trim_start_matches('/'));
+    std::fs::write(
+        &dat,
+        anlz::build(&x.f.audio, &beats, &Default::default(), &[], 0, 44100).dat,
+    )?;
     let before = x.native_state()?;
-    let error = apply(&x.f.local, &x.f.source, &plan, &[row]).err().context("the write must stop")?;
-    assert!(format!("{error:#}").contains(cues::text::GRID_DIFFERS), "{error:#}");
+    let error = apply(&x.f.local, &x.f.source, &plan, &[row])
+        .err()
+        .context("the write must stop")?;
+    assert!(
+        format!("{error:#}").contains(cues::text::GRID_DIFFERS),
+        "{error:#}"
+    );
     assert_eq!(x.native_state()?, before);
     Ok(())
 }
@@ -564,8 +627,13 @@ fn a_review_that_did_not_change_cue_timing_cannot_apply_one() -> Result<()> {
     assert!(plan.rows[row].timing);
     plan.rows[row].timing = false;
     let before = x.native_state()?;
-    let error = apply(&x.f.local, &x.f.source, &plan, &[row]).err().context("the write must stop")?;
-    assert!(format!("{error:#}").contains("changed since review"), "{error:#}");
+    let error = apply(&x.f.local, &x.f.source, &plan, &[row])
+        .err()
+        .context("the write must stop")?;
+    assert!(
+        format!("{error:#}").contains("changed since review"),
+        "{error:#}"
+    );
     assert_eq!(x.native_state()?, before);
     Ok(())
 }
@@ -578,16 +646,39 @@ fn a_first_cue_in_an_empty_cue_list_gets_rekordboxs_sparse_entry() -> Result<()>
     assert_eq!(plan.rows[row].reason, None, "{:#?}", plan.rows);
     apply(&x.f.local, &x.f.source, &plan, &[row])?;
     let db = native(&x.master)?;
-    let (mirror, count): (String, i64) =
-        db.query_row("SELECT Cues,rb_cue_count FROM contentCue WHERE ID='cache'", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (mirror, count): (String, i64) = db.query_row(
+        "SELECT Cues,rb_cue_count FROM contentCue WHERE ID='cache'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     assert_eq!(count, 1);
     let keys: Vec<String> = db
         .prepare("SELECT key FROM json_each(json_extract(?1,'$[0]'))")?
         .query_map([&mirror], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     // The keys, in order, of a deck cue rekordbox 7 wrote in the public v7 demo, plus its assigned colour.
-    assert_eq!(keys, ["ID", "ContentID", "ContentUUID", "InMsec", "InFrame", "InMpegFrame", "InMpegAbs", "OutMsec",
-        "OutFrame", "OutMpegFrame", "OutMpegAbs", "Kind", "Color", "ColorTableIndex", "UUID", "created_at", "updated_at"]);
+    assert_eq!(
+        keys,
+        [
+            "ID",
+            "ContentID",
+            "ContentUUID",
+            "InMsec",
+            "InFrame",
+            "InMpegFrame",
+            "InMpegAbs",
+            "OutMsec",
+            "OutFrame",
+            "OutMpegFrame",
+            "OutMpegAbs",
+            "Kind",
+            "Color",
+            "ColorTableIndex",
+            "UUID",
+            "created_at",
+            "updated_at"
+        ]
+    );
     assert!(cues::read(&db, "10").is_ok());
     Ok(())
 }

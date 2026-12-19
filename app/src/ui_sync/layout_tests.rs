@@ -298,8 +298,10 @@ fn preflight_holds_or_asks_for_linked_computer_confirmation_before_apply() {
     let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {
         unreachable!()
     };
-    plan.preflight.linked =
-        vec!["This library uses Cloud Library Sync (last sync 2026-12-13).".into()];
+    plan.preflight = writeback::preflight::Preflight::synced_for_test(
+        None,
+        "This library uses Cloud Library Sync (last sync 2026-12-13).",
+    );
     ui.settle();
     ui.label(
         "Write-back preflight: other computers may use this library. You confirm before applying.",
@@ -325,8 +327,10 @@ fn preflight_holds_or_asks_for_linked_computer_confirmation_before_apply() {
     let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {
         unreachable!()
     };
-    plan.preflight.hold = Some(held.into());
-    plan.preflight.linked = vec!["This library uses Cloud Library Sync.".into()];
+    plan.preflight = writeback::preflight::Preflight::synced_for_test(
+        Some(held.into()),
+        "This library uses Cloud Library Sync.",
+    );
     ui.settle();
     ui.label("Write-back preflight: held. Open Write-back preflight above for the reason.");
     ui.click("Select eligible on this page");
