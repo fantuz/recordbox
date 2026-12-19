@@ -101,10 +101,13 @@ fn build() -> Tables {
             let mut weights = Vec::with_capacity((PHASES + 1) * 2 * reach);
             for phase in 0..=PHASES {
                 let fr = phase as f64 / PHASES as f64;
-                for j in 0..2 * reach {
-                    let k = j as f64 + 1.0 - reach as f64;
-                    weights.push((c * h(c * (k - fr))) as f32);
-                }
+                let row: Vec<f64> = (0..2 * reach)
+                    .map(|j| c * h(c * (j as f64 + 1.0 - reach as f64 - fr)))
+                    .collect();
+                // Unity gain at DC for every phase (the windowed sinc's own is off by up to
+                // a few parts per million).
+                let sum: f64 = row.iter().sum();
+                weights.extend(row.iter().map(|w| (w / sum) as f32));
             }
             Level { reach, weights }
         })
@@ -159,23 +162,27 @@ pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64) -> (f32, f32) {
     let row0 = &level.weights[phase * taps..(phase + 1) * taps];
     let row1 = &level.weights[(phase + 1) * taps..(phase + 2) * taps];
     let first = i as isize + 1 - level.reach as isize;
+    // Filter the differences from frame i and add it back: the rows sum to one, and a
+    // constant (or DC) reads back exactly instead of within the weights' rounding.
+    let centre = (i as isize).min(last) as usize * 2;
+    let (cl, cr) = (samples[centre], samples[centre + 1]);
     let (mut l, mut r) = (0.0f32, 0.0f32);
     if first >= 0 && first + taps as isize <= frames as isize {
         let s = &samples[first as usize * 2..(first as usize + taps) * 2];
         for ((frame, &a), &b) in s.chunks_exact(2).zip(row0).zip(row1) {
             let w = a + f * (b - a);
-            l += frame[0] * w;
-            r += frame[1] * w;
+            l += (frame[0] - cl) * w;
+            r += (frame[1] - cr) * w;
         }
     } else {
         for (k, (&a, &b)) in row0.iter().zip(row1).enumerate() {
             let w = a + f * (b - a);
             let at = (first + k as isize).clamp(0, last) as usize * 2;
-            l += samples[at] * w;
-            r += samples[at + 1] * w;
+            l += (samples[at] - cl) * w;
+            r += (samples[at + 1] - cr) * w;
         }
     }
-    (l, r)
+    (cl + l, cr + r)
 }
 
 /// Tone measurements for this module's tests and the deck and recorder tests that use it as
@@ -365,6 +372,28 @@ mod tests {
                 assert!(
                     thdn < -100.0 && gain.abs() < 0.01,
                     "{file} -> {out} at {tempo}: THD+N {thdn:.1} dB, gain {gain:.3} dB"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_constant_reads_back_exactly_at_any_position_and_rate() {
+        // The decks', sampler's and fades' tests (and DC offsets) rely on this.
+        warm();
+        for value in [0.5f32, 0.75, -0.3, 0.123_456_7] {
+            let samples = vec![value; 2 * 4000];
+            for (p, rate) in [
+                (1000.25, 0.918_75),
+                (1500.7, 1.06),
+                (2000.5, 2.0),
+                (2.3, 3.0),
+                (3998.9, 0.5),
+            ] {
+                assert_eq!(
+                    read(&samples, 4000, p, rate),
+                    (value, value),
+                    "{value} at {p}, rate {rate}"
                 );
             }
         }
