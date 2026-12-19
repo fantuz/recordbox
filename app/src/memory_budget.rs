@@ -202,7 +202,9 @@ mod tests {
         // in covers a test executable run away from the source tree.
         let doc =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/MEMORY.md"))
-                .unwrap_or_else(|_| include_str!("../../docs/MEMORY.md").to_owned());
+                .unwrap_or_else(|_| include_str!("../../docs/MEMORY.md").to_owned())
+                // A Windows checkout can have CRLF line endings.
+                .replace("\r\n", "\n");
         let table = markdown_table();
         assert!(!table.is_empty());
         assert!(
