@@ -365,7 +365,7 @@ impl Target {
 
     /// Add this device to a session.
     pub(super) fn attach(&self, builder: SessionBuilder) -> ort::Result<SessionBuilder> {
-        let env = ort::environment::current()?;
+        let env = super::environment()?;
         let device = env
             .devices()
             .nth(self.index)
@@ -416,7 +416,7 @@ pub(super) fn rank(devices: &[Listed], hardware: &Hardware) -> Vec<Target> {
                 return None;
             }
             let (tier, adapter) = match d.ty {
-                DeviceType::CPU => return None,
+                DeviceType::CPU | DeviceType::FPGA => return None,
                 DeviceType::NPU if !hardware.allow_npu => return None,
                 DeviceType::NPU => (Tier::Npu, None),
                 DeviceType::GPU if d.ep == DIRECTML_EP => {
@@ -530,7 +530,6 @@ pub(in crate::stems) fn download(approved: &[crate::stems::provider_downloads::P
     }
     Ok(outcome)
 }
-static REGISTERED: std::sync::Mutex<Vec<ort::ep::ExecutionProviderLibrary>> = std::sync::Mutex::new(Vec::new());
 /// One line per catalog provider from the last device check, for --stems-device.
 static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -552,7 +551,7 @@ pub(in crate::stems) fn packaged() -> Result<String> {
 /// the devices to try in order, with a line per provider for diagnostics. Never downloads:
 /// a matching provider that is not installed is recorded for the user to approve (#87).
 pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)> {
-    let env = ort::environment::current()?;
+    let env = super::environment()?;
     let mut notes = Vec::new();
     {
         let catalog = catalog()?;
@@ -574,10 +573,7 @@ pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)>
             }
             // Installed: making it ready only adds its package to this process.
             match catalog.prepare(&provider).and_then(|path| Ok(env.register_ep_library(provider.name.clone(), &path)?)) {
-                Ok(library) => {
-                    notes.push(format!("{label} · registered"));
-                    REGISTERED.lock().unwrap_or_else(|p| p.into_inner()).push(library);
-                }
+                Ok(()) => notes.push(format!("{label} · registered")),
                 Err(error) => notes.push(format!("{label} · {error:#}")),
             }
         }
@@ -587,14 +583,15 @@ pub(super) fn targets(hardware: &Hardware) -> Result<(Vec<Target>, Vec<String>)>
         .devices()
         .enumerate()
         .filter_map(|(index, d)| {
+            let hardware = d.hardware_device();
             Some(Listed {
                 index,
                 ep: d.ep().ok()?.to_owned(),
                 vendor_id: vendor_id(&d),
-                device_id: d.id(),
+                device_id: hardware.id(),
                 adapter_number: metadata(&d, c"DxgiAdapterNumber").and_then(|v| v.trim().parse().ok()),
-                vendor: d.vendor().unwrap_or("").to_owned(),
-                ty: d.ty(),
+                vendor: hardware.vendor().unwrap_or("").to_owned(),
+                ty: hardware.ty(),
             })
         })
         .collect();
@@ -625,6 +622,7 @@ mod tests {
     fn radeons_stay_on_the_classic_path_and_npus_are_opt_in() {
         let devices = vec![
             listed(0, "CPUExecutionProvider", AMD, None, DeviceType::CPU),
+            listed(5, "FPGAExecutionProvider", INTEL, None, DeviceType::FPGA),
             listed(1, DIRECTML_EP, AMD, Some(0), DeviceType::GPU),
             listed(2, DIRECTML_EP, NVIDIA, Some(1), DeviceType::GPU),
             listed(3, "VitisAIExecutionProvider", AMD, None, DeviceType::NPU),
