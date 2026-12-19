@@ -975,7 +975,6 @@ pub(crate) fn apply(
     let columns: HashSet<String> = c
         .prepare("SELECT * FROM djmdCue LIMIT 0")?
         .column_names()
-        .into_iter()
         .map(str::to_owned)
         .collect();
     for edit in &patch.edits {
@@ -1401,7 +1400,7 @@ mod tests {
         let uuid = uuid_v4();
         assert!(
             super::super::valid_uuid(&uuid) && &uuid[14..15] == "4",
-            "{uuid}"
+            "a new cue needs a version 4 UUID"
         );
     }
 

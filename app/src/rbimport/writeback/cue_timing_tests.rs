@@ -229,11 +229,13 @@ fn new_and_moved_cues_get_seek_fields_from_the_time_and_leave_other_rows_alone()
         ("deckcue-uuid".into(), 1, 1235, 185, -1, 0)
     );
     let (uuid, kind, start, frame, end, out) = cue("ContentID='10' AND Kind=3")?;
-    assert!(valid_uuid(&uuid) && uuid.as_bytes()[14] == b'4', "{uuid}");
+    assert!(valid_uuid(&uuid) && uuid.as_bytes()[14] == b'4', "a new cue needs a version 4 UUID");
     assert_eq!((kind, start, frame, end, out), (3, 2000, 300, -1, 0));
     let (_, kind, start, frame, end, out) = cue("ContentID='10' AND Kind=0")?;
     assert_eq!((kind, start, frame, end, out), (0, 3000, 450, 4500, 675));
-    let created: Vec<(i64, i64, i64, i64, i64, String, String, String, i64, i64, String)> = db
+    /// MPEG frames and offsets, microseconds, seek info, owner, colors and comment.
+    type Created = (i64, i64, i64, i64, i64, String, String, String, i64, i64, String);
+    let created: Vec<Created> = db
         .prepare(
             "SELECT InMpegFrame,InMpegAbs,OutMpegFrame,OutMpegAbs,CueMicrosec,InPointSeekInfo,OutPointSeekInfo,
                     ContentUUID,Color,ColorTableIndex,Comment

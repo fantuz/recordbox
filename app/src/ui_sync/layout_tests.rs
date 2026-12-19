@@ -309,9 +309,8 @@ fn preflight_holds_or_asks_for_linked_computer_confirmation_before_apply() {
     ui.label("Confirm before applying");
     let apply = "Back up and apply 20 changes";
     ui.click(apply);
-    assert_eq!(
+    assert!(
         ui.selection().1,
-        true,
         "an unconfirmed linked library must not start the write"
     );
     ui.click(writeback::preflight::text::CONFIRM);
@@ -337,5 +336,5 @@ fn preflight_holds_or_asks_for_linked_computer_confirmation_before_apply() {
     assert!(ui.shapes.iter().all(|clipped| !matches!(&clipped.shape,
         Shape::Text(text) if text.galley.text() == writeback::preflight::text::CONFIRM)));
     ui.click(apply);
-    assert_eq!(ui.selection().1, true, "a held write-back never starts");
+    assert!(ui.selection().1, "a held write-back never starts");
 }

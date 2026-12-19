@@ -42,10 +42,12 @@ impl Preflight {
     /// `ids` are the native `djmdContent.ID` values that could be written.
     pub(super) fn read(c: &Connection, ids: &[&str]) -> Self {
         let evidence = Evidence::read(c);
-        let mut out = Self::default();
-        out.hold = match sync_hold(c, &evidence) {
-            Ok(hold) => hold,
-            Err(error) => Some(format!("{} ({error:#})", text::SYNC_UNREADABLE)),
+        let mut out = Self {
+            hold: match sync_hold(c, &evidence) {
+                Ok(hold) => hold,
+                Err(error) => Some(format!("{} ({error:#})", text::SYNC_UNREADABLE)),
+            },
+            linked: vec![],
         };
         if evidence.devices.len() > 1 {
             out.linked.push(format!(

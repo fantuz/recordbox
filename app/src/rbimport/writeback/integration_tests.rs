@@ -582,7 +582,13 @@ fn published_v6_catalog_keeps_native_anlz_registrations_in_sync() -> Result<()> 
         })
         .collect();
     assert_eq!(chosen.len(), 2, "{:#?}", reviewed.rows);
-    let receipt = apply(&dest, &source, &reviewed, &chosen)?;
+    // The public catalog records sync or more than one device, so the preflight
+    // asks for the linked-computer confirmation before it writes (#212).
+    assert!(reviewed.preflight.needs_confirmation(), "{:?}", reviewed.preflight);
+    let refused = apply(&dest, &source, &reviewed, &chosen).err().context("an unconfirmed write must stop")?;
+    assert!(format!("{refused:#}").contains("Confirm that AlphaTheta Rekordbox is closed"), "{refused:#}");
+    assert_eq!(native(&active)?.query_row("SELECT Rating FROM djmdContent WHERE ID=?", [&owner], |r| r.get::<_, i64>(0))?, 0);
+    let receipt = apply_with_backup(&dest, &source, &reviewed, &chosen, true, true)?;
     assert_eq!(receipt.applied, 2);
     assert!(crate::app::grids_match(
         &grid::inspect(&source.join("share"), &dat)?.grid,
