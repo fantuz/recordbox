@@ -1802,20 +1802,28 @@ impl Drop for MmcssRegistration {
 pub(crate) struct OutputFaults<'a> {
     panics: &'a AtomicU64,
     bypass: Option<&'a crate::fx_health::FxPanicLatch>,
+    /// The performance output asks for realtime scheduling on Linux (#131); the preview
+    /// output stays at the driver's own priority.
+    realtime: bool,
 }
 
 impl OutputFaults<'_> {
     fn master() -> OutputFaults<'static> {
-        OutputFaults { panics: &AUDIO_PANICS, bypass: Some(&FX_BYPASSED) }
+        OutputFaults { panics: &AUDIO_PANICS, bypass: Some(&FX_BYPASSED), realtime: true }
     }
 }
 
 impl<'a> OutputFaults<'a> {
     pub(crate) fn preview(panics: &'a AtomicU64) -> Self {
-        Self { panics, bypass: None }
+        Self { panics, bypass: None, realtime: false }
     }
 }
 
+/// Linux: realtime scheduling for the performance output's callback thread (#131).
+#[cfg(target_os = "linux")]
+fn realtime_for(faults: OutputFaults<'_>) -> Option<crate::live_env::audio_rt::AudioRealtime> {
+    faults.realtime.then(crate::live_env::audio_rt::AudioRealtime::for_stream)
+}
 
 /// Build a stream from a floating-point mix using the selected device's actual sample format.
 pub(crate) fn build_output_stream(
@@ -1832,9 +1840,13 @@ pub(crate) fn build_output_stream(
     let scratch_samples = conversion_capacity(config, supported_buffer);
     Ok(match format {
         cpal::SampleFormat::F32 => {
+            #[cfg(target_os = "linux")]
+            let mut realtime = realtime_for(faults);
             dev.build_output_stream(*config, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
             #[cfg(windows)]
             mmcss.register();
+            #[cfg(target_os = "linux")]
+            if let Some(realtime) = realtime.as_mut() { realtime.promote(); }
             let start = std::time::Instant::now();
             fill_guarded(&mut fill, data, faults);
             finish_float_output(data);
@@ -1866,9 +1878,13 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
     let mut scratch = vec![0.0; capacity];
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
+    #[cfg(target_os = "linux")]
+    let mut realtime = realtime_for(faults);
     Ok(device.build_output_stream(*config, move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
         #[cfg(windows)]
         mmcss.register();
+        #[cfg(target_os = "linux")]
+        if let Some(realtime) = realtime.as_mut() { realtime.promote(); }
         let start = std::time::Instant::now();
         if !render_converted(data, &mut scratch, |samples| fill_guarded(&mut fill, samples, faults)) {
             OVERSIZED_OUTPUT_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -5444,7 +5460,7 @@ mod callback_guard_tests {
     #[test]
     fn a_panicking_callback_is_silenced_counted_and_bypasses_effects() {
         let (panics, bypass) = (AtomicU64::new(0), crate::fx_health::FxPanicLatch::new());
-        let faults = OutputFaults { panics: &panics, bypass: Some(&bypass) };
+        let faults = OutputFaults { panics: &panics, bypass: Some(&bypass), realtime: false };
         let mut ok = |out: &mut [f32]| out.fill(0.5);
         let mut data = [0.0f32; 8];
         fill_guarded(&mut ok, &mut data, faults);

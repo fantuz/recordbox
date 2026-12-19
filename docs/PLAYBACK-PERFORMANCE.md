@@ -92,6 +92,8 @@ recordbox data folder, or under `PREPDECK_DATA` if you set it.
 
 ## Linux deck loading and playback
 
+**Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20), and first lowers the process's `RLIMIT_RTTIME` to rtkit's maximum as rtkit requires. If both refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. Set `RECORDBOX_NO_REALTIME=1` to skip both requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
+
 The published 0.5.3 Linux build can start HTDemucs when an already-analyzed
 track is loaded and the model has been downloaded. Ejecting the track previously
 left the separation worker running. In the Linux build, the model runs on the
