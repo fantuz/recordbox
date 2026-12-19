@@ -69,6 +69,7 @@ mod fx9_tests;
 mod mfx;
 mod mfx_att;
 mod gl_debug;
+mod memory_budget;
 mod session_log;
 mod icons;
 mod icons_player;

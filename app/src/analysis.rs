@@ -93,7 +93,7 @@ const ANALYSIS_BYTES_PER_FRAME: u64 = 48;
 /// Optional first-load model weights (up to 32 MiB graph, 16 MiB tensors plus
 /// copies), at most one minute of mono/features and the compact DBN backpointers.
 /// Both models can be resident. The ordinary PCM/track scratch is counted separately.
-const MODEL_WORK_BYTES: u64 = 192 * 1024 * 1024;
+pub(crate) const MODEL_WORK_BYTES: u64 = 192 * 1024 * 1024;
 
 impl AnalysisSettings {
     pub(super) fn estimated_batch_bytes(&self, seconds: f64, rate: u32) -> u64 {

@@ -7,6 +7,8 @@
 
 pub mod htdemucs;
 mod live;
+/// The live separator's buffer limit, for the memory budget (memory_budget.rs).
+pub(crate) const LIVE_MAX_BYTES: usize = live::MAX_BYTES;
 pub use live::Live;
 #[cfg(test)]
 mod bench;
@@ -870,7 +872,7 @@ fn mp3_timeline_only_changes_opt_in_mp3_cache_names() {
     assert_eq!(cache_file_name(flac, "model", Legacy), cache_file_name(flac, "model", Rekordbox));
 }
 
-const MAGIC: &[u8; 8] = b"PDSTEMS1";
+pub(crate) const MAGIC: &[u8; 8] = b"PDSTEMS1";
 
 /// Writers in the same cache directory (including other recordbox instances) hold this
 /// advisory lock until publication and retention are complete. Never unlink the lock file:
@@ -967,6 +969,11 @@ pub(crate) fn open_cache(path: &Path) -> Result<(std::fs::File, usize)> {
 pub fn load(path: &Path) -> Result<Stems> {
     let (mut file, len) = open_cache(path)?;
     let samples = len.checked_mul(8).context("stems cache is too large")?;
+    // Linux overcommit lets a reservation succeed that the system cannot back (#110).
+    let _admitted = crate::memory_budget::Admission::exact(
+        &crate::memory_budget::IN_FLIGHT, "STEMS for this track",
+        (samples * std::mem::size_of::<f32>()) as u64, crate::memory_budget::loading_budget(),
+    ).map_err(anyhow::Error::msg)?;
     let mut data = Vec::new();
     data.try_reserve_exact(samples).context("allocating memory for saved stems")?;
     // Decode directly into the playback allocation. A four-minute track has about 169 MB of PCM.

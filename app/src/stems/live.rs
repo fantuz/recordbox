@@ -10,7 +10,7 @@ use std::sync::{
 const BLOCK: usize = 8192;
 const PLANES: usize = 8;
 const GIB: u64 = 1 << 30;
-const MAX_BYTES: usize = 512 << 20;
+pub(super) const MAX_BYTES: usize = 512 << 20;
 
 #[derive(Debug)]
 pub struct Live {

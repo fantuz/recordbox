@@ -230,7 +230,7 @@ fn build_workers(count: usize) -> rayon::ThreadPool {
 }
 
 #[cfg(windows)]
-fn batch_memory_bytes() -> Option<u64> {
+pub(crate) fn batch_memory_bytes() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // Windows can exhaust its commit limit even with physical RAM available.
@@ -238,7 +238,7 @@ fn batch_memory_bytes() -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn batch_memory_bytes() -> Option<u64> {
+pub(crate) fn batch_memory_bytes() -> Option<u64> {
     linux_available_bytes().map(|bytes| bytes / 2)
 }
 
@@ -295,7 +295,7 @@ fn analysis_and_usb_respect_nested_linux_memory_limits() {
 }
 
 #[cfg(target_os = "macos")]
-fn batch_memory_bytes() -> Option<u64> {
+pub(crate) fn batch_memory_bytes() -> Option<u64> {
     let mut bytes = 0u64;
     let mut len = std::mem::size_of::<u64>();
     // Darwin counts reclaimable memory differently. Reserve a conservative
@@ -306,7 +306,7 @@ fn batch_memory_bytes() -> Option<u64> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn batch_memory_bytes() -> Option<u64> { None }
+pub(crate) fn batch_memory_bytes() -> Option<u64> { None }
 
 /// Share the same available-memory policy between library jobs and USB preparation.
 pub(crate) fn analysis_memory_budget() -> u64 {
@@ -453,58 +453,18 @@ fn rb_waveform_columns(section: &[u8]) -> Option<Vec<[u8; 3]>> {
     Some(body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
-// Admission runs on deck workers, never on the UI/audio callback. The OS
-// estimate already includes existing decks; subtract other in-flight promises
-// too so simultaneous decoders cannot each assume the same free memory.
-static DECK_PCM_PROMISED: parking_lot::Mutex<usize> = parking_lot::Mutex::new(0);
-
-struct DeckPcmReservation<'a> {
-    total: &'a parking_lot::Mutex<usize>,
-    bytes: usize,
-}
-
-impl<'a> DeckPcmReservation<'a> {
-    fn try_admit(total: &'a parking_lot::Mutex<usize>, available: Option<u64>) -> Option<Self> {
-        let available = available.unwrap_or(WHOLE_PCM_BYTES as u64);
-        let mut reserved = total.lock();
-        let bytes = usize::try_from(available).unwrap_or(usize::MAX)
-            .saturating_sub(*reserved).min(WHOLE_PCM_BYTES);
-        if bytes < 2 * std::mem::size_of::<f32>() { return None; }
-        *reserved += bytes;
-        Some(Self { total, bytes })
-    }
-}
-
-impl Drop for DeckPcmReservation<'_> {
-    fn drop(&mut self) {
-        *self.total.lock() -= self.bytes;
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn concurrent_deck_loads_share_only_the_remaining_pcm_headroom() {
-    let total = parking_lot::Mutex::new(0);
-    let gib = WHOLE_PCM_BYTES as u64;
-    let first = DeckPcmReservation::try_admit(&total, Some(gib * 2)).unwrap();
-    assert_eq!(first.bytes, WHOLE_PCM_BYTES);
-    let second = DeckPcmReservation::try_admit(&total, Some(gib + 512)).unwrap();
-    assert_eq!(second.bytes, 512);
-    assert!(DeckPcmReservation::try_admit(&total, Some(gib + 512)).is_none());
-    drop(second);
-    assert_eq!(*total.lock(), WHOLE_PCM_BYTES);
-    drop(first);
-    assert_eq!(*total.lock(), 0);
-    assert_eq!(DeckPcmReservation::try_admit(&total, None).unwrap().bytes, WHOLE_PCM_BYTES);
-}
+// Admission runs on deck workers, never on the UI/audio callback. Deck PCM and STEMS share
+// one pool of in-flight promises (memory_budget.rs, tested there): the OS estimate already
+// includes finished loads, so simultaneous loads cannot each assume the same free memory.
 
 pub fn spawn_load(track_id: i64, path: String, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
     let (tx, rx) = bounded(1);
     std::thread::spawn(move || {
-        let reserved = DeckPcmReservation::try_admit(&DECK_PCM_PROMISED, batch_memory_bytes());
-        let r = reserved.as_ref().ok_or_else(|| anyhow::anyhow!(
-            "Not enough PCM memory is available for another deck load. Free memory or wait for another load to finish."
-        )).and_then(|reservation| decode_for_deck(&path, reservation.bytes, || cancel.load(Ordering::Relaxed))).map(|audio| {
+        let reserved = crate::memory_budget::Admission::up_to(
+            &crate::memory_budget::IN_FLIGHT, WHOLE_PCM_BYTES as u64, crate::memory_budget::loading_budget());
+        let r = reserved.map_err(anyhow::Error::msg).and_then(|reservation| decode_for_deck(
+            &path, usize::try_from(reservation.bytes).unwrap_or(WHOLE_PCM_BYTES), || cancel.load(Ordering::Relaxed),
+        )).map(|audio| {
             // The same .2EX contains both waveforms and vocals. Keep its read and parsing off the UI thread.
             let sections = native_base.as_ref().filter(|_| !cancel.load(Ordering::Relaxed))
                 .map(|base| crate::export::anlz::read_sections(&base.with_extension("2EX")))
