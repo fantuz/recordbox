@@ -59,8 +59,11 @@ class PinTests(unittest.TestCase):
         self.release = {"tag_name":self.tag, "draft":False, "prerelease":False, "published_at":"today",
                         "target_commitish":self.src, "body":f"<!-- recordbox-release-source: {self.src} -->"}
         subjects = ([n for _, _, _, n in pin.release_archives(self.tag[1:])]
-                    + [n for *_, n in pin.db_helper_kit.release_assets(self.tag[1:])] + ["COMMIT-LOG.txt"])
-        digests = {name: ("b" if "-macos-arm64." in name else "c" if "-macos-x86_64." in name else "a") * 64
+                    + [n for *_, n in pin.db_helper_kit.release_assets(self.tag[1:])]
+                    + [n for *_, n in pin.installers.release_assets(self.tag[1:])] + ["COMMIT-LOG.txt"])
+        # The cask pins the Mac ZIPs only: the disk images get digests of their own.
+        digests = {name: ("d" if name.endswith((".dmg", ".exe")) else "b" if "-macos-arm64." in name
+                          else "c" if "-macos-x86_64." in name else "a") * 64
                    for name in subjects}
         self.manifest = "".join(f"{digests[name]}  {name}\n" for name in subjects).encode()
         self.release["assets"] = [
@@ -238,6 +241,15 @@ class PinTests(unittest.TestCase):
         with patch.dict(self.release, {"assets": [a for a in self.release["assets"] if a not in helper]}):
             with self.assertRaisesRegex(pin.PinError, "missing"):
                 pin.reconcile("prepare", "main")
+
+    def test_release_without_its_installers_is_never_pinned(self):
+        setups = [a for a in self.release["assets"] if a["name"].endswith((".dmg", "-setup.exe"))]
+        self.assertEqual(len(setups), 3)
+        for missing in setups:
+            with self.subTest(missing=missing["name"]), patch.dict(
+                    self.release, {"assets": [a for a in self.release["assets"] if a is not missing]}):
+                with self.assertRaisesRegex(pin.PinError, "missing"):
+                    pin.reconcile("prepare", "main")
 
     def test_promote_cannot_recreate_a_deleted_default_branch(self):
         candidate = self.staged()

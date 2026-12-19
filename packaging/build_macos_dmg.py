@@ -2,13 +2,16 @@
 """Build a drag-to-Applications DMG from an already sealed macOS app.
 
 The input app is never changed. This does not sign the app or the disk image,
-notarize anything, or alter Gatekeeper settings.
+notarize anything, or alter Gatekeeper settings. With --archive the app on the
+mounted image must also equal that release ZIP's app (files, bytes and modes);
+--evidence then records the checks for release verification (installers.py).
 """
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +19,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+import installers
 
 
 Runner = Callable[[tuple[str, ...]], None]
@@ -58,7 +63,12 @@ def build_dmg(
     *,
     runner: Runner = run_native,
     platform: str = sys.platform,
+    archive: Path | None = None,
+    evidence: Path | None = None,
 ) -> None:
+    if evidence is not None and (archive is None or evidence.exists() or evidence.is_symlink()
+                                 or not evidence.parent.is_dir()):
+        raise ValueError("Evidence needs --archive and a new evidence path in an existing directory.")
     if platform != "darwin":
         raise ValueError("Building and validating a DMG requires macOS.")
     if app.suffix != ".app" or app.is_symlink() or not app.is_dir():
@@ -77,6 +87,9 @@ def build_dmg(
 
     verify(app)
     expected = bundle_inventory(app)
+    # The release ZIP's app as recorded in the archive itself, independent of extraction.
+    expected_payload = installers.zip_payload_digest(archive, app.name) if archive is not None else None
+    mounted_payload = None
     # The temporary output shares the destination filesystem, so publishing the
     # exact verified image with a hard link is atomic and never overwrites a file.
     tmp = Path(tempfile.mkdtemp(prefix=".recordbox-dmg-", dir=output.parent))
@@ -107,6 +120,9 @@ def build_dmg(
             verify(bundled_app)
             if bundle_inventory(bundled_app) != expected:
                 raise ValueError("The app on the disk image differs from its input bundle.")
+            mounted_payload = installers.tree_payload_digest(bundled_app)
+            if expected_payload is not None and mounted_payload != expected_payload:
+                raise ValueError(f"The app on the disk image differs from {archive.name}.")
         finally:
             if attached or mount.is_mount():
                 safe_to_remove = False
@@ -120,15 +136,41 @@ def build_dmg(
     finally:
         if safe_to_remove:
             shutil.rmtree(tmp)
+    if evidence is not None:
+        write_evidence(evidence, app, output, archive, mounted_payload)
+
+
+def write_evidence(evidence: Path, app: Path, image: Path, archive: Path, payload: str) -> None:
+    """Record what this native run verified, for prepare_release.py."""
+    manifest = json.loads((app / "Contents/Resources/runtime-manifest.json").read_text(encoding="utf-8"))
+    report = {
+        "schema": 1,
+        "kind": installers.KINDS["macos"],
+        "installer": image.name,
+        "installer_sha256": installers.sha256(image),
+        "archive": archive.name,
+        "archive_sha256": installers.sha256(archive),
+        "source_commit": manifest["source"]["commit"],
+        "version": manifest["version"],
+        "target": {"platform": manifest["target"]["platform"], "architecture": manifest["target"]["architecture"]},
+        "payload_sha256": payload,
+        # Each was required above before the image was published.
+        "checks": {check: True for check in installers.CHECKS["macos"]},
+    }
+    with evidence.open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(report, stream, indent=2)
+        stream.write("\n")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True, help="Already sealed macOS application bundle")
     parser.add_argument("--output", type=Path, required=True, help="New .dmg output path")
+    parser.add_argument("--archive", type=Path, help="Release ZIP the app was extracted from; the mounted app must equal it")
+    parser.add_argument("--evidence", type=Path, help="New installer.json recording the verified checks (needs --archive)")
     args = parser.parse_args(argv)
     try:
-        build_dmg(args.app, args.output)
+        build_dmg(args.app, args.output, archive=args.archive, evidence=args.evidence)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"DMG build failed: {error}\n")
     print(args.output)
