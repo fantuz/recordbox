@@ -22,7 +22,7 @@ use tempfile::NamedTempFile;
 use windows_sys::Win32::Storage::FileSystem as winfs;
 
 use crate::export::usb::sha256_file;
-use crate::rbimport::{check_schema, MASTER_DB_KEY};
+use crate::rbimport::check_schema;
 use super::RecoveryFiles;
 
 const MARKER: &str = ".recordbox-writeback-pending.json";
@@ -351,10 +351,12 @@ fn check_native_files(source: &Path, transaction_open: bool) -> Result<()> {
     Ok(())
 }
 
+/// An existing file opens by raw key, derived once per salt; a new file is keyed
+/// with the passphrase as before (#198).
 fn native(source: &Path, mode: OpenFlags) -> Result<Connection> {
-    let conn = Connection::open_with_flags(source, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-    conn.busy_timeout(Duration::ZERO)?;
-    conn.pragma_update(None, "key", MASTER_DB_KEY)?;
+    let conn = crate::rbimport::cipher_key::open(source, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW, |c| {
+        c.busy_timeout(Duration::ZERO)
+    })?;
     conn.pragma_update(None, "trusted_schema", false)?;
     Ok(conn)
 }
@@ -457,10 +459,12 @@ fn backup_database(source: &Path, directory: &Path) -> Result<()> {
     let reader = native(&source.join("master.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let path = directory.join("master.db");
     {
-        let mut copy = native(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
+        // The copy keeps the library's salt, so verifying it below reuses the key.
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut copy = crate::rbimport::cipher_key::create_like(&path, &source.join("master.db"), flags, |c| {
+            c.busy_timeout(Duration::ZERO)
+        })?;
+        copy.pragma_update(None, "trusted_schema", false)?;
         {
             let backup = Backup::new(&reader, &mut copy)?;
             loop {
@@ -1257,6 +1261,26 @@ mod tests {
         assert_eq!(fs::read(backup.join("0.original"))?, b"original beats");
         assert_eq!(fixture.bytes()?, b"reviewed beats");
         assert!(!pending(&fixture.source));
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_copy_keeps_the_library_salt_and_still_opens_with_the_passphrase() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let directory = fixture.backups.join("copy");
+        fs::create_dir_all(&directory)?;
+        backup_database(&fixture.source, &directory)?;
+        let salt = |path: &Path| -> Result<String> {
+            let c = Connection::open(path)?;
+            c.pragma_update(None, "key", crate::rbimport::MASTER_DB_KEY)?;
+            Ok(c.query_row("PRAGMA cipher_salt", [], |r| r.get(0))?)
+        };
+        // Only the passphrase is used here, as AlphaTheta's tools would.
+        assert_eq!(salt(&directory.join("master.db"))?, salt(&fixture.source.join("master.db"))?);
+        let c = Connection::open(directory.join("master.db"))?;
+        c.pragma_update(None, "key", crate::rbimport::MASTER_DB_KEY)?;
+        assert_eq!(c.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?, 1);
+        assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?, "ok");
         Ok(())
     }
 

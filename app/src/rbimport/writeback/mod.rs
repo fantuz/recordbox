@@ -6,6 +6,8 @@ pub(super) mod grid;
 #[cfg(test)]
 mod integration_tests;
 #[cfg(test)]
+mod open_bench;
+#[cfg(test)]
 pub(crate) use integration_tests::review_fixture;
 pub(in crate::rbimport) mod location;
 mod registration;

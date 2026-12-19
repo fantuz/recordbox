@@ -8,6 +8,7 @@
 #[cfg(test)]
 mod grid_oracle;
 pub(crate) mod audit;
+pub(crate) mod cipher_key;
 pub(crate) mod discovery;
 pub(crate) mod media;
 pub(crate) mod merge;
@@ -104,11 +105,13 @@ fn open_checked_snapshot(
     mut timings: Option<&mut SnapshotTimings>,
 ) -> Result<rusqlite::Connection> {
     let first_read = Instant::now();
-    let c = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| format!("opening {}", db.display()))?;
-    if encrypted {
-        c.pragma_update(None, "key", MASTER_DB_KEY)?;
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let c = if encrypted {
+        cipher_key::open(db, flags, |_| Ok(()))
+    } else {
+        rusqlite::Connection::open_with_flags(db, flags)
     }
+    .with_context(|| format!("opening {}", db.display()))?;
     // Fails with "file is not a database" when the key or format does not match.
     let n: i64 = c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0)).context("the rekordbox library could not be read (unsupported version?)")?;
     if n == 0 {
