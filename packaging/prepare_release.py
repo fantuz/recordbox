@@ -134,6 +134,7 @@ def verify_db_helper(archive, destination, source, platform, architecture):
     for name in libraries:
         with (folder / name).open("rb") as library:
             require(library.read(2) == b"MZ", f"Helper library {name} is not a PE file")
+    return {name: (sha256(folder / name), modes[f"{root}/{name}".casefold()]) for name in files}
 
 
 def source_hashes(path, platform):
@@ -419,6 +420,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
             and all(p.is_file() and not p.is_symlink() for p in packages.iterdir()), "Missing, duplicate or unexpected package files")
     require(smoke.is_dir() and not smoke.is_symlink() and {p.name for p in smoke.iterdir()} == {f"smoke-{p}-{a}-{commit}" for p, a in TARGETS}, "Missing/mixed native smoke artifacts")
     verified = {}; macos_signatures = set(); macos_cdhashes = {}
+    standard_manifests = {}
     with tempfile.TemporaryDirectory(prefix="recordbox-release-verify-") as temporary:
         for platform, arch, variant, name in archives:
             archive = packages / name; checksum = sha256(archive)
@@ -428,6 +430,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
                                       require_macos_ad_hoc_signature=require_macos_ad_hoc_signature)
             # Windows on Arm has no screenshot smoke: its own job checks that the extracted ZIP starts.
             if not variant and (platform, arch) in TARGETS:
+                standard_manifests[platform, arch] = manifest
                 executable = unpacked / "Recordbox.app" / build_archive.MACOS_ENTRYPOINT if platform == "macos" else None
                 cdhash = verify_smoke(smoke / f"smoke-{platform}-{arch}-{commit}", archive, manifest, commit, platform,
                                       macos_executable=executable)
@@ -439,7 +442,13 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
         for platform, arch, name in helpers:
             archive = packages / name; checksum = sha256(archive)
             require((packages / (name + ".sha256")).read_text(encoding="utf-8") == f"{checksum}  {name}\n", "Helper archive checksum sidecar mismatch")
-            verify_db_helper(archive, Path(temporary) / name, source, platform, arch)
+            standalone = verify_db_helper(archive, Path(temporary) / name, source, platform, arch)
+            # Each versioned kit must also ship intact in the matching standard app.
+            # verify_package already checked the manifest against the actual bytes and modes.
+            prefix = ("Contents/Resources/" if platform == "macos" else "") + f"extras/{db_helper_kit.KIT_DIR}/"
+            embedded = {row["path"].removeprefix(prefix): (row["sha256"], int(row["mode"], 8))
+                        for row in standard_manifests[platform, arch]["files"] if row["path"].startswith(prefix)}
+            require(embedded == standalone, f"Embedded rekordbox-db-helper files or modes differ from {name}")
             verified[name] = checksum
     require(len(macos_signatures) == 1, "macOS archives have different bundle signature policies")
     macos_ad_hoc_signed = macos_signatures == {True}

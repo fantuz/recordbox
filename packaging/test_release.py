@@ -264,7 +264,7 @@ class ReleaseTests(unittest.TestCase):
         self.commit = "a" * 40; self.input = self.root / "input"; self.output = self.root / "staged"
         self.packages = self.input / "packages"; self.smoke = self.input / "smoke"
         self.packages.mkdir(parents=True); self.smoke.mkdir()
-        self.names = {}
+        self.names = {}; self.bundles = {}
         for platform, architecture in release.TARGETS:
             binary = self.root / "binary"; binary.write_bytes(executable(platform, architecture)); binary.chmod(0o755)
             info = package.BinaryInfo(architecture, {"/usr/lib/libSystem.B.dylib": "/usr/lib/libSystem.B.dylib"}, "11.0") if platform == "macos" else package.BinaryInfo(architecture)
@@ -273,6 +273,7 @@ class ReleaseTests(unittest.TestCase):
                 result = package.build_archive(binary, self.source, self.root / f"built-{platform}-{architecture}",
                                                platform, architecture, self.commit)
             archive = Path(result["archive"]); self.names[platform, architecture] = archive.name
+            self.bundles[platform, architecture] = Path(result["bundle"])
             shutil.copyfile(archive, self.packages / archive.name)
             shutil.copyfile(str(archive) + ".sha256", self.packages / (archive.name + ".sha256"))
             directory = self.smoke / f"smoke-{platform}-{architecture}-{self.commit}"; directory.mkdir()
@@ -616,10 +617,6 @@ class ReleaseTests(unittest.TestCase):
                 release.verify_machine(binary, platform, architecture)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DbHelperReleaseTests(ReleaseTests):
     """The standalone helper ZIPs, with the release threshold moved to the fixture version."""
 
@@ -635,7 +632,21 @@ class DbHelperReleaseTests(ReleaseTests):
         (tool / "scripts/schedule-macos.sh").write_bytes(b"#!/bin/sh\n")
         self.helpers = {}
         for platform, architecture, name in db_helper_kit.release_assets("0.5.0"):
-            self.write_helper(platform, architecture, name)
+            folder = self.write_helper(platform, architecture, name)
+            # Keep the parent fixtures unsigned for the signature tests. Embed the kit
+            # in their staged bundles and regenerate the manifest and smoke evidence.
+            bundle = self.bundles[platform, architecture]
+            resources = bundle / "Contents/Resources" if platform == "macos" else bundle
+            embedded = shutil.copytree(folder, resources / "extras" / folder.name)
+            path = resources / "runtime-manifest.json"
+            manifest = json.loads(path.read_text())
+            for file in embedded.iterdir():
+                manifest["files"].append({"path": file.relative_to(bundle).as_posix(),
+                                          "sha256": package.sha256(file), "size": file.stat().st_size,
+                                          "mode": f"{package.distribution_mode(file, platform, bundle):04o}"})
+            path.write_text(json.dumps(manifest))
+            package.archive_bundle(bundle, self.packages / self.names[platform, architecture], platform)
+            self.refresh_checksum(platform, architecture)
 
     def write_helper(self, platform, architecture, name, *, change=None):
         build = self.root / f"helper-{platform}-{architecture}"
@@ -652,6 +663,42 @@ class DbHelperReleaseTests(ReleaseTests):
         checksum = package.sha256(self.packages / name)
         (self.packages / (name + ".sha256")).write_text(f"{checksum}  {name}\n")
         self.helpers[platform, architecture] = name
+        return folder
+
+    def test_standard_archive_without_its_kit_fails_even_with_a_valid_manifest(self):
+        for target, bundle in self.bundles.items():
+            with self.subTest(target=target):
+                archive = self.packages / self.names[target]
+                original = archive.read_bytes()
+                # The original unsigned fixture has no extras, with a matching manifest.
+                shutil.copyfile(bundle.parent / archive.name, archive)
+                self.refresh_checksum(*target)
+                with self.assertRaisesRegex(package.PackageError, "Embedded rekordbox-db-helper"):
+                    self.stage()
+                self.assertFalse(self.output.exists())
+                archive.write_bytes(original)
+                self.refresh_checksum(*target)
+        self.stage()
+
+    def test_rehashed_helper_binary_cannot_differ_from_the_standalone_zip(self):
+        self.replace_product_file("/extras/rekordbox-db-helper/rekordbox-db-helper",
+                                  executable("macos", "arm64") + b"other build")
+        with self.assertRaisesRegex(package.PackageError, "Embedded rekordbox-db-helper"):
+            self.stage()
+        self.assertFalse(self.output.exists())
+
+    def test_embedded_schedule_script_must_keep_its_executable_mode(self):
+        def remove_execute_bit(entries):
+            for member, _ in entries:
+                if member.filename.endswith("/schedule-macos.sh"):
+                    member.external_attr = (stat.S_IFREG | 0o644) << 16
+
+        self.change_zip(remove_execute_bit)
+        self.change_manifest(lambda m: next(row for row in m["files"]
+                                            if row["path"].endswith("/schedule-macos.sh")).update(mode="0644"))
+        with self.assertRaisesRegex(package.PackageError, "Embedded rekordbox-db-helper"):
+            self.stage()
+        self.assertFalse(self.output.exists())
 
     # The inherited checks all run again with helper ZIPs present; this one counts assets
     # without them, and test_release_publishes_and_links_the_four_helper_zips replaces it.
@@ -722,6 +769,15 @@ class DbHelperReleaseTests(ReleaseTests):
 
 
 class DbHelperReleaseVersionTests(unittest.TestCase):
+    def test_helper_zips_pair_with_standard_apps_only(self):
+        archives = list(package.release_archives("0.11.4"))
+        targets = {(p, a) for p, a, _ in db_helper_kit.release_assets("0.11.4")}
+        self.assertEqual(targets, set(release.TARGETS))
+        self.assertEqual({(p, a, variant) for p, a, variant, _ in archives
+                          if variant or (p, a) not in targets},
+                         {("windows", "arm64", ""), ("windows", "x86_64", "cuda12"),
+                          ("linux", "x86_64", "cuda12")})
+
     def test_helper_zips_start_with_0_11_4_and_older_tags_stay_reproducible(self):
         self.assertFalse(db_helper_kit.released("0.11.3"))
         self.assertEqual(list(db_helper_kit.release_assets("0.11.3")), [])
@@ -731,3 +787,7 @@ class DbHelperReleaseVersionTests(unittest.TestCase):
                          [f"rekordbox-db-helper-0.12.0-{p}-{a}.zip" for p, a in release.TARGETS])
         with self.assertRaises(ValueError):
             db_helper_kit.released("v0.12")
+
+
+if __name__ == "__main__":
+    unittest.main()

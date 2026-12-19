@@ -250,8 +250,10 @@ target builds it with `packaging/db_helper_kit.py`, runs the helper from the ext
 and adds it beside the Recordbox archive. Before staging, `prepare_release.py` checks each
 ZIP's checksum, single `rekordbox-db-helper` folder, file list and modes, that its guide,
 queries, licence and scheduling script match the tagged source, and the executable's
-format and architecture. The same folder ships inside the Recordbox archives under
-`extras/rekordbox-db-helper`.
+format and architecture. The verifier compares every standalone file's name, SHA-256 and
+permissions with the copy in the corresponding standard archive under
+`extras/rekordbox-db-helper` (inside `Recordbox.app/Contents/Resources` on macOS).
+Windows on Arm and CUDA 12 variants omit this folder.
 
 `packaging/publish_release.py` creates a draft GitHub Release, uploads the
 platform archives, the helper ZIPs, `COMMIT-LOG.txt` and `SHA256SUMS`, and verifies the uploads
