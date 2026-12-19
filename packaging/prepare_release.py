@@ -19,6 +19,7 @@ import zipfile
 import build_archive
 from build_archive import GITHUB_RELEASE_BODY_LIMIT, PackageError, sha256
 import db_helper_kit
+import installers
 from check_advisories import load_json
 from smoke_app import extract_archive, png_dimensions
 
@@ -255,6 +256,10 @@ def verify_package(archive, destination, source, version, commit, platform, arch
 def verify_smoke(directory, archive, manifest, commit, platform, *, macos_executable=None):
     require(directory.is_dir() and not directory.is_symlink(), "Missing native smoke artifact")
     allowed = {"smoke.json", "synthetic-window.png", "application.log"} | ({"dll-preflight.log"} if platform == "windows" else set())
+    target = manifest.get("target") or {}
+    if installers.released(manifest["version"]) and (target.get("platform"), target.get("architecture")) in installers.TARGETS:
+        # Native evidence for this target's Setup or disk image; prepare_release checks it.
+        allowed.add(installers.EVIDENCE)
     require(all(p.is_file() and not p.is_symlink() and p.name in allowed for p in directory.iterdir()), "Unexpected smoke artifact files")
     report = load_json(directory / "smoke.json")
     require(isinstance(report, dict) and report.get("status") == "passed" and report.get("synthetic_data_only") is True
@@ -353,6 +358,18 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
         elif variant == "asio":
             label = f"{label}, ASIO outputs (GPLv3)"
         rows.append(f"| {label} | {link(name)} |")
+    setups = list(installers.release_assets(version))
+    if setups:
+        installer_labels = {("windows", "x86_64"): "Windows x64", ("macos", "arm64"): "macOS Apple Silicon",
+                            ("macos", "x86_64"): "macOS Intel"}
+        rows.extend(["", "**Installers.** The Windows Setup installs for your user only, without administrator rights,",
+                     "adds a Start Menu entry and an uninstaller, and upgrades an earlier Setup installation in place.",
+                     "Your library and settings are kept. Each macOS disk image holds the same app as that Mac's ZIP:",
+                     "drag Recordbox to Applications. The Setup is unsigned, so Windows SmartScreen may warn. The Mac app is",
+                     "ad-hoc signed, not Developer ID signed or notarized, so macOS still asks before the first launch.",
+                     f"[Installer guide]({base}/blob/{quote(tag, safe='')}/docs/INSTALLERS.md)", "",
+                     "| Platform | Installer |", "| --- | --- |"])
+        rows.extend(f"| {installer_labels[platform, architecture]} | {link(name)} |" for platform, architecture, name in setups)
     helpers = list(db_helper_kit.release_assets(version))
     if helpers:
         helper_labels = {("macos", "arm64"): "macOS Apple Silicon", ("macos", "x86_64"): "macOS Intel",
@@ -397,7 +414,8 @@ def validate_release_notes_template(notes, repository, tag):
             "Remove the hand-written Downloads heading; the publisher adds it")
     body = render_release_downloads(notes, repository, tag)
     expected = ([name for *_, name in build_archive.release_archives(tag[1:])]
-                + [name for *_, name in db_helper_kit.release_assets(tag[1:])] + ["SHA256SUMS", "COMMIT-LOG.txt"])
+                + [name for *_, name in db_helper_kit.release_assets(tag[1:])]
+                + [name for *_, name in installers.release_assets(tag[1:])] + ["SHA256SUMS", "COMMIT-LOG.txt"])
     base = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}"
     generated = body.split(DOWNLOADS_START, 1)[1].split(DOWNLOADS_END, 1)[0]
     require(generated.count("\n## Downloads\n") == 1
@@ -414,7 +432,9 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     require(input_root.is_dir() and not input_root.is_symlink() and {p.name for p in input_root.iterdir()} == {"packages", "smoke"}, "Unexpected release input layout")
     archives = list(build_archive.release_archives(version))
     helpers = list(db_helper_kit.release_assets(version))
-    expected = {name + suffix for name in [a[-1] for a in archives] + [h[-1] for h in helpers] for suffix in ("", ".sha256")}
+    setups = list(installers.release_assets(version))
+    published = [a[-1] for a in archives] + [h[-1] for h in helpers] + [i[-1] for i in setups]
+    expected = {name + suffix for name in published for suffix in ("", ".sha256")}
     packages = input_root / "packages"; smoke = input_root / "smoke"
     require(packages.is_dir() and not packages.is_symlink() and {p.name for p in packages.iterdir()} == expected
             and all(p.is_file() and not p.is_symlink() for p in packages.iterdir()), "Missing, duplicate or unexpected package files")
@@ -450,6 +470,16 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
                         for row in standard_manifests[platform, arch]["files"] if row["path"].startswith(prefix)}
             require(embedded == standalone, f"Embedded rekordbox-db-helper files or modes differ from {name}")
             verified[name] = checksum
+        standard = {(platform, arch): name for platform, arch, variant, name in archives if not variant}
+        for platform, arch, name in setups:
+            installer = packages / name; checksum = sha256(installer)
+            require((packages / (name + ".sha256")).read_text(encoding="utf-8") == f"{checksum}  {name}\n",
+                    "Installer checksum sidecar mismatch")
+            installers.verify_format(installer, platform)
+            # Built from, and natively checked against, the archive verified above.
+            installers.verify_evidence(smoke / f"smoke-{platform}-{arch}-{commit}" / installers.EVIDENCE, installer,
+                                       packages / standard[platform, arch], commit, version, platform, arch)
+            verified[name] = checksum
     require(len(macos_signatures) == 1, "macOS archives have different bundle signature policies")
     macos_ad_hoc_signed = macos_signatures == {True}
     identity_table = ""
@@ -472,6 +502,10 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
                   "The Windows on Arm archive started from its extracted ZIP on a native runner. ")
     elif build_archive.has_windows_arm64_and_asio(version):
         checks += "The Windows on Arm and ASIO archives started from their extracted ZIPs on native runners. "
+    if setups:
+        checks += ("The Windows x64 Setup was installed, upgraded over an earlier installation, refused as a downgrade "
+                   "and uninstalled on a native runner. Each macOS disk image was mounted read-only and its app "
+                   "seal verified. ")
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
             f"Source commit: `{commit}`. {checks}"
             f"{signing_note}Verify downloads with `SHA256SUMS`.\n{identity_table}")
@@ -483,7 +517,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     staging = Path(tempfile.mkdtemp(prefix=".recordbox-release-", dir=output.parent))
     try:
         assets = staging / "assets"; assets.mkdir()
-        for name in [a[-1] for a in archives] + [h[-1] for h in helpers]:
+        for name in published:
             shutil.copyfile(packages / name, assets / name)
             require(sha256(assets / name) == verified[name], "Archive changed while staging release")
         (assets / "COMMIT-LOG.txt").write_text(log, encoding="utf-8")
