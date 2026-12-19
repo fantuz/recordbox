@@ -2734,19 +2734,19 @@ impl DeckRecovery {
 }
 
 /// The audio callback mix without headphones, used by the offline playback tests. Each
-/// call starts from fresh per-stream state, as before; the isolation buffers are prepared
-/// once per thread so the call itself does not allocate.
+/// call starts from fresh per-stream state and allocates nothing: without isolation
+/// buffers the sources render straight into the mix, as before containment (the fault
+/// tests use `render_cue` with `StreamDecks::new()`).
 #[cfg(test)]
 fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, rate: u32) {
-    thread_local! {
-        static STREAM: std::cell::RefCell<StreamDecks> = std::cell::RefCell::new(StreamDecks::new());
-    }
-    STREAM.with(|stream| {
-        let mut stream = stream.borrow_mut();
-        stream.recovery = [DeckRecovery::default(); 4];
-        (stream.sampler_panics, stream.mpl_panics) = (0, 0);
-        render_cue(states, out, &mut [], channels, rate, &mut stream, None, &mut MasterGain::default(), None)
-    })
+    let mut stream = StreamDecks {
+        recovery: [DeckRecovery::default(); 4],
+        out: Vec::new(),
+        cue: Vec::new(),
+        sampler_panics: 0,
+        mpl_panics: 0,
+    };
+    render_cue(states, out, &mut [], channels, rate, &mut stream, None, &mut MasterGain::default(), None)
 }
 
 /// The deck BEAT SYNC followers hold their phase to (0 = deck 1).
