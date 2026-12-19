@@ -126,6 +126,12 @@ pass its `fx-sound/sound-report.json` with
 that file even when the baseline is unusable. The artifact's `fx-sound/fx-sound.json` and
 `fx-sound/playback-sound.json` work too, with `--fx` and `--playback`.
 
+Where the artifact can't be fetched, use the job log: the step also prints `sound-report.json`
+there, gzipped and base64-encoded between `FXSOUND-REPORT-BEGIN` and `FXSOUND-REPORT-END`.
+Save the "Tests and lint report" job's log (`gh api repos/<owner>/<repo>/actions/jobs/<job
+id>/logs > job.log`, or `gh run view <run id> --log --job <job id> > job.log`) and pass it in
+place of the JSON: `--report job.log --write-baseline packaging/fx_sound_baseline.json`.
+
 ## Determinism
 
 - **Sound figures** come from fixed signals, seeded noise, fixed event positions on block

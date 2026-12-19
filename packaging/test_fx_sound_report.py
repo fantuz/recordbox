@@ -446,6 +446,37 @@ class OutputTest(unittest.TestCase):
                                   "--write-baseline", str(tmp / "b.json")])[0], 0)
             self.assertEqual((tmp / "a.json").read_text(), (tmp / "b.json").read_text())
 
+    def test_a_ci_job_log_regenerates_the_same_baseline_as_the_artifact(self):
+        # The CI step prints sound-report.json gzipped and base64-encoded between markers, so
+        # a baseline can be regenerated from the job log when the artifact can't be fetched.
+        import base64
+        import gzip
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            args = self.write_reports(tmp, fx_report(), playback_report())
+            self.assertEqual(run(args + ["--json", str(tmp / "ci.json"),
+                                         "--write-baseline", str(tmp / "a.json")])[0], 0)
+            self.assertEqual(run(args + ["--json", str(tmp / "ci.json")])[0], 0)
+            blob = base64.b64encode(gzip.compress((tmp / "ci.json").read_bytes())).decode()
+            lines = [blob[i:i + 120] for i in range(0, len(blob), 120)]
+            body = [fx_sound_report.LOG_BEGIN] + lines + [fx_sound_report.LOG_END]
+            # The raw job log prefixes a timestamp; `gh run view --log` adds job and step too.
+            raw = ["2026-12-19T21:47:33.0000000Z running"] + [f"2026-12-19T21:47:33.1000000Z {l}" for l in body]
+            view = [f"Tests and lint report\tFX sound report\t2026-12-19T21:47:33.1Z {l}" for l in body]
+            for name, log in (("raw.log", raw), ("view.log", view)):
+                (tmp / name).write_text("\n".join(log) + "\n")
+                out = tmp / f"{name}.json"
+                code, text = run(["--report", str(tmp / name), "--write-baseline", str(out)])
+                self.assertEqual(code, 0, text)
+                self.assertEqual(out.read_text(), (tmp / "a.json").read_text(), name)
+            (tmp / "cut.log").write_text("\n".join(raw[:-3]) + "\n")
+            self.assertEqual(run(["--report", str(tmp / "cut.log"), "--write-baseline",
+                                  str(tmp / "c.json")])[0], 2)
+            (tmp / "none.log").write_text("2026-12-19T21:47:33Z nothing here\n")
+            code, text = run(["--report", str(tmp / "none.log")])
+            self.assertEqual(code, 2)
+            self.assertIn(fx_sound_report.LOG_BEGIN, text)
+
     def test_a_wrong_schema_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "fx.json")

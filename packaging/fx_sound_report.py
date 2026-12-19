@@ -23,6 +23,8 @@ given reports don't cover.
 """
 
 import argparse
+import base64
+import gzip
 import json
 import math
 import os
@@ -32,6 +34,9 @@ from dataclasses import dataclass, field
 FX_SCHEMA = "recordbox-fx-sound-v2"
 PLAYBACK_SCHEMA = "recordbox-playback-sound-v1"
 BASELINE_SCHEMA = "recordbox-sound-baseline-v2"
+# The CI step prints sound-report.json, gzipped and base64-encoded, between these lines.
+LOG_BEGIN = "FXSOUND-REPORT-BEGIN"
+LOG_END = "FXSOUND-REPORT-END"
 
 CLICK_TOLERANCE_DB = 1.5
 STEP_TOLERANCE_DB = 1.5
@@ -459,15 +464,40 @@ def load(path, schema):
     return data
 
 
+def from_job_log(path, text):
+    """The combined report the CI step prints, gzipped and base64-encoded, between LOG_BEGIN
+    and LOG_END. Each line's last word is taken, so the raw job log (a timestamp first) and
+    `gh run view --log` (job, step and timestamp first) both work."""
+    words = [line.split()[-1] if line.split() else "" for line in text.splitlines()]
+    if LOG_BEGIN not in words:
+        raise InputError(f"{path}: neither JSON nor a CI job log with a {LOG_BEGIN} block")
+    start = words.index(LOG_BEGIN) + 1
+    if LOG_END not in words[start:]:
+        raise InputError(f"{path}: the {LOG_BEGIN} block has no {LOG_END}; is the log cut off?")
+    blob = "".join(words[start:words.index(LOG_END, start)])
+    try:
+        return json.loads(gzip.decompress(base64.b64decode(blob, validate=True)))
+    except (ValueError, OSError, EOFError) as error:
+        raise InputError(f"{path}: unreadable {LOG_BEGIN} block: {error}") from error
+
+
 def load_combined(path):
+    """A combined sound-report.json (the CI artifact), or a CI job log that prints one."""
     try:
         with open(path, encoding="utf-8") as stream:
-            data = json.load(stream)
+            text = stream.read()
     except (OSError, ValueError) as error:
         raise InputError(f"{path}: {error}") from error
-    fx, playback = data.get("fx"), data.get("playback")
-    if fx is not None and fx.get("schema") != FX_SCHEMA or playback is not None and playback.get("schema") != PLAYBACK_SCHEMA:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = from_job_log(path, text)
+    if not isinstance(data, dict):
         raise InputError(f"{path}: not a combined sound report")
+    fx, playback = data.get("fx"), data.get("playback")
+    for name, part, schema in (("fx", fx, FX_SCHEMA), ("playback", playback, PLAYBACK_SCHEMA)):
+        if part is not None and (not isinstance(part, dict) or part.get("schema") != schema):
+            raise InputError(f"{path}: its {name} report is not {schema}")
     return fx, playback
 
 
@@ -544,7 +574,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fx", help="fx-sound.json from the FX sound report test")
     parser.add_argument("--playback", help="playback-sound.json from the playback sound report test")
-    parser.add_argument("--report", help="a combined sound-report.json (the CI artifact) instead of --fx/--playback")
+    parser.add_argument("--report", help="a combined sound-report.json (the CI artifact), or the CI job log that "
+                        "prints it, instead of --fx/--playback")
     parser.add_argument("--baseline", help="committed baseline (packaging/fx_sound_baseline.json)")
     parser.add_argument("--write-baseline",
                         help="write the deterministic figures here and exit, after comparing them with "
