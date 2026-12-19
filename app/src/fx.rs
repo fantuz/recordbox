@@ -2057,6 +2057,8 @@ impl Slot {
         // #162: the live path crossfades delay-time changes unless the DJ asked for
         // rekordbox parity, which closes the read gate, jumps and reopens it (#180 item 3).
         let retime_live = live && !self.sound.rekordbox_parity;
+        // (#180: SPIRAL's loop limit is a soft knee on the live path unless parity.)
+        self.spc.soft = retime_live;
         if p.kind != self.kind {
             self.kind = p.kind;
             self.clear();
@@ -2717,6 +2719,8 @@ impl Slot {
                 _ => None,
             };
             if let Some((pct, law)) = law {
+                // (#180: interpolated reads on the live path unless rekordbox parity.)
+                self.verb.set_interpolated(live && !self.sound.rekordbox_parity);
                 self.verb.begin(pct, law, kind != Reverb, starting, r, frames);
             }
         }

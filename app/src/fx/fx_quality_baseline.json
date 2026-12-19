@@ -170,27 +170,27 @@
       "block_diff": 0.0
     },
     "REVERB": {
-      "wet_db": -19.887407,
+      "wet_db": -20.06989,
       "on_click_db": 0.0020281875,
-      "level_step_db": -0.08199704,
-      "off_click_db": 0.63597196,
-      "tail_db": 10.184382,
-      "block_diff": 0.026362732
+      "level_step_db": -0.372552,
+      "off_click_db": -0.6428654,
+      "tail_db": 10.343742,
+      "block_diff": 0.026079813
     },
     "REVERB_DOWN": {
-      "wet_db": -18.219341,
+      "wet_db": -18.527777,
       "on_click_db": 0.003744375,
-      "level_step_db": 3.312779,
-      "off_click_db": 1.5311134,
-      "tail_db": -9.71859,
+      "level_step_db": 0.70106214,
+      "off_click_db": 1.292242,
+      "tail_db": -10.9670105,
       "block_diff": 0.005887702
     },
     "REVERB_UP": {
-      "wet_db": -26.69013,
+      "wet_db": -27.561031,
       "on_click_db": 0.0020281875,
-      "level_step_db": 18.9063,
-      "off_click_db": 21.303236,
-      "tail_db": -13.115328,
+      "level_step_db": 18.3832,
+      "off_click_db": 18.961748,
+      "tail_db": -11.313429,
       "block_diff": 0.0
     },
     "REV_DELAY": {
@@ -234,28 +234,28 @@
       "block_diff": 0.0
     },
     "SPIRAL": {
-      "wet_db": -32.896393,
+      "wet_db": -32.954838,
       "on_click_db": 0.0020281875,
-      "level_step_db": 4.3690495,
-      "off_click_db": 4.4100943,
-      "tail_db": 16.597393,
-      "block_diff": 0.0015284866
+      "level_step_db": 3.4485407,
+      "off_click_db": 3.6029525,
+      "tail_db": 16.596285,
+      "block_diff": 0.0015271455
     },
     "SPIRAL_DOWN": {
-      "wet_db": -31.29094,
+      "wet_db": -31.292326,
       "on_click_db": -0.048979484,
-      "level_step_db": 0.34418923,
+      "level_step_db": 0.34538838,
       "off_click_db": 1.292242,
-      "tail_db": -2.0320175,
-      "block_diff": 0.03037709
+      "tail_db": -2.0432832,
+      "block_diff": 0.030140981
     },
     "SPIRAL_UP": {
-      "wet_db": -26.918224,
+      "wet_db": -27.03815,
       "on_click_db": 0.0020281875,
-      "level_step_db": 9.478578,
-      "off_click_db": 17.348158,
-      "tail_db": -6.0182614,
-      "block_diff": 0.0132186115
+      "level_step_db": 7.35289,
+      "off_click_db": 16.538061,
+      "tail_db": -5.9447556,
+      "block_diff": 0.013096292
     },
     "STRETCH": {
       "wet_db": -7.558016,
