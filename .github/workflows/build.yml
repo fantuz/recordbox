@@ -964,7 +964,8 @@ jobs:
           export VK_ICD_FILENAMES="${icds[0]}"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/vulkan-runtime"
           install -d -m 700 "$XDG_RUNTIME_DIR"
-          python packaging/native_checks.py test --exact --include-ignored \
+          # --nocapture keeps each Vulkan-versus-CPU error in the log (#88).
+          python packaging/native_checks.py test --exact --nocapture --include-ignored \
             stems::vulkan::tests::projection_limits_bound_every_submission_and_buffer \
             stems::vulkan::tests::convolutions_default_to_dedicated_gpus_and_follow_the_switch \
             stems::vulkan::tests::initialization_deadline_pauses_vulkan \
