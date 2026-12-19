@@ -36,13 +36,16 @@ fn deck(file_rate: u32, hz: f64, tempo: f64, keylock: bool, key_shift: f32) -> P
 
 /// One second of the deck's left channel at `out` Hz, after 200 ms.
 fn play(mut s: PlayState, out: u32) -> Vec<f64> {
+    crate::sinc::warm();
     let frames = out as usize * 6 / 5;
     let mut buf = vec![0.0f32; frames * 2];
     for block in buf.chunks_mut(2 * 256) {
         render_deck(&mut s, block, 2, out);
     }
     assert!(buf
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .all(|f| f[0].is_finite() && (f[1] + 0.5 * f[0]).abs() < 1e-6));
     buf.iter()
         .step_by(2)
@@ -111,9 +114,9 @@ fn tempo_key_lock_and_key_shift_keep_their_pitch() {
     ] {
         let x = play(deck(44_100, 997.0, tempo, true, shift), OUT);
         let hz = 997.0 * 2f64.powf(f64::from(shift) / 12.0);
-        let windows = x.chunks_exact(OUT as usize / 10);
+        let (windows, _) = x.as_chunks::<{ OUT as usize / 10 }>();
         let n = windows.len() as f64;
-        let (level, off) = windows.fold((0.0, 0.0), |(l, o), w| {
+        let (level, off) = windows.iter().fold((0.0, 0.0), |(l, o), w| {
             (
                 l + tone_level(w, rate, hz) / n,
                 o + tone_level(w, rate, hz * 1.06) / n,

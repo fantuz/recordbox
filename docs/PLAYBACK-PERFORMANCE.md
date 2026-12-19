@@ -60,11 +60,12 @@ stretcher and the sampler read through it too. Stem parts keep 4-point cubic rea
 | 44.1 kHz file on 48 kHz: 16 kHz gain / its image | -2.07 dB / -13.8 dB | 0.00 dB / -110 dB |
 | 96 kHz file on 48 kHz: 30 kHz folded to 18 kHz | -0.0 dB | -113 dB |
 | 997 Hz THD+N, 44.1 kHz file on 48 kHz | -89.6 dB | below -100 dB |
-| Time per stereo read (shared 2-core VM, release) | 16 ns | 96 ns at up to 1 source frame per output frame, 107 ns at 1.06, 161 ns at 2, 234 ns at 3 |
+| Time per stereo read (shared 2-core VM, release; the range is the machine's load) | 16 ns | 96–150 ns at up to 1 source frame per output frame, 107–155 ns at 1.06, 160–250 ns at 2, 230–360 ns at 3 |
 
 On that machine four decks reading at up to one source frame per output frame cost about
-1.5 % of one core more than before at 48 kHz, and about 6 % at 192 kHz. A constant (or DC)
-reads back exactly: the kernel filters the differences from the nearest frame. The tables (about 6 MB) are built in about 20 ms before an output stream starts.
+1.5–2.5 % of one core more than before at 48 kHz, and about 6–10 % at 192 kHz. A constant (or DC)
+reads back exactly: the kernel filters the differences from the nearest frame. The tables (about 6 MB) are built in about 20 ms before an output stream starts; the audio
+thread never builds them, and reads before then use the cubic.
 
 Recordings are converted to 16 bits by rounding to nearest with TPDF dither of ±1 LSB
 (`recorder::Pcm16`): no offset (JUCE's conversion, which rekordbox uses, sat half an LSB

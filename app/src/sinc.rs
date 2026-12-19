@@ -20,8 +20,8 @@
 //!
 //! The whole track is in memory, so the kernel is centred on the read position: no latency.
 //! Reading whole frames at exactly one source frame per output frame returns the samples
-//! unchanged. `read` uses no heap and no locks once the tables exist; `warm` builds them, and
-//! the audio side calls it before any output stream starts.
+//! unchanged. `read` uses no heap and no locks; `warm` builds the tables, and the audio side
+//! calls it before any output stream starts (until then `read` uses the cubic).
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -117,11 +117,20 @@ fn build() -> Tables {
 
 static TABLES: OnceLock<Tables> = OnceLock::new();
 
-/// Build the kernel tables (about 6 MB, some 20 ms) now. `audio::build_output_stream` calls
-/// this before any stream starts, so the audio thread never builds them; other callers (tests,
-/// offline renders) build them on first use.
+/// Build the kernel tables (about 6 MB, some 20 ms) now, off the audio thread.
+/// `audio::build_output_stream` calls this before any stream starts. `read` never builds
+/// them: before this has run it reads with the 4-point cubic.
 pub fn warm() {
     TABLES.get_or_init(build);
+}
+
+/// The 4-point cubic (Catmull-Rom) the decks used before, for reads before `warm`.
+#[inline]
+fn cubic(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let a = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
+    let b = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c = -0.5 * y0 + 0.5 * y2;
+    ((a * t + b) * t + c) * t + y1
 }
 
 /// The cutoff for reading `rate` source frames per output frame, as a fraction of the
@@ -153,7 +162,15 @@ pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64) -> (f32, f32) {
         let k = (i as isize).min(last) as usize * 2;
         return (samples[k], samples[k + 1]);
     }
-    let tables = TABLES.get_or_init(build);
+    // The audio thread never builds the tables: until `warm` has run, read as the cubic did.
+    let Some(tables) = TABLES.get() else {
+        let at = |k: isize, ch: usize| samples[k.clamp(0, last) as usize * 2 + ch];
+        let (ii, t) = (i as isize, fr as f32);
+        return (
+            cubic(at(ii - 1, 0), at(ii, 0), at(ii + 1, 0), at(ii + 2, 0), t),
+            cubic(at(ii - 1, 1), at(ii, 1), at(ii + 1, 1), at(ii + 2, 1), t),
+        );
+    };
     let level = &tables.levels[((c * STEPS as f64) as usize).clamp(MIN_LEVEL, STEPS)];
     let taps = 2 * level.reach;
     let x = fr * PHASES as f64;
@@ -169,7 +186,7 @@ pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64) -> (f32, f32) {
     let (mut l, mut r) = (0.0f32, 0.0f32);
     if first >= 0 && first + taps as isize <= frames as isize {
         let s = &samples[first as usize * 2..(first as usize + taps) * 2];
-        for ((frame, &a), &b) in s.chunks_exact(2).zip(row0).zip(row1) {
+        for ((frame, &a), &b) in s.as_chunks::<2>().0.iter().zip(row0).zip(row1) {
             let w = a + f * (b - a);
             l += (frame[0] - cl) * w;
             r += (frame[1] - cr) * w;

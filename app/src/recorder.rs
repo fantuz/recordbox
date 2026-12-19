@@ -634,7 +634,7 @@ impl Pcm16 {
             return 0;
         }
         if v == v.round() {
-            return v as i16;
+            return to_i16(x);
         }
         (v + self.uniform() - self.uniform()).round().clamp(-32768.0, 32767.0) as i16
     }
