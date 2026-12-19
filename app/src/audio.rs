@@ -849,6 +849,9 @@ pub struct Player {
     output_diagnostics: OutputDiagnostics,
     requested_buffer_frames: Option<u32>,
     output_path: OutputPath,
+    /// Finds the exclusive twin of an output when exclusive mode is selected (#61).
+    #[cfg(any(windows, test))]
+    exclusive_twin: Option<ExclusiveTwin>,
     idle_since: Option<std::time::Instant>,
     parked: bool,
     pub device_rate: u32,
@@ -1172,6 +1175,32 @@ pub(crate) struct OutputTiming {
     pub(crate) latency: Option<std::time::Duration>,
 }
 
+/// The label of an exclusive WASAPI output on the Audio page and in the log (#61).
+const EXCLUSIVE_HOST: &str = "WASAPI exclusive";
+
+/// What exclusive mode makes of an output (#61): `None` when exclusive mode is off,
+/// `Some(Ok(None))` for an output that has no exclusive mode of its own (ASIO, which is
+/// exclusive already), `Some(Ok(Some(twin)))` for the device to try first.
+type ExclusiveChoice = Option<std::result::Result<Option<cpal::Device>, cpal::Error>>;
+
+#[cfg(any(windows, test))]
+type ExclusiveTwin = Arc<dyn Fn(&cpal::Device) -> ExclusiveChoice + Send + Sync>;
+
+#[cfg(windows)]
+fn platform_exclusive_twin() -> Option<ExclusiveTwin> {
+    Some(Arc::new(|device: &cpal::Device| {
+        crate::prefs_ext::exclusive_requested().then(|| {
+            exclusive::wasapi::device(device)
+                .map(|twin| twin.map(|twin| cpal::Device::from(cpal::platform::CustomDevice::from_device(twin))))
+        })
+    }))
+}
+
+#[cfg(all(test, not(windows)))]
+fn platform_exclusive_twin() -> Option<ExclusiveTwin> {
+    None
+}
+
 /// How the open output reaches the device, for the Audio page and the log (#61).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct OutputPath {
@@ -1327,7 +1356,10 @@ impl Player {
         // needs to be stopped, so preference recovery may start silently.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
-        let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, output_path: OutputPath::default(), idle_since: None, parked: false, device_rate: 44100, error: None };
+        let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, output_path: OutputPath::default(),
+            #[cfg(any(windows, test))]
+            exclusive_twin: platform_exclusive_twin(),
+            idle_since: None, parked: false, device_rate: 44100, error: None };
         if !deferred {
             if let Err(e) = player.switch_device(device) {
                 player.error = Some(e.to_string());
@@ -1383,13 +1415,25 @@ impl Player {
 
     pub(crate) fn open_resolved_output(&mut self, device: cpal::Device) -> Result<()> {
         if !self.output_enabled { return Ok(()); }
+        #[cfg(any(windows, test))]
+        let twin: ExclusiveChoice = self.exclusive_twin.as_ref().and_then(|find| find(&device));
+        #[cfg(not(any(windows, test)))]
+        let twin: ExclusiveChoice = None;
+        // An exclusive stream (WASAPI exclusive, or any ASIO driver) holds the endpoint until it
+        // is dropped. Opening the replacement first would fail for both kinds while the old
+        // stream kept playing, so release it first whenever the old or the new one is exclusive.
+        let asio = |host: &str| host == "ASIO";
+        let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
+        if self.stream.is_some() && (self.output_path.host == EXCLUSIVE_HOST || asio(&self.output_path.host) || twin.is_some() || asio(new_host)) {
+            self.retire_lost_output();
+        }
         let buffer_load = Arc::default();
         // Callbacks from the previous stream must not mark its replacement lost.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (s, rate, requested_buffer_frames, path) = Self::open_stream(
             self.decks.clone(), device, Arc::clone(&lost), Arc::clone(&invalidated),
-            Arc::clone(&buffer_load),
+            Arc::clone(&buffer_load), twin,
         )?;
         self.buffer_load = buffer_load;
         self.output_diagnostics = OutputDiagnostics::default();
@@ -1403,6 +1447,7 @@ impl Player {
         self.device_rate = rate;
         self.prepare_censor_history(rate);
         self.error = None;
+        crate::prefs_ext::stream_opts_worked();
         Ok(())
     }
 
@@ -1564,6 +1609,10 @@ impl Player {
     /// Hand off aggregate diagnostics from UI context; the callback only updates atomics.
     pub(crate) fn report_output_diagnostics(&mut self, now: std::time::Instant) {
         use std::sync::atomic::Ordering::Relaxed;
+        #[cfg(target_os = "linux")]
+        if crate::live_env::audio_rt::take_demotion() {
+            crate::applog::try_info("Audio thread ran past its realtime CPU limit and now runs at normal priority (SIGXCPU)".into());
+        }
         if self.stream.is_none() { return; }
         let observed = OutputObservation {
             bounds: self.buffer_load.frame_bounds(),
@@ -1598,29 +1647,22 @@ impl Player {
     /// Start a resolved device. Recovery passes only the real selected route. With exclusive
     /// mode selected, a WASAPI output is first opened exclusively; if the endpoint refuses,
     /// the same output opens in shared mode and the reason is kept for the Audio page (#61).
-    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>, OutputPath)> {
+    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, twin: ExclusiveChoice) -> Result<(cpal::Stream, u32, Option<u32>, OutputPath)> {
         use cpal::traits::DeviceTrait;
         let host = dev.id().ok().map_or("unknown host", |id| id.host().name()).to_string();
-        #[allow(unused_mut)]
-        let mut fallback = None;
-        #[cfg(windows)]
-        if crate::prefs_ext::exclusive_requested() {
-            match exclusive::wasapi::device(&dev) {
-                Ok(Some(exclusive)) => {
-                    let exclusive = cpal::Device::from(cpal::platform::CustomDevice::from_device(exclusive));
-                    match Self::start_stream(state.clone(), &exclusive, lost.clone(), invalidated.clone(), buffer_load.clone(), "WASAPI exclusive") {
-                        Ok((stream, rate, requested)) => {
-                            return Ok((stream, rate, requested, OutputPath { host: "WASAPI exclusive".into(), exclusive_fallback: None }));
-                        }
-                        Err(error) => fallback = Some(error.to_string()),
-                    }
+        let fallback = match twin {
+            // Exclusive mode is off, or this output is exclusive by nature (ASIO).
+            None | Some(Ok(None)) => None,
+            Some(Ok(Some(exclusive))) => match Self::start_stream(state.clone(), &exclusive, lost.clone(), invalidated.clone(), buffer_load.clone(), EXCLUSIVE_HOST) {
+                Ok((stream, rate, requested)) => {
+                    return Ok((stream, rate, requested, OutputPath { host: EXCLUSIVE_HOST.into(), exclusive_fallback: None }));
                 }
-                Ok(None) => fallback = Some(format!("exclusive mode applies to WASAPI outputs, not {host}")),
-                Err(error) => fallback = Some(output_failure(error).to_string()),
-            }
-            if let Some(reason) = &fallback {
-                crate::applog::try_info(format!("WASAPI exclusive mode unavailable, using shared mode: {reason}"));
-            }
+                Err(error) => Some(error.to_string()),
+            },
+            Some(Err(error)) => Some(output_failure(error).to_string()),
+        };
+        if let Some(reason) = &fallback {
+            crate::applog::try_info(format!("WASAPI exclusive mode unavailable, using shared mode: {reason}"));
         }
         let (stream, rate, requested) = Self::start_stream(state, &dev, lost, invalidated, buffer_load, &host)?;
         Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback }))
@@ -1822,10 +1864,14 @@ impl<'a> OutputFaults<'a> {
     }
 }
 
-/// Linux: realtime scheduling for the performance output's callback thread (#131).
+/// Linux: realtime scheduling for the performance output's callback thread (#131), on the
+/// kinds of output CPAL itself would promote.
 #[cfg(target_os = "linux")]
-fn realtime_for(faults: OutputFaults<'_>) -> Option<crate::live_env::audio_rt::AudioRealtime> {
-    faults.realtime.then(crate::live_env::audio_rt::AudioRealtime::for_stream)
+fn realtime_for(faults: OutputFaults<'_>, device: &cpal::Device) -> Option<crate::live_env::audio_rt::AudioRealtime> {
+    if !faults.realtime {
+        return None;
+    }
+    crate::live_env::audio_rt::AudioRealtime::for_device(device)
 }
 
 /// Build a stream from a floating-point mix using the selected device's actual sample format.
@@ -1844,7 +1890,7 @@ pub(crate) fn build_output_stream(
     Ok(match format {
         cpal::SampleFormat::F32 => {
             #[cfg(target_os = "linux")]
-            let mut realtime = realtime_for(faults);
+            let mut realtime = realtime_for(faults, dev);
             dev.build_output_stream(*config, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
             #[cfg(windows)]
             mmcss.register();
@@ -1882,7 +1928,7 @@ fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
     #[cfg(target_os = "linux")]
-    let mut realtime = realtime_for(faults);
+    let mut realtime = realtime_for(faults, device);
     Ok(device.build_output_stream(*config, move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
         #[cfg(windows)]
         mmcss.register();

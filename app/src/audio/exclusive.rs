@@ -106,6 +106,119 @@ pub(crate) fn aligned_period(aligned_frames: u32, rate: u32) -> i64 {
     frames_to_hns(aligned_frames, rate)
 }
 
+/// The WASAPI results the player treats differently, with the values from the Windows SDK's
+/// audioclient.h (`wasapi.rs` checks them against windows-rs at compile time).
+pub(crate) mod hresult {
+    pub(crate) const DEVICE_INVALIDATED: u32 = 0x8889_0004;
+    pub(crate) const UNSUPPORTED_FORMAT: u32 = 0x8889_0008;
+    pub(crate) const DEVICE_IN_USE: u32 = 0x8889_000A;
+    pub(crate) const EXCLUSIVE_MODE_NOT_ALLOWED: u32 = 0x8889_000E;
+    pub(crate) const ENDPOINT_CREATE_FAILED: u32 = 0x8889_000F;
+    pub(crate) const BUFDURATION_PERIOD_NOT_EQUAL: u32 = 0x8889_0013;
+    pub(crate) const BUFFER_SIZE_NOT_ALIGNED: u32 = 0x8889_0019;
+    pub(crate) const INVALID_DEVICE_PERIOD: u32 = 0x8889_0020;
+    pub(crate) const RESOURCES_INVALIDATED: u32 = 0x8889_0026;
+}
+
+/// What a WASAPI result means for the player: removal, a refusal that falls back to shared
+/// mode, or a reset that rebuilds the stream.
+pub(crate) fn failure_for(code: u32) -> Error {
+    use hresult::*;
+    let (kind, why) = match code {
+        DEVICE_INVALIDATED => (ErrorKind::DeviceNotAvailable, "the output was disconnected"),
+        DEVICE_IN_USE => (
+            ErrorKind::DeviceBusy,
+            "another application is using the output exclusively",
+        ),
+        EXCLUSIVE_MODE_NOT_ALLOWED => (
+            ErrorKind::PermissionDenied,
+            "exclusive use is turned off for this output in Windows Sound settings",
+        ),
+        UNSUPPORTED_FORMAT => (
+            ErrorKind::UnsupportedConfig,
+            "the output does not accept this format exclusively",
+        ),
+        BUFFER_SIZE_NOT_ALIGNED | INVALID_DEVICE_PERIOD | BUFDURATION_PERIOD_NOT_EQUAL => (
+            ErrorKind::UnsupportedConfig,
+            "the output does not accept this buffer size exclusively",
+        ),
+        RESOURCES_INVALIDATED | ENDPOINT_CREATE_FAILED => {
+            (ErrorKind::StreamInvalidated, "the output was reset")
+        }
+        _ => (
+            ErrorKind::BackendError,
+            "WASAPI refused the exclusive stream",
+        ),
+    };
+    Error::with_message(kind, format!("{why} (0x{code:08X})"))
+}
+
+/// Speaker positions from the Windows SDK's ksmedia.h (checked in `wasapi.rs`).
+pub(crate) mod speaker {
+    pub(crate) const FRONT_LEFT: u32 = 0x1;
+    pub(crate) const FRONT_RIGHT: u32 = 0x2;
+    pub(crate) const FRONT_CENTER: u32 = 0x4;
+    pub(crate) const LOW_FREQUENCY: u32 = 0x8;
+    pub(crate) const BACK_LEFT: u32 = 0x10;
+    pub(crate) const BACK_RIGHT: u32 = 0x20;
+    pub(crate) const SIDE_LEFT: u32 = 0x200;
+    pub(crate) const SIDE_RIGHT: u32 = 0x400;
+}
+
+/// The channel mask for a channel count, as PortAudio's WASAPI host chooses it
+/// (`PaWin_DefaultChannelMask`): mono, stereo, 3.0, quad, 5.0, 5.1 and 7.1 surround; any other
+/// count passes channels straight through (`KSAUDIO_SPEAKER_DIRECTOUT`). Some drivers refuse an
+/// exclusive stereo stream whose mask does not name its speakers.
+pub(crate) fn channel_mask(channels: u16) -> u32 {
+    use speaker::*;
+    let quad = FRONT_LEFT | FRONT_RIGHT | BACK_LEFT | BACK_RIGHT;
+    match channels {
+        1 => FRONT_CENTER,
+        2 => FRONT_LEFT | FRONT_RIGHT,
+        3 => FRONT_LEFT | FRONT_CENTER | FRONT_RIGHT,
+        4 => quad,
+        5 => quad | FRONT_CENTER,
+        6 => quad | FRONT_CENTER | LOW_FREQUENCY,
+        8 => quad | FRONT_CENTER | LOW_FREQUENCY | SIDE_LEFT | SIDE_RIGHT,
+        _ => 0,
+    }
+}
+
+/// The WAVEFORMATEXTENSIBLE fields for a layout, apart from the format GUID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WaveLayout {
+    pub(crate) float: bool,
+    pub(crate) container_bits: u16,
+    pub(crate) valid_bits: u16,
+    pub(crate) block_align: u16,
+    pub(crate) bytes_per_second: u32,
+    pub(crate) channel_mask: u32,
+}
+
+/// `sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)`, the extension's `cbSize`.
+pub(crate) const EXTENSIBLE_EXTRA_BYTES: u16 = 22;
+
+pub(crate) fn wave_layout(layout: Layout, channels: u16, rate: u32) -> Option<WaveLayout> {
+    let (float, container_bits) = match layout.sample {
+        SampleFormat::F32 => (true, 32u16),
+        SampleFormat::I32 => (false, 32),
+        SampleFormat::I16 => (false, 16),
+        _ => return None,
+    };
+    if channels == 0 || rate == 0 || layout.valid_bits == 0 || layout.valid_bits > container_bits {
+        return None;
+    }
+    let block_align = channels.checked_mul(container_bits / 8)?;
+    Some(WaveLayout {
+        float,
+        container_bits,
+        valid_bits: layout.valid_bits,
+        block_align,
+        bytes_per_second: rate.checked_mul(u32::from(block_align))?,
+        channel_mask: channel_mask(channels),
+    })
+}
+
 /// What an endpoint accepted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Negotiated {
@@ -155,6 +268,17 @@ pub(crate) struct ExclusiveDevice {
     /// The endpoint's shared-mode channel count and rate: the starting point for Preferences.
     mix: (u16, u32),
     endpoint: Arc<dyn Endpoint>,
+    /// What the endpoint answered before. Each answer costs COM objects on the calling
+    /// thread, so a device reopened from the Audio page asks once (see `Probes`).
+    probes: Arc<parking_lot::Mutex<Probes>>,
+}
+
+/// Remembered format and period answers of one endpoint. Cleared when an open is refused for
+/// its configuration, so a driver that changed its formats is asked again.
+#[derive(Default)]
+pub(crate) struct Probes {
+    supports: std::collections::HashMap<(usize, u16, u32), bool>,
+    periods: Option<(i64, i64)>,
 }
 
 // CPAL devices compare and hash by identity, and print as their name.
@@ -195,19 +319,56 @@ impl ExclusiveDevice {
         mix: (u16, u32),
         endpoint: Arc<dyn Endpoint>,
     ) -> Self {
+        Self::with_probes(name, id, mix, endpoint, Arc::default())
+    }
+
+    /// The same, sharing earlier answers for this endpoint.
+    pub(crate) fn with_probes(
+        name: String,
+        id: DeviceId,
+        mix: (u16, u32),
+        endpoint: Arc<dyn Endpoint>,
+        probes: Arc<parking_lot::Mutex<Probes>>,
+    ) -> Self {
         Self {
             name,
             id,
             mix,
             endpoint,
+            probes,
         }
+    }
+
+    fn supports(&self, layout: Layout, channels: u16, rate: u32) -> Result<bool, Error> {
+        let index = LAYOUTS
+            .iter()
+            .position(|known| *known == layout)
+            .unwrap_or(usize::MAX);
+        if let Some(&known) = self.probes.lock().supports.get(&(index, channels, rate)) {
+            return Ok(known);
+        }
+        let answer = self.endpoint.supports(layout, channels, rate)?;
+        self.probes
+            .lock()
+            .supports
+            .insert((index, channels, rate), answer);
+        Ok(answer)
+    }
+
+    fn periods(&self) -> Result<(i64, i64), Error> {
+        if let Some(periods) = self.probes.lock().periods {
+            return Ok(periods);
+        }
+        let periods = self.endpoint.periods()?;
+        self.probes.lock().periods = Some(periods);
+        Ok(periods)
     }
 
     /// Any buffer size from the Audio page is accepted: one below the endpoint's minimum period
     /// opens at that minimum (see [`requested_period`]), and the Audio page then shows the
     /// period actually delivered next to the one requested.
     fn buffer_range(&self, rate: u32) -> SupportedBufferSize {
-        match self.endpoint.periods() {
+        match self.periods() {
             Ok((_, min)) => SupportedBufferSize::Range {
                 min: 1,
                 max: (rate * MAX_PERIOD_MS / 1000).max(hns_to_frames(min, rate).max(1)),
@@ -218,7 +379,7 @@ impl ExclusiveDevice {
 
     fn layout_for(&self, format: SampleFormat, channels: u16, rate: u32) -> Result<Layout, Error> {
         for layout in LAYOUTS.into_iter().filter(|layout| layout.sample == format) {
-            if self.endpoint.supports(layout, channels, rate)? {
+            if self.supports(layout, channels, rate)? {
                 return Ok(layout);
             }
         }
@@ -263,9 +424,7 @@ impl cpal::traits::DeviceTrait for ExclusiveDevice {
         for rate in RATES {
             let mut formats = Vec::new();
             for layout in LAYOUTS {
-                if !formats.contains(&layout.sample)
-                    && self.endpoint.supports(layout, channels, rate)?
-                {
+                if !formats.contains(&layout.sample) && self.supports(layout, channels, rate)? {
                     formats.push(layout.sample);
                     ranges.push(SupportedStreamConfigRange::new(
                         channels,
@@ -287,7 +446,7 @@ impl cpal::traits::DeviceTrait for ExclusiveDevice {
     fn default_output_config(&self) -> Result<SupportedStreamConfig, Error> {
         let (channels, rate) = self.mix;
         for layout in LAYOUTS {
-            if self.endpoint.supports(layout, channels, rate)? {
+            if self.supports(layout, channels, rate)? {
                 return Ok(SupportedStreamConfig::new(
                     channels,
                     rate,
@@ -328,9 +487,9 @@ impl cpal::traits::DeviceTrait for ExclusiveDevice {
     {
         let (channels, rate) = (config.channels, config.sample_rate);
         let layout = self.layout_for(format, channels, rate)?;
-        let (default, min) = self.endpoint.periods()?;
+        let (default, min) = self.periods()?;
         let period = requested_period(config.buffer_size, rate, default, min);
-        ExclusiveStream::start(
+        let opened = ExclusiveStream::start(
             self.endpoint.clone(),
             layout,
             channels,
@@ -339,7 +498,14 @@ impl cpal::traits::DeviceTrait for ExclusiveDevice {
             timeout.unwrap_or(OPEN_TIMEOUT).min(OPEN_TIMEOUT),
             data,
             error,
-        )
+        );
+        if opened
+            .as_ref()
+            .is_err_and(|failure| failure.kind() == ErrorKind::UnsupportedConfig)
+        {
+            *self.probes.lock() = Probes::default();
+        }
+        opened
     }
 }
 
@@ -415,8 +581,15 @@ impl ExclusiveStream {
                 return Err(failure);
             }
             Err(_) => {
-                // The driver did not answer. The thread exits when it does; never wait for it.
+                // The driver did not answer. The caller never waits for it: the thread sees
+                // CLOSING or the dropped receiver when the driver returns, releases the
+                // endpoint and is joined in the background.
                 control.state.store(CLOSING, Ordering::Release);
+                let _ = std::thread::Builder::new()
+                    .name("audio-out exclusive join".into())
+                    .spawn(move || {
+                        let _ = thread.join();
+                    });
                 return Err(Error::with_message(
                     ErrorKind::DeviceNotAvailable,
                     "the output did not open in exclusive mode in time",
@@ -615,6 +788,9 @@ mod tests {
         fail_after: Option<(usize, ErrorKind)>,
         log: Arc<Mutex<Vec<Step>>>,
         written: Arc<Mutex<Vec<i16>>>,
+        /// Shared by every device on the same converter: at most one open stream, as while a
+        /// stream holds a WASAPI endpoint exclusively.
+        hardware: Option<Arc<std::sync::atomic::AtomicUsize>>,
     }
 
     struct Scripted {
@@ -625,6 +801,15 @@ mod tests {
         fail_after: Option<(usize, ErrorKind)>,
         log: Arc<Mutex<Vec<Step>>>,
         written: Arc<Mutex<Vec<i16>>>,
+        hardware: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    }
+
+    impl Drop for Scripted {
+        fn drop(&mut self) {
+            if let Some(hardware) = &self.hardware {
+                hardware.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
     }
 
     impl Endpoint for Script {
@@ -645,6 +830,17 @@ mod tests {
             if let Some(kind) = self.open_error {
                 return Err(Error::with_message(kind, "scripted refusal"));
             }
+            if let Some(hardware) = &self.hardware {
+                if hardware
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return Err(Error::with_message(
+                        ErrorKind::DeviceBusy,
+                        "another stream holds the endpoint",
+                    ));
+                }
+            }
             let frames = hns_to_frames(period, rate);
             Ok(Box::new(Scripted {
                 frames,
@@ -654,6 +850,7 @@ mod tests {
                 fail_after: self.fail_after,
                 log: self.log.clone(),
                 written: self.written.clone(),
+                hardware: self.hardware.clone(),
             }))
         }
     }
@@ -715,7 +912,27 @@ mod tests {
             fail_after: None,
             log: Default::default(),
             written: Default::default(),
+            hardware: None,
         }
+    }
+
+    /// A scripted output, as a CPAL device, on `hardware` (shared with other devices) or
+    /// without an open limit.
+    pub(super) fn scripted_output(
+        id: &str,
+        hardware: Option<Arc<std::sync::atomic::AtomicUsize>>,
+        open_error: Option<ErrorKind>,
+    ) -> cpal::Device {
+        let mut endpoint = script(RATES.iter().map(|&rate| (I16, rate)).collect());
+        endpoint.hardware = hardware;
+        endpoint.open_error = open_error;
+        let device = ExclusiveDevice::new(
+            "Scripted output".into(),
+            DeviceId::new(cpal::HostId::Custom, id),
+            (2, 48_000),
+            Arc::new(endpoint),
+        );
+        cpal::Device::from(cpal::platform::CustomDevice::from_device(device))
     }
 
     fn device(endpoint: Script) -> ExclusiveDevice {
@@ -995,5 +1212,308 @@ mod tests {
         });
         assert!(result.unwrap());
         assert_eq!(heap_calls, 0);
+    }
+
+    fn scripted_player(twin: Option<crate::audio::ExclusiveTwin>) -> crate::audio::Player {
+        // A named route defers opening, so no system device is touched.
+        let mut player = crate::audio::Player::with_device(Some("scripted output"), true);
+        player.exclusive_twin = twin;
+        player
+    }
+
+    #[test]
+    fn exclusive_mode_turns_off_and_reopens_while_the_endpoint_is_held() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let hardware = Arc::new(AtomicUsize::new(0));
+        let shared = scripted_output("{held-output}", Some(hardware.clone()), None);
+        let exclusive = scripted_output("{held-output}", Some(hardware.clone()), None);
+        let wanted = Arc::new(AtomicBool::new(true));
+        let want = wanted.clone();
+        let mut player = scripted_player(Some(Arc::new(move |_: &cpal::Device| {
+            want.load(Ordering::Acquire)
+                .then(|| Ok(Some(exclusive.clone())))
+        })));
+        player.open_resolved_output(shared.clone()).unwrap();
+        assert_eq!(player.output_path.host, crate::audio::EXCLUSIVE_HOST);
+        assert_eq!(hardware.load(Ordering::Acquire), 1);
+        // Off: the shared stream can open only once the exclusive one has let go.
+        wanted.store(false, Ordering::Release);
+        player
+            .open_resolved_output(shared.clone())
+            .expect("turning exclusive mode off reopens the output");
+        assert_ne!(player.output_path.host, crate::audio::EXCLUSIVE_HOST);
+        assert_eq!(player.output_path.exclusive_fallback, None);
+        // On again, then a reopen while exclusive (a new buffer size, rate or channel pair).
+        wanted.store(true, Ordering::Release);
+        player
+            .open_resolved_output(shared.clone())
+            .expect("turning exclusive mode on reopens the output");
+        assert_eq!(player.output_path.host, crate::audio::EXCLUSIVE_HOST);
+        player
+            .open_resolved_output(shared.clone())
+            .expect("a new setting reopens the exclusive output");
+        assert_eq!(player.output_path.host, crate::audio::EXCLUSIVE_HOST);
+        assert_eq!(player.output_path.exclusive_fallback, None);
+        assert_eq!(
+            hardware.load(Ordering::Acquire),
+            1,
+            "exactly one stream holds the endpoint"
+        );
+        drop(player);
+        assert_eq!(hardware.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_refused_exclusive_open_falls_back_to_shared_and_asio_needs_no_fallback() {
+        let shared = scripted_output("{fallback-output}", None, None);
+        let refusing =
+            scripted_output("{fallback-output}", None, Some(ErrorKind::PermissionDenied));
+        let mut player = scripted_player(Some(Arc::new(move |_: &cpal::Device| {
+            Some(Ok(Some(refusing.clone())))
+        })));
+        player.open_resolved_output(shared.clone()).unwrap();
+        assert!(player.stream.is_some());
+        assert_ne!(player.output_path.host, crate::audio::EXCLUSIVE_HOST);
+        let reason = player
+            .output_path
+            .exclusive_fallback
+            .clone()
+            .expect("the refusal is kept for the Audio page");
+        assert!(reason.contains("scripted refusal"), "{reason}");
+        // The twin could not even be found: shared, with that reason.
+        player.exclusive_twin = Some(Arc::new(|_: &cpal::Device| {
+            Some(Err(Error::with_message(
+                ErrorKind::DeviceNotAvailable,
+                "probe failed",
+            )))
+        }));
+        player.open_resolved_output(shared.clone()).unwrap();
+        assert!(player
+            .output_path
+            .exclusive_fallback
+            .as_deref()
+            .is_some_and(|r| r.contains("probe failed")));
+        // An ASIO output is exclusive already: no fallback and no "unavailable" message.
+        player.exclusive_twin = Some(Arc::new(|_: &cpal::Device| Some(Ok(None))));
+        player.open_resolved_output(shared.clone()).unwrap();
+        assert_eq!(player.output_path.exclusive_fallback, None);
+        // Exclusive mode off.
+        player.exclusive_twin = None;
+        player.open_resolved_output(shared).unwrap();
+        assert_eq!(player.output_path.exclusive_fallback, None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_performance_output_asks_for_realtime_and_the_preview_does_not() {
+        use crate::live_env::audio_rt::{PROMOTIONS, TEST_ELIGIBLE_OUTPUT};
+        let wait_for = |done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            done()
+        };
+        let device = scripted_output(TEST_ELIGIBLE_OUTPUT, None, None);
+        let before = PROMOTIONS.load(Ordering::Acquire);
+        let mut player = scripted_player(None);
+        player.open_resolved_output(device.clone()).unwrap();
+        assert!(
+            wait_for(&|| PROMOTIONS.load(Ordering::Acquire) > before),
+            "the master callback calls promote()"
+        );
+        drop(player);
+
+        let before = PROMOTIONS.load(Ordering::Acquire);
+        let supported = device.default_output_config().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let stream = crate::audio::build_output_stream(
+            &device,
+            &supported.config(),
+            supported.sample_format(),
+            supported.buffer_size(),
+            move |out: &mut [f32]| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                out.fill(0.0);
+            },
+            crate::audio::OutputFaults::preview(&PANICS),
+            |_, _, _| {},
+            |_| {},
+        )
+        .unwrap();
+        stream.play().unwrap();
+        assert!(wait_for(&|| calls.load(Ordering::Relaxed) >= 3));
+        drop(stream);
+        assert_eq!(
+            PROMOTIONS.load(Ordering::Acquire),
+            before,
+            "the preview output never asks"
+        );
+    }
+
+    #[test]
+    fn wasapi_failures_map_to_loss_refusal_or_rebuild() {
+        use hresult::*;
+        for (code, kind) in [
+            (DEVICE_INVALIDATED, ErrorKind::DeviceNotAvailable),
+            (DEVICE_IN_USE, ErrorKind::DeviceBusy),
+            (EXCLUSIVE_MODE_NOT_ALLOWED, ErrorKind::PermissionDenied),
+            (UNSUPPORTED_FORMAT, ErrorKind::UnsupportedConfig),
+            (BUFFER_SIZE_NOT_ALIGNED, ErrorKind::UnsupportedConfig),
+            (INVALID_DEVICE_PERIOD, ErrorKind::UnsupportedConfig),
+            (BUFDURATION_PERIOD_NOT_EQUAL, ErrorKind::UnsupportedConfig),
+            (RESOURCES_INVALIDATED, ErrorKind::StreamInvalidated),
+            (ENDPOINT_CREATE_FAILED, ErrorKind::StreamInvalidated),
+            (0x8000_4005, ErrorKind::BackendError),
+        ] {
+            let failure = failure_for(code);
+            assert_eq!(failure.kind(), kind, "{code:08X}");
+            assert!(failure
+                .message()
+                .unwrap()
+                .contains(&format!("0x{code:08X}")));
+        }
+        assert!(failure_for(DEVICE_IN_USE)
+            .message()
+            .unwrap()
+            .contains("another application"));
+    }
+
+    #[test]
+    fn wave_formats_name_their_speakers_and_sizes() {
+        use speaker::*;
+        assert_eq!(channel_mask(1), FRONT_CENTER);
+        assert_eq!(channel_mask(2), FRONT_LEFT | FRONT_RIGHT);
+        assert_eq!(channel_mask(4), 0x33);
+        assert_eq!(channel_mask(6), 0x3F);
+        assert_eq!(channel_mask(8), 0x63F);
+        for passthrough in [0, 7, 10, 16] {
+            assert_eq!(channel_mask(passthrough), 0, "{passthrough}");
+        }
+        let float = wave_layout(LAYOUTS[0], 2, 48_000).unwrap();
+        assert_eq!(
+            float,
+            WaveLayout {
+                float: true,
+                container_bits: 32,
+                valid_bits: 32,
+                block_align: 8,
+                bytes_per_second: 384_000,
+                channel_mask: 0x3
+            }
+        );
+        let packed24 = wave_layout(I32_24, 4, 96_000).unwrap();
+        assert_eq!(
+            (
+                packed24.float,
+                packed24.container_bits,
+                packed24.valid_bits,
+                packed24.block_align
+            ),
+            (false, 32, 24, 16)
+        );
+        assert_eq!(packed24.bytes_per_second, 1_536_000);
+        let pcm16 = wave_layout(I16, 2, 44_100).unwrap();
+        assert_eq!(
+            (
+                pcm16.container_bits,
+                pcm16.block_align,
+                pcm16.bytes_per_second
+            ),
+            (16, 4, 176_400)
+        );
+        assert!(wave_layout(I16, 0, 48_000).is_none());
+        assert!(wave_layout(
+            Layout {
+                sample: SampleFormat::I16,
+                valid_bits: 24
+            },
+            2,
+            48_000
+        )
+        .is_none());
+        assert!(wave_layout(
+            Layout {
+                sample: SampleFormat::U8,
+                valid_bits: 8
+            },
+            2,
+            48_000
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn endpoint_answers_are_asked_once_and_forgotten_after_a_refused_open() {
+        use std::sync::atomic::AtomicUsize;
+        struct Counting(Script, Arc<AtomicUsize>);
+        impl Endpoint for Counting {
+            fn supports(&self, layout: Layout, channels: u16, rate: u32) -> Result<bool, Error> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                self.0.supports(layout, channels, rate)
+            }
+            fn periods(&self) -> Result<(i64, i64), Error> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                self.0.periods()
+            }
+            fn open(
+                &self,
+                layout: Layout,
+                channels: u16,
+                rate: u32,
+                period: i64,
+            ) -> Result<Box<dyn Session>, Error> {
+                self.0.open(layout, channels, rate, period)
+            }
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let mut refusing = script(vec![(I16, 48_000)]);
+        refusing.open_error = Some(ErrorKind::UnsupportedConfig);
+        let dev = ExclusiveDevice::new(
+            "Counting".into(),
+            DeviceId::new(cpal::HostId::Custom, "{counting}"),
+            (2, 48_000),
+            Arc::new(Counting(refusing, asked.clone())),
+        );
+        dev.default_output_config().unwrap();
+        let first = asked.load(Ordering::Relaxed);
+        assert!(first > 0);
+        dev.default_output_config().unwrap();
+        dev.supported_output_configs().unwrap();
+        let after_configs = asked.load(Ordering::Relaxed);
+        dev.default_output_config().unwrap();
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            after_configs,
+            "answers are remembered"
+        );
+        let config = StreamConfig {
+            channels: 2,
+            sample_rate: 48_000,
+            buffer_size: BufferSize::Default,
+        };
+        assert!(dev
+            .build_output_stream_raw(
+                config,
+                SampleFormat::I16,
+                |_: &mut Data, _: &OutputCallbackInfo| {},
+                |_| {},
+                None
+            )
+            .is_err());
+        dev.default_output_config().unwrap();
+        assert!(
+            asked.load(Ordering::Relaxed) > after_configs,
+            "a refused configuration asks the driver again"
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    /// A scripted output with this id, without an open limit.
+    pub(crate) fn scripted_device(id: &str) -> cpal::Device {
+        super::tests::scripted_output(id, None, None)
     }
 }

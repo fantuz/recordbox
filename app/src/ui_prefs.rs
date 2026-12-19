@@ -776,16 +776,40 @@ pub(crate) fn change_mixer(app: &mut App, external: Option<(&str, [u16; 2])>) {
 }
 
 fn apply_audio(app: &mut App) {
-    crate::prefs_ext::set_stream_opts(&app.prefs);
-    if let Err(e) = app.player.switch_device(app.prefs.audio_device.as_deref()) {
-        // The device refused: go back to its own defaults.
-        app.prefs.audio_rate = 0;
-        app.prefs.audio_buffer = 0;
-        app.prefs.audio_channel = 0;
-        crate::prefs_ext::set_stream_opts(&app.prefs);
-        let _ = app.player.switch_device(app.prefs.audio_device.as_deref());
-        app.toast_err(format!("The audio device did not accept that setting: {e}"));
+    let working = crate::prefs_ext::working_audio_settings();
+    let device = app.prefs.audio_device.clone();
+    let player = &mut app.player;
+    let refused = settle_audio(&mut app.prefs, working, |prefs| {
+        crate::prefs_ext::set_stream_opts(prefs);
+        player.switch_device(device.as_deref())
+    });
+    if let Some(message) = refused {
+        app.toast_err(message);
     }
+}
+
+/// Opens the output with the settings in `prefs`. If the device refuses them, the settings
+/// that last opened come back (the device's defaults if none has yet) and the output reopens
+/// with those, instead of the user's choices being wiped. Returns the message for the user.
+fn settle_audio(
+    prefs: &mut Prefs,
+    working: Option<crate::prefs_ext::AudioSettings>,
+    mut open: impl FnMut(&Prefs) -> anyhow::Result<()>,
+) -> Option<String> {
+    use crate::prefs_ext::AudioSettings;
+    let refused = open(prefs).err()?;
+    let wanted = AudioSettings::of(prefs);
+    let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..wanted };
+    let previous = working.unwrap_or(defaults);
+    previous.apply_to(prefs);
+    if previous == wanted {
+        let _ = open(prefs);
+        return Some(format!("The audio output could not be opened: {refused}"));
+    }
+    Some(match open(prefs) {
+        Ok(()) => format!("The audio device did not accept that setting, so the previous one is back: {refused}"),
+        Err(again) => format!("The audio device did not accept that setting ({refused}), and the previous one did not reopen either ({again})"),
+    })
 }
 
 #[cfg(any(windows, test))]
@@ -1942,6 +1966,42 @@ mod tests {
             latency: None,
         }));
         assert_eq!(restarting, "Requested device default · Waiting for first callback at 44100 Hz");
+    }
+
+    #[test]
+    fn a_refused_audio_setting_restores_the_one_that_worked_instead_of_wiping_it() {
+        use crate::prefs_ext::AudioSettings;
+        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: Some(4), exclusive: true };
+        let wanted = AudioSettings { rate: 96_000, buffer: 64, channel: 2, phones: Some(4), exclusive: false };
+        let mut prefs = Prefs::default();
+        wanted.apply_to(&mut prefs);
+        let mut tried = Vec::new();
+        let message = settle_audio(&mut prefs, Some(working), |p| {
+            tried.push(AudioSettings::of(p));
+            if AudioSettings::of(p) == working { Ok(()) } else { Err(anyhow::anyhow!("refused")) }
+        }).unwrap();
+        assert_eq!(tried, [wanted, working]);
+        assert_eq!(AudioSettings::of(&prefs), working, "the working settings are back, not zeros");
+        assert!(message.contains("previous one is back") && message.contains("refused"), "{message}");
+
+        // Both refused: the working settings stay selected and both reasons are shown.
+        wanted.apply_to(&mut prefs);
+        let message = settle_audio(&mut prefs, Some(working), |_| Err(anyhow::anyhow!("busy"))).unwrap();
+        assert_eq!(AudioSettings::of(&prefs), working);
+        assert!(message.contains("busy") && message.contains("did not reopen"), "{message}");
+
+        // Accepted: nothing changes and nothing is shown.
+        wanted.apply_to(&mut prefs);
+        assert_eq!(settle_audio(&mut prefs, Some(working), |_| Ok(())), None);
+        assert_eq!(AudioSettings::of(&prefs), wanted);
+
+        // Nothing has opened yet: the device's own defaults, keeping the other choices.
+        let mut tried = Vec::new();
+        settle_audio(&mut prefs, None, |p| {
+            tried.push(AudioSettings::of(p));
+            if p.audio_rate == 0 { Ok(()) } else { Err(anyhow::anyhow!("refused")) }
+        }).unwrap();
+        assert_eq!(tried[1], AudioSettings { rate: 0, buffer: 0, channel: 0, ..wanted });
     }
 
     #[test]

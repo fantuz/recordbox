@@ -523,6 +523,41 @@ pub fn set_stream_opts(p: &Prefs) {
     CLICK_SOUND.store(p.metronome_sound.min(2), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The output settings Preferences > Audio applies together (#61).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AudioSettings {
+    pub(crate) rate: u32,
+    pub(crate) buffer: u32,
+    pub(crate) channel: u16,
+    pub(crate) phones: Option<u16>,
+    pub(crate) exclusive: bool,
+}
+
+impl AudioSettings {
+    pub(crate) fn of(p: &Prefs) -> Self {
+        Self { rate: p.audio_rate, buffer: p.audio_buffer, channel: p.audio_channel, phones: p.hp_channel, exclusive: p.audio_exclusive }
+    }
+
+    pub(crate) fn apply_to(self, p: &mut Prefs) {
+        (p.audio_rate, p.audio_buffer, p.audio_channel, p.hp_channel, p.audio_exclusive) =
+            (self.rate, self.buffer, self.channel, self.phones, self.exclusive);
+    }
+}
+
+/// The settings of the last output that opened, whichever way it was opened (startup,
+/// recovery, Preferences). Preferences goes back to them when the device refuses new ones.
+static WORKING_AUDIO: parking_lot::Mutex<Option<AudioSettings>> = parking_lot::Mutex::new(None);
+
+/// Called after an output opened with the current stream options.
+pub(crate) fn stream_opts_worked() {
+    let o = STREAM_OPTS.lock().clone();
+    *WORKING_AUDIO.lock() = Some(AudioSettings { rate: o.rate, buffer: o.buffer, channel: o.master, phones: o.phones, exclusive: o.exclusive });
+}
+
+pub(crate) fn working_audio_settings() -> Option<AudioSettings> {
+    *WORKING_AUDIO.lock()
+}
+
 /// Whether the next output opens in WASAPI exclusive mode where the output allows it (#61).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn exclusive_requested() -> bool {
