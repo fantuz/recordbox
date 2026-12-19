@@ -55,7 +55,10 @@ impl Hmac {
             h.update(block.map(|b| b ^ byte));
             h
         };
-        Self { inner: pad(0x36), outer: pad(0x5c) }
+        Self {
+            inner: pad(0x36),
+            outer: pad(0x5c),
+        }
     }
 
     fn mac(&self, parts: &[&[u8]]) -> [u8; 64] {
@@ -137,7 +140,9 @@ pub(crate) fn open(
         setup(&conn)?;
         conn.pragma_update(None, "key", &raw)?;
         if conn
-            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+                r.get::<_, i64>(0)
+            })
             .is_ok()
         {
             return Ok(conn);
@@ -213,15 +218,31 @@ mod tests {
         c.pragma_update(None, "key", &raw)?;
         let title: String = c.query_row("SELECT Title FROM djmdContent", [], |r| r.get(0))?;
         assert_eq!(title, "written with the passphrase");
-        c.execute("INSERT INTO djmdContent VALUES ('2','written with the raw key')", [])?;
+        c.execute(
+            "INSERT INTO djmdContent VALUES ('2','written with the raw key')",
+            [],
+        )?;
         c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        assert_eq!(c.query_row("PRAGMA cipher_integrity_check", [], |r| r.get::<_, Option<String>>(0)).ok().flatten(), None);
+        assert_eq!(
+            c.query_row("PRAGMA cipher_integrity_check", [], |r| r
+                .get::<_, Option<String>>(0))
+                .ok()
+                .flatten(),
+            None
+        );
         drop(c);
         // The passphrase still opens the file, and sees both rows.
         let c = Connection::open(&path)?;
         c.pragma_update(None, "key", MASTER_DB_KEY)?;
-        assert_eq!(c.query_row("SELECT count(*) FROM djmdContent", [], |r| r.get::<_, i64>(0))?, 2);
-        assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?, "ok");
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM djmdContent", [], |r| r
+                .get::<_, i64>(0))?,
+            2
+        );
+        assert_eq!(
+            c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+            "ok"
+        );
         Ok(())
     }
 
@@ -240,13 +261,25 @@ mod tests {
         c.execute_batch("CREATE TABLE t(x);")?;
         drop(c);
         let opened = open(&other, OpenFlags::SQLITE_OPEN_READ_ONLY, |_| Ok(()))?;
-        assert!(opened.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err());
+        assert!(opened
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r
+                .get::<_, i64>(0))
+            .is_err());
         // The rekordbox file opens through the raw key with setup applied.
         let path = dir.path().join("master.db");
         encrypted(&path)?;
-        let opened = open(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, |c| c.busy_timeout(std::time::Duration::ZERO))?;
-        assert_eq!(opened.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?, 0);
-        assert_eq!(opened.query_row("SELECT count(*) FROM djmdContent", [], |r| r.get::<_, i64>(0))?, 1);
+        let opened = open(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, |c| {
+            c.busy_timeout(std::time::Duration::ZERO)
+        })?;
+        assert_eq!(
+            opened.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        assert_eq!(
+            opened.query_row("SELECT count(*) FROM djmdContent", [], |r| r
+                .get::<_, i64>(0))?,
+            1
+        );
         Ok(())
     }
 }

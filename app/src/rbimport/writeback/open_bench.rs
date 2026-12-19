@@ -27,7 +27,10 @@ fn build(source: &Path) -> Result<()> {
             "djmdCue" => ", ID, UUID, InFrame, rb_local_usn, usn",
             _ => "",
         };
-        db.execute(&format!("CREATE TABLE {table} ({}{extra})", cols.join(", ")), [])?;
+        db.execute(
+            &format!("CREATE TABLE {table} ({}{extra})", cols.join(", ")),
+            [],
+        )?;
     }
     db.execute_batch(
         "CREATE TABLE contentFile(ID, ContentID, Path, Hash, Size, rb_local_path, rb_local_deleted, rb_local_usn, usn, updated_at);
@@ -48,13 +51,18 @@ fn build(source: &Path) -> Result<()> {
     let mut file = db.prepare(
         "INSERT INTO contentFile VALUES (?1,?2,?3,'0123456789abcdef0123456789abcdef',4096,?3,0,?1,?1,'2026-12-19')",
     )?;
-    let mut mirror = db.prepare("INSERT INTO contentCue VALUES (?1,?1,?2,?3,0,?1,?1,'2026-12-19')")?;
+    let mut mirror =
+        db.prepare("INSERT INTO contentCue VALUES (?1,?1,?2,?3,0,?1,?1,'2026-12-19')")?;
     let (mut cue_id, mut file_id) = (1i64, 1i64);
     for id in 1..=TRACKS {
         let dir = format!("/PIONEER/USBANLZ/P{:03X}/{:08X}", id % 4096, id);
         content.execute(params![
             id,
-            format!("C:/Users/dj/Music/Artist {}/Album {}/Track {id} (Extended Mix).flac", id % 997, id % 3001),
+            format!(
+                "C:/Users/dj/Music/Artist {}/Album {}/Track {id} (Extended Mix).flac",
+                id % 997,
+                id % 3001
+            ),
             format!("{dir}/ANLZ0000.DAT"),
             id % 6,
             id % 40,
@@ -68,16 +76,33 @@ fn build(source: &Path) -> Result<()> {
         let mut entries = Vec::new();
         for n in 0..cues {
             let ms = 1000 * (n + 1) + id % 997;
-            cue.execute(params![cue_id, format!("cue-{cue_id}"), id, ms, n + 1, if n == 0 { "1.1Bars" } else { "" }])?;
-            entries.push(format!("{{\"ID\":\"{cue_id}\",\"ContentID\":\"{id}\",\"InMsec\":{ms},\"Kind\":{}}}", n + 1));
+            cue.execute(params![
+                cue_id,
+                format!("cue-{cue_id}"),
+                id,
+                ms,
+                n + 1,
+                if n == 0 { "1.1Bars" } else { "" }
+            ])?;
+            entries.push(format!(
+                "{{\"ID\":\"{cue_id}\",\"ContentID\":\"{id}\",\"InMsec\":{ms},\"Kind\":{}}}",
+                n + 1
+            ));
             cue_id += 1;
         }
         mirror.execute(params![id, format!("[{}]", entries.join(",")), cues])?;
-        for ext in ["DAT", "EXT", "2EX", "3EX"].iter().take(if id % 2 == 0 { 4 } else { 3 }) {
+        for ext in ["DAT", "EXT", "2EX", "3EX"]
+            .iter()
+            .take(if id % 2 == 0 { 4 } else { 3 })
+        {
             file.execute(params![file_id, id, format!("{dir}/ANLZ0000.{ext}")])?;
             file_id += 1;
         }
-        file.execute(params![file_id, id, format!("/PIONEER/Artwork/{:05}/a{id}.jpg", id % 1000)])?;
+        file.execute(params![
+            file_id,
+            id,
+            format!("/PIONEER/Artwork/{:05}/a{id}.jpg", id % 1000)
+        ])?;
         file_id += 1;
     }
     drop((content, cue, file, mirror));
@@ -128,7 +153,9 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
         cipher_key::use_raw_keys(raw);
         timed(|| {
             let c = cipher_key::open(&master, OpenFlags::SQLITE_OPEN_READ_ONLY, |_| Ok(()))?;
-            c.query_row("SELECT count(*) FROM djmdContent", [], |r| r.get::<_, i64>(0))?;
+            c.query_row("SELECT count(*) FROM djmdContent", [], |r| {
+                r.get::<_, i64>(0)
+            })?;
             Ok(())
         })
     };
@@ -185,15 +212,34 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
         write_raw.push(write(true)?);
     }
     cipher_key::use_raw_keys(true);
-    println!("\n### Native opens on a synthetic {TRACKS}-track library ({:.1} MB, built in {:.1} s)\n", size as f64 / 1e6, built.as_secs_f64());
+    println!(
+        "\n### Native opens on a synthetic {TRACKS}-track library ({:.1} MB, built in {:.1} s)\n",
+        size as f64 / 1e6,
+        built.as_secs_f64()
+    );
     println!("| Measurement | Result |\n| --- | --- |");
-    println!("| Open + first read, passphrase (PBKDF2 in SQLCipher each time) | {} |", median(passphrase));
-    println!("| Open + first read, raw key (derived once) | {} |", median(raw));
-    println!("| First raw-key open, including the one derivation | {:.1} ms |", first_raw.as_secs_f64() * 1000.0);
+    println!(
+        "| Open + first read, passphrase (PBKDF2 in SQLCipher each time) | {} |",
+        median(passphrase)
+    );
+    println!(
+        "| Open + first read, raw key (derived once) | {} |",
+        median(raw)
+    );
+    println!(
+        "| First raw-key open, including the one derivation | {:.1} ms |",
+        first_raw.as_secs_f64() * 1000.0
+    );
     for (pragma, result) in checks {
         println!("| PRAGMA {pragma} | {result} |");
     }
-    println!("| One-field write-back with recovery copy, passphrase | {} |", median(write_pass));
-    println!("| One-field write-back with recovery copy, raw key | {} |", median(write_raw));
+    println!(
+        "| One-field write-back with recovery copy, passphrase | {} |",
+        median(write_pass)
+    );
+    println!(
+        "| One-field write-back with recovery copy, raw key | {} |",
+        median(write_raw)
+    );
     Ok(())
 }

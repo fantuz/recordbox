@@ -354,9 +354,10 @@ fn check_native_files(source: &Path, transaction_open: bool) -> Result<()> {
 /// An existing file opens by raw key, derived once per salt; a new file is keyed
 /// with the passphrase as before (#198).
 fn native(source: &Path, mode: OpenFlags) -> Result<Connection> {
-    let conn = crate::rbimport::cipher_key::open(source, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW, |c| {
-        c.busy_timeout(Duration::ZERO)
-    })?;
+    let conn =
+        crate::rbimport::cipher_key::open(source, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW, |c| {
+            c.busy_timeout(Duration::ZERO)
+        })?;
     conn.pragma_update(None, "trusted_schema", false)?;
     Ok(conn)
 }
@@ -460,10 +461,15 @@ fn backup_database(source: &Path, directory: &Path) -> Result<()> {
     let path = directory.join("master.db");
     {
         // The copy keeps the library's salt, so verifying it below reuses the key.
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut copy = crate::rbimport::cipher_key::create_like(&path, &source.join("master.db"), flags, |c| {
-            c.busy_timeout(Duration::ZERO)
-        })?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut copy = crate::rbimport::cipher_key::create_like(
+            &path,
+            &source.join("master.db"),
+            flags,
+            |c| c.busy_timeout(Duration::ZERO),
+        )?;
         copy.pragma_update(None, "trusted_schema", false)?;
         {
             let backup = Backup::new(&reader, &mut copy)?;
@@ -1276,11 +1282,20 @@ mod tests {
             Ok(c.query_row("PRAGMA cipher_salt", [], |r| r.get(0))?)
         };
         // Only the passphrase is used here, as AlphaTheta's tools would.
-        assert_eq!(salt(&directory.join("master.db"))?, salt(&fixture.source.join("master.db"))?);
+        assert_eq!(
+            salt(&directory.join("master.db"))?,
+            salt(&fixture.source.join("master.db"))?
+        );
         let c = Connection::open(directory.join("master.db"))?;
         c.pragma_update(None, "key", crate::rbimport::MASTER_DB_KEY)?;
-        assert_eq!(c.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?, 1);
-        assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?, "ok");
+        assert_eq!(
+            c.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        assert_eq!(
+            c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+            "ok"
+        );
         Ok(())
     }
 

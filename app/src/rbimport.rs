@@ -105,7 +105,8 @@ fn open_checked_snapshot(
     mut timings: Option<&mut SnapshotTimings>,
 ) -> Result<rusqlite::Connection> {
     let first_read = Instant::now();
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let c = if encrypted {
         cipher_key::open(db, flags, |_| Ok(()))
     } else {
