@@ -453,8 +453,11 @@ impl SilenceJudge {
 
 // ----------------------------------------------------------------------------- resampling
 
-/// Writer-thread polyphase SRC. The kernel spans an approximately fixed number of
-/// output samples, so higher device rates do not widen the transition band in Hz.
+/// Writer-thread polyphase SRC: a Kaiser-windowed sinc (β = 10, about 100 dB of stopband)
+/// whose passband ends at 20 kHz (0.907 of the lower Nyquist frequency) and whose stopband
+/// starts at the lower Nyquist frequency (22.05 kHz for the 44.1 kHz file), so nothing above
+/// it folds back (#123). The kernel is as long as that 2.05 kHz transition needs at the
+/// device's rate: 75 input frames each side at 48 kHz, 300 at 192 kHz.
 pub struct Resampler {
     advance: u64,
     phases: u64,
@@ -468,8 +471,12 @@ pub struct Resampler {
     bypass: bool,
 }
 
-const RS_HALF: usize = 24;
-const RS_MAX_HALF: usize = 128;
+/// Passband edge as a fraction of the lower Nyquist frequency (20 kHz of 22.05 kHz).
+const RS_PASS: f64 = 0.907;
+/// Stopband attenuation the kernel is sized for (dB), and its Kaiser β.
+const RS_STOP_DB: f64 = 100.0;
+const RS_BETA: f64 = 10.06;
+const RS_MAX_HALF: usize = 512;
 const RS_MAX_PHASES: usize = 256;
 
 impl Resampler {
@@ -481,14 +488,19 @@ impl Resampler {
         }
         let (advance, phases) = (from / a, to / a);
         let bypass = advance == phases;
+        // Kaiser's estimate of the taps for the transition (RS_PASS .. 1) x the lower
+        // Nyquist frequency, counted in input frames.
+        let ratio = (phases as f64 / advance as f64).min(1.0);
+        let transition = 0.5 * ratio * (1.0 - RS_PASS);
         let half = if bypass { 0 } else {
-            ((RS_HALF as u64 * advance.max(phases)).div_ceil(phases) as usize).min(RS_MAX_HALF)
+            (((RS_STOP_DB - 7.95) / (2.285 * 2.0 * std::f64::consts::PI * transition) / 2.0).ceil() as usize).clamp(8, RS_MAX_HALF)
         };
         // Exact phase tables for common clock ratios; keep exotic ratios bounded.
         let table_phases = (phases as usize).min(RS_MAX_PHASES);
         let mut table = Vec::with_capacity(table_phases * 2 * half);
         if !bypass {
-            let cut = (phases as f64 / advance as f64).min(1.0) * 0.97;
+            // Centre of the transition band, as a fraction of the input's Nyquist frequency.
+            let cut = ratio * (1.0 + RS_PASS) / 2.0;
             let bessel = |x: f64| {
                 let (mut s, mut t, mut k) = (1.0, 1.0, 1.0);
                 while t > 1e-12 * s {
@@ -498,7 +510,7 @@ impl Resampler {
                 }
                 s
             };
-            let beta = 9.0;
+            let beta = RS_BETA;
             let norm = bessel(beta);
             for phase in 0..table_phases {
                 let frac = phase as f64 / table_phases as f64;
@@ -581,9 +593,45 @@ impl Resampler {
 
 // ------------------------------------------------------------------------------- the file
 
-/// JUCE's float to 16-bit conversion (to 32 bits, rounded, then the top 16 bits).
+/// Float to the nearest 16-bit value, without dither (full scale is 32768; overs clip).
+/// JUCE's conversion, which rekordbox uses and the recorder copied before #123, floored:
+/// half an LSB low on average.
 pub fn to_i16(x: f32) -> i16 {
-    (((x.clamp(-1.0, 1.0) as f64 * 2147483647.0).round() as i32) >> 16) as i16
+    (f64::from(x) * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+/// Float to 16-bit PCM for the recorder's files (#123): round to nearest with TPDF dither of
+/// ±1 LSB (two uniform draws), so the quantisation error is noise with no offset, and a tone
+/// below one LSB is kept rather than lost or turned into a square wave. The floor is
+/// -96.3 dBFS. A sample already on the 16-bit grid (digital silence, full scale, 16-bit
+/// material played at unity) is written unchanged. Seeded, so the same input always writes
+/// the same file.
+pub struct Pcm16 {
+    seed: u32,
+}
+
+impl Pcm16 {
+    pub fn new() -> Pcm16 {
+        Pcm16 { seed: 0x9e37_79b9 }
+    }
+
+    fn uniform(&mut self) -> f64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        f64::from(self.seed >> 8) / 16_777_216.0
+    }
+
+    pub fn convert(&mut self, x: f32) -> i16 {
+        let v = (f64::from(x) * 32768.0).clamp(-32768.0, 32767.0);
+        if v.is_nan() {
+            return 0;
+        }
+        if v == v.round() {
+            return v as i16;
+        }
+        (v + self.uniform() - self.uniform()).round().clamp(-32768.0, 32767.0) as i16
+    }
 }
 
 /// The 104 bytes rekordbox's (JUCE's) WAV files start with: RIFF, a 52-byte JUNK chunk kept
@@ -610,12 +658,14 @@ pub fn wav_header(data_bytes: u64, rate: u32) -> Vec<u8> {
     h
 }
 
-/// 16-bit stereo WAV writer; the sizes in the header are filled in by `finish`.
+/// 16-bit stereo WAV writer (dithered, `Pcm16`); the sizes in the header are filled in by
+/// `finish`.
 pub struct WavWriter {
     file: std::io::BufWriter<std::fs::File>,
     pub frames: u64,
     clipped_samples: u64,
     rate: u32,
+    pcm: Pcm16,
 }
 
 impl WavWriter {
@@ -625,7 +675,7 @@ impl WavWriter {
     fn from_file(file: std::fs::File, rate: u32) -> std::io::Result<Self> {
         let mut file = std::io::BufWriter::with_capacity(1 << 16, file);
         file.write_all(&wav_header(0, rate))?;
-        Ok(WavWriter { file, frames: 0, clipped_samples: 0, rate })
+        Ok(WavWriter { file, frames: 0, clipped_samples: 0, rate, pcm: Pcm16::new() })
     }
     pub fn write(&mut self, interleaved: &[f32]) -> std::io::Result<()> {
         let mut bytes = [0u8; 4096];
@@ -633,7 +683,7 @@ impl WavWriter {
             let mut clipped = 0;
             for (i, s) in part.iter().enumerate() {
                 clipped += u64::from(s.abs() > 1.0);
-                bytes[i * 2..i * 2 + 2].copy_from_slice(&to_i16(*s).to_le_bytes());
+                bytes[i * 2..i * 2 + 2].copy_from_slice(&self.pcm.convert(*s).to_le_bytes());
             }
             self.file.write_all(&bytes[..part.len() * 2])?;
             self.clipped_samples = self.clipped_samples.saturating_add(clipped);
@@ -1549,7 +1599,7 @@ mod tests {
     }
 
     #[test]
-    fn samples_are_written_as_juce_converts_them() {
+    fn samples_are_rounded_to_the_nearest_16_bit_value() {
         assert_eq!(to_i16(1.0), 32767);
         assert_eq!(to_i16(2.0), 32767);
         assert_eq!(to_i16(-1.0), -32768);
@@ -1557,7 +1607,10 @@ mod tests {
         assert_eq!(to_i16(0.5), 16384);
         assert_eq!(to_i16(-0.5), -16384);
         assert_eq!(to_i16(100.0 / 32768.0), 100);
-        assert_eq!(to_i16(20000.0 / 32768.0), 19999, "the top 16 of 32 bits: large values land one below");
+        assert_eq!(to_i16(20000.0 / 32768.0), 20000, "JUCE's conversion floored this to 19999");
+        assert_eq!(to_i16(-0.6 / 32768.0), -1);
+        assert_eq!(to_i16(-0.4 / 32768.0), 0, "JUCE's conversion floored this to -1");
+        assert_eq!(to_i16(f32::NAN), 0);
         let d = tmp("wav");
         let p = d.join("a.wav");
         let mut w = WavWriter::create(&p, 44100).unwrap();
@@ -2087,6 +2140,78 @@ mod tests {
         let mut out = vec![];
         rs.process(&[0.1, 0.2, 0.3, 0.4], &mut out);
         assert_eq!(out, vec![0.1, 0.2, 0.3, 0.4]);
+    }
+
+    /// A tone (left only) through the recorder's resampler from `device` Hz; the analysed part
+    /// of the left channel (100 to 600 ms).
+    fn through_src(device: u32, hz: f64) -> Vec<f64> {
+        let input: Vec<f32> = (0..device as usize)
+            .flat_map(|i| [(0.5 * (std::f64::consts::TAU * hz * i as f64 / f64::from(device)).sin()) as f32, 0.0])
+            .collect();
+        let mut converter = Resampler::new(device, REC_RATE);
+        let mut out = Vec::new();
+        for part in input.chunks(512 * 2) {
+            converter.process(part, &mut out);
+        }
+        out.iter().step_by(2).skip(REC_RATE as usize / 10).take(REC_RATE as usize / 2).map(|&v| f64::from(v)).collect()
+    }
+
+    #[test]
+    fn recorder_src_keeps_20khz_and_folds_nothing_back_from_any_device_rate() {
+        // #123: from a 48 kHz device a 23 kHz tone folded to 21.1 kHz at -32.5 dB, and 20 kHz
+        // lost 0.41 dB. Above the file's Nyquist (22.05 kHz) nothing may come back; up to
+        // 20 kHz the response is flat.
+        use crate::sinc::measure::{db, fold, tone_level};
+        let file = f64::from(REC_RATE);
+        for (device, ultrasonic) in [(48_000u32, 23_000.0), (88_200, 30_000.0), (96_000, 30_000.0), (192_000, 30_000.0), (192_000, 60_000.0)] {
+            for hz in [1_000.0, 18_000.0, 20_000.0] {
+                let gain = db(tone_level(&through_src(device, hz), file, hz) / 0.5);
+                assert!(gain.abs() < 0.1, "{device} Hz: {hz} Hz at {gain:.3} dB");
+            }
+            let alias = fold(ultrasonic, file);
+            let level = db(tone_level(&through_src(device, ultrasonic), file, alias) / 0.5);
+            assert!(level < -90.0, "{device} Hz: {ultrasonic} Hz folds to {alias} Hz at {level:.1} dB");
+        }
+    }
+
+    #[test]
+    fn recordings_are_rounded_with_tpdf_dither_and_keep_tones_below_one_lsb() {
+        // #123: to_i16 floored (JUCE's conversion), half an LSB low on average, and a
+        // -100 dBFS tone came out 5.8 dB louder, turned into a square wave.
+        use crate::sinc::measure::{db, fit, tone_level};
+        let rate = f64::from(REC_RATE);
+        let lsb = 1.0 / 32_768.0;
+        let tone = |dbfs: f64| -> Vec<f32> {
+            let a = 10f64.powf(dbfs / 20.0);
+            (0..REC_RATE as usize).map(|i| (a * (std::f64::consts::TAU * 997.0 * i as f64 / rate).sin()) as f32).collect()
+        };
+        let convert = |x: &[f32]| -> Vec<f64> {
+            let mut pcm = Pcm16::new();
+            x.iter().map(|&v| f64::from(pcm.convert(v)) * lsb).collect()
+        };
+        for dbfs in [-60.0, -90.0, -100.0] {
+            let x = tone(dbfs);
+            let y = convert(&x);
+            let dc = y.iter().zip(&x).map(|(q, &v)| q - f64::from(v)).sum::<f64>() / y.len() as f64;
+            assert!((dc / lsb).abs() < 0.02, "{dbfs} dBFS: DC {:.3} LSB", dc / lsb);
+            let gain = db(fit(&y, rate, 997.0).0 / 10f64.powf(dbfs / 20.0));
+            assert!(gain.abs() < 1.0, "{dbfs} dBFS: the tone comes out at {gain:+.2} dB");
+        }
+        // About one LSB: plain rounding leaves harmonics about 12 dB down; dithered, the
+        // error is noise.
+        let y = convert(&tone(-90.0));
+        let fundamental = tone_level(&y, rate, 997.0);
+        let harmonics = (2..=9).map(|k| tone_level(&y, rate, 997.0 * k as f64).powi(2)).sum::<f64>().sqrt();
+        assert!(db(harmonics / fundamental) < -25.0, "harmonics at {:.1} dB", db(harmonics / fundamental));
+        // The noise floor of TPDF dither: half an LSB RMS, -96.3 dBFS.
+        let tiny = vec![1e-9f32; REC_RATE as usize];
+        let floor = (convert(&tiny).iter().map(|v| v * v).sum::<f64>() / tiny.len() as f64).sqrt();
+        assert!((db(floor) + 96.3).abs() < 0.5, "floor {:.1} dBFS", db(floor));
+        // Digital silence, full scale and samples on the 16-bit grid stay exactly as they are;
+        // the same input always writes the same file.
+        let mut pcm = Pcm16::new();
+        assert_eq!([0.0, 1.0, -1.0, 2.0, 0.25, 100.0 / 32_768.0].map(|v| pcm.convert(v)), [0, 32767, -32768, 32767, 8192, 100]);
+        assert_eq!(convert(&tone(-90.0)), y);
     }
 
     #[test]
