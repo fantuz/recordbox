@@ -85,8 +85,7 @@ impl WindowFault {
     /// brings back the NVIDIA memory growth of #97, and a validation or internal error is
     /// logged while drawing goes on.
     pub(crate) fn needs_another_renderer(self) -> bool {
-        // (Before the review fix: every reported error switched.)
-        true
+        matches!(self, WindowFault::DeviceLost | WindowFault::OutOfMemory)
     }
 }
 

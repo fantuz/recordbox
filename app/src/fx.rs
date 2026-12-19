@@ -4397,20 +4397,32 @@ impl Rack {
         // setting instead of being cut (#122).
         if ch == MASTER {
             let (k, c, p) = self.master_cfx_set;
-            if self.enabled {
-                self.master_cfx.process_master(k, c, p, buf, rate);
-            } else if self.master_cfx.ringing() {
-                self.master_cfx.process_master(k, 0.5, p, buf, rate);
+            if self.enabled || self.master_cfx.ringing() {
+                if missed_periods(self.master_cfx_period, self.period) {
+                    self.master_cfx.mark_stale();
+                }
+                self.master_cfx_period = self.period;
+                self.master_cfx.process_master(k, if self.enabled { c } else { 0.5 }, p, buf, rate);
             }
         }
         if ch == SAMPLER {
             let (k, c, p) = self.sampler_cfx_set;
             let engaged = self.enabled && (c - 0.5).abs() > 0.011;
             if engaged || self.sampler_cfx.ringing() {
+                if missed_periods(self.sampler_cfx_period, self.period) {
+                    self.sampler_cfx.mark_stale();
+                }
+                self.sampler_cfx_period = self.period;
                 self.sampler_cfx.process(k, if engaged { c } else { 0.5 }, p, buf, rate);
             }
         }
     }
+}
+
+/// A Color FX last ran in period `last` and runs again in `now`: did it skip any? Only
+/// periods counted by the callback (`Rack::begin_period`) count; direct test calls do not.
+fn missed_periods(last: u64, now: u64) -> bool {
+    last != 0 && now.wrapping_sub(last) > 1
 }
 
 /// The rack, made when Performance mode first needs it (about 30 MB of delay lines).

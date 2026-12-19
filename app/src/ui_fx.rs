@@ -554,7 +554,10 @@ fn recover_faulted_fx(app: &mut App) {
                     app.px.fxx.panic_reset = Some(epoch);
                     app.px.fxx.auto_rebuild = true;
                 }
-            } else if reset_faulted_rack() {
+            } else if !reset_faulted_rack() {
+                // The rack was busy: try again after the settle time, counted.
+                app.px.fxx.auto_recovery.failed(now);
+            } else {
                 app.px.fxx.auto_recovery.rebuilt(now);
                 app.px.fxx.rack_sync.applied(None);
                 app.px.fxx.limited_fx_capacity = None;
@@ -581,13 +584,15 @@ fn reset_faulted_rack() -> bool {
     true
 }
 
-fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fresh: Option<Box<fx::Rack>>) -> bool {
+/// `quiet`: an automatic attempt, whose failures are counted by `AutoRecovery` and only
+/// reported when it gives up, instead of a toast on every retry.
+fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fresh: Option<Box<fx::Rack>>, quiet: bool) -> bool {
     let Some(fresh) = fresh else {
-        app.toast_err("Could not prepare a new FX rack. FX are still bypassed; close unused apps or restart Recordbox.");
+        if !quiet { app.toast_err("Could not prepare a new FX rack. FX are still bypassed; close unused apps or restart Recordbox."); }
         return false;
     };
     let Some(mut published) = fx::RACK.try_lock() else {
-        app.toast_err("FX rack is busy. FX are still bypassed; try resetting again.");
+        if !quiet { app.toast_err("FX rack is busy. FX are still bypassed; try resetting again."); }
         return false;
     };
     let (recovered, discard) = crate::audio::FX_BYPASSED.publish_rebuilt(epoch, &mut published, fresh);
@@ -598,7 +603,7 @@ fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fre
     drop(discard);
     if recovered {
         app.toast("FX rack rebuilt. Interrupted FX tails were cleared.");
-    } else {
+    } else if !quiet {
         app.toast_err("Another audio fault arrived. FX are still bypassed; try resetting again.");
     }
     recovered
@@ -947,7 +952,10 @@ pub fn sync(app: &mut App) {
         let automatic = std::mem::take(&mut app.px.fxx.auto_rebuild);
         if !rebuild_panicked_rack(app, epoch, fx::prepare_recovery_at(
             settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate,
-        )) {
+        ), automatic) {
+            if automatic {
+                app.px.fxx.auto_recovery.failed(std::time::Instant::now());
+            }
             return;
         }
         if automatic {

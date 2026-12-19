@@ -2618,6 +2618,22 @@ fn mpl_pre_render(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>; 
     crate::mpl::pre_render(guards)
 }
 
+/// MIX POINT LINK's SILENT mask for this buffer, contained. A panic (and the take-out that
+/// follows repeated ones) keeps the last good mask, so a linked deck's Master and REC gate
+/// stays closed until the interface has cancelled the link (review of #258).
+fn mpl_silent_mask(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>; 4], panics: &mut u16, last: &mut u8) -> u8 {
+    if source_faulted(SOURCE_MPL) {
+        return if MPL_CANCELLED_AFTER_FAULT.load(std::sync::atomic::Ordering::Acquire) { 0 } else { *last };
+    }
+    let mut silent = 0;
+    let ok = contained(|| silent = mpl_pre_render(guards));
+    note_source(panics, SOURCE_MPL, ok);
+    if ok {
+        *last = silent;
+    }
+    *last
+}
+
 /// The interface has cancelled MIX POINT LINK after the callback took it out of the mix,
 /// so the SILENT mask held since the fault may be released (decks behave as after any
 /// cancelled link).
@@ -2642,9 +2658,18 @@ impl SourceFaultPolicy {
     /// `faults`: SOURCE_FAULTS now. `fresh(source)`: the DJ loaded, restarted or relinked
     /// that source since it was stopped.
     pub(crate) fn step(&mut self, faults: u8, fresh: impl Fn(u8) -> bool) -> SourceFaultStep {
-        // (Today's behaviour, before the fix: stop and clear at once.)
-        let _ = (&fresh, &mut self.handled);
-        SourceFaultStep { stop: faults, clear: faults }
+        // A bit cleared elsewhere (a stream rebuilt) is forgotten here too.
+        self.handled &= faults;
+        let stop = faults & !self.handled;
+        let mut clear = 0;
+        for source in 0..8u8 {
+            let bit = 1u8 << source;
+            if self.handled & bit != 0 && fresh(source) {
+                clear |= bit;
+            }
+        }
+        self.handled = (self.handled | stop) & !clear;
+        SourceFaultStep { stop, clear }
     }
 }
 
@@ -3044,7 +3069,7 @@ fn sync_decks(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>], mas
 /// silences only that deck. No sampler, editor, rack, recorder or master bus.
 fn render_external(states: &[Arc<Mutex<PlayState>>; 4], a: &mut [f32], b: &mut [f32], rate: u32,
     stream: &mut StreamDecks, activity: &DeckActivity) {
-    let StreamDecks { recovery, mpl_panics, .. } = stream;
+    let StreamDecks { recovery, mpl_panics, mpl_silent, .. } = stream;
     a.fill(0.0);
     b.fill(0.0);
     if a.len() != b.len() || !a.len().is_multiple_of(2) { return; }
@@ -3055,12 +3080,7 @@ fn render_external(states: &[Arc<Mutex<PlayState>>; 4], a: &mut [f32], b: &mut [
             recovery[1].lock(&states[1], &mut wait, true, rate),
             None, None,
         ];
-        let silent = if source_faulted(SOURCE_MPL) { 0 } else {
-            let mut silent = 0;
-            let ok = contained(|| silent = mpl_pre_render(&mut guards));
-            note_source(mpl_panics, SOURCE_MPL, ok);
-            if ok { silent } else { 0 }
-        };
+        let silent = mpl_silent_mask(&mut guards, mpl_panics, mpl_silent);
         sync_decks(&mut guards[..2], MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize, rate);
         for (index, (guard, out)) in guards.into_iter().zip([left, right]).enumerate() {
             let Some(mut s) = guard else { continue };
@@ -3104,7 +3124,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
 
 /// Render one stereo scratch-sized period (or the unsplit non-stereo path).
 fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, stream: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
-    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, .. } = stream;
+    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, mpl_silent } = stream;
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -3125,12 +3145,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     });
     let mut rec_lift = crate::recorder::lift_master(&mut guards);
     // MIX POINT LINK: a linked deck starts here, on the block its start position falls in.
-    let silent_decks = if source_faulted(SOURCE_MPL) { 0 } else {
-        let mut silent = 0;
-        let ok = contained(|| silent = mpl_pre_render(&mut guards));
-        note_source(mpl_panics, SOURCE_MPL, ok);
-        if ok { silent } else { 0 }
-    };
+    let silent_decks = mpl_silent_mask(&mut guards, mpl_panics, mpl_silent);
     let master = MASTER_DECK.load(std::sync::atomic::Ordering::Relaxed) as usize;
     if master < states.len() {
         sync_decks(&mut guards, master, rate);

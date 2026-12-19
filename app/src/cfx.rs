@@ -1067,6 +1067,9 @@ pub fn noise_filter(c: i32) -> (f32, f32, f32) {
 
 /// How long PITCH takes to fade between the dry sound and the shifter at the knob's centre.
 const PITCH_FADE_SECS: f32 = 0.006;
+/// After an idle spell the cleared shifter needs its start delay (30 ms) and one block of
+/// fresh audio before PITCH may fade in.
+const PITCH_PRIME_SECS: f32 = 0.045;
 
 /// CFX PITCH's law for COLOR `c` and PARAM `p` in 8-bit steps: the shifter's setting (ratio -
 /// 1), or `None` in the centre where the sound stays dry.
@@ -1120,6 +1123,10 @@ pub struct Cfx {
     /// PITCH's blend between the dry sound (0) and the shifter (1). It ramps over
     /// `PITCH_FADE_SECS` when COLOR enters or leaves the centre, instead of switching (#122).
     pitch_mix: f32,
+    /// PITCH missed audio while its bus was idle: prime the cleared shifter first.
+    pitch_stale: bool,
+    /// Frames left before PITCH may fade in after `mark_stale`.
+    pitch_prime: u32,
     /// JET's echo (`TapeEchoCore`) and its dry and wet gains.
     jet: TapeEcho,
     jet_g: [crate::fx_core::SmoothF; 2],
@@ -1135,7 +1142,7 @@ fn live_filter_color(color: f32) -> f32 {
 impl Cfx {
     pub fn new() -> Cfx {
         warm_tables();
-        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, pitch_mix: 0.0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
+        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, pitch_mix: 0.0, pitch_stale: false, pitch_prime: 0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
     }
 
     fn reset(&mut self) {
@@ -1298,7 +1305,13 @@ impl Cfx {
 
     /// This Color FX missed audio (its bus was idle): history it holds is stale.
     pub(crate) fn mark_stale(&mut self) {
-        // (Before the review fix: nothing; PITCH faded back into the old history.)
+        if self.kind == 4 {
+            // Clear the shifter and keep PITCH dry until it holds fresh audio again
+            // (its 30 ms start delay plus a block), then fade in as usual.
+            self.ps.reset();
+            self.pitch_mix = 0.0;
+            self.pitch_stale = true;
+        }
     }
 
     /// The selected effect still sounds with COLOR at the centre: a SPACE or DUB ECHO tail
@@ -1537,7 +1550,10 @@ impl Cfx {
                     if let Some(sh) = shift {
                         self.ps.set_shift(sh);
                     }
-                    let target = if shift.is_some() { 1.0 } else { 0.0 };
+                    if std::mem::take(&mut self.pitch_stale) {
+                        self.pitch_prime = (PITCH_PRIME_SECS * r) as u32;
+                    }
+                    let shifted = if shift.is_some() { 1.0 } else { 0.0 };
                     let fade_step = 1.0 / (PITCH_FADE_SECS * r).max(1.0);
                     for i in n..end {
                         if self.ps.block_left() == 0 {
@@ -1548,6 +1564,12 @@ impl Cfx {
                             self.ps.begin_block((i..i + len).map(|k| (bb[k * 2], bb[k * 2 + 1])));
                         }
                         let (l, rr) = self.ps.process(buf[i * 2], buf[i * 2 + 1]);
+                        let target = if self.pitch_prime > 0 {
+                            self.pitch_prime -= 1;
+                            0.0
+                        } else {
+                            shifted
+                        };
                         if self.pitch_mix != target {
                             self.pitch_mix = if target > self.pitch_mix {
                                 (self.pitch_mix + fade_step).min(1.0)

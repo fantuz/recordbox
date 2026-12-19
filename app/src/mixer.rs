@@ -292,6 +292,15 @@ impl Limiter {
             return;
         }
         for f in out.chunks_mut(channels.max(1)) {
+            // A non-finite sample is silence here: it must not decide the frame's gain and
+            // so silence the other channel.
+            let mut raw = 0.0f32;
+            for v in f.iter_mut() {
+                if !v.is_finite() {
+                    *v = 0.0;
+                }
+                raw = raw.max(v.abs());
+            }
             let mut p = 0.0f32;
             for v in f.iter_mut() {
                 *v *= self.gain;
@@ -306,14 +315,16 @@ impl Limiter {
                 }
                 self.gain *= self.attack;
                 self.hold = self.hold_len;
-            } else if p <= 0.70795 || !enabled {
-                if self.hold < 1 || !enabled {
-                    self.gain = (self.gain * self.release).min(1.0);
-                } else {
-                    self.hold -= 1;
-                }
-            } else {
+            } else if enabled && raw > 1.0 {
+                // Still over at unity gain: keep the reduction for the hold time.
                 self.hold = self.hold_len;
+            } else if self.hold > 0 && enabled {
+                self.hold -= 1;
+            } else {
+                // Under full scale at unity: return to unity, where the audio is untouched.
+                // (The hold used to restart on every frame between -3 and 0 dBFS, which kept
+                // a loud passage after an over turned down indefinitely.)
+                self.gain = (self.gain * self.release).min(1.0);
             }
         }
     }

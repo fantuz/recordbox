@@ -219,9 +219,13 @@ impl Engine {
         let step = (target - a.gain) / frames as f32;
         if a.rate != rate {
             (a.rate, a.pre_len, a.pre_pos) = (rate, 0, 0);
+            a.limiter = crate::mixer::Limiter::new();
         }
         let pre_cap = ((rate as u64 * PREROLL_MS / 1000) as usize * 2).min(a.pre.len());
         if recording && !a.was_recording {
+            // Each recording starts with its own limiter (review of #258). The pre-roll
+            // already went through the previous state; only new audio uses the fresh one.
+            a.limiter = crate::mixer::Limiter::new();
             // The first block of a recording: the kept second goes in ahead of it.
             let mut sent = 0u64;
             if preroll && a.pre_len > 0 && pre_cap > 0 {

@@ -574,9 +574,13 @@ fn process_ms() -> u64 {
 
 /// Whether a full backtrace is due at `now_ms`, claiming the slot if so.
 fn trace_due(last: &std::sync::atomic::AtomicU64, now_ms: u64, interval_ms: u64) -> bool {
-    // (Before the review fix: every panic logged a full backtrace.)
-    let _ = (last, now_ms, interval_ms);
-    true
+    use std::sync::atomic::Ordering::Relaxed;
+    let stamp = now_ms.saturating_add(1);
+    let previous = last.load(Relaxed);
+    if previous != 0 && stamp.saturating_sub(previous) < interval_ms {
+        return false;
+    }
+    last.compare_exchange(previous, stamp, Relaxed, Relaxed).is_ok()
 }
 
 fn install_panic_hook() {

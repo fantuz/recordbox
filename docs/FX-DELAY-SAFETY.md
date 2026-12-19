@@ -1,6 +1,6 @@
 # A safe delay core for Beat FX
 
-The rack guard contains a non-finite result, or a panic, after it leaves an effect. It prevents a bad deck bus from corrupting a sum, and keeps that bus dry. About a second later the interface replaces the faulted rack with a freshly prepared one, so no stale delay history returns. After three automatic rebuilds within a minute it stops and leaves the effects bypassed until **Reset FX rack** (Preferences → Controller → Effect), so a persistent fault cannot keep switching the effects on and off.
+The rack guard contains a non-finite result, or a panic, after it leaves an effect. It prevents a bad deck bus from corrupting a sum, and keeps that bus dry. About a second later the interface replaces the faulted rack with a freshly prepared one, so no stale delay history returns. A rebuild that cannot be prepared or published counts as an attempt and waits a second before the next, so it is neither retried nor reported on every frame. After three automatic attempts within a minute it stops and leaves the effects bypassed until **Reset FX rack** (Preferences → Controller → Effect), so a persistent fault cannot keep switching the effects on and off.
 
 ## Feedback checks
 

@@ -129,13 +129,17 @@ impl AutoRecovery {
     /// toward the limit and the next attempt waits `SETTLE` again, so a failing rebuild
     /// neither retries nor reports on every frame.
     pub(crate) fn failed(&mut self, now: Instant) {
-        // (Before the review fix: failures were retried every frame and never counted.)
-        let _ = now;
+        self.record(now);
+        self.fault_since = Some(now);
     }
 
     /// A rebuild was published.
     pub(crate) fn rebuilt(&mut self, now: Instant) {
         self.fault_since = None;
+        self.record(now);
+    }
+
+    fn record(&mut self, now: Instant) {
         // An empty slot first, otherwise the oldest rebuild.
         let slot = self.rebuilds.iter().position(Option::is_none)
             .or_else(|| (0..Self::LIMIT).min_by_key(|&i| self.rebuilds[i]))

@@ -76,4 +76,8 @@ an all-pass dry path for GATE COMP, and turning off BACK SPIN's anti-aliased fas
 The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
 rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and
 COLOR's ends reach the whole range. Its reads use four-point (third-order Lagrange)
-interpolation.
+interpolation. Its two read heads are crossfaded but not phase-aligned at their splices,
+so the pitch of a steady tone can drift a little: within 1 % up to an octave either way,
+and within 3.5 % beyond (measured: -3.0 % at -24 semitones, +0.7 % at +24). The tests hold
+it to those bounds. Master and sampler PITCH clear their shifter after an idle spell and
+fade in only once it holds fresh audio, so nothing from before the spell is replayed.
