@@ -394,7 +394,9 @@ pub(crate) fn local_volumes() -> Vec<PathBuf> {
 }
 
 /// What a Windows drive letter is on this computer, for the location audit.
+/// Only Windows builds construct it; every build matches on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum DriveState {
     /// No drive uses the letter, such as a disk that was `D:` and is gone.
     Unused,

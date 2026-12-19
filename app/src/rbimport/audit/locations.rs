@@ -853,7 +853,7 @@ impl HostProbe {
 
 /// The logical size of a file that is itself an online-only placeholder.
 fn placeholder_len(meta: &std::fs::Metadata) -> Option<u64> {
-    (discovery::cloud::is_online_only_metadata(meta) && meta.is_file()).then(|| meta.len())
+    (discovery::cloud::is_online_only_metadata(meta) && meta.is_file()).then_some(meta.len())
 }
 
 fn same_root(a: &Path, b: &Path) -> bool {

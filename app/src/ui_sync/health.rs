@@ -404,7 +404,7 @@ fn database(ui: &mut Ui, db: &Database) {
         ui.colored_label(ui.visuals().error_fg_color, check);
     }
     match &db.cipher {
-        Some(cipher) => {
+        Some(cipher) if db.encrypted => {
             ui.label(format!(
                 "{} · {} {} · {} · {} {} · {}",
                 t::ENCRYPTED,
@@ -416,7 +416,7 @@ fn database(ui: &mut Ui, db: &Database) {
                 cipher.hmac
             ));
         }
-        None => {
+        _ => {
             ui.label(t::UNENCRYPTED);
         }
     }
