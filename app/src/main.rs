@@ -68,6 +68,7 @@ mod fx7b_tests;
 mod fx9_tests;
 mod mfx;
 mod mfx_att;
+mod gl_debug;
 mod icons;
 mod icons_player;
 mod icons_src;
@@ -1496,6 +1497,10 @@ fn main() -> eframe::Result<()> {
         #[cfg(target_os = "linux")]
         x11_fullscreen::install(cc);
         log_gl_driver(cc);
+        if let Some(line) = gl_debug::install(cc) {
+            eprintln!("{line}");
+            applog::info(line);
+        }
         log_wgpu_adapter(cc);
         #[cfg(windows)]
         win_pointer::configure();

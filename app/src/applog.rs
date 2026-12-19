@@ -276,6 +276,9 @@ pub fn init(data: &Path) {
             let now = Instant::now();
             if now >= next_sample {
                 info(memory());
+                if let Some(report) = crate::gl_debug::take_report() {
+                    warn(report);
+                }
                 next_sample = now + MEMORY_INTERVAL;
             }
             if now >= next_sync {
