@@ -4200,12 +4200,14 @@ impl Rack {
 
     /// Something is assigned and switched on (or held, or still fading): the effects must run.
     pub fn active(&self) -> bool {
-        self.performance && (self.units.iter().any(|u| u.channels.iter().flatten().any(|c| c.has_routed_tail())) || self.enabled && (self.units.iter().any(|u| u.params.assign.iter().any(|a| *a)) || (self.master_cfx_set.1 - 0.5).abs() > 0.011 || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011) || self.pads_busy() || self.merge.as_ref().is_some_and(|m| m.busy()) || self.master_rel.as_ref().is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
+        self.performance && (self.units.iter().any(|u| u.channels.iter().flatten().any(|c| c.has_routed_tail())) ||
+            self.master_cfx.ringing() || self.sampler_cfx.ringing() || self.enabled && (self.units.iter().any(|u| u.params.assign.iter().any(|a| *a)) || (self.master_cfx_set.1 - 0.5).abs() > 0.011 || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011) || self.pads_busy() || self.merge.as_ref().is_some_and(|m| m.busy()) || self.master_rel.as_ref().is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
     }
 
     /// The sampler's mix has to come through here (a unit is assigned to it, or its CFX is on).
     pub fn sampler_in_use(&self) -> bool {
         self.units.iter().any(|u| u.channels[SAMPLER].as_ref().is_some_and(|c| c.has_routed_tail()))
+            || self.sampler_cfx.ringing()
             || self.enabled && (self.units.iter().any(|u| u.params.assign[SAMPLER]) || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011)
     }
 
@@ -4307,17 +4309,23 @@ impl Rack {
                 c.last_route = None;
             }
         }
-        if !self.enabled {
-            return;
-        }
-        // (fx9: CFX after the Beat FX, slot 4.)
+        // (fx9: CFX after the Beat FX, slot 4.) With the knob back at the centre, or the
+        // panel's effects switched off, a SPACE or DUB ECHO tail still rings out at the centre
+        // setting instead of being cut (#122).
         if ch == MASTER {
             let (k, c, p) = self.master_cfx_set;
-            self.master_cfx.process_master(k, c, p, buf, rate);
+            if self.enabled {
+                self.master_cfx.process_master(k, c, p, buf, rate);
+            } else if self.master_cfx.ringing() {
+                self.master_cfx.process_master(k, 0.5, p, buf, rate);
+            }
         }
-        if ch == SAMPLER && (self.sampler_cfx_set.1 - 0.5).abs() > 0.011 {
+        if ch == SAMPLER {
             let (k, c, p) = self.sampler_cfx_set;
-            self.sampler_cfx.process(k, c, p, buf, rate);
+            let engaged = self.enabled && (c - 0.5).abs() > 0.011;
+            if engaged || self.sampler_cfx.ringing() {
+                self.sampler_cfx.process(k, if engaged { c } else { 0.5 }, p, buf, rate);
+            }
         }
     }
 }
@@ -4619,6 +4627,7 @@ mod tests {
                     if in_use(&rack) { rack.process(ch, b, rate); }
                 }
                 let first: f32 = tail[..2400].iter().map(|v| v * v).sum::<f32>() / 2400.0;
+                println!("CFXTAIL {name} bus {ch}: tail RMS {:.1} dB re ON", 20.0 * (first.sqrt() / level_on).max(1e-9).log10());
                 assert!(first.sqrt() > 1e-3 * level_on, "{name} on bus {ch}: the tail was cut at the centre");
                 let step = on[on.len() - 2] - tail[0];
                 assert!(step.abs() < 0.2, "{name} on bus {ch}: a step of {step} at the centre");
