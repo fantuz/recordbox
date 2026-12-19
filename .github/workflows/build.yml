@@ -44,6 +44,7 @@ jobs:
       reuse_run_id: ${{ steps.reuse.outputs.reuse_run_id }}
       package_ids: ${{ steps.reuse.outputs.package_ids }}
       smoke_ids: ${{ steps.reuse.outputs.smoke_ids }}
+      version_changed: ${{ steps.candidate.outputs.version_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,6 +76,11 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_DEFAULT_BRANCH"
           fi
 
+      - name: Does this pull request change VERSION?
+        # A release candidate also smoke-tests the Intel package on macOS Tahoe (#80). Pushes never do.
+        id: candidate
+        run: python packaging/version_change.py >> "$GITHUB_OUTPUT"
+
       - name: Select an exact-source validated main build for tags
         id: reuse
         env:
@@ -93,12 +99,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
       - name: Native dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config
+        # NSIS lets the tooling tests compile the generated Windows Setup script on every run.
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config nsis
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app -> target
@@ -198,7 +205,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -266,9 +273,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
+      - name: Test Windows archive staging and isolated packaging CLIs
+        if: runner.os == 'Windows'
+        run: python -I -B -m unittest discover -s packaging -p 'test_archives.py' -v
       - name: Pin the macOS deployment target to the toolchain's default
         if: runner.os == 'macOS'
         # rustc links for this target; exporting it makes C dependencies built by `cc` use the
@@ -374,7 +384,7 @@ jobs:
             'runtime-notices/*-ASIO-SDK-source.zip (its licence: runtime-notices/*-ASIO-SDK-LICENSE.txt).'
             'ASIO is a trademark of Steinberg Media Technologies GmbH.'
           ) | Set-Content -Encoding utf8 (Join-Path $root 'ASIO-README.txt')
-          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          ./packaging/set_asio_env.ps1 -SdkRoot $header.Directory.Parent.FullName
           "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -388,6 +398,9 @@ jobs:
           shared-key: package-${{ github.run_attempt == '2' && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
           env-vars: ${{ runner.os == 'Windows' && 'VCPKG_COMMIT OPENSSL_ CPAL_' || '' }}
           cache-on-failure: true
+      - name: Check the current ASIO SDK without reusing old C++ objects or bindings
+        if: runner.os == 'Windows'
+        run: cargo clean --locked --release --manifest-path app/Cargo.toml --package asio-sys
       - name: Compile the release application and its native test executable
         run: python packaging/native_checks.py build
       - name: Fetch the public mixed USB export for OneLibrary verification
@@ -574,6 +587,26 @@ jobs:
         if: runner.os == 'Linux' || runner.os == 'macOS'
         shell: bash
         run: bash packaging/build_prolink_companion.sh "$RUNNER_TEMP/prolink-companion"
+      - name: Build rekordbox-db-helper and its standalone ZIP
+        shell: bash
+        run: |
+          cargo build --locked --release --manifest-path tools/rekordbox-db-helper/Cargo.toml
+          bin=tools/rekordbox-db-helper/target/release/rekordbox-db-helper
+          out="$RUNNER_TEMP/db-helper-zip"
+          args=(--zip --version "$(cat VERSION)" --platform ${{ matrix.platform }} --arch ${{ matrix.arch }} --output "$out")
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            args+=(--binary "$bin.exe" --runtime-dir "$RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$RECORDBOX_VC_CRT")
+          else
+            args+=(--binary "$bin")
+          fi
+          if [ "${{ runner.os }}" = "macOS" ]; then args+=(--macos-ad-hoc-sign); fi
+          python packaging/db_helper_kit.py "${args[@]}"
+          # Run the helper from its extracted ZIP, as a user would.
+          check="$RUNNER_TEMP/db-helper-check"
+          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$out"/rekordbox-db-helper-*.zip "$check"
+          exe="$check/rekordbox-db-helper/rekordbox-db-helper"
+          if [ "${{ runner.os }}" != "Windows" ]; then chmod 755 "$exe"; fi
+          "$exe" help | grep -F -- '--if-needed'
       - name: Create and seal the macOS app bundle
         if: runner.os == 'macOS'
         run: >-
@@ -581,12 +614,14 @@ jobs:
           --platform macos --arch ${{ matrix.arch }} --source-commit ${{ github.sha }}
           --macos-ad-hoc-sign --macos-minimum "$MACOSX_DEPLOYMENT_TARGET" --output dist
           --prolink-companion "${{ runner.temp }}/prolink-companion"
+          --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper
       - name: Create Linux archive
         if: runner.os == 'Linux'
         run: >-
           python packaging/build_archive.py --binary "$RECORDBOX_STANDARD_APP" --vulkan
           --platform linux --arch x86_64 --source-commit ${{ github.sha }} --output dist
           --prolink-companion "${{ runner.temp }}/prolink-companion"
+          --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper
           --runtime-notice /usr/share/doc/libssl3/copyright
           --runtime-notice /usr/share/doc/libasound2/copyright
       - name: Build and test both Windows prolink companions
@@ -606,7 +641,7 @@ jobs:
           foreach ($name in 'ASIO-README.txt', 'COPYING-GPL-3.0.txt', 'ASIO-SDK-LICENSE.txt', 'ASIO-SDK-source.zip') {
             $options += @('--runtime-notice', (Join-Path $env:RECORDBOX_ASIO $name))
           }
-          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP" --winml-runtime "$runtime" --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --prolink-companion "$env:RUNNER_TEMP/prolink-companion" --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
+          python packaging/build_archive.py --binary "$env:RECORDBOX_STANDARD_APP" --winml-runtime "$runtime" --asio --platform windows --arch x86_64 --source-commit ${{ github.sha }} --output dist --prolink-companion "$env:RUNNER_TEMP/prolink-companion" --db-helper tools/rekordbox-db-helper/target/release/rekordbox-db-helper.exe --runtime-dir "$env:RECORDBOX_VCPKG/installed/x64-windows/bin" --runtime-dir "$env:RECORDBOX_VC_CRT" @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Prepare software OpenGL for the Windows CI display
         if: runner.os == 'Windows'
@@ -638,13 +673,13 @@ jobs:
           python packaging/check_prolink_consume.py "$companion/prolink"
           cmp "$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            mkdir -p installer-previews
-            image="Recordbox-$(cat VERSION)-macos-${{ matrix.arch }}.dmg"
-            python packaging/build_macos_dmg.py --app "$unpacked/Recordbox.app" \
-              --output "installer-previews/$image"
-            (cd installer-previews && shasum -a 256 "$image" > "$image.sha256")
-          fi
+          # The drag-to-Applications disk image of this exact sealed app. Mounted read-only, its app
+          # must pass codesign and equal this ZIP; installer.json records that for the release.
+          mkdir -p installers
+          image="Recordbox-$(cat VERSION)-macos-${{ matrix.arch }}.dmg"
+          python packaging/build_macos_dmg.py --app "$unpacked/Recordbox.app" --archive "${archives[0]}" \
+            --output "installers/$image" --evidence installers/installer.json
+          (cd installers && shasum -a 256 "$image" > "$image.sha256")
       - name: Smoke-test the extracted Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -747,21 +782,29 @@ jobs:
           test -x "$extracted/usr/bin/recordbox"
           PREPDECK_DATA="$extracted/synthetic-profile" \
             "$extracted/usr/lib/recordbox/recordbox" --package-check | grep -F 'Download: Recordbox'
-      - name: Build and smoke-test Windows Setup preview from the smoke-tested ZIP
-        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+      - name: Build the Windows Setup from the smoke-tested ZIP and test install, upgrade, downgrade and uninstall
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           $archive = "dist/Recordbox-$version-windows-x86_64.zip"
           $digest = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
-          New-Item -ItemType Directory -Force installer-previews | Out-Null
-          python packaging/windows_installer/build.py --archive $archive --smoke-dir smoke --source-commit $env:GITHUB_SHA --version $version --archive-sha256 $digest --output installer-previews
+          New-Item -ItemType Directory -Force installers | Out-Null
+          python packaging/windows_installer/build.py --archive $archive --smoke-dir smoke --source-commit $env:GITHUB_SHA --version $version --archive-sha256 $digest --output installers
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setup = "installer-previews/Recordbox-$version-windows-x86_64-setup.exe"
-          & powershell.exe -NoProfile -File packaging/windows_installer/smoke.ps1 -Setup $setup -Version $version -PortableArchive $archive
+          # The upgrade check's earlier installation: the same payload registered as the previous
+          # version, plus one file this version does not ship. Never uploaded.
+          $upgrade = Join-Path $env:RUNNER_TEMP 'recordbox-upgrade-test'
+          $previousSetup = python packaging/windows_installer/build.py --upgrade-test --archive $archive --smoke-dir smoke --source-commit $env:GITHUB_SHA --version $version --archive-sha256 $digest --output $upgrade | Select-Object -Last 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload verified installer previews separately from release archives
-        if: "!startsWith(github.ref, 'refs/tags/')"
+          if ((Split-Path -Leaf $previousSetup) -notmatch '^Recordbox-(\d+\.\d+\.\d+)-upgrade-test-setup\.exe$') { throw "Unexpected upgrade-check Setup: $previousSetup" }
+          $previousVersion = $Matches[1]
+          $setup = "installers/Recordbox-$version-windows-x86_64-setup.exe"
+          $evidence = Join-Path (Get-Location) 'installers/installer.json'
+          & powershell.exe -NoProfile -File packaging/windows_installer/smoke.ps1 -Setup $setup -Version $version -PortableArchive $archive -PreviousSetup $previousSetup -PreviousVersion $previousVersion -Evidence $evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload installer previews separately from release archives
+        if: ${{ !cancelled() && hashFiles('installer-previews/*') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-preview-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
@@ -953,6 +996,33 @@ jobs:
           "${launcher[0]}" --stems-cpu --stems-device | grep -F 'CPU · selected for this session'
           "${launcher[0]}" --package-check | tee "$RUNNER_TEMP/package-check.log"
           grep -F 'Download: Recordbox' "$RUNNER_TEMP/package-check.log"
+      - name: Add the standalone rekordbox-db-helper ZIP to the release files
+        # After every check that expects one archive in dist. Releases before the helper's
+        # first one keep exactly their published assets.
+        shell: bash
+        run: |
+          if python packaging/db_helper_kit.py --released "$(cat VERSION)"; then
+            cp "$RUNNER_TEMP"/db-helper-zip/rekordbox-db-helper-*.zip "$RUNNER_TEMP"/db-helper-zip/rekordbox-db-helper-*.zip.sha256 dist/
+          else
+            echo "Release $(cat VERSION) predates the standalone helper ZIP; it stays in extras/ only."
+          fi
+      - name: Add the Windows Setup or macOS disk image to the release files
+        # After every check that expects one archive in dist. The installer travels with this
+        # target's archives and its native evidence with this target's smoke report.
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          if python packaging/installers.py --released "$(cat VERSION)"; then
+            shopt -s nullglob
+            installer=(installers/*-setup.exe installers/*.dmg)
+            test "${#installer[@]}" -eq 1
+            cp "${installer[0]}" "${installer[0]}.sha256" dist/
+            cp installers/installer.json smoke/installer.json
+          else
+            echo "Release $(cat VERSION) predates the installer release assets; they stay CI previews."
+            mkdir -p installer-previews
+            cp installers/* installer-previews/
+          fi
       - name: Upload archives and checksums
         if: ${{ !cancelled() && hashFiles('dist/*.sha256') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -961,6 +1031,8 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.exe
+            dist/*.dmg
             dist/*.sha256
           if-no-files-found: error
           overwrite: true
@@ -980,8 +1052,9 @@ jobs:
 
   macos_intel_tahoe:
     name: Smoke-test the Intel package on macOS Tahoe
-    needs: packages
-    if: github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe
+    # On request, and on every pull request that changes VERSION (#80).
+    needs: [version, packages]
+    if: (github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe) || needs.version.outputs.version_changed == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
@@ -1043,7 +1116,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.0
           targets: ${{ matrix.rust_target }}
@@ -1132,7 +1205,7 @@ jobs:
             Write-Host "$url is not the expected GPLv3 text ($hash)"
           }
           if (-not $found) { throw 'Could not fetch the GPLv3 text with its published checksum' }
-          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          ./packaging/set_asio_env.ps1 -SdkRoot $header.Directory.Parent.FullName
           "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
           # asio-sys generates its bindings with bindgen, which needs libclang.
           $clang = @("$env:ProgramFiles/LLVM/bin", "$env:RECORDBOX_VS/VC/Tools/Llvm/x64/bin") | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1

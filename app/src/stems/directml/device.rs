@@ -446,11 +446,8 @@ pub(in crate::stems) fn select() -> Result<(Binding, String)> {
         dll.is_file(),
         "Extract the complete DirectML ZIP with onnxruntime.dll beside recordbox.exe"
     );
-    // ONNX Runtime's Microsoft Windows builds can send usage telemetry; recordbox turns it off.
-    ort::init_from(&dll)
-        .context("Loading the packaged ONNX Runtime")?
-        .with_telemetry(false)
-        .commit();
+    let builder = ort::init_from(&dll).context("Loading the packaged ONNX Runtime")?;
+    super::initialize_environment(|| builder).context("Initializing the packaged ONNX Runtime")?;
     let mut failures = Vec::new();
     #[cfg(not(feature = "winml"))]
     if let Some(found) = try_radeons(eligible, &mut failures) {

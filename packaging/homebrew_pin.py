@@ -9,6 +9,8 @@ import subprocess
 import sys
 
 from build_archive import release_archives
+import db_helper_kit
+import installers
 
 REPOSITORY = "fantuz/recordbox"
 FORMULA = "Formula/recordbox.rb"
@@ -49,6 +51,8 @@ def checksum_manifest(asset):
 
 def verify_assets(release, tag):
     archives = {name for _, _, _, name in release_archives(tag[1:])}
+    archives |= {name for *_, name in db_helper_kit.release_assets(tag[1:])}
+    archives |= {name for *_, name in installers.release_assets(tag[1:])}
     subjects = archives | {"COMMIT-LOG.txt"}
     assets = {a["name"]: a for a in release["assets"]}
     if (set(assets) != subjects | {"SHA256SUMS"} or len(assets) != len(release["assets"])

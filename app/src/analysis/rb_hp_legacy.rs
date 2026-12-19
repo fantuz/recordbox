@@ -45,9 +45,7 @@ impl Legacy2 {
 /// (`get_pdata_low`, `Uba::low`), which only exists when created for constant tempo.
 pub(super) fn analyze(mut front: Front, sr: u32, varied: bool, low: Option<&[i16]>) -> Option<Legacy2> {
     let r = bia2::analyze(sr as i32, &front.list, front.total, if varied { None } else { low });
-    // Residual phase jumps are an unresolved branch of the port. Preserve the
-    // selected estimator's result when the reference verdict is unknown.
-    if r.unported || !r.bpm.is_finite() || r.bpm <= 0.0 { return None; }
+    if !r.bpm.is_finite() || r.bpm <= 0.0 { return None; }
     let mut grid = r.list;
     front.adjust_envelope(r.bpm, &mut grid, varied);
     if grid.is_empty() {

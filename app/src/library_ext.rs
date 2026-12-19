@@ -1607,6 +1607,10 @@ fn relocation_matches<'a, 't>(
             .get(&crate::smart::fold(&track.file_name()))
             .map(Vec::as_slice)
             .unwrap_or_default();
+        // A previously missing volume may have come back during the search.
+        // Prefer the exact recorded file, still subject to ownership and size.
+        let paths = paths.iter().find(|p| p.to_str() == Some(track.path.as_str()))
+            .map(std::slice::from_ref).unwrap_or(paths);
         let candidate = match_scanned_files(db, paths, track.id, track.file_size);
         if let RelocationMatch::Found(path, _) = candidate {
             *claims.entry(path).or_insert(0usize) += 1;
@@ -2351,6 +2355,30 @@ mod tests {
         std::fs::write(&path, b"audio").unwrap();
         db.conn.execute_batch("ALTER TABLE tracks RENAME TO unavailable_tracks").unwrap();
         assert_eq!(match_scanned_files(&db, &[path], 1, 5), RelocationMatch::Unverified);
+    }
+
+    #[test]
+    fn relocation_keeps_exact_paths_and_refuses_ambiguous_windows_basenames() {
+        use RelocationMatch::*;
+        let db = Db::open(Path::new(":memory:")).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let first = root.join("first").join("a.wav");
+        let second = root.join("second").join("a.wav");
+        for path in [&first, &second] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"audio").unwrap();
+        }
+        let index = scan_file_names(&[root.to_owned()]);
+        let mut track = Track { id: 1, missing: true, file_size: 5, ..Default::default() };
+        for recorded in [r"//NAS/Music\Straße\x\a.wav", r"/D:\STRASSE\x\a.wav"] {
+            track.path = recorded.into();
+            assert_eq!(relocation_matches(&db, &index, [&track].into_iter()), [(1, Multiple)]);
+        }
+        track.path = second.to_str().unwrap().into();
+        assert_eq!(relocation_matches(&db, &index, [&track].into_iter()), [(1, Found(&second, 5))]);
+        track.file_size = 7;
+        assert_eq!(relocation_matches(&db, &index, [&track].into_iter()), [(1, SizeMismatch)]);
     }
 
     #[test]

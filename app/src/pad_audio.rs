@@ -487,16 +487,29 @@ mod seam_tests {
                 b: (period * 5) as f64,
                 beat_secs: 0.03125,
             }]);
-            let out: Vec<f32> = (0..period * 4 + 1).map(|n| {
-                let mut l = if n % period < period / 2 { 0.5 } else { -0.5 };
-                let mut r = -l;
+            let out: Vec<_> = (0..period * 4 + 1).map(|n| {
+                // The echo captures frames 1..=period. Put the left step at
+                // the wrap and the right step one frame before it.
+                let mut l = if (n + period - 1) % period < period / 2 { 0.5 } else { -0.5 };
+                let mut r = if n % period < period / 2 { 0.5 } else { -0.5 };
                 censor.sound(n as f64, &mut l, &mut r, rate);
-                l
+                [l, r]
             }).collect();
-            let join = (period * 2 + 1) as usize;
-            assert_eq!(out[join - 1], out[join]);
-            let after = join + crate::fx::splice_frames(rate as f32, period as usize) + 1;
-            assert!((out[after] - 0.245).abs() < 0.00001);
+            let period = period as usize;
+            let fade = crate::fx::splice_frames(rate as f32, period);
+            for (join, before, after) in [(2 * period + 1, 0.35, 0.245), (3 * period + 1, 0.245, 0.1715)] {
+                assert!((out[join - 1][0] + before).abs() < 1e-6);
+                assert_eq!(out[join][0], out[join - 1][0], "flat tail must join continuously");
+                assert!((out[join - 1][1] - before).abs() < 1e-6);
+                let step = out[join][1] - out[join - 1][1];
+                assert!(step > 0.0 && step <= 6.0 / fade as f32 + 1e-6, "unbounded tangent: {step}");
+                for sample in out[join + fade] {
+                    assert!((sample - after).abs() < 1e-6);
+                }
+                let midpoint = join + period / 2;
+                assert!((out[midpoint - 1][0] - after).abs() < 1e-6);
+                assert!((out[midpoint][0] + after).abs() < 1e-6, "echo drifted");
+            }
         }
     }
 }

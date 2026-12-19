@@ -20,6 +20,7 @@
 //! after 1.2 s). `updateState` 0x1029efc84 gives the settings for COLOR and PARAM,
 //! `calculateMixRatio` 0x1029ef030 the dry / wet blend near the centre.
 
+use crate::fx::finite_feedback;
 use crate::fx_core::{bq, iir_1st, iir_hpf2, iir_lpf2};
 
 /// SPACE preallocates the exact six line capacities through the supported 192 kHz
@@ -153,12 +154,12 @@ impl Line {
             self.gate = (self.gate + step).min(1.0);
         }
         let n = self.buf.len();
-        self.buf[(self.w + n - self.d) % n] * self.gate
+        finite_feedback(self.buf[(self.w + n - self.d) % n]) * self.gate
     }
 
     #[inline]
     fn write(&mut self, v: f32) {
-        self.buf[self.w] = v;
+        self.buf[self.w] = finite_feedback(v);
         self.w = (self.w + 1) % self.buf.len();
     }
 
@@ -268,7 +269,10 @@ impl Space {
             for f in buf[n * 2..(n + len) * 2].chunks_exact_mut(2) {
                 // The input gain glides (SmoothFloat, 0.66667 ms).
                 self.gain += (sp.gain - self.gain).clamp(-gstep, gstep);
-                let mut m = (f[0] + f[1]) * self.gain;
+                // Sanitize before the mono sum shared by both feedback paths.
+                f[0] = finite_feedback(f[0]);
+                f[1] = finite_feedback(f[1]);
+                let mut m = finite_feedback((f[0] + f[1]) * self.gain);
                 m = bq(&self.lpf, &mut self.zl, m);
                 m = bq(&self.hpf, &mut self.zh, m);
                 let mut y = m;
@@ -287,8 +291,8 @@ impl Space {
                     let d = self.comb[k].read(gstep) * sp.fb[k];
                     let x = outs[k] + d;
                     let c = &self.lp[k];
-                    let o = c[0] * x + self.lpz[k];
-                    self.lpz[k] = c[1] * x - c[2] * o;
+                    let o = finite_feedback(c[0] * x + self.lpz[k]);
+                    self.lpz[k] = finite_feedback(c[1] * x - c[2] * o);
                     let o = o.clamp(-8.0, 8.0);
                     self.comb[k].write(o);
                     outs[k] = o;

@@ -170,6 +170,16 @@ fn name_of(info: &Info) -> String {
     info.name.replace(' ', "_")
 }
 
+#[test]
+fn reverb_and_helix_transitions_stay_smooth_without_cutting_the_reverb_tail() {
+    let _fp = ab_shipped_fp();
+    let (reverb, finite) = quality(Kind::Reverb);
+    assert!(finite && reverb.off_click_db <= 6.0, "{reverb:?}");
+    assert!(reverb.tail_db > 7.2, "return faded with the send: {reverb:?}");
+    let (helix, finite) = quality(Kind::Helix);
+    assert!(finite && helix.level_step_db <= 6.0 && helix.off_click_db <= 6.0, "{helix:?}");
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Baseline {
     rate: u32,

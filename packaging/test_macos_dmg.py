@@ -1,11 +1,16 @@
 """Contract tests for the macOS DMG builder; do not mount anything."""
+import hashlib
+import json
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 import build_macos_dmg as dmg
+import installers
 
 
 class DMGTests(unittest.TestCase):
@@ -107,6 +112,63 @@ class DMGTests(unittest.TestCase):
             dmg.build_dmg(self.app, self.output, runner=detach_fails, platform="darwin")
         self.assertFalse(self.output.exists())
         self.assertEqual(len(list(self.root.glob(".recordbox-dmg-*"))), 1)
+
+
+class DMGEvidenceTests(DMGTests):
+    """The DMG built from a release ZIP's app, with native evidence for release verification."""
+
+    def setUp(self):
+        super().setUp()
+        (self.app / "sample-link").unlink()  # release archives contain no links
+        resources = self.app / "Contents" / "Resources"
+        resources.mkdir()
+        manifest = {"schema": 1, "product": "Recordbox", "version": "0.10.8",
+                    "source": {"commit": "a" * 40}, "target": {"platform": "macos", "architecture": "arm64"}}
+        (resources / "runtime-manifest.json").write_text(json.dumps(manifest))
+        self.archive = self.root / "Recordbox-0.10.8-macos-arm64.zip"
+        self.zip_app()
+        self.evidence = self.root / "installer.json"
+
+    def zip_app(self, change=None):
+        with zipfile.ZipFile(self.archive, "w") as target:
+            for path in sorted(self.app.rglob("*")):
+                name = path.relative_to(self.root).as_posix() + ("/" if path.is_dir() else "")
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (stat.S_IFDIR | 0o755 if path.is_dir() else stat.S_IFREG | stat.S_IMODE(path.stat().st_mode)) << 16
+                data = b"" if path.is_dir() else path.read_bytes()
+                target.writestr(info, change(name, data) if change and not path.is_dir() else data)
+
+    def build(self):
+        dmg.build_dmg(self.app, self.output, runner=self.fake_runner, platform="darwin",
+                      archive=self.archive, evidence=self.evidence)
+
+    def test_evidence_binds_the_verified_image_to_the_archive(self):
+        self.build()
+        report = json.loads(self.evidence.read_text())
+        self.assertEqual(report["installer"], self.output.name)
+        self.assertEqual(report["installer_sha256"], hashlib.sha256(self.output.read_bytes()).hexdigest())
+        self.assertEqual((report["archive"], report["archive_sha256"]),
+                         (self.archive.name, hashlib.sha256(self.archive.read_bytes()).hexdigest()))
+        self.assertEqual((report["version"], report["source_commit"], report["target"]),
+                         ("0.10.8", "a" * 40, {"platform": "macos", "architecture": "arm64"}))
+        self.assertEqual(report["payload_sha256"], installers.zip_payload_digest(self.archive, "Recordbox.app"))
+        self.assertEqual(report["checks"], {check: True for check in installers.CHECKS["macos"]})
+        installers.verify_evidence(self.evidence, self.output, self.archive, "a" * 40, "0.10.8", "macos", "arm64")
+
+    def test_mounted_app_must_equal_the_archive(self):
+        self.zip_app(lambda name, data: data + b"changed" if name.endswith("MacOS/recordbox") else data)
+        with self.assertRaisesRegex(ValueError, "differs from Recordbox-0.10.8-macos-arm64.zip"):
+            self.build()
+        self.assertEqual(self.commands[-1][:2], (dmg.HDIUTIL, "detach"))
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.evidence.exists())
+
+    def test_existing_evidence_is_never_overwritten(self):
+        self.evidence.write_text("earlier evidence")
+        with self.assertRaisesRegex(ValueError, "new evidence path"):
+            self.build()
+        self.assertFalse(self.commands)
+        self.assertEqual(self.evidence.read_text(), "earlier evidence")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.parse
 
@@ -127,7 +128,7 @@ class PublishTests(unittest.TestCase):
     def test_oversized_legacy_bundle_resumes_a_draft_with_the_same_short_body(self):
         assets = self.directory / "assets"
         log = f"commit {SOURCE}\n" + "Long history entry\n" * 8000
-        (assets / "COMMIT-LOG.txt").write_text(log)
+        (assets / "COMMIT-LOG.txt").write_text(log, newline="\n")
         (assets / "SHA256SUMS").write_text("".join(
             f"{publisher.file_digest(path)}  {path.name}\n"
             for path in sorted(assets.iterdir()) if path.name != "SHA256SUMS"))
@@ -345,6 +346,20 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(publisher.ReleaseError, "every expected archive"):
             self.publish()
 
+    def test_helper_zips_are_required_assets_from_their_first_release(self):
+        import db_helper_kit
+        with patch.object(db_helper_kit, "FIRST_RELEASE", (0, 5, 0)):
+            with self.assertRaisesRegex(publisher.ReleaseError, "every expected archive"):
+                self.publish()
+            assets = self.directory / "assets"
+            for *_, name in db_helper_kit.release_assets("0.5.0"):
+                (assets / name).write_bytes(name.encode())
+            (assets / "SHA256SUMS").write_text("".join(
+                f"{publisher.file_digest(path)}  {path.name}\n" for path in sorted(assets.iterdir()) if path.name != "SHA256SUMS"))
+            self.publish()
+            self.assertEqual(len(self.github.assets), 10)
+        self.assertEqual(self.github.release["draft"], False)
+
     def test_duplicate_checksum_entry_is_rejected(self):
         path = self.directory / "assets" / "SHA256SUMS"
         with path.open("a") as stream:
@@ -357,7 +372,16 @@ class PublishTests(unittest.TestCase):
         path = self.directory / "assets" / "COMMIT-LOG.txt"
         target = self.directory / "commit-log.txt"
         path.rename(target)
-        path.symlink_to(target)
+        try:
+            path.symlink_to(target)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            # Windows without symlink privilege. Restore the valid bytes and
+            # simulate just this asset's link status as in test_archives.py.
+            target.rename(path)
+            is_link = Path.is_symlink
+            self.enterContext(patch.object(Path, "is_symlink", lambda p: p == path or is_link(p)))
         with self.assertRaisesRegex(publisher.ReleaseError, "without symlinks"):
             self.publish()
         self.assertEqual(self.github.mutations, [])

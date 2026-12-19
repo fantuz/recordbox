@@ -12,6 +12,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from build_archive import GITHUB_RELEASE_BODY_LIMIT, release_archives
+import db_helper_kit
+import installers
 
 
 class ReleaseError(Exception):
@@ -109,6 +111,8 @@ def local_release(repository, tag, source, directory):
     if not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ReleaseError("Source commit must be a full lowercase Git commit SHA")
     names = {name for _, _, _, name in release_archives(tag[1:])}
+    names |= {name for *_, name in db_helper_kit.release_assets(tag[1:])}
+    names |= {name for *_, name in installers.release_assets(tag[1:])}
     subjects = names | {"COMMIT-LOG.txt"}
     assets = Path(directory) / "assets"
     if assets.is_symlink() or {p.name for p in assets.iterdir()} != subjects | {"SHA256SUMS"}:

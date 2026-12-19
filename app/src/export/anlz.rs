@@ -168,6 +168,9 @@ pub fn pqtz_entries(sec: &[u8]) -> Vec<(u16, u16, u32)> {
         .collect()
 }
 
+pub(crate) const FRACTIONAL_PQT2: u32 = 0x0100_0002;
+pub(crate) const DESKTOP_PQT2: u32 = 0x0200_0002;
+
 /// Extended beat grid (PQT2, in the .EXT file), derived from the PQTZ entries of the same
 /// track. Layout established from 102 real files (rekordcrate's demo export and 100 local
 /// rekordbox 7 analysis files), every one of which this function reproduces byte for byte
@@ -182,7 +185,8 @@ pub fn pqtz_entries(sec: &[u8]) -> Vec<(u16, u16, u32)> {
 /// | 32 | the last PQTZ entry |
 /// | 40 | u32 number of beats |
 /// | 44 | u32 sum over all PQTZ entries of beat + tempo + ms |
-/// | 48 | 8 zero bytes |
+/// | 48 | u32 one-based beat index of the explicit bar origin (Set 1.1), 0 for automatic |
+/// | 52 | u32 reserved |
 /// | 56 | one u16 per beat: the beat time's microseconds within its millisecond (0–999) |
 ///
 /// `fractions` holds that last value per beat (missing ones are written as 0). Nothing in the
@@ -191,7 +195,7 @@ pub fn pqtz_entries(sec: &[u8]) -> Vec<(u16, u16, u32)> {
 pub fn pqt2(entries: &[(u16, u16, u32)], fractions: &[u16]) -> Vec<u8> {
     let mut h = vec![];
     h.extend_from_slice(&0u32.to_be_bytes());
-    h.extend_from_slice(&0x0100_0002u32.to_be_bytes());
+    h.extend_from_slice(&FRACTIONAL_PQT2.to_be_bytes());
     h.extend_from_slice(&0u32.to_be_bytes());
     for e in [entries.first(), entries.last()] {
         let (beat, tempo, time) = e.copied().unwrap_or((0, 0, 0));
@@ -202,12 +206,44 @@ pub fn pqt2(entries: &[(u16, u16, u32)], fractions: &[u16]) -> Vec<u8> {
     h.extend_from_slice(&(entries.len() as u32).to_be_bytes());
     let sum = entries.iter().fold(0u32, |a, e| a.wrapping_add(e.0 as u32).wrapping_add(e.1 as u32).wrapping_add(e.2));
     h.extend_from_slice(&sum.to_be_bytes());
-    h.extend_from_slice(&[0u8; 8]);
+    h.extend_from_slice(&0u32.to_be_bytes()); // New grids use automatic bar numbering.
+    h.extend_from_slice(&0u32.to_be_bytes());
     let mut body = Vec::with_capacity(entries.len() * 2);
     for i in 0..entries.len() {
         body.extend_from_slice(&fractions.get(i).copied().unwrap_or(0).min(999).to_be_bytes());
     }
     section(b"PQT2", &h, &body)
+}
+
+/// Check the mirror against a validated PQTZ, before applying its signed header
+/// shift. The origin is independent of the checksum, even in an empty mirror.
+pub(crate) fn pqt2_matches(raw: &[u8], mirror: &[u8]) -> bool {
+    if raw.len() < 24 || mirror.len() < 56 || &mirror[..4] != b"PQT2" {
+        return false;
+    }
+    let field = |at: usize| u32::from_be_bytes(mirror[at..at + 4].try_into().unwrap());
+    let records = &raw[24..];
+    let count = records.len() / 8;
+    if field(4) != 56 || field(8) as usize != mirror.len()
+        || field(12) != 0 || !matches!(field(16), FRACTIONAL_PQT2 | DESKTOP_PQT2)
+        || field(20) != 0 || field(48) as usize > count || field(52) != 0 {
+        return false;
+    }
+    // An edited grid may retain only the bar origin. A truncated populated
+    // mirror still has nonzero anchors/count/checksum and cannot qualify.
+    if mirror.len() == 56 {
+        return mirror[24..48] == [0; 24];
+    }
+    if count == 0 || mirror.len() != 56 + count * 2 || field(40) as usize != count
+        || mirror[24..32] != records[..8] || mirror[32..40] != records[records.len() - 8..] {
+        return false;
+    }
+    let sum = records.chunks_exact(8).fold(0u32, |sum, row| {
+        sum.wrapping_add(u32::from(u16::from_be_bytes([row[0], row[1]])))
+            .wrapping_add(u32::from(u16::from_be_bytes([row[2], row[3]])))
+            .wrapping_add(u32::from_be_bytes(row[4..].try_into().unwrap()))
+    });
+    sum == field(44) && mirror[56..].chunks_exact(2).all(|r| u16::from_be_bytes([r[0], r[1]]) < 1000)
 }
 
 /// The per-beat microsecond fractions stored in a PQT2 section.
@@ -330,7 +366,7 @@ fn pwvc() -> Vec<u8> {
 
 /// Whole milliseconds of a time, with the time first rounded to the microsecond (so 1.9 s is
 /// 1900, not 1899) and the rest cut off; [`micros`] is the part cut.
-fn ms(t: f64) -> u32 {
+pub(crate) fn ms(t: f64) -> u32 {
     ((t.max(0.0) * 1e6).round() as u64 / 1000).min(u32::MAX as u64) as u32
 }
 
@@ -843,7 +879,7 @@ pub fn build_with(usb_path: &str, beats: &[Beat], wave: &Waveform, cues: &[Cue],
     let mut ext = vec![ppth(usb_path), or("PWV3", &|| pwv3(&frames)), pcob(true, &[]), pcob(false, &[]), pco2(true, &hot, beats), pco2(false, &mem, beats)];
     // Extended grid: rekordbox's own while its grid still applies, else derived from the beat
     // grid section this file set carries (always written for a track with beats).
-    match take_grid("PQT2") {
+    match take_grid("PQT2").filter(|s| pqt2_matches(&dat[2], s)) {
         Some(s) => ext.push(s),
         None => {
             let entries = pqtz_entries(&dat[2]);
@@ -1012,6 +1048,46 @@ mod tests {
         assert_eq!(pqtz_entries(&dat), [(3, 12037, 1000), (4, 12037, 1800), (1, 12997, 2266)]);
         assert_eq!(pqt2_fractions(&ext), [501, 64, 999]);
         Ok(())
+    }
+
+    #[test]
+    fn export_preserves_valid_origins_and_rejects_stale_or_malformed_mirrors() {
+        let beats = crate::model::BeatGrid::constant(0.1, 120., 1).beats(2.2);
+        let raw = pqtz(&beats);
+        let entries = pqtz_entries(&raw);
+        assert_eq!(entries.len(), 5);
+        let mut ov = Overrides { grid_same: true, pssi: None, sections: Default::default(), device: Default::default(), pvdi: None };
+        ov.sections.insert("PQTZ".into(), raw.clone());
+        let mut export = |mirror: &[u8]| {
+            ov.sections.insert("PQT2".into(), mirror.to_vec());
+            let files = build_with("/a.wav", &beats, &Waveform::default(), &[], 0, 44100, Some(&ov));
+            let dat = section_list(&files.dat).into_iter().find(|(tag, _)| tag == "PQTZ").unwrap().1;
+            assert_eq!(dat, raw);
+            section_list(&files.ext).into_iter().find(|(tag, _)| tag == "PQT2").unwrap().1
+        };
+        let mut mirror = pqt2(&entries, &[917; 5]);
+        mirror[48..52].copy_from_slice(&5u32.to_be_bytes());
+        assert_eq!(export(&mirror), mirror);
+        let replacement = pqt2(&entries, &[]);
+        let mut stale = entries.clone();
+        stale[2].2 += 1; // Same endpoints and count, different interior beat.
+        assert_eq!(export(&pqt2(&stale, &[917; 5])), replacement);
+        for field in [12, 16, 20, 24, 32, 40, 44, 48, 52, 56] {
+            let mut invalid = mirror.clone();
+            invalid[field] ^= 0x80;
+            assert_eq!(export(&invalid), replacement, "offset {field}");
+        }
+        let mut truncated = mirror[..56].to_vec();
+        truncated[8..12].copy_from_slice(&56u32.to_be_bytes());
+        assert_eq!(export(&truncated), replacement);
+        for revision in [FRACTIONAL_PQT2, DESKTOP_PQT2] {
+            let mut cleared = pqt2(&[], &[]);
+            cleared[16..20].copy_from_slice(&revision.to_be_bytes());
+            cleared[48..52].copy_from_slice(&5u32.to_be_bytes());
+            assert_eq!(export(&cleared), cleared);
+            cleared[48..52].copy_from_slice(&6u32.to_be_bytes());
+            assert_eq!(export(&cleared), replacement);
+        }
     }
 
     #[test]
