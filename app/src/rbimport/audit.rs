@@ -1,9 +1,13 @@
 //! Optional observations from a verified desktop snapshot. Never use these
 //! hints to infer a safe write or to resolve a track identity by path.
-use super::media;
+use super::{
+    media::{self, MediaMapping},
+    text,
+};
 use anyhow::Result;
 use rusqlite::{types::Value, Connection};
 use std::collections::HashSet;
+use std::path::Path;
 
 pub(crate) mod health;
 pub(crate) mod locations;
@@ -44,8 +48,8 @@ impl Evidence {
             let sql = format!("SELECT ID,{name} FROM djmdDevice {active} ORDER BY ID");
             let mut st = c.prepare(&sql)?;
             let rows = st.query_map([], |r| {
-                let id = super::text(r.get(0)?);
-                let name = super::text(r.get(1)?);
+                let id = text(r.get(0)?);
+                let name = text(r.get(1)?);
                 Ok(if name.is_empty() {
                     id
                 } else {
@@ -60,14 +64,14 @@ impl Evidence {
             dbid: c
                 .query_row("SELECT DBID FROM djmdProperty LIMIT 1", [], |r| r.get(0))
                 .ok()
-                .map(super::text)
+                .map(text)
                 .filter(|s| !s.is_empty()),
             device: c
                 .query_row("SELECT DeviceID FROM djmdProperty LIMIT 1", [], |r| {
                     r.get(0)
                 })
                 .ok()
-                .map(super::text)
+                .map(text)
                 .filter(|s| !s.is_empty()),
             last_sync: c
                 .query_row(
@@ -206,6 +210,18 @@ pub(super) fn owners(
             (!owner.is_empty()).then_some((t.id, owner))
         })
         .collect())
+}
+
+/// The library health panel's check (#201): a private snapshot of the
+/// library in `dir`, its analysis folder `share`, the import's music folder
+/// `mapping` and the panel's folders to look under. See [`health`].
+pub(crate) fn inspect(
+    dir: &Path,
+    share: &Path,
+    mapping: Option<&MediaMapping>,
+    remaps: &[locations::Remap],
+) -> Result<health::Report> {
+    health::inspect(dir, share, mapping, remaps)
 }
 
 #[cfg(test)]

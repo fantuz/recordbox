@@ -6,8 +6,11 @@
 //! to the library: a report goes to a file the user chooses outside the
 //! library folders, written by a worker.
 use super::*;
-use crate::rbimport::audit::health::{self, text as t, Database, Report, SyncFacts};
 use crate::rbimport::audit::locations::{self, Class, Filter, Remap, Row};
+use crate::rbimport::audit::{
+    self,
+    health::{text as t, Database, Report, SyncFacts},
+};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -533,8 +536,7 @@ impl Panel {
         let worker = std::thread::Builder::new()
             .name("rb-snapshot-check".into())
             .spawn(move || {
-                let result =
-                    health::inspect(&dir, &share, mapping.as_ref(), &remaps).map(View::new);
+                let result = audit::inspect(&dir, &share, mapping.as_ref(), &remaps).map(View::new);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             });

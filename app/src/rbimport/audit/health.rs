@@ -477,7 +477,7 @@ fn analysis(rows: &[(String, String, i64)], share: &Path) -> Analysis {
 /// Check the library in `dir`, whose analysis folder is `share`. `mapping`
 /// is the import's music folder mapping; `remaps` are the panel's folders.
 /// Runs on a worker: it copies the library and reads file metadata.
-pub(crate) fn inspect(
+pub(super) fn inspect(
     dir: &Path,
     share: &Path,
     mapping: Option<&MediaMapping>,

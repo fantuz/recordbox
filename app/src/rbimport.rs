@@ -302,7 +302,7 @@ mod snapshot_tests {
             assert!(!before.1.is_empty());
             let source = discovery::manual(db_dir.join("master.db"))?;
             let mapping = media::MediaMapping::new(r"C:\Users\Other\Dropbox\Music", music.clone())?;
-            let report = audit::health::inspect(&source.dir, &source.share, Some(&mapping), &[])?;
+            let report = audit::inspect(&source.dir, &source.share, Some(&mapping), &[])?;
             assert_eq!(report.database.encrypted, encrypted);
             let cloud: Vec<_> = report.locations.rows.iter().filter(|r| r.class.cloud()).collect();
             assert_eq!(cloud.len(), 1);
