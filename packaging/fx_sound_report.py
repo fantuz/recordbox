@@ -4,30 +4,50 @@ Inputs are the JSON files the ignored Rust tests write to RECORDBOX_FX_RENDER_RE
 `fx-sound.json` (fx::fx_sound_report::fx_sound_report, #182) and `playback-sound.json`
 (audio::playback_sound_report::playback_sound_report, #123). See docs/FX-SOUND-REPORT.md.
 
-The gate fails (exit 1) on a regression in clicks or overs only: an event's largest sample
-step more than CLICK_TOLERANCE_DB above the baseline while also standing out that much
-further above the steady steps around it (so louder repeats alone are a level change, not
-a click), or a render with more samples above full scale than the baseline and a higher
-peak. Other figures that move beyond their
-tolerance are listed as changes. CPU times are reported, never compared: they depend on the
-machine. Exit 2: unreadable input or wrong schema.
+The gate fails (exit 1) on a regression in clicks or overs:
+- an event window (its whole transition, the steady window before it or the one after it)
+  whose step crest, the largest sample step against the RMS of the steps around it, rose
+  more than CLICK_TOLERANCE_DB. The crest doesn't move with the level, so louder repeats are
+  no click and a hard cut of a loud wet signal is one, even when its neighbours rise too;
+- any render with more samples above full scale than in the baseline;
+- a kind, signal, event or report section the baseline has that is no longer measured, or a
+  report section the baseline lacks.
+Every step move over STEP_TOLERANCE_DB and other figures that move beyond their tolerance are
+listed as changes. Gated figures that improved beyond the tolerance are listed too, as a
+reminder to lock them in. CPU times are reported, never compared: they depend on the machine.
+Exit 2: unreadable input or wrong schema.
+
+`--write-baseline` compares with the baseline it replaces first: it refuses to bless a
+regression without `--accept-regressions`, prints what it tightens, and keeps a section the
+given reports don't cover.
 """
 
 import argparse
 import json
+import math
+import os
 import sys
 from dataclasses import dataclass, field
 
-FX_SCHEMA = "recordbox-fx-sound-v1"
+FX_SCHEMA = "recordbox-fx-sound-v2"
 PLAYBACK_SCHEMA = "recordbox-playback-sound-v1"
-BASELINE_SCHEMA = "recordbox-sound-baseline-v1"
+BASELINE_SCHEMA = "recordbox-sound-baseline-v2"
 
 CLICK_TOLERANCE_DB = 1.5
-IMPROVED_DB = 3.0
-PEAK_SLACK_DB = 0.1
+STEP_TOLERANCE_DB = 1.5
+# A clean sine's step crest (its peak step over their RMS, sqrt 2): a silent window counts as
+# one. The 5 ms neighbourhood of the report reads a 440 Hz sine as 2.87 dB.
+SINE_CREST_DB = round(20 * math.log10(math.sqrt(2)), 2)
+CREST_FIELDS = ("crest_db", "before_crest_db", "settled_crest_db")
+STEP_FIELDS = ("step_db", "before_db", "settled_db")
+WINDOW_NAMES = {"crest_db": "its transition", "before_crest_db": "the steady window before it",
+                "settled_crest_db": "the steady window after it"}
 
 # Changes beyond these are listed (not gated): (absolute tolerance, relative tolerance).
 TOLERANCES = {
+    "step_db": (STEP_TOLERANCE_DB, 0.0),
+    "before_db": (STEP_TOLERANCE_DB, 0.0),
+    "settled_db": (STEP_TOLERANCE_DB, 0.0),
     "peak_dbfs": (1.0, 0.0),
     "rms_dbfs": (1.0, 0.0),
     "loudness_lufs": (1.0, 0.0),
@@ -67,41 +87,66 @@ class InputError(Exception):
     pass
 
 
+FX_SECTIONS = ("signals", "events", "events_renders")
+
+
 @dataclass
 class Result:
     failures: list = field(default_factory=list)
     changes: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    improved: list = field(default_factory=list)
 
 
 def key(*parts):
     return "|".join(str(p) for p in parts)
 
 
+def crest(value):
+    """A step crest for comparison: a silent window (None) counts as a clean sine."""
+    return SINE_CREST_DB if value is None else value
+
+
+def texture(event):
+    """The step crest of the effect's own sound around an event: before it when the effect
+    leaves (OFF, bypass), after it when the effect arrives (ON, bypass end), and the spikier
+    of the two when it plays on both sides."""
+    before, settled = crest(event["before_crest_db"]), crest(event["settled_crest_db"])
+    if event["event"] in ("off", "bypass_in"):
+        return before
+    if event["event"] in ("on", "bypass_out"):
+        return settled
+    return max(before, settled)
+
+
 def excess(event):
-    """How far an event's step stands out above the steady steps 30 ms before and 300 ms
-    after it (dB). Negative: it doesn't."""
-    return round(event["step_db"] - max(event["before_db"], event["settled_db"]), 2)
+    """How far an event's transition stands out above the effect's own texture, in step crest
+    (dB): a click rather than the effect's character. Negative: it doesn't."""
+    return round(crest(event["crest_db"]) - texture(event), 2)
+
+
+def clean(value):
+    """Rounded, so a regenerated baseline doesn't carry float noise (19.330000000000002)."""
+    return round(value, 4) if isinstance(value, float) else value
 
 
 def baseline_from(fx, playback):
     """The deterministic part of the reports, keyed for comparison (no CPU timing)."""
     out = {"schema": BASELINE_SCHEMA, "fx": None, "playback": None}
+    pick = lambda row, fields: {f: clean(row[f]) for f in fields}
     if fx is not None:
         out["fx"] = {
             "parity": list(fx["parity"]),
-            "signals": {key(r["kind"], r["parity"], r["rate"], r["signal"]):
-                        {f: r[f] for f in SIGNAL_FIELDS} for r in fx["signals"]},
-            "events": {key(r["kind"], r["parity"], r["event"]):
-                       {"step_db": r["step_db"], "excess_db": excess(r)}
+            "signals": {key(r["kind"], r["parity"], r["rate"], r["signal"]): pick(r, SIGNAL_FIELDS)
+                        for r in fx["signals"]},
+            "events": {key(r["kind"], r["parity"], r["event"]): pick(r, STEP_FIELDS + CREST_FIELDS)
                        for r in fx["events"] if r["applied"]},
-            "events_renders": {key(r["kind"], r["parity"], "events"):
-                               {"peak_dbfs": r["peak_dbfs"], "overs": r["overs"]}
+            "events_renders": {key(r["kind"], r["parity"], "events"): pick(r, ("peak_dbfs", "overs"))
                                for r in fx["events_renders"]},
         }
     if playback is not None:
         out["playback"] = {
-            section: {key(*(r[k] for k in keys)): {f: r[f] for f in fields} for r in playback[section]}
+            section: {key(*(r[k] for k in keys)): pick(r, fields) for r in playback[section]}
             for section, (keys, fields) in PLAYBACK_SECTIONS.items()
         }
     return out
@@ -118,6 +163,33 @@ def fmt(value):
     return "none" if value is None else f"{value:g}"
 
 
+def gate_crest(k, n, b, result):
+    """A click: a window's step crest rose beyond the tolerance. The crest is the largest step
+    against the RMS of the steps around it, so it moves with spikiness, not with the level."""
+    for name in CREST_FIELDS:
+        if name not in b:
+            result.failures.append(f"click: {k} has no baseline {name}; regenerate the baseline")
+            continue
+        now_db, base_db = crest(n[name]), crest(b[name])
+        if now_db > base_db + CLICK_TOLERANCE_DB:
+            result.failures.append(
+                f"click: {k} {name} {now_db:.1f} dB > baseline {base_db:.1f} dB + "
+                f"{CLICK_TOLERANCE_DB}: a step stands out further in {WINDOW_NAMES[name]} "
+                f"(largest step {fmt(b.get('step_db'))} -> {fmt(n.get('step_db'))} dB over the carrier)")
+        elif now_db < base_db - CLICK_TOLERANCE_DB:
+            result.improved.append(f"{k} {name}: {base_db:.1f} -> {now_db:.1f} dB")
+
+
+def gate_overs(k, n, b, result):
+    """Any new sample above full scale fails: the gate runs on one pinned runner and toolchain."""
+    if n["overs"] > b["overs"]:
+        result.failures.append(
+            f"overs: {k} {n['overs']} samples above full scale (baseline {b['overs']}), "
+            f"peak {n['peak_dbfs']:.2f} dBFS (baseline {fmt(b.get('peak_dbfs'))})")
+    elif n["overs"] < b["overs"]:
+        result.improved.append(f"{k} overs: {b['overs']} -> {n['overs']}")
+
+
 def compare_rows(where, now, base, result, gated):
     for k in sorted(set(base) - set(now)):
         result.failures.append(f"{where} {k}: in the baseline but no longer measured")
@@ -126,45 +198,50 @@ def compare_rows(where, now, base, result, gated):
         result.notes.append(f"{where}: {len(new)} entries have no baseline yet (first: {new[0]})")
     for k in sorted(set(now) & set(base)):
         n, b = now[k], base[k]
-        if gated and "step_db" in n:
-            # A click: the step grew, and it stands out further above the steady steps around
-            # it. A step that grew with the effect's level (louder repeats) is a level change.
-            if (n["step_db"] > b["step_db"] + CLICK_TOLERANCE_DB
-                    and n["excess_db"] > max(b["excess_db"], 0.0) + CLICK_TOLERANCE_DB):
-                result.failures.append(
-                    f"click: {k} step {n['step_db']:.1f} dB > baseline {b['step_db']:.1f} dB "
-                    f"+ {CLICK_TOLERANCE_DB}, standing {n['excess_db']:+.1f} dB above the steady "
-                    f"steps (baseline {b['excess_db']:+.1f})")
-            elif n["step_db"] < b["step_db"] - IMPROVED_DB:
-                result.notes.append(
-                    f"{k}: step improved from {b['step_db']:.1f} to {n['step_db']:.1f} dB; "
-                    "consider regenerating the baseline")
-            continue
+        if gated and "crest_db" in n:
+            gate_crest(k, n, b, result)
         if gated and "overs" in n:
-            if n["overs"] > b["overs"] and n["peak_dbfs"] > b["peak_dbfs"] + PEAK_SLACK_DB:
-                result.failures.append(
-                    f"overs: {k} {n['overs']} samples above full scale (baseline {b['overs']}), "
-                    f"peak {n['peak_dbfs']:.2f} dBFS (baseline {b['peak_dbfs']:.2f})")
+            gate_overs(k, n, b, result)
         for name, value in n.items():
             if name in TOLERANCES and moved(name, value, b.get(name)):
                 result.changes.append(f"{where} {k} {name}: {fmt(b.get(name))} -> {fmt(value)}")
 
 
+def missing_sections(now, base, result):
+    """Fail when the reports cover a section the baseline lacks: nothing would gate it."""
+    present = []
+    for top, sections in (("fx", FX_SECTIONS), ("playback", tuple(PLAYBACK_SECTIONS))):
+        if now[top] is None:
+            continue
+        committed = base.get(top)
+        if not isinstance(committed, dict):
+            result.failures.append(
+                f"the baseline has no {top} section, so the {top} report is not gated; "
+                "regenerate the baseline (docs/FX-SOUND-REPORT.md)")
+            continue
+        gaps = [s for s in sections if not isinstance(committed.get(s), dict)]
+        for s in gaps:
+            result.failures.append(f"the baseline's {top} section has no {s}; regenerate the baseline")
+        if not gaps:
+            present.append(top)
+    return present
+
+
 def compare(now, base):
     """Compare two `baseline_from` dictionaries."""
     result = Result()
-    if now["fx"] is not None and base.get("fx") is not None:
-        for section in ("signals", "events", "events_renders"):
-            current, committed = now["fx"][section], base["fx"][section]
-            parities = set(now["fx"]["parity"]) - set(base["fx"]["parity"])
+    present = missing_sections(now, base, result)
+    if "fx" in present:
+        parities = set(now["fx"]["parity"]) - set(base["fx"].get("parity", []))
+        for section in FX_SECTIONS:
             # A parity setting the baseline never saw is new, not a regression.
-            current = {k: v for k, v in current.items() if k.split("|")[1] not in parities}
-            compare_rows(f"fx {section}", current, committed, result, gated=True)
-        for p in sorted(set(now["fx"]["parity"]) - set(base["fx"]["parity"])):
+            current = {k: v for k, v in now["fx"][section].items() if k.split("|")[1] not in parities}
+            compare_rows(f"fx {section}", current, base["fx"][section], result, gated=True)
+        for p in sorted(parities):
             result.notes.append(f"rekordbox parity '{p}' has no baseline yet; regenerate it to gate it")
     elif now["fx"] is None:
         result.notes.append("no FX report given")
-    if now["playback"] is not None and base.get("playback") is not None:
+    if "playback" in present:
         for section in PLAYBACK_SECTIONS:
             compare_rows(f"playback {section}", now["playback"][section],
                          base["playback"][section], result, gated=False)
@@ -201,14 +278,14 @@ def table(head, rows):
 
 
 def worst_transient(events, kind, parity):
-    """The event whose step most exceeds the steady steps around it (the 30 ms before and
-    300 ms after), and by how much (dB): a click rather than the effect's own character."""
+    """The event whose transition stands out most above the effect's own texture, in step
+    crest, and by how much (dB): a click rather than the effect's character (`excess`)."""
     best = None
     for r in events:
         if r["kind"] == kind and r["parity"] == parity and r["applied"]:
-            excess = r["step_db"] - max(r["before_db"], r["settled_db"])
-            if best is None or excess > best[1]:
-                best = (r["event"], round(excess, 2))
+            value = excess(r)
+            if best is None or value > best[1]:
+                best = (r["event"], value)
     return best
 
 
@@ -226,7 +303,7 @@ def fx_sections(fx):
     head = ["Effect"] + (["Parity"] if many else []) + [
         "Peak dBFS sweep / noise / clicks", "Overs", "Loudness noise (LUFS)", "Decay impulse (ms)",
         "Tail after OFF noise (ms)", "Step ON / OFF / bypass in / out (dB)",
-        "Step LEVEL / time / knob (dB)", "Worst transient (dB over steady)",
+        "Step LEVEL / time / knob (dB)", "Worst transient (crest dB over its texture)",
         "CPU p99 48 / 192 kHz (% of buffer)"]
     rows = []
     for k in kinds:
@@ -252,12 +329,18 @@ def fx_sections(fx):
         f"LEVEL {st.get('level')}, {st.get('bpm')} BPM, live path, denormals flushed, "
         f"{st.get('block_frames')}-frame blocks. Decay and tail: to -{st.get('drop_db')} dB "
         "(≥: still sounding when the render ended). Steps: the largest sample step in the "
-        f"{st.get('click_window_ms', 30)} ms after the event on a {st.get('carrier_hz')} Hz "
-        f"carrier at {st.get('carrier_dbfs')} dBFS, relative to the clean carrier's (0 dB: "
-        "nothing stands out). Worst transient: the event whose step most exceeds the steps 30 ms "
-        "before and 300 ms after it, which separates a click from an effect's own texture "
-        "(CRUSH, NOISE, MOBIUS). Overs: samples above full scale in all renders. CPU: per "
-        f"{st.get('cpu_block_frames')}-frame buffer on this runner; indicative only.\n")
+        f"{st.get('release_window_ms')} ms after the event (its whole transition: the longest "
+        f"release and a margin) on a {st.get('carrier_hz')} Hz carrier at "
+        f"{st.get('carrier_dbfs')} dBFS, relative to the clean carrier's (0 dB: nothing stands "
+        "out); it grows with the level. Worst transient: the event whose transition stands out "
+        "most above the effect's own texture (before OFF and bypass, after ON and bypass end, "
+        f"in the {st.get('texture_ms')} ms clear of the transition), in step crest: each step "
+        f"against the RMS of the steps in the {st.get('crest_window_ms')} ms around it (a clean "
+        "sine reads about 3 dB, a hard cut about 23 dB), which doesn't move with the level and "
+        "separates a click from an effect's own texture (CRUSH, NOISE, MOBIUS). The gate fails "
+        "when a crest rises. Overs: samples above full "
+        f"scale in all renders. CPU: per {st.get('cpu_block_frames')}-frame buffer on this "
+        "runner; indicative only.\n")
     out.append(table(head, rows))
     dry = {(r["rate"], r["signal"]): r for r in fx.get("dry", [])}
     if dry:
@@ -334,12 +417,18 @@ def markdown(fx, playback, result, *, title="FX sound report", baseline_name="th
         kinds = len({r["kind"] for r in fx["signals"]})
         out.append(f"{tree}{kinds} Beat FX kinds; rekordbox parity: {parity}{switch}.\n")
     if result.failures:
-        out.append(f"**Gate FAILED** against {baseline_name}: new clicks or overs.\n")
+        out.append(f"**Gate FAILED** against {baseline_name}:\n")
         out += [f"- {f}" for f in result.failures]
         out.append("")
     else:
         out.append(f"**Gate passed**: no new clicks or overs against {baseline_name} "
-                   f"(clicks +{CLICK_TOLERANCE_DB} dB tolerance).\n")
+                   f"(step crest +{CLICK_TOLERANCE_DB} dB tolerance; any new over fails).\n")
+    if result.improved:
+        out.append(f"**{len(result.improved)} gated figures improved** beyond the tolerance. "
+                   "Regenerate the baseline (`--write-baseline`, docs/FX-SOUND-REPORT.md) to lock "
+                   "them in, or they can regress unnoticed:\n")
+        out += [f"- {i}" for i in result.improved]
+        out.append("")
     if result.changes:
         out.append(f"<details><summary>{len(result.changes)} figures moved beyond their "
                    "tolerance (not gated)</summary>\n")
@@ -404,13 +493,64 @@ def dump_baseline(data):
     return "\n".join(lines) + "\n"
 
 
+def write_baseline(now, path, old_path, accept):
+    """Write `now` to `path` after comparing it with the baseline it replaces (`old_path`):
+    refuse to bless a regression unless `accept`, print what is tightened, and keep a section
+    the given reports don't cover. Exit code."""
+    old = None
+    if old_path is not None and os.path.exists(old_path):
+        try:
+            old = load(old_path, BASELINE_SCHEMA)
+        except InputError as error:
+            if not accept:
+                print(f"{error}\nnot written: the old baseline can't be compared, so nothing "
+                      "would show what changes; pass --accept-regressions to replace it anyway",
+                      file=sys.stderr)
+                return 2
+            print(f"replacing a baseline that can't be compared ({error})")
+    if old is not None:
+        compared = dict(old)
+        for top, sections in (("fx", FX_SECTIONS), ("playback", tuple(PLAYBACK_SECTIONS))):
+            if now[top] is None and old.get(top) is not None:
+                now = {**now, top: old[top]}
+                print(f"kept the baseline's {top} section: no {top} report was given")
+            elif now[top] is not None:
+                # A section the old baseline lacks is added, not a regression.
+                had = old.get(top) if isinstance(old.get(top), dict) else {}
+                gaps = [s for s in sections if not isinstance(had.get(s), dict)]
+                if gaps:
+                    compared[top] = {**now[top], **{s: had[s] for s in sections if s not in gaps}}
+                    print(f"NOTE added {top} {', '.join(gaps)}: the old baseline had none")
+        result = compare(now, compared)
+        for line in result.failures:
+            print(f"{'BLESSING' if accept else 'REGRESSION'} {line}", file=sys.stderr)
+        if result.failures and not accept:
+            print(f"not written: {len(result.failures)} regressions against {old_path}; fix them, "
+                  "or pass --accept-regressions to bless them and say so in the PR", file=sys.stderr)
+            return 1
+        for line in result.improved:
+            print(f"TIGHTENED {line}")
+        for line in result.changes:
+            print(f"CHANGED {line}")
+        for line in result.notes:
+            print(f"NOTE {line}")
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write(dump_baseline(now))
+    print(f"wrote the sound baseline to {path}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fx", help="fx-sound.json from the FX sound report test")
     parser.add_argument("--playback", help="playback-sound.json from the playback sound report test")
     parser.add_argument("--report", help="a combined sound-report.json (the CI artifact) instead of --fx/--playback")
     parser.add_argument("--baseline", help="committed baseline (packaging/fx_sound_baseline.json)")
-    parser.add_argument("--write-baseline", help="write the deterministic figures here and exit")
+    parser.add_argument("--write-baseline",
+                        help="write the deterministic figures here and exit, after comparing them with "
+                             "--baseline or the file being replaced")
+    parser.add_argument("--accept-regressions", action="store_true",
+                        help="with --write-baseline: bless the regressions it prints")
     parser.add_argument("--json", help="write the combined report and gate result here")
     parser.add_argument("--markdown", help="write the summary here")
     parser.add_argument("--title", default="FX sound report")
@@ -423,17 +563,23 @@ def main(argv=None):
             fx, playback = load_combined(args.report)
         if fx is None and playback is None:
             raise InputError("give --fx and/or --playback")
-        now = baseline_from(fx, playback)
-        if args.write_baseline:
-            with open(args.write_baseline, "w", encoding="utf-8") as stream:
-                stream.write(dump_baseline(now))
-            print(f"wrote the sound baseline to {args.write_baseline}")
-            return 0
-        base = load(args.baseline, BASELINE_SCHEMA) if args.baseline else None
     except InputError as error:
         print(error, file=sys.stderr)
         return 2
-    result = compare(now, base) if base is not None else Result(notes=["no baseline given; nothing was gated"])
+    now = baseline_from(fx, playback)
+    if args.write_baseline:
+        return write_baseline(now, args.write_baseline, args.baseline or args.write_baseline,
+                              args.accept_regressions)
+    status = 0
+    try:
+        base = load(args.baseline, BASELINE_SCHEMA) if args.baseline else None
+    except InputError as error:
+        # Still write the report: CI uploads it, and a new baseline is generated from it.
+        print(error, file=sys.stderr)
+        base, status = None, 2
+        result = Result(failures=[f"unusable baseline: {error}"])
+    if status == 0:
+        result = compare(now, base) if base is not None else Result(notes=["no baseline given; nothing was gated"])
     text = markdown(fx, playback, result, title=args.title, tree=args.tree,
                     baseline_name=f"`{args.baseline}`" if args.baseline else "no baseline")
     if args.markdown:
@@ -443,8 +589,12 @@ def main(argv=None):
         with open(args.json, "w", encoding="utf-8") as stream:
             json.dump({"fx": fx, "playback": playback,
                        "gate": {"failures": result.failures, "changes": result.changes,
-                                "notes": result.notes}}, stream, indent=1)
+                                "notes": result.notes, "improved": result.improved}}, stream, indent=1)
             stream.write("\n")
+    for line in result.improved:
+        print(f"IMPROVED {line} (regenerate the baseline to lock it in)")
+    if status:
+        return status
     for line in result.failures:
         print(f"REGRESSION {line}", file=sys.stderr)
     return 1 if result.failures else 0
