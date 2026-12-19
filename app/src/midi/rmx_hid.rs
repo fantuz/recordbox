@@ -2,7 +2,8 @@
 //! are documented in the controller guide. Encode them as the corresponding
 //! documented MIDI CCs so both transports use the same Recordbox action map.
 //! The explicit lamp probe writes only the ten steady lamp bits already present
-//! in the built-in MIDI profile; normal `--rmx-hid` sessions remain input-only.
+//! in the built-in MIDI profile. A normal session drives the same ten lamps from
+//! the deck state when the interface declares the lamp report (`lamps`, #195).
 use anyhow::{bail, ensure, Context, Result};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use std::io::Write as _;
@@ -12,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use super::{direct_reader, Device, Hub, MappingSource, MidiMap, Val};
 use crate::midi_csv::{self, TrialProfile};
+
+mod lamps;
 
 const INPUT_ID: &str = "recordbox:original-rmx-hid";
 const REPORT_SIZE: usize = 25;
@@ -24,6 +27,8 @@ const LAMP_GAP: Duration = Duration::from_secs(1);
 const LAMP_DECK_GAP: Duration = Duration::from_secs(3);
 const JOG_TIMEOUT_MS: i32 = 30;
 const IDLE_TIMEOUT_MS: i32 = 250;
+/// With lamps on, an idle read returns in time for the next lamp write.
+const LAMP_POLL_MS: i32 = 25;
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
 // (Label, output-payload byte, bit). Payload bytes 2 and 3 are left zero by
@@ -126,6 +131,66 @@ fn lamp_report(payload_byte: usize, bit: u8) -> [u8; LAMP_REPORT_SIZE] {
     let mut report = DARK_LAMPS;
     report[1 + payload_byte] = bit;
     report
+}
+
+/// Continuous lamp feedback for one connection, written by the reader that owns the
+/// handle. Dropping it stops the lamp worker and darkens the lamps if the Rmx is still there.
+struct LampSession<'a> {
+    hid: &'a HidDevice,
+    feedback: Option<lamps::Feedback>,
+}
+
+impl<'a> LampSession<'a> {
+    /// Enable lamps only when the live interface declares the qualified Output report.
+    fn start(hid: &'a HidDevice, device: &Arc<Device>) -> (Self, String) {
+        let mut descriptor = [0u8; 4096];
+        let feedback = match hid.get_report_descriptor(&mut descriptor) {
+            Ok(size) if has_lamp_output(&descriptor[..size]) => {
+                lamps::Feedback::start(device).map_err(|error| format!("{error:#}"))
+            }
+            Ok(_) => {
+                Err("the interface does not declare report ID 1 with four Output bytes".into())
+            }
+            Err(error) => Err(format!("could not read the HID descriptor: {error}")),
+        };
+        let status = match &feedback {
+            Ok(_) => "lamp feedback on".to_owned(),
+            Err(reason) => format!("input only, {reason}"),
+        };
+        (
+            Self {
+                hid,
+                feedback: feedback.ok(),
+            },
+            status,
+        )
+    }
+
+    fn active(&self) -> bool {
+        self.feedback.is_some()
+    }
+
+    /// A failed write ends lamp feedback for this connection and keeps the input running.
+    fn poll(&mut self, now: Instant) {
+        let Some(feedback) = &mut self.feedback else {
+            return;
+        };
+        if let Err(error) = feedback.poll(now, |frame| write_lamps(self.hid, frame)) {
+            feedback.stop();
+            self.feedback = None;
+            eprintln!("Rmx HID: lamp feedback stopped · {error:#}");
+            crate::applog::try_info(format!("Rmx HID: lamp feedback stopped: {error:#}"));
+        }
+    }
+}
+
+impl Drop for LampSession<'_> {
+    fn drop(&mut self) {
+        if let Some(mut feedback) = self.feedback.take() {
+            feedback.stop();
+            let _ = self.hid.write(&DARK_LAMPS);
+        }
+    }
 }
 
 fn write_lamps(hid: &HidDevice, report: &[u8; LAMP_REPORT_SIZE]) -> Result<()> {
@@ -315,9 +380,8 @@ pub(super) fn start(hub: &Arc<Hub>) {
 fn mapped_device() -> Result<Arc<Device>> {
     let profile = TrialProfile::ConsoleRmx;
     let name = profile.model();
-    let mut map = MidiMap::load(name, Some(profile.csv()), None)
+    let map = MidiMap::load(name, Some(profile.csv()), None)
         .map_err(|_| anyhow::anyhow!("Could not load the built-in Rmx mapping"))?;
-    map.outputs.clear();
     let source = MappingSource {
         builtin: Some(profile),
         ..Default::default()
@@ -358,13 +422,19 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
         }
     }
     let device = mapped_device()?;
+    // Declared before the registration, so it is dropped after it: the device has left the
+    // hub before the lamp worker stops and the final all-off report goes out.
+    let (mut lamps, lamp_status) = LampSession::start(&hid, &device);
     let _registration = direct_reader::Registration::new(hub, &device, "Rmx HID");
-    eprintln!("Rmx HID: connected · input only");
+    eprintln!("Rmx HID: connected · {lamp_status}");
+    crate::applog::try_info(format!("Rmx HID: {lamp_status}"));
     let mut jog_until = started;
     loop {
         let check_jog = Instant::now() < jog_until;
         let timeout = if check_jog {
             JOG_TIMEOUT_MS
+        } else if lamps.active() {
+            LAMP_POLL_MS
         } else {
             IDLE_TIMEOUT_MS
         };
@@ -395,6 +465,8 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
         if check_jog {
             hub.contained(&device, || hub.idle_jogs(&device, now));
         }
+        drop(hub);
+        lamps.poll(Instant::now());
     }
 }
 
@@ -468,7 +540,13 @@ mod tests {
         hub.edit_mapping(&dev, |_| panic!("changed the fixed direct HID map"));
         hub.set_profile_trial(&dev, true);
         assert!(!dev.profile_trial_active());
-        assert!(dev.map.lock().outputs.is_empty());
+        // The fixed map keeps the ten lamp rows that drive HID lamp feedback (#195).
+        assert_eq!(dev.map.lock().outputs.len(), LAMP_PROBE.len());
+        assert_eq!(
+            dev.out_keys().len(),
+            LAMP_PROBE.len(),
+            "every lamp row follows a function"
+        );
         assert!(hub.save_map(&dev).is_err());
         let empty = midi_csv::empty_user_file(&dev.name);
         assert!(hub.write_override(&dev.name, empty.as_bytes()).is_err());
