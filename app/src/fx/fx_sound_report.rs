@@ -14,10 +14,15 @@
 //! - **High rates**: the impulse and the sweep again at 96 and 192 kHz.
 //! - **Events** (48 kHz) on a 440 Hz sine at -12 dBFS: switch-on, a LEVEL step 0.55 -> 0.85,
 //!   a beat-value step, a knob-1 step (single mode), bypass (the deck unassigned from the
-//!   unit with the effect ON) and its end, and switch-off. For each, the largest step between
-//!   adjacent samples in the 30 ms after it, in dB relative to the clean carrier's largest
-//!   step (0 dB: nothing stands out; a hard cut of the carrier reads about +20 dB), with the
-//!   same figure in the 30 ms before and 300 ms after for comparison.
+//!   unit with the effect ON) and its end, and switch-off. Each event has its whole
+//!   transition to itself: 3 s (the longest RELEASE FX at 120 BPM, BACK SPIN's 2 s, and a
+//!   1 s margin, so a release's end, a repeat of a click or a cut tail falls inside), then
+//!   500 ms of the effect's steady sound, which is also the window before the next event.
+//!   For each, over the transition, the 500 ms before it and the 500 ms after it: the
+//!   largest step between adjacent samples, in dB relative to the clean carrier's largest
+//!   step (0 dB: nothing stands out; a hard cut of the carrier reads about +20 dB), which
+//!   grows with the level; and the step crest (`sound_measure::step_crest_db`: each step
+//!   against the RMS of the steps within 2.5 ms), which doesn't, and which the gate reads.
 //! - **CPU**: the time `Rack::process` takes per 512-frame buffer on pink noise with the
 //!   effect ON, at 48 and 192 kHz: median, p99 and maximum, also as a share of the buffer
 //!   period. Timing depends on the machine; it is reported, never compared.
@@ -37,7 +42,7 @@ use serde::Serialize;
 use std::f64::consts::TAU;
 use std::time::Instant;
 
-const SCHEMA: &str = "recordbox-fx-sound-v1";
+const SCHEMA: &str = "recordbox-fx-sound-v2";
 const RATE: u32 = 48_000;
 const HIGH_RATES: [u32; 2] = [96_000, 192_000];
 const CPU_RATES: [u32; 2] = [48_000, 192_000];
@@ -55,8 +60,12 @@ const SIGNAL_MS: f64 = 2000.0;
 const IMPULSE_MS: f64 = 5000.0;
 const TAIL_MS: f64 = 3000.0;
 const TAIL_REFERENCE_MS: f64 = 500.0;
-const CLICK_WINDOW_MS: f64 = 30.0;
-const SETTLE_MS: f64 = 300.0;
+/// Added to the longest release for an event's transition window (`release_window_ms`).
+const RELEASE_MARGIN_MS: f64 = 1000.0;
+/// The effect's steady sound around an event: before it, and after its transition.
+const TEXTURE_MS: f64 = 500.0;
+/// The step crest compares each step with the steps this far on either side.
+const CREST_HALF_MS: f64 = 2.5;
 const CARRIER_HZ: f64 = 440.0;
 const CARRIER_AMPLITUDE: f64 = 0.25;
 
@@ -112,17 +121,31 @@ enum Event {
     Off,
 }
 
-/// The event sequence: what happens, and how long after the previous one (ms).
-const EVENTS: [(Event, f64); 7] = [
-    (Event::On, 300.0),
-    (Event::Level, 1500.0),
-    (Event::Time, 500.0),
-    (Event::Knob, 500.0),
-    (Event::BypassIn, 500.0),
-    (Event::BypassOut, 500.0),
-    (Event::Off, 500.0),
+/// The event sequence, one transition window and one steady window apart.
+const EVENTS: [Event; 7] = [
+    Event::On,
+    Event::Level,
+    Event::Time,
+    Event::Knob,
+    Event::BypassIn,
+    Event::BypassOut,
+    Event::Off,
 ];
-const EVENTS_END_MS: f64 = 1000.0;
+
+/// The longest RELEASE FX at the report's tempo: BACK SPIN's default, 4 beats, 2 s at 120 BPM
+/// (VINYL BRAKE 3/4 beat, ECHO 1 beat).
+fn longest_release_ms() -> f64 {
+    let beats = RELEASE
+        .iter()
+        .map(|&(_, i)| RELEASE_BEATS[i])
+        .fold(0.0f32, f32::max);
+    f64::from(beats) * 60_000.0 / f64::from(BPM)
+}
+
+/// How long an event's transition is measured: the longest release and a margin.
+fn release_window_ms() -> f64 {
+    longest_release_ms() + RELEASE_MARGIN_MS
+}
 
 impl Event {
     fn name(self) -> &'static str {
@@ -148,7 +171,7 @@ fn stereo(mono: &[f64]) -> Vec<f32> {
         .collect()
 }
 
-/// Voss-McCartney pink noise, seeded, about -21 dBFS RMS.
+/// Voss-McCartney pink noise, seeded, about -26 dBFS RMS (0.3 x the mean of 12 uniform rows).
 fn pink(n: usize) -> Vec<f64> {
     let mut rng = m::Xorshift(0xb86c_2991);
     let mut rows = [0.0f64; 12];
@@ -330,9 +353,15 @@ struct EventRow {
     rate: u32,
     event: &'static str,
     applied: bool,
+    /// Largest step over the transition, the steady window before and the one after it, in
+    /// dB relative to the clean carrier's largest step.
     step_db: Option<f64>,
     before_db: Option<f64>,
     settled_db: Option<f64>,
+    /// Step crest (`m::step_crest_db`) over the same windows; `None` for near silence.
+    crest_db: Option<f64>,
+    before_crest_db: Option<f64>,
+    settled_crest_db: Option<f64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -371,7 +400,9 @@ struct Settings {
     drop_db: f64,
     carrier_hz: f64,
     carrier_dbfs: f64,
-    click_window_ms: f64,
+    release_window_ms: f64,
+    texture_ms: f64,
+    crest_window_ms: f64,
 }
 
 #[derive(Serialize)]
@@ -486,14 +517,19 @@ fn render_events(info: &Info, parity: &Parity) -> (EventsRender, Vec<EventRow>) 
     let rate = RATE;
     let mut unit = unit_for(info.kind, parity, false);
     let mut rack = rack_at(unit, rate);
-    // Event positions, on block boundaries so every block size would see the same samples.
-    let mut at = Vec::new();
-    let mut t = 0.0;
-    for (event, after) in EVENTS {
-        t += after;
-        at.push((event, frames(t, rate) / BLOCK * BLOCK));
-    }
-    let total = frames(t + EVENTS_END_MS, rate) / BLOCK * BLOCK;
+    // Each event has its transition to itself (`window`), then the effect's steady sound
+    // (`texture`), which is also the steady window before the next event. Positions on block
+    // boundaries, so every block size would see the same samples.
+    let window = frames(release_window_ms(), rate);
+    let texture = frames(TEXTURE_MS, rate);
+    let first = texture.div_ceil(BLOCK) * BLOCK;
+    let spacing = (window + texture).div_ceil(BLOCK) * BLOCK;
+    let at: Vec<(Event, usize)> = EVENTS
+        .iter()
+        .enumerate()
+        .map(|(k, &event)| (event, first + k * spacing))
+        .collect();
+    let total = first + EVENTS.len() * spacing;
     let carrier: Vec<f64> = (0..total)
         .map(|i| CARRIER_AMPLITUDE * (TAU * CARRIER_HZ * i as f64 / f64::from(rate)).sin())
         .collect();
@@ -510,21 +546,31 @@ fn render_events(info: &Info, parity: &Parity) -> (EventsRender, Vec<EventRow>) 
         process(&mut rack, rate, BLOCK, chunk, &mut out);
     }
     let dry_step = f64::from(m::max_step(&carrier, 1, total));
-    let w = frames(CLICK_WINDOW_MS, rate);
-    let settle = frames(SETTLE_MS, rate);
     let rel = |s: f32| round_to(m::db(f64::from(s) / dry_step), 0.01);
+    let half = frames(CREST_HALF_MS, rate);
+    // Near silence (100 dB under the carrier's steps) has no texture to compare a step with.
+    let floor = dry_step * 1e-5;
+    let crest = |from: usize, to: usize| {
+        m::step_crest_db(&out, from, to, half, floor).map(|v| round_to(v, 0.01))
+    };
     let rows = at
         .iter()
         .zip(&applied)
-        .map(|(&(event, e), &ok)| EventRow {
-            kind: info.name,
-            parity: parity.label,
-            rate,
-            event: event.name(),
-            applied: ok,
-            step_db: ok.then(|| rel(m::max_step(&out, e, e + w))),
-            before_db: ok.then(|| rel(m::max_step(&out, e - w, e))),
-            settled_db: ok.then(|| rel(m::max_step(&out, e + settle, e + settle + w))),
+        .map(|(&(event, e), &ok)| {
+            let (before, after, settled) = (e - texture, e + window, e + window + texture);
+            EventRow {
+                kind: info.name,
+                parity: parity.label,
+                rate,
+                event: event.name(),
+                applied: ok,
+                step_db: ok.then(|| rel(m::max_step(&out, e, after))),
+                before_db: ok.then(|| rel(m::max_step(&out, before, e))),
+                settled_db: ok.then(|| rel(m::max_step(&out, after, settled))),
+                crest_db: if ok { crest(e, after) } else { None },
+                before_crest_db: if ok { crest(before, e) } else { None },
+                settled_crest_db: if ok { crest(after, settled) } else { None },
+            }
         })
         .collect();
     let render = EventsRender {
@@ -623,7 +669,9 @@ fn report(kinds: &[&Info]) -> Report {
             drop_db: DROP_DB,
             carrier_hz: CARRIER_HZ,
             carrier_dbfs: round_to(m::db(CARRIER_AMPLITUDE), 0.01),
-            click_window_ms: CLICK_WINDOW_MS,
+            release_window_ms: release_window_ms(),
+            texture_ms: TEXTURE_MS,
+            crest_window_ms: 2.0 * CREST_HALF_MS,
         },
         dry,
         signals,
@@ -653,9 +701,18 @@ fn the_sound_report_measures_echo_tails_and_quiet_switching() {
         .find(|s| s.signal == "impulse" && s.rate == RATE)
         .unwrap();
     assert!(impulse.decay_ms.unwrap() > 1000.0, "{impulse:?}");
+    // Each event's transition window covers the longest release, BACK SPIN's 4 beats.
+    assert_eq!(longest_release_ms(), 2000.0);
+    assert_eq!(r.settings.release_window_ms, 3000.0);
     let on = r.events.iter().find(|e| e.event == "on").unwrap();
-    // Before ON only the carrier plays: its own step, 0 dB.
+    // Before ON only the carrier plays: its own step, 0 dB, and a sine's step crest.
     assert!(on.before_db.unwrap().abs() < 0.1, "{on:?}");
+    assert!((on.before_crest_db.unwrap() - 2.87).abs() < 0.15, "{on:?}");
+    assert!(
+        r.events.iter().all(|e| e.crest_db.is_some()),
+        "ECHO is never silent on the carrier: {:?}",
+        r.events
+    );
     let knob = r.events.iter().find(|e| e.event == "knob").unwrap();
     assert!(knob.applied, "ECHO is a single-mode kind with knobs");
     let up_echo = report(&[info_of(Kind::UpEcho)]);
