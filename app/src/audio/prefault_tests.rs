@@ -120,20 +120,23 @@ fn the_check_sees_a_deck_whose_audio_was_never_touched() {
     // Control: a track whose pages are mapped but never written faults when it plays, so the
     // zero above is a measurement, not a counter that never moves.
     let frames = 20 * RATE as usize;
-    // A large zeroed allocation is fresh mapped memory that nothing has touched yet. Ask for
-    // small pages: with transparent huge pages a read maps a whole 2 MiB zero page at once.
+    // Audio the OS has dropped from memory: a large zeroed buffer whose pages are discarded,
+    // so the next read of each page faults. (The allocator may hand back memory an earlier
+    // test touched.) Small pages are requested first: with transparent huge pages a read
+    // could map a whole 2 MiB zero page at once.
     let samples = vec![0.0f32; frames * 2];
     let start = (samples.as_ptr() as usize).next_multiple_of(4096);
     let end = (samples.as_ptr() as usize + samples.len() * 4) & !4095;
-    // SAFETY: the range lies inside the vector's own allocation and is page-aligned;
-    // MADV_NOHUGEPAGE only changes how the kernel backs pages that are not mapped yet.
+    // SAFETY: the page-aligned range lies inside the vector's own private anonymous memory.
+    // MADV_DONTNEED makes its pages read back as zeros, which is what the vector holds.
     unsafe {
         libc::madvise(
             start as *mut libc::c_void,
             end - start,
             libc::MADV_NOHUGEPAGE,
-        )
-    };
+        );
+        libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED);
+    }
     let fresh = Arc::new(Decoded {
         sr: RATE,
         samples,

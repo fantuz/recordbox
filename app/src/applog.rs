@@ -320,6 +320,7 @@ pub fn init(data: &Path) {
     let started = std::thread::Builder::new().name("app-log".into()).spawn(move || {
         let (cpu, ram_bytes) = crate::stems::log_inventory();
         info(system_summary(cpu.as_deref(), ram_bytes, crate::package_advice::windows_build()));
+        info(crate::memory_budget::startup_line());
         let mut next_sample = Instant::now();
         let mut next_sync = next_sample;
         #[cfg(windows)]

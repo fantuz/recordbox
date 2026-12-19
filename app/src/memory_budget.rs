@@ -9,8 +9,6 @@
 //! operating system reports as available, minus loads still in flight (`Admission`), and a
 //! refusal names both sizes.
 
-use std::fmt::Write as _;
-
 pub(crate) const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
@@ -86,7 +84,9 @@ pub(crate) fn expected_total() -> u64 {
 }
 
 /// The budget table in docs/MEMORY.md.
+#[cfg(test)]
 pub(crate) fn markdown_table() -> String {
+    use std::fmt::Write as _;
     let mut table =
         String::from("| Consumer | Expected set | How it is sized |\n| --- | ---: | --- |\n");
     for (name, bytes, how) in expected_set() {
@@ -106,6 +106,16 @@ pub(crate) fn markdown_table() -> String {
 /// quarter of installed memory on macOS. `None` when it cannot be read.
 pub(crate) fn loading_budget() -> Option<u64> {
     crate::jobs::batch_memory_bytes()
+}
+
+/// For the app log at startup: the expected set, the target and what loads may take now.
+pub(crate) fn startup_line() -> String {
+    format!(
+        "memory: expected set {} (target {}, docs/MEMORY.md) · loading budget now {}",
+        size(expected_total()),
+        size(TARGET_BYTES),
+        loading_budget().map_or_else(|| "unknown".to_owned(), size),
+    )
 }
 
 /// Sizes for messages: MiB below 10 GiB, GiB with one decimal above.
@@ -365,6 +375,16 @@ mod tests {
         drop(first);
         assert_eq!(*pool.lock(), 0);
         assert_eq!(Admission::up_to(&pool, gib, None).unwrap().bytes, gib);
+    }
+
+    #[test]
+    fn the_startup_line_names_the_set_and_the_target() {
+        let line = startup_line();
+        assert!(
+            line.starts_with("memory: expected set 6611 MiB (target 7168 MiB"),
+            "{line}"
+        );
+        assert!(line.contains("loading budget now "), "{line}");
     }
 
     #[test]
