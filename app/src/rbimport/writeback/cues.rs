@@ -428,6 +428,10 @@ pub(crate) fn read(c: &Connection, id: &str) -> Result<NativeCues> {
             "Invalid native cue position"
         );
         let end = row.get::<_, Option<i64>>("OutMsec")?.filter(|e| *e > start);
+        ensure!(
+            end.is_none_or(|ms| ms < i64::from(u32::MAX)),
+            "Invalid native loop end"
+        );
         let active = row.get::<_, Option<i64>>("ActiveLoop")?.unwrap_or(0);
         ensure!(
             (0..=1).contains(&active),
@@ -635,6 +639,10 @@ pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> 
         match to {
             Some(to) => {
                 ensure!(!cue.seek, text::SEEK_DATA);
+                ensure!(
+                    !cue.label.active_loop || to.end.is_some(),
+                    text::ACTIVE_LOOP
+                );
                 let label = unmatched
                     .remove(to)
                     .context("Retime destination disappeared")?;
@@ -1273,6 +1281,40 @@ mod tests {
             [serde_json::to_string(&entries)?],
         )?;
         Ok(c)
+    }
+
+    #[test]
+    fn retiming_an_active_pad_cannot_leave_a_loop_without_an_end() -> Result<()> {
+        let c = fixture()?;
+        c.execute_batch(
+            "UPDATE djmdCue SET OutMsec=2000, ActiveLoop=1, InPointSeekInfo=NULL WHERE ID='pad';
+             UPDATE contentCue SET Cues=json_set(Cues,'$[0].OutMsec',2000,'$[0].ActiveLoop',1);",
+        )?;
+        let base = read(&c, "song")?;
+        let mut desired = base.view();
+        desired.0[1].0.end = Some(3000);
+        assert!(plan(&base, &desired)?.changes_timing());
+        desired.0[1].0.end = None;
+        let error = plan(&base, &desired)
+            .err()
+            .context("Active loop without an end was accepted")?;
+        assert_eq!(error.to_string(), text::ACTIVE_LOOP);
+        Ok(())
+    }
+
+    #[test]
+    fn reject_out_of_range_native_loop_end_before_converting_frames() -> Result<()> {
+        let c = fixture()?;
+        c.execute_batch(
+            "ALTER TABLE djmdCue ADD COLUMN OutFrame INTEGER;
+             UPDATE djmdCue SET OutMsec=9223372036854775807, OutFrame=0 WHERE ID='pad';
+             UPDATE contentCue SET Cues=json_set(Cues,'$[0].OutMsec',9223372036854775807);",
+        )?;
+        let error = read(&c, "song")
+            .err()
+            .context("Out-of-range loop end was accepted")?;
+        assert_eq!(error.to_string(), "Invalid native loop end");
+        Ok(())
     }
 
     #[test]
