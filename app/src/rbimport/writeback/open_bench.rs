@@ -161,10 +161,10 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
     };
     // The first raw-key open includes the one derivation for this salt.
     let first_raw = open_read(true)?;
-    let (mut passphrase, mut raw) = (vec![], vec![]);
+    let (mut kdf_each_open, mut derived_once) = (vec![], vec![]);
     for _ in 0..7 {
-        passphrase.push(open_read(false)?);
-        raw.push(open_read(true)?);
+        kdf_each_open.push(open_read(false)?);
+        derived_once.push(open_read(true)?);
     }
     cipher_key::use_raw_keys(true);
     let c = cipher_key::open(&master, OpenFlags::SQLITE_OPEN_READ_ONLY, |_| Ok(()))?;
@@ -206,10 +206,10 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
             Ok(())
         })
     };
-    let (mut write_pass, mut write_raw) = (vec![], vec![]);
+    let (mut writes_kdf_each_open, mut writes_derived_once) = (vec![], vec![]);
     for _ in 0..3 {
-        write_pass.push(write(false)?);
-        write_raw.push(write(true)?);
+        writes_kdf_each_open.push(write(false)?);
+        writes_derived_once.push(write(true)?);
     }
     cipher_key::use_raw_keys(true);
     println!(
@@ -220,11 +220,11 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
     println!("| Measurement | Result |\n| --- | --- |");
     println!(
         "| Open + first read, passphrase (PBKDF2 in SQLCipher each time) | {} |",
-        median(passphrase)
+        median(kdf_each_open)
     );
     println!(
         "| Open + first read, raw key (derived once) | {} |",
-        median(raw)
+        median(derived_once)
     );
     println!(
         "| First raw-key open, including the one derivation | {:.1} ms |",
@@ -235,11 +235,11 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
     }
     println!(
         "| One-field write-back with recovery copy, passphrase | {} |",
-        median(write_pass)
+        median(writes_kdf_each_open)
     );
     println!(
         "| One-field write-back with recovery copy, raw key | {} |",
-        median(write_raw)
+        median(writes_derived_once)
     );
     Ok(())
 }
