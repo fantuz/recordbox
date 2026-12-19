@@ -357,7 +357,71 @@ fn local_roots(
     roots
 }
 
-pub(super) fn roots() -> Vec<(PathBuf, &'static str)> {
+/// Local drive roots (Windows) or mounted local volumes (`/Volumes` on macOS,
+/// `/media/$USER` and `/run/media/$USER` on Linux), for the location audit.
+/// Network drives and shares are left out. Lists at most a few dozen roots.
+pub(crate) fn local_volumes() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+        // SAFETY: GetLogicalDrives takes no arguments and returns a bit mask.
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26u8)
+            .filter(|n| mask & (1u32 << n) != 0)
+            .map(|n| PathBuf::from(format!("{}:\\", (b'A' + n) as char)))
+            .filter(|root| local_drive(root))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let mut parents = vec![PathBuf::from("/Volumes")];
+        if let Some(user) = std::env::var_os("USER") {
+            parents.push(Path::new("/media").join(&user));
+            parents.push(Path::new("/run/media").join(&user));
+        }
+        let mut volumes = Vec::new();
+        for parent in parents {
+            let Ok(entries) = fs::read_dir(&parent) else {
+                continue;
+            };
+            for entry in entries.flatten().take(MAX_ROOTS) {
+                let path = entry.path();
+                if volumes.len() < MAX_ROOTS && directory(&path) && local_drive(&path) {
+                    volumes.push(path);
+                }
+            }
+        }
+        volumes.sort();
+        volumes
+    }
+}
+
+/// Whether the drive letter of a root such as `D:\` is in use on this
+/// computer. `None` for other paths and on other systems.
+pub(crate) fn drive_letter_in_use(path: &Path) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return None;
+        };
+        let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+            return None;
+        };
+        let index = letter.to_ascii_uppercase().checked_sub(b'A').filter(|n| *n < 26)?;
+        // SAFETY: GetLogicalDrives takes no arguments and returns a bit mask.
+        let mask = unsafe { GetLogicalDrives() };
+        Some(mask & (1u32 << index) != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+pub(in crate::rbimport) fn roots() -> Vec<(PathBuf, &'static str)> {
     let Some(home) = dirs::home_dir() else {
         return Vec::new();
     };

@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
+pub(crate) mod locations;
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Evidence {
     pub devices: Vec<String>,
