@@ -449,7 +449,19 @@ def repeats(ir, rate, count=8):
 # --------------------------------------------------------------------------------- sessions
 
 def take_key(take):
-    return f"{take['effect']}|{take.get('level_pct', '')}"
+    return f"{take['effect']}|{take.get('level_pct', '')}" if take.get("effect") else "dry"
+
+
+def label(key):
+    """A take key as a Markdown table cell: "ECHO 50 % (parity off)", "dry"."""
+    parts = key.split("|")
+    text = parts[0] + (f" {parts[1]} %" if len(parts) > 1 and parts[1] else "")
+    extra = [p.replace("parity-", "parity ") for p in parts[2:]]
+    return text + (f" ({', '.join(extra)})" if extra else "")
+
+
+def title(app, version):
+    return " ".join(p for p in (app or "", version or "") if p)
 
 
 def analyse_session(manifest_path):
@@ -545,14 +557,14 @@ def public(session):
 
 
 def markdown_session(session):
-    lines = [f"### {session['app']} {session['app_version'] or ''} captures\n",
+    lines = [f"### {title(session['app'], session['app_version'])} captures\n",
              "| Take | Offset (frames) | Drift | Chain gain (dB) | Overs | Decay (ms) | First repeat (ms, dB) | "
              "Sine level / step excess (dB) | Noise level (dB) | Tail after noise (ms) | Tail cut (ms) |",
              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for t in session["takes"]:
         a, s = t["analysis"], summary(t["analysis"])
         rep = "–" if s["first_repeat_ms"] is None else f"{s['first_repeat_ms']:.1f}, {s['first_repeat_db']:.1f}"
-        lines.append(f"| {take_key(t)} | {a['offset_frames']} | {a['drift_frames']} | {a['chain_gain_db']:.2f} | "
+        lines.append(f"| {label(take_key(t))} | {a['offset_frames']} | {a['drift_frames']} | {a['chain_gain_db']:.2f} | "
                      f"{s['overs']} | {s['decay_ms']} | {rep} | {s['sine_level_db']:.2f} / {s['sine_step_excess_db']:.1f} | "
                      f"{s['noise_level_db']:.2f} | {s['tail_ms']:.0f} | {s['tail_cut_ms'] if s['tail_cut_ms'] is not None else '–'} |")
     return "\n".join(lines) + "\n"
@@ -560,18 +572,18 @@ def markdown_session(session):
 
 def markdown_compare(result):
     ref, cand = result["reference"], result["candidate"]
-    lines = [f"### {cand['app']} {cand['version'] or ''} against {ref['app']} {ref['version'] or ''}"
+    lines = [f"### {title(cand['app'], cand['version'])} against {title(ref['app'], ref['version'])}"
              f" ({result['rate']} Hz)\n",
              "Deltas are candidate minus reference. Null: the aligned, level-matched difference of the "
              "two takes relative to the reference, per section (-inf: identical; 0 dB: unrelated).\n",
              "| Effect | Decay Δ (ms) | First repeat Δ (ms / dB) | Sine level Δ (dB) | Noise level Δ (dB) | "
-             "Tail Δ (ms) | Tail cut (ref / cand, ms) | Sweep bands max |Δ| (dB) | Null impulse / sine / noise / drums (dB) |",
+             "Tail Δ (ms) | Tail cut (ref / cand, ms) | Sweep bands, largest Δ (dB) | Null impulse / sine / noise / drums (dB) |",
              "|---|---|---|---|---|---|---|---|---|"]
     show = lambda v: "–" if v is None else f"{v:g}"
     for name, row in result["effects"].items():
         d, n = row["delta"], row["null_db"]
         lines.append(
-            f"| {name} | {show(d['decay_ms'])} | {show(d['first_repeat_ms'])} / {show(d['first_repeat_db'])} | "
+            f"| {label(name)} | {show(d['decay_ms'])} | {show(d['first_repeat_ms'])} / {show(d['first_repeat_db'])} | "
             f"{show(d['sine_level_db'])} | {show(d['noise_level_db'])} | {show(d['tail_ms'])} | "
             f"{show(row['reference']['tail_cut_ms'])} / {show(row['candidate']['tail_cut_ms'])} | "
             f"{show(d['band_max_abs_db'])} | {n['impulse']} / {n['sine']} / {n['noise']} / {n['drums']} |")

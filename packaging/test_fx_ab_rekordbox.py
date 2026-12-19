@@ -137,8 +137,10 @@ class CompareTest(unittest.TestCase):
             self.assertEqual(ab.main(["compare", str(ref), str(diff), "--json", str(out) + ".json",
                                       "--markdown", str(out) + ".md"]), 0)
             text = Path(str(out) + ".md").read_text()
-            self.assertIn("ECHO", text)
+            self.assertIn("| ECHO 50 % |", text)
+            self.assertIn("| dry |", text)
             self.assertIn("rekordbox", text)
+            self.assertIn("dry", result["effects"])
 
     def test_a_manifest_without_a_dry_take_or_with_a_wrong_format_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
