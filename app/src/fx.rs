@@ -3872,6 +3872,7 @@ impl Channel {
             let secs = self.release.seconds;
             let total = secs * r;
             if self.release.kind == 2 {
+                self.release.spin.parity = p.live_sound.rekordbox_parity;
                 self.release.spin.begin_call();
             }
             // VINYL BRAKE: the buffer's speeds (rekordbox works them out a call at a time).

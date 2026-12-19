@@ -68,10 +68,12 @@ What rekordbox parity switches today:
   close the read gate, jump and reopen it, as rekordbox's `DelayModule` does (and as the
   reference path for PAD FX, scene presets and MERGE FX always does).
 
+- BACK SPIN (RELEASE FX). Off: fractional reads, averaged at high speed so the fast
+  spin does not alias. On: whole-frame reads, as rekordbox's BackSpinCore does.
+
 Prepared behind the same switch but not implemented yet, so both settings currently
 sound alike: oversampled SPIRAL saturation, interpolated REVERB reads at 44.1/48 kHz,
-an all-pass dry path for GATE COMP, and turning off BACK SPIN's anti-aliased fast reads
-(which already ship) under parity.
+and an all-pass dry path for GATE COMP.
 
 The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
 rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and
