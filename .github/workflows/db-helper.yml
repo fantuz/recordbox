@@ -7,12 +7,14 @@ on:
       - tools/rekordbox-db-helper/**
       - .github/workflows/db-helper.yml
       - packaging/db_helper_kit.py
+      - packaging/test_schedules.py
       - docs/REKORDBOX-DB-HELPER.md
   pull_request:
     paths:
       - tools/rekordbox-db-helper/**
       - .github/workflows/db-helper.yml
       - packaging/db_helper_kit.py
+      - packaging/test_schedules.py
       - docs/REKORDBOX-DB-HELPER.md
   workflow_dispatch:
 
@@ -105,6 +107,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Test schedule targets with a mock helper and scheduler
+        if: runner.os == 'Windows' || runner.os == 'macOS'
+        run: python -I -B -m unittest discover -s packaging -p 'test_schedules.py' -v
       - name: Package the self-contained folder
         shell: bash
         run: |

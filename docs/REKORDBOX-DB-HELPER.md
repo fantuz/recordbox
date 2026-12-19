@@ -44,7 +44,7 @@ The helper checks the working copy before replacing the live file.
 2. Copy `master.db` to a temporary folder beside the original and verify that both files have the same hash.
 3. Stop if the copy fails `quick_check`.
 4. Optimize the copy and run `integrity_check` and `cipher_integrity_check`. Check that the content digest, encryption settings, salt and journal mode are unchanged. The digest covers user tables and schema, plus planner statistics tables for `vacuum`.
-5. Verify the backup's hash and save it as `master.db.before-optimize-<UTC time>` without overwriting any existing backup.
+5. Verify the backup's hash and save it as `<database filename>.before-optimize-YYYYMMDD-HHMMSS` without overwriting any existing backup.
 6. Check once more that `master.db` is byte-identical to the original and that no library process or sidecar is present.
 7. Rename the optimized copy into place and verify its hash. A mismatch could mean that another program has already changed the file. The helper stops and reports the path to the backup. Keep both files until you know which changes to preserve.
 
@@ -59,7 +59,8 @@ The `targeted` rows stay in the library through normal rekordbox sessions, so th
 `optimize --profile targeted --if-needed` checks a private snapshot first. When the five rows are in place it prints `already in place`, makes no backup and exits successfully; otherwise it optimizes as usual. That makes it safe to run on a schedule:
 
 - **rekordbox open:** while `rekordbox`, `rekordboxAgent` or `recordbox` runs, `--if-needed` prints `Skipped: ... running`, reads nothing (not even the snapshot) and exits successfully, so a scheduled run never competes with a set. The next run checks again. Without `--if-needed`, `optimize` refuses with an error instead.
-- **Backups:** one `master.db.before-optimize-<UTC time>` backup is written only when the rows were actually re-applied. `--keep-backups N` then deletes all but the newest N backups that `optimize` made; files with any other name, including renamed backups, are never touched.
+- **Backups:** one timestamped backup is written only when the rows were actually re-applied. `--keep-backups N` reserves the new rollback copy even if the clock changed. It keeps up to N − 1 more backups by timestamp and removes older files matching the same database name and timestamp pattern. For example, `copy.db` uses `copy.db.before-optimize-<UTC time>` and has its own retention count. Rename any backup you want to keep outside that pattern.
+- **Incomplete statistics** stop the operation on the working copy. If a target table is empty, SQLite may omit its statistics. The helper then leaves the original file and all existing backups in place.
 - **Other profiles:** `--if-needed` works with `--profile targeted` only.
 
 ### Run it once
@@ -76,7 +77,9 @@ On macOS:
 ./rekordbox-db-helper optimize --profile targeted --if-needed --keep-backups 3
 ```
 
-It prints `already in place` when there is nothing to do; otherwise it optimizes, prints the new backup and the undo command. Add `--dry-run` to verify the change on a copy without replacing anything. The scripts have the same one-shot run, logged like a scheduled one: `.\schedule-windows.ps1 -RunNow` or `./schedule-macos.sh run`.
+It prints `already in place` when there is nothing to do. Otherwise it optimizes, prints the new backup and shows the undo command. Add `--dry-run` to verify the change on a copy without replacing anything.
+
+To start the installed task with its saved library and backup count, use `.\schedule-windows.ps1 -RunNow` or `./schedule-macos.sh run`. Both commands fail if the task cannot start. For a direct run without a task, specify the library explicitly, for example `.\schedule-windows.ps1 -RunNow -Library ".\copy\master.db" -KeepBackups 2` or `./schedule-macos.sh run "./copy/master.db" --dry-run`. On macOS, `run --dry-run` checks the usual library directly. Installed settings only apply to scheduled runs and manual starts of that task.
 
 To run it once at a set time instead, for example tonight after a gig, register a one-time Windows task:
 
@@ -91,7 +94,7 @@ Remove it afterwards with `Unregister-ScheduledTask "rekordbox statistics check 
 
 ### On a schedule
 
-Run it as the user who owns the library, not as an administrator or root, so that `MASTER_DB` resolves to that user's library. A weekly run, plus one at logon, is enough. The scripts below set that up.
+Run as the user who owns the library. A weekly run, plus one at logon, is enough. Both scripts save a relative library path as an absolute path when you install the schedule.
 
 ### Windows: `schedule-windows.ps1`
 
@@ -101,19 +104,19 @@ From the extracted `rekordbox-db-helper` folder, as yourself (no administrator r
 powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Install
 ```
 
-`-Install` copies the folder to `%LOCALAPPDATA%\Programs\rekordbox-db-helper` and registers the task `rekordbox statistics check` for your account. It runs weekly (Sunday 09:00) and 2 minutes after logon, and keeps the newest 3 backups. Change those with `-Day Friday -At 18:30`, `-KeepBackups 2` or `-NoLogonRun`, and give `-Library "D:\path\master.db"` for a library outside the usual folder. Each run is added to `schedule.log` in the install folder.
+`-Install` copies the folder to `%LOCALAPPDATA%\Programs\rekordbox-db-helper` and registers the task `rekordbox statistics check` for your account. It runs weekly (Sunday 09:00) and 2 minutes after logon, and keeps up to 3 backups. Change those with `-Day Friday -At 18:30`, `-KeepBackups 2` or `-NoLogonRun`, and give `-Library "D:\path\master.db"` for a library outside the usual folder. Each run is added to `schedule.log` in the install folder.
 
-`-Status` shows the task's last and next run, the helper's `status` and the end of the log. `-RunNow` runs the check once. `-Uninstall` removes the task and the installed copy and leaves library backups alone.
+`-Status` shows the task's last and next run, the helper's `status` and the end of the log. Specify `-Library` to check a different library. `-Uninstall` removes the task and the installed copy and leaves library backups alone.
 
 ### macOS: `schedule-macos.sh`
 
-From the extracted folder (or from `Recordbox.app/Contents/Resources/extras/rekordbox-db-helper`):
+**Installation starts the first check immediately and may change the library.** From the extracted folder (or from `Recordbox.app/Contents/Resources/extras/rekordbox-db-helper`) run
 
 ```sh
 ./schedule-macos.sh install
 ```
 
-`install` copies the helper to `~/Library/Application Support/rekordbox-db-helper`, removes the download quarantine from that copy and loads the launchd agent `org.recordbox.rekordbox-db-helper` for your account. It runs at login and weekly (Sunday 09:00), keeps the newest 3 backups and logs to `~/Library/Logs/rekordbox-db-helper.log`. Options: `--weekday 0-6` (0 is Sunday), `--hour 0-23`, `--keep-backups N`, `--library PATH`. `status`, `run` and `uninstall` work like their Windows counterparts.
+`install` copies the helper to `~/Library/Application Support/rekordbox-db-helper`, removes the download quarantine from that copy and loads the launchd agent `org.recordbox.rekordbox-db-helper` for your account. It runs again at login and weekly (Sunday 09:00), keeps 3 backups and logs to `~/Library/Logs/rekordbox-db-helper.log`. Use `--weekday 0-6` (0 is Sunday), `--hour 0-23`, `--keep-backups N` or `--library PATH` to change those settings. `status` and `uninstall` work like their Windows counterparts.
 
 ### Without the scripts
 

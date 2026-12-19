@@ -3,18 +3,19 @@
 #
 #   ./schedule-macos.sh install [--keep-backups N] [--weekday 0-6] [--hour 0-23] [--library PATH]
 #   ./schedule-macos.sh status
-#   ./schedule-macos.sh run
+#   ./schedule-macos.sh run [PATH] [--dry-run]
 #   ./schedule-macos.sh uninstall
 #
 # install copies the helper to ~/Library/Application Support/rekordbox-db-helper and loads a
-# launchd agent for you (not for every user). It runs weekly (Sunday 09:00 by default) and
-# at login:
+# launchd agent for you. It runs immediately, at login and weekly (Sunday 09:00 by default).
+# A relative --library path is saved as an absolute path.
 #
 #   rekordbox-db-helper optimize --profile targeted --if-needed --keep-backups N
 #
 # While rekordbox, rekordboxAgent or recordbox is running it skips without reading the
 # library, and while the rows are in place it changes nothing; the next run checks again.
-# Output goes to ~/Library/Logs/rekordbox-db-helper.log. run is a one-shot run now.
+# run starts the installed agent. With PATH or --dry-run it calls the helper directly.
+# Agent output goes to ~/Library/Logs/rekordbox-db-helper.log.
 # uninstall never removes library backups.
 set -eu
 
@@ -45,7 +46,14 @@ case "$cmd" in
         --keep-backups) keep=${2:-}; shift 2 ;;
         --weekday) weekday=${2:-}; shift 2 ;;
         --hour) hour=${2:-}; shift 2 ;;
-        --library) library=${2:-}; shift 2 ;;
+        --library)
+          case "${2:-}" in
+            --*|*[[:cntrl:]]*) die "--library needs a path" ;;
+            *[![:space:]]*) library=$2 ;;
+            *) die "--library needs a path" ;;
+          esac
+          case "$library" in /*) ;; *) library="$(pwd -P)/$library" ;; esac
+          shift 2 ;;
         *) die "unknown option $1" ;;
       esac
     done
@@ -105,11 +113,17 @@ EOF
     mv -f "$tmp" "$PLIST"
     launchctl bootstrap "$DOMAIN" "$PLIST"
     echo "Installed $LABEL from $INSTALL_DIR"
-    echo "It runs at login and weekly (weekday $weekday, $hour:00), keeping the newest $keep backups."
+    echo "It runs now, at login and weekly (weekday $weekday, $hour:00), keeping $keep backups."
     echo "Log: $LOG"
     ;;
   run)
-    launchctl kickstart -p "$DOMAIN/$LABEL" >/dev/null 2>&1 && { echo "Started; see $LOG"; exit 0; }
+    # A failed agent must never redirect a run to the default library.
+    if [ "$#" -eq 0 ]; then
+      launchctl kickstart -p "$DOMAIN/$LABEL" >/dev/null || die "could not start the installed agent. Supply a library path for a direct run."
+      echo "Started. See $LOG"
+      exit 0
+    fi
+    case "$1" in --dry-run) ;; ''|--*) die "give a library path or --dry-run" ;; esac
     exe=$(helper_in "$HERE")
     exec "$exe" optimize --profile targeted --if-needed "$@"
     ;;

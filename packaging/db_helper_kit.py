@@ -78,13 +78,14 @@ def start_here(platform: str) -> str:
             "Add --dry-run to check the change on a copy without replacing anything.",
             "",
             "Keep it applied: install the scheduled check. It skips without reading anything while",
-            "rekordbox runs, changes nothing while the rows are in place and keeps only the newest",
-            "backups.",
+            "rekordbox runs, changes nothing while the rows are in place and keeps the latest rollback",
+            "copy plus up to two earlier backups.",
         ]
         if platform == "windows":
             lines.append("    powershell -NoProfile -ExecutionPolicy Bypass -File .\\schedule-windows.ps1 -Install")
             lines.append("    (-Status shows it, -RunNow runs it once now, -Uninstall removes it)")
         else:
+            lines.append("The first check starts immediately when you install the macOS agent.")
             lines.append("    ./schedule-macos.sh install")
             lines.append("    (status shows it, run runs it once now, uninstall removes it)")
             lines += ["", "If macOS blocks the helper, run once:  xattr -d com.apple.quarantine rekordbox-db-helper"]

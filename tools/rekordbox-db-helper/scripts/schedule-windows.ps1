@@ -13,7 +13,8 @@ While rekordbox, rekordboxAgent or recordbox is running it skips without reading
 and while the rows are in place it changes nothing; the next run checks again. Each run is
 added to schedule.log in the install folder.
 
--Status shows the task, the library and the end of the log. -RunNow runs the check once.
+-Status shows the task, the library and the end of the log. -RunNow starts the installed
+task. -RunNow -Library PATH calls the helper directly and works without installation.
 -Uninstall removes the task and the installed copy. Library backups are never removed by
 -Uninstall.
 
@@ -25,7 +26,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Inst
 
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -RunNow
-One-shot run now, logged like a scheduled one; works before or without -Install.
+Start the installed task with its saved library path and backup count.
 
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File .\schedule-windows.ps1 -Status
@@ -54,6 +55,15 @@ $ErrorActionPreference = 'Stop'
 $TaskName = 'rekordbox statistics check'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\rekordbox-db-helper'
 $Log = Join-Path $InstallDir 'schedule.log'
+
+if ($PSBoundParameters.ContainsKey('Library')) {
+    if ([string]::IsNullOrWhiteSpace($Library) -or $Library -match '["\r\n]') {
+        throw 'Give a valid path to master.db with -Library.'
+    }
+    $provider = $drive = $null
+    $Library = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Library, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem' -or -not $Library) { throw 'Give a filesystem path to master.db.' }
+}
 
 function Get-Helper([string]$Folder) {
     $exe = Join-Path $Folder 'rekordbox-db-helper.exe'
@@ -84,6 +94,8 @@ function Invoke-Helper([string]$Exe, [string[]]$Arguments) {
 
 switch ($PSCmdlet.ParameterSetName) {
     'Install' {
+        # Every registered action names its target, so it cannot start itself recursively.
+        if (-not $Library) { $Library = Join-Path $env:APPDATA 'Pioneer\rekordbox\master.db' }
         $source = Get-Helper $PSScriptRoot
         New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
         if ((Resolve-Path -LiteralPath $PSScriptRoot).Path -ne (Resolve-Path -LiteralPath $InstallDir).Path) {
@@ -97,7 +109,7 @@ switch ($PSCmdlet.ParameterSetName) {
 
         $script = Join-Path $InstallDir 'schedule-windows.ps1'
         $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -RunNow -KeepBackups $KeepBackups"
-        if ($Library) { $arguments += " -Library `"$Library`"" }
+        $arguments += " -Library `"$Library`""
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments -WorkingDirectory $InstallDir
         $triggers = @(New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Day -At $At)
         if (-not $NoLogonRun) {
@@ -113,14 +125,20 @@ switch ($PSCmdlet.ParameterSetName) {
             -Principal $principal -Description 'Re-applies rekordbox-db-helper targeted statistics when they are missing.' -Force | Out-Null
         Write-Log "installed: weekly on $Day at $At$(if (-not $NoLogonRun) { ' and at logon' }), keeping $KeepBackups backups"
         Write-Host "Installed '$TaskName' in $InstallDir"
-        Write-Host "It runs weekly on $Day at $At$(if (-not $NoLogonRun) { ' and 2 minutes after logon' }), keeping the newest $KeepBackups backups."
+        Write-Host "It runs weekly on $Day at $At$(if (-not $NoLogonRun) { ' and 2 minutes after logon' }), keeping up to $KeepBackups backups."
         Write-Host "Check it with: powershell -ExecutionPolicy Bypass -File `"$script`" -Status"
     }
     'RunNow' {
+        if (-not $Library) {
+            if ($PSBoundParameters.ContainsKey('KeepBackups')) {
+                throw 'Give -Library when overriding -KeepBackups for a direct run.'
+            }
+            Start-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction Stop
+            Write-Host "Started '$TaskName'. See $Log"
+            return
+        }
         $exe = Get-Helper $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'rekordbox-db-helper.exe')) { $PSScriptRoot } else { $InstallDir })
-        $arguments = @('optimize')
-        if ($Library) { $arguments += $Library }
-        $arguments += @('--profile', 'targeted', '--if-needed', '--keep-backups', "$KeepBackups")
+        $arguments = @('optimize', $Library, '--profile', 'targeted', '--if-needed', '--keep-backups', "$KeepBackups")
         $result = Invoke-Helper $exe $arguments
         Write-Log (@("run: exit $($result.Code)") + ($result.Output | ForEach-Object { "  $_" }))
         $result.Output | ForEach-Object { Write-Host $_ }
