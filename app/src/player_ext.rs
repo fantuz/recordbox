@@ -850,7 +850,6 @@ impl App {
         let hp_master = if perf && hp_on && self.px.hp_master_cue { crate::mixer::cue_master_balance(hp_mix) * hp_level } else { 0.0 };
         crate::audio::HP_MASTER_GAIN.store(hp_master.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
-        crate::audio::LIMITER_ON.store(perf, std::sync::atomic::Ordering::Relaxed);
         // The sampler deck as the sync master: every deck is a follower of its tempo.
         crate::audio::MASTER_DECK.store(if smp_master { 255 } else { master }, std::sync::atomic::Ordering::Relaxed);
         let crossfader = self.px.crossfader;

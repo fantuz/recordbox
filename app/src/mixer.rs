@@ -272,6 +272,10 @@ pub struct Limiter {
     hold_len: u32,
 }
 
+impl Default for Limiter {
+    fn default() -> Self { Self::new() }
+}
+
 impl Limiter {
     pub const fn new() -> Limiter {
         Limiter { gain: 1.0, hold: 0, rate: 0, attack: 1.0, release: 1.0, hold_len: 0 }

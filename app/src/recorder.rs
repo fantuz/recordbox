@@ -94,6 +94,8 @@ struct AudioSide {
     was_recording: bool,
     gain: f32,
     rate: u32,
+    /// Turns overs down before the file's 16-bit conversion would clip them (#120).
+    limiter: crate::mixer::Limiter,
 }
 
 /// Three readers take the level meters: the panel, the standby trigger and Preferences.
@@ -189,7 +191,7 @@ impl Engine {
             rate: AtomicU32::new(REC_RATE),
             peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             // One second at up to 192 kHz.
-            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0 }),
+            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
         }
     }
 
@@ -250,6 +252,11 @@ impl Engine {
                 chunk[k * 2] = l;
                 chunk[k * 2 + 1] = r;
             }
+            // The tap is before the master limiter, and `to_i16` clamps: limit the recorder's
+            // own copy so an over is turned down instead of clipped in the file (#120). Below
+            // full scale this leaves every sample exactly as it was. The meter above still
+            // shows the over, so the DJ can lower the recording level.
+            a.limiter.process(&mut chunk[..n * 2], 2, rate, true);
             if recording {
                 if self.ring.push(&chunk[..n * 2]) {
                     self.frames.fetch_add(n as u64, Relaxed);
@@ -1751,6 +1758,43 @@ mod tests {
         assert_eq!(engine.ring.pop(&mut samples), samples.len());
         assert!(samples[..4 * 512].iter().all(|sample| *sample == 0.5));
         assert!(samples[4 * 512..].iter().all(|sample| *sample == 0.25));
+    }
+
+    #[test]
+    fn a_recording_turns_an_over_down_instead_of_clipping_it() {
+        // #120: the recorder taps the mix before the master limiter, and to_i16 clamps, so
+        // two loud decks used to be hard-clipped in the file. Below full scale the recording
+        // must stay exactly the mix (rekordbox's conversion); above it, it is limited.
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        engine.recording.store(true, SeqCst);
+        let sine = |amp: f32, i: usize| amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin();
+        let block = 256usize;
+        let blocks = rate as usize / 2 / block;
+        // Half a second at -6 dBFS: recorded unchanged.
+        for b in 0..blocks {
+            let mix: Vec<f32> = (0..block).flat_map(|k| { let v = sine(0.5, b * block + k); [v, v] }).collect();
+            engine.tap(&mix, 2, rate);
+        }
+        let mut quiet = vec![0.0f32; blocks * block * 2];
+        assert_eq!(engine.ring.pop(&mut quiet), quiet.len());
+        for (i, f) in quiet.chunks_exact(2).enumerate() {
+            assert_eq!(f[0], sine(0.5, i), "frame {i}: a mix below full scale was changed");
+        }
+        // Half a second at +6 dBFS: limited, still a sine.
+        for b in 0..blocks {
+            let mix: Vec<f32> = (0..block).flat_map(|k| { let v = sine(2.0, b * block + k); [v, v] }).collect();
+            engine.tap(&mix, 2, rate);
+        }
+        let mut loud = vec![0.0f32; blocks * block * 2];
+        assert_eq!(engine.ring.pop(&mut loud), loud.len());
+        let left: Vec<f32> = loud.chunks_exact(2).map(|f| f[0]).collect();
+        let peak = left.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak <= 1.0 + 1e-6, "the recording reached {peak}: it would be clipped by to_i16");
+        let settled = &left[rate as usize / 20..];
+        let rms = (settled.iter().map(|v| v * v).sum::<f32>() / settled.len() as f32).sqrt();
+        let crest = settled.iter().fold(0.0f32, |a, v| a.max(v.abs())) / rms;
+        assert!(crest > 1.35, "crest factor {crest:.3}: the over was squared off");
     }
 
     #[test]

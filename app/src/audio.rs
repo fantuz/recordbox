@@ -2798,6 +2798,11 @@ struct MasterGain {
     remaining: u32,
     rate: u32,
     phones: Option<crate::deck::Ramp>,
+    /// The master peak limiter, in the signal path in every mode (#120). It belongs to the
+    /// stream, so a reopened output starts with a fresh envelope.
+    master_limiter: crate::mixer::Limiter,
+    /// The headphone bus sums cued decks and the master: it can exceed full scale on its own.
+    phones_limiter: crate::mixer::Limiter,
 }
 
 impl MasterGain {
@@ -2833,6 +2838,14 @@ impl MasterGain {
             for sample in frame { *sample *= gain; }
         }
         self.current = Some(current);
+    }
+
+    /// The headphone bus's limiter, the same law as the master's (#120): a sum of loud cued
+    /// decks is turned down rather than squared off at the device.
+    fn limit_headphones(&mut self, cue: &mut [f32], channels: usize, rate: u32) {
+        if channels == 2 && !cue.is_empty() {
+            self.phones_limiter.process(cue, 2, rate, true);
+        }
     }
 
     fn add_headphone_master(&mut self, mix: &[f32], cue: &mut [f32], channels: usize, rate: u32, target: f32) {
@@ -3236,20 +3249,19 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
             m.store(p.to_bits(), Relaxed);
         }
     }
-    if let Some(mut lim) = MASTER_LIMITER.try_lock() {
-        lim.process(out, channels, rate, LIMITER_ON.load(Relaxed));
-    }
-    // Headphones: the master mix joins the cued decks.
+    // Every mode limits the master (#120). Below full scale the limiter leaves the mix
+    // untouched; an over is turned down instead of reaching the device knee, which would
+    // square it off.
+    master_gain.master_limiter.process(out, channels, rate, true);
+    // Headphones: the master mix joins the cued decks, and the sum has its own limiter.
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
     master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
+    master_gain.limit_headphones(cue, channels, rate);
 }
 
 /// Number of non-finite master-bus samples replaced before the recorder and limiter.
 pub(crate) static MASTER_NONFINITE_SAMPLES: AtomicU64 = AtomicU64::new(0);
 
-static MASTER_LIMITER: Mutex<crate::mixer::Limiter> = Mutex::new(crate::mixer::Limiter::new());
-/// The master peak limiter is in the signal path (the Performance mixer; off in Export).
-pub static LIMITER_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Highest pre-limiter master level since the meter last read it (L, R; f32 bits).
 pub static MASTER_PEAK: [std::sync::atomic::AtomicU32; 2] = [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
 
