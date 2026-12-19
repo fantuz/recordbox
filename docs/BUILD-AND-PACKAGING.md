@@ -313,9 +313,11 @@ serial suite, start **Build and package** with `windows_full_tests` or
 `macos_full_tests` enabled. Each selected target reuses its standard package job's
 test executable and saves the result in its own artifact such as
 `checks-windows-full-*` or `checks-macos-arm64-full-*`. The standard Intel package
-and Homebrew jobs use macOS 15. Enable `macos_intel_tahoe` on a manual **Build and package**
-run to launch that run's exact Intel ZIP on macOS 26 and check its bundle seal
-before and after startup. The separate `macos-intel-tahoe-check-*` artifact
+and Homebrew jobs use macOS 15. Every pull request that changes `VERSION` also
+launches that run's exact Intel ZIP on macOS 26 and checks its bundle seal before
+and after startup; enable `macos_intel_tahoe` on a manual **Build and package** run
+for the same check at other times. The push to `main` that publishes never waits
+for this runner. The separate `macos-intel-tahoe-check-*` artifact
 records the runner OS, architecture, screenshot and smoke report.
 
 The optional USB real-export oracle group is explicitly ignored and requires
