@@ -1,6 +1,8 @@
 //! Audio decoding (symphonia) and the preview player (cpal).
 
 pub(crate) mod aiff;
+#[cfg(any(windows, test))]
+pub(crate) mod exclusive;
 mod flac_tail;
 pub(crate) mod mixer_route;
 mod stem_fx;
@@ -846,6 +848,7 @@ pub struct Player {
     buffer_load: Arc<CallbackTiming>,
     output_diagnostics: OutputDiagnostics,
     requested_buffer_frames: Option<u32>,
+    output_path: OutputPath,
     idle_since: Option<std::time::Instant>,
     parked: bool,
     pub device_rate: u32,
@@ -861,6 +864,9 @@ struct CallbackTiming {
     peak: std::sync::atomic::AtomicU32,
     over_budget: std::sync::atomic::AtomicU64,
     driver_xruns: AtomicU64,
+    /// The driver's estimate of the time from a callback to the converter, in microseconds
+    /// (0: not reported): CPAL's playback timestamp minus its callback timestamp (#61).
+    latency_us: std::sync::atomic::AtomicU32,
     /// What this stream's callback last saw of each deck's transport.
     decks: DeckActivity,
 }
@@ -1068,8 +1074,11 @@ fn deck_running(index: usize, s: &PlayState) -> bool {
 }
 
 impl CallbackTiming {
-    fn record(&self, elapsed: std::time::Duration, frames: usize, rate: u32) {
+    fn record(&self, elapsed: std::time::Duration, frames: usize, rate: u32, latency: Option<std::time::Duration>) {
         use std::sync::atomic::Ordering::{Relaxed, Release};
+        if let Some(latency) = latency {
+            self.latency_us.store(u32::try_from(latency.as_micros()).unwrap_or(u32::MAX), Relaxed);
+        }
         let Ok(frames) = u32::try_from(frames) else { return };
         if frames == 0 { return; }
         let load = elapsed.as_secs_f64() * f64::from(rate) / f64::from(frames);
@@ -1095,6 +1104,11 @@ impl CallbackTiming {
     fn frame_bounds(&self) -> Option<(u32, u32)> {
         let bounds = self.frame_bounds.load(std::sync::atomic::Ordering::Relaxed);
         (bounds != 0).then_some(((bounds >> 32) as u32, bounds as u32))
+    }
+
+    fn latency(&self) -> Option<std::time::Duration> {
+        let us = self.latency_us.load(std::sync::atomic::Ordering::Relaxed);
+        (us != 0).then(|| std::time::Duration::from_micros(u64::from(us)))
     }
 }
 
@@ -1149,6 +1163,19 @@ pub(crate) struct OutputTiming {
     pub(crate) callback_frames: Option<u32>,
     pub(crate) callback_frame_bounds: Option<(u32, u32)>,
     pub(crate) load_pct: Option<f32>,
+    /// How the output reaches the device (#61).
+    pub(crate) path: OutputPath,
+    /// The driver's own estimate of output latency, from the callback timestamps.
+    pub(crate) latency: Option<std::time::Duration>,
+}
+
+/// How the open output reaches the device, for the Audio page and the log (#61).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct OutputPath {
+    /// The audio system: "WASAPI", "WASAPI exclusive", "ASIO", "CoreAudio", "ALSA"…
+    pub(crate) host: String,
+    /// Why exclusive mode was asked for but the output opened in shared mode.
+    pub(crate) exclusive_fallback: Option<String>,
 }
 
 /// Prefix of ASIO drivers' names in the output list and in saved preferences (#61).
@@ -1297,7 +1324,7 @@ impl Player {
         // needs to be stopped, so preference recovery may start silently.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(deferred));
-        let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, idle_since: None, parked: false, device_rate: 44100, error: None };
+        let mut player = Player { state, decks, lost, invalidated, stream: None, output_enabled, buffer_load: Default::default(), output_diagnostics: Default::default(), requested_buffer_frames: None, output_path: OutputPath::default(), idle_since: None, parked: false, device_rate: 44100, error: None };
         if !deferred {
             if let Err(e) = player.switch_device(device) {
                 player.error = Some(e.to_string());
@@ -1357,13 +1384,14 @@ impl Player {
         // Callbacks from the previous stream must not mark its replacement lost.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (s, rate, requested_buffer_frames) = Self::open_stream(
+        let (s, rate, requested_buffer_frames, path) = Self::open_stream(
             self.decks.clone(), device, Arc::clone(&lost), Arc::clone(&invalidated),
             Arc::clone(&buffer_load),
         )?;
         self.buffer_load = buffer_load;
         self.output_diagnostics = OutputDiagnostics::default();
         self.requested_buffer_frames = requested_buffer_frames;
+        self.output_path = path;
         self.lost = lost;
         self.invalidated = invalidated;
         self.stream = Some(s);
@@ -1559,14 +1587,46 @@ impl Player {
             callback_frames: sample.map(|(frames, _)| frames),
             callback_frame_bounds: sample.and_then(|_| self.buffer_load.frame_bounds()),
             load_pct: sample.map(|(_, load_pct)| load_pct),
+            path: self.output_path.clone(),
+            latency: sample.and_then(|_| self.buffer_load.latency()),
         })
     }
 
-    /// Start a resolved device. Recovery passes only the real selected route.
-    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>)> {
-        use cpal::traits::{DeviceTrait, StreamTrait};
+    /// Start a resolved device. Recovery passes only the real selected route. With exclusive
+    /// mode selected, a WASAPI output is first opened exclusively; if the endpoint refuses,
+    /// the same output opens in shared mode and the reason is kept for the Audio page (#61).
+    fn open_stream(state: [Arc<Mutex<PlayState>>; 4], dev: cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>) -> Result<(cpal::Stream, u32, Option<u32>, OutputPath)> {
+        use cpal::traits::DeviceTrait;
+        let host = dev.id().ok().map_or("unknown host", |id| id.host().name()).to_string();
+        #[allow(unused_mut)]
+        let mut fallback = None;
+        #[cfg(windows)]
+        if crate::prefs_ext::exclusive_requested() {
+            match exclusive::wasapi::device(&dev) {
+                Ok(Some(exclusive)) => {
+                    let exclusive = cpal::Device::from(cpal::platform::CustomDevice::from_device(exclusive));
+                    match Self::start_stream(state.clone(), &exclusive, lost.clone(), invalidated.clone(), buffer_load.clone(), "WASAPI exclusive") {
+                        Ok((stream, rate, requested)) => {
+                            return Ok((stream, rate, requested, OutputPath { host: "WASAPI exclusive".into(), exclusive_fallback: None }));
+                        }
+                        Err(error) => fallback = Some(error.to_string()),
+                    }
+                }
+                Ok(None) => fallback = Some(format!("exclusive mode applies to WASAPI outputs, not {host}")),
+                Err(error) => fallback = Some(output_failure(error).to_string()),
+            }
+            if let Some(reason) = &fallback {
+                crate::applog::try_info(format!("WASAPI exclusive mode unavailable, using shared mode: {reason}"));
+            }
+        }
+        let (stream, rate, requested) = Self::start_stream(state, &dev, lost, invalidated, buffer_load, &host)?;
+        Ok((stream, rate, requested, OutputPath { host, exclusive_fallback: fallback }))
+    }
+
+    fn start_stream(state: [Arc<Mutex<PlayState>>; 4], dev: &cpal::Device, lost: Arc<std::sync::atomic::AtomicBool>, invalidated: Arc<std::sync::atomic::AtomicBool>, buffer_load: Arc<CallbackTiming>, host: &str) -> Result<(cpal::Stream, u32, Option<u32>)> {
+        use cpal::traits::StreamTrait;
         // Sample rate, buffer size and output channel pair from Preferences > Audio.
-        let (cfg, config, route) = crate::prefs_ext::stream_config(&dev)?;
+        let (cfg, config, route) = crate::prefs_ext::stream_config(dev)?;
         let (first_ch, second) = route.pairs();
         let external = matches!(route, mixer_route::OutputRoute::External { .. });
         let requested_buffer_frames = match config.buffer_size {
@@ -1577,8 +1637,8 @@ impl Player {
         let channels = cfg.channels() as usize;
         let activity = Arc::clone(&buffer_load);
         let errors = Arc::clone(&buffer_load);
-        let record_time = move |start: std::time::Instant, samples: usize| {
-            buffer_load.record(start.elapsed(), samples / channels, rate);
+        let record_time = move |start: std::time::Instant, samples: usize, latency: Option<std::time::Duration>| {
+            buffer_load.record(start.elapsed(), samples / channels, rate, latency);
         };
         let stereo_samples = conversion_capacity(&config, cfg.buffer_size()) / channels.max(1) * 2;
         let mut pair = vec![0.0; if channels == 2 { 0 } else { stereo_samples }];
@@ -1616,13 +1676,15 @@ impl Player {
             }
             _ => eprintln!("audio error: {e}"),
         };
-        let stream = build_output_stream(&dev, &config, cfg.sample_format(), cfg.buffer_size(), fill, OutputFaults::master(), record_time, on_error)?;
+        let stream = build_output_stream(dev, &config, cfg.sample_format(), cfg.buffer_size(), fill, OutputFaults::master(), record_time, on_error)?;
         // CPAL 0.18 builds every stream paused, on every host.
         stream.play().map_err(output_failure)?;
+        let period = stream.buffer_size().ok().filter(|frames| *frames > 0)
+            .map_or_else(String::new, |frames| format!(" · period {frames} frames ({:.2} ms)", 1000.0 * f64::from(frames) / f64::from(rate.max(1))));
         crate::applog::try_info(format!(
-            "audio output opened: {} · {} · {rate} Hz · {channels} ch · route {route:?} · buffer {}",
-            device_label(&dev).unwrap_or_default(),
-            dev.id().ok().map_or("unknown host", |id| id.host().name()),
+            "audio output opened: {} · {host} · {rate} Hz · {channels} ch · {:?} · route {route:?} · buffer {}{period}",
+            device_label(dev).unwrap_or_default(),
+            cfg.sample_format(),
             requested_buffer_frames.map_or_else(|| "default".to_string(), |frames| format!("{frames} frames")),
         ));
         HP_ACTIVE.store(!external && second.is_some(), std::sync::atomic::Ordering::Relaxed);
@@ -1754,13 +1816,14 @@ impl<'a> OutputFaults<'a> {
     }
 }
 
+
 /// Build a stream from a floating-point mix using the selected device's actual sample format.
 pub(crate) fn build_output_stream(
     dev: &cpal::Device, config: &cpal::StreamConfig, format: cpal::SampleFormat,
     supported_buffer: &cpal::SupportedBufferSize,
     mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     faults: OutputFaults<'static>,
-    record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
+    record_time: impl Fn(std::time::Instant, usize, Option<std::time::Duration>) + Send + 'static,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
@@ -1768,14 +1831,16 @@ pub(crate) fn build_output_stream(
     let mut mmcss = MmcssRegistration::default();
     let scratch_samples = conversion_capacity(config, supported_buffer);
     Ok(match format {
-        cpal::SampleFormat::F32 => dev.build_output_stream(*config, move |data: &mut [f32], _| {
+        cpal::SampleFormat::F32 => {
+            dev.build_output_stream(*config, move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
             #[cfg(windows)]
             mmcss.register();
             let start = std::time::Instant::now();
             fill_guarded(&mut fill, data, faults);
             finish_float_output(data);
-            record_time(start, data.len());
-        }, on_error, None).map_err(output_failure)?,
+            record_time(start, data.len(), output_latency(info));
+            }, on_error, None).map_err(output_failure)?
+        }
         cpal::SampleFormat::I8 => converted_output::<i8>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
         cpal::SampleFormat::U8 => converted_output::<u8>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
         cpal::SampleFormat::I16 => converted_output::<i16>(dev, config, scratch_samples, fill, faults, record_time, on_error)?,
@@ -1794,22 +1859,29 @@ pub(crate) fn build_output_stream(
 fn converted_output<T: cpal::SizedSample + cpal::FromSample<f32>>(
     device: &cpal::Device, config: &cpal::StreamConfig, capacity: usize, mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     faults: OutputFaults<'static>,
-    record_time: impl Fn(std::time::Instant, usize) + Send + 'static,
+    record_time: impl Fn(std::time::Instant, usize, Option<std::time::Duration>) + Send + 'static,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
     let mut scratch = vec![0.0; capacity];
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
-    Ok(device.build_output_stream(*config, move |data: &mut [T], _| {
+    Ok(device.build_output_stream(*config, move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
         #[cfg(windows)]
         mmcss.register();
         let start = std::time::Instant::now();
         if !render_converted(data, &mut scratch, |samples| fill_guarded(&mut fill, samples, faults)) {
             OVERSIZED_OUTPUT_BUFFERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        record_time(start, data.len());
+        record_time(start, data.len(), output_latency(info));
     }, on_error, None).map_err(output_failure)?)
+}
+
+/// The driver's estimate of how long a callback's first sample takes to reach the converter.
+/// Arithmetic only: safe in the callback.
+fn output_latency(info: &cpal::OutputCallbackInfo) -> Option<std::time::Duration> {
+    let stamp = info.timestamp();
+    stamp.playback.checked_duration_since(stamp.callback).filter(|latency| !latency.is_zero())
 }
 
 // Keep working storage off the callback, even for a variable driver period.
@@ -3891,17 +3963,33 @@ mod deck_mix_tests {
         let t = CallbackTiming::default();
         assert_eq!(t.latest(), None);
         assert_eq!(t.frame_bounds(), None);
-        for ms in [4, 10, 12] { t.record(Duration::from_millis(ms), 480, 48_000); }
+        for ms in [4, 10, 12] { t.record(Duration::from_millis(ms), 480, 48_000, None); }
         assert_eq!(t.latest(), Some((480, 120.0)));
         assert_eq!(t.frame_bounds(), Some((480, 480)));
-        t.record(Duration::from_micros(1_250), 240, 48_000);
-        t.record(Duration::from_secs(2), 0, 48_000);
+        t.record(Duration::from_micros(1_250), 240, 48_000, None);
+        t.record(Duration::from_secs(2), 0, 48_000, None);
         assert_eq!(t.latest(), Some((240, 25.0)));
         assert_eq!(t.frame_bounds(), Some((240, 480)));
         assert_eq!(f32::from_bits(t.peak.load(Relaxed)), 120.0);
         assert_eq!(t.over_budget.load(Relaxed), 1);
-        t.record(Duration::from_millis(1), 960, 48_000);
+        t.record(Duration::from_millis(1), 960, 48_000, None);
         assert_eq!(t.frame_bounds(), Some((240, 960)));
+    }
+
+    #[test]
+    fn callback_meter_keeps_the_drivers_latest_latency_estimate() {
+        use std::time::Duration;
+        let t = CallbackTiming::default();
+        assert_eq!(t.latency(), None);
+        t.record(Duration::from_millis(1), 480, 48_000, Some(Duration::from_micros(12_500)));
+        assert_eq!(t.latency(), Some(Duration::from_micros(12_500)));
+        // A callback without an estimate keeps the last one; a newer estimate replaces it.
+        t.record(Duration::from_millis(1), 480, 48_000, None);
+        assert_eq!(t.latency(), Some(Duration::from_micros(12_500)));
+        t.record(Duration::from_millis(1), 480, 48_000, Some(Duration::from_micros(3_000)));
+        assert_eq!(t.latency(), Some(Duration::from_micros(3_000)));
+        let ((), heap_calls) = crate::rt_guard::forbid_alloc(|| t.record(Duration::from_millis(1), 480, 48_000, Some(Duration::from_millis(5))));
+        assert_eq!(heap_calls, 0);
     }
 
     #[test]

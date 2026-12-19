@@ -808,7 +808,14 @@ fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
     let observed = timing.callback_frame_bounds.and_then(|(min, max)| {
         (min != max).then(|| format!(" · Observed {min}–{max} frames since opening"))
     }).unwrap_or_default();
-    format!("Requested {requested} · {delivered}{observed}")
+    let latency = timing.latency.map_or_else(String::new, |latency| {
+        format!(" · Output latency {:.1} ms (driver estimate)", latency.as_secs_f64() * 1000.0)
+    });
+    let host = if timing.path.host.is_empty() { String::new() } else { format!("{} · ", timing.path.host) };
+    let fallback = timing.path.exclusive_fallback.as_ref().map_or_else(String::new, |reason| {
+        format!("\nExclusive mode unavailable, using shared mode: {reason}")
+    });
+    format!("{host}Requested {requested} · {delivered}{observed}{latency}{fallback}")
 }
 
 /// Audio devices and what the one in use offers. Both questions can block, so they are asked
@@ -1002,6 +1009,21 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         }
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, pending));
         resp.on_hover_text("64 to 2048 samples. A larger buffer avoids drop-outs; a smaller one reacts sooner. \"Reset to defaults\" goes back to the device's own setting.");
+        #[cfg(windows)]
+        {
+            let asio = app.prefs.audio_device.as_deref().is_some_and(|name| name.starts_with("ASIO: "));
+            let mut exclusive = app.prefs.audio_exclusive;
+            let toggled = ui.add_enabled_ui(!asio, |ui| toggle(ui, &mut exclusive, "Exclusive mode (WASAPI)")).inner;
+            if toggled && exclusive != app.prefs.audio_exclusive {
+                app.prefs.audio_exclusive = exclusive;
+                apply_audio(app);
+            }
+            note(ui, if asio {
+                "ASIO drivers are always exclusive."
+            } else {
+                "Opens the output without the Windows audio engine, at the buffer size above, for lower latency. Other applications cannot play through it meanwhile. If the output refuses, it opens in shared mode."
+            });
+        }
         #[cfg(windows)]
         {
             let timing = if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1906,6 +1928,8 @@ mod tests {
             callback_frames: Some(480),
             callback_frame_bounds: Some((240, 512)),
             load_pct: None,
+            path: Default::default(),
+            latency: None,
         }));
         assert_eq!(readout, "Requested 256 frames · Latest callback 480 frames at 48000 Hz (10.00 ms) · Observed 240–512 frames since opening");
         let restarting = output_buffer_readout(Some(OutputTiming {
@@ -1914,8 +1938,28 @@ mod tests {
             callback_frames: None,
             callback_frame_bounds: None,
             load_pct: None,
+            path: Default::default(),
+            latency: None,
         }));
         assert_eq!(restarting, "Requested device default · Waiting for first callback at 44100 Hz");
+    }
+
+    #[test]
+    fn output_readout_names_the_audio_path_latency_and_exclusive_fallback() {
+        use crate::audio::{OutputPath, OutputTiming};
+        let timing = |host: &str, fallback: Option<&str>| OutputTiming {
+            sample_rate_hz: 48_000,
+            requested_frames: Some(128),
+            callback_frames: Some(144),
+            callback_frame_bounds: Some((144, 144)),
+            load_pct: None,
+            path: OutputPath { host: host.into(), exclusive_fallback: fallback.map(Into::into) },
+            latency: Some(std::time::Duration::from_micros(6_250)),
+        };
+        assert_eq!(output_buffer_readout(Some(timing("WASAPI exclusive", None))),
+            "WASAPI exclusive · Requested 128 frames · Latest callback 144 frames at 48000 Hz (3.00 ms) · Output latency 6.2 ms (driver estimate)");
+        assert_eq!(output_buffer_readout(Some(timing("WASAPI", Some("The output is in use by another application.")))),
+            "WASAPI · Requested 128 frames · Latest callback 144 frames at 48000 Hz (3.00 ms) · Output latency 6.2 ms (driver estimate)\nExclusive mode unavailable, using shared mode: The output is in use by another application.");
     }
 
     #[test]
