@@ -62,6 +62,41 @@ class SignalTest(unittest.TestCase):
             self.assertEqual((rate, frames), (48000, 2))
             self.assertEqual(channels, [[0.5, 1.25], [-0.25, 0.0]])
 
+    def test_a_short_fmt_chunk_or_a_zero_block_align_is_a_clear_error_not_a_traceback(self):
+        import struct
+
+        def wav(fmt, data=b"\x00\x00\x00\x00"):
+            return (b"RIFF" + struct.pack("<I", 4 + 8 + len(fmt) + 8 + len(data)) + b"WAVE"
+                    + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+                    + b"data" + struct.pack("<I", len(data)) + data)
+
+        cases = {
+            "short fmt": wav(struct.pack("<HHI", 1, 2, 48000)),
+            "zero block align": wav(struct.pack("<HHIIHH", 1, 2, 48000, 0, 0, 16)),
+            "zero channels": wav(struct.pack("<HHIIHH", 1, 0, 48000, 0, 4, 16)),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, raw in cases.items():
+                path = Path(tmp, name.replace(" ", "-") + ".wav")
+                path.write_bytes(raw)
+                with self.assertRaises(ab.CaptureError, msg=name) as caught:
+                    ab.read_wav(path)
+                self.assertIn(path.name, str(caught.exception))
+            # Through the command line: an error line and exit 2.
+            signal, timeline = ab.make_signal(RATE)
+            Path(tmp, "timeline.json").write_text(json.dumps(timeline))
+            Path(tmp, "dry.wav").write_bytes(cases["zero block align"])
+            Path(tmp, "manifest.json").write_text(json.dumps({
+                "format": "recordbox-fx-ab-capture-v1", "app": "rekordbox", "sample_rate_hz": RATE,
+                "timeline": "timeline.json", "takes": [{"file": "dry.wav", "effect": None}]}))
+            import contextlib
+            import io
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(ab.main(["analyse", str(Path(tmp, "manifest.json"))]), 2)
+            self.assertIn("error:", err.getvalue())
+            self.assertIn("block", err.getvalue())
+
 
 class AnalyseTest(unittest.TestCase):
     @classmethod
@@ -157,6 +192,24 @@ class CompareTest(unittest.TestCase):
             self.assertIn("| dry |", text)
             self.assertIn("rekordbox", text)
             self.assertIn("dry", result["effects"])
+
+    def test_aligned_takes_are_kept_as_compact_double_arrays(self):
+        # A 60 s take at 48 kHz is 2.9 M samples: about 92 MB as a list of Python floats, 23 MB
+        # as array("d"). Every take of a session is kept until the comparison.
+        import array
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            signal, _ = ab.make_signal(RATE)
+            path, _ = self.write_session(Path(tmp, "rb"), "rekordbox",
+                                         [("dry", None, delayed(signal, 50, -1.0)),
+                                          ("echo", "ECHO", delayed(echo(signal, RATE), 50, -1.0))])
+            session = ab.analyse_session(path)
+            self.assertEqual(len(session["_aligned"]), 2)
+            for aligned in session["_aligned"].values():
+                self.assertIsInstance(aligned, array.array)
+                self.assertEqual(aligned.typecode, "d")
+                self.assertEqual(len(aligned), len(signal))
+                self.assertLess(sys.getsizeof(aligned), 8 * len(signal) + 1024)
 
     def test_a_manifest_without_a_dry_take_or_with_a_wrong_format_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

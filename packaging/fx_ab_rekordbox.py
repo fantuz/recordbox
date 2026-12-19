@@ -210,10 +210,15 @@ def read_wav(path):
         at += 8 + size + (size & 1)
     if fmt is None or data is None:
         raise CaptureError(f"{path}: missing fmt or data chunk")
+    if len(fmt) < 16:
+        raise CaptureError(f"{path}: the fmt chunk has {len(fmt)} bytes, a WAV needs at least 16")
     tag, count, rate, _, align, bits = struct.unpack("<HHIIHH", fmt[:16])
     if tag == 0xFFFE and len(fmt) >= 26:
         tag = struct.unpack("<H", fmt[24:26])[0]
     width = bits // 8
+    if count == 0 or align == 0 or width * count != align:
+        raise CaptureError(f"{path}: inconsistent block alignment ({count} channels, {bits} bits, "
+                           f"block align {align})")
     frames = len(data) // align
     data = data[:frames * align]
     if tag == 3 and bits == 32:
@@ -230,8 +235,6 @@ def read_wav(path):
         raise CaptureError(f"{path}: unsupported WAV format {tag}, {bits} bits")
     if sys.byteorder != "little":
         raise CaptureError("this script reads WAV on little-endian machines only")
-    if width * count != align:
-        raise CaptureError(f"{path}: inconsistent block alignment")
     return rate, [list(values[c::count]) for c in range(count)], frames
 
 
@@ -318,11 +321,11 @@ def align_take(samples, rate, timeline, signal, chain_gain_db=None):
                        / max(fit_amplitude(template[core], rate, MARKER_HZ), 1e-15))
     gain_db = measured_gain if chain_gain_db is None else chain_gain_db
     g = 10 ** (-gain_db / 20)
-    y = [0.0] * len(signal)
-    for i in range(len(signal)):
-        j = i + offset
-        if 0 <= j < len(samples):
-            y[i] = samples[j] * g
+    # array("d"): 8 bytes a sample, where a list of floats takes about 32. A session keeps
+    # every take's aligned copy for the null test (60 s at 48 kHz: 23 MB instead of 92 MB).
+    y = array("d", [0.0]) * len(signal)
+    for i in range(max(0, -offset), min(len(signal), len(samples) - offset)):
+        y[i] = samples[i + offset] * g
     full = 1.0 - 1.0 / 32768
     result = {
         "offset_frames": offset, "marker_s": round(found / rate, 6), "drift_frames": drift,

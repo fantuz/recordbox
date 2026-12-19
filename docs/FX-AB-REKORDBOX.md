@@ -34,7 +34,8 @@ python packaging/fx_ab_rekordbox.py signal --out ab --rate 96000
 ```
 
 Each run writes `ab/fx-ab-signal-v1-<rate>.wav` (stereo, 24-bit) and its timeline JSON with
-the file's SHA-256. The track is 60 s at 120 BPM:
+the file's SHA-256. Keep the takes under `ab/` as well: Git ignores every `ab/` folder, so
+rekordbox recordings can't be staged by accident. The track is 60 s at 120 BPM:
 
 | Time | Section | What it measures |
 |---|---|---|

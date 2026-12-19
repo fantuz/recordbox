@@ -7,3 +7,5 @@ smoke/
 reports/
 /release-input/
 /release/
+# rekordbox A/B captures (docs/FX-AB-REKORDBOX.md): never commit rekordbox audio
+ab/
