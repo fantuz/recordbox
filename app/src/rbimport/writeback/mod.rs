@@ -517,6 +517,8 @@ struct Owners {
     shared_analysis: HashSet<String>,
     /// Path keys of the original local files of active cloud entries.
     cloud_originals: HashSet<String>,
+    /// Whether the library records sync, and its last completed sync.
+    sync: preflight::SyncState,
 }
 impl Owners {
     fn read(c: &Connection) -> Result<Self> {
@@ -538,6 +540,10 @@ impl Owners {
             duplicate_paths: HashSet::new(),
             shared_analysis: HashSet::new(),
             cloud_originals: HashSet::new(),
+            // An unreadable sync state counts as recorded with no known sync time,
+            // which holds every track.
+            sync: preflight::SyncState::read(c, &super::audit::Evidence::read(c))
+                .unwrap_or(preflight::SyncState { recorded: true, last_sync: None }),
         };
         while let Some(r) = rows.next()? {
             let text = |i: usize| r.get::<_, Option<String>>(i);
@@ -596,6 +602,23 @@ fn checked_current(
         !owners.cloud_originals.contains(&path_key(&path)),
         preflight::text::TWIN
     );
+    if owners.sync.recorded {
+        let updated = r.get::<_, Option<String>>("updated_at").ok().flatten();
+        ensure!(!owners.sync.changed_since_sync(updated.as_deref()), preflight::text::CHANGED_SINCE_SYNC);
+        if matches!(desired, Edit::Cues(_)) {
+            let mut st = c.prepare_cached(
+                "SELECT updated_at FROM djmdCue WHERE ContentID=?1 AND rb_local_deleted=0
+                 UNION ALL SELECT updated_at FROM contentCue WHERE ContentID=?1 AND rb_local_deleted=0",
+            )?;
+            let stamps = st.query_map([&baseline.id], |r| r.get::<_, Option<String>>(0))?;
+            for stamp in stamps {
+                ensure!(
+                    !owners.sync.changed_since_sync(stamp.ok().flatten().as_deref()),
+                    preflight::text::CHANGED_SINCE_SYNC
+                );
+            }
+        }
+    }
     for name in ["rb_local_usn", "updated_at", "rb_local_synced", "ServiceID"] {
         ensure!(
             r.as_ref().column_index(name).is_ok(),

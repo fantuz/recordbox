@@ -1,10 +1,11 @@
 //! Existing desktop cues retain their native identity and decoder-specific seek data.
 //!
-//! New and moved cues follow rekordbox 7.3.0's own rows (#210): every seek field
+//! New and moved cues follow rekordbox 7's own rows (#210): every seek field
 //! comes from the time alone. `InFrame = floor(InMsec × 0.15)` (frames of
-//! 1/150 s), the same for `OutFrame` on loops, MPEG fields and `CueMicrosec` 0,
-//! empty seek-info strings. Rows that already carry decoder seek data keep it
-//! and are not retimed.
+//! 1/150 s), the same for `OutFrame` on loops, MPEG fields 0, and no decoder
+//! seek data. Rows that already carry decoder seek data keep it and are not
+//! retimed. New rows leave unassigned properties NULL, as rekordbox 7's deck
+//! cues do in the public rbox v7 demo.
 use crate::model::{Cue, CueKind};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, types::ValueRef, Connection, Row};
@@ -619,17 +620,15 @@ pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> 
         }
     }
     // A hot cue that stays on its pad at a new time is a retime of the same row.
-    // Memory cues have no pad, so only a single remaining pair is a retime.
-    let memory_orphans = orphans.iter().filter(|(c, _)| c.position.slot < 0).count();
-    let memory_targets = unmatched.keys().filter(|p| p.slot < 0).count();
+    // A memory cue has no pad to identify it, so a changed one is removed and a
+    // new one created: seek data or an active-loop flag on the old row then
+    // holds nothing.
     for (cue, mut edit) in orphans {
         let to = if cue.position.slot >= 0 {
             unmatched
                 .keys()
                 .copied()
                 .find(|p| p.slot == cue.position.slot)
-        } else if memory_orphans == 1 && memory_targets == 1 {
-            unmatched.keys().copied().find(|p| p.slot < 0)
         } else {
             None
         };
@@ -835,16 +834,15 @@ fn uuid_v4() -> String {
     )
 }
 
-/// A random 28-bit decimal ID of at least 100, the scheme pyrekordbox uses for
-/// new rows. It must be unused by any djmdCue row, tombstones included.
+/// A random decimal ID across the full 32-bit range, as rekordbox's own cue
+/// rows show them (the public v7 demo has IDs above 2^31). It must be unused by
+/// any djmdCue row, tombstones included, and at least 100.
 fn unused_cue_id(c: &Connection, taken: &mut HashSet<String>) -> Result<String> {
     let mut exists = c.prepare_cached("SELECT EXISTS(SELECT 1 FROM djmdCue WHERE ID=?)")?;
     for _ in 0..1000 {
-        let id = (rand::random::<u32>() >> 4).to_string();
-        if id.parse::<u32>()? < 100
-            || taken.contains(&id)
-            || exists.query_row([&id], |r| r.get::<_, bool>(0))?
-        {
+        let n = rand::random::<u32>();
+        let id = n.to_string();
+        if n < 100 || taken.contains(&id) || exists.query_row([&id], |r| r.get::<_, bool>(0))? {
             continue;
         }
         taken.insert(id.clone());
@@ -853,17 +851,37 @@ fn unused_cue_id(c: &Connection, taken: &mut HashSet<String>) -> Result<String> 
     bail!("Could not find an unused native cue ID")
 }
 
+/// The contentCue properties of a cue rekordbox 7 created in a deck, in its
+/// order (public rbox v7 demo). Comment, ActiveLoop and ColorTableIndex appear
+/// only when assigned.
+const SPARSE_MIRROR_KEYS: [&str; 19] = [
+    "ID", "ContentID", "ContentUUID", "InMsec", "InFrame", "InMpegFrame", "InMpegAbs", "OutMsec",
+    "OutFrame", "OutMpegFrame", "OutMpegAbs", "Kind", "Color", "ColorTableIndex", "ActiveLoop",
+    "Comment", "UUID", "created_at", "updated_at",
+];
+
+/// A new djmdCue row shaped like the ones rekordbox 7 creates in a deck (public
+/// rbox v7 demo): unassigned Comment, ActiveLoop, ColorTableIndex, BeatLoopSize,
+/// CueMicrosec, seek strings and rb_local_usn are NULL; a memory cue without a
+/// colour has Color -1; a hot cue keeps its colour in ColorTableIndex only.
 fn new_row(
     cue_id: &str,
     content: &str,
     owner: Option<&str>,
     p: &Position,
     label: &Label,
-    revision: i64,
     timestamp: &str,
 ) -> Result<Vec<(&'static str, rusqlite::types::Value)>> {
     use rusqlite::types::Value as V;
-    let (color, palette) = native_color(p.slot, label.color)?;
+    let (color, palette) = if p.slot < 0 {
+        ensure!(label.color <= 8, "Unknown memory cue color");
+        (if label.color == 0 { -1 } else { i64::from(label.color - 1) }, None)
+    } else {
+        ensure!((1..=64).contains(&label.color), "Unknown hot cue palette index");
+        // Recordbox shows an unassigned rekordbox pad in its import default.
+        let unassigned = label.color == crate::model::imported_hotcue_fallback(p.end.is_some());
+        (-1, (!unassigned).then_some(i64::from(label.color)))
+    };
     let mut row = vec![
         ("ID", V::Text(cue_id.into())),
         ("UUID", V::Text(uuid_v4())),
@@ -875,6 +893,7 @@ fn new_row(
     for (name, value) in timing_values(p) {
         row.push((name, V::Integer(value)));
     }
+    let null_or = |v: Option<V>| v.unwrap_or(V::Null);
     row.extend([
         ("InMpegFrame", V::Integer(0)),
         ("InMpegAbs", V::Integer(0)),
@@ -882,61 +901,81 @@ fn new_row(
         ("OutMpegAbs", V::Integer(0)),
         ("Kind", V::Integer(native_kind(p.slot))),
         ("Color", V::Integer(color)),
-        ("ColorTableIndex", V::Integer(palette)),
-        ("ActiveLoop", V::Integer(i64::from(label.active_loop))),
-        ("Comment", V::Text(label.comment.clone())),
-        ("BeatLoopSize", V::Integer(0)),
-        ("CueMicrosec", V::Integer(0)),
-        ("InPointSeekInfo", V::Text(String::new())),
-        ("OutPointSeekInfo", V::Text(String::new())),
+        ("ColorTableIndex", null_or(palette.map(V::Integer))),
+        ("ActiveLoop", null_or(label.active_loop.then_some(V::Integer(1)))),
+        ("Comment", null_or((!label.comment.is_empty()).then(|| V::Text(label.comment.clone())))),
+        ("BeatLoopSize", V::Null),
+        ("CueMicrosec", V::Null),
+        ("InPointSeekInfo", V::Null),
+        ("OutPointSeekInfo", V::Null),
         ("rb_data_status", V::Integer(0)),
         ("rb_local_data_status", V::Integer(0)),
         ("rb_local_deleted", V::Integer(0)),
         ("rb_local_synced", V::Integer(0)),
-        ("rb_local_usn", V::Integer(revision)),
+        ("rb_local_usn", V::Null),
         ("created_at", V::Text(timestamp.into())),
         ("updated_at", V::Text(timestamp.into())),
     ]);
     Ok(row)
 }
 
-/// The contentCue entry for a new row. With an existing entry as template it
-/// carries the same properties, plus any assigned property rekordbox omits when
-/// unset. Without one it carries every column written.
+/// The contentCue entry for a new row, as JSON text with rekordbox's key order.
+/// With the track's existing entries as a template it carries their
+/// properties; without one, the sparse set rekordbox writes for a deck cue.
+/// Either way an assigned Comment, ActiveLoop or ColorTableIndex is included
+/// and NULL values are left out, as rekordbox omits unassigned properties.
 fn mirror_entry(
     row: &[(&'static str, rusqlite::types::Value)],
     template: Option<&Map<String, Value>>,
     timestamp: &str,
-) -> Result<Map<String, Value>> {
+) -> Result<String> {
     use rusqlite::types::Value as V;
     let iso = template.and_then(|t| t.get("updated_at")).is_none_or(|v| {
         v.as_str()
             .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())
     });
-    let mut entry = Map::new();
-    for (name, value) in row {
-        let assigned = match value {
-            V::Text(s) => !s.is_empty(),
-            V::Integer(n) => *n != 0,
-            _ => false,
-        };
-        let optional = matches!(*name, "Comment" | "ActiveLoop" | "ColorTableIndex");
-        if template.is_some_and(|t| !t.contains_key(*name) && !(optional && assigned)) {
-            continue;
-        }
-        let json = match value {
-            V::Text(_) if iso && matches!(*name, "created_at" | "updated_at") => {
+    let value = |name: &str| row.iter().find(|(n, _)| *n == name).map(|(_, v)| v);
+    let mut keys: Vec<&str> = SPARSE_MIRROR_KEYS.to_vec();
+    if let Some(template) = template {
+        let mut extra: Vec<&str> = row
+            .iter()
+            .map(|(n, _)| *n)
+            .filter(|n| template.contains_key(*n) && !keys.contains(n))
+            .collect();
+        keys.retain(|n| template.contains_key(*n) || matches!(*n, "Comment" | "ActiveLoop" | "ColorTableIndex"));
+        keys.append(&mut extra);
+    }
+    let mut parts = Vec::new();
+    for name in keys {
+        let json: Value = match value(name) {
+            None | Some(V::Null) => continue,
+            Some(V::Text(_)) if iso && matches!(name, "created_at" | "updated_at") => {
                 chrono::DateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S%.f %:z")?
                     .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
                     .into()
             }
-            V::Text(s) => s.as_str().into(),
-            V::Integer(n) => (*n).into(),
-            _ => Value::Null,
+            Some(V::Text(s)) => s.as_str().into(),
+            Some(V::Integer(n)) => (*n).into(),
+            Some(_) => continue,
         };
-        entry.insert((*name).into(), json);
+        parts.push(format!("{}:{}", serde_json::to_string(name)?, serde_json::to_string(&json)?));
     }
-    Ok(entry)
+    Ok(format!("{{{}}}", parts.join(",")))
+}
+
+/// `CueUpdated` advances from the track's current value and keeps its storage
+/// class; rekordbox 7 stores it as text ('3', '9' in the public demo) or NULL.
+fn next_cue_revision(current: rusqlite::types::Value) -> Result<rusqlite::types::Value> {
+    use rusqlite::types::Value as V;
+    Ok(match current {
+        V::Null => V::Text("1".into()),
+        V::Integer(n) => V::Integer(n.checked_add(1).context("CueUpdated overflow")?),
+        V::Text(s) => {
+            let n: i64 = s.trim().parse().context("Unrecognized native CueUpdated value")?;
+            V::Text(n.checked_add(1).context("CueUpdated overflow")?.to_string())
+        }
+        _ => bail!("Unrecognized native CueUpdated value"),
+    })
 }
 
 fn next(usn: &mut i64) -> Result<i64> {
@@ -997,6 +1036,13 @@ pub(crate) fn apply(
                     .collect::<Vec<_>>()
                     .join(",")
             );
+            // A loop's beat length no longer describes the moved cue; rekordbox
+            // leaves it unset on cues it creates.
+            let sql = if columns.contains("BeatLoopSize") {
+                sql.replacen(" WHERE ", ",BeatLoopSize=NULL WHERE ", 1)
+            } else {
+                sql
+            };
             let mut bound: Vec<&dyn rusqlite::ToSql> =
                 set.iter().map(|(_, v)| v as &dyn rusqlite::ToSql).collect();
             bound.push(&id);
@@ -1041,6 +1087,11 @@ pub(crate) fn apply(
                     fields.insert((*name).into(), (*value).into());
                 }
             }
+            if timing.is_some() && original.get("BeatLoopSize").is_some() {
+                // A JSON merge patch with null removes the property; rekordbox
+                // omits unset properties from the mirror.
+                fields.insert("BeatLoopSize".into(), Value::Null);
+            }
             if original.get("rb_local_usn").is_some() {
                 fields.insert("rb_local_usn".into(), revision.into());
             }
@@ -1083,17 +1134,10 @@ pub(crate) fn apply(
         None
     };
     for (position, label) in &patch.creates {
-        let revision = next(usn)?;
+        // rekordbox leaves rb_local_usn NULL on cue rows it creates; the mirror
+        // and the track carry this write's change numbers.
         let cue_id = unused_cue_id(c, &mut taken)?;
-        let row = new_row(
-            &cue_id,
-            id,
-            owner.as_deref(),
-            position,
-            label,
-            revision,
-            timestamp,
-        )?;
+        let row = new_row(&cue_id, id, owner.as_deref(), position, label, timestamp)?;
         let row: Vec<_> = row
             .into_iter()
             .filter(|(name, _)| columns.contains(*name))
@@ -1126,7 +1170,7 @@ pub(crate) fn apply(
         let entry = mirror_entry(&row, template, timestamp)?;
         encoded = c.query_row(
             "SELECT json_insert(?1, '$[#]', json(?2))",
-            params![encoded, serde_json::to_string(&entry)?],
+            params![encoded, entry],
             |r| r.get(0),
         )?;
     }
@@ -1135,8 +1179,13 @@ pub(crate) fn apply(
         WHERE ID=? AND ContentID=? AND rb_local_deleted=0",
         params![encoded, i64::try_from(count)?, next(usn)?, timestamp, mirror.id, id])?;
     ensure!(n == 1, "Native cue mirror disappeared");
-    let n = c.execute("UPDATE djmdContent SET CueUpdated=1, rb_local_usn=?, updated_at=?, rb_local_synced=0 WHERE ID=? AND rb_local_deleted=0",
-        params![next(usn)?, timestamp, id])?;
+    let cue_revision = next_cue_revision(c.query_row(
+        "SELECT CueUpdated FROM djmdContent WHERE ID=? AND rb_local_deleted=0",
+        [id],
+        |r| r.get(0),
+    )?)?;
+    let n = c.execute("UPDATE djmdContent SET CueUpdated=?, rb_local_usn=?, updated_at=?, rb_local_synced=0 WHERE ID=? AND rb_local_deleted=0",
+        params![cue_revision, next(usn)?, timestamp, id])?;
     ensure!(n == 1, "Cue owner disappeared");
     ensure!(
         read(c, id)?.view == patch.desired,
@@ -1269,8 +1318,7 @@ mod tests {
     }
 
     #[test]
-    fn pads_retime_in_place_new_cues_are_inserted_and_memory_cues_pair_only_one_to_one(
-    ) -> Result<()> {
+    fn pads_retime_in_place_and_changed_memory_cues_are_replaced() -> Result<()> {
         let c = fixture()?;
         c.execute("UPDATE djmdCue SET InPointSeekInfo=''", [])?;
         let base = read(&c, "song")?;
@@ -1293,9 +1341,9 @@ mod tests {
         let target = finish(entries)?;
         let patch = plan(&base, &target)?;
         assert!(patch.changes_timing());
-        assert_eq!(patch.edits.iter().filter(|e| e.retime.is_some()).count(), 2);
-        assert!(patch.edits.iter().all(|e| !e.remove));
-        assert_eq!(patch.creates.len(), 1);
+        assert_eq!(patch.edits.iter().filter(|e| e.retime.is_some()).count(), 1);
+        assert!(patch.edits.iter().any(|e| e.remove && e.id == "mem"), "a memory cue has no pad to keep");
+        assert_eq!(patch.creates.len(), 2);
         c.execute_batch("BEGIN IMMEDIATE")?;
         let mut usn = 5;
         apply(
@@ -1306,16 +1354,13 @@ mod tests {
             &mut usn,
             "2026-12-19 10:00:00.000 +00:00",
         )?;
-        assert_eq!(usn, 10, "two retimes, one insert, the mirror and the track");
+        assert_eq!(usn, 9, "the retime, the removal, the mirror and the track; new rows keep rb_local_usn NULL");
         let after = read(&c, "song")?;
         assert_eq!(after.view(), target);
         let ids: Vec<String> = after.cues.iter().map(|cue| cue.id.clone()).collect();
-        assert!(
-            ids.contains(&"pad".to_owned()) && ids.contains(&"mem".to_owned()),
-            "retimes keep identities"
-        );
+        assert!(ids.contains(&"pad".to_owned()) && !ids.contains(&"mem".to_owned()), "the pad keeps its row");
         let created: (i64, i64, String, i64) = c.query_row(
-            "SELECT Kind,InMsec,Comment,ColorTableIndex FROM djmdCue WHERE ID NOT IN ('pad','mem')",
+            "SELECT Kind,InMsec,Comment,ColorTableIndex FROM djmdCue WHERE ID NOT IN ('pad','mem') AND Kind=7",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
@@ -1332,6 +1377,11 @@ mod tests {
             "vendor properties are not copied to new entries"
         );
         assert_eq!(mirror.entries[1]["InMsec"], 8100);
+        let (usn_new, cue_updated): (Option<i64>, i64) = c.query_row(
+            "SELECT (SELECT rb_local_usn FROM djmdCue WHERE Kind=7), CueUpdated FROM djmdContent", [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!((usn_new, cue_updated), (None, 1), "CueUpdated advances from 0");
         c.execute_batch("ROLLBACK")?;
 
         // Two memory targets for one moved memory cue cannot be paired.
@@ -1353,6 +1403,43 @@ mod tests {
         assert!(patch.edits.iter().any(|e| e.remove && e.id == "mem"));
         assert_eq!(patch.creates.len(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn new_rows_and_sparse_mirror_entries_follow_rekordboxs_deck_cues() -> Result<()> {
+        use rusqlite::types::Value as V;
+        let stamp = "2026-12-19 10:00:00.000 +00:00";
+        let point = Position { slot: 1, start: 32025, end: None };
+        let plain = Label { comment: String::new(), color: imported_hotcue_default(), active_loop: false };
+        let row = new_row("3493244151", "73030455", Some("owner"), &point, &plain, stamp)?;
+        let get = |row: &[(&str, V)], name: &str| row.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+        for null in ["ColorTableIndex", "ActiveLoop", "Comment", "BeatLoopSize", "CueMicrosec",
+                     "InPointSeekInfo", "OutPointSeekInfo", "rb_local_usn"] {
+            assert_eq!(get(&row, null), Some(V::Null), "{null}");
+        }
+        assert_eq!((get(&row, "Kind"), get(&row, "Color"), get(&row, "InFrame")),
+            (Some(V::Integer(2)), Some(V::Integer(-1)), Some(V::Integer(4803))));
+        // No template: the key set and order of rekordbox's own deck cue in the v7 demo.
+        let entry = mirror_entry(&row, None, stamp)?;
+        assert!(entry.starts_with(r#"{"ID":"3493244151","ContentID":"73030455","ContentUUID":"owner","InMsec":32025,"InFrame":4803,"InMpegFrame":0,"InMpegAbs":0,"OutMsec":-1,"OutFrame":0,"OutMpegFrame":0,"OutMpegAbs":0,"Kind":2,"Color":-1,"UUID":""#), "{entry}");
+        assert!(entry.ends_with(r#","created_at":"2026-12-19T10:00:00.000+00:00","updated_at":"2026-12-19T10:00:00.000+00:00"}"#), "{entry}");
+        // A memory cue without a colour has Color -1; assigned properties appear.
+        let memory = Position { slot: -1, start: 3000, end: Some(4500) };
+        let named = Label { comment: "Drop".into(), color: 0, active_loop: true };
+        let row = new_row("1", "2", None, &memory, &named, stamp)?;
+        assert_eq!((get(&row, "Color"), get(&row, "ActiveLoop")), (Some(V::Integer(-1)), Some(V::Integer(1))));
+        let entry: serde_json::Value = serde_json::from_str(&mirror_entry(&row, None, stamp)?)?;
+        assert_eq!((entry["Comment"].as_str(), entry["ActiveLoop"].as_i64(), entry.get("ColorTableIndex")), (Some("Drop"), Some(1), None));
+        // CueUpdated advances from its current value and keeps its storage class.
+        assert_eq!(next_cue_revision(V::Text("9".into()))?, V::Text("10".into()));
+        assert_eq!(next_cue_revision(V::Null)?, V::Text("1".into()));
+        assert_eq!(next_cue_revision(V::Integer(3))?, V::Integer(4));
+        assert!(next_cue_revision(V::Text("x".into())).is_err());
+        Ok(())
+    }
+
+    fn imported_hotcue_default() -> u8 {
+        crate::model::imported_hotcue_fallback(false)
     }
 
     #[test]
@@ -1761,6 +1848,61 @@ mod tests {
             .rows
             .iter()
             .all(|r| r.reason.is_some()));
+        Ok(())
+    }
+
+    /// A cue created by the writer next to the hot cues rekordbox 7 itself created
+    /// in the public rbox v7 demo: the same NULLs and storage classes per column,
+    /// the same mirror properties, and CueUpdated advanced as text.
+    #[test]
+    #[ignore = "set RECORDBOX_TEST_RBOX to the public dylanljones/rbox checkout"]
+    fn published_v7_new_cue_rows_match_rekordboxs_own_rows() -> Result<()> {
+        let checkout = std::path::PathBuf::from(
+            std::env::var_os("RECORDBOX_TEST_RBOX").context("rbox fixture checkout missing")?,
+        );
+        let root = tempfile::tempdir()?;
+        let master = root.path().join("master.db");
+        std::fs::copy(checkout.join(".testdata/RBv7/demo/rekordbox/master.db"), &master)?;
+        let c = Connection::open(&master)?;
+        c.pragma_update(None, "key", crate::rbimport::MASTER_DB_KEY)?;
+        let (content, existing): (String, String) = c.query_row(
+            "SELECT ContentID, ID FROM djmdCue WHERE Kind=2 AND rb_local_deleted=0 LIMIT 1", [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let cue_updated: String = c.query_row("SELECT CueUpdated FROM djmdContent WHERE ID=?", [&content], |r| r.get(0))?;
+        let baseline = read(&c, &content)?;
+        let mut desired = baseline.view().0;
+        desired.push((
+            Position { slot: 4, start: 96_025, end: None },
+            Label { comment: String::new(), color: crate::model::imported_hotcue_fallback(false), active_loop: false },
+        ));
+        let patch = plan(&baseline, &finish(desired)?)?;
+        assert_eq!(patch.creates.len(), 1);
+        c.execute_batch("BEGIN IMMEDIATE")?;
+        apply(&c, &content, &baseline, &patch, &mut 5000, "2026-12-19 10:00:00.000 +00:00")?;
+        let columns: Vec<String> = c.prepare("SELECT name FROM pragma_table_info('djmdCue')")?
+            .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let classes = |id: &str| -> Result<Vec<(String, String)>> {
+            let sql = format!("SELECT {} FROM djmdCue WHERE ID=?",
+                columns.iter().map(|n| format!("typeof({n})")).collect::<Vec<_>>().join(","));
+            Ok(c.query_row(&sql, [id], |r| (0..columns.len()).map(|i| r.get::<_, String>(i)).collect::<rusqlite::Result<Vec<_>>>())?
+                .into_iter().zip(columns.iter().cloned()).map(|(t, n)| (n, t)).collect())
+        };
+        let new_id: String = c.query_row(
+            "SELECT ID FROM djmdCue WHERE ContentID=? AND Kind=6 AND rb_local_deleted=0", [&content], |r| r.get(0))?;
+        assert_eq!(classes(&new_id)?, classes(&existing)?);
+        let mirror = read(&c, &content)?.mirror.context("mirror")?;
+        let keys = |id: &str| -> Vec<String> {
+            let entry = mirror.entries.iter().find(|e| e["ID"].as_str() == Some(id)).unwrap();
+            let mut keys: Vec<String> = entry.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&new_id), keys(&existing));
+        let advanced: (String, String) = c.query_row(
+            "SELECT typeof(CueUpdated), CueUpdated FROM djmdContent WHERE ID=?", [&content], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        assert_eq!(advanced, ("text".into(), (cue_updated.parse::<i64>()? + 1).to_string()));
+        c.execute_batch("ROLLBACK")?;
         Ok(())
     }
 

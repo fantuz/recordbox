@@ -92,11 +92,14 @@ Before anything is written, Recordbox reads what `master.db` records about other
 | Finding | What happens |
 | --- | --- |
 | Rows whose `usn` is above `lastUpdateCount` (tombstones included): changes that have not reached Cloud Library Sync | **Held.** Open AlphaTheta Rekordbox on this computer, let sync finish, quit it and its agent, then compare again. |
-| `lastSyncTime` is recorded but `lastUpdateCount` cannot be read | **Held.** |
+| The library records sync (`lastSyncTime`, `lastUpdateCount`, any row with a `usn`, or any cloud entry) but `lastUpdateCount` cannot be read | **Held.** |
+| A selected track, or its cue rows, changed after `lastSyncTime`: a local change not yet uploaded, an earlier Recordbox write-back included | **Held for that track** until rekordbox has synced again. A timestamp that cannot be compared counts as changed. |
 | A row's `rb_local_usn` is above `localUpdateCount` | **Held.** A new change could reuse a change number. |
-| More than one device in `djmdDevice`, any recorded sync, or selected entries owned by another device or created in another database | **Confirm first.** Tick *AlphaTheta Rekordbox is closed, or Cloud Library Sync is paused, on every other computer that uses this library*. Apply stays unavailable until you do. If the library shows a new finding when the write starts, the write stops and asks you to compare again. |
+| More than one device in `djmdDevice`, any recorded sync, selected entries owned by another device or created in another database, or track owners that cannot be compared because the library's own identity (`djmdProperty`) cannot be read | **Confirm first.** Tick *AlphaTheta Rekordbox is closed, or Cloud Library Sync is paused, on every other computer that uses this library*. Apply stays unavailable until you do. When the write starts, the findings for the selected tracks must all have been in the review: a new device, newly recorded sync or another track owned elsewhere stops the write and asks you to compare again. |
 | A local entry whose path is also a cloud entry’s original path (a cloud twin) | **Held for that track.** A deck on the computer with the file opens the local entry, other computers open the cloud entry, and XML imports update the older one ([#211](https://github.com/fantuz/recordbox/issues/211)). Cloud entries themselves are never written. |
 | Nothing of the above | Ready. Quit rekordbox and its agent on this computer as usual. |
+
+`rb_local_synced` is not used: in both public test catalogs (a synced rekordbox 6 library and a never-synced rekordbox 7 library) every row has `rb_local_synced = 0`, including rows received from the cloud.
 
 Recordbox cannot see other computers. A computer set up as a clone of this one shares its `DBID` and `DeviceID` and has no device row of its own, so it is not listed. Pause Cloud Library Sync on every computer you know of while you test write-back.
 
@@ -124,9 +127,10 @@ On 64,047 cue rows of a real rekordbox 7.3.0 library, and on 536 cues that rekor
 
 - `InMsec` is the cue time to the nearest millisecond. rekordbox stores whole milliseconds; a time placed with quantize in Recordbox moves by at most 0.5 ms.
 - `InFrame = floor(InMsec × 0.15)`, frames of 1/150 s. Loops get `OutMsec` and `OutFrame` the same way; other cues get `OutMsec = -1` and `OutFrame = 0`.
-- The MPEG fields and `CueMicrosec` are 0, and the seek-info strings are empty.
-- A moved hot cue keeps its pad, row and identity. A moved memory cue keeps its row when it is the only memory cue that changed; otherwise the old one is removed and a new one created.
-- A new row gets a random 28-bit ID and a new UUID. Its `contentCue` entry follows the properties of the track's existing entries. `CueUpdated`, the change counters and `localUpdateCount` advance as for other cue edits.
+- The MPEG fields are 0. `CueMicrosec` and the seek-info strings are NULL, as in rekordbox 7's own deck cues in the public v7 demo. The library measured in #210 showed 0 and empty strings there; both mean "no decoder seek data".
+- A moved hot cue keeps its pad, row and identity; its `BeatLoopSize` is cleared, as rekordbox leaves it unset on cues it creates. A changed memory cue has no pad to identify it, so the old one is removed and a new one created.
+- New rows look like the deck cues rekordbox 7 created in the public rbox v7 demo. They get a random 32-bit ID and a new UUID. Unassigned `Comment`, `ActiveLoop`, `ColorTableIndex`, `BeatLoopSize`, `CueMicrosec`, seek strings and the row's `rb_local_usn` stay NULL, and a memory cue without a colour has `Color = -1`.
+- The `contentCue` entry follows the properties of the track's existing entries. For a track whose list is empty, it gets the sparse set rekordbox writes for a deck cue. `CueUpdated` advances from the track's current value (`'9'` becomes `'10'`), and the mirror, the track and `localUpdateCount` take this write's change numbers.
 
 The write holds a timing change, with its reason in the review, when:
 
