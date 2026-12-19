@@ -700,3 +700,86 @@ fn a_caught_panic_allocates_only_while_unwinding_and_only_until_the_take_out() {
         "the taken-out source still costs heap calls: {after:?}"
     );
 }
+
+#[test]
+fn a_new_link_after_a_cancelled_fault_never_inherits_the_old_silent_mask() {
+    // Second review of #258: after the cancel the held mask was returned as 0 but kept. When
+    // the DJ started a new link and Mix Point Link kept panicking, the old mask came back: the
+    // deck from the cancelled link dropped out of Master and REC again.
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    let decks = vec![
+        deck(0, sine(440.0, 0.2), 0.0),
+        deck(1, sine(660.0, 0.2), 0.0),
+        deck(2, sine(880.0, 0.2), 0.0),
+    ];
+    let all = vec![
+        deck(0, sine(440.0, 0.2), 0.0),
+        deck(1, sine(660.0, 0.2), 0.0),
+        deck(2, sine(880.0, 0.2), 0.0),
+    ];
+    let (mut streams, mut reference) = (StreamDecks::new(), StreamDecks::new());
+    let (mut gain, mut gain_all) = (MasterGain::default(), MasterGain::default());
+    let (mut out, mut want) = (vec![0.0f32; FRAMES * 2], vec![0.0f32; FRAMES * 2]);
+    // Every buffer: the mix under test and, in lockstep, all three decks audible.
+    let mut render = |out: &mut Vec<f32>, want: &mut Vec<f32>| {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_cue(
+                &decks,
+                out,
+                &mut [],
+                2,
+                RATE,
+                &mut streams,
+                None,
+                &mut gain,
+                None,
+            );
+        }));
+        assert!(rendered.is_ok());
+        render_cue(
+            &all,
+            want,
+            &mut [],
+            2,
+            RATE,
+            &mut reference,
+            None,
+            &mut gain_all,
+            None,
+        );
+        out.iter()
+            .zip(want.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    };
+    // Link 1: deck 2 is SILENT. Then Mix Point Link faults and is taken out.
+    TEST_MPL_MASK.store(0x100 | 0b010, SeqCst);
+    for _ in 0..8 {
+        render(&mut out, &mut want);
+    }
+    TEST_PANIC_SOURCES.store(1 << SOURCE_MPL, SeqCst);
+    for _ in 0..SOURCE_PANIC_LIMIT as usize + 2 {
+        render(&mut out, &mut want);
+    }
+    assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << SOURCE_MPL);
+    // The interface cancels link 1: deck 2 plays on Master again.
+    MPL_CANCELLED_AFTER_FAULT.store(true, SeqCst);
+    for _ in 0..8 {
+        render(&mut out, &mut want);
+    }
+    // The DJ starts link 2 (deck 3 SILENT); the interface brings Mix Point Link back in the
+    // order the app uses: the fault bit first, then the cancelled flag. The bug persists, so
+    // link 2 never gets a good buffer.
+    TEST_MPL_MASK.store(0x100 | 0b100, SeqCst);
+    SOURCE_FAULTS.fetch_and(!(1 << SOURCE_MPL), SeqCst);
+    MPL_CANCELLED_AFTER_FAULT.store(false, SeqCst);
+    for buffer in 0..SOURCE_PANIC_LIMIT as usize + 8 {
+        let difference = render(&mut out, &mut want);
+        // Deck 2 must keep playing: nothing may bring back link 1's SILENT mask.
+        assert!(
+            difference < 1e-6,
+            "buffer {buffer}: link 1's mask returned (off by {difference})"
+        );
+    }
+}

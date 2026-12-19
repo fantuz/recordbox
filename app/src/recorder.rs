@@ -1802,9 +1802,49 @@ mod tests {
     }
 
     #[test]
+    fn the_pre_roll_joins_the_take_without_a_gain_step() {
+        // Second review of #258: a fresh limiter per recording made a step where the pre-roll
+        // (limited at the old gain after an over) joins the take (+4.1 dB, about 1.4 ms of
+        // clipping while the mix is still over).
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        engine.set_preroll(true);
+        let x = |i: usize| {
+            let amp = if i < rate as usize * 3 / 2 { 0.5 } else { 2.0 };
+            amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin()
+        };
+        let block = 256usize;
+        let standby = rate as usize * 2; // the last half second of it is over full scale
+        let mut i = 0;
+        while i < standby + rate as usize / 10 {
+            if i == standby {
+                engine.recording.store(true, SeqCst);
+            }
+            let mix: Vec<f32> = (i..i + block).flat_map(|k| [x(k), x(k)]).collect();
+            engine.tap(&mix, 2, rate);
+            i += block;
+        }
+        let pre = (rate as u64 * PREROLL_MS / 1000) as usize;
+        let mut file = vec![0.0f32; (pre + rate as usize / 10) * 2];
+        assert_eq!(engine.ring.pop(&mut file), file.len());
+        assert!(file.iter().all(|v| v.abs() <= 1.0));
+        // The gain the limiter applied, frame by frame, where the input is far from zero.
+        let gain: Vec<(usize, f32)> = (0..file.len() / 2)
+            .map(|f| (f, standby - pre + f))
+            .filter(|&(_, k)| x(k).abs() > 0.5)
+            .map(|(f, k)| (f, file[f * 2] / x(k)))
+            .collect();
+        let around: Vec<f32> = gain.iter().filter(|(f, _)| f.abs_diff(pre) < rate as usize / 200).map(|(_, g)| *g).collect();
+        let (lo, hi) = around.iter().fold((f32::MAX, 0.0f32), |(lo, hi), g| (lo.min(*g), hi.max(*g)));
+        assert!(!around.is_empty());
+        assert!(20.0 * (hi / lo).log10() < 0.5, "the gain jumps {:.1} dB where the pre-roll joins the take", 20.0 * (hi / lo).log10());
+    }
+
+    #[test]
     fn each_recording_starts_with_a_fresh_limiter() {
         // Review of #258: the recorder's limiter state carried over from one recording to
-        // the next, so a quiet take could start turned down after a loud one.
+        // the next, so a quiet take could start turned down after a loud one. It is one
+        // continuous limiter, so after a quiet standby a new take starts at unity.
         let rate = 48_000u32;
         let engine = Engine::new();
         let tone = |amp: f32, frames: usize| -> Vec<f32> {
@@ -1815,8 +1855,11 @@ mod tests {
         engine.recording.store(false, SeqCst);
         let mut drain = vec![0.0f32; 9600];
         engine.ring.pop(&mut drain);
-        // One standby callback between the takes, as the output stream keeps tapping.
-        engine.tap(&[0.0f32; 512], 2, rate);
+        // A second of standby between the takes, as the output stream keeps tapping: the
+        // limiter has held and released by then (50 ms, then a 600 ms time constant).
+        for _ in 0..(rate as usize / 256) {
+            engine.tap(&tone(0.5, 256), 2, rate);
+        }
         // The very next recording, at once: its first block is the mix, untouched.
         engine.recording.store(true, SeqCst);
         let quiet = tone(0.5, 256);
