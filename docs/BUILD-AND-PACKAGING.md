@@ -244,8 +244,19 @@ archives, checksums and commit log for the exact repository and tag, so readers
 can find them near the top of the published description. Historical notes still
 use the renderer's previous fallback when recovering an older release.
 
+From 0.11.4 each release also carries `rekordbox-db-helper-VERSION-PLATFORM-ARCH.zip`
+for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The package job for that
+target builds it with `packaging/db_helper_kit.py`, runs the helper from the extracted ZIP
+and adds it beside the Recordbox archive. Before staging, `prepare_release.py` checks each
+ZIP's checksum, single `rekordbox-db-helper` folder, file list and modes, that its guide,
+queries, licence and scheduling script match the tagged source, and the executable's
+format and architecture. The verifier compares every standalone file's name, SHA-256 and
+permissions with the copy in the corresponding standard archive under
+`extras/rekordbox-db-helper` (inside `Recordbox.app/Contents/Resources` on macOS).
+Windows on Arm and CUDA 12 variants omit this folder.
+
 `packaging/publish_release.py` creates a draft GitHub Release, uploads the
-platform archives, `COMMIT-LOG.txt` and `SHA256SUMS`, and verifies the uploads
+platform archives, the helper ZIPs, `COMMIT-LOG.txt` and `SHA256SUMS`, and verifies the uploads
 before publishing. If the release is already public, a rerun uses read-only
 requests to compare the tag, release notes and every asset's size and SHA-256
 with the prepared bundle. A mismatch fails the job. Publication jobs run one

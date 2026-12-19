@@ -22,6 +22,7 @@ import zipfile
 if __name__ == "__main__" and sys.flags.safe_path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import db_helper_kit
 import directml_runtime
 import winml_runtime
 
@@ -384,15 +385,18 @@ def bundle_mp3_sources(source_root: Path, destination: Path, commit: str) -> Non
 
 
 POSIX_EXECUTABLES = {
-    "macos": {MACOS_ENTRYPOINT, "Contents/Resources/extras/prolink/prolink"},
-    "linux": {"recordbox", "bin/recordbox", "extras/prolink/prolink"},
+    "macos": {MACOS_ENTRYPOINT, "Contents/Resources/extras/prolink/prolink",
+              "Contents/Resources/extras/rekordbox-db-helper/rekordbox-db-helper",
+              "Contents/Resources/extras/rekordbox-db-helper/schedule-macos.sh"},
+    "linux": {"recordbox", "bin/recordbox", "extras/prolink/prolink",
+              "extras/rekordbox-db-helper/rekordbox-db-helper"},
 }
 
 
 def distribution_mode(path: Path, platform: str, bundle: Path | None = None) -> int:
     """Use the same permissions for the manifest and the archive entry."""
     if path.is_dir(): return 0o755
-    if platform == "windows": return 0o755 if path.name.lower() in {"recordbox.exe", "prolink.exe", "prolink-offline.exe"} else 0o644
+    if platform == "windows": return 0o755 if path.name.lower() in {"recordbox.exe", "prolink.exe", "prolink-offline.exe", "rekordbox-db-helper.exe"} else 0o644
     if sys.platform == "win32" and bundle is not None:
         # Windows chmod cannot store the staged POSIX execute bits. Match full
         # member paths so similarly named resources remain non-executable.
@@ -507,7 +511,8 @@ def copy_prolink_companion(source: Path, target: Path, *, wired_windows=False) -
 def build_archive(binary: Path, source_root: Path, output: Path, platform: str, architecture: str, source_commit: str,
                   runtime_files: list[Path] | None = None, runtime_dirs: list[Path] | None = None,
                   runtime_notices: list[Path] | None = None, cuda12=False, directml=None, vulkan=False,
-                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False, winml=None, prolink_companion: Path | None = None) -> dict:
+                  *, macos_ad_hoc_sign=False, macos_minimum: str | None = None, asio=False, winml=None, prolink_companion: Path | None = None,
+                  db_helper: Path | None = None) -> dict:
     if platform not in {"macos", "windows", "linux"} or architecture not in {"arm64", "x86_64"}:
         raise PackageError("Unsupported platform or architecture")
     if prolink_companion is not None:
@@ -571,6 +576,17 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
         dynamic = {name.lower(): winml / name for name in winml_runtime.LIBRARIES}
         candidates.update(dynamic)
     info, bundled, system, abi = runtime_closure(binary, platform, architecture, candidates, cuda12, dynamic)
+    helper_libraries = {}
+    if db_helper is not None:
+        if db_helper.is_symlink() or not db_helper.is_file():
+            raise PackageError("The rekordbox-db-helper executable must be a regular file")
+        # The helper sits in its own folder, so it carries the DLLs it needs instead of
+        # relying on Recordbox's; on macOS and Linux it uses system libraries only.
+        helper_info, helper_libraries, _, _ = runtime_closure(db_helper, platform, architecture, candidates)
+        if platform == "macos" and not same_version(helper_info.minimum_macos, macos_minimum or info.minimum_macos):
+            raise PackageError("The rekordbox-db-helper deployment target does not match Recordbox")
+        if platform == "macos" and not macos_ad_hoc_sign:
+            raise PackageError("The macOS rekordbox-db-helper requires ad-hoc signing")
     if macos_minimum is not None and not same_version(info.minimum_macos, macos_minimum):
         # The deployment target the build pinned. A higher one would make the app refuse to
         # open on macOS versions the release still claims to support.
@@ -626,6 +642,16 @@ def build_archive(binary: Path, source_root: Path, output: Path, platform: str, 
                 for name in ("prolink.exe", "prolink-offline.exe"):
                     if inspect_binary(companion / name, platform).architecture != architecture:
                         raise PackageError(f"The {name} companion has the wrong Windows architecture")
+        if db_helper is not None:
+            helper_dir = resources / "extras" / db_helper_kit.KIT_DIR
+            try:
+                db_helper_kit.assemble(helper_dir, db_helper, helper_libraries, source_root, platform)
+            except ValueError as error:
+                raise PackageError(str(error)) from error
+            if platform == "macos":
+                helper_exe = helper_dir / db_helper_kit.executable_name(platform)
+                run_tool("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(helper_exe))
+                run_tool("/usr/bin/codesign", "--verify", "--strict", str(helper_exe))
         for name, path in sorted(bundled.items()):
             write_file(bundle / ("lib" if platform == "linux" else "") / name, path.read_bytes(), 0o644)
         write_file(resources / "LICENSE.txt", (source_root / "LICENSE").read_bytes())
@@ -732,10 +758,11 @@ def main() -> None:
     parser.add_argument("--runtime-library", action="append", default=[], type=Path); parser.add_argument("--runtime-dir", action="append", default=[], type=Path)
     parser.add_argument("--runtime-notice", action="append", default=[], type=Path, help="License/notice accompanying a bundled runtime or embedded asset")
     parser.add_argument("--prolink-companion", type=Path, help="Standalone prolink directory, with GPL and corresponding source")
+    parser.add_argument("--db-helper", type=Path, help="Built rekordbox-db-helper executable, packaged under extras/rekordbox-db-helper")
     args = parser.parse_args()
     packaging = (args.binary, args.output, args.platform, args.arch, args.source_commit)
     if args.tag is not None and not args.check_version: parser.error("--tag requires --check-version")
-    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio or args.prolink_companion):
+    if args.check_version and (any(value is not None for value in packaging) or args.runtime_library or args.runtime_dir or args.runtime_notice or args.cuda12 or args.directml_runtime or args.winml_runtime or args.vulkan or args.macos_ad_hoc_sign or args.macos_minimum or args.asio or args.prolink_companion or args.db_helper):
         parser.error("--check-version cannot be combined with packaging arguments")
     if not args.check_version and any(value is None for value in packaging):
         parser.error("packaging requires --binary, --output, --platform, --arch and --source-commit")
@@ -746,7 +773,7 @@ def main() -> None:
                 raise PackageError(f"Release tag must be v{version}, received {args.tag!r}")
             print(json.dumps({"status": "passed", "version": version, "tag": args.tag}))
             return
-        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime, prolink_companion=args.prolink_companion)
+        result = build_archive(args.binary.resolve(), args.source_root.resolve(), args.output.resolve(), args.platform, args.arch, args.source_commit, args.runtime_library, args.runtime_dir, args.runtime_notice, args.cuda12, args.directml_runtime, args.vulkan, macos_ad_hoc_sign=args.macos_ad_hoc_sign, macos_minimum=args.macos_minimum, asio=args.asio, winml=args.winml_runtime, prolink_companion=args.prolink_companion, db_helper=args.db_helper)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")
     print(json.dumps(result, indent=2))

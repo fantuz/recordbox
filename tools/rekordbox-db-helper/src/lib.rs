@@ -418,6 +418,9 @@ impl Checks {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
+    /// Experimental statistics for the five indexes in [`TARGETED_INDEXES`] only, then
+    /// compaction. Every other index keeps SQLite's default estimates.
+    Targeted,
     /// Experimental statistics for flag indexes only, then compaction.
     Flags,
     /// Experimental statistics for every index (`sqlite_stat1` only), then compaction.
@@ -430,12 +433,103 @@ pub enum Profile {
 impl Profile {
     pub fn parse(s: &str) -> Option<Profile> {
         match s {
+            "targeted" => Some(Profile::Targeted),
             "flags" => Some(Profile::Flags),
             "full" => Some(Profile::Full),
             "vacuum" => Some(Profile::VacuumOnly),
             _ => None,
         }
     }
+}
+
+/// The indexes that `--profile targeted` describes. Without statistics, SQLite 3.33 (the
+/// version rekordboxAgent 3.3.0 bundles) joins `contentCue` to `djmdContent` through the
+/// `rb_local_deleted` flag index instead of `UUID`, which walks every active track for every
+/// cue. These rows tell the planner that the flags match about 100 rows per value and
+/// that `UUID` is unique.
+pub const TARGETED_INDEXES: [&str; 5] = [
+    "content_cue_rb_local_deleted",
+    "content_file_rb_local_deleted",
+    "content_file_rb_local_deleted_rb_in_progress_rb_local_file_status_rb_process_type_rb_priority",
+    "djmd_content__u_u_i_d",
+    "djmd_content_rb_local_deleted",
+];
+
+/// The targeted indexes this library lacks. `--profile targeted` refuses unless it is empty.
+pub fn missing_targeted_indexes(c: &Connection) -> Result<Vec<&'static str>> {
+    let mut missing = vec![];
+    for idx in TARGETED_INDEXES {
+        let n: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [idx],
+            |r| r.get(0),
+        )?;
+        if n == 0 {
+            missing.push(idx);
+        }
+    }
+    Ok(missing)
+}
+
+/// Whether the library already holds exactly what `--profile targeted` writes: one
+/// `sqlite_stat1` row for each of the five indexes in the tuned shape, no other rows and no
+/// `sqlite_stat4`. Anything else (no statistics, full `ANALYZE` output, older experiments)
+/// counts as not in place.
+pub fn targeted_statistics_in_place(c: &Connection) -> Result<bool> {
+    let exists = |name: &str| -> Result<bool> {
+        let n: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    };
+    if !exists("sqlite_stat1")? || exists("sqlite_stat4")? {
+        return Ok(false);
+    }
+    let rows: Vec<(Option<String>, String)> = c
+        .prepare("SELECT idx, stat FROM sqlite_stat1")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    if rows.len() != TARGETED_INDEXES.len() {
+        return Ok(false);
+    }
+    let mut seen = [false; 5];
+    for (idx, stat) in rows {
+        let Some(pos) = idx
+            .as_deref()
+            .and_then(|i| TARGETED_INDEXES.iter().position(|t| *t == i))
+        else {
+            return Ok(false);
+        };
+        let Ok(nums) = stat
+            .split_whitespace()
+            .map(str::parse::<i64>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+        else {
+            return Ok(false);
+        };
+        let Some(&n) = nums.first() else {
+            return Ok(false);
+        };
+        let cap = |k: i64| n.min(k);
+        let expected = match pos {
+            0 | 1 | 4 => vec![n, cap(100)],
+            2 => vec![n, cap(100), cap(100), cap(100), cap(100), cap(50)],
+            // The UUID row keeps whatever ANALYZE measured; only its shape is fixed.
+            _ => {
+                if nums.len() != 2 {
+                    return Ok(false);
+                }
+                nums.clone()
+            }
+        };
+        if seen[pos] || nums != expected {
+            return Ok(false);
+        }
+        seen[pos] = true;
+    }
+    Ok(true)
 }
 
 fn checkpoint(c: &Connection) -> Result<()> {
@@ -448,10 +542,47 @@ fn checkpoint(c: &Connection) -> Result<()> {
 
 /// Applies `profile` to a working copy opened read-write.
 pub fn apply_profile(c: &Connection, profile: Profile) -> Result<()> {
+    if profile == Profile::Targeted {
+        let missing = missing_targeted_indexes(c)?;
+        if !missing.is_empty() {
+            return fail(format!(
+                "this library lacks {}; the targeted profile was measured on rekordbox 7.3.0's schema. Nothing was changed",
+                missing.join(", ")
+            ));
+        }
+    }
     if profile != Profile::VacuumOnly {
         // stat4 is left out on purpose: rekordbox's own SQLite build may ignore it, and
         // the measurements behind this tool were taken with stat1 alone.
         c.execute_batch("ANALYZE; DROP TABLE IF EXISTS sqlite_stat4;")?;
+        if profile == Profile::Targeted {
+            let list = TARGETED_INDEXES
+                .iter()
+                .map(|i| format!("'{i}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            c.execute_batch(&format!(
+                "DELETE FROM sqlite_stat1 WHERE idx IS NULL OR idx NOT IN ({list});"
+            ))?;
+            // ANALYZE says each flag value matches half the table. That is true, but it
+            // also turns plans that walk a flag index (GROUP BY UUID, whole-table joins)
+            // into slower full-index scans. Recording about 100 rows per flag value keeps
+            // the flags just less attractive than an unanalyzed index (SQLite assumes 10),
+            // which is all the agent's queries need, and leaves those other plans alone.
+            c.execute_batch(&format!(
+                "UPDATE sqlite_stat1 SET stat = CAST(stat AS INTEGER) || ' ' || min(100, CAST(stat AS INTEGER)) \
+                 WHERE idx IN ('{}', '{}', '{}'); \
+                 UPDATE sqlite_stat1 SET stat = CAST(stat AS INTEGER) || ' ' || min(100, CAST(stat AS INTEGER)) || ' ' || \
+                 min(100, CAST(stat AS INTEGER)) || ' ' || min(100, CAST(stat AS INTEGER)) || ' ' || \
+                 min(100, CAST(stat AS INTEGER)) || ' ' || min(50, CAST(stat AS INTEGER)) WHERE idx = '{}';",
+                TARGETED_INDEXES[0], TARGETED_INDEXES[1], TARGETED_INDEXES[4], TARGETED_INDEXES[2]
+            ))?;
+            // ANALYZE emits no index rows for empty tables. Never replace the library
+            // with a result that the next scheduled check would immediately rewrite.
+            if !targeted_statistics_in_place(c)? {
+                return fail("could not produce all five targeted statistics. A target table may be empty. Nothing was changed");
+            }
+        }
         if profile == Profile::Flags {
             c.execute_batch(
                 "WITH p AS (SELECT rowid r, CAST(stat AS INTEGER) n, \
@@ -561,6 +692,76 @@ pub fn unused_name(dir: &Path, base: &str) -> PathBuf {
     p
 }
 
+// Keep a disposable copy's backups separate from those of master.db in the same folder.
+fn optimize_backup_prefix(live: &Path) -> Result<String> {
+    let name = live
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("expected a UTF-8 database filename")?;
+    Ok(format!("{name}.before-optimize-"))
+}
+
+/// Sort matching backup names by UTC stamp and numeric suffix.
+fn optimize_backup_key(name: &str, prefix: &str) -> Option<(String, u32)> {
+    let rest = name.strip_prefix(prefix)?;
+    let (stamp, n) = match rest.get(15..) {
+        Some("") => (rest, 1),
+        Some(tail) => {
+            let suffix = tail.strip_prefix('-')?;
+            let n = suffix.parse::<u32>().ok()?;
+            if n < 2 || n.to_string() != suffix {
+                return None;
+            }
+            (&rest[..15], n)
+        }
+        None => return None,
+    };
+    let b = stamp.as_bytes();
+    let shape = b.len() == 15
+        && b[8] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 8 || c.is_ascii_digit());
+    shape.then(|| (stamp.to_string(), n))
+}
+
+/// Keep this operation's rollback copy even if the clock went backwards, plus the
+/// newest `keep - 1` matching backups of this database. Return the deleted paths.
+pub fn prune_optimize_backups(live: &Path, fresh: &Path, keep: usize) -> Result<Vec<PathBuf>> {
+    if keep == 0 {
+        return fail("keep at least one backup");
+    }
+    let dir = live.parent().ok_or("master.db has no parent folder")?;
+    let prefix = optimize_backup_prefix(live)?;
+    let mut found_fresh = false;
+    let mut backups = vec![];
+    for entry in fs::read_dir(dir.join("."))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(key) = name.to_str().and_then(|s| optimize_backup_key(s, &prefix)) {
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if fresh.parent() == Some(dir) && fresh.file_name() == Some(name.as_os_str()) {
+                found_fresh = true;
+            } else {
+                backups.push((key, entry.path()));
+            }
+        }
+    }
+    if !found_fresh {
+        return fail("could not confirm the new backup. No backups were removed");
+    }
+    backups.sort();
+    let excess = backups.len().saturating_sub(keep - 1);
+    let mut removed = vec![];
+    for (_, path) in backups.into_iter().take(excess) {
+        fs::remove_file(&path)?;
+        removed.push(path);
+    }
+    Ok(removed)
+}
+
 /// A UTC timestamp `YYYYMMDD-HHMMSS` for backup names.
 pub fn stamp() -> String {
     let secs = SystemTime::now()
@@ -668,7 +869,10 @@ pub fn optimize(live: &Path, opts: &Options) -> Result<OptimizeReport> {
     }
 
     guard(live, opts)?;
-    let backup = unused_name(dir, &format!("master.db.before-optimize-{}", stamp()));
+    let backup = unused_name(
+        dir,
+        &format!("{}{}", optimize_backup_prefix(live)?, stamp()),
+    );
     let mut staged_backup = tempfile::NamedTempFile::new_in(dir)?;
     io::copy(&mut fs::File::open(live)?, &mut staged_backup)?;
     staged_backup.as_file().sync_all()?;

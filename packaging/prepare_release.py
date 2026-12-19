@@ -18,6 +18,7 @@ import zipfile
 
 import build_archive
 from build_archive import GITHUB_RELEASE_BODY_LIMIT, PackageError, sha256
+import db_helper_kit
 from check_advisories import load_json
 from smoke_app import extract_archive, png_dimensions
 
@@ -107,6 +108,33 @@ def verify_machine(path, platform, architecture):
             require(kind in {2, 3} and machine == 62 and version == 1 and ehsize == 64
                     and phsize == 56 and count > 0 and offset >= 64 and offset + count * phsize <= size,
                     "Wrong ELF architecture/type or truncated program headers")
+
+
+def verify_db_helper(archive, destination, source, platform, architecture):
+    """Check a standalone rekordbox-db-helper ZIP as data: layout, modes, sources, machine."""
+    root = db_helper_kit.KIT_DIR
+    modes = preflight_archive(archive, root)
+    extract_archive(archive, destination)
+    folder = destination / root
+    exe = db_helper_kit.executable_name(platform)
+    sources = db_helper_kit.kit_files(source, platform)
+    files = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
+    libraries = files - set(sources) - {exe}
+    require({exe, *sources} <= files and all("/" not in name for name in files)
+            and all(platform == "windows" and re.fullmatch(r"[A-Za-z0-9_.+-]+\.dll", name, re.I) for name in libraries),
+            "Missing or unexpected rekordbox-db-helper files")
+    for name in files:
+        require(modes[f"{root}/{name}".casefold()] == db_helper_kit.mode_of(name, platform), f"Wrong mode for helper file {name}")
+    for name, (path, _) in sources.items():
+        if path is None:
+            require((folder / name).read_text(encoding="utf-8") == db_helper_kit.start_here(platform), f"Wrong helper {name}")
+        else:
+            require(sha256(folder / name) in source_hashes(path, platform), f"Helper {name} does not match the source")
+    verify_machine(folder / exe, platform, architecture)
+    for name in libraries:
+        with (folder / name).open("rb") as library:
+            require(library.read(2) == b"MZ", f"Helper library {name} is not a PE file")
+    return {name: (sha256(folder / name), modes[f"{root}/{name}".casefold()]) for name in files}
 
 
 def source_hashes(path, platform):
@@ -325,6 +353,16 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
         elif variant == "asio":
             label = f"{label}, ASIO outputs (GPLv3)"
         rows.append(f"| {label} | {link(name)} |")
+    helpers = list(db_helper_kit.release_assets(version))
+    if helpers:
+        helper_labels = {("macos", "arm64"): "macOS Apple Silicon", ("macos", "x86_64"): "macOS Intel",
+                         ("windows", "x86_64"): "Windows x64", ("linux", "x86_64"): "Linux x64 (for library copies)"}
+        rows.extend(["", "**rekordbox-db-helper.** A standalone tool for AlphaTheta rekordbox's own `master.db`: it checks the library,",
+                     "reports missing files and can apply the measured `targeted` statistics, by hand or on a schedule.",
+                     "The same folder is inside the standard macOS, Windows x64 and Linux x64 archives under `extras/rekordbox-db-helper`.",
+                     f"[Helper guide]({base}/blob/{quote(tag, safe='')}/docs/REKORDBOX-DB-HELPER.md)", "",
+                     "| Platform | rekordbox-db-helper |", "| --- | --- |"])
+        rows.extend(f"| {helper_labels[platform, architecture]} | {link(name)} |" for platform, architecture, name in helpers)
     rows.extend(["", f"Download {link('SHA256SUMS')} to verify the release archives and {link('COMMIT-LOG.txt')}",
                  "for the complete source history. See the",
                  f"[build and packaging guide]({base}/blob/{quote(tag, safe='')}/docs/BUILD-AND-PACKAGING.md) for runtime requirements",
@@ -358,7 +396,8 @@ def validate_release_notes_template(notes, repository, tag):
     require(not re.search(r"(?mi)^[ ]{0,3}#{1,6}[ \t]+downloads(?:[ \t]+#*)?[ \t]*$", notes),
             "Remove the hand-written Downloads heading; the publisher adds it")
     body = render_release_downloads(notes, repository, tag)
-    expected = [name for *_, name in build_archive.release_archives(tag[1:])] + ["SHA256SUMS", "COMMIT-LOG.txt"]
+    expected = ([name for *_, name in build_archive.release_archives(tag[1:])]
+                + [name for *_, name in db_helper_kit.release_assets(tag[1:])] + ["SHA256SUMS", "COMMIT-LOG.txt"])
     base = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}"
     generated = body.split(DOWNLOADS_START, 1)[1].split(DOWNLOADS_END, 1)[0]
     require(generated.count("\n## Downloads\n") == 1
@@ -374,12 +413,14 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     require(not output.exists() and not output.is_symlink(), "Release output already exists")
     require(input_root.is_dir() and not input_root.is_symlink() and {p.name for p in input_root.iterdir()} == {"packages", "smoke"}, "Unexpected release input layout")
     archives = list(build_archive.release_archives(version))
-    expected = {name + suffix for _, _, _, name in archives for suffix in ("", ".sha256")}
+    helpers = list(db_helper_kit.release_assets(version))
+    expected = {name + suffix for name in [a[-1] for a in archives] + [h[-1] for h in helpers] for suffix in ("", ".sha256")}
     packages = input_root / "packages"; smoke = input_root / "smoke"
     require(packages.is_dir() and not packages.is_symlink() and {p.name for p in packages.iterdir()} == expected
             and all(p.is_file() and not p.is_symlink() for p in packages.iterdir()), "Missing, duplicate or unexpected package files")
     require(smoke.is_dir() and not smoke.is_symlink() and {p.name for p in smoke.iterdir()} == {f"smoke-{p}-{a}-{commit}" for p, a in TARGETS}, "Missing/mixed native smoke artifacts")
     verified = {}; macos_signatures = set(); macos_cdhashes = {}
+    standard_manifests = {}
     with tempfile.TemporaryDirectory(prefix="recordbox-release-verify-") as temporary:
         for platform, arch, variant, name in archives:
             archive = packages / name; checksum = sha256(archive)
@@ -389,6 +430,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
                                       require_macos_ad_hoc_signature=require_macos_ad_hoc_signature)
             # Windows on Arm has no screenshot smoke: its own job checks that the extracted ZIP starts.
             if not variant and (platform, arch) in TARGETS:
+                standard_manifests[platform, arch] = manifest
                 executable = unpacked / "Recordbox.app" / build_archive.MACOS_ENTRYPOINT if platform == "macos" else None
                 cdhash = verify_smoke(smoke / f"smoke-{platform}-{arch}-{commit}", archive, manifest, commit, platform,
                                       macos_executable=executable)
@@ -396,6 +438,17 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
                     macos_cdhashes[arch] = cdhash
             if platform == "macos":
                 macos_signatures.add(manifest["distribution"]["signing_performed"])
+            verified[name] = checksum
+        for platform, arch, name in helpers:
+            archive = packages / name; checksum = sha256(archive)
+            require((packages / (name + ".sha256")).read_text(encoding="utf-8") == f"{checksum}  {name}\n", "Helper archive checksum sidecar mismatch")
+            standalone = verify_db_helper(archive, Path(temporary) / name, source, platform, arch)
+            # Each versioned kit must also ship intact in the matching standard app.
+            # verify_package already checked the manifest against the actual bytes and modes.
+            prefix = ("Contents/Resources/" if platform == "macos" else "") + f"extras/{db_helper_kit.KIT_DIR}/"
+            embedded = {row["path"].removeprefix(prefix): (row["sha256"], int(row["mode"], 8))
+                        for row in standard_manifests[platform, arch]["files"] if row["path"].startswith(prefix)}
+            require(embedded == standalone, f"Embedded rekordbox-db-helper files or modes differ from {name}")
             verified[name] = checksum
     require(len(macos_signatures) == 1, "macOS archives have different bundle signature policies")
     macos_ad_hoc_signed = macos_signatures == {True}
@@ -430,7 +483,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     staging = Path(tempfile.mkdtemp(prefix=".recordbox-release-", dir=output.parent))
     try:
         assets = staging / "assets"; assets.mkdir()
-        for _, _, _, name in archives:
+        for name in [a[-1] for a in archives] + [h[-1] for h in helpers]:
             shutil.copyfile(packages / name, assets / name)
             require(sha256(assets / name) == verified[name], "Archive changed while staging release")
         (assets / "COMMIT-LOG.txt").write_text(log, encoding="utf-8")
