@@ -56,6 +56,30 @@ fn desktop_library_reload_preserves_the_last_readable_track_list() -> anyhow::Re
 
 #[cfg(test)]
 #[test]
+fn a_mix_point_link_fault_shows_one_toast() -> anyhow::Result<()> {
+    // Second review of #258: with a link live, finish_for's note and the fault's own error
+    // toast both appeared. (The child process owns the audio statics this sets.)
+    hot_cue_persistence_tests::isolated(concat!(module_path!(), "::a_mix_point_link_fault_shows_one_toast"), |_| {
+        use std::sync::atomic::Ordering::SeqCst;
+        for linked in [true, false] {
+            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+            if linked {
+                app.mixx.mpl.pair[0][1] = crate::mpl::PAIR_LINKED;
+            }
+            crate::audio::SOURCE_FAULTS.store(1 << crate::audio::SOURCE_MPL, SeqCst);
+            app.poll_source_faults();
+            let notes = app.toasts.iter().filter(|t| t.text.contains("Mix Point Link stopped")).count();
+            assert_eq!(notes, 1, "linked: {linked}");
+            assert!(!app.mixx.mpl.any_linked());
+            crate::audio::SOURCE_FAULTS.store(0, SeqCst);
+            crate::audio::MPL_CANCELLED_AFTER_FAULT.store(false, SeqCst);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+#[test]
 fn automatic_master_handover_respects_live_deck_transport() -> anyhow::Result<()> {
     hot_cue_persistence_tests::isolated(concat!(module_path!(), "::automatic_master_handover_respects_live_deck_transport"), |_| {
         use crate::deck::Jog;
