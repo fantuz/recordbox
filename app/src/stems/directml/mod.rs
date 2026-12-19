@@ -16,10 +16,26 @@ pub(super) enum Binding {}
 use super::htdemucs::{Stft, TRAINING_FRAMES};
 use anyhow::{ensure, Context, Result};
 use ort::{
+    environment::{Environment, EnvironmentBuilder},
     session::{builder::GraphOptimizationLevel, Session},
     value::{DynValue, Tensor, TensorRef},
 };
 use std::{collections::HashMap, sync::Mutex};
+
+// ORT allows one environment per process. Retain its providers across device checks
+// and model sessions, including the gaps when no session is alive.
+fn initialize_environment(builder: impl FnOnce() -> EnvironmentBuilder) -> ort::Result<&'static Environment> {
+    static ENV: std::sync::OnceLock<ort::Result<Environment>> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| builder().with_telemetry(false).build())
+        .as_ref()
+        .map_err(|error| ort::Error::new(error.to_string()))
+}
+
+fn environment() -> ort::Result<&'static Environment> {
+    // Production loads the packaged DLL in device::select before any session.
+    // Standalone numerical tests can initialize directly via ORT_DYLIB_PATH.
+    initialize_environment(ort::init)
+}
 
 fn shared_memory(adapter: Option<&Binding>) -> bool {
     #[cfg(windows)]
@@ -85,7 +101,7 @@ impl<'a> Provider<'a> {
 /// `strict`: no CPU fallback, so a session only builds when the device runs every node. The
 /// device check is strict; HTDemucs pass sessions on a vendor provider are not (#87).
 fn session(model: &[u8], provider: Option<&Provider<'_>>, strict: bool) -> ort::Result<Session> {
-    let mut builder = Session::builder()?
+    let mut builder = Session::builder(environment()?)?
         .with_optimization_level(GraphOptimizationLevel::Level1)?
         .with_intra_threads(1)?
         .with_parallel_execution(false)?
@@ -302,6 +318,8 @@ mod tests {
     #[test]
     #[ignore = "requires the packaged ONNX Runtime or ORT_DYLIB_PATH"]
     fn runtime_executes_probe() {
+        // The first probe drops its session before the next one is built.
+        probe(None).unwrap();
         probe(None).unwrap();
     }
     // WARP executes DirectML operators in software on a hosted Windows runner.
