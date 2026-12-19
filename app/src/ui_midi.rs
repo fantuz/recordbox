@@ -545,8 +545,10 @@ fn sort_rows(w: &mut Win, col: usize) {
 // ---------------------------------------------------------------------- drawing
 
 /// A text button as JUCE's LookAndFeel_V4 draws it: 6 pt corners (square on a side joined to
-/// its neighbour), 1 pt outline, text at 0.6 of the height.
-fn text_button(ui: &mut Ui, r: Rect, id: &str, label: &str, on: bool, enabled: bool, join: (bool, bool)) -> egui::Response {
+/// its neighbour), 1 pt outline, text at 0.6 of the height. The label is clipped to the button,
+/// so a label that does not fit shows as clipped, for the UI tests too, instead of spilling
+/// over its neighbours.
+pub(crate) fn text_button(ui: &mut Ui, r: Rect, id: &str, label: &str, on: bool, enabled: bool, join: (bool, bool)) -> egui::Response {
     let resp = ui.interact(r, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let mut bg = if on { BTN_ON.c() } else { BTN_BG.c() };
     let (hv, dn) = (crate::ui_feel::hover_if(&resp, enabled), crate::ui_feel::press_if(&resp, enabled));
@@ -559,7 +561,7 @@ fn text_button(ui: &mut Ui, r: Rect, id: &str, label: &str, on: bool, enabled: b
     let p = ui.painter();
     p.rect_filled(r.shrink(0.5), rounding, bg.gamma_multiply(a));
     p.rect_stroke(r.shrink(0.5), rounding, Stroke::new(1.0_f32, Color32::BLACK), egui::StrokeKind::Middle);
-    p.text(r.center(), Align2::CENTER_CENTER, label, jf((r.height() * 0.6).min(16.0)), TEXT.gamma_multiply(a));
+    p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, label, jf((r.height() * 0.6).min(16.0)), TEXT.gamma_multiply(a));
     resp
 }
 
@@ -915,7 +917,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
             m.add_triangle(0, 2, 3);
             p.add(egui::Shape::mesh(m));
         }
-        p.text(r.center(), Align2::CENTER_CENTER, name, jf(15.0), WHITE.c().gamma_multiply(0.8 + 0.2 * crate::ui_feel::hover(&resp)));
+        p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, name, jf(15.0), WHITE.c().gamma_multiply(0.8 + 0.2 * crate::ui_feel::hover(&resp)));
         app.midi.win.at.insert(format!("tab:{name}"), r.center());
         if resp.clicked() {
             app.midi.win.tab = *ti;
@@ -1091,6 +1093,11 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
     let tab = app.midi.win.tab;
     let n = app.midi.win.rows.get(tab).map(|r| r.len()).unwrap_or(0);
     let body = Rect::from_min_max(pos2(tr.min.x, head.max.y), tr.max);
+    #[cfg(test)]
+    {
+        app.midi.win.at.insert("table_rows:min".into(), body.min);
+        app.midi.win.at.insert("table_rows:max".into(), body.max);
+    }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("midi_table", tab)));
     child.set_clip_rect(body);
     {

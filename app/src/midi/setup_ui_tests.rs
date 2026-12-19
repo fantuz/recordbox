@@ -39,6 +39,190 @@ fn label_fits(frame: &egui::FullOutput, screen: Rect, label: &str, allow_ellipsi
     frame.shapes.iter().any(|s| fits(&s.shape, screen.intersect(s.clip_rect), label, allow_ellipsis))
 }
 
+/// Every visible label cut at a side of its clip rectangle, or elided. A clip rectangle is the
+/// space egui gave the text: a button, a menu row, a combo box, a column or the window.
+/// Text cut only at its top or bottom is partly scrolled into view and is not reported.
+/// `data` holds regions whose cells clip user data by design (the mapping table's rows).
+/// Labels in `always` are checked even there: a menu can open over the table.
+fn clipped_labels(
+    frame: &egui::FullOutput,
+    screen: Rect,
+    data: &[Rect],
+    always: &[&str],
+) -> Vec<String> {
+    let exempt = |text: &str, clip: Rect| {
+        !always.contains(&text) && data.iter().any(|region| region.contains_rect(clip))
+    };
+    let mut out = Vec::new();
+    let mut visit = |t: &egui::epaint::TextShape, clip: Rect| {
+        let bounds = t.visual_bounding_rect();
+        let text = t.galley.text();
+        if !clip.intersects(bounds) || text.trim().is_empty() || exempt(text, clip) {
+            return;
+        }
+        if t.galley.elided || bounds.min.x < clip.min.x || bounds.max.x > clip.max.x {
+            out.push(text.to_owned());
+        }
+    };
+    fn texts(
+        shape: &egui::Shape,
+        clip: Rect,
+        visit: &mut impl FnMut(&egui::epaint::TextShape, Rect),
+    ) {
+        match shape {
+            egui::Shape::Text(t) => visit(t, clip),
+            egui::Shape::Vec(items) => {
+                for item in items {
+                    texts(item, clip, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+    for clipped in &frame.shapes {
+        texts(
+            &clipped.shape,
+            screen.intersect(clipped.clip_rect),
+            &mut visit,
+        );
+    }
+    out
+}
+
+/// The MIDI window's table rows, whose cells clip mapping data by design.
+fn table_rows(app: &App) -> Rect {
+    Rect::from_min_max(
+        app.midi.win.at["table_rows:min"],
+        app.midi.win.at["table_rows:max"],
+    )
+}
+
+fn assert_nothing_clipped(
+    frame: &egui::FullOutput,
+    app: &App,
+    size: egui::Vec2,
+    scale: f32,
+    page: &str,
+) {
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    // Menu rows record their labels as click targets ("item:<label>").
+    let menu_items: Vec<&str> = app
+        .midi
+        .win
+        .at
+        .keys()
+        .filter_map(|k| k.strip_prefix("item:"))
+        .collect();
+    let clipped = clipped_labels(frame, screen, &[table_rows(app)], &menu_items);
+    assert!(
+        clipped.is_empty(),
+        "Clipped or truncated labels on the {page} at {size:?} × {scale}: {clipped:?}"
+    );
+}
+
+#[test]
+fn a_label_cut_at_its_side_or_elided_is_reported_but_a_scrolled_row_is_not() {
+    let ctx = egui::Context::default();
+    let font = egui::FontId::proportional(15.0);
+    let frame = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let painter = ui.painter();
+            // Wider than its 60 pt column.
+            let column = Rect::from_min_size(pos2(20.0, 20.0), vec2(60.0, 20.0));
+            painter.with_clip_rect(column).text(
+                column.left_center(),
+                egui::Align2::LEFT_CENTER,
+                "A long column heading",
+                font.clone(),
+                egui::Color32::WHITE,
+            );
+            // Only the top half is scrolled into view.
+            let list = Rect::from_min_size(pos2(20.0, 60.0), vec2(300.0, 8.0));
+            painter.with_clip_rect(list).text(
+                list.left_top(),
+                egui::Align2::LEFT_TOP,
+                "Half a row",
+                font.clone(),
+                egui::Color32::WHITE,
+            );
+            // Fully outside its clip rectangle: not painted at all.
+            painter.with_clip_rect(list).text(
+                pos2(20.0, 200.0),
+                egui::Align2::LEFT_TOP,
+                "Scrolled away",
+                font.clone(),
+                egui::Color32::WHITE,
+            );
+            // Mapping data in a table region.
+            let cell = Rect::from_min_size(pos2(20.0, 100.0), vec2(30.0, 20.0));
+            painter.with_clip_rect(cell).text(
+                cell.left_center(),
+                egui::Align2::LEFT_CENTER,
+                "A long comment",
+                font.clone(),
+                egui::Color32::WHITE,
+            );
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                "Truncated with an ellipsis".into(),
+                font.clone(),
+                egui::Color32::WHITE,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(50.0);
+            let galley = ui.fonts(|fonts| fonts.layout_job(job));
+            painter.galley(pos2(20.0, 140.0), galley, egui::Color32::WHITE);
+            ui.label("Unclipped");
+        });
+    });
+    let table = Rect::from_min_size(pos2(0.0, 95.0), vec2(400.0, 30.0));
+    assert_eq!(
+        clipped_labels(&frame, Rect::EVERYTHING, &[table], &[]),
+        ["A long column heading", "Truncated with an ellipsis"]
+    );
+    assert_eq!(clipped_labels(&frame, Rect::EVERYTHING, &[], &[]).len(), 3);
+    // A menu label is checked even where its menu opens over the table.
+    let menu = ["A long comment"];
+    assert_eq!(
+        clipped_labels(&frame, Rect::EVERYTHING, &[table], &menu).len(),
+        3
+    );
+}
+
+#[test]
+fn a_button_label_wider_than_its_button_is_reported() {
+    // Away from the window edges, only the button's own rectangle can show the overflow:
+    // the window clip alone cannot see a label spilling over its button's neighbours.
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    let label = "A button label far wider than the 150 pt button";
+    let button = Rect::from_min_size(pos2(600.0, 300.0), vec2(150.0, 24.0));
+    let frame = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            crate::ui_midi::text_button(ui, button, "long", label, false, true, (false, false));
+            let below = button.translate(vec2(0.0, 40.0));
+            crate::ui_midi::text_button(ui, below, "short", "LEARN", false, true, (false, false));
+        });
+    });
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let painted = frame.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == label => {
+            Some((t.visual_bounding_rect(), s.clip_rect))
+        }
+        _ => None,
+    });
+    let (bounds, clip) = painted.expect("the long label is painted");
+    assert!(
+        bounds.width() > button.width() && screen.contains_rect(bounds),
+        "{bounds:?}"
+    );
+    assert!(
+        clip.max.x <= button.max.x,
+        "the label's clip is wider than its button: {clip:?}"
+    );
+    assert_eq!(clipped_labels(&frame, screen, &[], &[]), [label]);
+    assert!(!label_fits(&frame, screen, label, false));
+    assert!(label_fits(&frame, screen, "LEARN", false));
+}
+
 fn review_template_labels(frame: &egui::FullOutput, size: egui::Vec2, scale: f32, templates: &[String]) {
     let screen = Rect::from_min_size(Pos2::ZERO, size);
     for label in ["Function", "Deck", "MIDI IN", "Type", "MIDI OUT", "Comment",
@@ -163,6 +347,8 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
         for _ in 0..2 {
             let painted = draw_at(&ctx, &mut app, vec![], size, scale);
             review_template_labels(&painted, size, scale, &templates);
+            let page = "MIDI window with Template… open";
+            assert_nothing_clipped(&painted, &app, size, scale, page);
         }
     }
     ctx.memory_mut(|memory| memory.close_popup());
@@ -216,6 +402,12 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     assert!(labels.contains(&"Jog +: Seen") && labels.contains(&"Jog −: Seen"), "{labels:?}");
     assert!(labels.contains(&"Touch: Seen") && labels.contains(&"Release: Seen"), "{labels:?}");
     assert_eq!(std::fs::read(hub.user_file(NAME)).unwrap(), saved);
+    // The Controller setup page with the input check report, at every review size.
+    for (size, scale) in REVIEW_SIZES {
+        draw_at(&ctx, &mut app, vec![], size, scale);
+        let painted = draw_at(&ctx, &mut app, vec![], size, scale);
+        assert_nothing_clipped(&painted, &app, size, scale, "Controller setup page");
+    }
 
     // Exercise the actual screenshot script without an ALSA or CoreMIDI driver.
     for (size, scale) in REVIEW_SIZES {
@@ -231,6 +423,7 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
             if frame == 120 {
                 assert_eq!(app.midi.devices, [crate::ui_midi::TEST_NAME]);
                 review_template_labels(&painted, size, scale, &templates);
+                assert_nothing_clipped(&painted, &app, size, scale, "gallery's MIDI window");
             }
         }
     }
