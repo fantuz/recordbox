@@ -8,7 +8,7 @@
 //! rows are read, through [`Evidence::read`].
 use super::super::audit::Evidence;
 use anyhow::{bail, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeSet;
 
 /// Recordbox's interface is in English. The preflight's user-facing sentences
@@ -25,7 +25,7 @@ pub(crate) mod text {
     pub const CONFIRM: &str = "AlphaTheta Rekordbox is closed, or Cloud Library Sync is paused, on every other computer that uses this library";
     pub const NOT_CONFIRMED: &str = "Confirm that AlphaTheta Rekordbox is closed, or Cloud Library Sync is paused, on every other computer that uses this library. No selected edits were applied.";
     pub const CHANGED: &str = "The library's devices or sync state changed since the review. No selected edits were applied. Compare again.";
-    pub const OWNERS_UNKNOWN: &str = "Tracks here record the computer that owns them, but this library's own identity (djmdProperty) cannot be read, so other computers' tracks cannot be told apart.";
+    pub const OWNERS_UNKNOWN: &str = "Recordbox could not read the track owner or this library's identity (djmdProperty). These tracks may belong to another computer.";
     pub const CHANGED_SINCE_SYNC: &str = "This track changed on this computer after the last completed Cloud Library Sync, so the change has not been uploaded yet. Write-back is held for this track. Open AlphaTheta Rekordbox, let sync finish, quit it and its agent, then compare again.";
     pub const TWIN: &str = "This file also has a cloud entry in rekordbox (a cloud twin). A deck on the computer that holds the file opens the local entry; other computers open the cloud entry, and XML imports update the older one. Write-back is held for both entries.";
 }
@@ -321,7 +321,7 @@ fn foreign(c: &Connection, evidence: &Evidence, ids: &[&str]) -> Result<Option<B
                     r.get::<_, Option<String>>(1)?,
                 ))
             })
-            .ok();
+            .optional()?;
         let Some((row_device, row_db)) = owner else {
             continue;
         };
@@ -532,6 +532,28 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("changed since the review"));
+    }
+
+    #[test]
+    fn unreadable_owner_requires_confirmation_but_absent_rows_are_ignored() {
+        let c = library();
+        assert!(!Preflight::read(&c, &["missing"]).needs_confirmation());
+        c.execute(
+            "INSERT INTO djmdContent VALUES ('2', '/two.wav', 0, 2, 24, NULL, 11, 0)",
+            [],
+        )
+        .unwrap();
+        let reviewed = Preflight::read(&c, &["1", "2"]);
+        assert!(reviewed.needs_confirmation());
+        // The CAST to TEXT now yields invalid UTF-8, unlike a missing row.
+        c.execute("UPDATE djmdContent SET DeviceID=X'80' WHERE ID='1'", [])
+            .unwrap();
+        let locked = Preflight::read(&c, &["1"]);
+        assert!(locked.needs_confirmation());
+        assert_eq!(locked.linked[0], text::OWNERS_UNKNOWN);
+        assert!(locked.enforce(&reviewed, true).is_err());
+        assert!(locked.enforce(&locked, false).is_err());
+        locked.enforce(&locked, true).unwrap();
     }
 
     #[test]
