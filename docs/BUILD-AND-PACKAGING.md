@@ -178,7 +178,11 @@ recordbox source at that commit. CI starts the extracted Windows x64 ZIP on
 Windows Server 2022 (build 20348, before Windows 11 24H2) and checks
 `--stems-status`, `--stems-device`, CPU selection and `--package-check`; it
 starts the extracted CUDA ZIP without an NVIDIA driver and checks that it
-chooses the CPU and recommends the Windows x64 ZIP. The Linux job runs the
+chooses the CPU and recommends the Windows x64 ZIP. For a fresh ASIO build, MSVC and bindgen both need
+the SDK root on their include paths in addition to its subdirectories.
+`packaging/set_asio_env.ps1` sets these paths in CI. The Windows x64 job
+cleans only `asio-sys` after cache restore so an old library or generated
+bindings cannot hide an SDK layout change. The Linux job runs the
 Vulkan projection tests on Mesa's software driver against the main archive's
 test harness. Release verification checks the Windows ML runtime files, the
 GPL text, the Vulkan shader, the CUDA kernels and imports (and on Windows the

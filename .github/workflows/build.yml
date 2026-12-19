@@ -378,7 +378,7 @@ jobs:
             'runtime-notices/*-ASIO-SDK-source.zip (its licence: runtime-notices/*-ASIO-SDK-LICENSE.txt).'
             'ASIO is a trademark of Steinberg Media Technologies GmbH.'
           ) | Set-Content -Encoding utf8 (Join-Path $root 'ASIO-README.txt')
-          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          ./packaging/set_asio_env.ps1 -SdkRoot $header.Directory.Parent.FullName
           "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -392,6 +392,9 @@ jobs:
           shared-key: package-${{ github.run_attempt == '2' && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
           env-vars: ${{ runner.os == 'Windows' && 'VCPKG_COMMIT OPENSSL_ CPAL_' || '' }}
           cache-on-failure: true
+      - name: Check the current ASIO SDK without reusing old C++ objects or bindings
+        if: runner.os == 'Windows'
+        run: cargo clean --locked --release --manifest-path app/Cargo.toml --package asio-sys
       - name: Compile the release application and its native test executable
         run: python packaging/native_checks.py build
       - name: Fetch the public mixed USB export for OneLibrary verification
@@ -1195,7 +1198,7 @@ jobs:
             Write-Host "$url is not the expected GPLv3 text ($hash)"
           }
           if (-not $found) { throw 'Could not fetch the GPLv3 text with its published checksum' }
-          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          ./packaging/set_asio_env.ps1 -SdkRoot $header.Directory.Parent.FullName
           "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
           # asio-sys generates its bindings with bindgen, which needs libclang.
           $clang = @("$env:ProgramFiles/LLVM/bin", "$env:RECORDBOX_VS/VC/Tools/Llvm/x64/bin") | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
