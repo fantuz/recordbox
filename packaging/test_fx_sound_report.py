@@ -53,8 +53,8 @@ def playback_report():
     return {
         "schema": "recordbox-playback-sound-v1", "tone_dbfs": -6.02,
         "resampling": [{
-            "file_rate": 44100, "output_rate": 48000, "tempo_pct": 0, "thdn_1k_db": -90.0,
-            "gain_1k_db": 0.0, "hf_hz": 16000.0, "hf_played_hz": 16000.0, "hf_in_band": True,
+            "file_rate": 44100, "output_rate": 48000, "tempo_pct": 0, "thdn_tone_db": -90.0,
+            "gain_tone_db": 0.0, "hf_hz": 16000.0, "hf_played_hz": 16000.0, "hf_in_band": True,
             "hf_gain_db": -1.2, "hf_thdn_db": -40.0, "spur": "image", "spur_hz": 19900.0,
             "spur_db": -45.0,
         }],
@@ -63,7 +63,7 @@ def playback_report():
                      "level_spread_db": 1.0}],
         "dither": [{"quantizer": "recorder_to_i16", "bits": 16, "shipped": True, "level_dbfs": -60.0,
                     "dc_lsb": -0.5, "error_dbfs": -96.3, "harmonics_db": -40.0, "tone_gain_db": 0.0}],
-        "recorder_rates": [{"device_rate": 96000, "file_rate": 44100, "thdn_1k_db": -110.0,
+        "recorder_rates": [{"device_rate": 96000, "file_rate": 44100, "thdn_tone_db": -110.0,
                             "gain_18k_db": 0.0, "gain_20k_db": -0.1, "ultrasonic_hz": 30000.0,
                             "alias_hz": 14100.0, "alias_db": -90.0}],
     }
@@ -161,6 +161,18 @@ class OutputTest(unittest.TestCase):
         text = fx_sound_report.markdown(both, None, result, title="FX sound report")
         self.assertIn("Parity", text)
         self.assertIn("| ECHO | on |", text)
+
+    def test_the_summary_names_each_kinds_worst_transient_over_its_steady_steps(self):
+        fx = fx_report()
+        row = find(fx["events"], kind="ECHO", event="off")
+        row["step_db"], row["before_db"], row["settled_db"] = 20.0, 3.0, 1.0
+        result = fx_sound_report.compare(fx_sound_report.baseline_from(fx, None),
+                                         fx_sound_report.baseline_from(fx, None))
+        text = fx_sound_report.markdown(fx, None, result)
+        self.assertIn("Worst transient", text)
+        echo = next(line for line in text.splitlines() if line.startswith("| ECHO |"))
+        self.assertIn("off +17.0", echo)
+        self.assertEqual(fx_sound_report.worst_transient(fx["events"], "ECHO", "off"), ("off", 17.0))
 
     def test_main_writes_the_baseline_then_passes_and_fails_with_exit_codes(self):
         with tempfile.TemporaryDirectory() as tmp:

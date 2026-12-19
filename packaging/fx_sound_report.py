@@ -31,8 +31,8 @@ TOLERANCES = {
     "loudness_lufs": (1.0, 0.0),
     "decay_ms": (50.0, 0.2),
     "tail_ms": (50.0, 0.2),
-    "thdn_1k_db": (3.0, 0.0),
-    "gain_1k_db": (0.5, 0.0),
+    "thdn_tone_db": (3.0, 0.0),
+    "gain_tone_db": (0.5, 0.0),
     "hf_gain_db": (0.5, 0.0),
     "hf_thdn_db": (3.0, 0.0),
     "spur_db": (3.0, 0.0),
@@ -52,11 +52,11 @@ TOLERANCES = {
 SIGNAL_FIELDS = ("peak_dbfs", "overs", "rms_dbfs", "loudness_lufs", "decay_ms", "tail_ms")
 PLAYBACK_SECTIONS = {
     "resampling": (("file_rate", "output_rate", "tempo_pct"),
-                   ("thdn_1k_db", "gain_1k_db", "hf_gain_db", "hf_thdn_db", "spur_db")),
+                   ("thdn_tone_db", "gain_tone_db", "hf_gain_db", "hf_thdn_db", "spur_db")),
     "keylock": (("tempo_pct", "key_shift"),
                 ("thdn_db", "window_thdn_median_db", "window_thdn_worst_db", "level_spread_db")),
     "dither": (("quantizer", "level_dbfs"), ("dc_lsb", "error_dbfs", "harmonics_db", "tone_gain_db")),
-    "recorder_rates": (("device_rate",), ("thdn_1k_db", "gain_18k_db", "gain_20k_db", "alias_db")),
+    "recorder_rates": (("device_rate",), ("thdn_tone_db", "gain_18k_db", "gain_20k_db", "alias_db")),
 }
 EVENTS = ("on", "off", "bypass_in", "bypass_out", "level", "time", "knob")
 
@@ -172,6 +172,11 @@ def cell(value, digits=1):
     return f"{value:.{digits}f}"
 
 
+def transient(events, kind, parity):
+    worst = worst_transient(events, kind, parity)
+    return "–" if worst is None else f"{worst[0]} {worst[1]:+.1f}"
+
+
 def ms_cell(value, capped):
     return "–" if value is None else (f"≥{value:.0f}" if capped else f"{value:.0f}")
 
@@ -180,6 +185,18 @@ def table(head, rows):
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     lines += ["| " + " | ".join(row) + " |" for row in rows]
     return "\n".join(lines) + "\n"
+
+
+def worst_transient(events, kind, parity):
+    """The event whose step most exceeds the steady steps around it (the 30 ms before and
+    300 ms after), and by how much (dB): a click rather than the effect's own character."""
+    best = None
+    for r in events:
+        if r["kind"] == kind and r["parity"] == parity and r["applied"]:
+            excess = r["step_db"] - max(r["before_db"], r["settled_db"])
+            if best is None or excess > best[1]:
+                best = (r["event"], round(excess, 2))
+    return best
 
 
 def fx_sections(fx):
@@ -196,7 +213,8 @@ def fx_sections(fx):
     head = ["Effect"] + (["Parity"] if many else []) + [
         "Peak dBFS sweep / noise / clicks", "Overs", "Loudness noise (LUFS)", "Decay impulse (ms)",
         "Tail after OFF noise (ms)", "Step ON / OFF / bypass in / out (dB)",
-        "Step LEVEL / time / knob (dB)", "CPU p99 48 / 192 kHz (% of buffer)"]
+        "Step LEVEL / time / knob (dB)", "Worst transient (dB over steady)",
+        "CPU p99 48 / 192 kHz (% of buffer)"]
     rows = []
     for k in kinds:
         for p in parities:
@@ -212,18 +230,21 @@ def fx_sections(fx):
                 ms_cell(s("noise").get("tail_ms"), s("noise").get("tail_capped")),
                 " / ".join(step(k, p, e) for e in ("on", "off", "bypass_in", "bypass_out")),
                 " / ".join(step(k, p, e) for e in ("level", "time", "knob")),
+                transient(fx["events"], k, p),
                 f"{cell(c48.get('p99_pct'), 2)} / {cell(c192.get('p99_pct'), 2)}",
             ])
-    settings = fx.get("settings", {})
+    st = {k: (f"{v:g}" if isinstance(v, float) else v) for k, v in fx.get("settings", {}).items()}
     out.append(f"#### Beat FX at {rate // 1000} kHz\n")
     out.append(
-        f"LEVEL {settings.get('level')}, {settings.get('bpm')} BPM, live path, denormals flushed, "
-        f"{settings.get('block_frames')}-frame blocks. Decay and tail: to -{settings.get('drop_db')} dB "
+        f"LEVEL {st.get('level')}, {st.get('bpm')} BPM, live path, denormals flushed, "
+        f"{st.get('block_frames')}-frame blocks. Decay and tail: to -{st.get('drop_db')} dB "
         "(≥: still sounding when the render ended). Steps: the largest sample step in the "
-        f"{settings.get('click_window_ms', 30)} ms after the event on a {settings.get('carrier_hz')} Hz "
-        f"carrier at {settings.get('carrier_dbfs')} dBFS, relative to the clean carrier's (0 dB: "
-        "nothing stands out). Overs: samples above full scale in all renders. CPU: per "
-        f"{settings.get('cpu_block_frames')}-frame buffer on this runner; indicative only.\n")
+        f"{st.get('click_window_ms', 30)} ms after the event on a {st.get('carrier_hz')} Hz "
+        f"carrier at {st.get('carrier_dbfs')} dBFS, relative to the clean carrier's (0 dB: "
+        "nothing stands out). Worst transient: the event whose step most exceeds the steps 30 ms "
+        "before and 300 ms after it, which separates a click from an effect's own texture "
+        "(CRUSH, NOISE, MOBIUS). Overs: samples above full scale in all renders. CPU: per "
+        f"{st.get('cpu_block_frames')}-frame buffer on this runner; indicative only.\n")
     out.append(table(head, rows))
     dry = {(r["rate"], r["signal"]): r for r in fx.get("dry", [])}
     if dry:
@@ -261,19 +282,19 @@ def playback_sections(pb):
     out = ["#### Deck resampling (key lock off)\n",
            "THD+N: everything but the tone, relative to it. Spur: the high tone's first image, "
            "or its alias when the pitched tone is above the output's Nyquist, relative to the tone.\n"]
-    rows = [[f"{r['file_rate']} → {r['output_rate']}", f"{r['tempo_pct']:+d} %", cell(r["thdn_1k_db"]),
-             cell(r["gain_1k_db"], 3), f"{r['hf_hz']:.0f} → {r['hf_played_hz']:.0f}",
+    rows = [[f"{r['file_rate']} → {r['output_rate']}", f"{r['tempo_pct']:+d} %", cell(r["thdn_tone_db"]),
+             cell(r["gain_tone_db"], 3), f"{r['hf_hz']:.0f} → {r['hf_played_hz']:.0f}",
              cell(r["hf_gain_db"], 2), cell(r["hf_thdn_db"]), f"{r['spur']} {r['spur_hz']:.0f}",
              cell(r["spur_db"])] for r in pb["resampling"]]
-    out.append(table(["File → output (Hz)", "Tempo", "THD+N 1 kHz (dB)", "Gain 1 kHz (dB)",
+    out.append(table(["File → output (Hz)", "Tempo", "THD+N 997 Hz (dB)", "Gain 997 Hz (dB)",
                       "High tone (Hz)", "Its gain (dB)", "Its THD+N (dB)", "Spur (Hz)", "Spur (dB)"], rows))
-    out.append("#### Key lock (Master Tempo on, 48 kHz file and output, 1 kHz tone)\n")
+    out.append("#### Key lock (Master Tempo on, 48 kHz file and output, 997 Hz tone)\n")
     rows = [[f"{r['tempo_pct']:+d} %", f"{r['key_shift']:+g}", cell(r["thdn_db"]),
              cell(r["window_thdn_median_db"]), cell(r["window_thdn_worst_db"]),
              cell(r["level_spread_db"], 2)] for r in pb["keylock"]]
     out.append(table(["Tempo", "Key shift (semitones)", "THD+N over 1 s (dB)",
                       "100 ms windows: median (dB)", "worst (dB)", "Level spread (dB)"], rows))
-    out.append("#### Recorder conversion (1 kHz at 44.1 kHz)\n"
+    out.append("#### Recorder conversion (997 Hz at 44.1 kHz)\n"
                "`recorder_to_i16` is what the recorder writes; the others are reference conversions "
                "it does not offer, for comparison.\n")
     rows = [[f"`{r['quantizer']}`" + (" (shipped)" if r["shipped"] else ""), str(r["bits"]),
@@ -283,10 +304,10 @@ def playback_sections(pb):
     out.append(table(["Conversion", "Bits", "Tone (dBFS)", "Error DC (LSB)", "Error RMS (dBFS)",
                       "Harmonics (dB)", "Tone gain (dB)"], rows))
     out.append("#### Recorder resampler at high device rates\n")
-    rows = [[str(r["device_rate"]), str(r["file_rate"]), cell(r["thdn_1k_db"]), cell(r["gain_18k_db"], 3),
+    rows = [[str(r["device_rate"]), str(r["file_rate"]), cell(r["thdn_tone_db"]), cell(r["gain_18k_db"], 3),
              cell(r["gain_20k_db"], 3), f"{r['ultrasonic_hz']:.0f} → {r['alias_hz']:.0f}",
              cell(r["alias_db"])] for r in pb["recorder_rates"]]
-    out.append(table(["Device (Hz)", "File (Hz)", "THD+N 1 kHz (dB)", "18 kHz (dB)", "20 kHz (dB)",
+    out.append(table(["Device (Hz)", "File (Hz)", "THD+N 997 Hz (dB)", "18 kHz (dB)", "20 kHz (dB)",
                       "Ultrasonic → alias (Hz)", "Alias (dB)"], rows))
     return out
 
