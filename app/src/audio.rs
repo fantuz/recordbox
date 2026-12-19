@@ -2278,6 +2278,7 @@ fn mix_sampler(out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, rac
             }
         }
     }
+    test_panic_point(SOURCE_SAMPLER);
 }
 
 /// The sampler deck is the sync master: BEAT SYNC followers hold their beats on its clock.
@@ -2502,6 +2503,92 @@ pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
 /// explicit fresh-rack rebuild acknowledges that exact fault generation.
 pub(crate) static FX_BYPASSED: crate::fx_health::FxPanicLatch = crate::fx_health::FxPanicLatch::new();
 
+/// Panics contained inside one source of the mix (a deck, the sampler or MIX POINT LINK):
+/// only that source lost its buffer; the rest of the mix and the effects kept playing (#128).
+pub static SOURCE_PANICS: AtomicU64 = AtomicU64::new(0);
+/// Sources the callback stopped rendering after `SOURCE_PANIC_LIMIT` panics in a row
+/// (bits 0..=3: decks, `SOURCE_SAMPLER`, `SOURCE_MPL`). The interface stops the source,
+/// tells the DJ, and clears the bit so the next start tries again.
+pub(crate) static SOURCE_FAULTS: AtomicU8 = AtomicU8::new(0);
+pub(crate) const SOURCE_SAMPLER: u8 = 4;
+pub(crate) const SOURCE_MPL: u8 = 5;
+/// A source that panics in this many consecutive callbacks is taken out of the mix. A panic
+/// that repeats on every buffer must not keep costing the other sources (or the CPU) forever.
+const SOURCE_PANIC_LIMIT: u16 = 8;
+
+fn source_faulted(source: u8) -> bool {
+    SOURCE_FAULTS.load(std::sync::atomic::Ordering::Acquire) & (1 << source) != 0
+}
+
+/// Run one source's render and keep a panic inside it. No allocation on the normal path;
+/// the panic itself is reported by the counters, not by the (real-time silent) panic hook.
+#[inline]
+fn contained(render: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(render)).is_ok()
+}
+
+/// Count a contained panic and take the source out of the mix after repeated ones.
+fn note_source(panics: &mut u16, source: u8, ok: bool) {
+    if ok {
+        *panics = 0;
+        return;
+    }
+    SOURCE_PANICS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *panics = panics.saturating_add(1);
+    if *panics >= SOURCE_PANIC_LIMIT {
+        *panics = 0;
+        SOURCE_FAULTS.fetch_or(1 << source, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Inject a panic into one source's render (tests only): bits 0..=3 decks, 4 the sampler.
+#[cfg(test)]
+pub(crate) static TEST_PANIC_SOURCES: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(test)]
+fn test_panic_point(source: u8) {
+    if TEST_PANIC_SOURCES.load(std::sync::atomic::Ordering::Relaxed) & (1 << source) != 0 {
+        panic!("injected panic in audio source {source}");
+    }
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn test_panic_point(_source: u8) {}
+
+/// What one output stream keeps for its sources between callbacks: each deck's recovery
+/// fade and panic count, and preallocated isolation buffers. A source renders into these
+/// first, so a panic halfway through leaves nothing of it in the shared mix (#128).
+struct StreamDecks {
+    recovery: [DeckRecovery; 4],
+    out: Vec<f32>,
+    cue: Vec<f32>,
+    sampler_panics: u16,
+    mpl_panics: u16,
+}
+
+impl StreamDecks {
+    /// Allocates; call when the stream is built, never in the callback.
+    pub(crate) fn new() -> Self {
+        Self {
+            recovery: [DeckRecovery::default(); 4],
+            out: vec![0.0; crate::fx::SCRATCH_SAMPLES],
+            cue: vec![0.0; crate::fx::SCRATCH_SAMPLES],
+            sampler_panics: 0,
+            mpl_panics: 0,
+        }
+    }
+}
+
+impl std::ops::Deref for StreamDecks {
+    type Target = [DeckRecovery; 4];
+    fn deref(&self) -> &Self::Target { &self.recovery }
+}
+
+impl std::ops::DerefMut for StreamDecks {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.recovery }
+}
+
 // Retain short retries on brief UI holds. Multiple contended deck/rack/sampler locks
 // share at most half of this output period; each successful immediate lock is free.
 fn audio_wait_budget(frames: usize, rate: u32) -> std::time::Duration {
@@ -2547,6 +2634,8 @@ fn recovery_gain(step: usize, total: usize) -> f32 {
 struct DeckRecovery {
     remaining: usize,
     total: usize,
+    /// Consecutive callbacks in which this deck's render panicked (#128).
+    panics: u16,
 }
 
 impl DeckRecovery {
@@ -2573,11 +2662,14 @@ impl DeckRecovery {
         if self.remaining != 0 {
             if channels == 2 && deck.audio.is_some() && !deck_at_rest(render.index, deck) {
                 self.render_recovery::<DIRECT>(deck, out, cue, rate, render);
+                test_panic_point(render.index as u8);
                 return;
             }
             self.remaining = 0;
         }
         render_deck_cue_on::<DIRECT>(deck, out, cue, channels, rate, render);
+        // (After the deck has written its output: the worst case for containment.)
+        test_panic_point(render.index as u8);
     }
 
     #[cold]
@@ -3879,6 +3971,10 @@ mod playback_quality;
 #[cfg(test)]
 #[path = "audio/realtime_tests.rs"]
 mod realtime_tests;
+
+#[cfg(test)]
+#[path = "audio/fault_tests.rs"]
+mod fault_tests;
 
 #[cfg(test)]
 mod deck_mix_tests {

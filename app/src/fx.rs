@@ -4586,6 +4586,56 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn master_and_sampler_color_fx_tails_ring_out_after_the_knob_returns_to_centre() {
+        // #122: DUB ECHO and SPACE are written to ring on at the centre. On the master and
+        // sampler buses they stopped dead instead: the sampler skipped its Color FX at the
+        // centre, and the master's was skipped once nothing else kept the rack enabled.
+        use super::*;
+        let rate = 48_000u32;
+        for (kind, name) in [(6u8, "DUB ECHO"), (5u8, "SPACE")] {
+            for ch in [MASTER, SAMPLER] {
+                let mut rack = Rack::new();
+                rack.enabled = true;
+                let set = |rack: &mut Rack, color: f32| {
+                    if ch == MASTER { rack.master_cfx_set = (kind, color, 0.5) } else { rack.sampler_cfx_set = (kind, color, 0.5) }
+                };
+                set(&mut rack, 0.85);
+                // 200 ms of tone into the effect, then silence.
+                let mut on = vec![0.0f32; rate as usize / 5 * 2];
+                for (i, f) in on.chunks_exact_mut(2).enumerate() {
+                    let v = 0.5 * (std::f32::consts::TAU * 330.0 * i as f32 / rate as f32).sin();
+                    f.copy_from_slice(&[v, v]);
+                }
+                for b in on.chunks_mut(512) { rack.process(ch, b, rate); }
+                let level_on = (on.iter().map(|v| v * v).sum::<f32>() / on.len() as f32).sqrt();
+                // The knob returns to the centre. For the master, nothing else is on, so the
+                // interface's idle sync also disables the rack, exactly as ui_fx::sync does.
+                set(&mut rack, 0.5);
+                if ch == MASTER { rack.enabled = false; }
+                let in_use = |rack: &Rack| if ch == MASTER { rack.active() } else { rack.sampler_in_use() };
+                assert!(in_use(&rack), "{name} on bus {ch}: the rack stopped while the tail was ringing");
+                let mut tail = vec![0.0f32; rate as usize / 5 * 2];
+                for b in tail.chunks_mut(512) {
+                    if in_use(&rack) { rack.process(ch, b, rate); }
+                }
+                let first: f32 = tail[..2400].iter().map(|v| v * v).sum::<f32>() / 2400.0;
+                assert!(first.sqrt() > 1e-3 * level_on, "{name} on bus {ch}: the tail was cut at the centre");
+                let step = on[on.len() - 2] - tail[0];
+                assert!(step.abs() < 0.2, "{name} on bus {ch}: a step of {step} at the centre");
+                // The tail ends on its own, and then the bus is idle again.
+                let mut silence = vec![0.0f32; 1024];
+                let mut seconds = 0.0;
+                while in_use(&rack) && seconds < 30.0 {
+                    silence.fill(0.0);
+                    rack.process(ch, &mut silence, rate);
+                    seconds += 512.0 / rate as f32;
+                }
+                assert!(!in_use(&rack), "{name} on bus {ch}: still busy after 30 s of silence");
+            }
+        }
+    }
+
+    #[test]
     fn live_echo_drains_on_off_unassign_and_rack_disable() {
         use super::*;
         for rate in [48_000, 96_000] {

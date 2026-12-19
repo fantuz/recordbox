@@ -164,6 +164,27 @@ mod tests {
     }
 
     #[test]
+    fn a_panicking_effect_quarantines_only_its_bus() {
+        // #128: a panic inside one bus's effects must not unwind through the mix, which
+        // would silence every deck and bypass the whole rack.
+        let health = FxHealth::new();
+        let mut samples = [0.5f32, -0.5, 0.25, -0.25];
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            health.process_bus(2, &mut samples, |s| {
+                s[0] = f32::NAN;
+                panic!("effect bug");
+            })
+        }));
+        assert!(result.is_ok(), "an effect panic escaped its bus");
+        assert!(samples.iter().all(|v| v.is_finite()));
+        assert_eq!(health.quarantined(), 1 << 2);
+        assert_eq!(health.take_new_faults(), 1 << 2);
+        let mut other = [0.125f32];
+        health.process_bus(3, &mut other, |s| s[0] *= 2.0);
+        assert_eq!(other, [0.25], "other buses keep their effects");
+    }
+
+    #[test]
     fn subnormal_samples_do_not_enter_feedback_or_quarantine_the_bus() {
         let tiny = f32::from_bits(1);
         let mut samples = [tiny, -tiny, f32::MIN_POSITIVE, -0.0];

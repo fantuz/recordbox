@@ -1,0 +1,253 @@
+//! Crash containment and output safety, rendered offline through the real callback mix.
+//!
+//! - A panic in one source (a deck, the sampler) silences only that source; the other decks
+//!   keep playing, the effects stay on, and a source that panics on every buffer is taken out
+//!   of the mix after a bounded number of tries (#128).
+//! - No mode sends an over to the device: the master and headphone buses are limited before
+//!   the final knee, so overs are turned down instead of squared off (#120).
+//!
+//! These tests use process-wide statics (the injection mask, LIMITER_ON, SOURCE_FAULTS), so
+//! they share one lock and must not run alongside each other.
+
+use super::*;
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+
+const RATE: u32 = 48_000;
+const FRAMES: usize = 256;
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// A steady stereo sine at `amp` and `hz`, long enough for every test here.
+fn sine(hz: f64, amp: f32) -> Arc<Decoded> {
+    let frames = RATE as usize * 4;
+    let mut samples = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let v = amp * (std::f64::consts::TAU * hz * i as f64 / RATE as f64).sin() as f32;
+        samples.push(v);
+        samples.push(v);
+    }
+    Arc::new(Decoded { sr: RATE, samples, raw_frames: frames, damaged: 0, truncated: false })
+}
+
+fn deck(n: u8, audio: Arc<Decoded>, cue_gain: f32) -> Arc<Mutex<PlayState>> {
+    Arc::new(Mutex::new(PlayState {
+        audio: Some(audio),
+        playing: true,
+        volume: 1.0,
+        gain: 1.0,
+        trim: 1.0,
+        ch_fader: 1.0,
+        fader: 1.0,
+        smooth: true,
+        deck_no: n,
+        tempo: 1.0,
+        cfx_color: 0.5,
+        cue_gain,
+        ..Default::default()
+    }))
+}
+
+struct Reset;
+
+impl Drop for Reset {
+    fn drop(&mut self) {
+        TEST_PANIC_SOURCES.store(0, SeqCst);
+        SOURCE_FAULTS.store(0, SeqCst);
+        LIMITER_ON.store(false, SeqCst);
+    }
+}
+
+fn largest_step(samples: &[f32]) -> f32 {
+    samples.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>()
+        .windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn a_panicking_deck_is_contained_and_the_other_decks_keep_playing() {
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    let decks = vec![deck(0, sine(440.0, 0.25), 0.0), deck(1, sine(660.0, 0.25), 0.0)];
+    let reference = vec![deck(0, sine(440.0, 0.25), 0.0)];
+    let mut streams = StreamDecks::new();
+    let mut alone = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut gain_alone = MasterGain::default();
+    let (mut out, mut want) = (vec![0.0f32; FRAMES * 2], vec![0.0f32; FRAMES * 2]);
+    for _ in 0..8 {
+        render_cue(&decks, &mut out, &mut [], 2, RATE, &mut streams, None, &mut gain, None);
+        render_cue(&reference, &mut want, &mut [], 2, RATE, &mut alone, None, &mut gain_alone, None);
+    }
+    let panics = SOURCE_PANICS.load(SeqCst);
+    let bypassed = FX_BYPASSED.load(SeqCst);
+    TEST_PANIC_SOURCES.store(1 << 1, SeqCst);
+    // Deck 2 panics on every buffer. The callback must not unwind, and deck 1 must sound
+    // exactly as it does alone: nothing deck 2 wrote before panicking reaches the mix.
+    for buffer in 0..SOURCE_PANIC_LIMIT as usize + 4 {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_cue(&decks, &mut out, &mut [], 2, RATE, &mut streams, None, &mut gain, None);
+        }));
+        assert!(rendered.is_ok(), "buffer {buffer}: a deck panic escaped the mix");
+        render_cue(&reference, &mut want, &mut [], 2, RATE, &mut alone, None, &mut gain_alone, None);
+        let error = out.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(error < 1e-6, "buffer {buffer}: deck 1 changed by {error} while deck 2 panicked");
+        assert!(out.iter().any(|v| v.abs() > 0.1), "buffer {buffer}: deck 1 went silent");
+    }
+    // Counted, and the effects were not bypassed for a fault outside them.
+    assert_eq!(SOURCE_PANICS.load(SeqCst) - panics, SOURCE_PANIC_LIMIT as u64);
+    assert_eq!(FX_BYPASSED.load(SeqCst), bypassed);
+    // After the limit the deck is out of the mix: no more attempts, no more panics.
+    assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << 1);
+    // Once the interface clears the fault (and the cause is gone), deck 2 comes back with a
+    // fade instead of a step.
+    TEST_PANIC_SOURCES.store(0, SeqCst);
+    SOURCE_FAULTS.store(0, SeqCst);
+    let mut back = vec![0.0f32; FRAMES * 2];
+    render_cue(&decks, &mut back, &mut [], 2, RATE, &mut streams, None, &mut gain, None);
+    render_cue(&reference, &mut want, &mut [], 2, RATE, &mut alone, None, &mut gain_alone, None);
+    let deck2: Vec<f32> = back.iter().zip(&want).map(|(a, b)| a - b).collect();
+    assert!(deck2.iter().any(|v| v.abs() > 0.1), "deck 2 did not come back");
+    assert!(deck2[0].abs() < 0.01 && deck2[1].abs() < 0.01, "deck 2 re-entered with a step: {:?}", &deck2[..2]);
+}
+
+#[test]
+fn a_panicking_deck_with_beat_fx_on_keeps_the_rack_and_the_other_deck() {
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    // An active rack with an additive echo on deck 1, as the interface prepares it.
+    {
+        let mut p = crate::fx::UnitParams::new();
+        p.assign[0] = true;
+        p.assign[1] = true;
+        p.slots[0].on = true;
+        p.slots[0].kind = crate::fx::Kind::Echo;
+        p.slots[0].level = 0.5;
+        p.slots[0].time_ms = Some(30.0);
+        p.live_depth = Some(crate::fx::LiveDepthLimit::Full);
+        let mut rack = crate::fx::lock_prepared_at(&crate::fx::RACK, [p, crate::fx::UnitParams::new()],
+            [false; 4], [crate::fx::PadSet::NONE; 4], false, false, RATE);
+        rack.enabled = true;
+        rack.performance = true;
+        rack.units[0].params = p;
+    }
+    let decks = vec![deck(0, sine(440.0, 0.25), 0.0), deck(1, sine(660.0, 0.25), 0.0)];
+    let mut streams = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut out = vec![0.0f32; FRAMES * 2];
+    for _ in 0..32 {
+        render_cue(&decks, &mut out, &mut [], 2, RATE, &mut streams, None, &mut gain, None);
+    }
+    let bypassed = FX_BYPASSED.load(SeqCst);
+    TEST_PANIC_SOURCES.store(1 << 1, SeqCst);
+    for buffer in 0..4 {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_cue(&decks, &mut out, &mut [], 2, RATE, &mut streams, None, &mut gain, None);
+        }));
+        assert!(rendered.is_ok(), "buffer {buffer}: a deck panic escaped the mix");
+        assert!(out.iter().any(|v| v.abs() > 0.1), "buffer {buffer}: deck 1 went silent");
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
+    assert_eq!(FX_BYPASSED.load(SeqCst), bypassed, "a deck fault bypassed the effects");
+    assert_eq!(crate::fx_health::RACK_HEALTH.quarantined() & 0b11, 0, "a deck fault quarantined an FX bus");
+    crate::fx::RACK.lock().take();
+}
+
+#[test]
+fn a_panicking_sampler_leaves_the_decks_playing() {
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    let decks = vec![deck(0, sine(440.0, 0.25), 0.0)];
+    let mut streams = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut out = vec![0.0f32; FRAMES * 2];
+    for _ in 0..4 {
+        render_cue(&decks, &mut out, &mut [], 2, RATE, &mut streams, None, &mut gain, None);
+    }
+    TEST_PANIC_SOURCES.store(1 << SOURCE_SAMPLER, SeqCst);
+    for buffer in 0..SOURCE_PANIC_LIMIT as usize {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_cue(&decks, &mut out, &mut [], 2, RATE, &mut streams, None, &mut gain, None);
+        }));
+        assert!(rendered.is_ok(), "buffer {buffer}: a sampler panic escaped the mix");
+        assert!(out.iter().any(|v| v.abs() > 0.1), "buffer {buffer}: the decks went silent");
+    }
+    assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << SOURCE_SAMPLER);
+}
+
+/// Crest factor (peak / RMS) of the left channel: about 1.41 for a sine, 1.0 for a square.
+fn crest(samples: &[f32]) -> f32 {
+    let left: Vec<f32> = samples.chunks_exact(2).map(|f| f[0]).collect();
+    let peak = left.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    let rms = (left.iter().map(|v| v * v).sum::<f32>() / left.len() as f32).sqrt();
+    peak / rms
+}
+
+/// Two full-scale decks at the crossfader centre, cued as well: master and headphones both
+/// carry a sine at twice full scale. Returns (master, headphones) after the device stage.
+fn two_loud_decks(performance: bool) -> (Vec<f32>, Vec<f32>, f32, f32) {
+    LIMITER_ON.store(performance, SeqCst);
+    take_master_peak();
+    let decks = vec![deck(0, sine(100.0, 1.0), 1.0), deck(1, sine(100.0, 1.0), 1.0)];
+    let mut streams = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let seconds = 1;
+    let (mut master, mut phones) = (Vec::new(), Vec::new());
+    let (mut out, mut cue) = (vec![0.0f32; FRAMES * 2], vec![0.0f32; FRAMES * 2]);
+    let (mut bus_peak, mut phones_peak) = (0.0f32, 0.0f32);
+    HP_MASTER_GAIN.store(0.0f32.to_bits(), SeqCst);
+    for _ in 0..(RATE as usize * seconds / FRAMES) {
+        render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut streams, None, &mut gain, None);
+        bus_peak = out.iter().fold(bus_peak, |a, v| a.max(v.abs()));
+        phones_peak = cue.iter().fold(phones_peak, |a, v| a.max(v.abs()));
+        // The device stage, as finish_float_output applies it to a native float stream.
+        finish_float_output(&mut out);
+        finish_float_output(&mut cue);
+        master.extend_from_slice(&out);
+        phones.extend_from_slice(&cue);
+    }
+    // The test is only meaningful if the mix really is twice full scale before limiting.
+    let unlimited = take_master_peak()[0];
+    assert!(unlimited > 1.8, "the two decks peaked at only {unlimited} before the master limiter");
+    (master, phones, bus_peak, phones_peak)
+}
+
+#[test]
+fn no_mode_squares_off_an_over_on_the_master_or_headphones() {
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    for performance in [false, true] {
+        let mode = if performance { "Performance" } else { "Export" };
+        let (master, phones, bus_peak, phones_peak) = two_loud_decks(performance);
+        // Ignore the first 50 ms, while a limiter's envelope settles.
+        let settled = RATE as usize / 20 * 2;
+        for (name, bus, peak) in [("master", &master, bus_peak), ("headphones", &phones, phones_peak)] {
+            assert!(bus.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{mode} {name}: over at the device");
+            // Before the final knee: the limiter alone keeps the bus at or below full scale.
+            assert!(peak <= 1.0 + 1e-6, "{mode} {name}: the bus reached {peak} before the device knee");
+            // A limited sine stays a sine; a knee alone squares it off (crest factor -> 1).
+            let shape = crest(&bus[settled..]);
+            assert!(shape > 1.35, "{mode} {name}: crest factor {shape:.3}, the over was clipped instead of limited");
+        }
+    }
+}
+
+#[test]
+fn output_limiting_leaves_signals_below_full_scale_untouched() {
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    for performance in [false, true] {
+        LIMITER_ON.store(performance, SeqCst);
+        let decks = vec![deck(0, sine(440.0, 0.4), 1.0), deck(1, sine(440.0, 0.4), 1.0)];
+        let reference = vec![deck(0, sine(440.0, 0.8), 1.0)];
+        let (mut a, mut b) = (StreamDecks::new(), StreamDecks::new());
+        let (mut ga, mut gb) = (MasterGain::default(), MasterGain::default());
+        let (mut out, mut cue) = (vec![0.0f32; FRAMES * 2], vec![0.0f32; FRAMES * 2]);
+        let (mut want, mut want_cue) = (vec![0.0f32; FRAMES * 2], vec![0.0f32; FRAMES * 2]);
+        for _ in 0..64 {
+            render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut a, None, &mut ga, None);
+            render_cue(&reference, &mut want, &mut want_cue, 2, RATE, &mut b, None, &mut gb, None);
+            let error = out.iter().zip(&want).chain(cue.iter().zip(&want_cue)).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+            assert!(error < 1e-5, "performance={performance}: a -2 dBFS mix changed by {error}");
+            assert!(largest_step(&out) < 0.1);
+        }
+    }
+}

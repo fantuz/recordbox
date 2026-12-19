@@ -654,6 +654,23 @@ mod rack_sync_tests {
     }
 
     #[test]
+    fn a_tempo_ride_alone_does_not_take_the_rack_lock() {
+        // #171: tempo is published to the audio thread without the rack lock, so riding a
+        // tempo fader must not turn every frame into a blocking rack update.
+        let mut p = UnitParams::new();
+        p.assign[0] = true;
+        p.one.on = true;
+        let mut faster = p;
+        faster.bpm = [121.5; fx::CHANNELS];
+        let mut cache = RackSyncCache::default();
+        cache.applied(mixer([p, UnitParams::new()], 120.0, 48_000));
+        assert!(cache.matches(mixer([faster, UnitParams::new()], 121.5, 48_000)));
+        let mut edited = faster;
+        edited.one.level = 0.3;
+        assert!(!cache.matches(mixer([edited, UnitParams::new()], 121.5, 48_000)), "other edits still apply");
+    }
+
+    #[test]
     fn assigned_beat_fx_reuses_only_a_fully_prepared_snapshot() {
         let mut p = UnitParams::new();
         p.assign[0] = true;

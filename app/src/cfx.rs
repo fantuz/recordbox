@@ -1926,6 +1926,55 @@ mod tests {
         }
     }
 
+    /// The largest sample-to-sample step of the left channel.
+    fn left_step(buf: &[f32]) -> f32 {
+        buf.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn master_pitch_crosses_the_centre_without_a_hard_switch() {
+        // #122: master and sampler PITCH switched straight between the dry sound and the
+        // shifted (delayed, re-phased) one at the knob's centre. Crossing must fade, while
+        // settled positions keep their exact dry and shifted output.
+        for rate in [48_000u32, 96_000, 192_000] {
+            for block in [64usize, 512] {
+                let frames = rate as usize * 3 / 2;
+                let input: Vec<f32> = (0..frames).flat_map(|i| {
+                    let v = 0.25 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin();
+                    [v, v]
+                }).collect();
+                let switch_at = [rate as usize / 2, rate as usize];
+                // COLOR: shifted, then centred, then shifted again.
+                let color = |frame: usize| if frame < switch_at[0] || frame >= switch_at[1] { 0.7 } else { 0.5 };
+                let mut moving = Cfx::new();
+                let mut steady = Cfx::new();
+                let (mut out, mut reference) = (input.clone(), input.clone());
+                let mut at = 0;
+                for (o, r) in out.chunks_mut(block * 2).zip(reference.chunks_mut(block * 2)) {
+                    moving.process_master(4, color(at), 0.5, o, rate);
+                    steady.process_master(4, 0.7, 0.5, r, rate);
+                    at += block;
+                }
+                // Steady steps: the dry sine and the settled shifted signal.
+                let window = rate as usize / 100;
+                let settled_wet = left_step(&reference[(switch_at[0] - 4 * window) * 2..switch_at[0] * 2]);
+                let dry = left_step(&input[..window * 2]);
+                let limit = 2.0 * settled_wet.max(dry);
+                for (n, &frame) in switch_at.iter().enumerate() {
+                    // Blocks may end after the nominal frame; look from the block start.
+                    let start = frame / block * block;
+                    let step = left_step(&out[start.saturating_sub(4) * 2..(start + window * 2) * 2]);
+                    assert!(step <= limit, "{rate} Hz, {block}-frame blocks, switch {n}: step {step} > {limit} (dry {dry}, shifted {settled_wet})");
+                }
+                // Settled centre is exactly dry; settled shifted is exactly the steady shifter.
+                let centre = (switch_at[0] + 3 * window)..(switch_at[1] - window);
+                assert_eq!(&out[centre.start * 2..centre.end * 2], &input[centre.start * 2..centre.end * 2], "{rate} Hz: centre is not dry");
+                let wet = (switch_at[1] + 3 * window)..frames;
+                assert_eq!(&out[wet.start * 2..wet.end * 2], &reference[wet.start * 2..wet.end * 2], "{rate} Hz: steady pitch changed");
+            }
+        }
+    }
+
     #[test]
     fn master_filter_keeps_a_pending_selection_splice_while_centred() {
         let mut c = Cfx::new();
