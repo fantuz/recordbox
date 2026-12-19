@@ -16,6 +16,10 @@ sys.path.insert(0, str(ROOT / "packaging"))
 import prepare_release
 from build_archive import PackageError, sha256
 
+# Only the CI upgrade check's simulated earlier Setup installs this file. A newer Setup
+# must remove it, as it would remove any file a later release no longer ships.
+UPGRADE_TEST_FILE = "upgrade-test-previous-only.txt"
+
 
 def compiler(explicit):
     if explicit is not None:
@@ -31,6 +35,26 @@ def compiler(explicit):
             if found.is_file():
                 return str(found.resolve())
     raise PackageError("NSIS is required; install it or supply --makensis")
+
+
+def check_version(version):
+    if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            or any(int(part) > 65535 for part in version.split("."))
+            or len(version) > 17 or any(str(int(part)) != part for part in version.split("."))):
+        raise PackageError("Expected a stable Windows-compatible MAJOR.MINOR.PATCH version")
+
+
+def previous_version(version):
+    """An earlier version for the CI upgrade check: the previous patch, minor or major."""
+    check_version(version)
+    major, minor, patch = (int(part) for part in version.split("."))
+    if patch:
+        return f"{major}.{minor}.{patch - 1}"
+    if minor:
+        return f"{major}.{minor - 1}.0"
+    if major:
+        return f"{major - 1}.0.0"
+    raise PackageError("0.0.0 has no earlier version")
 
 
 def payload_paths(manifest):
@@ -58,11 +82,16 @@ def compiler_file_source(path, path_type=Path):
     return str(path_type("payload").joinpath(*path.parts))
 
 
-def stage_script(directory, bundle, manifest, version):
+def stage_script(directory, bundle, manifest, version, extra=None):
     files = payload_paths(manifest)
     # Copy packaged bytes as-is, including all redistribution notices.
     payload = directory / "payload"
     shutil.copytree(bundle, payload)
+    for name, data in (extra or {}).items():
+        if name.casefold() in {f.casefold() for f in files} or "/" in name:
+            raise PackageError("Extra upgrade-check file collides with the payload")
+        (payload / name).write_bytes(data)
+        files.append(name)
     folders = sorted(
         {parent.as_posix() for name in files for parent in PurePosixPath(name).parents if parent.parts},
         key=lambda value: (value.count("/"), value),
@@ -96,17 +125,21 @@ def stage_script(directory, bundle, manifest, version):
     return script
 
 
-def build(archive, smoke, commit, version, digest, output, makensis):
-    if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-            or any(int(part) > 65535 for part in version.split("."))
-            or len(version) > 17 or any(str(int(part)) != part for part in version.split("."))):
-        raise PackageError("Expected a stable Windows-compatible MAJOR.MINOR.PATCH version")
+def build(archive, smoke, commit, version, digest, output, makensis, upgrade_test=False):
+    """Build the release Setup, or with upgrade_test the CI upgrade check's earlier Setup.
+
+    The upgrade-check Setup registers as previous_version(version) and installs one extra
+    file. It wraps the same verified payload and is never a release asset."""
+    check_version(version)
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise PackageError("Expected a full source commit and SHA-256")
     if archive.name != f"Recordbox-{version}-windows-x86_64.zip" or sha256(archive) != digest:
         raise PackageError("Wrong standard Windows x64 ZIP or archive checksum")
     output.mkdir(parents=True, exist_ok=True)
-    target = output / f"Recordbox-{version}-windows-x86_64-setup.exe"
+    installed = previous_version(version) if upgrade_test else version
+    extra = {UPGRADE_TEST_FILE: f"Installed by the Recordbox {installed} upgrade-check Setup.\n".encode()} if upgrade_test else None
+    target = output / (f"Recordbox-{installed}-upgrade-test-setup.exe" if upgrade_test
+                       else f"Recordbox-{version}-windows-x86_64-setup.exe")
     checksum = target.with_name(target.name + ".sha256")
     if any(p.exists() or p.is_symlink() for p in (target, checksum)):
         raise PackageError("Installer output already exists")
@@ -115,7 +148,7 @@ def build(archive, smoke, commit, version, digest, output, makensis):
         manifest = prepare_release.verify_package(archive, stage / "archive", ROOT,
                                                   version, commit, "windows", "x86_64")
         prepare_release.verify_smoke(smoke, archive, manifest, commit, "windows")
-        stage_script(stage, stage / "archive" / archive.stem, manifest, version)
+        stage_script(stage, stage / "archive" / archive.stem, manifest, installed, extra)
         verbosity = "/V2" if os.name == "nt" else "-V2"
         subprocess.run([compiler(makensis), verbosity, "setup.nsi"], cwd=stage, check=True, timeout=600)
         setup = stage / "Recordbox-setup.exe"
@@ -140,10 +173,12 @@ def main():
     parser.add_argument("--archive-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--makensis", type=Path)
+    parser.add_argument("--upgrade-test", action="store_true",
+                        help="Build the CI upgrade check's earlier Setup (previous version, one extra file), not a release asset")
     args = parser.parse_args()
     try:
         result = build(args.archive, args.smoke_dir, args.source_commit, args.version,
-                       args.archive_sha256, args.output, args.makensis)
+                       args.archive_sha256, args.output, args.makensis, args.upgrade_test)
     except (OSError, ValueError, PackageError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Installer not built: {error}\n")
     print(result)
