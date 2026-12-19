@@ -64,8 +64,9 @@ operation. A packet replay cannot prove a physical cue output or display.
 Before shipping check the pinned Prolink revision and both Windows companion
 modes. Keep `VERSION`, the app manifest, lockfile and curated
 `docs/releases/<version>.md` aligned. A validated main build can publish
-a new version automatically. Verify native archives, accelerator variants,
-Homebrew formula revision and both cask ZIP hashes after publication.
+a new version automatically. Verify native archives, the Windows Setup and
+macOS disk images, accelerator variants, Homebrew formula revision and both
+cask ZIP hashes after publication.
 
 ## From a request to a review
 
