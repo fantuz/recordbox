@@ -1,0 +1,156 @@
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+import fx_ab_rekordbox as ab
+
+RATE = 8000  # small, so the tests stay quick; the procedure uses 48 and 96 kHz
+
+
+def delayed(samples, frames, gain_db):
+    g = 10 ** (gain_db / 20)
+    return [0.0] * frames + [s * g for s in samples]
+
+
+def echo(samples, rate, seconds=0.5, feedback=0.5):
+    out, d = list(samples), int(rate * seconds)
+    for i in range(d, len(out)):
+        out[i] += feedback * out[i - d]
+    return out
+
+
+class SignalTest(unittest.TestCase):
+    def test_the_signal_and_its_timeline_are_reproducible(self):
+        a, timeline = ab.make_signal(RATE)
+        b, _ = ab.make_signal(RATE)
+        self.assertEqual(a, b)
+        self.assertEqual(len(a), int(timeline["beats"] * 60 / timeline["bpm"] * RATE))
+        names = [s["name"] for s in timeline["sections"]]
+        for name in ("marker", "impulse", "impulses", "sine", "sweep", "noise", "drums", "end_marker"):
+            self.assertIn(name, names)
+        ends = [(s["start_s"], s["end_s"]) for s in timeline["sections"]]
+        self.assertEqual(ends, sorted(ends))
+        self.assertTrue(all(e1 <= s2 for (_, e1), (s2, _) in zip(ends, ends[1:])), "sections overlap")
+        self.assertLessEqual(max(abs(v) for v in a), 0.5)
+
+    def test_the_cli_writes_a_24_bit_wav_and_a_timeline_with_its_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ab.main(["signal", "--out", tmp, "--rate", "44100"]), 0)
+            wav = Path(tmp, "fx-ab-signal-v1-44100.wav")
+            timeline = json.loads(Path(tmp, "fx-ab-signal-v1-44100.json").read_text())
+            rate, channels, data = ab.read_wav(wav)
+            self.assertEqual((rate, len(channels)), (44100, 2))
+            self.assertEqual(timeline["sha256"], ab.sha256(wav))
+            self.assertEqual(timeline["format"], "recordbox-fx-ab-signal-v1")
+            self.assertEqual(len(channels[0]), data)
+
+
+class AnalyseTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.signal, cls.timeline = ab.make_signal(RATE)
+        cls.dry = delayed(cls.signal, 777, -3.0)
+
+    def test_a_dry_take_is_aligned_and_gain_matched_and_reads_unity(self):
+        take = ab.analyse_take(self.dry, RATE, self.timeline, self.signal)
+        self.assertEqual(take["offset_frames"], 777)
+        self.assertAlmostEqual(take["chain_gain_db"], -3.0, delta=0.05)
+        self.assertEqual(take["drift_frames"], 0)
+        sections = take["sections"]
+        self.assertAlmostEqual(sections["sine"]["level_db"], 0.0, delta=0.05)
+        self.assertLess(sections["sine"]["step_excess_db"], 1.0)
+        self.assertIsNone(sections["noise"]["tail_cut_ms"])
+        self.assertEqual(take["overs"], 0)
+
+    def test_an_echo_shows_its_repeats_decay_and_tail(self):
+        dry = ab.analyse_take(self.dry, RATE, self.timeline, self.signal)
+        wet = delayed(echo(self.signal, RATE), 777, -3.0)
+        take = ab.analyse_take(wet, RATE, self.timeline, self.signal, chain_gain_db=dry["chain_gain_db"])
+        repeats = take["sections"]["impulse"]["repeats"]
+        self.assertGreaterEqual(len(repeats), 4)
+        gaps = [b["ms"] - a["ms"] for a, b in zip(repeats, repeats[1:])]
+        for gap in gaps[:3]:
+            self.assertAlmostEqual(gap, 500.0, delta=2.0)
+        self.assertAlmostEqual(repeats[1]["db"] - repeats[0]["db"], -6.02, delta=0.3)
+        self.assertGreater(take["sections"]["impulse"]["decay_ms"], 2500)
+        self.assertGreater(take["sections"]["noise"]["tail_ms"], 1000)
+
+    def test_a_click_in_the_sine_and_a_cut_tail_are_found(self):
+        wet = echo(self.signal, RATE)
+        sine = ab.section(self.timeline, "sine")
+        at = int((sine["start_s"] + 2.0) * RATE)
+        for i in range(at, int(sine["end_s"] * RATE)):
+            wet[i] += 0.5
+        noise = ab.section(self.timeline, "noise")
+        cut = int((noise["end_s"] + 0.3) * RATE)
+        for i in range(cut, int(noise["tail_end_s"] * RATE)):
+            wet[i] = 0.0
+        take = ab.analyse_take(delayed(wet, 100, 0.0), RATE, self.timeline, self.signal)
+        self.assertGreater(take["sections"]["sine"]["step_excess_db"], 6.0)
+        self.assertAlmostEqual(take["sections"]["sine"]["worst_step_s"], 2.0, delta=0.01)
+        self.assertAlmostEqual(take["sections"]["noise"]["tail_cut_ms"], 300.0, delta=15.0)
+
+    def test_the_sweep_band_response_reads_a_gain_change(self):
+        quiet = [s * 0.5 for s in self.signal]
+        take = ab.analyse_take(delayed(quiet, 0, 0.0), RATE, self.timeline, self.signal, chain_gain_db=0.0)
+        bands = take["sections"]["sweep"]["bands_db"]
+        self.assertGreater(len(bands), 10)
+        for band in bands.values():
+            self.assertAlmostEqual(band, -6.02, delta=0.3)
+
+
+class CompareTest(unittest.TestCase):
+    def write_session(self, root, app, takes):
+        root.mkdir()
+        signal, timeline = ab.make_signal(RATE)
+        (root / "timeline.json").write_text(json.dumps(timeline))
+        manifest = {"format": "recordbox-fx-ab-capture-v1", "app": app, "app_version": "test",
+                    "sample_rate_hz": RATE, "buffer_frames": 256, "timeline": "timeline.json",
+                    "takes": []}
+        for name, effect, samples in takes:
+            ab.write_wav(root / f"{name}.wav", RATE, [samples, samples], bits=24)
+            manifest["takes"].append({"file": f"{name}.wav", "effect": effect, "level_pct": 50})
+        (root / "manifest.json").write_text(json.dumps(manifest))
+        return root / "manifest.json", signal
+
+    def test_identical_takes_null_and_different_effects_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            signal, _ = ab.make_signal(RATE)
+            dry = delayed(signal, 50, -1.0)
+            wet = delayed(echo(signal, RATE), 50, -1.0)
+            other = delayed(echo(signal, RATE, feedback=0.3), 90, -2.0)
+            ref, _ = self.write_session(Path(tmp, "rb"), "rekordbox",
+                                        [("dry", None, dry), ("echo", "ECHO", wet)])
+            same, _ = self.write_session(Path(tmp, "same"), "recordbox", [("dry", None, delayed(signal, 10, -2.0)), ("echo", "ECHO", delayed(echo(signal, RATE), 10, -2.0))])
+            diff, _ = self.write_session(Path(tmp, "diff"), "recordbox", [("dry", None, delayed(signal, 90, -2.0)), ("echo", "ECHO", other)])
+            result = ab.compare_sessions(ab.analyse_session(ref), ab.analyse_session(same))
+            row = result["effects"]["ECHO|50"]
+            self.assertLess(row["null_db"]["impulse"], -60.0)
+            self.assertAlmostEqual(row["delta"]["noise_level_db"], 0.0, delta=0.1)
+            result = ab.compare_sessions(ab.analyse_session(ref), ab.analyse_session(diff))
+            row = result["effects"]["ECHO|50"]
+            self.assertGreater(row["null_db"]["impulse"], -20.0)
+            self.assertLess(row["delta"]["noise_level_db"], -0.5)
+            out = Path(tmp, "out")
+            self.assertEqual(ab.main(["compare", str(ref), str(diff), "--json", str(out) + ".json",
+                                      "--markdown", str(out) + ".md"]), 0)
+            text = Path(str(out) + ".md").read_text()
+            self.assertIn("ECHO", text)
+            self.assertIn("rekordbox", text)
+
+    def test_a_manifest_without_a_dry_take_or_with_a_wrong_format_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            signal, _ = ab.make_signal(RATE)
+            path, _ = self.write_session(Path(tmp, "rb"), "rekordbox", [("echo", "ECHO", echo(signal, RATE))])
+            with self.assertRaises(ab.CaptureError):
+                ab.analyse_session(path)
+            data = json.loads(path.read_text())
+            data["format"] = "other"
+            path.write_text(json.dumps(data))
+            self.assertEqual(ab.main(["analyse", str(path)]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
