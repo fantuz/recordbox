@@ -1,4 +1,10 @@
-//! Existing desktop cues retain their native identity, timing and decoder-specific seek data.
+//! Existing desktop cues retain their native identity and decoder-specific seek data.
+//!
+//! New and moved cues follow rekordbox 7.3.0's own rows (#210): every seek field
+//! comes from the time alone. `InFrame = floor(InMsec × 0.15)` (frames of
+//! 1/150 s), the same for `OutFrame` on loops, MPEG fields and `CueMicrosec` 0,
+//! empty seek-info strings. Rows that already carry decoder seek data keep it
+//! and are not retimed.
 use crate::model::{Cue, CueKind};
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, types::ValueRef, Connection, Row};
@@ -9,6 +15,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use super::super::{cue_slot, desktop_cue_color};
+
+/// Reasons shown in the write-back review. Recordbox's interface is in English.
+pub(crate) mod text {
+    pub const SEEK_DATA: &str = "This cue carries rekordbox decoder seek data (MPEG frame, byte offset or seek info). Moving it is held until clearing that data is shown to be safe. Move it in AlphaTheta Rekordbox, or use the collection XML route";
+    pub const FILE_TYPE: &str = "rekordbox's own cue rows were not measured for this file type, so new or moved cue positions are held. Set this cue in AlphaTheta Rekordbox, or use the collection XML route";
+    pub const NO_MIRROR: &str = "rekordbox has no cue list (contentCue) for this track yet, so new cue positions are held. Set any cue on it in AlphaTheta Rekordbox, import again, then write back";
+    pub const NO_GRID: &str = "rekordbox has no beat grid for this track, so new or moved cue positions are held. Analyse the track in AlphaTheta Rekordbox, import again, then write back";
+    pub const GRID_DIFFERS: &str = "Recordbox and rekordbox hold different beat grids for this track. New or moved cues would land on different beats. Write the beat grid first (or fix it in AlphaTheta Rekordbox), import again, then write the cues";
+    pub const ACTIVE_LOOP: &str = "An active loop needs a loop end";
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 struct Position {
@@ -85,12 +101,16 @@ fn finish(mut entries: Vec<(Position, Label)>) -> Result<CueView> {
     Ok(CueView(entries))
 }
 
+/// rekordbox 7.3.0 stores whole milliseconds (`CueMicrosec` was 0 in all 64,047
+/// measured rows), so a local time is compared and written to the nearest one.
 pub(crate) fn local(cues: &[Cue]) -> Result<CueView> {
     fn millis(sec: f64) -> Result<i64> {
-        let ms = sec * 1000.0;
-        ensure!(ms.is_finite() && (0.0..u32::MAX as f64).contains(&ms) && (ms.round() - ms).abs() < 0.00001,
-            "Cue timing needs native seek data; only existing cue labels, colors and removals can be written");
-        Ok(ms.round() as i64)
+        let ms = (sec * 1000.0).round();
+        ensure!(
+            ms.is_finite() && (0.0..u32::MAX as f64).contains(&ms),
+            "Cue time is outside the range rekordbox stores"
+        );
+        Ok(ms as i64)
     }
     let mut entries = Vec::with_capacity(cues.len());
     for cue in cues {
@@ -120,6 +140,14 @@ struct NativeCue {
     id: String,
     position: Position,
     label: Label,
+    /// Decoder seek data, or frames that do not follow the time alone.
+    seek: bool,
+}
+
+/// rekordbox's cue frame: 1/150 s, floored. Equal to `floor(ms × 0.15)` in
+/// floating point for every time up to 30,000,000 ms (checked exhaustively).
+pub(crate) fn frame(ms: i64) -> i64 {
+    ms * 3 / 20
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +171,9 @@ impl NativeCues {
     }
     pub(crate) fn identity(&self) -> &str {
         &self.identity
+    }
+    pub(crate) fn has_mirror(&self) -> bool {
+        self.mirror.is_some()
     }
     pub(crate) fn guard(&self) -> String {
         let cache_revision = self
@@ -193,6 +224,14 @@ pub(crate) fn identities(c: &Connection) -> Result<HashMap<String, String>> {
         .into_iter()
         .map(|(id, hash)| (id, format!("{:x}", hash.finalize())))
         .collect())
+}
+
+fn optional_column<'a>(row: &'a Row<'_>, name: &str) -> Result<ValueRef<'a>> {
+    Ok(if row.as_ref().column_index(name).is_ok() {
+        row.get_ref(name)?
+    } else {
+        ValueRef::Null
+    })
 }
 
 fn json_column(row: &Row<'_>, name: &str) -> Result<Value> {
@@ -400,7 +439,30 @@ pub(crate) fn read(c: &Connection, id: &str) -> Result<NativeCues> {
             row.get("ColorTableIndex")?,
             true,
         );
+        let column = |name: &str| optional_column(row, name);
+        let mut seek = false;
+        for name in [
+            "InMpegFrame",
+            "InMpegAbs",
+            "OutMpegFrame",
+            "OutMpegAbs",
+            "CueMicrosec",
+        ] {
+            seek |= !matches!(column(name)?, ValueRef::Null | ValueRef::Integer(0));
+        }
+        for name in ["InPointSeekInfo", "OutPointSeekInfo"] {
+            seek |= !matches!(column(name)?, ValueRef::Null | ValueRef::Text(b""));
+        }
+        let derived = |name: &str, ms: Option<i64>| -> Result<bool> {
+            Ok(match column(name)? {
+                ValueRef::Null => true,
+                ValueRef::Integer(n) => n == ms.map_or(0, frame),
+                _ => false,
+            })
+        };
+        seek |= !derived("InFrame", Some(start))? || !derived("OutFrame", end)?;
         cues.push(NativeCue {
+            seek,
             id: cue_id,
             position: Position {
                 slot: slot.unwrap_or(-1),
@@ -440,12 +502,60 @@ struct Edit {
     hot_palette: Option<i64>,
     kind: Option<i64>,
     remove: bool,
+    /// New start and end for a cue that keeps its native identity.
+    retime: Option<Position>,
 }
 
 #[derive(Debug)]
 pub(crate) struct CuePatch {
     edits: Vec<Edit>,
+    creates: Vec<(Position, Label)>,
     desired: CueView,
+}
+
+impl CuePatch {
+    /// Creates cues or moves an existing cue's start or end.
+    pub(crate) fn changes_timing(&self) -> bool {
+        !self.creates.is_empty() || self.edits.iter().any(|e| e.retime.is_some())
+    }
+    fn is_empty(&self) -> bool {
+        self.edits.is_empty() && self.creates.is_empty()
+    }
+}
+
+fn native_kind(slot: i32) -> i64 {
+    // Kind 4 is unused: hot cues A–C are 1–3, D onwards 5 and up (see cue_slot).
+    match slot {
+        s if s < 0 => 0,
+        s if s < 3 => i64::from(s + 1),
+        s => i64::from(s + 2),
+    }
+}
+
+fn check_comment(comment: &str) -> Result<()> {
+    ensure!(
+        !comment.contains('\0') && comment.encode_utf16().count() <= 255,
+        "Cue comments must fit in 255 UTF-16 units and contain no NUL"
+    );
+    Ok(())
+}
+
+/// Native (Color, ColorTableIndex) for a Recordbox color.
+fn native_color(slot: i32, color: u8) -> Result<(i64, i64)> {
+    if slot < 0 {
+        ensure!(color <= 8, "Unknown memory cue color");
+        Ok((
+            if color == 0 {
+                255
+            } else {
+                i64::from(color - 1)
+            },
+            0,
+        ))
+    } else {
+        ensure!((1..=64).contains(&color), "Unknown hot cue palette index");
+        Ok((-1, i64::from(color)))
+    }
 }
 
 pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> {
@@ -457,6 +567,7 @@ pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> 
         .map(|(&p, &l)| (p, l))
         .collect();
     let mut edits = Vec::new();
+    let mut orphans = Vec::new();
     for cue in &current.cues {
         let mut edit = Edit {
             id: cue.id.clone(),
@@ -466,6 +577,7 @@ pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> 
             hot_palette: None,
             kind: None,
             remove: false,
+            retime: None,
         };
         let mut target = desired_labels.get(&cue.position).copied();
         if target.is_none() && cue.position.slot >= 0 {
@@ -487,55 +599,91 @@ pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> 
                             == 1,
                     "Multiple hot cues share the proposed pad's position"
                 );
-                edit.kind = Some(i64::from(if to.slot < 3 {
-                    to.slot + 1
-                } else {
-                    to.slot + 2
-                }));
+                edit.kind = Some(native_kind(to.slot));
                 target = unmatched.remove(to);
             }
         }
-        if let Some(label) = target {
-            if label == &cue.label && edit.kind.is_none() {
+        match target {
+            Some(label) => label_edit(&mut edit, cue, label)?,
+            None => {
+                orphans.push((cue, edit));
                 continue;
             }
-            ensure!(
-                label.active_loop == cue.label.active_loop,
-                "Changing an active loop needs native timing metadata"
-            );
-            if label.comment != cue.label.comment {
-                ensure!(
-                    !label.comment.contains('\0') && label.comment.encode_utf16().count() <= 255,
-                    "Cue comments must fit in 255 UTF-16 units and contain no NUL"
-                );
-                edit.comment = Some(label.comment.clone());
-            }
-            if label.color != cue.label.color || edit.kind.is_some() {
-                if cue.position.slot < 0 {
-                    ensure!(label.color <= 8, "Unknown memory cue color");
-                    edit.memory_color = Some(if label.color == 0 {
-                        255
-                    } else {
-                        i64::from(label.color - 1)
-                    });
-                } else {
-                    ensure!(
-                        (1..=64).contains(&label.color),
-                        "Unknown hot cue palette index"
-                    );
-                    edit.hot_palette = Some(i64::from(label.color));
-                }
-            }
+        }
+        if edit.kind.is_some()
+            || edit.comment.is_some()
+            || edit.memory_color.is_some()
+            || edit.hot_palette.is_some()
+        {
+            edits.push(edit);
+        }
+    }
+    // A hot cue that stays on its pad at a new time is a retime of the same row.
+    // Memory cues have no pad, so only a single remaining pair is a retime.
+    let memory_orphans = orphans.iter().filter(|(c, _)| c.position.slot < 0).count();
+    let memory_targets = unmatched.keys().filter(|p| p.slot < 0).count();
+    for (cue, mut edit) in orphans {
+        let to = if cue.position.slot >= 0 {
+            unmatched
+                .keys()
+                .copied()
+                .find(|p| p.slot == cue.position.slot)
+        } else if memory_orphans == 1 && memory_targets == 1 {
+            unmatched.keys().copied().find(|p| p.slot < 0)
         } else {
-            edit.remove = true;
+            None
+        };
+        match to {
+            Some(to) => {
+                ensure!(!cue.seek, text::SEEK_DATA);
+                let label = unmatched
+                    .remove(to)
+                    .context("Retime destination disappeared")?;
+                edit.retime = Some(to.clone());
+                label_edit(&mut edit, cue, label)?;
+            }
+            None => edit.remove = true,
         }
         edits.push(edit);
     }
-    ensure!(unmatched.is_empty(), "Creating or retiming cues needs native seek data; this pilot supports labels, colors, hot pad reassignment and removals");
+    let mut creates = Vec::with_capacity(unmatched.len());
+    for (position, label) in unmatched {
+        check_comment(&label.comment)?;
+        native_color(position.slot, label.color)?;
+        ensure!(
+            !label.active_loop || position.end.is_some(),
+            text::ACTIVE_LOOP
+        );
+        creates.push((position.clone(), label.clone()));
+    }
     Ok(CuePatch {
         edits,
+        creates,
         desired: desired.clone(),
     })
+}
+
+fn label_edit(edit: &mut Edit, cue: &NativeCue, label: &Label) -> Result<()> {
+    if label == &cue.label && edit.kind.is_none() {
+        return Ok(());
+    }
+    ensure!(
+        label.active_loop == cue.label.active_loop,
+        "Changing an active loop needs native timing metadata"
+    );
+    if label.comment != cue.label.comment {
+        check_comment(&label.comment)?;
+        edit.comment = Some(label.comment.clone());
+    }
+    if label.color != cue.label.color || edit.kind.is_some() {
+        let (color, palette) = native_color(cue.position.slot, label.color)?;
+        if cue.position.slot < 0 {
+            edit.memory_color = Some(color);
+        } else {
+            edit.hot_palette = Some(palette);
+        }
+    }
+    Ok(())
 }
 
 /// Framing and section extents are checked by the shared bounded reader. Inspect
@@ -559,8 +707,9 @@ fn check_cue_sections(bytes: &[u8], ext: &str, patch: &CuePatch) -> Result<()> {
                 let count =
                     u16::from_be_bytes(section[count_at..count_at + 2].try_into()?) as usize;
                 let affected = patch.edits.iter().any(|edit| {
-                    edit.hot == hot && (extended || edit.remove || edit.kind.is_some())
-                });
+                    edit.hot == hot
+                        && (extended || edit.remove || edit.kind.is_some() || edit.retime.is_some())
+                }) || patch.creates.iter().any(|(p, _)| (p.slot >= 0) == hot);
                 ensure!(count == 0 || !affected, "{ext} already mirrors this group's cue data; this change requires coordinated cue-list writes");
                 let mut entries = &section[header..];
                 for _ in 0..count {
@@ -623,7 +772,7 @@ pub(crate) fn check_sidecars(
     registered_embedding: Option<[u8; 32]>,
     patch: &CuePatch,
 ) -> Result<()> {
-    if patch.edits.is_empty() || analysis_path.is_empty() {
+    if patch.is_empty() || analysis_path.is_empty() {
         return Ok(());
     }
     for ext in ["DAT", "EXT", "2EX"] {
@@ -646,7 +795,8 @@ pub(crate) fn check_sidecars(
                 Some(super::embedding::Owner::Unassigned) => {
                     ensure!(registered_embedding == Some(Sha256::digest(&companion.bytes).into()),
                         "The .3EX embedding has no track ID; cue edits need a uniquely owned native registration with matching file size and checksum");
-                    ensure!(patch.edits.iter().all(|e| !e.remove && e.kind.is_none()),
+                    ensure!(patch.edits.iter().all(|e| !e.remove && e.kind.is_none() && e.retime.is_none())
+                            && patch.creates.is_empty(),
                         "An unassigned .3EX embedding with a verified registration supports cue labels and colors only");
                 }
                 None => bail!("Unrecognized .3EX embedding"),
@@ -656,6 +806,137 @@ pub(crate) fn check_sidecars(
         }
     }
     Ok(())
+}
+
+/// Time and frame columns of a new or moved cue, derived from the time alone.
+fn timing_values(p: &Position) -> [(&'static str, i64); 4] {
+    let (out, out_frame) = p.end.map_or((-1, 0), |end| (end, frame(end)));
+    [
+        ("InMsec", p.start),
+        ("InFrame", frame(p.start)),
+        ("OutMsec", out),
+        ("OutFrame", out_frame),
+    ]
+}
+
+/// A random version 4 UUID in lower-case hex, as rekordbox's rows show them.
+fn uuid_v4() -> String {
+    let mut b: [u8; 16] = rand::random();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// A random 28-bit decimal ID of at least 100, the scheme pyrekordbox uses for
+/// new rows. It must be unused by any djmdCue row, tombstones included.
+fn unused_cue_id(c: &Connection, taken: &mut HashSet<String>) -> Result<String> {
+    let mut exists = c.prepare_cached("SELECT EXISTS(SELECT 1 FROM djmdCue WHERE ID=?)")?;
+    for _ in 0..1000 {
+        let id = (rand::random::<u32>() >> 4).to_string();
+        if id.parse::<u32>()? < 100
+            || taken.contains(&id)
+            || exists.query_row([&id], |r| r.get::<_, bool>(0))?
+        {
+            continue;
+        }
+        taken.insert(id.clone());
+        return Ok(id);
+    }
+    bail!("Could not find an unused native cue ID")
+}
+
+fn new_row(
+    cue_id: &str,
+    content: &str,
+    owner: Option<&str>,
+    p: &Position,
+    label: &Label,
+    revision: i64,
+    timestamp: &str,
+) -> Result<Vec<(&'static str, rusqlite::types::Value)>> {
+    use rusqlite::types::Value as V;
+    let (color, palette) = native_color(p.slot, label.color)?;
+    let mut row = vec![
+        ("ID", V::Text(cue_id.into())),
+        ("UUID", V::Text(uuid_v4())),
+        ("ContentID", V::Text(content.into())),
+    ];
+    if let Some(owner) = owner {
+        row.push(("ContentUUID", V::Text(owner.into())));
+    }
+    for (name, value) in timing_values(p) {
+        row.push((name, V::Integer(value)));
+    }
+    row.extend([
+        ("InMpegFrame", V::Integer(0)),
+        ("InMpegAbs", V::Integer(0)),
+        ("OutMpegFrame", V::Integer(0)),
+        ("OutMpegAbs", V::Integer(0)),
+        ("Kind", V::Integer(native_kind(p.slot))),
+        ("Color", V::Integer(color)),
+        ("ColorTableIndex", V::Integer(palette)),
+        ("ActiveLoop", V::Integer(i64::from(label.active_loop))),
+        ("Comment", V::Text(label.comment.clone())),
+        ("BeatLoopSize", V::Integer(0)),
+        ("CueMicrosec", V::Integer(0)),
+        ("InPointSeekInfo", V::Text(String::new())),
+        ("OutPointSeekInfo", V::Text(String::new())),
+        ("rb_data_status", V::Integer(0)),
+        ("rb_local_data_status", V::Integer(0)),
+        ("rb_local_deleted", V::Integer(0)),
+        ("rb_local_synced", V::Integer(0)),
+        ("rb_local_usn", V::Integer(revision)),
+        ("created_at", V::Text(timestamp.into())),
+        ("updated_at", V::Text(timestamp.into())),
+    ]);
+    Ok(row)
+}
+
+/// The contentCue entry for a new row. With an existing entry as template it
+/// carries the same properties, plus any assigned property rekordbox omits when
+/// unset. Without one it carries every column written.
+fn mirror_entry(
+    row: &[(&'static str, rusqlite::types::Value)],
+    template: Option<&Map<String, Value>>,
+    timestamp: &str,
+) -> Result<Map<String, Value>> {
+    use rusqlite::types::Value as V;
+    let iso = template.and_then(|t| t.get("updated_at")).is_none_or(|v| {
+        v.as_str()
+            .is_some_and(|s| chrono::DateTime::parse_from_rfc3339(s).is_ok())
+    });
+    let mut entry = Map::new();
+    for (name, value) in row {
+        let assigned = match value {
+            V::Text(s) => !s.is_empty(),
+            V::Integer(n) => *n != 0,
+            _ => false,
+        };
+        let optional = matches!(*name, "Comment" | "ActiveLoop" | "ColorTableIndex");
+        if template.is_some_and(|t| !t.contains_key(*name) && !(optional && assigned)) {
+            continue;
+        }
+        let json = match value {
+            V::Text(_) if iso && matches!(*name, "created_at" | "updated_at") => {
+                chrono::DateTime::parse_from_str(timestamp, "%Y-%m-%d %H:%M:%S%.f %:z")?
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+                    .into()
+            }
+            V::Text(s) => s.as_str().into(),
+            V::Integer(n) => (*n).into(),
+            _ => Value::Null,
+        };
+        entry.insert((*name).into(), json);
+    }
+    Ok(entry)
 }
 
 fn next(usn: &mut i64) -> Result<i64> {
@@ -681,7 +962,7 @@ pub(crate) fn apply(
         &read(c, id)? == baseline,
         "Native cues changed since preview"
     );
-    if patch.edits.is_empty() {
+    if patch.is_empty() {
         return Ok(());
     }
     let mirror = baseline.mirror.as_ref().context("No native cue mirror")?;
@@ -691,6 +972,12 @@ pub(crate) fn apply(
         params![mirror.id, id],
         |r| r.get(0),
     )?;
+    let columns: HashSet<String> = c
+        .prepare("SELECT * FROM djmdCue LIMIT 0")?
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     for edit in &patch.edits {
         let revision = next(usn)?;
         let n = c.execute("UPDATE djmdCue SET Comment=coalesce(?1,Comment), Color=coalesce(?2,Color),
@@ -698,6 +985,28 @@ pub(crate) fn apply(
             WHERE ContentID=?8 AND ID=?9 AND rb_local_deleted=0",
             params![edit.comment, edit.memory_color, edit.hot_palette, edit.kind, edit.remove, revision, timestamp, id, edit.id])?;
         ensure!(n == 1, "Native cue identity disappeared");
+        let timing = edit.retime.as_ref().map(timing_values);
+        if let Some(values) = &timing {
+            let set: Vec<_> = values
+                .iter()
+                .filter(|(name, _)| columns.contains(*name))
+                .collect();
+            let sql = format!(
+                "UPDATE djmdCue SET {} WHERE ContentID=? AND ID=? AND rb_local_deleted=0",
+                set.iter()
+                    .map(|(name, _)| format!("{name}=?"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let mut bound: Vec<&dyn rusqlite::ToSql> =
+                set.iter().map(|(_, v)| v as &dyn rusqlite::ToSql).collect();
+            bound.push(&id);
+            bound.push(&edit.id);
+            ensure!(
+                c.execute(&sql, bound.as_slice())? == 1,
+                "Native cue identity disappeared"
+            );
+        }
         let i = entries
             .iter()
             .position(|e| e["ID"].as_str() == Some(edit.id.as_str()))
@@ -727,6 +1036,12 @@ pub(crate) fn apply(
                 fields.insert("ColorTableIndex".into(), v.into());
             }
             let original = entries[i];
+            for (name, value) in timing.iter().flatten() {
+                // The mirror carries times always and frames where rekordbox wrote them.
+                if matches!(*name, "InMsec" | "OutMsec") || original.get(*name).is_some() {
+                    fields.insert((*name).into(), (*value).into());
+                }
+            }
             if original.get("rb_local_usn").is_some() {
                 fields.insert("rb_local_usn".into(), revision.into());
             }
@@ -753,9 +1068,73 @@ pub(crate) fn apply(
             )?;
         }
     }
+    let template = mirror.entries.first().and_then(Value::as_object);
+    let mut taken: HashSet<String> = mirror
+        .entries
+        .iter()
+        .filter_map(|e| e.get("ID").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let owner: Option<String> = if columns.contains("ContentUUID") {
+        c.query_row(
+            "SELECT UUID FROM djmdContent WHERE ID=? AND rb_local_deleted=0",
+            [id],
+            |r| r.get(0),
+        )?
+    } else {
+        None
+    };
+    for (position, label) in &patch.creates {
+        let revision = next(usn)?;
+        let cue_id = unused_cue_id(c, &mut taken)?;
+        let row = new_row(
+            &cue_id,
+            id,
+            owner.as_deref(),
+            position,
+            label,
+            revision,
+            timestamp,
+        )?;
+        let row: Vec<_> = row
+            .into_iter()
+            .filter(|(name, _)| columns.contains(*name))
+            .collect();
+        for required in [
+            "ID",
+            "UUID",
+            "ContentID",
+            "InMsec",
+            "OutMsec",
+            "Kind",
+            "Color",
+        ] {
+            ensure!(
+                row.iter().any(|(name, _)| *name == required),
+                "Unsupported djmdCue schema: missing {required}"
+            );
+        }
+        let sql = format!(
+            "INSERT INTO djmdCue ({}) VALUES ({})",
+            row.iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+                .join(","),
+            vec!["?"; row.len()].join(",")
+        );
+        let bound: Vec<&dyn rusqlite::ToSql> =
+            row.iter().map(|(_, v)| v as &dyn rusqlite::ToSql).collect();
+        c.execute(&sql, bound.as_slice())?;
+        let entry = mirror_entry(&row, template, timestamp)?;
+        encoded = c.query_row(
+            "SELECT json_insert(?1, '$[#]', json(?2))",
+            params![encoded, serde_json::to_string(&entry)?],
+            |r| r.get(0),
+        )?;
+    }
+    let count = entries.len() + patch.creates.len();
     let n = c.execute("UPDATE contentCue SET Cues=?, rb_cue_count=?, rb_local_usn=?, updated_at=?, rb_local_synced=0
         WHERE ID=? AND ContentID=? AND rb_local_deleted=0",
-        params![encoded, i64::try_from(entries.len())?, next(usn)?, timestamp, mirror.id, id])?;
+        params![encoded, i64::try_from(count)?, next(usn)?, timestamp, mirror.id, id])?;
     ensure!(n == 1, "Native cue mirror disappeared");
     let n = c.execute("UPDATE djmdContent SET CueUpdated=1, rb_local_usn=?, updated_at=?, rb_local_synced=0 WHERE ID=? AND rb_local_deleted=0",
         params![next(usn)?, timestamp, id])?;
@@ -887,6 +1266,161 @@ mod tests {
         assert_eq!(mirror.entries[0]["rb_local_synced"], 0);
         c.execute_batch("ROLLBACK")?;
         assert_eq!(read(&c, "song")?, base);
+        Ok(())
+    }
+
+    #[test]
+    fn pads_retime_in_place_new_cues_are_inserted_and_memory_cues_pair_only_one_to_one(
+    ) -> Result<()> {
+        let c = fixture()?;
+        c.execute("UPDATE djmdCue SET InPointSeekInfo=''", [])?;
+        let base = read(&c, "song")?;
+        // The view sorts memory cues (slot -1) before pads.
+        let mut entries = base.view().0;
+        entries[1].0.start = 1300; // pad A, later
+        entries[0].0.start = 8100; // the only memory loop, later
+        entries.push((
+            Position {
+                slot: 5,
+                start: 2000,
+                end: None,
+            },
+            Label {
+                comment: "New".into(),
+                color: 7,
+                active_loop: false,
+            },
+        ));
+        let target = finish(entries)?;
+        let patch = plan(&base, &target)?;
+        assert!(patch.changes_timing());
+        assert_eq!(patch.edits.iter().filter(|e| e.retime.is_some()).count(), 2);
+        assert!(patch.edits.iter().all(|e| !e.remove));
+        assert_eq!(patch.creates.len(), 1);
+        c.execute_batch("BEGIN IMMEDIATE")?;
+        let mut usn = 5;
+        apply(
+            &c,
+            "song",
+            &base,
+            &patch,
+            &mut usn,
+            "2026-12-19 10:00:00.000 +00:00",
+        )?;
+        assert_eq!(usn, 10, "two retimes, one insert, the mirror and the track");
+        let after = read(&c, "song")?;
+        assert_eq!(after.view(), target);
+        let ids: Vec<String> = after.cues.iter().map(|cue| cue.id.clone()).collect();
+        assert!(
+            ids.contains(&"pad".to_owned()) && ids.contains(&"mem".to_owned()),
+            "retimes keep identities"
+        );
+        let created: (i64, i64, String, i64) = c.query_row(
+            "SELECT Kind,InMsec,Comment,ColorTableIndex FROM djmdCue WHERE ID NOT IN ('pad','mem')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        assert_eq!(
+            created,
+            (7, 2000, "New".into(), 7),
+            "pad F is native kind 7"
+        );
+        let mirror = after.mirror.unwrap();
+        assert_eq!(mirror.entries.len(), 3);
+        assert_eq!(
+            mirror.entries[2]["unknown"],
+            Value::Null,
+            "vendor properties are not copied to new entries"
+        );
+        assert_eq!(mirror.entries[1]["InMsec"], 8100);
+        c.execute_batch("ROLLBACK")?;
+
+        // Two memory targets for one moved memory cue cannot be paired.
+        let mut entries = base.view().0;
+        entries[0].0.start = 8100;
+        entries.push((
+            Position {
+                slot: -1,
+                start: 9000,
+                end: None,
+            },
+            Label {
+                comment: String::new(),
+                color: 0,
+                active_loop: false,
+            },
+        ));
+        let patch = plan(&base, &finish(entries)?)?;
+        assert!(patch.edits.iter().any(|e| e.remove && e.id == "mem"));
+        assert_eq!(patch.creates.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn frames_follow_the_measured_floor_rule() {
+        for (ms, frame_) in [
+            (0, 0),
+            (6, 0),
+            (7, 1),
+            (500, 75),
+            (1235, 185),
+            (436_585, 65_487),
+        ] {
+            assert_eq!(frame(ms), frame_);
+            assert_eq!(frame(ms), (ms as f64 * 0.15).floor() as i64);
+        }
+        assert_eq!(
+            timing_values(&Position {
+                slot: 0,
+                start: 1000,
+                end: None
+            }),
+            [
+                ("InMsec", 1000),
+                ("InFrame", 150),
+                ("OutMsec", -1),
+                ("OutFrame", 0)
+            ]
+        );
+        assert_eq!(native_kind(-1), 0);
+        assert_eq!(
+            (
+                native_kind(0),
+                native_kind(2),
+                native_kind(3),
+                native_kind(7)
+            ),
+            (1, 3, 5, 9)
+        );
+        for slot in -1..16 {
+            assert_eq!(
+                super::super::super::cue_slot(native_kind(slot)).unwrap_or(-1),
+                slot
+            );
+        }
+        let uuid = uuid_v4();
+        assert!(
+            super::super::valid_uuid(&uuid) && &uuid[14..15] == "4",
+            "{uuid}"
+        );
+    }
+
+    #[test]
+    fn sub_millisecond_local_times_compare_at_native_precision() -> Result<()> {
+        let cue = |start: f64| Cue {
+            id: 0,
+            track_id: 1,
+            kind: CueKind::Hot,
+            slot: 0,
+            start,
+            end: None,
+            color: 1,
+            comment: String::new(),
+            active_loop: false,
+        };
+        assert_eq!(local(&[cue(1.2345678)])?, local(&[cue(1.235)])?);
+        assert_ne!(local(&[cue(1.2344)])?, local(&[cue(1.235)])?);
+        assert!(local(&[cue(-0.001)]).is_err());
         Ok(())
     }
 

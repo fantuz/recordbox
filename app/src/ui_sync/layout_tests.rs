@@ -34,8 +34,12 @@ impl Reviewer {
             media: MediaFolders::default(),
             direction: Some(Direction::WriteBack), recovery: Ok(false), confirm_recovery: false,
             outbound: Outbound::Preview {
-                page: ReviewPage::new(selection_links(&plan)), plan, selected: BTreeSet::new(),
-                confirm: false, retain_backup: true,
+                page: ReviewPage::new(selection_links(&plan)),
+                plan,
+                selected: BTreeSet::new(),
+                confirm: false,
+                retain_backup: true,
+                linked_confirmed: false,
             },
         };
         let mut reviewer = Self { ctx, review, protected: false, shapes: Vec::new() };
@@ -286,4 +290,52 @@ fn inbound_review_displays_the_reviewed_source_and_the_last_result() {
         assert_eq!(labels.contains(&result), !importing);
         assert_eq!(labels.contains(&"Import into recordbox"), !importing);
     }
+}
+
+#[test]
+fn preflight_holds_or_asks_for_linked_computer_confirmation_before_apply() {
+    let mut ui = Reviewer::new();
+    let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {
+        unreachable!()
+    };
+    plan.preflight.linked =
+        vec!["This library uses Cloud Library Sync (last sync 2026-12-13).".into()];
+    ui.settle();
+    ui.label(
+        "Write-back preflight: other computers may use this library. You confirm before applying.",
+    );
+    ui.click("Select eligible on this page");
+    ui.click("Review selected changes");
+    ui.label("Confirm before applying");
+    let apply = "Back up and apply 20 changes";
+    ui.click(apply);
+    assert_eq!(
+        ui.selection().1,
+        true,
+        "an unconfirmed linked library must not start the write"
+    );
+    ui.click(writeback::preflight::text::CONFIRM);
+    ui.click(apply);
+    assert!(matches!(
+        ui.review.outbound,
+        Outbound::Working { writing: true, .. } | Outbound::Failed(_)
+    ));
+
+    let mut ui = Reviewer::new();
+    let held = "3 changed rows have not reached Cloud Library Sync yet.";
+    let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {
+        unreachable!()
+    };
+    plan.preflight.hold = Some(held.into());
+    plan.preflight.linked = vec!["This library uses Cloud Library Sync.".into()];
+    ui.settle();
+    ui.label("Write-back preflight: held. Open Write-back preflight above for the reason.");
+    ui.click("Select eligible on this page");
+    ui.click("Review selected changes");
+    ui.label("Held");
+    ui.label(held);
+    assert!(ui.shapes.iter().all(|clipped| !matches!(&clipped.shape,
+        Shape::Text(text) if text.galley.text() == writeback::preflight::text::CONFIRM)));
+    ui.click(apply);
+    assert_eq!(ui.selection().1, true, "a held write-back never starts");
 }

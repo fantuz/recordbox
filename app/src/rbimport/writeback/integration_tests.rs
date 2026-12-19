@@ -173,10 +173,10 @@ fn desktop_read_and_confirmed_write_timings_stay_in_recordbox_only() -> Result<(
     let rating = plan.rows.iter().position(|row| row.field == Field::Rating && row.reason.is_none()).unwrap();
     assert_eq!(f.state(&master)?, before_state, "review remains read-only");
     assert_eq!(count()?, 2);
-    assert!(apply_with_timings(&f.local, &f.source, &plan, &[], true, true).is_err());
+    assert!(apply_with_timings(&f.local, &f.source, &plan, &[], true, false, true).is_err());
     assert_eq!(count()?, 2, "a rejected write has no successful timing row");
 
-    let receipt = apply_with_timings(&f.local, &f.source, &plan, &[rating], true, true)?;
+    let receipt = apply_with_timings(&f.local, &f.source, &plan, &[rating], true, false, true)?;
     assert_eq!(receipt.applied, 1);
     let after = f.state(&master)?;
     assert_eq!(after, (4, before_state.1, before_state.2, before_state.3, before_state.4 + 1));
@@ -216,7 +216,7 @@ fn timing_sink_failure_does_not_turn_a_confirmed_write_into_an_error() -> Result
         "CREATE TRIGGER block_timing_row BEFORE INSERT ON desktop_db_timings
          BEGIN SELECT RAISE(ABORT,'diagnostics unavailable'); END;"
     )?;
-    let receipt = apply_with_timings(&f.local, &f.source, &plan, &[rating], false, true)?;
+    let receipt = apply_with_timings(&f.local, &f.source, &plan, &[rating], false, false, true)?;
     assert_eq!(receipt.applied, 1);
     assert_eq!(f.state(&f.source.join("master.db"))?.0, 4);
     assert_eq!(local.conn.query_row("SELECT COUNT(*) FROM desktop_db_timings", [], |r| r.get::<_, i64>(0))?, 0);
@@ -229,7 +229,7 @@ fn native_catalog_only_opt_out_applies_reviewed_delta_without_a_recovery_copy() 
     f.edit()?;
     let plan = preview(&f.local, &f.source)?;
     let row = plan.rows.iter().position(|r| r.reason.is_none() && r.field == Field::Rating).unwrap();
-    let receipt = apply_with_backup(&f.local, &f.source, &plan, &[row], false)?;
+    let receipt = apply_with_backup(&f.local, &f.source, &plan, &[row], false, false)?;
     assert_eq!(receipt.applied, 1);
     assert!(receipt.backup.is_none() && !backup_root(&f.local)?.exists());
     assert_eq!(f.state(&f.source.join("master.db"))?.0, 4);
@@ -251,8 +251,12 @@ fn local_write_contention_is_reported_before_native_backup_and_preserves_other_e
     let mut writer = Connection::open(&f.local)?;
     let locked = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     locked.execute("UPDATE tracks SET title='Concurrent local edit'", [])?;
-    let error = apply_with_backup(&f.local, &f.source, &plan, &[row], true).err().expect("a held writer must block admission");
-    assert!(error.to_string().contains("library is busy. No selected edits were applied"));
+    let error = apply_with_backup(&f.local, &f.source, &plan, &[row], true, false)
+        .err()
+        .expect("a held writer must block admission");
+    assert!(error
+        .to_string()
+        .contains("library is busy. No selected edits were applied"));
     assert_eq!(f.state(&master)?, before);
     assert!(!backup_root(&f.local)?.exists());
     assert!(!storage::pending(&f.source));
@@ -260,7 +264,7 @@ fn local_write_contention_is_reported_before_native_backup_and_preserves_other_e
 
     let refreshed = preview(&f.local, &f.source)?;
     let row = refreshed.rows.iter().position(|r| r.reason.is_none() && r.field == Field::Rating).unwrap();
-    let receipt = apply_with_backup(&f.local, &f.source, &refreshed, &[row], true)?;
+    let receipt = apply_with_backup(&f.local, &f.source, &refreshed, &[row], true, false)?;
     assert_eq!(receipt.applied, 1);
     assert_eq!(f.state(&master)?.0, 4);
     assert_eq!(f.state(&receipt.backup.unwrap().join("master.db"))?, before);
