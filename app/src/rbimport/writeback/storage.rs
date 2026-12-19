@@ -322,7 +322,7 @@ fn native_id(path: &Path) -> Result<NativeFileId> {
         let id: winfs::FILE_ID_INFO = query(&f, winfs::FileIdInfo)?;
         let info: winfs::FILE_STANDARD_INFO = query(&f, winfs::FileStandardInfo)?;
         ensure!(
-            info.NumberOfLinks == 1 && !info.DeletePending,
+            info.NumberOfLinks == 1 && info.DeletePending == 0,
             "native file is linked or pending deletion"
         );
         Ok(NativeFileId {
