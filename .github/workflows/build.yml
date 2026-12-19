@@ -44,6 +44,7 @@ jobs:
       reuse_run_id: ${{ steps.reuse.outputs.reuse_run_id }}
       package_ids: ${{ steps.reuse.outputs.package_ids }}
       smoke_ids: ${{ steps.reuse.outputs.smoke_ids }}
+      version_changed: ${{ steps.candidate.outputs.version_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +75,11 @@ jobs:
           if [ -n "$RELEASE_TAG" ]; then
             git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_DEFAULT_BRANCH"
           fi
+
+      - name: Does this pull request change VERSION?
+        # A release candidate also smoke-tests the Intel package on macOS Tahoe (#80). Pushes never do.
+        id: candidate
+        run: python packaging/version_change.py >> "$GITHUB_OUTPUT"
 
       - name: Select an exact-source validated main build for tags
         id: reuse
@@ -1046,8 +1052,9 @@ jobs:
 
   macos_intel_tahoe:
     name: Smoke-test the Intel package on macOS Tahoe
-    needs: packages
-    if: github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe
+    # On request, and on every pull request that changes VERSION (#80).
+    needs: [version, packages]
+    if: (github.event_name == 'workflow_dispatch' && inputs.macos_intel_tahoe) || needs.version.outputs.version_changed == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
