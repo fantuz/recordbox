@@ -1,12 +1,12 @@
 # A safe delay core for Beat FX
 
-The rack guard contains a non-finite result after it leaves an effect. It prevents a bad deck bus from corrupting a sum. A quarantined bus still requires Reset FX rack.
+The rack guard contains a non-finite result, or a panic, after it leaves an effect. It prevents a bad deck bus from corrupting a sum, and keeps that bus dry. About a second later the interface replaces the faulted rack with a freshly prepared one, so no stale delay history returns. After three automatic rebuilds within a minute it stops and leaves the effects bypassed until **Reset FX rack** (Preferences → Controller → Effect), so a persistent fault cannot keep switching the effects on and off.
 
 ## Feedback checks
 
 SPIRAL, SPACE, DUB ECHO, JET, ENIGMA JET, MOBIUS and the MERGE pitch echoes now check samples inside their delay paths. Invalid inputs or history taps contribute silence. SPACE checks both inputs before the shared mono sum. A new MERGE pitch release invalidates the old delay history at the write cursor and never reads an unwritten frame.
 
-At 48 and 96 kHz the tests compare NaN and both infinities with silence at the same sample. Check the healthy channel and subsequent repeats together. A finite output alone could hide a muted or missing repeat. Persistent-fault recovery and timing reverb tails with denormal flushing disabled remain separate checks.
+At 48 and 96 kHz the tests compare NaN and both infinities with silence at the same sample. Check the healthy channel and subsequent repeats together. A finite output alone could hide a muted or missing repeat. Automatic recovery and its limit are tested in `fx_health.rs`. The cost of a reverb tail decaying into silence with and without denormal flushing was measured in #154 (REVERB on silence: 98 ns per frame flushed, 769 unflushed, 48 kHz, 512-frame buffers, Linux x86-64); `fx_ab_bench` guards the flushed figure in CI.
 
 ## Independently authored option
 

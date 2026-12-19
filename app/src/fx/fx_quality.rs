@@ -314,3 +314,29 @@ fn fx_ab_bench() {
     }
     assert!(slow.is_empty(), "silence costs more than {SILENT_RATIO_LIMIT}x playing (denormals?):\n{}", slow.join("\n"));
 }
+
+/// #148: does switching a Beat FX on make the track quieter? For every kind on the live
+/// path, at LEVEL 25 % and 50 %: the output level against the dry tone in steady state, and
+/// the quietest 10 ms window in the 200 ms after ON (an engagement dip). Prints one `FXLOUD`
+/// line per kind; asserts nothing (a report for the issue, not a guard).
+#[test]
+#[ignore]
+fn fx_engagement_loudness_report() {
+    let _fp = ab_shipped_fp();
+    let dry = rms(&tone(RATE as usize, 0));
+    println!("FXLOUD kind | level | steady output vs dry (dB) | quietest 10 ms after ON vs dry (dB)");
+    for info in INFO.iter() {
+        for level in [0.25f32, 0.5] {
+            let mut rack = rack_for(info.kind, level);
+            slot_mut(&mut rack).on = false;
+            let (mut at, mut out) = (0usize, Vec::new());
+            run(&mut rack, &mut at, RATE as usize / 2, BLOCK, false, &mut out);
+            slot_mut(&mut rack).on = true;
+            let mut on = Vec::new();
+            run(&mut rack, &mut at, RATE as usize * 3, BLOCK, false, &mut on);
+            let steady = rms(&on[on.len() - RATE as usize * 2..]);
+            let dip = on[..ms(200) * 2].chunks(ms(10) * 2).map(rms).fold(f32::MAX, f32::min);
+            println!("FXLOUD {} | {:.0}% | {:+.1} | {:+.1}", name_of(info), level * 100.0, db(steady / dry), db(dip / dry));
+        }
+    }
+}

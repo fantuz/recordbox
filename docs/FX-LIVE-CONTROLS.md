@@ -11,6 +11,12 @@ boundary. The reference path keeps its original timing. Silent FX+ lanes can
 skip sample processing after their feedback has drained. A muted input alone
 is insufficient because a frozen repeat can still be audible.
 
+On the master and sampler, the SPACE and DUB ECHO Color FX tails ring out after COLOR
+returns to the centre, even when nothing else keeps the effects running. Master and
+sampler PITCH fade between the dry sound and the shifter over 6 ms as COLOR enters or
+leaves the centre, instead of switching. The shifter keeps running at the centre so the
+fade never brings back old audio. Settled at the centre, the output is exactly dry.
+
 REVERB fades its input on OFF while the return continues to ring. A separate
 render check guards that tail and the transitions at HELIX LEVEL and OFF.
 See the [quality measurements](FX-QUALITY-BASELINE.md).
@@ -22,9 +28,12 @@ immediately, so a reload keeps the same edges and quantization.
 The live Beat FX units use a gentler LEVEL/DEPTH knob, whether it is moved in
 the app or by a mapped controller. At halfway, the difference from the dry
 signal is blended at 25% of the original amplitude for that knob position;
-fully up still gives the original full effect. Echo and Spiral feedback, modulation
+fully up still gives the original full effect. Spiral feedback, modulation
 feedback (Flanger and Phaser), and Beat FX Filter resonance also scale with
-depth. An explicit echo Freeze still keeps its feedback at unity. Effect timing
+depth. Echo-family LEVEL is the dry/wet amount only, as in rekordbox, so the repeats
+keep their decay at any LEVEL; **LEVEL also shortens echo repeats** in Preferences →
+Controller → Effect → Beat FX sound restores the earlier response, where feedback
+also scaled with depth. An explicit echo Freeze still keeps its feedback at unity. Effect timing
 and the intentional chopping or pitch changes inside effects such as Roll and
 Vinyl Brake remain part of the effect.
 
@@ -39,3 +48,32 @@ and compare 25%, 50% and full depth. Turn LEVEL/DEPTH and each deck's DRY/WET
 filter quickly in both directions, with a dry/FX recording if possible. Check
 Echo decay, delay-time changes and the two sides of Filter separately; rhythmic
 cuts from a gated effect aren't knob clicks.
+
+## Sound choices (#180)
+
+Preferences → Controller → Effect → **Beat FX sound** has two switches for the live
+Beat FX units (FX1 and FX2), both off by default:
+
+- **LEVEL also shortens echo repeats** (`LiveSound::echo_decay_follows_level`): off follows
+  rekordbox, where Echo, Ping Pong, Low Cut Echo and the pitch echoes take LEVEL as their
+  dry/wet amount only. On restores the earlier recordbox law (feedback × LEVEL²).
+- **rekordbox parity** (`LiveSound::rekordbox_parity`): off keeps recordbox's improved
+  transitions; on reproduces rekordbox's own numbers where recordbox has improved on
+  them. Clicks, cut tails, clipping and crashes stay fixed either way.
+
+What rekordbox parity switches today:
+
+- Delay-time changes (#162). Off: Delay, Echo, Low Cut Echo, Ping Pong, the pitch echoes,
+  the reverse cores, Multi Tap and the FX+ echoes crossfade the old and new reads. On: they
+  close the read gate, jump and reopen it, as rekordbox's `DelayModule` does (and as the
+  reference path for PAD FX, scene presets and MERGE FX always does).
+
+Prepared behind the same switch but not implemented yet, so both settings currently
+sound alike: oversampled SPIRAL saturation, interpolated REVERB reads at 44.1/48 kHz,
+an all-pass dry path for GATE COMP, and turning off BACK SPIN's anti-aliased fast reads
+(which already ship) under parity.
+
+The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
+rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and
+COLOR's ends reach the whole range. Its reads use four-point (third-order Lagrange)
+interpolation.

@@ -140,12 +140,19 @@ rules.
   on/off and wet/dry switches.
 
 **Failures**
-- [ ] **The device never receives an over.** The final stage (`soft_limit` in `audio.rs`)
-  rounds samples above -0.45 dBFS towards full scale for the master and headphones. New
-  output paths go through it.
+- [ ] **The device never receives an over.** In every mode the master and the headphone
+  bus each have a peak limiter (`mixer::Limiter`), so an over is turned down instead of
+  squared off. Below full scale it leaves the signal untouched. The final stage
+  (`soft_limit` in `audio.rs`) then rounds anything above -0.45 dBFS towards full scale as a
+  backstop. New output paths go through both.
 - [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
-  reported to the DJ from the interface thread. The panic hook does no heavy work on the
-  audio thread.
+  reported to the DJ from the interface thread. Each deck, the sampler and MIX POINT LINK
+  render inside their own `catch_unwind` into preallocated isolation buffers (`StreamDecks`),
+  so a panic leaves nothing of that source in the mix. A source that panics in 8 callbacks
+  in a row is taken out of the mix until the interface has stopped it. A panic in one effect
+  bus quarantines only that bus (`fx_health::process_bus`), and the interface rebuilds faulted
+  effects on its own, at most three times a minute (`fx_health::AutoRecovery`). The panic hook
+  does no heavy work on the audio thread.
 
 #### How this is checked
 
@@ -162,6 +169,12 @@ rules.
   native release test executables on macOS (Intel and Apple Silicon), Linux, and Windows
   (x64 and Arm64). This covers the selected render paths without requiring physical audio
   hardware; it does not replace device testing or a long-running soak.
+
+- **Fault and output tests in `app/src/audio/fault_tests.rs`** inject a panic into one deck
+  or the sampler and require the other deck to stay bit-identical to rendering it alone,
+  with Beat FX still on. They also render two full-scale decks at the centre and require
+  the master and headphones to stay at or below full scale before the device knee, still
+  shaped like a sine.
 
 - **Beat FX quality baseline.** `fx_quality_matches_the_committed_baseline` renders every
   Beat FX and fails if a click grows, a tail is cut, the wet level moves or the output
