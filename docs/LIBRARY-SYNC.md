@@ -30,17 +30,15 @@ Choose **Import into recordbox** and read the result in the review. A source wit
 
 For controlled import testing, launch Recordbox with the environment variable `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32`. It suggests a 32 MiB page cache for the full integrity check on the private snapshot connection only. Leave the variable unset for normal use. This is not a memory ceiling and does not change the live AlphaTheta database, import writes, or the default check.
 
-### Check the library before importing
+### Check library health and file locations
 
-Choose **Check library health and file locations** under **Import**. This runs separately from import and is available with Library Protection enabled. Recordbox validates a private snapshot of the selected database and its write-ahead log. It shows the database file size, free pages, SQLCipher settings, integrity result and time for SQLite’s quick check. The snapshot is removed before checking audio locations.
+Choose **Check library health and file locations** under **Import**. This runs separately from import and is available with Library Protection enabled. Recordbox validates a private snapshot of the selected database and its write-ahead log and removes the copy before checking audio locations. The live library is never opened, locked or written.
 
-Planner statistics are an observation. When `sqlite_stat1` exists, the panel uses its row estimates to count indexes that may have few distinct leading values. Neither a count nor the absence of statistics establishes a performance problem. The [database helper guide](REKORDBOX-DB-HELPER.md) describes maintenance and recovery outside Recordbox.
+The panel shows the database file size, free pages, `quick_check` result and time, SQLCipher settings and planner statistics. Statistics are reported as a fact, never as a problem, and the panel does not suggest optimizing. It also shows Cloud Library Sync bookkeeping, recorded devices, entries per owning device and service, sync tombstones and three analysis counts.
 
-Expand a group to inspect its entry IDs and paths. The check reads file metadata and never moves files, deletes entries or rewrites paths.
+**File locations** puts every active entry in one class: present here, relocatable, missing here, another computer's entry, unverified, cloud twin, cloud with a local copy here, cloud only, or rekordbox demo content. Sampler slots and captures, shared paths and online-only placeholders are flagged. Filter the list by class or text and export the entries shown as CSV or JSON. To find moved files, the audit uses this import's music folder mapping, folders you add under **Also look under these folders** (a whole drive such as `D:` is allowed there) and the other local drives or volumes. It reads file metadata only and never moves files, deletes entries, rewrites paths or changes rekordbox's cloud entries. [Classes, path rules and export format](LIBRARY-HEALTH.md)
 
-- **Present here** and **Missing here** describe local paths on this computer. An inaccessible path, a network share or an unsupported path can be **Unverified**. Ownership information can put an absent file under **Other device or database**.
-- **Relocation candidate** means a file exists under the mapped music folder and matches the recorded size when available. Check the file yourself before importing. A matching size cannot establish identity.
-- **Cloud or service** includes Dropbox-relative entries and uploaded `/contents_` paths. A cloud/local twin means a cloud entry’s original path exactly matches another active entry’s local path. The marker does not compare audio or establish which copy to keep. The panel marks sampler slot references and sampler captures separately.
+The [database helper guide](REKORDBOX-DB-HELPER.md) describes maintenance and recovery outside Recordbox.
 
 ### What happens to existing Recordbox work?
 
