@@ -1,8 +1,11 @@
 """The Windows Setup and macOS disk images as permanent, verified release assets."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -351,6 +354,82 @@ class InstallerPublicationTests(unittest.TestCase):
         listed += [f"recordbox-windows-arm64-{commit}", f"release-bundle-{commit}"]
         self.assertIsNotNone(selector.select_build(read, "o/r", commit, "v0.11.5", "0.11.5"))
         self.assertFalse(any("installer" in name for name in listed))
+
+
+class InstallerWorkflowTests(unittest.TestCase):
+    """The native package job hands each installer to release verification."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(__file__).resolve().parents[1]
+        cls.workflow = (cls.root / ".github/workflows/build.yml").read_text()
+        cls.packages = cls.workflow.split("\n  packages:\n", 1)[1].split("\n  macos_intel_tahoe:\n", 1)[0]
+
+    def step(self, name):
+        block = self.packages.split(f"      - name: {name}\n", 1)[1].split("\n      - name: ", 1)[0]
+        return block
+
+    def run_step(self, version, files):
+        script = "\n".join(line[10:] for line in self.step(
+            "Add the Windows Setup or macOS disk image to the release files").split("        run: |\n", 1)[1].splitlines())
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            (work / "packaging").symlink_to(self.root / "packaging")
+            (work / "VERSION").write_text(version + "\n")
+            for folder in ("installers", "dist", "smoke", "bin"):
+                (work / folder).mkdir()
+            for name in files:
+                (work / "installers" / name).write_text(name)
+            (work / "bin/python").symlink_to(sys.executable)
+            environment = {**os.environ, "PATH": f"{work / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(["bash", "-e", "-c", script], cwd=work, env=environment, capture_output=True, text=True)
+            listing = {folder: sorted(p.name for p in (work / folder).iterdir())
+                       for folder in ("dist", "smoke", "installer-previews") if (work / folder).is_dir()}
+            return result.returncode, listing
+
+    def test_released_installer_joins_the_archives_and_its_evidence_the_smoke_report(self):
+        files = ["Recordbox-0.11.5-windows-x86_64-setup.exe", "Recordbox-0.11.5-windows-x86_64-setup.exe.sha256",
+                 "installer.json"]
+        code, listing = self.run_step("0.11.5", files)
+        self.assertEqual(code, 0)
+        self.assertEqual(listing["dist"], files[:2])
+        self.assertEqual(listing["smoke"], ["installer.json"])
+        self.assertNotIn("installer-previews", listing)
+        dmg = ["Recordbox-0.11.5-macos-arm64.dmg", "Recordbox-0.11.5-macos-arm64.dmg.sha256", "installer.json"]
+        self.assertEqual(self.run_step("0.11.5", dmg)[1]["dist"], dmg[:2])
+
+    def test_missing_installer_or_evidence_fails_the_package_job(self):
+        self.assertNotEqual(self.run_step("0.11.5", ["installer.json"])[0], 0)
+        self.assertNotEqual(self.run_step("0.11.5", ["Recordbox-0.11.5-macos-arm64.dmg",
+                                                     "Recordbox-0.11.5-macos-arm64.dmg.sha256"])[0], 0)
+
+    def test_earlier_versions_keep_installers_as_ci_previews(self):
+        files = ["Recordbox-0.11.4-macos-x86_64.dmg", "Recordbox-0.11.4-macos-x86_64.dmg.sha256", "installer.json"]
+        code, listing = self.run_step("0.11.4", files)
+        self.assertEqual(code, 0)
+        self.assertEqual((listing["dist"], listing["smoke"]), ([], []))
+        self.assertEqual(listing["installer-previews"], sorted(files))
+
+    def test_installers_are_built_on_every_run_and_uploaded_with_the_archives(self):
+        names = [line.strip()[len("- name: "):] for line in self.packages.splitlines()
+                 if line.startswith("      - name: ")]
+        windows = "Build the Windows Setup from the smoke-tested ZIP and test install, upgrade, downgrade and uninstall"
+        order = [names.index(n) for n in ("Smoke-test the extracted macOS archive", "Smoke-test the extracted Windows archive",
+                                           windows, "Add the standalone rekordbox-db-helper ZIP to the release files",
+                                           "Add the Windows Setup or macOS disk image to the release files",
+                                           "Upload archives and checksums", "Preserve smoke evidence")]
+        self.assertEqual(order[2:], sorted(order[2:]))
+        self.assertLess(order[1], order[2])
+        self.assertNotIn("refs/tags", self.step(windows))
+        self.assertNotIn("refs/tags", self.step("Smoke-test the extracted macOS archive"))
+        self.assertIn("--upgrade-test", self.step(windows))
+        self.assertIn("-PreviousSetup", self.step(windows))
+        self.assertIn("--evidence installers/installer.json", self.step("Smoke-test the extracted macOS archive"))
+        self.assertIn("--archive", self.step("Smoke-test the extracted macOS archive"))
+        upload = self.step("Upload archives and checksums")
+        for pattern in ("dist/*.zip", "dist/*.tar.gz", "dist/*.exe", "dist/*.dmg", "dist/*.sha256"):
+            self.assertIn(pattern, upload)
+        self.assertIn("smoke/*.json", self.step("Preserve smoke evidence"))
 
 
 if __name__ == "__main__":
