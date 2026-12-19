@@ -5,8 +5,10 @@ Inputs are the JSON files the ignored Rust tests write to RECORDBOX_FX_RENDER_RE
 (audio::playback_sound_report::playback_sound_report, #123). See docs/FX-SOUND-REPORT.md.
 
 The gate fails (exit 1) on a regression in clicks or overs only: an event's largest sample
-step more than CLICK_TOLERANCE_DB above the baseline, or a render with more samples above
-full scale than the baseline and a higher peak. Other figures that move beyond their
+step more than CLICK_TOLERANCE_DB above the baseline while also standing out that much
+further above the steady steps around it (so louder repeats alone are a level change, not
+a click), or a render with more samples above full scale than the baseline and a higher
+peak. Other figures that move beyond their
 tolerance are listed as changes. CPU times are reported, never compared: they depend on the
 machine. Exit 2: unreadable input or wrong schema.
 """
@@ -76,6 +78,12 @@ def key(*parts):
     return "|".join(str(p) for p in parts)
 
 
+def excess(event):
+    """How far an event's step stands out above the steady steps 30 ms before and 300 ms
+    after it (dB). Negative: it doesn't."""
+    return round(event["step_db"] - max(event["before_db"], event["settled_db"]), 2)
+
+
 def baseline_from(fx, playback):
     """The deterministic part of the reports, keyed for comparison (no CPU timing)."""
     out = {"schema": BASELINE_SCHEMA, "fx": None, "playback": None}
@@ -84,7 +92,8 @@ def baseline_from(fx, playback):
             "parity": list(fx["parity"]),
             "signals": {key(r["kind"], r["parity"], r["rate"], r["signal"]):
                         {f: r[f] for f in SIGNAL_FIELDS} for r in fx["signals"]},
-            "events": {key(r["kind"], r["parity"], r["event"]): {"step_db": r["step_db"]}
+            "events": {key(r["kind"], r["parity"], r["event"]):
+                       {"step_db": r["step_db"], "excess_db": excess(r)}
                        for r in fx["events"] if r["applied"]},
             "events_renders": {key(r["kind"], r["parity"], "events"):
                                {"peak_dbfs": r["peak_dbfs"], "overs": r["overs"]}
@@ -118,10 +127,14 @@ def compare_rows(where, now, base, result, gated):
     for k in sorted(set(now) & set(base)):
         n, b = now[k], base[k]
         if gated and "step_db" in n:
-            if n["step_db"] > b["step_db"] + CLICK_TOLERANCE_DB:
+            # A click: the step grew, and it stands out further above the steady steps around
+            # it. A step that grew with the effect's level (louder repeats) is a level change.
+            if (n["step_db"] > b["step_db"] + CLICK_TOLERANCE_DB
+                    and n["excess_db"] > max(b["excess_db"], 0.0) + CLICK_TOLERANCE_DB):
                 result.failures.append(
                     f"click: {k} step {n['step_db']:.1f} dB > baseline {b['step_db']:.1f} dB "
-                    f"+ {CLICK_TOLERANCE_DB}")
+                    f"+ {CLICK_TOLERANCE_DB}, standing {n['excess_db']:+.1f} dB above the steady "
+                    f"steps (baseline {b['excess_db']:+.1f})")
             elif n["step_db"] < b["step_db"] - IMPROVED_DB:
                 result.notes.append(
                     f"{k}: step improved from {b['step_db']:.1f} to {n['step_db']:.1f} dB; "

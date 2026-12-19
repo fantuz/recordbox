@@ -96,6 +96,17 @@ class GateTest(unittest.TestCase):
         self.assertIn("ECHO", failures[0])
         self.assertIn("off", failures[0])
 
+    def test_a_step_that_grows_with_the_steady_level_is_a_level_change_not_a_click(self):
+        fx = copy.deepcopy(self.fx)
+        row = find(fx["events"], kind="ECHO", event="level")
+        row["step_db"], row["before_db"], row["settled_db"] = 6.0, 4.0, 5.0
+        self.assertEqual(self.check(fx).failures, [])
+        row = find(fx["events"], kind="ECHO", event="off")
+        row["step_db"], row["before_db"], row["settled_db"] = 8.0, 20.0, 0.0
+        self.assertEqual(self.check(fx).failures, [], "an OFF step far below the steady steps is no click")
+        row["step_db"], row["before_db"], row["settled_db"] = 8.0, 3.0, 0.0
+        self.assertEqual(len(self.check(fx).failures), 1, "it is once it stands out")
+
     def test_a_quieter_click_passes_and_suggests_tightening_the_baseline(self):
         fx = copy.deepcopy(self.fx)
         find(fx["events"], kind="ECHO", event="on")["step_db"] = -6.0

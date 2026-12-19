@@ -133,7 +133,7 @@ jobs:
           python packaging/fx_sound_report.py --fx reports/fx-sound/fx-sound.json --playback reports/fx-sound/playback-sound.json --baseline packaging/fx_sound_baseline.json --json reports/fx-sound/sound-report.json --markdown reports/fx-sound/summary.md --tree "Tree ${GITHUB_SHA::7}, debug test build on a shared Linux runner. "
           status=$?
           set -e
-          if [ -f reports/fx-sound/summary.md ]; then cat reports/fx-sound/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f reports/fx-sound/summary.md ]; then cat reports/fx-sound/summary.md | tee -a "$GITHUB_STEP_SUMMARY"; fi
           exit "$status"
       - name: Replay opt-in controller diagnostic fixtures
         run: |

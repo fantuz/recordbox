@@ -53,7 +53,9 @@ const PARITY_SWITCH: bool = true;
 ```
 
 then regenerate the baseline. Until the baseline has "on" entries, the gate notes them and
-does not fail on them.
+does not fail on them. This was checked on the `fx/defects` branch (`788b3ec`) with these
+lines: 576 signal renders and 504 events in 48 s, a Parity column in every table, and the
+gate comparing "off" with this baseline and noting "on".
 
 ## Where it runs and what fails
 
@@ -66,7 +68,10 @@ reports.
 The step **fails** on a regression in clicks or overs against
 `packaging/fx_sound_baseline.json`:
 
-- an event's step more than 1.5 dB above the baseline;
+- an event's step more than 1.5 dB above the baseline that also stands out 1.5 dB further above
+  the steady steps around it (the 30 ms before and 300 ms after) than in the baseline, and above
+  them at all. A step that grows only because the effect got louder, such as echo repeats under
+  #180's decay change, is a level change and is listed, not failed;
 - a render with more samples above full scale than the baseline and a peak more than 0.1 dB
   higher;
 - a kind, signal or event that is in the baseline but no longer measured.
