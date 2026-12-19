@@ -4,6 +4,10 @@
 //! read heads sweep one delay window, half a cycle apart; complementary smoothstep
 //! windows hide each head's wrap. Both channels share the read positions and gains.
 //! This is a short granular effect, not a formant-preserving studio pitch shifter.
+//!
+//! #180 item 2 ("best of both"): it keeps its click-free engage and adds the range of
+//! the rekordbox Color FX PITCH, 2 to 24 semitones (PARAM's left half 2-12, right half
+//! 12-24), and four-point (third-order Lagrange) reads instead of linear ones.
 //! The window and control laws below are chosen for Recordbox, not taken from another
 //! program. No vendor code, extracted tables, or third-party DSP are used.
 
@@ -69,7 +73,8 @@ impl LivePitch {
         self.reset();
         let rate = rate.max(1) as f32;
         self.window = (WINDOW_SECS * rate).max(1.0);
-        self.history_needed = self.window.ceil() as usize + MIN_DELAY as usize + 2;
+        // The four-point read reaches two frames past the window's far end.
+        self.history_needed = self.window.ceil() as usize + MIN_DELAY as usize + 3;
         self.fade_step = (CROSSFADE_SECS * rate).recip().min(1.0);
         self.ratio_step = (RATIO_GLIDE_SECS * rate).recip().min(1.0);
     }
@@ -87,14 +92,7 @@ impl LivePitch {
             0.0
         };
         let amount = ((position.abs() - CENTER_ZONE) / (1.0 - CENTER_ZONE)).max(0.0);
-        let range = 2.0
-            + 10.0
-                * if parameter.is_finite() {
-                    parameter.clamp(0.0, 1.0)
-                } else {
-                    0.5
-                };
-        let semitones = position.signum() * amount * range;
+        let semitones = position.signum() * amount * semitone_range(parameter);
         self.target_ratio = (semitones / 12.0).exp2();
         // Below a quarter-semitone do not insert a full-strength delayed signal abruptly.
         self.target_mix = (semitones.abs() * 4.0).min(1.0);
@@ -103,13 +101,18 @@ impl LivePitch {
     fn read(&self, phase: f32) -> [f32; 2] {
         let delay = MIN_DELAY + self.window * phase;
         let whole = delay as usize;
-        let frac = delay - whole as f32;
-        let near = self.history[self.write.wrapping_sub(whole) & MASK];
-        let far = self.history[self.write.wrapping_sub(whole + 1) & MASK];
-        [
-            near[0] + (far[0] - near[0]) * frac,
-            near[1] + (far[1] - near[1]) * frac,
-        ]
+        let t = delay - whole as f32;
+        // Four points around the read position: one newer (delay whole - 1, at least 1 since
+        // MIN_DELAY is 2) and two older. Third-order Lagrange weights at offset t.
+        let at = |d: usize| self.history[self.write.wrapping_sub(d) & MASK];
+        let (newer, a, b, older) = (at(whole - 1), at(whole), at(whole + 1), at(whole + 2));
+        let w = [
+            -t * (t - 1.0) * (t - 2.0) / 6.0,
+            (t + 1.0) * (t - 1.0) * (t - 2.0) / 2.0,
+            -(t + 1.0) * t * (t - 2.0) / 2.0,
+            (t + 1.0) * t * (t - 1.0) / 6.0,
+        ];
+        [0, 1].map(|ch| w[0] * newer[ch] + w[1] * a[ch] + w[2] * b[ch] + w[3] * older[ch])
     }
 
     /// Process precisely one stereo frame. The deck supplies its dry input while selected,
@@ -164,6 +167,21 @@ impl LivePitch {
     }
 }
 
+/// PARAM's range in semitones, after the rekordbox Color FX PITCH: 2 to 12 over the left
+/// half, 12 to 24 over the right half (12 at the centre).
+fn semitone_range(parameter: f32) -> f32 {
+    let p = if parameter.is_finite() {
+        parameter.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    if p <= 0.5 {
+        2.0 + 20.0 * p
+    } else {
+        12.0 + 24.0 * (p - 0.5)
+    }
+}
+
 fn move_to(current: f32, target: f32, step: f32) -> f32 {
     if current < target {
         (current + step).min(target)
@@ -193,7 +211,8 @@ mod tests {
                 let y: Vec<_> = (0..rate as usize * 2)
                     .map(|n| {
                         let x = tone(n, rate, 440.0);
-                        let [l, r] = fx.process([x, -x], color, 1.0, rate);
+                        // PARAM at its centre: a 12-semitone range, as in rekordbox.
+                        let [l, r] = fx.process([x, -x], color, 0.5, rate);
                         assert_eq!(l, -r, "stereo phase must stay locked");
                         assert!(l.is_finite() && l.abs() <= 0.25001);
                         l
@@ -226,7 +245,7 @@ mod tests {
                 } else {
                     63.0 / 127.0
                 };
-                let y = fx.process([x, -x], color, 1.0, rate)[0];
+                let y = fx.process([x, -x], color, 0.5, rate)[0];
                 max_step = max_step.max((y - x_prev).abs());
                 x_prev = y;
                 if n < samples || n >= (samples * 7) / 2 {
@@ -235,6 +254,183 @@ mod tests {
             }
             assert!(max_step < 0.035, "{rate}: {max_step}");
         }
+    }
+
+    /// The strongest frequency within 10 % of `want` (Goertzel scan in 0.1 % steps).
+    /// Zero crossings miscount at wide downward shifts, where grain splices land within
+    /// one period; the spectrum's peak is the pitch the read speed produces.
+    fn frequency(out: &[f32], rate: u32, want: f32) -> f32 {
+        let power = |f: f32| {
+            let w = std::f64::consts::TAU * f as f64 / rate as f64;
+            let (mut s1, mut s2) = (0.0f64, 0.0f64);
+            for &x in out {
+                let s0 = x as f64 + 2.0 * w.cos() * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            s1 * s1 + s2 * s2 - 2.0 * w.cos() * s1 * s2
+        };
+        (-100..=100)
+            .map(|k| want * (1.0 + k as f32 * 0.001))
+            .max_by(|a, b| power(*a).total_cmp(&power(*b)))
+            .unwrap()
+    }
+
+    /// The largest pitch error the two-head design can show, in Hz. Each head's wrap jumps
+    /// the read point by one window; the splices are crossfaded but not phase-aligned, so
+    /// the spectral pitch can drift by up to half a cycle per grain (one grain lasts
+    /// window / |1 - ratio| frames). The rekordbox shifter's zero-crossing splices would
+    /// remove this; #180 asked for its range and interpolation, not its splicing.
+    fn splice_bound(ratio: f32, rate: u32) -> f32 {
+        0.5 * (1.0 - ratio).abs() * rate as f32 / (WINDOW_SECS * rate as f32) + 0.5
+    }
+
+    /// COLOR for `semitones` with PARAM at 1.0 (the 24-semitone range).
+    fn color_for(semitones: f32) -> f32 {
+        let amount = semitones.abs() / 24.0;
+        0.5 + 0.5 * semitones.signum() * (CENTER_ZONE + (1.0 - CENTER_ZONE) * amount)
+    }
+
+    fn render(
+        fx: &mut LivePitch,
+        rate: u32,
+        seconds: f32,
+        color: f32,
+        param: f32,
+        freq: f32,
+    ) -> Vec<f32> {
+        (0..(rate as f32 * seconds) as usize)
+            .map(|n| fx.process([tone(n, rate, freq); 2], color, param, rate)[0])
+            .collect()
+    }
+
+    #[test]
+    fn the_range_follows_the_original_param_law_from_2_to_24_semitones() {
+        // #180 item 2: the original's 2-24 semitone range. PARAM's left half covers 2-12,
+        // its right half 12-24; COLOR's ends reach the whole range.
+        assert_eq!(semitone_range(0.0), 2.0);
+        assert_eq!(semitone_range(0.5), 12.0);
+        assert_eq!(semitone_range(1.0), 24.0);
+        assert!(
+            (semitone_range(0.25) - 7.0).abs() < 1e-5 && (semitone_range(0.75) - 18.0).abs() < 1e-5
+        );
+        for rate in [48_000u32, 96_000] {
+            for (color, param, semitones) in [
+                (1.0, 0.0, 2.0),
+                (0.0, 0.0, -2.0),
+                (1.0, 1.0, 24.0),
+                (0.0, 1.0, -24.0),
+            ] {
+                let mut fx = LivePitch::new();
+                let y = render(&mut fx, rate, 2.0, color, param, 440.0);
+                let ratio = (semitones / 12.0f32).exp2();
+                let want = 440.0 * ratio;
+                let got = frequency(&y[rate as usize..], rate, want);
+                println!("PITCHRANGE {rate} Hz {semitones:+} st: {got:.1} Hz, want {want:.1}");
+                assert!(
+                    (got - want).abs() <= splice_bound(ratio, rate),
+                    "{rate} Hz, {semitones:+} semitones: {got:.1} Hz, want {want:.1}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pitch_is_accurate_on_a_sine_across_the_range() {
+        let rate = 48_000;
+        for semitones in [
+            -24.0f32, -19.0, -12.0, -7.0, -3.0, 3.0, 7.0, 12.0, 19.0, 24.0,
+        ] {
+            let mut fx = LivePitch::new();
+            let y = render(&mut fx, rate, 2.5, color_for(semitones), 1.0, 330.0);
+            let ratio = (semitones / 12.0f32).exp2();
+            let want = 330.0 * ratio;
+            let got = frequency(&y[rate as usize / 2..], rate, want);
+            println!(
+                "PITCHACC {semitones:+} st: {got:.2} Hz, want {want:.2} ({:+.2} %)",
+                100.0 * (got / want - 1.0)
+            );
+            assert!(
+                (got - want).abs() <= splice_bound(ratio, rate),
+                "{semitones:+} semitones: {got:.1} Hz, want {want:.1}"
+            );
+        }
+    }
+
+    #[test]
+    fn four_point_reads_are_exact_for_cubic_material() {
+        // Lagrange interpolation through four points reproduces any cubic exactly; the
+        // earlier two-point reads did not.
+        let mut fx = LivePitch::new();
+        fx.set_rate(48_000);
+        let cubic = |k: f32| 0.001 * k * k * k - 0.02 * k * k + 0.3 * k - 0.5;
+        for k in 0..64usize {
+            // Delay d holds the sample written d frames ago.
+            let delay = 63 - k;
+            fx.history[fx.write.wrapping_sub(delay) & MASK] =
+                [cubic(delay as f32), -cubic(delay as f32)];
+        }
+        for delay in [MIN_DELAY + 0.25, 7.5, 20.875, 40.1] {
+            let phase = (delay - MIN_DELAY) / fx.window;
+            let [l, r] = fx.read(phase);
+            assert!(
+                (l - cubic(delay)).abs() < 1e-4 && (r + cubic(delay)).abs() < 1e-4,
+                "delay {delay}: {l} vs {}",
+                cubic(delay)
+            );
+        }
+    }
+
+    #[test]
+    fn engaging_and_releasing_the_widest_range_does_not_click() {
+        for rate in [48_000u32, 96_000] {
+            let mut fx = LivePitch::new();
+            let n = rate as usize;
+            let mut out = Vec::with_capacity(n * 3);
+            for i in 0..n * 3 {
+                let color = if (n / 2..n * 2).contains(&i) {
+                    1.0
+                } else {
+                    0.5
+                };
+                out.push(fx.process([tone(i, rate, 330.0); 2], color, 1.0, rate)[0]);
+            }
+            let step = |a: usize, b: usize| {
+                out[a..b]
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .fold(0.0, f32::max)
+            };
+            let ms = rate as usize / 1000;
+            let steady_dry = step(ms, n / 2 - ms);
+            let steady_wet = step(n, n * 2 - ms);
+            let limit = 1.25 * steady_dry.max(steady_wet);
+            let engage = step(n / 2 - ms, n / 2 + 40 * ms);
+            let release = step(n * 2 - ms, n * 2 + 40 * ms);
+            assert!(
+                engage <= limit && release <= limit,
+                "{rate} Hz: engage {engage}, release {release}, steady {steady_dry}/{steady_wet}"
+            );
+            // Settled at the centre again: exactly dry.
+            let tail = n * 2 + 100 * ms;
+            assert!((tail..n * 3).all(|i| out[i] == tone(i, rate, 330.0)));
+        }
+    }
+
+    #[test]
+    fn the_widest_range_runs_without_touching_the_heap() {
+        let mut fx = LivePitch::new();
+        let rate = 192_000;
+        for n in 0..rate as usize / 10 {
+            fx.process([tone(n, rate, 440.0); 2], 1.0, 1.0, rate);
+        }
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+            for n in 0..rate as usize {
+                let color = if n % 20_000 < 10_000 { 0.0 } else { 1.0 };
+                std::hint::black_box(fx.process([tone(n, rate, 440.0); 2], color, 1.0, rate));
+            }
+        });
+        assert_eq!(heap, 0);
     }
 
     #[test]

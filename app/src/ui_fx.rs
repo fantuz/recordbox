@@ -293,11 +293,13 @@ pub struct EffectPrefs {
     pub release_units: u8,
     pub release_on_cfx: bool,
     pub live_depth_limit: LiveDepthLimit,
+    /// #180: echo decay follows LEVEL (off: rekordbox) and rekordbox parity (off: improved).
+    pub live_sound: fx::LiveSound,
 }
 
 impl Default for EffectPrefs {
     fn default() -> Self {
-        EffectPrefs { release_units: 2, release_on_cfx: false, live_depth_limit: LiveDepthLimit::Full }
+        EffectPrefs { release_units: 2, release_on_cfx: false, live_depth_limit: LiveDepthLimit::Full, live_sound: fx::LiveSound::default() }
     }
 }
 
@@ -862,7 +864,9 @@ pub fn sync(app: &mut App) {
         held(&app.px.fx[0]).or_else(|| held(&app.px.fx[1]))
     } else { None };
     let depth_limit = app.prefs.fx.effect.live_depth_limit;
+    let live_sound = app.prefs.fx.effect.live_sound;
     let mut settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
+    for unit in &mut settings { unit.live_sound = live_sound; }
     if perf { app.midi.numark_fx.route(&mut settings[0]); }
     // This uses the same routed settings as the audio rack. Sending a
     // changed snapshot is best-effort and does not wait for disk or the rack.
@@ -1775,6 +1779,13 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             }
         });
         kit::note(ui, "Caps each effect in FX1 and FX2, including controller input. 100% keeps the current response. Pad, Merge, Release and Color FX are unchanged.");
+    });
+    kit::card(ui, "Beat FX sound", |ui| {
+        let sound = &mut app.prefs.fx.effect.live_sound;
+        changed |= kit::toggle(ui, &mut sound.echo_decay_follows_level, "LEVEL also shortens echo repeats");
+        kit::note(ui, "Off, as in rekordbox: LEVEL sets how much echo you hear and the repeats keep their decay. On: lower LEVEL also shortens the repeats (earlier recordbox response). SPIRAL's LEVEL sets its mix and feedback either way.");
+        changed |= kit::toggle(ui, &mut sound.rekordbox_parity, "rekordbox parity");
+        kit::note(ui, "Off: recordbox's smoother transitions. On: effects keep rekordbox's own numbers where recordbox has improved on them. Clicks, cut tails and clipping stay fixed either way.");
     });
     kit::card(ui, "Independent Master Delay (experimental)", |ui| {
         use crate::live_delay::{Controls, Status, Timing};

@@ -302,12 +302,28 @@ pub struct UnitParams {
     pub bpm: [f32; CHANNELS],
     /// Beat FX quantize per channel (the deck's Q): effects and their LFOs start on the grid.
     pub quantize: [bool; CHANNELS],
+    /// Sound choices for the live path, from Preferences → Controller → Effect (#180).
+    pub live_sound: LiveSound,
+}
+
+/// How the live Beat FX path sounds where recordbox and rekordbox differ (#180). Both
+/// default to off: rekordbox's echo decay, and recordbox's improved transitions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LiveSound {
+    /// Off (rekordbox): ECHO-family LEVEL is the dry/wet amount only. On: LEVEL also scales
+    /// their feedback (LEVEL squared), recordbox's earlier response. SPIRAL's LEVEL drives
+    /// its mix and feedback either way, as in rekordbox.
+    pub echo_decay_follows_level: bool,
+    /// On: reproduce rekordbox's numbers where recordbox has improved on them (see
+    /// docs/FX-LIVE-CONTROLS.md, "rekordbox parity"). Outright defects stay fixed either way.
+    pub rekordbox_parity: bool,
 }
 
 impl UnitParams {
     pub fn new() -> UnitParams {
         // rekordbox's default slots: DELAY, ECHO, SPIRAL; single mode starts on DELAY.
-        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: None, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS] }
+        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: None, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS], live_sound: LiveSound::default() }
     }
 }
 
@@ -1347,6 +1363,8 @@ pub(crate) struct Slot {
     /// it runs the line above.
     ec: Option<Box<crate::fx_echo::EchoCore>>,
     ec_live: bool,
+    /// The unit's live sound choices, set before each `process_with_depth`.
+    sound: LiveSound,
     /// The band split (`EffectFrequencyModule`) of single DELAY / REV DELAY and LOW CUT ECHO.
     b3: crate::fx_echo::Bands3,
     /// UP ECHO / DOWN ECHO / PITCH ECHO's core (`PitchEchoCore`, with its own pitch shifter),
@@ -1537,7 +1555,7 @@ impl Slot {
             st_len: 0,
             kind: Kind::Delay, delay: Vec::new(), w: 0, time: 0.0, spiral: crate::fx_core::SpiralMotion::new(48000.0, 0), gate: 0.0, lfo: 0.0, f1: [[0.0; 2]; 2], f2: [[0.0; 2]; 2], f3: [[0.0; 2]; 2], lp: [0.0; 2], ap: [[0.0; 60]; 2], fb: [0.0; 2], lf: [[0.0; 13]; 2], lfb: [[0.0; 129]; 2], lfb_made: (0, false), roll: crate::fx_roll::RollFx::new(crate::fx_roll::RollKind::Roll, 48000.0), was_on: false, odd: false, ps: crate::fx_core::PitchShifter::empty(), ps_rate: 48000, ej: crate::fx_core::EnigmaJet::empty(), mob: crate::fx_core::Mobius::empty(), pk: 0.0, aux: Vec::new(), aux_w: 0, taps: [0.0; 8], rob: [1.0, 0.177778, 0.0, 0.0], ga: [0.75, 0.75], vb_state: 0, vb: [0.0; 6], rv: None, fresh: false, bg: [crate::fx_rev::new_gate(48000.0); 3], filled: false, fill_n: 0, flo: [crate::fx_lfo::Lfo::new(48000.0, crate::fx_lfo::Wave::TRI); 2], fgate: crate::fx_rev::new_gate(48000.0), fplay: false, fclose: false, fpend: false, fpend_ms: 10.0, seed: 0x2468_ACE1, hold: [0.0; 2], hold_n: 0.0, lag: 0.0, t: 0.0, speed: 1.0, osc: [0.0; 6], env: 0.0, lfo2: 0.0, dg: [crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0); 2], dpend: 0.0, dfill: 0.0, gv: [1.0; 2], ifl: [crate::cfx::InstFilter::new(crate::cfx::InstKind::Hpf), crate::cfx::InstFilter::new(crate::cfx::InstKind::Lpf)], fl: FL_INIT, tq: crate::fx_lfo::Quant::new(), trans: crate::fx_lfo::TransFx::new(48000.0, crate::fx_lfo::Wave::SQUARE), pan: crate::fx_lfo::PanFx::new(48000.0), bf: crate::fx_sweep::BeatFilter::new(48000.0), bp: crate::fx_sweep::BeatPhaser::new(48000.0), qms: 0.0,
             // fx7a
-            ec: None, ec_live: true,
+            ec: None, ec_live: true, sound: LiveSound::default(),
             b3: crate::fx_echo::Bands3::new(),
             pe: None,
             mt: None,
@@ -2036,6 +2054,9 @@ impl Slot {
     #[allow(clippy::too_many_arguments)]
     fn process_with_depth(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool, depth_limit: Option<LiveDepthLimit>) {
         let live = depth_limit.is_some();
+        // #162: the live path crossfades delay-time changes unless the DJ asked for
+        // rekordbox parity, which closes the read gate, jumps and reopens it (#180 item 3).
+        let retime_live = live && !self.sound.rekordbox_parity;
         if p.kind != self.kind {
             self.kind = p.kind;
             self.clear();
@@ -2177,7 +2198,7 @@ impl Slot {
         // it (`DelayModule::setDelayTime` 0x10298fc28 / `read` 0x10298ff44).
         // The live fallback crossfades taps until a prepared core is available.
         let dm_kind = matches!(kind, Delay | Echo | LowCutEcho | PingPong | UpEcho | DownEcho | PitchEcho);
-        let live_fallback = live && self.ec_live && if matches!(kind, PitchEcho | UpEcho | DownEcho) {
+        let live_fallback = retime_live && self.ec_live && if matches!(kind, PitchEcho | UpEcho | DownEcho) {
             self.pe.is_none()
         } else {
             self.ec.is_none()
@@ -2375,9 +2396,14 @@ impl Slot {
         // Scale ordinary echo and spiral feedback, not an explicit echo FREEZE (which
         // needs unity feedback). Echo cores ramp their feedback internally; the direct
         // loops use the sample ramp below.
-        if live && matches!(kind, Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong |
-            Spiral | SpiralUp | SpiralDown)
-        {
+        // (#180: SPIRAL's LEVEL is its mix and feedback, as in rekordbox; the echoes' LEVEL is
+        // their mix only, unless the DJ chose the earlier response.)
+        let level_scales_feedback = match kind {
+            Spiral | SpiralUp | SpiralDown => true,
+            Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong => self.sound.echo_decay_follows_level,
+            _ => false,
+        };
+        if live && level_scales_feedback {
             e.fb *= depth;
         }
         let freeze_requested = gated && e.freeze;
@@ -2447,7 +2473,7 @@ impl Slot {
         let use_fxp = matches!(kind, BpfEcho | HpfEcho | LpfEcho | CrushEcho) && self.fxp.as_ref().is_some_and(|f| f.single() == !multi);
         if use_fxp {
             let pk = match kind { BpfEcho => crate::fx_echo_plus::PlusKind::Bpf, HpfEcho => crate::fx_echo_plus::PlusKind::Hpf, LpfEcho => crate::fx_echo_plus::PlusKind::Lpf, _ => crate::fx_echo_plus::PlusKind::Crush };
-            let par = crate::fx_echo_plus::PlusPar { live, on: p.on, main: level, echo: if multi { 0.5 } else { k1 }, modu: if multi { 0.0 } else { k2 }, rev: b1 && !multi, freeze: b2 && !multi, beat_ms: beat_secs * 1000.0 };
+            let par = crate::fx_echo_plus::PlusPar { live: retime_live, on: p.on, main: level, echo: if multi { 0.5 } else { k1 }, modu: if multi { 0.0 } else { k2 }, rev: b1 && !multi, freeze: b2 && !multi, beat_ms: beat_secs * 1000.0 };
             if let Some(c) = self.fxp.as_deref_mut() {
                 if made || c.kind() != pk || (c.rate() - r).abs() > 0.5 {
                     c.setup(pk, r);
@@ -2496,7 +2522,7 @@ impl Slot {
                     m.setup(r);
                     m.reset(mt_base, mt_sw, mt_g, 1.0);
                 }
-                m.call_mode(frames, mt_base, mt_sw, mt_g, 1.0, live);
+                m.call_mode(frames, mt_base, mt_sw, mt_g, 1.0, retime_live);
             }
         }
         // (Single MT DELAY passes the cut bands live beside the taps, `SingleMultiTapDelay::
@@ -3011,12 +3037,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 ec_ms = fwd_ms(sync.beat_ms[ei]);
                             }
-                            if self.ec_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
+                            if self.ec_live && retime_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if self.ec_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
+                            if self.ec_live && retime_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3025,12 +3051,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 pe_t = pe_ms(sync.beat_ms[ei]);
                             }
-                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3045,7 +3071,7 @@ impl Slot {
                                 f.play_head();
                             }
                             let rv_ms = if sync.beat_ms[si] > 0.0 { rv_times(sync.beat_ms[si]) } else { rv_ms };
-                            f.begin_call_mode(sync.len[si] as usize, frames, rv_ms, rv_fb, rv_self, rv_shift, live);
+                            f.begin_call_mode(sync.len[si] as usize, frames, rv_ms, rv_fb, rv_self, rv_shift, retime_live);
                             si += 1;
                         }
                         if kind == RevDelay {
@@ -3808,6 +3834,7 @@ impl Channel {
                 if (i < 3) == p.single {
                     sp.on = false;
                 }
+                s.sound = p.live_sound;
                 s.process_with_depth(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3, p.live_depth);
             }
         }
@@ -5182,13 +5209,17 @@ mod tests {
     }
 
     #[test]
-    fn live_echo_half_depth_tames_the_feedback_loop() {
-        let decay = |live_depth| {
+    fn live_echo_level_sets_the_mix_and_optionally_the_decay() {
+        // #180 item 1, decided: as in rekordbox and the hardware manuals, ECHO's LEVEL is the
+        // dry/wet amount only, so the repeats decay as the effect's feedback law says. The
+        // earlier response (feedback x LEVEL squared) stays available as a preference.
+        let decay = |live_depth, follows: bool| {
             let mut rack = Rack::new();
             rack.enabled = true;
             let mut p = unit(Kind::Echo, 1.0, 0.5);
             p.slots[0].time_ms = Some(25.0);
             p.live_depth = live_depth;
+            p.live_sound.echo_decay_follows_level = follows;
             rack.units[0].params = p;
             rack.units[0].prepare(&p.assign);
             rack.prepare_rev();
@@ -5205,9 +5236,12 @@ mod tests {
             assert!(repeat(1) > 0.03);
             repeat(2) / repeat(1)
         };
-        assert!((decay(None) - 0.7).abs() < 0.01);
-        assert!((decay(Some(LiveDepthLimit::Full)) - 0.175).abs() < 0.01);
-        assert!((decay(Some(LiveDepthLimit::Quarter)) - 0.04375).abs() < 0.003);
+        assert!((decay(None, false) - 0.7).abs() < 0.01);
+        assert!((decay(Some(LiveDepthLimit::Full), false) - 0.7).abs() < 0.01, "LEVEL must not shorten the decay by default");
+        assert!((decay(Some(LiveDepthLimit::Quarter), false) - 0.7).abs() < 0.01);
+        // The preference restores the earlier law.
+        assert!((decay(Some(LiveDepthLimit::Full), true) - 0.175).abs() < 0.01);
+        assert!((decay(Some(LiveDepthLimit::Quarter), true) - 0.04375).abs() < 0.003);
     }
 
     #[test]
@@ -6437,6 +6471,39 @@ mod tests {
         }
         assert!(seen.iter().filter(|v| v.0 < 8.99).all(|v| v.1 == 24000.0), "{:?}", &seen[..5]);
         assert!(seen.iter().filter(|v| v.0 > 9.05).all(|v| v.1 == 23040.0 || v.2 == 23040.0), "{:?}", seen.iter().find(|v| v.0 > 9.05));
+    }
+
+    #[test]
+    fn rekordbox_parity_restores_the_read_gate_jump_on_a_live_time_change() {
+        // #180 item 3 / #162. Off (the default): the live path crossfades the old and new
+        // reads and the wet signal never drops. On: it closes the read gate, jumps and
+        // reopens it as rekordbox's DelayModule does, like the reference path.
+        for parity in [false, true] {
+            let mut s = Slot::new();
+            s.sound.rekordbox_parity = parity;
+            let ring = Ring::new();
+            let mut p = SlotParams { on: true, level: 0.85, ..SlotParams::new(Kind::Delay) };
+            let mut lowest = f32::MAX;
+            for (n, (ms, frames)) in [(50.0, 9600), (80.0, 2400)].into_iter().enumerate() {
+                p.time_ms = Some(ms);
+                let mut buf = vec![0.25; frames * 2];
+                for chunk in buf.chunks_mut(128) {
+                    s.process_with_depth(&p, 120.0, chunk, 48_000, &ring, None, true, Some(LiveDepthLimit::Full));
+                }
+                if n == 1 {
+                    lowest = buf.iter().copied().fold(lowest, f32::min);
+                }
+            }
+            // The input is a constant 0.25 and the dry path stays at unity on the live
+            // path, so anything above 0.25 is the wet repeat.
+            assert_eq!(s.time, 3840.0, "parity={parity}: the new time is in use");
+            println!("PARITY {parity}: lowest output after the time change {lowest:.4} (dry 0.25)");
+            if parity {
+                assert!(lowest < 0.2501, "parity: the wet signal did not dip (lowest {lowest})");
+            } else {
+                assert!(lowest > 0.28, "improved: the wet signal dropped to {lowest}");
+            }
+        }
     }
 
     #[test]

@@ -5542,7 +5542,8 @@ mod live_pitch_routing_tests {
         let audio = Arc::new(Decoded { sr: rate, samples: pcm, raw_frames: frames, damaged: 0, truncated: false });
         let deck = |cfx_kind, cfx_color| PlayState {
             audio: Some(Arc::clone(&audio)), playing: true, volume: 1.0,
-            strip: 1, cfx_kind, cfx_color, cfx_param: 1.0, ..Default::default()
+            // PARAM at its centre: a 12-semitone range, so COLOR's end is an octave (#180).
+            strip: 1, cfx_kind, cfx_color, cfx_param: 0.5, ..Default::default()
         };
         let mut centred = deck(4, 0.5);
         let mut reference = deck(0, 0.5);

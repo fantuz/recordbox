@@ -26,19 +26,19 @@
       "block_diff": 0.0
     },
     "DOWN_ECHO": {
-      "wet_db": -13.054955,
+      "wet_db": -9.443411,
       "on_click_db": 0.0020281875,
-      "level_step_db": 4.569686,
-      "off_click_db": 3.3932865,
-      "tail_db": -17.379608,
+      "level_step_db": 6.6316633,
+      "off_click_db": 1.622342,
+      "tail_db": -22.418701,
       "block_diff": 0.10562978
     },
     "ECHO": {
-      "wet_db": -11.06391,
+      "wet_db": -5.5980463,
       "on_click_db": 0.0020281875,
-      "level_step_db": 6.230879,
-      "off_click_db": 7.68427,
-      "tail_db": 12.534381,
+      "level_step_db": 9.897856,
+      "off_click_db": 10.431726,
+      "tail_db": 12.142363,
       "block_diff": 0.0
     },
     "ENIGMA_JET": {
@@ -68,9 +68,9 @@
     "HELIX": {
       "wet_db": -3.4886122,
       "on_click_db": 0.24068715,
-      "level_step_db": 5.3948565,
+      "level_step_db": 5.3950253,
       "off_click_db": 4.960566,
-      "tail_db": -17.1923,
+      "tail_db": -17.192303,
       "block_diff": 0.0
     },
     "HPF_ECHO": {
@@ -82,11 +82,11 @@
       "block_diff": 0.06879786
     },
     "LOW_CUT_ECHO": {
-      "wet_db": -12.453575,
+      "wet_db": -6.9879055,
       "on_click_db": 0.0020281875,
-      "level_step_db": 5.3586,
-      "off_click_db": 6.8518143,
-      "tail_db": 12.5345335,
+      "level_step_db": 13.41422,
+      "off_click_db": 9.424228,
+      "tail_db": 12.142377,
       "block_diff": 0.0
     },
     "LPF_ECHO": {
@@ -146,11 +146,11 @@
       "block_diff": 0.046514824
     },
     "PING_PONG": {
-      "wet_db": -11.045079,
+      "wet_db": -5.0109386,
       "on_click_db": 0.0020281875,
-      "level_step_db": 6.230879,
-      "off_click_db": 7.68427,
-      "tail_db": 12.596215,
+      "level_step_db": 9.897856,
+      "off_click_db": 10.431726,
+      "tail_db": 11.817799,
       "block_diff": 0.04991126
     },
     "PITCH": {
@@ -162,18 +162,18 @@
       "block_diff": 0.15009749
     },
     "PITCH_ECHO": {
-      "wet_db": -12.958231,
+      "wet_db": -11.565704,
       "on_click_db": 0.0020281875,
-      "level_step_db": 3.5949097,
-      "off_click_db": 3.4704394,
-      "tail_db": 8.622702,
+      "level_step_db": 0.092970744,
+      "off_click_db": 2.3186393,
+      "tail_db": 2.2314618,
       "block_diff": 0.0
     },
     "REVERB": {
       "wet_db": -19.887407,
-      "on_click_db": 0.0020281877,
-      "level_step_db": -0.08231218,
-      "off_click_db": 0.6364069,
+      "on_click_db": 0.0020281875,
+      "level_step_db": -0.08199704,
+      "off_click_db": 0.63597196,
       "tail_db": 10.184382,
       "block_diff": 0.026362732
     },
@@ -274,11 +274,11 @@
       "block_diff": 0.0
     },
     "UP_ECHO": {
-      "wet_db": -13.036052,
+      "wet_db": -9.463311,
       "on_click_db": 0.0020281875,
-      "level_step_db": 5.4753156,
-      "off_click_db": 4.1927986,
-      "tail_db": -15.200938,
+      "level_step_db": 9.271673,
+      "off_click_db": 8.466628,
+      "tail_db": -11.068232,
       "block_diff": 0.0
     },
     "VINYL_BRAKE": {
