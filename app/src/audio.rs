@@ -1490,6 +1490,16 @@ impl Player {
         self.decks.iter().enumerate().any(|(index, deck)| deck_running(index, &deck.lock()))
     }
 
+    /// Which decks are running, for the app log (#94): from the callback's published flags
+    /// while it renders, otherwise from each deck without waiting for its lock.
+    pub(crate) fn decks_running(&self) -> [bool; 4] {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.stream.is_some() && self.buffer_load.decks.running_recently(std::time::Duration::from_millis(250)).is_some() {
+            return std::array::from_fn(|index| self.buffer_load.decks.running[index].load(Relaxed));
+        }
+        std::array::from_fn(|index| self.decks[index].try_lock().is_some_and(|deck| deck_running(index, &deck)))
+    }
+
     /// Linux ALSA plugins can keep servicing a silent stream after the decks stop.
     /// Keep a short cue/resume window before actually releasing the device.
     #[cfg(target_os = "linux")]

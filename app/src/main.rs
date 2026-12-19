@@ -69,6 +69,7 @@ mod fx9_tests;
 mod mfx;
 mod mfx_att;
 mod gl_debug;
+mod session_log;
 mod icons;
 mod icons_player;
 mod icons_src;
@@ -1535,5 +1536,6 @@ fn main() -> eframe::Result<()> {
     if let Err(error) = &result {
         applog::error(format!("renderer: {} window returned an error: {error}", graphics.label()));
     }
+    applog::session_closed();
     result
 }

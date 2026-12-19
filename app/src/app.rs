@@ -1961,6 +1961,9 @@ pub struct App {
     pub filter_tags_all: bool,
     pub player: Player,
     live_display: LiveDisplay,
+    /// Deck starts and stops and a periodic state line for the app log (#94).
+    session_log: crate::session_log::Breadcrumbs,
+    session_log_due: Instant,
     #[cfg(windows)]
     capped_redraw_timer: CappedRedrawTimer,
     /// The active deck (deck A, or in the 2 Players layout the one last operated). The other
@@ -2301,6 +2304,8 @@ impl App {
             filter_tags: HashSet::new(),
             filter_tags_all: false,
             live_display: LiveDisplay::default(),
+            session_log: Default::default(),
+            session_log_due: Instant::now(),
             #[cfg(windows)]
             capped_redraw_timer: CappedRedrawTimer::default(),
             player: Player::with_device(audio_device.as_deref(), !deck_options.disable_play),
@@ -4901,6 +4906,7 @@ impl App {
     /// Return transport activity and the scheduled redraw rate for visible decks.
     pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> (bool, Option<u8>) {
         let running = self.player.transport_running();
+        self.log_session();
         #[cfg(target_os = "linux")]
         {
             // Performance mode, including an initialized sampler's independent
@@ -4932,6 +4938,28 @@ impl App {
         #[cfg(windows)]
         self.capped_redraw_timer.update(matches!(redraw_fps, Some(fps) if fps > 0));
         (running, redraw_fps)
+    }
+
+    /// A few times a second: hand deck starts and stops, and every 30 s while playing the
+    /// output's state, to the app log's worker. Never waits on a deck lock.
+    fn log_session(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = Instant::now();
+        if now < self.session_log_due {
+            return;
+        }
+        self.session_log_due = now + std::time::Duration::from_millis(250);
+        let snapshot = crate::session_log::Snapshot {
+            playing: self.player.decks_running(),
+            output: self.player.output_timing().map(|o| (o.sample_rate_hz, o.requested_frames, o.callback_frames)),
+            counters: crate::session_log::Counters {
+                over_budget: self.player.buffer_load_history().1,
+                lock_timeouts: crate::audio::AUDIO_DROPPED.load(Relaxed),
+            },
+        };
+        for line in self.session_log.observe(now, &snapshot) {
+            crate::applog::try_info(line);
+        }
     }
 
     pub fn playing(&self) -> bool {

@@ -21,6 +21,8 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const KEEP: usize = 5;
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const MEMORY_INTERVAL: Duration = Duration::from_secs(60);
+/// Present while a session runs; a start that finds it knows the last one never closed (#94).
+const SESSION_MARKER: &str = "session.open";
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
 static PENDING_INFO: OnceLock<PendingInfo> = OnceLock::new();
@@ -248,6 +250,53 @@ impl Log {
     }
 }
 
+/// Mark this session as running in the log folder. Returns the warning for the log when the
+/// previous session never closed: a crash, a forced quit, or the computer stopping (#93).
+fn begin_session(dir: &Path) -> Option<String> {
+    let marker = dir.join(SESSION_MARKER);
+    let warning = marker.exists().then(|| match last_entry_time(dir) {
+        Some(at) => format!("The previous session did not close normally; its last log entry is from {at}. If the computer crashed or lost power, the entries before it show what Recordbox was doing."),
+        None => "The previous session did not close normally.".to_owned(),
+    });
+    if let Err(error) = std::fs::write(&marker, format!("{}\n", std::process::id())) {
+        eprintln!("Could not mark the session in the app log folder: {error}");
+    }
+    warning
+}
+
+/// The timestamp of the last complete entry in DIR/recordbox.log, read from its tail.
+fn last_entry_time(dir: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 64 * 1024;
+    const STAMP: usize = "2026-12-19 10:00:00.000 +0100".len();
+    let mut file = File::open(dir.join(FILE)).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL))).ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL).read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    // The last line is complete only if the file ends with a newline.
+    let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+    complete.lines().rev().find_map(|line| {
+        let stamp = line.get(..STAMP)?;
+        chrono::DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.3f %z").ok()?;
+        Some(stamp.to_owned())
+    })
+}
+
+/// The window closed and recordbox is about to exit normally: say so and clear the marker.
+pub fn session_closed() {
+    if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(Duration::from_secs(1))) {
+        close_session(&mut log);
+    }
+}
+
+fn close_session(log: &mut Log) {
+    log.write("INFO", "recordbox closed normally");
+    log.sync_with(Instant::now(), File::sync_data);
+    let _ = std::fs::remove_file(log.dir.join(SESSION_MARKER));
+}
+
 /// Start the log in DATA/logs, record panics there and sample memory every minute. If the
 /// folder cannot be opened, recordbox runs as before with stderr only.
 pub fn init(data: &Path) {
@@ -258,10 +307,15 @@ pub fn init(data: &Path) {
             return;
         }
     };
+    // Read before this session writes anything: the last entry is the previous session's.
+    let previous = begin_session(&log.dir);
     if LOG.set(Mutex::new(log)).is_err() {
         return;
     }
     install_panic_hook();
+    if let Some(warning) = previous {
+        warn(warning);
+    }
     let (send, receive) = mpsc::sync_channel(64);
     let started = std::thread::Builder::new().name("app-log".into()).spawn(move || {
         let (cpu, ram_bytes) = crate::stems::log_inventory();
@@ -871,6 +925,41 @@ mod tests {
         assert!(!sample(&mut growth, 9, 992, 2000));
         assert!(!sample(&mut growth, 10, 1024, 2000));
         assert!(sample(&mut growth, 11, 1056, 2000));
+    }
+
+    #[test]
+    fn a_start_after_a_crash_names_the_last_entry_and_a_clean_close_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(begin_session(dir.path()), None, "the first start has nothing to report");
+        assert!(dir.path().join(SESSION_MARKER).exists());
+        let mut log = Log::open(dir.path()).unwrap();
+        log.write("INFO", "deck load: track 7");
+        log.write("INFO", "Beat FX 1: ECHO on");
+        let last = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let stamp = last.lines().last().unwrap()[..29].to_owned();
+        // The process ends here without closing, as in a power cut.
+        let warning = begin_session(dir.path()).expect("the unclosed session is reported");
+        assert!(warning.contains("did not close normally"), "{warning}");
+        assert!(warning.contains(&stamp), "{warning} names the last entry {stamp}");
+        close_session(&mut log);
+        assert!(!dir.path().join(SESSION_MARKER).exists());
+        assert!(std::fs::read_to_string(dir.path().join(FILE)).unwrap().ends_with(" INFO recordbox closed normally\n"));
+        assert_eq!(begin_session(dir.path()), None, "a clean close leaves nothing to report");
+    }
+
+    #[test]
+    fn the_last_entry_is_found_in_the_tail_of_a_large_log_and_partial_lines_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(last_entry_time(dir.path()), None);
+        let mut text = String::new();
+        for i in 0..20_000 {
+            text.push_str(&format!("2026-12-19 10:{:02}:{:02}.000 +0100 INFO line {i}\n", (i / 60) % 60, i % 60));
+        }
+        text.push_str("2026-12-19 11:59:59.123 +0100 INFO the last whole line\n2026-12-19 12:00:00.0");
+        std::fs::write(dir.path().join(FILE), text).unwrap();
+        assert_eq!(last_entry_time(dir.path()).as_deref(), Some("2026-12-19 11:59:59.123 +0100"));
+        std::fs::write(dir.path().join(FILE), "not a log line\n").unwrap();
+        assert_eq!(last_entry_time(dir.path()), None);
     }
 
     #[test]

@@ -88,7 +88,9 @@ On Linux, `./recordbox --disable-load` disables deck loading for the session. Us
 
 Open **Help → Open the App Log Folder** to find `logs/recordbox.log` under `%APPDATA%\Recordbox` on Windows, `~/Library/Application Support/Recordbox` on macOS or `~/.local/share/Recordbox` on Linux. Review panic and device details before attaching a log to a bug report.
 
-The log records startup, audio outputs, deck loads by track ID, stem separations, controllers, errors and memory use every minute. When available, startup details include the build's Git revision, CPU, usable RAM and Windows build. The logger keeps up to five files of 5 MiB each. It requests a disk sync for warnings and errors. Queued messages can still be lost during a crash or power cut.
+The log records startup, audio outputs, deck loads by track ID, stem separations, controllers, errors and memory use every minute. When available, startup details include the build's Git revision, CPU, usable RAM and Windows build. Each deck's start and stop is logged when it happens, and while anything plays a `state:` line follows every 30 seconds with the playing decks, the output's rate and buffer, and the overruns and lock timeouts since the previous line. Errors and warnings reported by the OpenGL driver are counted and logged once a minute where debug output is on. The logger keeps up to five files of 5 MiB each (25 MiB in all). It syncs ordinary entries to disk about once a second and warnings and errors at once. Queued messages can still be lost during a crash or power cut.
+
+If recordbox did not close normally the last time (a crash, a forced quit, or the computer stopping), the next start logs a warning with the time of the last entry the previous session wrote. The entries before it show what recordbox was doing. A normal close ends the session with `recordbox closed normally`.
 
 A second copy exits if another process holds the data folder lock. If recordbox cannot use the lock file, it warns and starts without that protection.
 
