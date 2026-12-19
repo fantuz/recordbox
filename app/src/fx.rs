@@ -1241,6 +1241,8 @@ pub(crate) struct Slot {
     gate: f32,
     /// Remaining frames before an additive Beat FX tail ramps to bypass.
     drain_frames: usize,
+    /// REVERB sends fade independently of the return during a live tail.
+    reverb_send: f32,
     lfo: f32,
     f1: [[f32; 2]; 2],
     f2: [[f32; 2]; 2],
@@ -1316,6 +1318,8 @@ pub(crate) struct Slot {
     /// (frames, 0 = none), the frames written since the line was cleared, the gate this frame.
     dg: [crate::fx_core::SmoothF; 2],
     dpend: f32,
+    /// Destination and fade for the live fallback before an echo core is installed.
+    fallback_retime: Option<(f32, crate::fx_echo::GainSm)>,
     dfill: f32,
     gv: [f32; 2],
     /// The echoes' FILTER knob (`SingleBeatFxEcho`: an `InstFxHPF` then an `InstFxLPF` on the
@@ -1543,11 +1547,14 @@ impl Slot {
             parts_valid: 0,
             raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
+            reverb_send: 1.0,
+            fallback_retime: None,
         }
     }
 
     fn clear(&mut self) {
         self.drain_frames = 0;
+        self.reverb_send = 1.0;
         // fx7b
         self.spc.selected();
         self.rmx_echo.clear();
@@ -1605,6 +1612,7 @@ impl Slot {
         self.env = 0.0;
         self.dg.iter_mut().for_each(|g| g.reset(0.0));
         self.dpend = 0.0;
+        self.fallback_retime = None;
         self.dfill = 0.0;
         self.gv = [1.0; 2];
         self.ifl[0].reset(0, 0);
@@ -1902,6 +1910,20 @@ impl Slot {
         self.ps.process(l, r)
     }
 
+    fn request_delay(&mut self, frames: f32, live_fallback: bool) {
+        if live_fallback {
+            let target = self.fallback_retime.as_ref().map_or(self.time, |(t, _)| *t);
+            self.dpend = if (frames - target).abs() >= 0.5 { frames } else { 0.0 };
+        } else {
+            self.fallback_retime = None;
+            let target = if self.dpend > 0.0 { self.dpend } else { self.time };
+            if (frames - target).abs() >= 0.5 {
+                self.dpend = frames;
+                self.dg.iter_mut().for_each(|g| g.set(0.0));
+            }
+        }
+    }
+
     /// The echo core (`EchoCore::processEffect`): read the repeats, colour them, write the
     /// input and the feedback. The output is the repeats alone.
     #[inline]
@@ -1922,6 +1944,19 @@ impl Slot {
             // `DelayModule::read`: whole frames, through the read gate.
             el = self.tap((self.time * e.ml).trunc(), 0) * self.gv[0];
             er = self.tap((self.time * e.mr).max(0.010 * r).trunc(), 1) * self.gv[1];
+            if let Some((to, mut fade)) = self.fallback_retime {
+                let mix = fade.next();
+                let left = self.tap((to * e.ml).trunc(), 0) * self.gv[0];
+                let right = self.tap((to * e.mr).max(0.010 * r).trunc(), 1) * self.gv[1];
+                el += (left - el) * mix;
+                er += (right - er) * mix;
+                if fade.left == 0 {
+                    self.time = to;
+                    self.fallback_retime = None;
+                } else {
+                    self.fallback_retime = Some((to, fade));
+                }
+            }
         } else {
             el = self.tap(self.time * e.ml, 0);
             er = self.tap((self.time * e.mr).max(0.010 * r), 1);
@@ -2137,21 +2172,22 @@ impl Slot {
         // SPIRAL's read point moves as rekordbox's `SpiralBuffer` moves it (a new beat value
         // bends the repeats' pitch on the way); the other echoes glide in 50 ms.
         let spiral_kind = matches!(kind, Spiral | SpiralUp | SpiralDown);
-        // The echoes on rekordbox's `DelayModule` (`EchoCore`, `PitchEchoCore`): whole frames;
-        // a new time closes the read gate (3.3333 ms), jumps there and opens it again
-        // (`DelayModule::setDelayTime` 0x10298fc28 / `read` 0x10298ff44), no glide.
+        // Whole-frame repeats. Parity mode closes the gate, jumps and reopens
+        // it (`DelayModule::setDelayTime` 0x10298fc28 / `read` 0x10298ff44).
+        // The live fallback crossfades taps until a prepared core is available.
         let dm_kind = matches!(kind, Delay | Echo | LowCutEcho | PingPong | UpEcho | DownEcho | PitchEcho);
+        let live_fallback = live && self.ec_live && if matches!(kind, PitchEcho | UpEcho | DownEcho) {
+            self.pe.is_none()
+        } else {
+            self.ec.is_none()
+        };
         if dm_kind {
             let wi = ((echo_secs * 1000.0).clamp(1.0, 4000.0) * 0.001 * r).trunc().clamp(1.0, (delay_frames - 2) as f32);
             self.dg.iter_mut().for_each(|g| g.set_rate(r));
             if self.time <= 0.0 {
                 self.time = wi;
             }
-            let cmp = if self.dpend > 0.0 { self.dpend } else { self.time };
-            if (wi - cmp).abs() >= 0.5 {
-                self.dpend = wi;
-                self.dg.iter_mut().for_each(|g| g.set(0.0));
-            }
+            self.request_delay(wi, live_fallback);
         }
         if spiral_kind {
             self.spiral.setup(r, match kind { SpiralUp => 1, SpiralDown => 2, _ => 0 });
@@ -2410,7 +2446,7 @@ impl Slot {
         let use_fxp = matches!(kind, BpfEcho | HpfEcho | LpfEcho | CrushEcho) && self.fxp.as_ref().is_some_and(|f| f.single() == !multi);
         if use_fxp {
             let pk = match kind { BpfEcho => crate::fx_echo_plus::PlusKind::Bpf, HpfEcho => crate::fx_echo_plus::PlusKind::Hpf, LpfEcho => crate::fx_echo_plus::PlusKind::Lpf, _ => crate::fx_echo_plus::PlusKind::Crush };
-            let par = crate::fx_echo_plus::PlusPar { on: p.on, main: level, echo: if multi { 0.5 } else { k1 }, modu: if multi { 0.0 } else { k2 }, rev: b1 && !multi, freeze: b2 && !multi, beat_ms: beat_secs * 1000.0 };
+            let par = crate::fx_echo_plus::PlusPar { live, on: p.on, main: level, echo: if multi { 0.5 } else { k1 }, modu: if multi { 0.0 } else { k2 }, rev: b1 && !multi, freeze: b2 && !multi, beat_ms: beat_secs * 1000.0 };
             if let Some(c) = self.fxp.as_deref_mut() {
                 if made || c.kind() != pk || (c.rate() - r).abs() > 0.5 {
                     c.setup(pk, r);
@@ -2459,7 +2495,7 @@ impl Slot {
                     m.setup(r);
                     m.reset(mt_base, mt_sw, mt_g, 1.0);
                 }
-                m.call(frames, mt_base, mt_sw, mt_g, 1.0);
+                m.call_mode(frames, mt_base, mt_sw, mt_g, 1.0, live);
             }
         }
         // (Single MT DELAY passes the cut bands live beside the taps, `SingleMultiTapDelay::
@@ -2827,7 +2863,7 @@ impl Slot {
             }
             // (TRANS / PAN come in when the quantizer starts them, on the beat or half beat.)
             let target = if p.on && (!lfo_kind || self.tq.running()) { 1.0 } else { 0.0 };
-            // Cut input immediately, but continue to mix the delay/reverb's
+            // Stop feeding the effect, but continue to mix the delay/reverb's
             // existing output. Keep the last gain while feedback decays, then
             // use the existing sample ramp to reach bypass.
             if self.drain_frames > 0 {
@@ -2835,7 +2871,10 @@ impl Slot {
             } else {
                 self.gate += (target - self.gate).clamp(-gate_k, gate_k);
             }
+            // HELIX can be crossing a loop boundary as OFF is pressed.
+            // Ease the gate too, so it adds no slope jump of its own.
             let g = self.gate;
+            let g = if kind == Helix { g * g * (3.0 - 2.0 * g) } else { g };
             if g <= 0.0 && !p.on {
                 // Off and faded out: the rest of the buffer is the dry sound, untouched.
                 break;
@@ -2898,16 +2937,12 @@ impl Slot {
                     let ms = sync.beat_ms[dsi];
                     if ms > 0.0 && sync.at[dsi] > 0 {
                         let wi = (ms.clamp(1.0, 4000.0) * 0.001 * r).trunc().clamp(1.0, (delay_frames - 2) as f32);
-                        let cmp = if self.dpend > 0.0 { self.dpend } else { self.time };
-                        if (wi - cmp).abs() >= 0.5 {
-                            self.dpend = wi;
-                            self.dg.iter_mut().for_each(|g| g.set(0.0));
-                        }
+                        self.request_delay(wi, live_fallback);
                     }
                     dsi += 1;
                 }
                 self.gv = [self.dg[0].next(), self.dg[1].next()];
-                if self.dpend > 0.0 {
+                if self.dpend > 0.0 && !live_fallback {
                     if self.dg.iter().all(|g| g.settled() && g.cur <= 0.0) {
                         self.time = self.dpend;
                         self.dpend = 0.0;
@@ -2920,6 +2955,15 @@ impl Slot {
                     }
                     if self.dfill >= (self.time * e.mr).max(0.010 * r).trunc() {
                         self.dg[1].set(1.0);
+                    }
+                    if self.dpend > 0.0 && self.fallback_retime.is_none() {
+                        let need = (self.dpend * e.ml.max(e.mr)).max(0.010 * r).min((delay_frames - 2) as f32);
+                        if self.delay_valid >= need as usize {
+                            let mut fade = crate::fx_echo::GainSm::new(0.0);
+                            fade.set(1.0, r, 3.3333);
+                            self.fallback_retime = Some((self.dpend, fade));
+                            self.dpend = 0.0;
+                        }
                     }
                 }
                 self.dfill += 1.0;
@@ -3000,13 +3044,17 @@ impl Slot {
                                 f.play_head();
                             }
                             let rv_ms = if sync.beat_ms[si] > 0.0 { rv_times(sync.beat_ms[si]) } else { rv_ms };
-                            f.begin_call(sync.len[si] as usize, frames, rv_ms, rv_fb, rv_self, rv_shift);
+                            f.begin_call_mode(sync.len[si] as usize, frames, rv_ms, rv_fb, rv_self, rv_shift, live);
                             si += 1;
                         }
-                        let (a, b) = f.next(il, ir);
                         if kind == RevDelay {
-                            (el, er) = (a, b);
+                            (el, er) = f.next(il, ir);
+                        } else if gr == 0.0 {
+                            f.write_muted(il, ir);
+                            el *= gf;
+                            er *= gf;
                         } else {
+                            let (a, b) = f.next(il, ir);
                             el = el * gf + a * gr;
                             er = er * gf + b * gr;
                         }
@@ -3092,7 +3140,17 @@ impl Slot {
                     mixed(o[0] + eo[0], o[1] + eo[1])
                 }
                 Reverb => {
-                    let (rl, rr) = self.verb.frame(il, ir);
+                    // An abrupt send cut comes back through the combs ~22 ms
+                    // later. Ease the send over the usual 3.33 ms while keeping
+                    // the return and its feedback state alive for the full tail.
+                    let send = if live {
+                        self.reverb_send += (target - self.reverb_send).clamp(-gate_k, gate_k);
+                        let s = self.reverb_send;
+                        s * s * (3.0 - 2.0 * s)
+                    } else {
+                        target
+                    };
+                    let (rl, rr) = self.verb.frame(dl * send, dr * send);
                     mixed(rl, rr)
                 }
                 ReverbUp | ReverbDown => {
@@ -3604,11 +3662,14 @@ impl Ring {
 }
 
 /// De-click the join between repeating pieces without changing the repeat's
-/// length, playback position or feedback law. Hold the last rendered stereo
-/// frame at the first frame of the splice, then return to the new signal.
+/// length, playback position or feedback law. The loop has no valid audio
+/// past its end. Continue its outgoing tangent briefly instead of joining
+/// a moving signal to a constant, then ease into the incoming audio.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RepeatSplice {
     last: Option<[f32; 2]>,
+    previous: Option<[f32; 2]>,
+    slope: [f32; 2],
     from: [f32; 2],
     remaining: usize,
     total: usize,
@@ -3620,21 +3681,31 @@ impl RepeatSplice {
         if frames > 0 {
             if let Some(last) = self.last {
                 self.from = last;
+                let prev = self.previous.unwrap_or(last);
+                // Bound the excursion at a sharp transient independently of
+                // the device rate. Continue the slope for only the first
+                // quarter of the overlap, tapering smoothly to zero.
+                let limit = (6.0 / frames as f32).min(0.25);
+                for c in 0..2 {
+                    self.slope[c] = (last[c] - prev[c]).clamp(-limit, limit);
+                }
                 self.total = frames;
                 self.remaining = frames;
             }
         }
         if self.remaining != 0 {
-            if self.remaining == self.total {
-                next = self.from;
-            } else {
-                let keep = self.remaining as f32 / self.total as f32;
-                for (sample, from) in next.iter_mut().zip(self.from) {
-                    *sample += (from - *sample) * keep;
-                }
+            let age = (self.total - self.remaining + 1) as f32;
+            let keep = self.remaining as f32 / self.total as f32;
+            let mix = keep * keep * (3.0 - 2.0 * keep);
+            let u = (1.0 - 4.0 * (age - 1.0) / self.total as f32).max(0.0);
+            let taper = u * u * (3.0 - 2.0 * u);
+            let tangent = age * taper * taper;
+            for (c, sample) in next.iter_mut().enumerate() {
+                *sample = self.from[c] * mix + *sample * (1.0 - mix) + self.slope[c] * tangent;
             }
             self.remaining -= 1;
         }
+        self.previous = self.last;
         self.last = next.iter().all(|sample| sample.is_finite()).then_some(next);
         next
     }
@@ -3642,10 +3713,24 @@ impl RepeatSplice {
     /// Apply at most the remaining splice to a block, and retain its final
     /// stereo frame so a selection can change cleanly at the next block.
     pub(crate) fn block(&mut self, audio: &mut [f32], start: usize) {
-        let active = if start > 0 && self.last.is_some() { start } else { self.remaining };
-        for (i, pair) in audio.chunks_exact_mut(2).take(active).enumerate() {
-            let out = self.frame([pair[0], pair[1]], if i == 0 { start } else { 0 });
-            pair.copy_from_slice(&out);
+        // Pad selection has no outgoing loop. Keep its existing linear fade.
+        if start > 0 {
+            if let Some(last) = self.last {
+                self.from = last;
+                self.remaining = start;
+                self.total = start;
+            }
+        }
+        for pair in audio.chunks_exact_mut(2).take(self.remaining) {
+            if self.remaining == self.total {
+                pair.copy_from_slice(&self.from);
+            } else {
+                let keep = self.remaining as f32 / self.total as f32;
+                for (sample, from) in pair.iter_mut().zip(self.from) {
+                    *sample += (from - *sample) * keep;
+                }
+            }
+            self.remaining -= 1;
         }
         if let Some(pair) = audio.chunks_exact(2).last() {
             self.last = pair.iter().all(|sample| sample.is_finite()).then(|| [pair[0], pair[1]]);
@@ -3654,9 +3739,10 @@ impl RepeatSplice {
 }
 
 /// Cover at most a quarter of a short loop so each repeat still has an
-/// untouched section; on longer loops fall back to the usual 3.33 ms edge.
+/// untouched section. On longer loops, overlap for 4.17 ms so a simultaneous
+/// 3.33 ms control ramp finishes before the incoming audio is at full gain.
 pub(crate) fn splice_frames(rate: f32, loop_frames: usize) -> usize {
-    ((SMOOTH_SECS * rate).ceil() as usize).min(loop_frames / 4)
+    ((rate / 240.0).ceil() as usize).min(loop_frames / 4)
 }
 
 /// RELEASE FX state for one channel.
@@ -4039,6 +4125,10 @@ pub struct Rack {
 impl Rack {
     pub fn new() -> Rack { Self::new_at(BASE_RATE) }
 
+    pub(crate) fn master_release_prepared(&self) -> bool {
+        self.master_rel.is_some()
+    }
+
     /// Lowest prepared capacity if at least one path could not use its requested rate.
     #[cfg(test)]
     pub(crate) fn limited_capacity(&self) -> Option<usize> {
@@ -4188,7 +4278,7 @@ impl Rack {
                             && pc.ch.slots[0].gate > 0.0
                             && up.slots[0].kind != pc.ch.slots[0].kind;
                         pc.ch.process(&up, ch, chunk, rate, beat.map(|b| b + offset as f64 * step));
-                        let fade = if pad_changes_kind { splice_frames(rate as f32, usize::MAX) } else { 0 };
+                        let fade = if pad_changes_kind { (SMOOTH_SECS * rate as f32).ceil() as usize } else { 0 };
                         pc.selection_splice.block(chunk, fade);
                         pc.rx3.finish(chunk, step, rate);
                         pc.blend_rx3_reset(chunk);
@@ -6242,6 +6332,37 @@ mod tests {
         }
         assert!(seen.iter().filter(|v| v.0 < 8.99).all(|v| v.1 == 24000.0), "{:?}", &seen[..5]);
         assert!(seen.iter().filter(|v| v.0 > 9.05).all(|v| v.1 == 23040.0 || v.2 == 23040.0), "{:?}", seen.iter().find(|v| v.0 > 9.05));
+    }
+
+    #[test]
+    fn live_fallback_retimes_without_closing_the_gate_before_preparation() {
+        let render = |block: usize| {
+            let mut s = Slot::new();
+            let ring = Ring::new();
+            let mut p = SlotParams { on: true, level: 0.85, ..SlotParams::new(Kind::Delay) };
+            let mut out = Vec::new();
+            assert!(s.ec.is_none());
+            for (ms, frames) in [(50.0, 9600), (80.0, 49), (40.0, 57), (70.0, 1200)] {
+                p.time_ms = Some(ms);
+                let mut buf = vec![0.25; frames * 2];
+                let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                    for chunk in buf.chunks_mut(block * 2) {
+                        s.process_with_depth(&p, 120.0, chunk, 48_000, &ring, None, true, Some(LiveDepthLimit::Full));
+                    }
+                });
+                assert_eq!(allocations, 0);
+                if !out.is_empty() {
+                    assert!(buf.iter().all(|&x| x > 0.28), "lost wet signal at {ms} ms");
+                }
+                out.extend(buf);
+            }
+            assert_eq!(s.time, 3360.0);
+            assert!(s.fallback_retime.is_none() && s.dpend == 0.0);
+            out
+        };
+        let a = render(64);
+        let b = render(511);
+        assert!(a == b, "first difference: {:?}", a.iter().zip(&b).position(|(x, y)| x != y));
     }
 
     #[test]

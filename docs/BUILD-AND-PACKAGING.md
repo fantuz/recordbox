@@ -4,6 +4,21 @@ Recordbox currently starts as a desktop app. The packaging helpers use Python 3.
 and its standard library to package an **already-built release executable**. They do
 not change Rust code, install dependencies, import a library, or download models.
 
+The Windows x64 package job checks archive construction, extraction and the
+isolated command-line tools before the native build. To repeat the check from
+the repository root, run
+`python -I -B -m unittest discover -s packaging -p "test_archives.py" -v`.
+Windows staging derives Linux and macOS executable permissions from the
+intended paths inside the bundle. The manifest and archive use the same modes.
+Native POSIX builds keep the staged file permissions.
+
+The fixture launches a synthetic script from the extracted host archive. On
+Windows the test uses Python to launch that script and runs the DLL preflight
+in its usual child process. If Windows denies symlink creation (error 1314),
+the companion test simulates the link attribute on one file. The production
+link check and the requirement to smoke-test a release on its native OS still
+apply.
+
 | Artifact | Native build/inspection tools | Status |
 | --- | --- | --- |
 | macOS ARM64 `.app` + ZIP | Rust, Xcode SDK/Clang, `lipo`, `otool` | Primary platform |
@@ -12,6 +27,7 @@ not change Rust code, install dependencies, import a library, or download models
 | Windows x86_64 CUDA 12 ZIP | As Windows x86_64, plus CUDA Toolkit 12.9 | Supported; ASIO from 0.10.0 (SDK GPLv3 option) |
 | Windows ARM64 portable ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Supported from 0.9.21, CPU STEMS |
 | Linux x86_64 TAR.GZ (Vulkan from 0.10.0) and CUDA 12 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd`; CUDA Toolkit 12.9 for the CUDA archive | Supported |
+| Windows x86_64 Setup, macOS arm64/x86_64 DMG | NSIS (`makensis`), `hdiutil` and `codesign`; built from the smoke-tested archive above | Release assets from 0.11.5. [Installers](INSTALLERS.md) |
 
 The root `rust-toolchain.toml` pins Rust **1.100.0**, rustfmt and Clippy, matching
 CI. The project has no independently validated minimum Rust version. Build each
@@ -206,7 +222,15 @@ to the published release** on `main`.
 
 `packaging/prepare_release.py` validates the notes, complete archive/checksum set,
 and each archive's manifest, source revision, runtime/file hashes and target,
-together with the native smoke evidence.
+together with the native smoke evidence. From 0.11.5 it also requires the
+Windows x64 Setup and both macOS disk images. It binds each one to its verified
+archive through the `installer.json` evidence in that target's smoke artifact.
+The evidence covers the installer and archive digests, the source commit and
+version and every native install, upgrade, downgrade and uninstall or mount and
+seal check. For the Macs, it also requires a digest of the mounted app that must
+equal the ZIP's. The installers travel in the same `recordbox-*` and `smoke-*`
+artifacts as the archives, so a tag build that reuses a `main` build selects the
+same set. [Installers](INSTALLERS.md)
 Its required `--repository owner/repo` argument sets the download destinations;
 CI passes `--repository "$GITHUB_REPOSITORY"`. The checked-in
 `docs/releases/<version>.md` contains a short introduction, then an empty
@@ -229,8 +253,19 @@ archives, checksums and commit log for the exact repository and tag, so readers
 can find them near the top of the published description. Historical notes still
 use the renderer's previous fallback when recovering an older release.
 
+From 0.11.4 each release also carries `rekordbox-db-helper-VERSION-PLATFORM-ARCH.zip`
+for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The package job for that
+target builds it with `packaging/db_helper_kit.py`, runs the helper from the extracted ZIP
+and adds it beside the Recordbox archive. Before staging, `prepare_release.py` checks each
+ZIP's checksum, single `rekordbox-db-helper` folder, file list and modes, that its guide,
+queries, licence and scheduling script match the tagged source, and the executable's
+format and architecture. The verifier compares every standalone file's name, SHA-256 and
+permissions with the copy in the corresponding standard archive under
+`extras/rekordbox-db-helper` (inside `Recordbox.app/Contents/Resources` on macOS).
+Windows on Arm and CUDA 12 variants omit this folder.
+
 `packaging/publish_release.py` creates a draft GitHub Release, uploads the
-platform archives, `COMMIT-LOG.txt` and `SHA256SUMS`, and verifies the uploads
+platform archives, the helper ZIPs, `COMMIT-LOG.txt` and `SHA256SUMS`, and verifies the uploads
 before publishing. If the release is already public, a rerun uses read-only
 requests to compare the tag, release notes and every asset's size and SHA-256
 with the prepared bundle. A mismatch fails the job. Publication jobs run one

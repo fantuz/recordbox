@@ -165,6 +165,30 @@ fn decode_with_timeline(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() 
     decode_with_budget(path, timeline, cancelled, DecodeLimit::Whole)
 }
 
+/// Oracle diagnostics only. Report leading samples skipped and inserted
+/// separately. raw_frames also includes encoder padding in gapless mode.
+#[cfg(test)]
+pub(crate) fn decode_reference(path: &str, timeline: Mp3Timeline) -> Result<(Decoded, usize, usize)> {
+    let dec = decode_with_timeline(path, timeline, || false)?;
+    let removed = dec.raw_frames.saturating_sub(dec.frames());
+    let (skip, lead) = match timeline {
+        Mp3Timeline::Rekordbox => (0, crate::analysis::mp3_timebase::lead_frames(path)),
+        Mp3Timeline::Legacy if removed > 0 && mp3_timing_class(path) == Mp3Timing::Ffmpeg => {
+            // Separate the delay from the trailing padding in this same
+            // decoder's header. Neither is reapplied to the decoded samples.
+            let stream = MediaSourceStream::new(Box::new(std::fs::File::open(path)?), Default::default());
+            let mut hint = Hint::new();
+            hint.with_extension("mp3");
+            let options = FormatOptions { enable_gapless: true, ..Default::default() };
+            let probe = symphonia::default::get_probe().format(&hint, stream, &options, &MetadataOptions::default())?;
+            let params = &probe.format.default_track().ok_or_else(|| anyhow!("missing MP3 track"))?.codec_params;
+            (params.delay.unwrap_or(0) as usize, 0)
+        }
+        Mp3Timeline::Legacy => (removed, 0),
+    };
+    Ok((dec, skip, lead))
+}
+
 /// Read a bounded prefix for an effect sample. Stop at a packet boundary, retaining
 /// the requested audible frames, up to the shared PCM safety limit.
 pub fn decode_prefix(path: &str, seconds: usize) -> Result<Decoded> {
@@ -581,6 +605,36 @@ mod mp3_timeline_tests {
     }
 
     #[test]
+    fn reference_mp3_counts_only_matching_tag_frames_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("clock.mp3");
+        let path = path.to_str().unwrap();
+        for (rate, size, header) in [(44100, 1044, 0xe0), (48000, 960, 0xe4)] {
+            let mut frame = vec![0; size];
+            frame[..4].copy_from_slice(&[0xff, 0xfb, header, 0x64]);
+            for tag in [b"Info", b"Xing", b"VBRI"] {
+                let mut data = frame.repeat(9);
+                data[36..40].copy_from_slice(tag);
+                if tag == b"VBRI" {
+                    data[40..42].copy_from_slice(&1u16.to_be_bytes());
+                    data[50..54].copy_from_slice(&8u32.to_be_bytes());
+                } else {
+                    data[40..44].copy_from_slice(&1u32.to_be_bytes());
+                    data[44..48].copy_from_slice(&8u32.to_be_bytes());
+                }
+                for (mode, expected) in [(0x64, 1152), (0x00, 0)] {
+                    data[3] = mode;
+                    std::fs::write(path, &data)?;
+                    let (decoded, skip, lead) = decode_reference(path, Mp3Timeline::Rekordbox)?;
+                    assert_eq!((decoded.sr, skip, lead), (rate, 0, expected), "{tag:?} {mode}");
+                    assert_eq!(decoded.frames(), 8 * 1152 + expected, "{tag:?} {mode}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn untagged_mp3_keeps_its_first_frame_only_on_the_rekordbox_clock() -> Result<()> {
         // Eight MPEG-1 Layer III frames at 320 kbps, 44.1 kHz, with silent granules.
         let mut frame = vec![0; 1044];
@@ -589,8 +643,10 @@ mod mp3_timeline_tests {
         let path = dir.path().join("silent.MP3");
         std::fs::write(&path, frame.repeat(8))?;
         let path = path.to_str().unwrap();
-        let legacy = decode_with_timeline(path, Mp3Timeline::Legacy, || false)?;
-        let rb = decode_with_timeline(path, Mp3Timeline::Rekordbox, || false)?;
+        let (legacy, skip, lead) = decode_reference(path, Mp3Timeline::Legacy)?;
+        assert_eq!((skip, lead), (MP3_UNTAGGED_SKIP, 0));
+        let (rb, skip, lead) = decode_reference(path, Mp3Timeline::Rekordbox)?;
+        assert_eq!((skip, lead), (0, 0));
         assert_eq!(rb.raw_frames, legacy.raw_frames);
         assert_eq!(rb.frames(), legacy.frames() + MP3_UNTAGGED_SKIP);
         assert_eq!(legacy.samples, rb.samples[MP3_UNTAGGED_SKIP * 2..]);

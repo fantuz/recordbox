@@ -277,9 +277,11 @@ impl Track {
 
     fn recorded_file_name(&self) -> Option<&str> {
         // A library can retain Windows paths even when opened on macOS or Linux.
-        let tail = if matches!(self.path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
-            &self.path[3..]
-        } else if let Some(unc) = self.path.strip_prefix(r"\\") {
+        // Older XML imports can leave a leading slash before the drive letter.
+        let drive = self.path.strip_prefix('/').filter(|p| p.as_bytes().get(2) == Some(&b'\\')).unwrap_or(&self.path);
+        let tail = if matches!(drive.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()) {
+            &drive[3..]
+        } else if let Some(unc) = self.path.strip_prefix(r"\\").or_else(|| self.path.strip_prefix("//").filter(|s| !s.starts_with('/'))) {
             unc.splitn(3, ['\\', '/']).nth(2)?
         } else {
             return std::path::Path::new(&self.path).file_name()?.to_str();
@@ -682,6 +684,8 @@ mod tests {
             r"C:\Users\old\Dropbox\contents_42\Café Mix.wav",
             "D:/DJ/contents_42/Café Mix.wav",
             r"\\nas\sets\Café Mix.wav",
+            r"//NAS/Music\Straße\x\Café Mix.wav",
+            r"/D:\STRASSE\x\Café Mix.wav",
             "/Volumes/DJ/contents_42/Café Mix.wav",
         ] {
             let track = Track { path: path.into(), ..Default::default() };
@@ -689,11 +693,13 @@ mod tests {
             assert_eq!(track.display_title(), "Café Mix");
             assert_eq!(track.path, path);
         }
-        for root in [r"C:\", r"\\nas\sets"] {
+        for root in [r"C:\", r"\\nas\sets", "//NAS/Music", r"/D:\"] {
             assert_eq!(Track { path: root.into(), ..Default::default() }.file_name(), "");
         }
         #[cfg(unix)]
-        assert_eq!(Track { path: r"/music/Intro\Outro.wav".into(), ..Default::default() }.file_name(), r"Intro\Outro.wav");
+        for path in [r"/music/Intro\Outro.wav", r"/D:/music/Intro\Outro.wav", r"///music/Intro\Outro.wav"] {
+            assert_eq!(Track { path: path.into(), ..Default::default() }.file_name(), r"Intro\Outro.wav");
+        }
     }
 
     fn times(g: &BeatGrid, d: f64) -> Vec<(i64, u8)> {

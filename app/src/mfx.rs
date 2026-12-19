@@ -29,7 +29,7 @@
 //! ROLL's beat steps are the echoes' step table, as the parameter table says.
 
 use crate::cfx::Cfx;
-use crate::fx::{Kind, Ring, Slot, SlotParams};
+use crate::fx::{finite_feedback, Kind, Ring, Slot, SlotParams};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -448,12 +448,13 @@ struct UnitEng {
     /// place and pitch shifter.
     pe_line: Vec<f32>,
     pe_w: usize,
+    pe_full: bool,
     pe_ps: crate::fx_core::PitchShifter,
 }
 
 impl UnitEng {
     fn try_new_at(rate: usize) -> Option<UnitEng> {
-        let mut e = UnitEng { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], cfx: [Cfx::new(), Cfx::new()], cfx_last: [(0, 0.5); 2], ring: Ring::try_new_at(rate)?, phase: Phase::Idle, t: 0, rel_len: 0, comps: [NONE; 4], cancel: 0, knob: 0.0, rel_start: 0, rel_beat: 1, gate: 0.0, brake: (1.0, 0.0), build: Voice::default(), hit: [Voice::default(); 2], osc: [0.0; 6], sweep: 0.0, seed: 0x1357_9BDF, nz: [0.0; 2], clock: 0.0, dry: 1.0, npb: 0, grid0: 0.0, att: crate::mfx_att::Attenuator::new(48000.0, 1.0), att_rate: 48000.0, pitch: Cfx::new(), sbuf: vec![0.0; SBUF * 2], pe_line: crate::fx::try_fx_buffer((4 * rate + 1024) * 2)?, pe_w: 0, pe_ps: crate::fx_core::PitchShifter::new(48000.0) };
+        let mut e = UnitEng { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], cfx: [Cfx::new(), Cfx::new()], cfx_last: [(0, 0.5); 2], ring: Ring::try_new_at(rate)?, phase: Phase::Idle, t: 0, rel_len: 0, comps: [NONE; 4], cancel: 0, knob: 0.0, rel_start: 0, rel_beat: 1, gate: 0.0, brake: (1.0, 0.0), build: Voice::default(), hit: [Voice::default(); 2], osc: [0.0; 6], sweep: 0.0, seed: 0x1357_9BDF, nz: [0.0; 2], clock: 0.0, dry: 1.0, npb: 0, grid0: 0.0, att: crate::mfx_att::Attenuator::new(48000.0, 1.0), att_rate: 48000.0, pitch: Cfx::new(), sbuf: vec![0.0; SBUF * 2], pe_line: crate::fx::try_fx_buffer((4 * rate + 1024) * 2)?, pe_w: 0, pe_full: false, pe_ps: crate::fx_core::PitchShifter::new(48000.0) };
         // (Made by the interface: the echo cores of the slots, so that MERGE FX runs rekordbox's
         // echo and not the old shared line.)
         for s in e.slots.iter_mut() {
@@ -545,6 +546,8 @@ impl Engine {
     /// A deck's audio on its way to the mixer: the unit on this deck applies its BUILD FX or
     /// RELEASE FX. (The phases themselves move in `master`, once per buffer.)
     pub fn deck(&mut self, ch: usize, buf: &mut [f32], rate: u32, beat: Option<f64>) {
+        // Keep invalid input out of the history ring and pre-release filters.
+        for x in &mut *buf { *x = finite_feedback(*x); }
         let r = rate as f32;
         for u in 0..2 {
             let cmd = self.cmd[u];
@@ -607,22 +610,30 @@ impl Engine {
                         e.pe_ps.set_percent(pct);
                         let history = e.pe_line.len() / 2;
                         let d = len.min(history - 1);
+                        let (line, w) = (&e.pe_line, e.pe_w);
+                        let valid = if e.pe_full { history } else { w };
+                        let read = |frame: usize| {
+                            if frame >= valid { return (0.0, 0.0); }
+                            (finite_feedback(line[2 * frame]), finite_feedback(line[2 * frame + 1]))
+                        };
                         if e.pe_ps.block_left() == 0 {
-                            let (line, w) = (&e.pe_line, e.pe_w);
                             let k = (frames - n).min(crate::fx_core::PitchShifter::BLOCK);
                             e.pe_ps.begin_block((0..k).map(|j| {
-                                let at = ((w + history + j - d) % history) * 2;
-                                (line[at], line[at + 1])
+                                read((w + history + j - d) % history)
                             }));
                         }
-                        let at = ((e.pe_w + history - d) % history) * 2;
-                        let (sl, sr) = e.pe_ps.process(e.pe_line[at], e.pe_line[at + 1]);
+                        let (l, r) = read((w + history - d) % history);
+                        let (sl, sr) = e.pe_ps.process(l, r);
+                        let (sl, sr) = (finite_feedback(sl), finite_feedback(sr));
+                        buf[n * 2] = finite_feedback(buf[n * 2]);
+                        buf[n * 2 + 1] = finite_feedback(buf[n * 2 + 1]);
                         let rec = i < len;
                         let (xl, xr) = if rec { (buf[n * 2], buf[n * 2 + 1]) } else { (0.0, 0.0) };
                         let k = e.pe_w * 2;
-                        e.pe_line[k] = (xl + sl * 0.8).clamp(-64.0, 64.0);
-                        e.pe_line[k + 1] = (xr + sr * 0.8).clamp(-64.0, 64.0);
+                        e.pe_line[k] = finite_feedback(xl + sl * 0.8).clamp(-64.0, 64.0);
+                        e.pe_line[k + 1] = finite_feedback(xr + sr * 0.8).clamp(-64.0, 64.0);
                         e.pe_w = (e.pe_w + 1) % history;
+                        e.pe_full |= e.pe_w == 0;
                         let g = e.gate;
                         let (wl, wr) = if rec { (buf[n * 2] + sl * 0.7, buf[n * 2 + 1] + sr * 0.7) } else { (sl * 0.7, sr * 0.7) };
                         buf[n * 2] = buf[n * 2] * (1.0 - g) + wl * g;
@@ -703,7 +714,8 @@ impl Engine {
                     };
                     e.rel_beat = beat.clamp(1, cap.max(1));
                     e.brake = (1.0, 0.0);
-                    e.pe_line.iter_mut().for_each(|v| *v = 0.0);
+                    // Invalidate the previous release without clearing four seconds of audio.
+                    e.pe_full = false;
                     e.pe_w = 0;
                     e.pe_ps.prepare(r);
                     e.build.pos = None;
@@ -1577,6 +1589,50 @@ mod tests {
                 assert!(playback[..386].iter().all(|&x| x == 0.0));
                 let gain = if release == 24 { 0.7 } else { 0.5f32.powf(193.0 / beat as f32) * 0.6 };
                 assert_eq!(&playback[386..388], &[0.5 * gain, -0.25 * gain]);
+            }
+        }
+    }
+
+    #[test]
+    fn release_pitch_echo_keeps_bad_samples_out_of_the_shifter() {
+        for rate in [48_000, 96_000] {
+            for release in [25, 26] {
+                let render = |bad| {
+                    let mut engine = Engine::try_new_at(rate).unwrap();
+                    let rate = rate as u32;
+                    engine.cmd[0].comps[2] = release;
+                    engine.cmd[0].bpm = 240.0;
+                    engine.cmd[0].on = true;
+                    engine.master(&mut [], rate);
+                    engine.units[0].pe_line.fill(if bad == 0.0 { 0.0 } else { 0.75 });
+                    engine.units[0].pe_full = true;
+                    engine.cmd[0].on = false;
+                    engine.master(&mut [], rate);
+                    let e = &mut engine.units[0];
+                    e.gate = 1.0;
+                    assert!(!e.pe_full && e.pe_w == 0);
+                    let mut buf = vec![0.0; rate as usize * 2];
+                    // A pitch jump can skip an isolated impulse. Use a sustained tone
+                    // so both shifter directions have a non-silent repeat to compare.
+                    for (i, frame) in buf[2048..8192].chunks_exact_mut(2).enumerate() {
+                        let sample = 0.25 * (i as f32 * 0.1).sin();
+                        frame.copy_from_slice(&[sample, -sample]);
+                    }
+                    buf[32..38].copy_from_slice(&[bad, 0.25, -0.25, bad, 0.5, -0.5]);
+                    for block in buf.chunks_mut(512) {
+                        engine.deck(0, block, rate, None);
+                        engine.master(block, rate);
+                        if engine.units[0].pe_w == 256 {
+                            engine.units[0].pe_line[0] = bad;
+                        }
+                    }
+                    buf
+                };
+                let clean = render(0.0);
+                assert!(clean[rate as usize / 2..].iter().any(|v| v.abs() > 1e-6), "silent {release} {rate}");
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    assert!(render(bad) == clean, "{release} {rate} {bad}");
+                }
             }
         }
     }

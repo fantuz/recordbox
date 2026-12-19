@@ -61,7 +61,7 @@ pub fn grid_input(beats: &[Beat]) -> Option<(i32, i32, i32)> {
         return None;
     }
     let bpm100 = (b.bpm * 100.0).round() as i32;
-    let ms = (b.time * 1000.0).round() as i32;
+    let ms = crate::export::anlz::ms(b.time) as i32;
     if !(2000..=40000).contains(&bpm100) || ms < 0 || (6_000_000.0 / bpm100 as f64) < (ms as f64) {
         return None;
     }
@@ -69,8 +69,8 @@ pub fn grid_input(beats: &[Beat]) -> Option<(i32, i32, i32)> {
     let first = f64::from(ms) / 1000.0;
     for (i, beat) in beats.iter().enumerate() {
         let expected_number = 1 + ((usize::from(b.beat) - 1 + i) % 4) as u8;
-        // ANLZ stores millisecond timestamps, so independently rounded beats can
-        // differ slightly from the clock reconstructed using the rounded first beat.
+        // ANLZ stores whole milliseconds. Independently quantized beats can
+        // differ slightly from the clock reconstructed using the first beat.
         if !beat.time.is_finite() || !beat.bpm.is_finite() ||
             (beat.bpm * 100.0).round() != f64::from(bpm100) || beat.beat != expected_number ||
             (beat.time - (first + i as f64 * period)).abs() > 0.002 {
@@ -80,17 +80,20 @@ pub fn grid_input(beats: &[Beat]) -> Option<(i32, i32, i32)> {
     Some((bpm100, ms, first_bar_index(b.beat)))
 }
 
-/// Interleaved stereo floats (±1) to the analyser's 16-bit scale, rounded as a 16-bit decoder
-/// output would be.
+/// The phrase and vocal readers both truncate towards zero after clipping.
+fn reader_sample(x: f32) -> f32 {
+    crate::vocal_rb::to_s16(x, false)
+}
+
+/// Interleaved stereo floats (±1) to the analyser's 16-bit scale.
 #[cfg(test)]
 pub fn s16_channels(samples: &[f32]) -> (Vec<f32>, Vec<f32>) {
-    let q = |x: f32| (x * 32768.0).round().clamp(-32768.0, 32767.0);
     let n = samples.len() / 2;
     let mut l = Vec::with_capacity(n);
     let mut r = Vec::with_capacity(n);
     for c in samples.chunks_exact(2) {
-        l.push(q(c[0]));
-        r.push(q(c[1]));
+        l.push(reader_sample(c[0]));
+        r.push(reader_sample(c[1]));
     }
     (l, r)
 }
@@ -212,7 +215,7 @@ static ACTIVE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// The reference's 16-bit quantization and weighted stereo mix, one block at a time.
 fn mix_block(samples: &[f32], out: &mut Vec<f64>) -> Option<()> {
     out.clear();
-    let q = |v: f32| f64::from((v * 32768.0).round().clamp(-32768.0, 32767.0));
+    let q = |v: f32| f64::from(reader_sample(v));
     let left_weight = f64::from_bits(0x3EFFAE147AE147AE);
     let right_weight = f64::from_bits(0x3E947AE147AE147B);
     for frame in samples.chunks_exact(2) {
@@ -371,6 +374,9 @@ mod unit {
     #[test]
     fn grid_input_maps_the_first_beat() {
         assert_eq!(grid_input(&grid(8, 128.0, 0.1, 1)), Some((12800, 100, 1)));
+        // Match ANLZ's microsecond rounding followed by millisecond truncation.
+        assert_eq!(grid_input(&grid(8, 128.0, 0.100999, 1)), Some((12800, 100, 1)));
+        assert_eq!(grid_input(&grid(8, 128.0, 0.1009997, 1)), Some((12800, 101, 1)));
         assert_eq!(grid_input(&grid(8, 128.0, 0.1, 2)).map(|g| g.2), Some(4));
         assert_eq!(grid_input(&grid(8, 128.0, 0.1, 4)).map(|g| g.2), Some(2));
         // A first beat later than one beat period is not a grid the analyser accepts.
@@ -402,6 +408,17 @@ mod unit {
         assert!(analyser_key(-1) < 12);
         assert!((0..12).all(|k| analyser_key(k) >= 12), "minor 1A..12A");
         assert!((12..24).all(|k| analyser_key(k) < 12), "major 1B..12B");
+    }
+
+    #[test]
+    fn phrase_reader_truncates_each_channel_before_mixing() {
+        let fraction = 1.75 / 32768.0;
+        let samples = [fraction, -fraction, -fraction, fraction, -1.1, 1.1];
+        let expected = (vec![1.0, -1.0, -32768.0], vec![-1.0, 1.0, 32767.0]);
+        assert_eq!(s16_channels(&samples), expected);
+        let mut block = Vec::new();
+        mix_block(&samples, &mut block).unwrap();
+        assert_eq!(block, mono_mix(&expected.0, &expected.1));
     }
 
     #[test]

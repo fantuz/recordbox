@@ -9,6 +9,8 @@ The GitHub ZIP contains a standalone `Recordbox.app`. It runs without Homebrew, 
 3. In Terminal, type `shasum -a 256` followed by a space. Drag the **ZIP** from Finder into Terminal and press Return. Compare all 64 hexadecimal characters with the value on that line. If they differ, discard the download.
 4. Double-click the verified ZIP, move `Recordbox.app` to **Applications**, then double-click the app in Finder. If it opens, setup is complete.
 
+From 0.11.5 each release also offers a disk image per architecture (`Recordbox-<version>-macos-arm64.dmg` or `-x86_64.dmg`) with the same app. Verify the DMG against `SHA256SUMS` the same way, open it and drag Recordbox onto **Applications**. The disk image does not change the first-launch steps below. [Installers](INSTALLERS.md)
+
 The matching digest confirms you received the archive published with that release. The decision to trust the publisher is yours.
 
 ## If macOS cannot verify the developer
