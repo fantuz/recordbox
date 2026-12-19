@@ -5,7 +5,7 @@
 //! cargo test --locked --bin recordbox writeback::open_bench -- --ignored --nocapture --test-threads=1
 //! ```
 use super::storage::{self, RecoveryCopy};
-use crate::rbimport::{cipher_key, MASTER_DB_KEY, REQUIRED_SCHEMA};
+use crate::rbimport::{MASTER_DB_KEY, REQUIRED_SCHEMA};
 use anyhow::Result;
 use rusqlite::{params, Connection, OpenFlags};
 use std::path::Path;
@@ -139,35 +139,72 @@ fn timed(f: impl FnOnce() -> Result<()>) -> Result<Duration> {
     Ok(start.elapsed())
 }
 
+fn fresh_dir(root: &Path, n: &mut usize) -> Result<std::path::PathBuf> {
+    *n += 1;
+    let dir = root.join(format!("copy-{n}"));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
 #[test]
 #[ignore = "measurement: builds a 30,000-track encrypted library and prints timings"]
-fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
+fn native_open_and_recovery_copy_costs_on_a_30k_track_library() -> Result<()> {
     let root = tempfile::tempdir()?;
     let base = root.path().canonicalize()?;
     let source = base.join("desktop");
     let backups = base.join("recovery");
+    let copies = base.join("copies");
     let built = timed(|| build(&source))?;
     let master = source.join("master.db");
     let size = std::fs::metadata(&master)?.len();
-    let open_read = |raw: bool| -> Result<Duration> {
-        cipher_key::use_raw_keys(raw);
-        timed(|| {
-            let c = cipher_key::open(&master, OpenFlags::SQLITE_OPEN_READ_ONLY, |_| Ok(()))?;
+    let ro = OpenFlags::SQLITE_OPEN_READ_ONLY;
+
+    // Every passphrase open runs SQLCipher's key derivation once.
+    let mut opens = vec![];
+    for _ in 0..7 {
+        opens.push(timed(|| {
+            let c = storage::native(&master, ro)?;
             c.query_row("SELECT count(*) FROM djmdContent", [], |r| {
                 r.get::<_, i64>(0)
             })?;
             Ok(())
-        })
-    };
-    // The first raw-key open includes the one derivation for this salt.
-    let first_raw = open_read(true)?;
-    let (mut kdf_each_open, mut derived_once) = (vec![], vec![]);
-    for _ in 0..7 {
-        kdf_each_open.push(open_read(false)?);
-        derived_once.push(open_read(true)?);
+        })?);
     }
-    cipher_key::use_raw_keys(true);
-    let c = cipher_key::open(&master, OpenFlags::SQLITE_OPEN_READ_ONLY, |_| Ok(()))?;
+
+    // A verified recovery copy as write-back makes it: a second reader of the
+    // library, a new copy with its own salt, and an independent passphrase open
+    // to check it. Three key derivations.
+    let mut n = 0;
+    let mut copies_made = vec![];
+    for _ in 0..5 {
+        let dir = fresh_dir(&copies, &mut n)?;
+        copies_made.push(timed(|| storage::backup_database(&source, &dir))?);
+    }
+
+    // For comparison only: VACUUM INTO reuses the connection's key and salt,
+    // so it needs no derivation, but it cannot run inside the writer's
+    // transaction, and a copy that shares the salt would replay a stale -wal.
+    let keyed = storage::native(&master, ro)?;
+    let mut vacuum = vec![];
+    let mut vacuum_opens_with_passphrase = true;
+    for _ in 0..5 {
+        let dir = fresh_dir(&copies, &mut n)?;
+        let target = dir.join("master.db");
+        vacuum.push(timed(|| {
+            keyed.execute("VACUUM INTO ?1", [target.to_string_lossy().as_ref()])?;
+            Ok(())
+        })?);
+        vacuum_opens_with_passphrase &= storage::native(&target, ro)
+            .and_then(|c| {
+                Ok(c.query_row("SELECT count(*) FROM djmdContent", [], |r| {
+                    r.get::<_, i64>(0)
+                })?)
+            })
+            .is_ok();
+    }
+    drop(keyed);
+
+    let c = storage::native(&master, ro)?;
     let mut checks = vec![];
     for pragma in ["integrity_check", "quick_check", "cipher_integrity_check"] {
         let mut samples = vec![];
@@ -192,26 +229,20 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
     }
     checks.push(("integrity_check with cache_size=-32768", median(samples)));
     drop(c);
-    // A one-field write-back through the real writer: lock, integrity check,
-    // verified recovery copy, update, commit. Alternate the two ways of opening.
-    let mut rating = 0;
-    let mut write = |raw: bool| -> Result<Duration> {
-        cipher_key::use_raw_keys(raw);
-        rating = (rating + 1) % 6;
-        timed(|| {
+
+    // The whole one-field write-back through the real writer: lock, integrity
+    // check, verified recovery copy, update, commit.
+    let mut writes = vec![];
+    for rating in 1..=5 {
+        writes.push(timed(|| {
             storage::apply_with_policy(&source, &backups, RecoveryCopy::Keep, |db| {
                 db.execute("UPDATE djmdContent SET Rating=?1 WHERE ID=15000", [rating])?;
                 Ok(((), vec![]))
             })?;
             Ok(())
-        })
-    };
-    let (mut writes_kdf_each_open, mut writes_derived_once) = (vec![], vec![]);
-    for _ in 0..3 {
-        writes_kdf_each_open.push(write(false)?);
-        writes_derived_once.push(write(true)?);
+        })?);
     }
-    cipher_key::use_raw_keys(true);
+
     println!(
         "\n### Native opens on a synthetic {TRACKS}-track library ({:.1} MB, built in {:.1} s)\n",
         size as f64 / 1e6,
@@ -219,27 +250,23 @@ fn native_open_and_write_back_costs_on_a_30k_track_library() -> Result<()> {
     );
     println!("| Measurement | Result |\n| --- | --- |");
     println!(
-        "| Open + first read, passphrase (PBKDF2 in SQLCipher each time) | {} |",
-        median(kdf_each_open)
+        "| Open + first read with the passphrase (one key derivation) | {} |",
+        median(opens)
     );
     println!(
-        "| Open + first read, raw key (derived once) | {} |",
-        median(derived_once)
+        "| Verified recovery copy (new reader, fresh salt, independent check) | {} |",
+        median(copies_made)
     );
     println!(
-        "| First raw-key open, including the one derivation | {:.1} ms |",
-        first_raw.as_secs_f64() * 1000.0
+        "| VACUUM INTO on an open connection, unverified (comparison only; passphrase opens the result: {vacuum_opens_with_passphrase}) | {} |",
+        median(vacuum)
     );
     for (pragma, result) in checks {
         println!("| PRAGMA {pragma} | {result} |");
     }
     println!(
-        "| One-field write-back with recovery copy, passphrase | {} |",
-        median(writes_kdf_each_open)
-    );
-    println!(
-        "| One-field write-back with recovery copy, raw key | {} |",
-        median(writes_derived_once)
+        "| One-field write-back with recovery copy | {} |",
+        median(writes)
     );
     Ok(())
 }
