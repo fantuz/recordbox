@@ -503,9 +503,9 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     elif build_archive.has_windows_arm64_and_asio(version):
         checks += "The Windows on Arm and ASIO archives started from their extracted ZIPs on native runners. "
     if setups:
-        checks += ("The Windows x64 Setup was installed, upgraded over an earlier installation, refused as a downgrade "
-                   "and uninstalled on a native runner. Each macOS disk image was mounted read-only and its app "
-                   "seal verified. ")
+        checks += ("On a native runner the Windows x64 Setup upgraded a simulated earlier installation, repaired it "
+                   "and uninstalled, and the earlier Setup refused to replace it. Each macOS disk image was mounted "
+                   "read-only, its app seal verified and its app matched the ZIP. ")
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
             f"Source commit: `{commit}`. {checks}"
             f"{signing_note}Verify downloads with `SHA256SUMS`.\n{identity_table}")
