@@ -633,7 +633,11 @@ impl RackUiState {
         if release_held || pad_active || merge || units.iter().any(|unit| unit.release.is_some()) {
             return None;
         }
-        Some(Self::Mixer { rate, decks, master_bpm, prepare_master_release, units, color })
+        // Tempo is published every frame through `fx::TEMPO` without the rack lock, so a
+        // tempo ride alone must not count as a change (#171).
+        let _ = master_bpm;
+        let units = units.map(|mut unit| { unit.bpm = [0.0; fx::CHANNELS]; unit });
+        Some(Self::Mixer { rate, decks, master_bpm: 0.0, prepare_master_release, units, color })
     }
 }
 
@@ -681,12 +685,13 @@ mod rack_sync_tests {
         let held = shared.lock().unwrap();
         attempt(idle); // failed acquisition: the identical next request must retry
         drop(held);
+        // A tempo change alone is published without the lock (#171).
         for state in [idle, color(120.0, 48_000), color(128.0, 48_000), color(128.0, 96_000)] {
             for _ in 0..1000 { attempt(state); }
         }
         for _ in 0..5 { attempt(None); } // dynamic paths always apply, including unchanged settings
         for _ in 0..1000 { attempt(color(128.0, 96_000)); }
-        assert_eq!(acquisitions, 10);
+        assert_eq!(acquisitions, 9);
     }
 
     #[test]
@@ -731,10 +736,9 @@ mod rack_sync_tests {
             assert!(cache.matches(snapshot));
             assert!(shared.try_lock().is_none());
         }
-        let changes: [fn(&mut UnitParams); 4] = [
+        let changes: [fn(&mut UnitParams); 3] = [
             |p: &mut UnitParams| p.one.level = 0.23,
             |p: &mut UnitParams| p.assign[1] = true,
-            |p: &mut UnitParams| p.bpm[0] = 121.0,
             |p: &mut UnitParams| p.quantize[0] = !p.quantize[0],
         ];
         for change in changes {
@@ -742,7 +746,8 @@ mod rack_sync_tests {
             change(&mut changed[0]);
             assert!(!cache.matches(mixer(changed, 120.0, 48_000)));
         }
-        assert!(!cache.matches(mixer(settings, 121.0, 48_000)));
+        // Tempo goes through fx::TEMPO instead of the lock (#171).
+        assert!(cache.matches(mixer(settings, 121.0, 48_000)));
         assert!(!cache.matches(mixer(settings, 120.0, 96_000)));
         cache.applied(None);
         assert!(!cache.matches(snapshot));
@@ -953,6 +958,9 @@ pub fn sync(app: &mut App) {
         params
     });
     let master_bpm = if app.px.fx[0].auto { bpm[fx::MASTER] } else { app.px.fx[0].tap_bpm };
+    let mut pad_bpm = [120.0f32; 4];
+    pad_bpm.copy_from_slice(&bpm[..4]);
+    fx::TEMPO.publish(settings.map(|p| p.bpm), master_bpm, pad_bpm);
     let state = if panic_reset.is_none() {
         RackUiState::mixer(rate, decks, master_bpm, settings, [master_cfx, sampler_cfx],
             prepare_master_release, release.is_some(), pad_active, merge)
@@ -967,6 +975,7 @@ pub fn sync(app: &mut App) {
         app.px.fxx.limited_fx_capacity = rack.capacity_reduction();
         rack.performance = perf;
         rack.enabled = on;
+        rack.tempo_follows = true;
         rack.master_cfx_set = master_cfx;
         rack.sampler_cfx_set = sampler_cfx;
         for (unit, params) in rack.units.iter_mut().zip(settings) {

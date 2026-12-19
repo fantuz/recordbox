@@ -3107,6 +3107,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     let mut active_rack = rack.as_deref_mut().and_then(|r| r.as_deref_mut()).filter(|r| r.active() && channels == 2 && !FX_BYPASSED.load(std::sync::atomic::Ordering::Relaxed));
     if let Some(rack) = active_rack.as_deref_mut() {
         rack.beat = [None; crate::fx::CHANNELS];
+        rack.follow_published_tempo();
     }
     for (index, guard) in guards.into_iter().enumerate() {
         let Some(mut s) = guard else { continue };

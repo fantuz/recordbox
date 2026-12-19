@@ -35,6 +35,7 @@
 //! sections at rekordbox's cutoffs), the reverse echoes, the ROLL / TRANS / PAN bodies, and the
 //! CrushCore inside the FX+ CRUSH buttons.
 
+use std::sync::atomic::AtomicU32;
 use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 
 /// Every Beat FX: rekordbox's 35 multi-mode effects and PITCH ECHO (single mode only, where
@@ -4120,9 +4121,54 @@ pub struct Rack {
     pub master_release: Option<(u8, f32)>,
     pub master_bpm: f32,
     master_rel: Option<Box<Channel>>,
+    /// The interface drives this rack: the callback takes each channel's tempo from
+    /// `TEMPO`, which the interface publishes every frame without the rack lock (#171).
+    pub tempo_follows: bool,
+}
+
+/// Tempo published by the interface every frame, without the rack lock (#171): each unit's
+/// per-channel BPM, the master RELEASE FX's and each deck's PAD FX unit's (f32 bits; 0 means
+/// nothing published). A tempo ride therefore never needs a blocking rack update.
+pub(crate) struct PublishedTempo {
+    units: [[AtomicU32; CHANNELS]; 2],
+    master: AtomicU32,
+    pads: [AtomicU32; 4],
+}
+
+pub(crate) static TEMPO: PublishedTempo = PublishedTempo {
+    units: [const { [const { AtomicU32::new(0) }; CHANNELS] }; 2],
+    master: AtomicU32::new(0),
+    pads: [const { AtomicU32::new(0) }; 4],
+};
+
+impl PublishedTempo {
+    pub(crate) fn publish(&self, units: [[f32; CHANNELS]; 2], master: f32, pads: [f32; 4]) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for (cells, bpm) in self.units.iter().zip(units) {
+            for (cell, v) in cells.iter().zip(bpm) { cell.store(v.to_bits(), Relaxed); }
+        }
+        self.master.store(master.to_bits(), Relaxed);
+        for (cell, v) in self.pads.iter().zip(pads) { cell.store(v.to_bits(), Relaxed); }
+    }
+
+    #[inline]
+    fn read(cell: &AtomicU32, into: &mut f32) {
+        let v = f32::from_bits(cell.load(std::sync::atomic::Ordering::Relaxed));
+        if v.is_finite() && v > 0.0 { *into = v; }
+    }
 }
 
 impl Rack {
+    /// The callback's copy of the published tempo: a few atomic loads, no lock, no allocation.
+    pub(crate) fn follow_published_tempo(&mut self) {
+        if !self.tempo_follows { return; }
+        for (unit, cells) in self.units.iter_mut().zip(&TEMPO.units) {
+            for (bpm, cell) in unit.params.bpm.iter_mut().zip(cells) { PublishedTempo::read(cell, bpm); }
+        }
+        PublishedTempo::read(&TEMPO.master, &mut self.master_bpm);
+        for (bpm, cell) in self.pad_bpm.iter_mut().zip(&TEMPO.pads) { PublishedTempo::read(cell, bpm); }
+    }
+
     pub fn new() -> Rack { Self::new_at(BASE_RATE) }
 
     pub(crate) fn master_release_prepared(&self) -> bool {
@@ -4169,7 +4215,7 @@ impl Rack {
 
     fn with_scratch(rate_capacity: usize, scratch: [Vec<f32>; 4]) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None, tempo_follows: false }
     }
 
     #[cfg(test)]
