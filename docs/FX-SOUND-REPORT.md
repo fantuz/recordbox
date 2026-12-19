@@ -20,11 +20,11 @@ knobs, quantize off, single mode where the kind has it, 256-frame blocks.
 
 | Measurement | Signals and rates | Figures |
 |---|---|---|
-| Signal renders | A band-limited impulse (-6 dBFS peak, the same continuous-time signal at every rate), a 20 Hz to 20 kHz log sweep (-12 dBFS), pink noise (about -21 dBFS RMS) and a click track at 120 BPM, at 48 kHz. 250 ms of silence first, with the effect already ON. | Peak (dBFS), RMS (dBFS), integrated loudness (LUFS, the recorder's EBU R128 meter) and overs (samples above full scale). |
+| Signal renders | A band-limited impulse (-6 dBFS peak, the same continuous-time signal at every rate), a 20 Hz to 20 kHz log sweep (-12 dBFS), pink noise (about -26 dBFS RMS) and a click track at 120 BPM, at 48 kHz. 250 ms of silence first, with the effect already ON. | Peak (dBFS), RMS (dBFS), integrated loudness (LUFS, the recorder's EBU R128 meter) and overs (samples above full scale). |
 | Decay | The impulse, with the effect left ON for 5 s. | The time until the output stays 40 dB below its loudest 10 ms window. "≥" marks a decay longer than the render. |
 | Tail after OFF | The sweep, noise and click track, switched OFF on the sample where the signal ends, then 3 s of silence. | The time until the output stays 40 dB below its level in the last 500 ms before OFF (the [#156](https://github.com/fantuz/recordbox/issues/156) question). |
 | High rates | The impulse and the sweep at 96 and 192 kHz. | The same figures; the summary shows the sweep's loudness against 48 kHz and the decay at each rate. |
-| Clicks | A 440 Hz sine at -12 dBFS: switch-on, a LEVEL step 0.55 to 0.85, a beat-value step, a knob-1 step (single mode only), bypass (the deck unassigned with the effect ON), its end, and switch-off. | The largest step between adjacent samples in the 30 ms after the event, in dB relative to the clean carrier's largest step (0 dB: nothing stands out). The same figure 30 ms before and 300 ms after is in the JSON for context. |
+| Clicks | A 440 Hz sine at -12 dBFS: switch-on, a LEVEL step 0.55 to 0.85, a beat-value step, a knob-1 step (single mode only), bypass (the deck unassigned with the effect ON), its end, and switch-off. Each event has 3 s to itself, its **transition window**: the longest RELEASE FX at 120 BPM (BACK SPIN's 4 beats, 2 s; VINYL BRAKE 3/4 beat, ECHO 1 beat) and a 1 s margin, so the end of a release, a repeat of a click or a cut tail falls inside it. 500 ms of the effect's steady sound follow, which are the **settled** window after this event and the **before** window of the next. 25 s per kind. | Over each of the three windows: the largest step between adjacent samples, in dB relative to the clean carrier's largest step (0 dB: nothing stands out), which grows with the level; and the **step crest**, each step against the RMS of the steps within 2.5 ms on either side, the largest of these, which doesn't. A clean sine reads about 3 dB at any level, a hard cut about 23 dB whether the signal was loud or quiet, and a steady zipper about 15 dB in every window. A level that doubles over 10 ms hardly moves it (`sound_measure::step_crest_db`). |
 | CPU | Pink noise with the effect ON, 512-frame buffers, at 48 and 192 kHz. | Median, p99 and maximum time of `Rack::process` per buffer, in µs and as a share of the buffer period. |
 
 **Playback and recorder** (`app/src/audio/playback_sound_report.rs`).
@@ -54,8 +54,8 @@ const PARITY_SWITCH: bool = true;
 
 then regenerate the baseline. Until the baseline has "on" entries, the gate notes them and
 does not fail on them. This was checked on the `fx/defects` branch (`788b3ec`) with these
-lines: 576 signal renders and 504 events in 48 s, a Parity column in every table, and the
-gate comparing "off" with this baseline and noting "on".
+lines, before the event windows were lengthened: 576 signal renders and 504 events in 48 s, a
+Parity column in every table, and the gate comparing "off" with this baseline and noting "on".
 
 ## Where it runs and what fails
 
@@ -65,20 +65,31 @@ The **FX sound report** step in the Linux CI job runs both ignored tests, writes
 `sound-report.json` (both reports and the gate result) and uploads everything with the other
 reports.
 
-The step **fails** on a regression in clicks or overs against
-`packaging/fx_sound_baseline.json`:
+The step runs last in the job, after Clippy, so a failing gate skips no other check. It
+**fails** on a regression in clicks or overs against `packaging/fx_sound_baseline.json`:
 
-- an event's step more than 1.5 dB above the baseline that also stands out 1.5 dB further above
-  the steady steps around it (the 30 ms before and 300 ms after) than in the baseline, and above
-  them at all. A step that grows only because the effect got louder, such as echo repeats under
-  #180's decay change, is a level change and is listed, not failed;
-- a render with more samples above full scale than the baseline and a peak more than 0.1 dB
-  higher;
-- a kind, signal or event that is in the baseline but no longer measured.
+- an event whose step crest rose more than 1.5 dB in any of its three windows: its
+  transition, the steady window before it or the one after it. The crest doesn't move with
+  the level, so louder echo repeats (#180's decay change) are no click, while a hard cut of a
+  loud wet signal is one, and so is a steady zipper whose neighbours rise with it. A silent
+  window counts as a clean sine (3 dB);
+- a render with more samples above full scale than the baseline, at any peak: the gate runs
+  on one pinned runner and toolchain, so the count is exact;
+- a kind, signal or event that is in the baseline but no longer measured;
+- a report section (fx or playback, or one of their tables) that the baseline lacks or holds
+  as null, so nothing would gate it.
 
-Other figures that move beyond their tolerance are listed, not failed: peak, RMS and loudness
-±1 dB, decay and tail ±20 % (at least 50 ms), THD+N, spurs and harmonics ±3 dB, gains ±0.5 dB,
-the conversion's DC ±0.05 LSB. CPU times are reported and never compared.
+Every step move over 1.5 dB (the largest step over the transition, before or settled) is
+listed as a change, and so are other figures that move beyond their tolerance: peak, RMS and
+loudness ±1 dB, decay and tail ±20 % (at least 50 ms), THD+N, spurs and harmonics ±3 dB, gains
+±0.5 dB, the conversion's DC ±0.05 LSB. Gated figures that improved by more than the tolerance
+(a crest down 1.5 dB, fewer overs) are listed under **improved**, as a reminder to lock them in:
+until the baseline is regenerated, a fixed click could come back unnoticed. CPU times are
+reported and never compared.
+
+The summary's **worst transient** is the event whose transition stands out most above the
+effect's own texture, in step crest: before it for switch-off and bypass, after it for
+switch-on and bypass end, and the spikier of the two for parameter steps.
 
 To run it locally (about a minute in a test build):
 
@@ -97,10 +108,23 @@ move:
 python packaging/fx_sound_report.py --fx reports/fx-sound/fx-sound.json --playback reports/fx-sound/playback-sound.json --write-baseline packaging/fx_sound_baseline.json
 ```
 
-The gate notes clicks that improved by more than 3 dB, as a reminder to tighten it. Prefer
-generating the baseline from the CI artifact, since CI's runner is the one it is compared on:
-download `reports/fx-sound/sound-report.json` from the run's `checks-<sha>` artifact and pass
-it with `--report sound-report.json --write-baseline packaging/fx_sound_baseline.json`.
+`--write-baseline` first compares the new figures with the baseline it replaces (or with
+`--baseline`, if given):
+
+- it prints every regression it would bless and **writes nothing** unless
+  `--accept-regressions` is given. Say in the PR which regressions were accepted and why. An
+  old baseline that can't be compared (another schema, unreadable) also needs the flag;
+- it prints every improvement it locks in (`TIGHTENED`) and every listed change (`CHANGED`),
+  so the review sees what moved;
+- a section the given reports don't cover (`--fx` alone) is kept from the old baseline, and a
+  section the old baseline lacked is added.
+
+Generate the baseline from the CI artifact, since CI's runner is the one it is compared on:
+download the run's `checks-<sha>` artifact (`gh run download <run id> -n checks-<sha>`) and
+pass its `fx-sound/sound-report.json` with
+`--report sound-report.json --write-baseline packaging/fx_sound_baseline.json`. The gate writes
+that file even when the baseline is unusable. The artifact's `fx-sound/fx-sound.json` and
+`fx-sound/playback-sound.json` work too, with `--fx` and `--playback`.
 
 ## Determinism
 
@@ -108,8 +132,8 @@ it with `--report sound-report.json --write-baseline packaging/fx_sound_baseline
   boundaries and the callback's floating-point mode. They are identical from run to run on one
   platform and toolchain. Another libm (macOS, Windows) or compiler can move the last bits of
   `sin`, `exp` and `tan`, which the tolerances absorb. The gate runs on Linux only.
-- **Overs** are counts, so a sample on the threshold could flip between platforms; the gate
-  therefore also needs the peak to rise.
+- **Overs** are counts, so a sample on the threshold could flip between platforms. The gate
+  runs on one pinned runner and toolchain, where they don't, so any increase fails.
 - **CPU times** are not deterministic: shared runners, a debug test build (opt-level 2),
   frequency scaling and other jobs move them. They are never gated. Compare release builds on
   one machine for decisions ([PLAYBACK-PERFORMANCE.md](PLAYBACK-PERFORMANCE.md)).
