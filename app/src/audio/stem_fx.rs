@@ -80,24 +80,24 @@ mod tests {
             stem_ratio: 1.0,
         };
         for i in [0, 11, 247, 3582, 12345] {
-            let plain = src.at(i as f64);
+            let plain = src.at(i as f64, 1.0);
             for n in 0..4 {
                 let mut bypass = [0.0; 4];
                 bypass[n] = 1.0;
-                let (full, dry) = src.read::<true>(i as f64, bypass);
+                let (full, dry) = src.read::<true>(i as f64, 1.0, bypass);
                 assert_eq!(full, plain);
                 let expected = parts[n][i] * (gains[0] + gains[n + 1]);
                 assert!((dry[0] - expected).abs() < 1e-6 && dry[0] == dry[1]);
             }
         }
-        let (full, dry) = src.read::<true>(19000.5, [1.0, 1.0, 1.0, 0.0]);
+        let (full, dry) = src.read::<true>(19000.5, 1.0, [1.0, 1.0, 1.0, 0.0]);
         assert_eq!(
             dry,
             [full.0, full.1],
             "unfinished samples never enter a selective effect"
         );
         src.g.set([0.0, 0.0, 0.0, 0.0, 1.0]);
-        let (_, dry) = src.read::<true>(1024.0, [1.0, 1.0, 1.0, 0.0]);
+        let (_, dry) = src.read::<true>(1024.0, 1.0, [1.0, 1.0, 1.0, 0.0]);
         assert_eq!(dry, [0.0; 2], "muted parts must not reappear on the dry bus");
     }
 

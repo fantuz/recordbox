@@ -3867,16 +3867,16 @@ mod interp_tests {
 }
 
 #[cfg(test)]
+#[path = "audio/resample_tests.rs"]
+mod resample_tests;
+
+#[cfg(test)]
 #[path = "audio/fx_latency_bench.rs"]
 mod fx_latency_bench;
 
 #[cfg(test)]
 #[path = "audio/playback_quality.rs"]
 mod playback_quality;
-
-#[cfg(test)]
-#[path = "audio/resample_tests.rs"]
-mod resample_tests;
 
 #[cfg(test)]
 #[path = "audio/realtime_tests.rs"]
