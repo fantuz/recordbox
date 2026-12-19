@@ -409,7 +409,10 @@ pub(crate) fn drive_letter_in_use(path: &Path) -> Option<bool> {
         let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
             return None;
         };
-        let index = letter.to_ascii_uppercase().checked_sub(b'A').filter(|n| *n < 26)?;
+        let index = letter
+            .to_ascii_uppercase()
+            .checked_sub(b'A')
+            .filter(|n| *n < 26)?;
         // SAFETY: GetLogicalDrives takes no arguments and returns a bit mask.
         let mask = unsafe { GetLogicalDrives() };
         Some(mask & (1u32 << index) != 0)

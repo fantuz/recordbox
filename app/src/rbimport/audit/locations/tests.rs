@@ -158,7 +158,10 @@ fn windows_library() -> (Vec<Entry>, Fake, HashSet<String>, Vec<Remap>) {
     let mut other = entry("3", r"C:\Users\Other\Music\x.mp3");
     other.device = "2".into();
     let entries = vec![
-        created(sized(entry("1", "C:/Music/a.mp3"), 100), "2024-01-02 00:00:00.000 +00:00"),
+        created(
+            sized(entry("1", "C:/Music/a.mp3"), 100),
+            "2024-01-02 00:00:00.000 +00:00",
+        ),
         entry("2", r"c:\music\gone.mp3"),
         other,
         sized(entry("4", r"D:\Sets\b.mp3"), 200),
@@ -167,7 +170,11 @@ fn windows_library() -> (Vec<Entry>, Fake, HashSet<String>, Vec<Remap>) {
         sized(entry("7", r"\\NAS\Music\House\e.mp3"), 50),
         entry("8", r"\\NAS\Other\f.mp3"),
         entry("9", "/Users/dj/Music/f.mp3"),
-        cloud("10", "/contents_100/artist/album/g(2).mp3", r"C:\Music\g.mp3"),
+        cloud(
+            "10",
+            "/contents_100/artist/album/g(2).mp3",
+            r"C:\Music\g.mp3",
+        ),
         created(
             cloud("11", "/contents_100/artist/album/a.mp3", r"c:\MUSIC\a.mp3"),
             "2023-05-01 00:00:00.000 +00:00",
@@ -264,7 +271,13 @@ fn root_labels_name_the_drive_share_volume_or_account_folder() {
 
 #[test]
 fn remaps_accept_drive_share_and_folder_roots_but_not_the_whole_file_system() -> Result<()> {
-    for ok in ["D:", r"D:\", r"\\NAS\Music", "/Volumes/Old", "/Users/old/Music"] {
+    for ok in [
+        "D:",
+        r"D:\",
+        r"\\NAS\Music",
+        "/Volumes/Old",
+        "/Users/old/Music",
+    ] {
         Remap::parse(ok, PathBuf::from("/tmp")).unwrap_or_else(|e| panic!("{ok}: {e}"));
     }
     for refused in ["", "/", "Music", r"D:\x\..\y", "//NAS"] {
@@ -447,8 +460,16 @@ fn a_mac_finds_moved_volumes_and_windows_drives_and_keeps_posix_case() {
         entry("2", r"D:\Music\y.mp3"),
         entry("3", "/Users/dj/Music/Café.mp3"),
         entry("4", r"E:\Music\z.mp3"),
-        cloud("5", "/contents_100/a/b/cafe.mp3", "/Users/dj/Music/Cafe\u{301}.mp3"),
-        cloud("6", "/contents_100/a/b/cafe(2).mp3", "/users/dj/music/café.mp3"),
+        cloud(
+            "5",
+            "/contents_100/a/b/cafe.mp3",
+            "/Users/dj/Music/Cafe\u{301}.mp3",
+        ),
+        cloud(
+            "6",
+            "/contents_100/a/b/cafe(2).mp3",
+            "/users/dj/music/café.mp3",
+        ),
         entry("7", "/Users/dj/Music/gone.mp3"),
         sized(entry("8", "/Volumes/OldDisk/Music/y.mp3"), 5),
     ];
@@ -510,14 +531,26 @@ fn the_filter_selects_classes_and_searches_names_paths_and_flags() {
         classes: BTreeSet::from([Class::Missing]),
         text: String::new(),
     };
-    assert_eq!(shown(&missing), BTreeSet::from(["2", "5", "19", "20", "21"].map(String::from)));
+    assert_eq!(
+        shown(&missing),
+        BTreeSet::from(["2", "5", "19", "20", "21"].map(String::from))
+    );
     let text = |t: &str| Filter {
         classes: BTreeSet::new(),
         text: t.into(),
     };
-    assert_eq!(shown(&text("  DUP.MP3 ")), BTreeSet::from(["20", "21"].map(String::from)));
-    assert_eq!(shown(&text("sampler slot")), BTreeSet::from(["17", "18"].map(String::from)));
-    assert_eq!(shown(&text(r"e:\sets")), BTreeSet::from(["4"].map(String::from)));
+    assert_eq!(
+        shown(&text("  DUP.MP3 ")),
+        BTreeSet::from(["20", "21"].map(String::from))
+    );
+    assert_eq!(
+        shown(&text("sampler slot")),
+        BTreeSet::from(["17", "18"].map(String::from))
+    );
+    assert_eq!(
+        shown(&text(r"e:\sets")),
+        BTreeSet::from(["4"].map(String::from))
+    );
     let both = Filter {
         classes: BTreeSet::from([Class::Missing, Class::Present]),
         text: "sampler".into(),
@@ -564,10 +597,17 @@ fn csv_and_json_exports_hold_every_row_and_quote_names() -> Result<()> {
     assert_eq!(eleven["twin"], "1");
     assert_eq!(eleven["original"], r"c:\MUSIC\a.mp3");
     // A filtered export names how many entries it holds.
-    let some: Vec<_> = audit.rows.iter().filter(|r| r.class == Class::Missing).collect();
+    let some: Vec<_> = audit
+        .rows
+        .iter()
+        .filter(|r| r.class == Class::Missing)
+        .collect();
     let json: serde_json::Value = serde_json::from_str(&to_json(&audit, some)?)?;
     assert_eq!(json["entries"], 5);
-    assert_eq!(json["counts"]["present"], 3, "counts describe the whole audit");
+    assert_eq!(
+        json["counts"]["present"], 3,
+        "counts describe the whole audit"
+    );
     Ok(())
 }
 
@@ -603,7 +643,11 @@ fn reports_never_replace_the_library_or_its_sidecars() -> Result<()> {
     write_report(&report, b"first", &protected)?;
     write_report(&report, b"second", &protected)?;
     assert_eq!(std::fs::read(&report)?, b"second");
-    assert_eq!(std::fs::read_dir(&out)?.count(), 1, "no temporary file left");
+    assert_eq!(
+        std::fs::read_dir(&out)?.count(),
+        1,
+        "no temporary file left"
+    );
     Ok(())
 }
 
@@ -664,10 +708,18 @@ fn entries_are_read_from_optional_columns_and_tombstones_are_left_out() -> Resul
     )?;
     let e = &read_entries(&c)?[0];
     assert_eq!(
-        (e.title.as_str(), e.artist.as_str(), e.original.as_str(), e.size),
+        (
+            e.title.as_str(),
+            e.artist.as_str(),
+            e.original.as_str(),
+            e.size
+        ),
         ("Song", "Someone", "C:/Music/c.wav", 1234)
     );
-    assert_eq!((e.service.as_str(), e.device.as_str(), e.database.as_str()), ("2", "9", "100"));
+    assert_eq!(
+        (e.service.as_str(), e.device.as_str(), e.database.as_str()),
+        ("2", "9", "100")
+    );
     assert_eq!(e.created, "2024-01-01 00:00:00.000 +00:00");
     assert_eq!(
         read_sampler_slots(&c),

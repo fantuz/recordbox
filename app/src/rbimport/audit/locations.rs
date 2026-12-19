@@ -35,7 +35,8 @@ use unicode_normalization::UnicodeNormalization;
 /// here so a later translation has one place to start.
 pub(crate) mod text {
     pub const PRESENT: &str = "Present here";
-    pub const PRESENT_HELP: &str = "A local entry whose file is at its recorded path on this computer.";
+    pub const PRESENT_HELP: &str =
+        "A local entry whose file is at its recorded path on this computer.";
     pub const RELOCATABLE: &str = "Relocatable";
     pub const RELOCATABLE_HELP: &str = "A local entry whose file is not at its recorded path. A file with the same relative path exists under another drive, volume or chosen folder, with the recorded size where rekordbox recorded one. Nothing is relocated.";
     pub const MISSING: &str = "Missing here";
@@ -51,7 +52,8 @@ pub(crate) mod text {
     pub const CLOUD_ONLY: &str = "Cloud only";
     pub const CLOUD_ONLY_HELP: &str = "A cloud entry without a local copy here. It plays from the cloud. rekordbox can analyse it only after downloading it.";
     pub const BUNDLED: &str = "rekordbox demo content";
-    pub const BUNDLED_HELP: &str = "rekordbox's own demo tracks under /Contents/. They are not missing files.";
+    pub const BUNDLED_HELP: &str =
+        "rekordbox's own demo tracks under /Contents/. They are not missing files.";
 
     pub const FORM_UPLOADED: &str = "rekordbox cloud storage";
     pub const FORM_PROVIDER: &str = "Dropbox-relative path";
@@ -73,7 +75,8 @@ pub(crate) mod text {
     pub const REMAP_LOCAL: &str = "Choose a folder on this computer.";
 
     pub const REPORT_NAME: &str = "Choose a file name for the report.";
-    pub const REPORT_DATABASE: &str = "Choose a report name that is not a database or one of its files.";
+    pub const REPORT_DATABASE: &str =
+        "Choose a report name that is not a database or one of its files.";
     pub const REPORT_FOLDER: &str = "The report folder does not exist.";
     pub const REPORT_LIBRARY: &str = "Save the report outside the rekordbox library folders.";
 }
@@ -414,11 +417,14 @@ impl RecordedPath {
         if raw.is_empty() || raw.chars().any(char::is_control) {
             return None;
         }
-        let (root, rest) = if let Some(verbatim) =
-            raw.strip_prefix(r"\\?\").or_else(|| raw.strip_prefix("//?/"))
+        let (root, rest) = if let Some(verbatim) = raw
+            .strip_prefix(r"\\?\")
+            .or_else(|| raw.strip_prefix("//?/"))
         {
             match verbatim.get(..4) {
-                Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") || unc.eq_ignore_ascii_case("UNC/") => {
+                Some(unc)
+                    if unc.eq_ignore_ascii_case(r"UNC\") || unc.eq_ignore_ascii_case("UNC/") =>
+                {
                     share(&verbatim[4..])?
                 }
                 _ => drive(verbatim)?,
@@ -611,7 +617,13 @@ impl Remap {
             .parts
             .iter()
             .zip(&path.parts)
-            .all(|(a, b)| if windows { fold(a) == fold(b) } else { nfc(a) == nfc(b) })
+            .all(|(a, b)| {
+                if windows {
+                    fold(a) == fold(b)
+                } else {
+                    nfc(a) == nfc(b)
+                }
+            })
             .then(|| &path.parts[prefix.parts.len()..])
     }
 }
@@ -628,7 +640,10 @@ pub(crate) enum Host {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lookup {
     /// A file. `len` is unknown for a placeholder inside an online-only folder.
-    File { len: Option<u64>, online_only: bool },
+    File {
+        len: Option<u64>,
+        online_only: bool,
+    },
     Absent,
     /// This computer cannot check the path without risk (network, linked or
     /// online-only folder) or the path is not one of its own.
@@ -957,7 +972,8 @@ impl Locator<'_> {
     }
 
     fn other_owner(&self, e: &Entry) -> bool {
-        let differs = |row: &str, mine: Option<&str>| !row.is_empty() && mine.is_some_and(|m| m != row);
+        let differs =
+            |row: &str, mine: Option<&str>| !row.is_empty() && mine.is_some_and(|m| m != row);
         differs(&e.device, self.cx.device) || differs(&e.database, self.cx.dbid)
     }
 
@@ -991,7 +1007,13 @@ impl Locator<'_> {
 
     /// A cloud entry's local copy: its original file, the same path in this
     /// computer's Dropbox folder, the import mapping, then other folders.
-    fn cloud_copy(&self, e: &Entry, form: CloudForm, recorded: Option<&RecordedPath>, original: Option<&RecordedPath>) -> Option<Found> {
+    fn cloud_copy(
+        &self,
+        e: &Entry,
+        form: CloudForm,
+        recorded: Option<&RecordedPath>,
+        original: Option<&RecordedPath>,
+    ) -> Option<Found> {
         if let Some(found) = original
             .and_then(|o| o.host_path(self.host))
             .and_then(|path| accept(self.probe, path, e.size, Check::Exact))
@@ -1017,8 +1039,10 @@ impl Locator<'_> {
 pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> Audit {
     let host = probe.host();
     let locator = Locator { cx, probe, host };
-    let recorded: Vec<Option<RecordedPath>> =
-        entries.iter().map(|e| RecordedPath::parse(&e.path)).collect();
+    let recorded: Vec<Option<RecordedPath>> = entries
+        .iter()
+        .map(|e| RecordedPath::parse(&e.path))
+        .collect();
     let originals: Vec<Option<RecordedPath>> = entries
         .iter()
         .map(|e| RecordedPath::parse(&e.original))
@@ -1110,7 +1134,10 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
             locator.local(entry, path)
         };
         let root = path.map_or_else(|| text::ROOT_UNPARSED.to_owned(), RecordedPath::root_label);
-        if matches!(class, Class::Missing | Class::OtherComputer | Class::Unverified) {
+        if matches!(
+            class,
+            Class::Missing | Class::OtherComputer | Class::Unverified
+        ) {
             let state = path.map_or(RootState::Unknown, |p| p.root_state(host, probe));
             unresolved.entry(root.clone()).or_insert((0, state)).0 += 1;
         }
@@ -1135,9 +1162,7 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
         });
     }
     drop(entries);
-    rows.sort_by(|a, b| {
-        (a.class, &a.root, &a.entry.path).cmp(&(b.class, &b.root, &b.entry.path))
-    });
+    rows.sort_by(|a, b| (a.class, &a.root, &a.entry.path).cmp(&(b.class, &b.root, &b.entry.path)));
     let mut counts = BTreeMap::new();
     for row in &rows {
         *counts.entry(row.class).or_insert(0) += 1;
@@ -1200,7 +1225,11 @@ pub(crate) fn to_csv<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
     out.push_str("\r\n");
     for row in rows {
         let e = &row.entry;
-        let size = if e.size > 0 { e.size.to_string() } else { String::new() };
+        let size = if e.size > 0 {
+            e.size.to_string()
+        } else {
+            String::new()
+        };
         let fields: [&str; 17] = [
             e.id.as_str(),
             row.class.key(),
@@ -1246,14 +1275,20 @@ struct JsonReport<'a> {
 }
 
 /// The audit with the given rows, as JSON.
-pub(crate) fn to_json<'a>(audit: &'a Audit, rows: impl IntoIterator<Item = &'a Row>) -> Result<String> {
+pub(crate) fn to_json<'a>(
+    audit: &'a Audit,
+    rows: impl IntoIterator<Item = &'a Row>,
+) -> Result<String> {
     let rows: Vec<&Row> = rows.into_iter().collect();
     let report = JsonReport {
         report: "Recordbox location audit",
         schema: 1,
         created: chrono::Utc::now().to_rfc3339(),
         entries: rows.len(),
-        counts: Class::ALL.iter().map(|&c| (c.key(), audit.count(c))).collect(),
+        counts: Class::ALL
+            .iter()
+            .map(|&c| (c.key(), audit.count(c)))
+            .collect(),
         twins: audit.twins,
         shared_paths: audit.shared_paths,
         unresolved_roots: &audit.unresolved_roots,
@@ -1269,7 +1304,10 @@ pub(crate) fn write_report(path: &Path, bytes: &[u8], protected: &[&Path]) -> Re
     let name = path.file_name().context(text::REPORT_NAME)?;
     let lower = name.to_string_lossy().to_lowercase();
     ensure!(
-        !lower.ends_with(".db") && !["-wal", "-shm", "-journal"].iter().any(|s| lower.ends_with(s)),
+        !lower.ends_with(".db")
+            && !["-wal", "-shm", "-journal"]
+                .iter()
+                .any(|s| lower.ends_with(s)),
         text::REPORT_DATABASE
     );
     let parent = path
