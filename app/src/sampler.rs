@@ -317,6 +317,11 @@ impl Engine {
     }
 
     /// Abort sound and pending launches after a device loss without discarding any clips.
+    /// A pad was pressed (a voice plays or waits for its quantize point).
+    pub(crate) fn wants_to_play(&self) -> bool {
+        self.voices.iter().any(|v| v.playing || v.pending.is_some())
+    }
+
     pub(crate) fn stop_for_output_loss(&mut self) {
         self.seq.stop();
         for v in &mut self.voices {

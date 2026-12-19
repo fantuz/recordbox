@@ -1423,6 +1423,15 @@ impl Player {
         self.lost = Arc::new(std::sync::atomic::AtomicBool::new(true));
     }
 
+    /// Whether a deck is playing and which track audio it holds (as an address), so the
+    /// interface can tell when a faulted deck was restarted or reloaded (#128).
+    pub(crate) fn fault_mark(&self, deck: usize) -> (bool, usize) {
+        self.decks.get(deck).map_or((false, 0), |deck| {
+            let s = deck.lock();
+            (s.playing, s.audio.as_ref().map_or(0, |audio| Arc::as_ptr(audio) as usize))
+        })
+    }
+
     /// Stop one deck the output callback took out of the mix after repeated panics (#128).
     pub(crate) fn stop_deck_after_fault(&self, deck: usize) {
         if let Some(deck) = self.decks.get(deck) {
@@ -2530,6 +2539,11 @@ pub(crate) const SOURCE_MPL: u8 = 5;
 /// A source that panics in this many consecutive callbacks is taken out of the mix. A panic
 /// that repeats on every buffer must not keep costing the other sources (or the CPU) forever.
 const SOURCE_PANIC_LIMIT: u16 = 8;
+/// The one exception to the callback's no-heap rule: unwinding one caught panic boxes its
+/// payload (and its formatted message) and frees it again. At most this many heap calls per
+/// panic, at most `SOURCE_PANIC_LIMIT` panics per source until the DJ restarts it.
+#[cfg(test)]
+const UNWIND_HEAP_CALLS: usize = 8;
 
 fn source_faulted(source: u8) -> bool {
     SOURCE_FAULTS.load(std::sync::atomic::Ordering::Acquire) & (1 << source) != 0
@@ -2586,6 +2600,54 @@ fn test_panic_point(source: u8) {
 #[inline(always)]
 fn test_panic_point(_source: u8) {}
 
+/// Inject a MIX POINT LINK SILENT mask (tests only): bit 8 set means "use bits 0..=3".
+#[cfg(test)]
+pub(crate) static TEST_MPL_MASK: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+/// MIX POINT LINK's per-buffer step: which decks are SILENT on Master and REC.
+#[inline]
+fn mpl_pre_render(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>; 4]) -> u8 {
+    #[cfg(test)]
+    {
+        let injected = TEST_MPL_MASK.load(std::sync::atomic::Ordering::Relaxed);
+        if injected & 0x100 != 0 {
+            test_panic_point(SOURCE_MPL);
+            return injected as u8;
+        }
+    }
+    crate::mpl::pre_render(guards)
+}
+
+/// The interface has cancelled MIX POINT LINK after the callback took it out of the mix,
+/// so the SILENT mask held since the fault may be released (decks behave as after any
+/// cancelled link).
+pub(crate) static MPL_CANCELLED_AFTER_FAULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the interface does about sources the callback took out of the mix (#128): stop
+/// each one once and tell the DJ, then keep it out until the DJ makes it fresh (a new load,
+/// a restart, a new link), so a fault that persists cannot loop.
+#[derive(Default)]
+pub(crate) struct SourceFaultPolicy {
+    handled: u8,
+}
+
+/// One interface step: sources to stop (and report) now, and fault bits to clear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceFaultStep {
+    pub(crate) stop: u8,
+    pub(crate) clear: u8,
+}
+
+impl SourceFaultPolicy {
+    /// `faults`: SOURCE_FAULTS now. `fresh(source)`: the DJ loaded, restarted or relinked
+    /// that source since it was stopped.
+    pub(crate) fn step(&mut self, faults: u8, fresh: impl Fn(u8) -> bool) -> SourceFaultStep {
+        // (Today's behaviour, before the fix: stop and clear at once.)
+        let _ = (&fresh, &mut self.handled);
+        SourceFaultStep { stop: faults, clear: faults }
+    }
+}
+
 /// What one output stream keeps for its sources between callbacks: each deck's recovery
 /// fade and panic count, and preallocated isolation buffers. A source renders into these
 /// first, so a panic halfway through leaves nothing of it in the shared mix (#128).
@@ -2595,6 +2657,9 @@ struct StreamDecks {
     cue: Vec<f32>,
     sampler_panics: u16,
     mpl_panics: u16,
+    /// MIX POINT LINK's last good SILENT mask, kept while it panics or is out of the mix so
+    /// a linked deck's gate stays closed until the interface has cancelled the link.
+    mpl_silent: u8,
 }
 
 impl StreamDecks {
@@ -2606,6 +2671,7 @@ impl StreamDecks {
             cue: vec![0.0; crate::fx::SCRATCH_SAMPLES],
             sampler_panics: 0,
             mpl_panics: 0,
+            mpl_silent: 0,
         }
     }
 }
@@ -2745,6 +2811,7 @@ fn render(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], channels: usize, ra
         cue: Vec::new(),
         sampler_panics: 0,
         mpl_panics: 0,
+        mpl_silent: 0,
     };
     render_cue(states, out, &mut [], channels, rate, &mut stream, None, &mut MasterGain::default(), None)
 }
@@ -2990,7 +3057,7 @@ fn render_external(states: &[Arc<Mutex<PlayState>>; 4], a: &mut [f32], b: &mut [
         ];
         let silent = if source_faulted(SOURCE_MPL) { 0 } else {
             let mut silent = 0;
-            let ok = contained(|| silent = crate::mpl::pre_render(&mut guards));
+            let ok = contained(|| silent = mpl_pre_render(&mut guards));
             note_source(mpl_panics, SOURCE_MPL, ok);
             if ok { silent } else { 0 }
         };
@@ -3037,7 +3104,7 @@ fn render_cue(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32]
 
 /// Render one stereo scratch-sized period (or the unsplit non-stereo path).
 fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, stream: &mut StreamDecks, activity: Option<&DeckActivity>, master_gain: &mut MasterGain, master_delay: Option<&mut crate::live_delay::MasterDelay>) {
-    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics } = stream;
+    let StreamDecks { recovery, out: iso_out, cue: iso_cue, sampler_panics, mpl_panics, .. } = stream;
     for v in cue.iter_mut() {
         *v = 0.0;
     }
@@ -3060,7 +3127,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // MIX POINT LINK: a linked deck starts here, on the block its start position falls in.
     let silent_decks = if source_faulted(SOURCE_MPL) { 0 } else {
         let mut silent = 0;
-        let ok = contained(|| silent = crate::mpl::pre_render(&mut guards));
+        let ok = contained(|| silent = mpl_pre_render(&mut guards));
         note_source(mpl_panics, SOURCE_MPL, ok);
         if ok { silent } else { 0 }
     };
@@ -3097,6 +3164,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // take the mix. Otherwise the decks go straight into the output.
     // (Waited for like the decks' state: the interface holds it only to copy the settings.)
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
+    if let Some(r) = rack.as_deref_mut().and_then(|r| r.as_deref_mut()) {
+        r.begin_period();
+    }
     let delay_route = master_delay.as_ref().filter(|d| d.wants_route()).map(|_| crate::live_delay::Route::select(
         channels == 2,
         rack.is_some(),

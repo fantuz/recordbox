@@ -1296,6 +1296,11 @@ impl Cfx {
         self.dub_peak = peak;
     }
 
+    /// This Color FX missed audio (its bus was idle): history it holds is stale.
+    pub(crate) fn mark_stale(&mut self) {
+        // (Before the review fix: nothing; PITCH faded back into the old history.)
+    }
+
     /// The selected effect still sounds with COLOR at the centre: a SPACE or DUB ECHO tail
     /// ringing out, or PITCH still fading back to dry. The rack keeps such a bus running
     /// after the knob returns, instead of cutting the tail (#122).

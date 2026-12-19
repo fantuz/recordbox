@@ -361,11 +361,16 @@ fn log_wgpu_adapter(cc: &eframe::CreationContext<'_>) {
         // wgpu's default handlers panic, which ends the process and the music (#130). Log
         // instead, keep drawing if the device still can, and start with OpenGL next time.
         state.device.on_uncaptured_error(Box::new(|error: eframe::wgpu::Error| {
-            renderer::WINDOW_RENDER_FAULT.store(true, std::sync::atomic::Ordering::Relaxed);
-            crate::applog::error(format!("renderer: Direct3D 12 error; playback continues: {error}"));
+            let fault = match &error {
+                eframe::wgpu::Error::OutOfMemory { .. } => renderer::WindowFault::OutOfMemory,
+                eframe::wgpu::Error::Validation { .. } => renderer::WindowFault::Validation,
+                eframe::wgpu::Error::Internal { .. } => renderer::WindowFault::Internal,
+            };
+            renderer::note_window_fault(fault);
+            crate::applog::error(format!("renderer: Direct3D 12 {fault:?} error; playback continues: {error}"));
         }));
         state.device.set_device_lost_callback(|reason: eframe::wgpu::DeviceLostReason, message: String| {
-            renderer::WINDOW_RENDER_FAULT.store(true, std::sync::atomic::Ordering::Relaxed);
+            renderer::note_window_fault(renderer::WindowFault::DeviceLost);
             crate::applog::error(format!("renderer: Direct3D 12 device lost ({reason:?}); playback continues: {message}"));
         });
     }

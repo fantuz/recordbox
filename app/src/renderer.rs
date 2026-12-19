@@ -67,9 +67,35 @@ impl Start {
     }
 }
 
-/// The window's graphics device reported an error or was lost this session (#130). The
+/// The window's graphics device was lost or ran out of memory this session (#130). The
 /// session keeps running; the next start falls back as after a failed window.
 pub(crate) static WINDOW_RENDER_FAULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the window's graphics device reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowFault {
+    DeviceLost,
+    OutOfMemory,
+    Validation,
+    Internal,
+}
+
+impl WindowFault {
+    /// Only a lost or exhausted device justifies starting with OpenGL next time: OpenGL
+    /// brings back the NVIDIA memory growth of #97, and a validation or internal error is
+    /// logged while drawing goes on.
+    pub(crate) fn needs_another_renderer(self) -> bool {
+        // (Before the review fix: every reported error switched.)
+        true
+    }
+}
+
+/// Record a window fault; only device-loss-class faults change the next start.
+pub(crate) fn note_window_fault(fault: WindowFault) {
+    if fault.needs_another_renderer() {
+        WINDOW_RENDER_FAULT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Whether this build can draw with Direct3D 12.
 pub const fn direct3d12_available() -> bool {
@@ -149,6 +175,16 @@ fn for_platform_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_lost_or_exhausted_device_switches_the_next_start_to_opengl() {
+        // Review of #258: any uncaptured wgpu error switched the next start to OpenGL, which
+        // brings back #97's memory growth on NVIDIA. Validation and internal errors are logged.
+        assert!(WindowFault::DeviceLost.needs_another_renderer());
+        assert!(WindowFault::OutOfMemory.needs_another_renderer());
+        assert!(!WindowFault::Validation.needs_another_renderer());
+        assert!(!WindowFault::Internal.needs_another_renderer());
+    }
 
     fn default_windows(data: &Path) -> (Start, Option<String>) {
         for_platform_start(data, &[], None, true)

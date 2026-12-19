@@ -61,6 +61,8 @@ impl Drop for Reset {
     fn drop(&mut self) {
         TEST_PANIC_SOURCES.store(0, SeqCst);
         SOURCE_FAULTS.store(0, SeqCst);
+        TEST_MPL_MASK.store(0, SeqCst);
+        MPL_CANCELLED_AFTER_FAULT.store(false, SeqCst);
     }
 }
 
@@ -485,4 +487,216 @@ fn output_limiting_leaves_signals_below_full_scale_untouched() {
             assert!(largest_step(&out) < 0.1);
         }
     }
+}
+
+#[test]
+fn a_source_with_a_persistent_fault_stays_out_until_it_is_fresh() {
+    // Review of #258: the interface cleared the fault bit on its next frame whether or not
+    // stopping the source removed the cause, so a fault that persists looped: 8 panics (each
+    // with heap traffic on the audio thread), a toast, a clear, again and again.
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    let decks = vec![
+        deck(0, sine(440.0, 0.25), 0.0),
+        deck(1, sine(660.0, 0.25), 0.0),
+    ];
+    let mut streams = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut out = vec![0.0f32; FRAMES * 2];
+    let mut policy = SourceFaultPolicy::default();
+    let (mut stops, mut fresh) = (0u32, false);
+    let panics = SOURCE_PANICS.load(SeqCst);
+    // The cause outlives the take-out: deck 2 panics whenever it is rendered.
+    TEST_PANIC_SOURCES.store(1 << 1, SeqCst);
+    // One render and one interface frame per step, the DJ doing nothing for 200 steps.
+    let mut frame = |policy: &mut SourceFaultPolicy, fresh: bool, stops: &mut u32| {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_cue(
+                &decks,
+                &mut out,
+                &mut [],
+                2,
+                RATE,
+                &mut streams,
+                None,
+                &mut gain,
+                None,
+            );
+        }));
+        assert!(rendered.is_ok());
+        let step = policy.step(SOURCE_FAULTS.load(SeqCst), |source| fresh && source == 1);
+        *stops += step.stop.count_ones();
+        SOURCE_FAULTS.fetch_and(!step.clear, SeqCst);
+    };
+    for _ in 0..200 {
+        frame(&mut policy, fresh, &mut stops);
+    }
+    assert_eq!(
+        SOURCE_PANICS.load(SeqCst) - panics,
+        SOURCE_PANIC_LIMIT as u64,
+        "the take-out did not hold"
+    );
+    assert_eq!(stops, 1, "the DJ was told {stops} times");
+    assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << 1);
+    // The DJ restarts or reloads the deck: one more bounded try, then out again.
+    fresh = true;
+    frame(&mut policy, fresh, &mut stops);
+    fresh = false;
+    for _ in 0..200 {
+        frame(&mut policy, fresh, &mut stops);
+    }
+    assert_eq!(
+        SOURCE_PANICS.load(SeqCst) - panics,
+        2 * SOURCE_PANIC_LIMIT as u64
+    );
+    assert_eq!(stops, 2);
+    // Once the cause is gone, a fresh start brings the deck back for good.
+    TEST_PANIC_SOURCES.store(0, SeqCst);
+    fresh = true;
+    frame(&mut policy, fresh, &mut stops);
+    fresh = false;
+    for _ in 0..20 {
+        frame(&mut policy, fresh, &mut stops);
+    }
+    assert_eq!(SOURCE_FAULTS.load(SeqCst), 0);
+    assert_eq!(
+        SOURCE_PANICS.load(SeqCst) - panics,
+        2 * SOURCE_PANIC_LIMIT as u64
+    );
+}
+
+#[test]
+fn an_mpl_panic_keeps_the_silent_gate_closed_until_the_link_is_cancelled() {
+    // Review of #258: after a MIX POINT LINK panic (and after its take-out) the callback used
+    // an empty SILENT mask, which opened the incoming deck's gate on Master and REC.
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    let decks = vec![
+        deck(0, sine(440.0, 0.25), 0.0),
+        deck(1, sine(660.0, 0.25), 0.0),
+    ];
+    let reference = vec![deck(0, sine(440.0, 0.25), 0.0)];
+    let (mut streams, mut alone) = (StreamDecks::new(), StreamDecks::new());
+    let (mut gain, mut gain_alone) = (MasterGain::default(), MasterGain::default());
+    let (mut out, mut want) = (vec![0.0f32; FRAMES * 2], vec![0.0f32; FRAMES * 2]);
+    let mut render = |out: &mut Vec<f32>, want: &mut Vec<f32>| {
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            render_cue(
+                &decks,
+                out,
+                &mut [],
+                2,
+                RATE,
+                &mut streams,
+                None,
+                &mut gain,
+                None,
+            );
+        }));
+        assert!(rendered.is_ok());
+        render_cue(
+            &reference,
+            want,
+            &mut [],
+            2,
+            RATE,
+            &mut alone,
+            None,
+            &mut gain_alone,
+            None,
+        );
+        out.iter()
+            .zip(want.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    };
+    // Deck 2 is linked and SILENT: only deck 1 is heard.
+    TEST_MPL_MASK.store(0x100 | 0b10, SeqCst);
+    for _ in 0..16 {
+        render(&mut out, &mut want);
+    }
+    assert!(
+        render(&mut out, &mut want) < 1e-6,
+        "deck 2 is not silent while linked"
+    );
+    // MIX POINT LINK panics on every buffer, through and after its take-out.
+    TEST_PANIC_SOURCES.store(1 << SOURCE_MPL, SeqCst);
+    for buffer in 0..SOURCE_PANIC_LIMIT as usize + 8 {
+        let leak = render(&mut out, &mut want);
+        assert!(
+            leak < 1e-6,
+            "buffer {buffer}: the SILENT deck leaked {leak} onto Master"
+        );
+    }
+    assert_eq!(SOURCE_FAULTS.load(SeqCst), 1 << SOURCE_MPL);
+    // The interface cancels the link: the deck behaves as after any cancelled link.
+    MPL_CANCELLED_AFTER_FAULT.store(true, SeqCst);
+    for _ in 0..8 {
+        render(&mut out, &mut want);
+    }
+    assert!(
+        render(&mut out, &mut want) > 0.1,
+        "the cancelled link kept deck 2 muted"
+    );
+}
+
+#[test]
+fn a_caught_panic_allocates_only_while_unwinding_and_only_until_the_take_out() {
+    // The one exception to the callback's no-heap rule: unwinding a caught panic boxes its
+    // payload. It is bounded by SOURCE_PANIC_LIMIT per source, after which the source is out
+    // of the mix and the normal path allocates nothing again.
+    let _serial = SERIAL.lock();
+    let _reset = Reset;
+    let decks = vec![
+        deck(0, sine(440.0, 0.25), 0.0),
+        deck(1, sine(660.0, 0.25), 0.0),
+    ];
+    let mut streams = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut out = vec![0.0f32; FRAMES * 2];
+    for _ in 0..8 {
+        render_cue(
+            &decks,
+            &mut out,
+            &mut [],
+            2,
+            RATE,
+            &mut streams,
+            None,
+            &mut gain,
+            None,
+        );
+    }
+    // The app's hook does no work on the audio thread; the test harness's hook would print.
+    let harness_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    TEST_PANIC_SOURCES.store(1 << 1, SeqCst);
+    let mut per_buffer = Vec::new();
+    for _ in 0..SOURCE_PANIC_LIMIT as usize + 8 {
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+            render_cue(
+                &decks,
+                &mut out,
+                &mut [],
+                2,
+                RATE,
+                &mut streams,
+                None,
+                &mut gain,
+                None,
+            );
+        });
+        per_buffer.push(heap);
+    }
+    std::panic::set_hook(harness_hook);
+    println!("heap calls per buffer while deck 2 panics: {per_buffer:?}");
+    let (panicking, after) = per_buffer.split_at(SOURCE_PANIC_LIMIT as usize);
+    assert!(
+        panicking.iter().all(|&n| n > 0 && n <= UNWIND_HEAP_CALLS),
+        "{panicking:?}"
+    );
+    assert!(
+        after.iter().all(|&n| n == 0),
+        "the taken-out source still costs heap calls: {after:?}"
+    );
 }

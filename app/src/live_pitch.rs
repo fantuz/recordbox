@@ -167,6 +167,20 @@ impl LivePitch {
     }
 }
 
+/// The pitch error LivePitch is held to on a steady tone, in percent (#180). Its two
+/// heads are crossfaded but not phase-aligned at their splices, so the spectral pitch can
+/// drift by a fraction of a cycle per grain; the drift grows with the shift. Measured on a
+/// 330 Hz tone at 48 kHz: -3.0 % at -24 semitones, -1.0 % at -12, +0.5 % at +12, +0.7 %
+/// at +24. The rekordbox shifter's zero-crossing splices would remove it.
+#[cfg(test)]
+fn pitch_tolerance_pct(semitones: f32) -> f32 {
+    if semitones.abs() <= 12.0 {
+        1.0
+    } else {
+        3.5
+    }
+}
+
 /// PARAM's range in semitones, after the rekordbox Color FX PITCH: 2 to 12 over the left
 /// half, 12 to 24 over the right half (12 at the centre).
 fn semitone_range(parameter: f32) -> f32 {
@@ -256,9 +270,10 @@ mod tests {
         }
     }
 
-    /// The strongest frequency within 10 % of `want` (Goertzel scan in 0.1 % steps).
-    /// Zero crossings miscount at wide downward shifts, where grain splices land within
-    /// one period; the spectrum's peak is the pitch the read speed produces.
+    /// The strongest frequency within 25 % of `want`: a 1 % scan, then 0.1 % steps around
+    /// its peak (Goertzel). The window is far wider than any tolerance below, so a wrong
+    /// pitch shows up as a wrong pitch, not as the edge of the search. Zero crossings
+    /// miscount at wide downward shifts, where grain splices land within one period.
     fn frequency(out: &[f32], rate: u32, want: f32) -> f32 {
         let power = |f: f32| {
             let w = std::f64::consts::TAU * f as f64 / rate as f64;
@@ -270,19 +285,33 @@ mod tests {
             }
             s1 * s1 + s2 * s2 - 2.0 * w.cos() * s1 * s2
         };
-        (-100..=100)
-            .map(|k| want * (1.0 + k as f32 * 0.001))
-            .max_by(|a, b| power(*a).total_cmp(&power(*b)))
-            .unwrap()
+        let best = |candidates: &mut dyn Iterator<Item = f32>| {
+            candidates
+                .max_by(|a, b| power(*a).total_cmp(&power(*b)))
+                .unwrap()
+        };
+        let coarse = best(&mut (-25..=25).map(|k| want * (1.0 + k as f32 * 0.01)));
+        best(&mut (-10..=10).map(|k| coarse * (1.0 + k as f32 * 0.001)))
     }
 
-    /// The largest pitch error the two-head design can show, in Hz. Each head's wrap jumps
-    /// the read point by one window; the splices are crossfaded but not phase-aligned, so
-    /// the spectral pitch can drift by up to half a cycle per grain (one grain lasts
-    /// window / |1 - ratio| frames). The rekordbox shifter's zero-crossing splices would
-    /// remove this; #180 asked for its range and interpolation, not its splicing.
-    fn splice_bound(ratio: f32, rate: u32) -> f32 {
-        0.5 * (1.0 - ratio).abs() * rate as f32 / (WINDOW_SECS * rate as f32) + 0.5
+    #[test]
+    fn the_pitch_search_reaches_well_beyond_the_tolerance() {
+        // Review of #258: a search of only 10 % around the target could not report an
+        // error larger than the -24 semitone tolerance, so that check could never fail.
+        let rate = 48_000;
+        for (want, actual) in [
+            (82.5f32, 66.0f32),
+            (82.5, 99.0),
+            (1320.0, 1056.0),
+            (1320.0, 1584.0),
+        ] {
+            let signal: Vec<f32> = (0..rate as usize).map(|n| tone(n, rate, actual)).collect();
+            let got = frequency(&signal, rate, want);
+            assert!(
+                (got / actual - 1.0).abs() < 0.002,
+                "searching around {want}: {got} for a {actual} Hz tone"
+            );
+        }
     }
 
     /// COLOR for `semitones` with PARAM at 1.0 (the 24-semitone range).
@@ -328,7 +357,7 @@ mod tests {
                 let got = frequency(&y[rate as usize..], rate, want);
                 println!("PITCHRANGE {rate} Hz {semitones:+} st: {got:.1} Hz, want {want:.1}");
                 assert!(
-                    (got - want).abs() <= splice_bound(ratio, rate),
+                    (got / want - 1.0).abs() * 100.0 <= pitch_tolerance_pct(semitones),
                     "{rate} Hz, {semitones:+} semitones: {got:.1} Hz, want {want:.1}"
                 );
             }
@@ -351,7 +380,7 @@ mod tests {
                 100.0 * (got / want - 1.0)
             );
             assert!(
-                (got - want).abs() <= splice_bound(ratio, rate),
+                (got / want - 1.0).abs() * 100.0 <= pitch_tolerance_pct(semitones),
                 "{semitones:+} semitones: {got:.1} Hz, want {want:.1}"
             );
         }

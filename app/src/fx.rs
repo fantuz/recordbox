@@ -4151,6 +4151,11 @@ pub struct Rack {
     /// The interface drives this rack: the callback takes each channel's tempo from
     /// `TEMPO`, which the interface publishes every frame without the rack lock (#171).
     pub tempo_follows: bool,
+    /// Callback periods seen (`begin_period`), and the last one in which the master and
+    /// sampler Color FX ran: a gap means they missed audio while the rack was idle.
+    period: u64,
+    master_cfx_period: u64,
+    sampler_cfx_period: u64,
 }
 
 /// Tempo published by the interface every frame, without the rack lock (#171): each unit's
@@ -4186,6 +4191,11 @@ impl PublishedTempo {
 }
 
 impl Rack {
+    /// The callback starts a period, whether or not the rack is active.
+    pub(crate) fn begin_period(&mut self) {
+        self.period = self.period.wrapping_add(1);
+    }
+
     /// The callback's copy of the published tempo: a few atomic loads, no lock, no allocation.
     pub(crate) fn follow_published_tempo(&mut self) {
         if !self.tempo_follows { return; }
@@ -4242,7 +4252,7 @@ impl Rack {
 
     fn with_scratch(rate_capacity: usize, scratch: [Vec<f32>; 4]) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None, tempo_follows: false }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None, tempo_follows: false, period: 0, master_cfx_period: 0, sampler_cfx_period: 0 }
     }
 
     #[cfg(test)]
@@ -4666,6 +4676,44 @@ impl Tap {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn master_pitch_does_not_replay_audio_from_before_an_idle_spell() {
+        // Review of #258: the shifter keeps running at the centre, but not while the whole
+        // rack is idle. Fading in again replayed what it held from before the idle spell.
+        use super::*;
+        let rate = 48_000u32;
+        let mut rack = Rack::new();
+        rack.enabled = true;
+        rack.master_cfx_set = (4, 0.8, 0.5);
+        let run = |rack: &mut Rack, frames: usize, amp: f32, process: bool| -> f32 {
+            let mut peak = 0.0f32;
+            let mut done = 0;
+            while done < frames {
+                let n = 512.min(frames - done);
+                let mut buf: Vec<f32> = (0..n).flat_map(|i| {
+                    let v = amp * (std::f32::consts::TAU * 440.0 * (done + i) as f32 / rate as f32).sin();
+                    [v, v]
+                }).collect();
+                rack.begin_period();
+                if process { rack.process(MASTER, &mut buf, rate); }
+                peak = buf.iter().fold(peak, |a, v| a.max(v.abs()));
+                done += n;
+            }
+            peak
+        };
+        run(&mut rack, rate as usize / 2, 0.5, true); // shifted tone
+        rack.master_cfx_set = (4, 0.5, 0.5);
+        run(&mut rack, rate as usize / 10, 0.5, true); // back to dry at the centre
+        rack.enabled = false;
+        assert!(!rack.active(), "the rack goes idle once PITCH is dry");
+        run(&mut rack, rate as usize, 0.0, false); // idle: the callback skips the rack
+        // The knob turns again over silence: nothing from before the idle spell may sound.
+        rack.enabled = true;
+        rack.master_cfx_set = (4, 0.8, 0.5);
+        let replay = run(&mut rack, rate as usize / 5, 0.0, true);
+        assert!(replay < 1e-4, "the shifter replayed {replay} of audio from before the idle spell");
+    }
+
     #[test]
     fn master_and_sampler_color_fx_tails_ring_out_after_the_knob_returns_to_centre() {
         // #122: DUB ECHO and SPACE are written to ring on at the centre. On the master and

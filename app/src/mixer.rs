@@ -442,6 +442,44 @@ mod tests {
     }
 
     #[test]
+    fn the_limiter_returns_to_unity_and_bit_identical_audio_after_an_over() {
+        // Review of #258: the hold restarted on every frame between -3 and 0 dBFS, so after
+        // a 5 ms +1 dB over a -0.5 dBFS sine stayed about 1 dB down, every sample changed.
+        // That now reaches recordings, headphones and the Export master.
+        for rate in [44_100u32, 48_000, 96_000] {
+            let sine = |amp: f32, i: usize| amp * (std::f32::consts::TAU * 220.0 * i as f32 / rate as f32).sin();
+            let over = rate as usize / 200; // 5 ms
+            let n = rate as usize * 2;
+            let input: Vec<f32> = (0..n)
+                .flat_map(|i| {
+                    let v = if i < over { sine(1.122, i) } else { sine(0.944, i) };
+                    [v, -v]
+                })
+                .collect();
+            let mut out = input.clone();
+            let mut lim = Limiter::new();
+            for block in out.chunks_mut(512) {
+                lim.process(block, 2, rate, true);
+            }
+            assert!(out.iter().all(|v| v.abs() <= 1.0));
+            // After the hold and release (well under a second) the audio is untouched.
+            let settled = rate as usize * 2;
+            let changed = out[settled..].iter().zip(&input[settled..]).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "{rate} Hz: {changed} samples still changed a second after the over");
+        }
+    }
+
+    #[test]
+    fn a_non_finite_sample_cannot_silence_the_other_channel() {
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let mut lim = Limiter::new();
+            let mut frames = [bad, 0.5, 0.25, -0.25, 0.5, bad];
+            lim.process(&mut frames, 2, 48_000, true);
+            assert_eq!(frames, [0.0, 0.5, 0.25, -0.25, 0.5, 0.0], "{bad}");
+        }
+    }
+
+    #[test]
     fn limiter_bounds_the_first_transient_without_extra_latency() {
         for rate in [44100, 48000, 96000] {
             let mut limiter = Limiter::new();

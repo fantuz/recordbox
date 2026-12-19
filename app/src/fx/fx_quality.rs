@@ -54,6 +54,11 @@ fn tone(frames: usize, start: usize) -> Vec<f32> {
 }
 
 fn rack_for(kind: Kind, level: f32) -> Box<Rack> {
+    rack_for_with(kind, level, |_| {})
+}
+
+/// `rack_for` with a change to the routed unit (a #180 sound choice).
+fn rack_for_with(kind: Kind, level: f32, choose: fn(&mut UnitParams)) -> Box<Rack> {
     let mut rack = Box::new(Rack::new());
     let mut unit = UnitParams::new();
     unit.assign[0] = true;
@@ -65,6 +70,7 @@ fn rack_for(kind: Kind, level: f32) -> Box<Rack> {
         unit.slots[0] = slot;
     }
     ab_shipped_unit(&mut unit);
+    choose(&mut unit);
     rack.enabled = true;
     rack.units[0].params = unit;
     rack.units[0].prepare(&unit.assign);
@@ -123,6 +129,11 @@ struct Quality {
 }
 
 fn quality(kind: Kind) -> (Quality, bool) {
+    quality_with(kind, |_| {})
+}
+
+fn quality_with(kind: Kind, choose: fn(&mut UnitParams)) -> (Quality, bool) {
+    let rack_for = |kind, level| rack_for_with(kind, level, choose);
     let dry_d2 = d2_peak(&tone(ms(100), 0)).max(1e-9);
     let dry_rms = rms(&tone(ms(1000), 0));
     // 100 ms off, 2.5 s ON at LEVEL 0.55, a step to 0.85 for 500 ms, OFF, 600 ms more.
@@ -204,6 +215,39 @@ fn regressions(base: &Quality, now: &Quality) -> Vec<String> {
         out.push(format!("64- vs 512-frame difference {:.2e} > baseline {:.2e} x {BLOCK_RATIO} + {BLOCK_TOLERANCE:e}", now.block_diff, base.block_diff));
     }
     out
+}
+
+/// The echo figures committed before the #180 decision (LEVEL also scaled feedback).
+const ECHO_BASELINE_BEFORE_180: [(&str, Kind, Quality); 6] = [
+    ("ECHO", Kind::Echo, Quality { wet_db: -11.06391, on_click_db: 0.0020281875, level_step_db: 6.230879, off_click_db: 7.68427, tail_db: 12.534381, block_diff: 0.0 }),
+    ("PING_PONG", Kind::PingPong, Quality { wet_db: -11.045079, on_click_db: 0.0020281875, level_step_db: 6.230879, off_click_db: 7.68427, tail_db: 12.596215, block_diff: 0.04991126 }),
+    ("LOW_CUT_ECHO", Kind::LowCutEcho, Quality { wet_db: -12.453575, on_click_db: 0.0020281875, level_step_db: 5.3586, off_click_db: 6.8518143, tail_db: 12.5345335, block_diff: 0.0 }),
+    ("UP_ECHO", Kind::UpEcho, Quality { wet_db: -13.036052, on_click_db: 0.0020281875, level_step_db: 5.4753156, off_click_db: 4.1927986, tail_db: -15.200938, block_diff: 0.0 }),
+    ("DOWN_ECHO", Kind::DownEcho, Quality { wet_db: -13.054955, on_click_db: 0.0020281875, level_step_db: 4.569686, off_click_db: 3.3932865, tail_db: -17.379608, block_diff: 0.10562978 }),
+    ("PITCH_ECHO", Kind::PitchEcho, Quality { wet_db: -12.958231, on_click_db: 0.0020281875, level_step_db: 3.5949097, off_click_db: 3.4704394, tail_db: 8.622702, block_diff: 0.0 }),
+];
+
+#[test]
+fn the_earlier_echo_law_reproduces_the_figures_from_before_the_decision() {
+    // Review of #258: the baseline was regenerated over higher LEVEL-step and OFF click
+    // figures for the echoes. They come from the louder repeats of the decided law (LEVEL is
+    // dry/wet only), not from a new discontinuity: with "LEVEL also shortens echo repeats"
+    // on, every echo figure returns to the committed pre-decision value, click by click.
+    let _fp = ab_shipped_fp();
+    let mut failures = Vec::new();
+    for (name, kind, before) in ECHO_BASELINE_BEFORE_180 {
+        let (q, finite) = quality_with(kind, |u| u.live_sound.echo_decay_follows_level = true);
+        assert!(finite, "{name}");
+        for (what, b, n) in [("ON click", before.on_click_db, q.on_click_db), ("LEVEL step click", before.level_step_db, q.level_step_db), ("OFF click", before.off_click_db, q.off_click_db), ("wet", before.wet_db, q.wet_db), ("tail", before.tail_db, q.tail_db)] {
+            if (n - b).abs() > 0.05 {
+                failures.push(format!("{name}: {what} {n:.2} dB, before the decision {b:.2} dB"));
+            }
+        }
+        if (q.block_diff - before.block_diff).abs() > 1e-4 {
+            failures.push(format!("{name}: block difference {:.2e}, before {:.2e}", q.block_diff, before.block_diff));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

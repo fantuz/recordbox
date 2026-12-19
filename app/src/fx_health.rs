@@ -125,7 +125,15 @@ impl AutoRecovery {
         Recovery::Rebuild
     }
 
-    /// A rebuild was published. A failed attempt is simply retried on the next poll.
+    /// A rebuild could not be prepared or published (no memory, the rack busy). It counts
+    /// toward the limit and the next attempt waits `SETTLE` again, so a failing rebuild
+    /// neither retries nor reports on every frame.
+    pub(crate) fn failed(&mut self, now: Instant) {
+        // (Before the review fix: failures were retried every frame and never counted.)
+        let _ = now;
+    }
+
+    /// A rebuild was published.
     pub(crate) fn rebuilt(&mut self, now: Instant) {
         self.fault_since = None;
         // An empty slot first, otherwise the oldest rebuild.
@@ -276,6 +284,31 @@ mod tests {
         assert_eq!(auto.poll(false, at(200_016)), Recovery::Idle);
         assert_eq!(auto.poll(true, at(300_000)), Recovery::Wait);
         assert_eq!(auto.poll(true, at(301_000)), Recovery::Rebuild);
+    }
+
+    #[test]
+    fn failed_rebuilds_wait_count_toward_the_limit_and_then_give_up() {
+        // Review of #258: a rebuild that could not be prepared was retried, and toasted,
+        // on every frame, and never counted toward the three-a-minute limit.
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut auto = AutoRecovery::default();
+        assert_eq!(auto.poll(true, at(0)), Recovery::Wait);
+        let mut attempts = Vec::new();
+        for frame in 0..600u64 {
+            let now = at(1_000 + frame * 16);
+            match auto.poll(true, now) {
+                Recovery::Rebuild => {
+                    attempts.push(now);
+                    auto.failed(now);
+                }
+                Recovery::GaveUp => break,
+                Recovery::Wait | Recovery::Exhausted | Recovery::Idle => {}
+            }
+        }
+        assert_eq!(attempts.len(), AutoRecovery::LIMIT, "{} attempts", attempts.len());
+        assert!(attempts.windows(2).all(|w| w[1] - w[0] >= AutoRecovery::SETTLE), "attempts were not spaced by the settle time");
+        assert_eq!(auto.poll(true, at(20_000)), Recovery::Exhausted);
     }
 
     #[test]

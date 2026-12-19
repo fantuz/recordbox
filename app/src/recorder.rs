@@ -1798,6 +1798,31 @@ mod tests {
     }
 
     #[test]
+    fn each_recording_starts_with_a_fresh_limiter() {
+        // Review of #258: the recorder's limiter state carried over from one recording to
+        // the next, so a quiet take could start turned down after a loud one.
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        let tone = |amp: f32, frames: usize| -> Vec<f32> {
+            (0..frames).flat_map(|i| { let v = amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin(); [v, v] }).collect()
+        };
+        engine.recording.store(true, SeqCst);
+        engine.tap(&tone(2.0, 4800), 2, rate);
+        engine.recording.store(false, SeqCst);
+        let mut drain = vec![0.0f32; 9600];
+        engine.ring.pop(&mut drain);
+        // One standby callback between the takes, as the output stream keeps tapping.
+        engine.tap(&[0.0f32; 512], 2, rate);
+        // The very next recording, at once: its first block is the mix, untouched.
+        engine.recording.store(true, SeqCst);
+        let quiet = tone(0.5, 256);
+        engine.tap(&quiet, 2, rate);
+        let mut got = vec![0.0f32; 512];
+        assert_eq!(engine.ring.pop(&mut got), 512);
+        assert_eq!(got, quiet, "the new recording started limited");
+    }
+
+    #[test]
     fn a_full_ring_drops_whole_blocks_and_counts_them() {
         let e = Engine::new();
         e.recording.store(true, SeqCst);
