@@ -126,9 +126,13 @@ jobs:
         shell: bash
         run: |
           sh -n dist/rekordbox-db-helper/schedule-macos.sh
-          dist/rekordbox-db-helper/schedule-macos.sh help | grep -q 'install'
-          if dist/rekordbox-db-helper/schedule-macos.sh install --keep-backups 0; then exit 1; fi
-          dist/rekordbox-db-helper/schedule-macos.sh status | grep -q 'not installed'
+          # Read the full output. An early grep exit can give the script SIGPIPE under pipefail.
+          script=dist/rekordbox-db-helper/schedule-macos.sh
+          help_text=$("$script" help)
+          grep -Fq 'install' <<< "$help_text"
+          if "$script" install --keep-backups 0; then exit 1; fi
+          status_text=$("$script" status)
+          grep -Fq 'not installed' <<< "$status_text"
       - name: Install, run, show and remove the Windows scheduled check
         if: runner.os == 'Windows'
         shell: powershell

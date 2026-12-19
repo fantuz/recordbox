@@ -16,7 +16,8 @@ class ScheduleTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.home = Path(temp.name)
+        # Windows may supply an 8.3 temp path while PowerShell expands $PWD.
+        self.home = Path(temp.name).resolve()
         self.kit = self.home / "kit"
         self.kit.mkdir()
         self.calls = self.home / "calls"
