@@ -223,9 +223,8 @@ impl Engine {
         }
         let pre_cap = ((rate as u64 * PREROLL_MS / 1000) as usize * 2).min(a.pre.len());
         if recording && !a.was_recording {
-            // Each recording starts with its own limiter (review of #258). The pre-roll
-            // already went through the previous state; only new audio uses the fresh one.
-            a.limiter = crate::mixer::Limiter::new();
+            // (One limiter runs through standby, pre-roll and take, so the pre-roll joins the
+            // take without a gain step; after a quiet standby it is back at unity.)
             // The first block of a recording: the kept second goes in ahead of it.
             let mut sent = 0u64;
             if preroll && a.pre_len > 0 && pre_cap > 0 {

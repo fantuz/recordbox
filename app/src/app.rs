@@ -3566,19 +3566,25 @@ impl App {
         if step.stop & (1 << SOURCE_MPL) != 0 {
             // Cancel every link, linked or still being prepared, then let the callback
             // release the SILENT gates it held since the fault.
-            crate::mpl::finish_for(self, "Mix Point Link stopped after repeated internal audio errors.");
+            const NOTE: &str = "Mix Point Link stopped after repeated internal audio errors. Start a new link to retry.";
+            // finish_for shows the note when a link was live; otherwise show it here, once.
+            let linked = self.mixx.mpl.any_linked();
+            crate::mpl::finish_for(self, NOTE);
             crate::audio::MPL_CANCELLED_AFTER_FAULT.store(true, Release);
-            self.toast_err("Mix Point Link stopped after repeated internal audio errors. Start a new link to retry.");
+            if !linked {
+                self.toast_err(NOTE);
+            }
         }
         if step.stop != 0 {
             crate::applog::warn(format!("Audio: sources {:#08b} were taken out of the mix after repeated panics and stopped.", step.stop));
         }
         if step.clear != 0 {
+            crate::applog::try_info(format!("Audio: sources {:#08b} were restarted by the DJ and are back in the mix.", step.clear));
+            // The fault bit first: no buffer may see Mix Point Link faulted but uncancelled.
+            crate::audio::SOURCE_FAULTS.fetch_and(!step.clear, Release);
             if step.clear & (1 << SOURCE_MPL) != 0 {
                 crate::audio::MPL_CANCELLED_AFTER_FAULT.store(false, Release);
             }
-            crate::applog::try_info(format!("Audio: sources {:#08b} were restarted by the DJ and are back in the mix.", step.clear));
-            crate::audio::SOURCE_FAULTS.fetch_and(!step.clear, Release);
         }
     }
 

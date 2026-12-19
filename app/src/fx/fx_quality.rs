@@ -32,6 +32,11 @@ use std::time::Instant;
 const RATE: u32 = 48_000;
 const BLOCK: usize = 512;
 
+/// Tail floors kept from before a baseline change lowered them. Interpolated REVERB reads
+/// moved REVERB DOWN's tail from -9.7 to -11.0 dB; its floor stays at the old -12.7 dB instead
+/// of following the new figure down to -14.0 dB.
+const TAIL_FLOORS_DB: [(&str, f32); 1] = [("REVERB_DOWN", -12.72)];
+
 /// How far a measurement may move from the baseline before the guard fails. Wide enough
 /// for platform differences in `sin`/`exp`/`tan` (Linux, macOS, Windows), narrow enough to
 /// catch a new click (+6 dB is twice the step), a cut tail or a level change.
@@ -356,6 +361,13 @@ fn fx_quality_matches_the_committed_baseline() {
     for name in base.kinds.keys() {
         if !now.kinds.contains_key(name) {
             failures.push(format!("{name}: in the baseline but no longer rendered"));
+        }
+    }
+    for (name, floor) in TAIL_FLOORS_DB {
+        if let Some(q) = now.kinds.get(name) {
+            if q.tail_db < floor {
+                failures.push(format!("{name}: tail {:.1} dB < its kept floor {floor:.1} dB (cut short?)", q.tail_db));
+            }
         }
     }
     assert!(failures.is_empty(), "Beat FX quality left the committed baseline (fx/fx_quality_baseline.json):\n{}", failures.join("\n"));

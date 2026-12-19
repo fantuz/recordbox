@@ -75,8 +75,12 @@ What rekordbox parity switches today:
   every rate. On: whole-frame reads at 44.1 and 48 kHz while the delays glide, as rekordbox
   does (other rates interpolate either way).
 
+- SPIRAL, SPIRAL UP and SPIRAL DOWN on the live path. Off: the loop limit is a soft knee,
+  the identity up to 80 % of the limit and then a smooth bend towards it, which spares the
+  repeats most of the clip's harmonics. On: rekordbox's hard clip at the limit.
+
 Prepared behind the same switch but not implemented yet, so both settings currently
-sound alike: oversampled SPIRAL saturation and an all-pass dry path for GATE COMP.
+sound alike: an all-pass dry path for GATE COMP.
 
 The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
 rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and

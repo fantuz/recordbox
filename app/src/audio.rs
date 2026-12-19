@@ -2623,7 +2623,11 @@ fn mpl_pre_render(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>; 
 /// stays closed until the interface has cancelled the link (review of #258).
 fn mpl_silent_mask(guards: &mut [Option<parking_lot::MutexGuard<'_, PlayState>>; 4], panics: &mut u16, last: &mut u8) -> u8 {
     if source_faulted(SOURCE_MPL) {
-        return if MPL_CANCELLED_AFTER_FAULT.load(std::sync::atomic::Ordering::Acquire) { 0 } else { *last };
+        if MPL_CANCELLED_AFTER_FAULT.load(std::sync::atomic::Ordering::Acquire) {
+            // The link is gone: forget its mask, or a later panic would bring it back.
+            *last = 0;
+        }
+        return *last;
     }
     let mut silent = 0;
     let ok = contained(|| silent = mpl_pre_render(guards));

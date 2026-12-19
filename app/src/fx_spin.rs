@@ -144,7 +144,8 @@ pub struct BackSpin {
     pub filt: SlowPlay,
     /// rekordbox parity (#180): read whole frames as rekordbox's BackSpinCore does, without
     /// the fractional reads and fast-speed averaging (anti-aliasing) recordbox adds.
-    pub parity: bool,
+    /// Latched at the press, so a change mid-spin cannot switch the read mode.
+    parity: bool,
 }
 
 /// rekordbox's read: the whole frame at or before `at`.
@@ -188,8 +189,7 @@ impl BackSpin {
     }
 
     /// The press (`onCalledTurnOn`): stop time and two beats (ms), the audio block (frames).
-    pub fn start(&mut self, rate: f32, stop_ms: f32, two_beats_ms: f32, block: usize) {
-        let parity = self.parity;
+    pub fn start(&mut self, rate: f32, stop_ms: f32, two_beats_ms: f32, block: usize, parity: bool) {
         *self = BackSpin::new(rate);
         self.parity = parity;
         let (stop, two) = (stop_ms.clamp(10.0, 100000.0), two_beats_ms.clamp(10.0, 4000.0));
@@ -421,8 +421,7 @@ mod tests {
         // Both settings through the effect: same stop, different reads.
         let render = |parity: bool| {
             let mut spin = BackSpin::new(48_000.0);
-            spin.parity = parity;
-            spin.start(48_000.0, 500.0, 1000.0, 512);
+            spin.start(48_000.0, 500.0, 1000.0, 512, parity);
             let mut out = Vec::new();
             for _ in 0..40 {
                 spin.begin_call();
@@ -455,7 +454,7 @@ mod tests {
         // Stop time 2 s, two beats 1 s at 48 kHz: up 160 ms to 8, down 1.84 s to 0.28235, then
         // the stop piece ends with the call it started in.
         let mut s = BackSpin::new(48000.0);
-        s.start(48000.0, 2000.0, 1000.0, 512);
+        s.start(48000.0, 2000.0, 1000.0, 512, false);
         let mut v = Vec::new();
         for _ in 0..400 {
             s.begin_call();
@@ -504,7 +503,7 @@ mod tests {
         // Two beats of 100 ms, block 512: the read goes back at most 4800 - 512 frames, then
         // the gate shuts and it starts again at the press.
         let mut s = BackSpin::new(48000.0);
-        s.start(48000.0, 60000.0, 100.0, 512);
+        s.start(48000.0, 60000.0, 100.0, 512, false);
         let mut far = 0.0f64;
         let mut back_to_start = false;
         for _ in 0..40 {

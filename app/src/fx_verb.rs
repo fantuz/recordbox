@@ -21,7 +21,8 @@
 //! - `reset` (0x102a1ca18, on make-selected and REVERB's first turn-on after it): the filters
 //!   cleared, the combs and all-passes on stand-by for 128.625 ms (`setStandByTime`; the combs
 //!   give nothing, the all-passes read nothing), the percent jumps to its value.
-//! - The line reads interpolate (lerp) except at 44.1 / 48 kHz (`getStaticParameter`).
+//! - The line reads interpolate (lerp) except at 44.1 / 48 kHz (`getStaticParameter`). On the
+//!   live path recordbox interpolates at every rate unless rekordbox parity is on (#180).
 
 use crate::fx::{reverb_in_gain, reverb_rt60_ms, reverb_size, REVERB_AP_MS, REVERB_COMB_MS};
 

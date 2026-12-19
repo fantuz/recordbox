@@ -259,10 +259,13 @@ fn mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state() 
     assert!(eq.run(0, 0.4).is_finite());
 }
 
-/// The master peak limiter, as rekordbox's `Limitter`: stereo-linked, sample by sample, no
-/// look-ahead. An immediate sample-peak ceiling protects each overloaded frame; the slower gain
-/// envelope falls with a 3 ms time constant while the output is over full scale, holds
-/// for 50 ms, and recovers with a 600 ms time constant once the output is 3 dB under.
+/// The peak limiter of the master, the headphones and the recorder, after rekordbox's
+/// `Limitter`: stereo-linked, sample by sample, no look-ahead. An immediate sample-peak
+/// ceiling protects each overloaded frame; the slower gain envelope falls with a 3 ms time
+/// constant while the output is over full scale, holds for 50 ms after the input was last
+/// over, then recovers with a 600 ms time constant to unity, where the audio is untouched.
+/// (rekordbox's hold restarts while the output stays within 3 dB of full scale, which kept
+/// a loud passage after an over turned down indefinitely.) A non-finite sample is silence.
 pub struct Limiter {
     gain: f32,
     hold: u32,

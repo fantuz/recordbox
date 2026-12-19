@@ -3860,7 +3860,7 @@ impl Channel {
                     self.release.brake.start(r);
                 }
                 if kind == 2 {
-                    self.release.spin.start(r, seconds * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames);
+                    self.release.spin.start(r, seconds * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames, p.live_sound.rekordbox_parity);
                 }
             }
             // ECHO repeats a region anchored at the press. Changing its period
@@ -3876,7 +3876,6 @@ impl Channel {
             let secs = self.release.seconds;
             let total = secs * r;
             if self.release.kind == 2 {
-                self.release.spin.parity = p.live_sound.rekordbox_parity;
                 self.release.spin.begin_call();
             }
             // VINYL BRAKE: the buffer's speeds (rekordbox works them out a call at a time).
