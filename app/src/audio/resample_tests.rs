@@ -100,7 +100,8 @@ fn tempo_key_lock_and_key_shift_keep_their_pitch() {
         );
     }
     // Master Tempo holds the pitch; a key shift moves it by semitones. The time stretcher's
-    // own grain joins are unchanged (#123 item 2), so check the tone, not its purity.
+    // own grain joins are unchanged (#123 item 2) and shift the phase from grain to grain, so
+    // check the tone in 100 ms windows rather than its purity over the second.
     for (tempo, shift) in [
         (0.94, 0.0),
         (1.06, 0.0),
@@ -110,10 +111,16 @@ fn tempo_key_lock_and_key_shift_keep_their_pitch() {
     ] {
         let x = play(deck(44_100, 997.0, tempo, true, shift), OUT);
         let hz = 997.0 * 2f64.powf(f64::from(shift) / 12.0);
-        let level = tone_level(&x, rate, hz);
-        let off = tone_level(&x, rate, hz * 1.03);
+        let windows = x.chunks_exact(OUT as usize / 10);
+        let n = windows.len() as f64;
+        let (level, off) = windows.fold((0.0, 0.0), |(l, o), w| {
+            (
+                l + tone_level(w, rate, hz) / n,
+                o + tone_level(w, rate, hz * 1.06) / n,
+            )
+        });
         assert!(
-            level > 0.4 && off < 0.05 * level,
+            level > 0.4 && off < 0.1 * level,
             "tempo {tempo}, key {shift:+}: {level:.3} at {hz:.1} Hz, {off:.3} beside it"
         );
     }

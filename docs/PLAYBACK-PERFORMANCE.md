@@ -42,6 +42,37 @@ In a Linux dev build, a replay of four 1,440-pixel deck waveforms measured the C
 A two-deck callback replay also compared an FX rack switched off after use with an unopened rack. At 48 kHz the processed audio was bit-identical and the bypassed rack skipped the FX processor across all 728 warm-up and timed callbacks at 128 and 512 frames. Physical MIDI and audio-interface latency depend on the controller, driver and buffer size.
 
 
+## Deck resampling and recordings
+
+The decks read decoded audio at fractional positions whenever the file's rate differs from
+the device's or the tempo, key or a bend moves it. `sinc::read` interpolates with a
+Kaiser-windowed sinc (32 zero crossings each side, about 100 dB of stopband) whose cutoff
+follows the read rate: the file's Nyquist frequency when the deck reads at most one source
+frame per output frame, the output's when it reads faster ([#123](https://github.com/fantuz/recordbox/issues/123)).
+The kernel's transition band is the top tenth below the lower Nyquist frequency, so images
+and aliases are at least 90 dB down unless they land there (above 19.8 kHz for a 44.1 kHz
+file, above 21.6 kHz on a 48 kHz output). Whole frames read at the file's own rate are the
+samples themselves. The audio is in memory, so the kernel adds no latency; the time
+stretcher and the sampler read through it too. Stem parts keep 4-point cubic reads.
+
+| Measured (#123, the sound report's measures) | 4-point cubic | Band-limited |
+|---|---|---|
+| 44.1 kHz file on 48 kHz: 16 kHz gain / its image | -2.07 dB / -13.8 dB | 0.00 dB / -108 dB |
+| 96 kHz file on 48 kHz: 30 kHz folded to 18 kHz | -0.0 dB | -113 dB |
+| 997 Hz THD+N, 44.1 kHz file on 48 kHz | -89.6 dB | below -100 dB |
+| Time per stereo read (shared 2-core VM, release) | 16 ns | 90 ns at up to 1 source frame per output frame, 136 ns at 2, 195 ns at 3 |
+
+On that machine four decks reading at up to one source frame per output frame cost about
+1.5 % of one core more than before at 48 kHz, and about 6 % at 192 kHz. The tables (about 6 MB) are built in about 20 ms before an output stream starts.
+
+Recordings are converted to 16 bits by rounding to nearest with TPDF dither of ±1 LSB
+(`recorder::Pcm16`): no offset (JUCE's conversion, which rekordbox uses, sat half an LSB
+low), a noise floor of -96.3 dBFS, and tones below one LSB kept (a -100 dBFS tone came out
+5.8 dB louder as a square wave). Samples already on the 16-bit grid, such as digital silence,
+are written unchanged. The recorder's resampler passes 20 kHz flat and stops at the file's
+Nyquist frequency, so from a 48 kHz device a 23 kHz tone no longer folds to 21.1 kHz
+(-32.5 dB before, below -110 dB now).
+
 ## Auditioning Rekordbox MP3 timing
 
 A cue stores a time into a track. MP3 encoders can put a short lead-in before

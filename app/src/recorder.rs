@@ -610,6 +610,12 @@ pub struct Pcm16 {
     seed: u32,
 }
 
+impl Default for Pcm16 {
+    fn default() -> Pcm16 {
+        Pcm16::new()
+    }
+}
+
 impl Pcm16 {
     pub fn new() -> Pcm16 {
         Pcm16 { seed: 0x9e37_79b9 }
