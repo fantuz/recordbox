@@ -2033,6 +2033,7 @@ pub struct App {
     audio_probes: audio_output_probe::OutputProbes<cpal::Device>,
     audio_recovery_generation: u64,
     audio_panics_seen: u64,
+    source_panics_seen: u64,
     /// Folder scan for Relocate Missing Files: file names (folded) to paths.
     pub relocate_rx: Option<RelocationSearch>,
     /// Explicit key-only jobs own a snapshot until their result is consumed.
@@ -2345,6 +2346,7 @@ impl App {
             audio_probes: Default::default(),
             audio_recovery_generation: 0,
             audio_panics_seen: crate::audio::AUDIO_PANICS.load(std::sync::atomic::Ordering::Relaxed),
+            source_panics_seen: crate::audio::SOURCE_PANICS.load(std::sync::atomic::Ordering::Relaxed),
             dialogs: Dialogs::default(),
             toasts: vec![],
             drag: None,
@@ -3489,6 +3491,38 @@ impl App {
         if worker.is_ok() { self.deck.vocal_rx = Some(rx); }
     }
 
+    /// A deck, the sampler or MIX POINT LINK panicked inside the output callback (#128).
+    /// Each panic cost only that source's buffer; one that kept panicking was taken out of
+    /// the mix. Stop it here, tell the DJ, and let the next start try again.
+    fn poll_source_faults(&mut self) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let contained = crate::audio::SOURCE_PANICS.load(Relaxed);
+        if contained != self.source_panics_seen {
+            crate::applog::try_info(format!(
+                "Audio: {} panic(s) contained in a deck, the sampler or Mix Point Link; the rest of the mix kept playing.",
+                contained.wrapping_sub(self.source_panics_seen),
+            ));
+            self.source_panics_seen = contained;
+        }
+        let faults = crate::audio::SOURCE_FAULTS.load(Acquire);
+        if faults == 0 { return; }
+        for deck in 0..4u8 {
+            if faults & (1 << deck) != 0 {
+                self.player.stop_deck_after_fault(usize::from(deck));
+                self.toast_err(format!("Deck {} stopped after repeated internal audio errors. Press play or load the track again to retry.", deck + 1));
+            }
+        }
+        if faults & (1 << crate::audio::SOURCE_SAMPLER) != 0 {
+            if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
+            self.toast_err("The sampler stopped after repeated internal audio errors.");
+        }
+        if faults & (1 << crate::audio::SOURCE_MPL) != 0 && self.mixx.mpl.any_linked() {
+            crate::mpl::finish_for(self, "Mix Point Link stopped after repeated internal audio errors.");
+        }
+        crate::applog::warn(format!("Audio: sources {faults:#08b} were taken out of the mix after repeated panics and stopped."));
+        crate::audio::SOURCE_FAULTS.fetch_and(!faults, Release);
+    }
+
     /// On real loss pause the whole set and reconnect only to the configured route.
     /// Format invalidations also reopen that route, preserving transport if available.
     pub fn poll_audio_device(&mut self) {
@@ -3497,11 +3531,12 @@ impl App {
         let panics = crate::audio::AUDIO_PANICS.load(Relaxed);
         if panics != self.audio_panics_seen {
             if self.audio_panics_seen == 0 {
-                self.toast_err("Audio briefly stopped after an internal error. FX are bypassed. You can rebuild the rack in Preferences → Controller → Effect; if it happens again, save your work and restart.");
+                self.toast_err("Audio briefly stopped after an internal error. FX are bypassed and come back on their own; if it happens again, save your work and restart.");
                 crate::applog::warn("Output callback panicked; the failed buffer was silenced and FX bypassed.");
             }
             self.audio_panics_seen = panics;
         }
+        self.poll_source_faults();
         use audio_output_probe::Outcome;
         let now = Instant::now();
         self.player.report_output_diagnostics(now);

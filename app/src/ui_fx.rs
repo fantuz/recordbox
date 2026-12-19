@@ -311,6 +311,10 @@ pub struct FxExtra {
     independent_delay: crate::live_delay::Controls,
     limited_fx_capacity: Option<fx::CapacityReduction>,
     panic_reset: Option<crate::fx_health::PanicEpoch>,
+    /// Rebuilds the rack on its own after an FX fault, a bounded number of times (#128).
+    auto_recovery: crate::fx_health::AutoRecovery,
+    /// The pending `panic_reset` came from automatic recovery, not the Reset button.
+    auto_rebuild: bool,
     rack_sync: RackSyncCache,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
@@ -329,7 +333,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, auto_recovery: Default::default(), auto_rebuild: false, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -530,6 +534,38 @@ fn fx_bus_names(mask: u8) -> String {
         .filter_map(|(bus, name)| (mask & (1 << bus) != 0).then_some(name))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Bring faulted effects back without the DJ opening Preferences (#128, #227). A panic is
+/// answered with a freshly prepared rack (the `panic_reset` path in `sync`); a quarantined
+/// bus by dropping the rack so the next sync prepares a fresh one. Either way no stale
+/// effect state returns, and `AutoRecovery` stops after repeated faults.
+fn recover_faulted_fx(app: &mut App) {
+    use crate::fx_health::Recovery;
+    let panic = crate::audio::FX_BYPASSED.pending();
+    let quarantined = crate::fx_health::RACK_HEALTH.quarantined();
+    let now = std::time::Instant::now();
+    match app.px.fxx.auto_recovery.poll(panic.is_some() || quarantined != 0, now) {
+        Recovery::Rebuild => {
+            if let Some(epoch) = panic {
+                if app.px.fxx.panic_reset.is_none() {
+                    app.px.fxx.panic_reset = Some(epoch);
+                    app.px.fxx.auto_rebuild = true;
+                }
+            } else if reset_faulted_rack() {
+                app.px.fxx.auto_recovery.rebuilt(now);
+                app.px.fxx.rack_sync.applied(None);
+                app.px.fxx.limited_fx_capacity = None;
+                crate::applog::try_info(format!("FX reset automatically after a fault on {}", fx_bus_names(quarantined)));
+                app.toast("FX are back. Their tails were cleared after the fault.");
+            }
+        }
+        Recovery::GaveUp => {
+            crate::applog::try_info("FX stay bypassed after repeated faults; automatic recovery stopped".to_string());
+            app.toast_err("FX stay bypassed after repeated internal errors. Reset them in Preferences → Controller → Effect, or restart Recordbox.");
+        }
+        Recovery::Idle | Recovery::Wait | Recovery::Exhausted => {}
+    }
 }
 
 /// Discard possibly damaged live FX state; the next settings sync builds a fresh rack.
@@ -752,9 +788,10 @@ pub fn sync(app: &mut App) {
     if faults != 0 {
         app.px.fxx.rack_sync.applied(None);
         let buses = fx_bus_names(faults);
-        crate::applog::try_info(format!("Bypassed FX after invalid output on {buses}"));
-        app.toast_err(format!("FX bypassed on {buses}. Reset FX via Preferences → Controller → Effect."));
+        crate::applog::try_info(format!("Bypassed FX after an effect fault on {buses}"));
+        app.toast_err(format!("FX bypassed on {buses} after an internal error. They come back on their own in a moment."));
     }
+    recover_faulted_fx(app);
     if !app.px.fxx.loaded {
         app.px.fxx.loaded = true;
         let s = app.prefs.fx.clone();
@@ -898,10 +935,14 @@ pub fn sync(app: &mut App) {
     let prepare_master_release = panel && master_release || release.is_some();
     if let Some(epoch) = panic_reset {
         app.px.fxx.rack_sync.applied(None);
+        let automatic = std::mem::take(&mut app.px.fxx.auto_rebuild);
         if !rebuild_panicked_rack(app, epoch, fx::prepare_recovery_at(
             settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate,
         )) {
             return;
+        }
+        if automatic {
+            app.px.fxx.auto_recovery.rebuilt(std::time::Instant::now());
         }
     }
     let settings = std::array::from_fn(|i| {

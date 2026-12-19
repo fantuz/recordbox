@@ -1604,7 +1604,18 @@ impl Device {
         let device = self.clone();
         let thread = std::thread::Builder::new().name(format!("midi-out {}", self.name)).spawn(move || {
             crate::live_env::raise_control_priority();
-            device.run_output(move |packet| conn.send(packet)); // Drops the old handle before releasing the lease.
+            let mut send = move |packet: &[u8; 3]| conn.send(packet);
+            // A panic while sending feedback must not end this controller's lights for the
+            // rest of the session (#128). The output lock is released by the unwind; restart
+            // the loop a bounded number of times.
+            let mut restarts = 0;
+            while crate::applog::catch_controller_panic(|| device.run_output(&mut send)) {
+                CONTROLLER_PANICS.fetch_add(1, Relaxed);
+                restarts += 1;
+                if restarts >= 8 || !device.alive.load(Relaxed) { break; }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            drop(send); // Drops the old handle before releasing the lease.
             drop(lease);
             device.output_closed();
         });
@@ -3278,8 +3289,11 @@ fn start(app: &mut App, midi_ready: bool) {
         std::thread::sleep(Duration::from_millis(50));
         let Some(h) = w.upgrade() else { return };
         let now = h.born.elapsed().as_millis() as u64;
-        if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) > 150 {
-            h.engine_outputs();
+        if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) > 150
+            // The lights keep their thread after a panic in one refresh (#128).
+            && crate::applog::catch_controller_panic(|| h.engine_outputs())
+        {
+            CONTROLLER_PANICS.fetch_add(1, Relaxed);
         }
     });
     app.midi.hub = Some(hub);

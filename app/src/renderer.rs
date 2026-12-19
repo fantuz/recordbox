@@ -67,6 +67,10 @@ impl Start {
     }
 }
 
+/// The window's graphics device reported an error or was lost this session (#130). The
+/// session keeps running; the next start falls back as after a failed window.
+pub(crate) static WINDOW_RENDER_FAULT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether this build can draw with Direct3D 12.
 pub const fn direct3d12_available() -> bool {
     cfg!(windows)

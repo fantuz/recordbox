@@ -552,6 +552,12 @@ pub(crate) fn catch_controller_panic(work: impl FnOnce()) -> bool {
     failed
 }
 
+/// Run one interface frame and keep a panic inside it (#130). The hook still logs the
+/// message and backtrace: the interface thread is not real time.
+pub(crate) fn catch_ui_panic(work: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err()
+}
+
 fn in_controller_handler() -> bool {
     CONTROLLER_PANIC.try_with(std::cell::Cell::get).unwrap_or(false)
 }
