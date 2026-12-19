@@ -27,6 +27,7 @@ apply.
 | Windows x86_64 CUDA 12 ZIP | As Windows x86_64, plus CUDA Toolkit 12.9 | Supported; ASIO from 0.10.0 (SDK GPLv3 option) |
 | Windows ARM64 portable ZIP | Rust MSVC for `aarch64-pc-windows-msvc`, ARM64 Visual Studio tools, OpenSSL runtime | Supported from 0.9.21, CPU STEMS |
 | Linux x86_64 TAR.GZ (Vulkan from 0.10.0) and CUDA 12 TAR.GZ | Rust, C compiler, `pkg-config`, ALSA/OpenSSL development packages, `readelf`, `ldd`; CUDA Toolkit 12.9 for the CUDA archive | Supported |
+| Windows x86_64 Setup, macOS arm64/x86_64 DMG | NSIS (`makensis`), `hdiutil` and `codesign`; built from the smoke-tested archive above | Release assets from 0.11.5. [Installers](INSTALLERS.md) |
 
 The root `rust-toolchain.toml` pins Rust **1.100.0**, rustfmt and Clippy, matching
 CI. The project has no independently validated minimum Rust version. Build each
@@ -177,7 +178,11 @@ recordbox source at that commit. CI starts the extracted Windows x64 ZIP on
 Windows Server 2022 (build 20348, before Windows 11 24H2) and checks
 `--stems-status`, `--stems-device`, CPU selection and `--package-check`; it
 starts the extracted CUDA ZIP without an NVIDIA driver and checks that it
-chooses the CPU and recommends the Windows x64 ZIP. The Linux job runs the
+chooses the CPU and recommends the Windows x64 ZIP. For a fresh ASIO build, MSVC and bindgen both need
+the SDK root on their include paths in addition to its subdirectories.
+`packaging/set_asio_env.ps1` sets these paths in CI. The Windows x64 job
+cleans only `asio-sys` after cache restore so an old library or generated
+bindings cannot hide an SDK layout change. The Linux job runs the
 Vulkan projection tests on Mesa's software driver against the main archive's
 test harness. Release verification checks the Windows ML runtime files, the
 GPL text, the Vulkan shader, the CUDA kernels and imports (and on Windows the
@@ -221,7 +226,15 @@ to the published release** on `main`.
 
 `packaging/prepare_release.py` validates the notes, complete archive/checksum set,
 and each archive's manifest, source revision, runtime/file hashes and target,
-together with the native smoke evidence.
+together with the native smoke evidence. From 0.11.5 it also requires the
+Windows x64 Setup and both macOS disk images. It binds each one to its verified
+archive through the `installer.json` evidence in that target's smoke artifact.
+The evidence covers the installer and archive digests, the source commit and
+version and every native install, upgrade, downgrade and uninstall or mount and
+seal check. For the Macs, it also requires a digest of the mounted app that must
+equal the ZIP's. The installers travel in the same `recordbox-*` and `smoke-*`
+artifacts as the archives, so a tag build that reuses a `main` build selects the
+same set. [Installers](INSTALLERS.md)
 Its required `--repository owner/repo` argument sets the download destinations;
 CI passes `--repository "$GITHUB_REPOSITORY"`. The checked-in
 `docs/releases/<version>.md` contains a short introduction, then an empty

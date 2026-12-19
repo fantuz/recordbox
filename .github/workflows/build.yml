@@ -98,7 +98,8 @@ jobs:
           toolchain: 1.100.0
           components: rustfmt, clippy
       - name: Native dependencies
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config
+        # NSIS lets the tooling tests compile the generated Windows Setup script on every run.
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev pkg-config nsis
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: app -> target
@@ -377,7 +378,7 @@ jobs:
             'runtime-notices/*-ASIO-SDK-source.zip (its licence: runtime-notices/*-ASIO-SDK-LICENSE.txt).'
             'ASIO is a trademark of Steinberg Media Technologies GmbH.'
           ) | Set-Content -Encoding utf8 (Join-Path $root 'ASIO-README.txt')
-          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          ./packaging/set_asio_env.ps1 -SdkRoot $header.Directory.Parent.FullName
           "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -391,6 +392,9 @@ jobs:
           shared-key: package-${{ github.run_attempt == '2' && matrix.retry_os || matrix.os }}-${{ matrix.arch }}-1.100.0
           env-vars: ${{ runner.os == 'Windows' && 'VCPKG_COMMIT OPENSSL_ CPAL_' || '' }}
           cache-on-failure: true
+      - name: Check the current ASIO SDK without reusing old C++ objects or bindings
+        if: runner.os == 'Windows'
+        run: cargo clean --locked --release --manifest-path app/Cargo.toml --package asio-sys
       - name: Compile the release application and its native test executable
         run: python packaging/native_checks.py build
       - name: Fetch the public mixed USB export for OneLibrary verification
@@ -663,13 +667,13 @@ jobs:
           python packaging/check_prolink_consume.py "$companion/prolink"
           cmp "$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
-          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            mkdir -p installer-previews
-            image="Recordbox-$(cat VERSION)-macos-${{ matrix.arch }}.dmg"
-            python packaging/build_macos_dmg.py --app "$unpacked/Recordbox.app" \
-              --output "installer-previews/$image"
-            (cd installer-previews && shasum -a 256 "$image" > "$image.sha256")
-          fi
+          # The drag-to-Applications disk image of this exact sealed app. Mounted read-only, its app
+          # must pass codesign and equal this ZIP; installer.json records that for the release.
+          mkdir -p installers
+          image="Recordbox-$(cat VERSION)-macos-${{ matrix.arch }}.dmg"
+          python packaging/build_macos_dmg.py --app "$unpacked/Recordbox.app" --archive "${archives[0]}" \
+            --output "installers/$image" --evidence installers/installer.json
+          (cd installers && shasum -a 256 "$image" > "$image.sha256")
       - name: Smoke-test the extracted Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -772,21 +776,29 @@ jobs:
           test -x "$extracted/usr/bin/recordbox"
           PREPDECK_DATA="$extracted/synthetic-profile" \
             "$extracted/usr/lib/recordbox/recordbox" --package-check | grep -F 'Download: Recordbox'
-      - name: Build and smoke-test Windows Setup preview from the smoke-tested ZIP
-        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
+      - name: Build the Windows Setup from the smoke-tested ZIP and test install, upgrade, downgrade and uninstall
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           $archive = "dist/Recordbox-$version-windows-x86_64.zip"
           $digest = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
-          New-Item -ItemType Directory -Force installer-previews | Out-Null
-          python packaging/windows_installer/build.py --archive $archive --smoke-dir smoke --source-commit $env:GITHUB_SHA --version $version --archive-sha256 $digest --output installer-previews
+          New-Item -ItemType Directory -Force installers | Out-Null
+          python packaging/windows_installer/build.py --archive $archive --smoke-dir smoke --source-commit $env:GITHUB_SHA --version $version --archive-sha256 $digest --output installers
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setup = "installer-previews/Recordbox-$version-windows-x86_64-setup.exe"
-          & powershell.exe -NoProfile -File packaging/windows_installer/smoke.ps1 -Setup $setup -Version $version -PortableArchive $archive
+          # The upgrade check's earlier installation: the same payload registered as the previous
+          # version, plus one file this version does not ship. Never uploaded.
+          $upgrade = Join-Path $env:RUNNER_TEMP 'recordbox-upgrade-test'
+          $previousSetup = python packaging/windows_installer/build.py --upgrade-test --archive $archive --smoke-dir smoke --source-commit $env:GITHUB_SHA --version $version --archive-sha256 $digest --output $upgrade | Select-Object -Last 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Upload verified installer previews separately from release archives
-        if: "!startsWith(github.ref, 'refs/tags/')"
+          if ((Split-Path -Leaf $previousSetup) -notmatch '^Recordbox-(\d+\.\d+\.\d+)-upgrade-test-setup\.exe$') { throw "Unexpected upgrade-check Setup: $previousSetup" }
+          $previousVersion = $Matches[1]
+          $setup = "installers/Recordbox-$version-windows-x86_64-setup.exe"
+          $evidence = Join-Path (Get-Location) 'installers/installer.json'
+          & powershell.exe -NoProfile -File packaging/windows_installer/smoke.ps1 -Setup $setup -Version $version -PortableArchive $archive -PreviousSetup $previousSetup -PreviousVersion $previousVersion -Evidence $evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload installer previews separately from release archives
+        if: ${{ !cancelled() && hashFiles('installer-previews/*') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-preview-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
@@ -988,6 +1000,23 @@ jobs:
           else
             echo "Release $(cat VERSION) predates the standalone helper ZIP; it stays in extras/ only."
           fi
+      - name: Add the Windows Setup or macOS disk image to the release files
+        # After every check that expects one archive in dist. The installer travels with this
+        # target's archives and its native evidence with this target's smoke report.
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          if python packaging/installers.py --released "$(cat VERSION)"; then
+            shopt -s nullglob
+            installer=(installers/*-setup.exe installers/*.dmg)
+            test "${#installer[@]}" -eq 1
+            cp "${installer[0]}" "${installer[0]}.sha256" dist/
+            cp installers/installer.json smoke/installer.json
+          else
+            echo "Release $(cat VERSION) predates the installer release assets; they stay CI previews."
+            mkdir -p installer-previews
+            cp installers/* installer-previews/
+          fi
       - name: Upload archives and checksums
         if: ${{ !cancelled() && hashFiles('dist/*.sha256') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -996,6 +1025,8 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.exe
+            dist/*.dmg
             dist/*.sha256
           if-no-files-found: error
           overwrite: true
@@ -1167,7 +1198,7 @@ jobs:
             Write-Host "$url is not the expected GPLv3 text ($hash)"
           }
           if (-not $found) { throw 'Could not fetch the GPLv3 text with its published checksum' }
-          "CPAL_ASIO_DIR=$($header.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          ./packaging/set_asio_env.ps1 -SdkRoot $header.Directory.Parent.FullName
           "RECORDBOX_ASIO=$root" >> $env:GITHUB_ENV
           # asio-sys generates its bindings with bindgen, which needs libclang.
           $clang = @("$env:ProgramFiles/LLVM/bin", "$env:RECORDBOX_VS/VC/Tools/Llvm/x64/bin") | Where-Object { Test-Path (Join-Path $_ 'libclang.dll') } | Select-Object -First 1
