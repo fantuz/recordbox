@@ -205,7 +205,7 @@ mod screensaver {
             let (tx, rx) = crossbeam_channel::unbounded();
             std::thread::Builder::new()
                 .name("screensaver-inhibit".into())
-                .spawn(move || super::serve_inhibit(&mut SessionBus, &rx, |message| crate::applog::try_info(message)))
+                .spawn(move || super::serve_inhibit(&mut SessionBus, &rx, crate::applog::try_info))
                 .ok()
                 .map(|_| tx)
         });

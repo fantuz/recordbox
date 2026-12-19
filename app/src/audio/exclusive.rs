@@ -118,17 +118,6 @@ pub(crate) struct Negotiated {
     pub(crate) latency: Duration,
 }
 
-impl Negotiated {
-    pub(crate) fn describe(&self) -> String {
-        let rate = self.rate.max(1);
-        format!(
-            "WASAPI exclusive · {} Hz · {} ch · {:?} ({}-bit) · period {} frames ({:.2} ms) · output latency {:.2} ms",
-            self.rate, self.channels, self.layout.sample, self.layout.valid_bits, self.period_frames,
-            1000.0 * f64::from(self.period_frames) / f64::from(rate), self.latency.as_secs_f64() * 1000.0,
-        )
-    }
-}
-
 /// An output endpoint that can be opened exclusively. Probing runs on the caller's thread;
 /// [`Endpoint::open`] runs on the render thread, which then owns the session.
 pub(crate) trait Endpoint: Send + Sync + 'static {
@@ -440,10 +429,6 @@ impl ExclusiveStream {
             negotiated,
             born,
         })
-    }
-
-    pub(crate) fn negotiated(&self) -> Negotiated {
-        self.negotiated
     }
 
     fn wake(&self) {
@@ -1008,7 +993,7 @@ mod tests {
                 &mut fill,
             )
         });
-        assert_eq!(result.unwrap(), true);
+        assert!(result.unwrap());
         assert_eq!(heap_calls, 0);
     }
 }
