@@ -95,6 +95,27 @@ pub(crate) fn alsa_pcm_type(name: &str) -> Option<u32> {
     }
 }
 
+/// ALSA PCM opens made to read a type, so tests can see each output inspected once.
+static PCM_PROBES: AtomicU64 = AtomicU64::new(0);
+
+/// The PCM type of an output, inspected once per name for the session. The lock also keeps
+/// Recordbox's own probes from overlapping, as some ALSA plugins are not reentrant. CPAL's
+/// opens take CPAL's private lock, which Recordbox cannot share; the one-time probe runs just
+/// before the stream is built, on the thread that builds it.
+fn cached_pcm_type(name: &str) -> Option<u32> {
+    static TYPES: std::sync::LazyLock<
+        parking_lot::Mutex<std::collections::HashMap<String, Option<u32>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut types = TYPES.lock();
+    if let Some(&kind) = types.get(name) {
+        return kind;
+    }
+    PCM_PROBES.fetch_add(1, Ordering::AcqRel);
+    let kind = alsa_pcm_type(name);
+    types.insert(name.to_owned(), kind);
+    kind
+}
+
 /// Whether the output's callback may ask for realtime, or why not.
 pub(crate) fn device_eligible(device: &cpal::Device) -> Result<(), String> {
     use cpal::traits::DeviceTrait;
@@ -106,7 +127,7 @@ pub(crate) fn device_eligible(device: &cpal::Device) -> Result<(), String> {
     if id.host() != cpal::HostId::Alsa {
         return Err(format!("{} output", id.host().name()));
     }
-    match alsa_pcm_type(id.id()) {
+    match cached_pcm_type(id.id()) {
         Some(kind) if eligible_pcm_type(kind) => Ok(()),
         Some(kind) => Err(format!(
             "ALSA output '{}' is a plugin (PCM type {kind}), not hardware",
@@ -205,6 +226,8 @@ pub(crate) struct AudioRealtime {
     enabled: bool,
     priority: i32,
     generation: u64,
+    /// The callback thread, once it has asked (0 before).
+    tid: i32,
 }
 
 impl AudioRealtime {
@@ -214,6 +237,8 @@ impl AudioRealtime {
         match device_eligible(device) {
             Ok(()) => Some(Self::for_stream()),
             Err(why) => {
+                // No realtime thread for SIGXCPU to demote from now on.
+                RT_TID.store(0, Ordering::Release);
                 log_once(format!(
                     "Audio thread realtime priority not requested: {why}."
                 ));
@@ -240,6 +265,7 @@ impl AudioRealtime {
             enabled,
             priority: fifo_priority(rtprio_limit()),
             generation,
+            tid: 0,
         }
     }
 
@@ -255,16 +281,19 @@ impl AudioRealtime {
         if self.generation != UNTRACKED {
             PROMOTIONS.fetch_add(1, Ordering::Relaxed);
         }
-        REQUEST.store(
-            request_fifo(self.enabled, self.priority).encode(),
-            Ordering::Release,
-        );
+        let (request, tid) = request_fifo(self.enabled, self.priority);
+        self.tid = tid;
+        REQUEST.store(request.encode(), Ordering::Release);
     }
 }
 
 impl Drop for AudioRealtime {
     /// The stream is gone: its helper stops waiting, unless a newer stream took over.
     fn drop(&mut self) {
+        // Its thread is gone: a later SIGXCPU must not reach a dead or reused thread id.
+        if self.tid != 0 {
+            let _ = RT_TID.compare_exchange(self.tid, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
         let _ = GENERATION.compare_exchange(
             self.generation,
             self.generation + 1,
@@ -274,10 +303,12 @@ impl Drop for AudioRealtime {
     }
 }
 
-/// Asks for SCHED_FIFO for the calling thread. Its children do not inherit it.
-fn request_fifo(enabled: bool, priority: i32) -> Request {
+/// Asks for SCHED_FIFO for the calling thread (its children do not inherit it), and returns
+/// the outcome with the thread's id. The thread is registered for the SIGXCPU handler only
+/// where a realtime CPU-time limit can send one.
+fn request_fifo(enabled: bool, priority: i32) -> (Request, i32) {
     if !enabled {
-        return Request::Disabled;
+        return (Request::Disabled, 0);
     }
     let param = libc::sched_param {
         sched_priority: priority,
@@ -289,12 +320,28 @@ fn request_fifo(enabled: bool, priority: i32) -> Request {
     // SAFETY: gettid has no preconditions.
     let tid = unsafe { libc::gettid() };
     if granted {
-        RT_TID.store(tid, Ordering::Release);
-        return Request::Granted { priority };
+        if rttime_limited() {
+            RT_TID.store(tid, Ordering::Release);
+        }
+        return (Request::Granted { priority }, tid);
     }
-    Request::Refused {
+    let refused = Request::Refused {
         tid: u32::try_from(tid).unwrap_or(0),
         priority,
+    };
+    (refused, tid)
+}
+
+/// Whether RLIMIT_RTTIME can send SIGXCPU to this process (a finite soft limit).
+fn rttime_limited() -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes only into `limit`.
+    unsafe {
+        libc::getrlimit(libc::RLIMIT_RTTIME, &mut limit) == 0
+            && limit.rlim_cur != libc::RLIM_INFINITY
     }
 }
 
@@ -335,7 +382,10 @@ fn follow_up(generation: u64) {
     };
     if let Some(message) = settle(request, |tid, priority| {
         let granted = rtkit::make_realtime(tid, priority)?;
-        RT_TID.store(tid as i32, Ordering::Release);
+        // rtkit set RLIMIT_RTTIME: register the thread, unless its stream already ended.
+        if GENERATION.load(Ordering::Acquire) == generation {
+            RT_TID.store(tid as i32, Ordering::Release);
+        }
         Ok(granted)
     }) {
         log_once(message);
@@ -348,32 +398,49 @@ pub(crate) fn take_demotion() -> bool {
     DEMOTED.swap(false, Ordering::AcqRel)
 }
 
-/// Async-signal-safe: atomics and one raw system call. The kernel sends SIGXCPU to the process
-/// when its realtime thread has run for the soft RLIMIT_RTTIME without blocking; this puts the
-/// audio thread back to SCHED_OTHER before the hard limit, where the kernel would kill the
-/// whole process.
+/// Async-signal-safe: atomics, errno and raw system calls. The kernel sends SIGXCPU to the
+/// process when its realtime thread has run for the soft RLIMIT_RTTIME without blocking; this
+/// puts the audio thread back to normal priority before the hard limit, where the kernel would
+/// kill the whole process. Both promotions set SCHED_RESET_ON_FORK, and only CAP_SYS_NICE may
+/// clear it, so the demotion keeps it. A SIGXCPU with no realtime thread registered (for
+/// example RLIMIT_CPU's soft limit) gets the default action, as without this handler.
 extern "C" fn on_sigxcpu(_: libc::c_int) {
-    let tid = RT_TID.swap(0, Ordering::AcqRel);
-    if tid != 0 {
-        let param = libc::sched_param { sched_priority: 0 };
-        // SAFETY: a raw syscall on a thread id with a parameter on the handler's stack.
-        unsafe {
-            libc::syscall(
+    // SAFETY: errno is thread-local and restored below; the rest are raw system calls with
+    // arguments on the handler's stack.
+    unsafe {
+        let errno = *libc::__errno_location();
+        let tid = RT_TID.swap(0, Ordering::AcqRel);
+        if tid == 0 {
+            libc::signal(libc::SIGXCPU, libc::SIG_DFL);
+            libc::raise(libc::SIGXCPU);
+        } else {
+            let param = libc::sched_param { sched_priority: 0 };
+            let policy = libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK;
+            if libc::syscall(
                 libc::SYS_sched_setscheduler,
                 libc::c_long::from(tid),
-                libc::c_long::from(libc::SCHED_OTHER),
+                libc::c_long::from(policy),
                 &param as *const libc::sched_param,
-            );
+            ) == 0
+            {
+                DEMOTED.store(true, Ordering::Release);
+            }
         }
-        DEMOTED.store(true, Ordering::Release);
+        *libc::__errno_location() = errno;
     }
 }
 
-/// Installs [`on_sigxcpu`] once, unless something else already handles SIGXCPU. Returns whether
-/// SIGXCPU is handled (by Recordbox or by that other handler) rather than fatal.
+/// Installs [`on_sigxcpu`] once, where SIGXCPU still has its default action. Returns whether
+/// Recordbox handles SIGXCPU: an inherited SIG_IGN (the hard limit's SIGKILL then comes without
+/// a demotion) or another program's handler counts as not handled, and rtkit is not asked.
 pub(crate) fn install_sigxcpu_handler() -> bool {
     static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *INSTALLED.get_or_init(|| {
+    *INSTALLED.get_or_init(install_sigxcpu_handler_now)
+}
+
+/// The installation itself, without remembering the outcome. Async-signal-safe.
+fn install_sigxcpu_handler_now() -> bool {
+    {
         // SAFETY: sigaction with zeroed, fully initialized structures.
         unsafe {
             let mut old: libc::sigaction = std::mem::zeroed();
@@ -381,8 +448,7 @@ pub(crate) fn install_sigxcpu_handler() -> bool {
                 return false;
             }
             if old.sa_sigaction != libc::SIG_DFL {
-                // Ignored, or handled by someone else: not fatal either way.
-                return true;
+                return false;
             }
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = on_sigxcpu as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -390,7 +456,7 @@ pub(crate) fn install_sigxcpu_handler() -> bool {
             libc::sigemptyset(&mut action.sa_mask);
             libc::sigaction(libc::SIGXCPU, &action, std::ptr::null_mut()) == 0
         }
-    })
+    }
 }
 
 /// The RLIMIT_RTTIME to set for rtkit, from the current (soft, hard) limits and rtkit's
@@ -595,10 +661,11 @@ mod tests {
 
     #[test]
     fn the_callbacks_request_matches_the_threads_actual_policy() {
+        let _signals = SIGNALS.lock();
         // Granted where this environment allows realtime (root with CAP_SYS_NICE, an audio
         // group limit), refused otherwise. Either way the thread keeps running.
         let (request, policy) = std::thread::spawn(|| {
-            let request = request_fifo(true, fifo_priority(rtprio_limit()));
+            let (request, _) = request_fifo(true, fifo_priority(rtprio_limit()));
             // SAFETY: queries the calling thread's policy.
             (
                 request,
@@ -615,11 +682,12 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert_eq!(request_fifo(false, 70), Request::Disabled);
+        assert_eq!(request_fifo(false, 70), (Request::Disabled, 0));
     }
 
     #[test]
     fn promoting_twice_makes_one_request_and_never_allocates() {
+        let _signals = SIGNALS.lock();
         for enabled in [false, true] {
             // On its own thread: where realtime is permitted, the promotion lasts only as long
             // as the thread.
@@ -629,6 +697,7 @@ mod tests {
                     enabled,
                     priority: fifo_priority(rtprio_limit()),
                     generation: UNTRACKED,
+                    tid: 0,
                 };
                 let ((), heap_calls) = crate::rt_guard::forbid_alloc(|| {
                     rt.promote();
@@ -688,30 +757,221 @@ mod tests {
         }
     }
 
+    /// The SIGXCPU tests share RT_TID, DEMOTED and the process's signal disposition.
+    static SIGNALS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+    /// Drops CAP_SYS_NICE from the calling thread's effective set, so a thread of a root test
+    /// run behaves like an unprivileged one (capabilities are per thread on Linux).
+    fn drop_sys_nice_on_this_thread() {
+        #[repr(C)]
+        struct Header {
+            version: u32,
+            pid: i32,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct Data {
+            effective: u32,
+            permitted: u32,
+            inheritable: u32,
+        }
+        const VERSION_3: u32 = 0x2008_0522;
+        const CAP_SYS_NICE: u32 = 23;
+        let mut header = Header {
+            version: VERSION_3,
+            pid: 0,
+        };
+        let mut data = [Data::default(); 2];
+        // SAFETY: capget/capset on the calling thread with version-3 structures.
+        unsafe {
+            assert_eq!(
+                libc::syscall(
+                    libc::SYS_capget,
+                    &mut header as *mut Header,
+                    data.as_mut_ptr()
+                ),
+                0
+            );
+            data[0].effective &= !(1 << CAP_SYS_NICE);
+            assert_eq!(
+                libc::syscall(libc::SYS_capset, &mut header as *mut Header, data.as_ptr()),
+                0
+            );
+        }
+    }
+
     #[test]
     fn sigxcpu_demotes_the_registered_audio_thread_instead_of_ending_the_process() {
+        let _signals = SIGNALS.lock();
         assert!(
             install_sigxcpu_handler(),
             "SIGXCPU must be handled before any RLIMIT_RTTIME"
         );
-        let policy = std::thread::spawn(|| {
-            // SCHED_BATCH stands in for SCHED_FIFO: lowering needs no privilege, and the
-            // handler must restore SCHED_OTHER all the same.
+        let (policy, errno) = std::thread::spawn(|| {
+            drop_sys_nice_on_this_thread();
+            // SCHED_BATCH with SCHED_RESET_ON_FORK stands in for SCHED_FIFO with it, as both
+            // promotion paths set it: an unprivileged thread may set the flag, never clear it.
             let param = libc::sched_param { sched_priority: 0 };
-            // SAFETY: calling-thread scheduling calls and a thread-directed signal.
+            // SAFETY: calling-thread scheduling calls, errno and a thread-directed signal.
             unsafe {
-                assert_eq!(libc::sched_setscheduler(0, libc::SCHED_BATCH, &param), 0);
+                assert_eq!(
+                    libc::sched_setscheduler(
+                        0,
+                        libc::SCHED_BATCH | libc::SCHED_RESET_ON_FORK,
+                        &param
+                    ),
+                    0
+                );
                 RT_TID.store(libc::gettid(), Ordering::Release);
+                *libc::__errno_location() = 4242;
                 libc::raise(libc::SIGXCPU);
-                libc::sched_getscheduler(0)
+                (libc::sched_getscheduler(0), *libc::__errno_location())
             }
         })
         .join()
         .unwrap();
-        assert_eq!(policy, libc::SCHED_OTHER);
+        assert_eq!(
+            policy,
+            libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK,
+            "demoted, keeping the flag it may not clear"
+        );
+        assert_eq!(errno, 4242, "the handler leaves errno as it found it");
         assert!(take_demotion());
         assert!(!take_demotion(), "reported once");
         assert_eq!(RT_TID.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_failed_demotion_is_not_reported_and_keeps_errno() {
+        let _signals = SIGNALS.lock();
+        assert!(install_sigxcpu_handler());
+        let _ = take_demotion();
+        let errno = std::thread::spawn(|| {
+            // No such thread: the kernel refuses the change.
+            RT_TID.store(i32::MAX, Ordering::Release);
+            // SAFETY: errno and a thread-directed signal.
+            unsafe {
+                *libc::__errno_location() = 4242;
+                libc::raise(libc::SIGXCPU);
+                *libc::__errno_location()
+            }
+        })
+        .join()
+        .unwrap();
+        assert_eq!(errno, 4242);
+        assert!(!take_demotion(), "nothing was demoted");
+    }
+
+    /// Runs `child` in a forked process and returns its wait status. The child may only use
+    /// async-signal-safe calls.
+    fn in_child(child: fn() -> i32) -> i32 {
+        // SAFETY: fork; the child calls only async-signal-safe functions and _exit.
+        unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0);
+            if pid == 0 {
+                let no_core = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                libc::setrlimit(libc::RLIMIT_CORE, &no_core);
+                libc::_exit(child());
+            }
+            let mut status = 0;
+            assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+            status
+        }
+    }
+
+    #[test]
+    fn a_sigxcpu_without_a_realtime_thread_keeps_its_default_action() {
+        let _signals = SIGNALS.lock();
+        assert!(install_sigxcpu_handler());
+        // For example RLIMIT_CPU's soft limit: the process must still end, as by default.
+        let status = in_child(|| {
+            RT_TID.store(0, Ordering::Release);
+            // SAFETY: async-signal-safe raise in the child.
+            unsafe { libc::raise(libc::SIGXCPU) };
+            0
+        });
+        assert!(
+            libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGXCPU,
+            "status {status:#x}"
+        );
+    }
+
+    #[test]
+    fn an_ignored_or_foreign_sigxcpu_counts_as_not_handled() {
+        let _signals = SIGNALS.lock();
+        extern "C" fn foreign(_: libc::c_int) {}
+        let ignored = in_child(|| {
+            // SAFETY: async-signal-safe disposition changes in the child.
+            unsafe { libc::signal(libc::SIGXCPU, libc::SIG_IGN) };
+            i32::from(install_sigxcpu_handler_now())
+        });
+        let other = in_child(|| {
+            // SAFETY: as above.
+            unsafe {
+                libc::signal(
+                    libc::SIGXCPU,
+                    foreign as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                )
+            };
+            i32::from(install_sigxcpu_handler_now())
+        });
+        let default = in_child(|| {
+            // SAFETY: as above.
+            unsafe { libc::signal(libc::SIGXCPU, libc::SIG_DFL) };
+            i32::from(install_sigxcpu_handler_now())
+        });
+        for (status, expected, what) in [
+            (ignored, 0, "SIG_IGN"),
+            (other, 0, "another handler"),
+            (default, 1, "default"),
+        ] {
+            assert!(libc::WIFEXITED(status), "{what}: {status:#x}");
+            assert_eq!(libc::WEXITSTATUS(status), expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_stream_or_an_ineligible_output_unregisters_its_thread() {
+        let _signals = SIGNALS.lock();
+        let rt = AudioRealtime {
+            attempted: true,
+            enabled: true,
+            priority: 20,
+            generation: UNTRACKED,
+            tid: 777_001,
+        };
+        RT_TID.store(777_001, Ordering::Release);
+        drop(rt);
+        assert_eq!(RT_TID.load(Ordering::Acquire), 0);
+        // Another stream's thread stays registered.
+        let rt = AudioRealtime {
+            attempted: true,
+            enabled: true,
+            priority: 20,
+            generation: UNTRACKED,
+            tid: 777_002,
+        };
+        RT_TID.store(777_003, Ordering::Release);
+        drop(rt);
+        assert_eq!(RT_TID.load(Ordering::Acquire), 777_003);
+        assert!(AudioRealtime::for_device(
+            &crate::audio::exclusive::tests_support::scripted_device("{plain-test-output}")
+        )
+        .is_none());
+        assert_eq!(RT_TID.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn each_alsa_output_is_inspected_once() {
+        let name = "no-such-recordbox-pcm-cached";
+        let before = PCM_PROBES.load(Ordering::Acquire);
+        assert_eq!(cached_pcm_type(name), None);
+        assert_eq!(cached_pcm_type(name), None);
+        assert_eq!(PCM_PROBES.load(Ordering::Acquire) - before, 1);
     }
 
     #[test]

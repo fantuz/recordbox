@@ -193,7 +193,7 @@ impl super::Endpoint for Endpoint {
                 None,
             )
         };
-        Ok(result.0 == 0)
+        super::format_answer(result.0 as u32)
     }
 
     fn periods(&self) -> Result<(i64, i64), Error> {

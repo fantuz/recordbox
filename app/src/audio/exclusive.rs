@@ -118,6 +118,24 @@ pub(crate) mod hresult {
     pub(crate) const BUFFER_SIZE_NOT_ALIGNED: u32 = 0x8889_0019;
     pub(crate) const INVALID_DEVICE_PERIOD: u32 = 0x8889_0020;
     pub(crate) const RESOURCES_INVALIDATED: u32 = 0x8889_0026;
+    pub(crate) const SERVICE_NOT_RUNNING: u32 = 0x8889_0010;
+}
+
+/// What exclusive `IsFormatSupported` says about a format. `S_OK` accepts it. A device that
+/// was removed, reset or is held by another application, or an audio service that is not
+/// running, says nothing about the format: that is an error, which is not remembered, so the
+/// format is asked again once the device is back. Anything else refuses the format.
+pub(crate) fn format_answer(code: u32) -> Result<bool, Error> {
+    use hresult::*;
+    match code {
+        0 => Ok(true),
+        DEVICE_INVALIDATED
+        | DEVICE_IN_USE
+        | RESOURCES_INVALIDATED
+        | ENDPOINT_CREATE_FAILED
+        | SERVICE_NOT_RUNNING => Err(failure_for(code)),
+        _ => Ok(false),
+    }
 }
 
 /// What a WASAPI result means for the player: removal, a refusal that falls back to shared
@@ -582,14 +600,10 @@ impl ExclusiveStream {
             }
             Err(_) => {
                 // The driver did not answer. The caller never waits for it: the thread sees
-                // CLOSING or the dropped receiver when the driver returns, releases the
-                // endpoint and is joined in the background.
+                // CLOSING or the dropped receiver when the driver returns, and releases the
+                // endpoint. Dropping the handle detaches it.
                 control.state.store(CLOSING, Ordering::Release);
-                let _ = std::thread::Builder::new()
-                    .name("audio-out exclusive join".into())
-                    .spawn(move || {
-                        let _ = thread.join();
-                    });
+                drop(thread);
                 return Err(Error::with_message(
                     ErrorKind::DeviceNotAvailable,
                     "the output did not open in exclusive mode in time",
@@ -1442,6 +1456,109 @@ mod tests {
             48_000
         )
         .is_none());
+    }
+
+    #[test]
+    fn only_real_format_answers_are_remembered() {
+        use hresult::*;
+        assert!(format_answer(0).unwrap());
+        assert!(!format_answer(1).unwrap(), "S_FALSE");
+        assert!(!format_answer(UNSUPPORTED_FORMAT).unwrap());
+        assert!(
+            !format_answer(0x8007_0057).unwrap(),
+            "E_INVALIDARG refuses the format, not the device"
+        );
+        for transient in [
+            DEVICE_INVALIDATED,
+            DEVICE_IN_USE,
+            RESOURCES_INVALIDATED,
+            ENDPOINT_CREATE_FAILED,
+            SERVICE_NOT_RUNNING,
+        ] {
+            assert!(
+                format_answer(transient).is_err(),
+                "{transient:08X} must not be cached as a refusal"
+            );
+        }
+        // An unplugged device answers with an error, which is asked again once it is back.
+        struct Unplugged(Script, std::sync::atomic::AtomicBool);
+        impl Endpoint for Unplugged {
+            fn supports(&self, layout: Layout, channels: u16, rate: u32) -> Result<bool, Error> {
+                if self.1.swap(false, Ordering::AcqRel) {
+                    return Err(failure_for(hresult::DEVICE_INVALIDATED));
+                }
+                self.0.supports(layout, channels, rate)
+            }
+            fn periods(&self) -> Result<(i64, i64), Error> {
+                self.0.periods()
+            }
+            fn open(
+                &self,
+                layout: Layout,
+                channels: u16,
+                rate: u32,
+                period: i64,
+            ) -> Result<Box<dyn Session>, Error> {
+                self.0.open(layout, channels, rate, period)
+            }
+        }
+        let dev = ExclusiveDevice::new(
+            "Unplugged".into(),
+            DeviceId::new(cpal::HostId::Custom, "{unplugged}"),
+            (2, 48_000),
+            Arc::new(Unplugged(
+                script(vec![(LAYOUTS[0], 48_000)]),
+                std::sync::atomic::AtomicBool::new(true),
+            )),
+        );
+        assert_eq!(
+            dev.default_output_config().unwrap_err().kind(),
+            ErrorKind::DeviceNotAvailable
+        );
+        assert_eq!(
+            dev.default_output_config().unwrap().sample_format(),
+            SampleFormat::F32
+        );
+    }
+
+    #[test]
+    fn a_failed_reopen_after_releasing_the_old_stream_hands_over_to_recovery() {
+        let shared = scripted_output("{recovering-output}", None, None);
+        let exclusive = scripted_output("{recovering-output}", None, None);
+        let mut player = scripted_player(Some(Arc::new(move |_: &cpal::Device| {
+            Some(Ok(Some(exclusive.clone())))
+        })));
+        player.open_resolved_output(shared).unwrap();
+        assert_eq!(player.output_path.host, crate::audio::EXCLUSIVE_HOST);
+        let old_lost = player.lost.clone();
+        // Another output that refuses every open: the exclusive stream is gone first.
+        let refusing = scripted_output("{refusing-output}", None, Some(ErrorKind::DeviceBusy));
+        player.exclusive_twin = None;
+        assert!(player.open_resolved_output(refusing).is_err());
+        assert!(player.stream.is_none());
+        assert!(
+            !Arc::ptr_eq(&player.lost, &old_lost),
+            "a new loss, so recovery starts afresh"
+        );
+        assert!(
+            player.lost.load(Ordering::Acquire),
+            "recovery reopens the configured route"
+        );
+        assert!(
+            player.invalidated.load(Ordering::Acquire),
+            "a reopen, not an unplugged device"
+        );
+        // Nothing was released when the open fails without an exclusive stream to let go of.
+        let mut quiet = scripted_player(None);
+        let lost = quiet.lost.clone();
+        assert!(quiet
+            .open_resolved_output(scripted_output(
+                "{refusing-output}",
+                None,
+                Some(ErrorKind::DeviceBusy)
+            ))
+            .is_err());
+        assert!(Arc::ptr_eq(&quiet.lost, &lost));
     }
 
     #[test]

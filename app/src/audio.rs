@@ -1424,17 +1424,31 @@ impl Player {
         // stream kept playing, so release it first whenever the old or the new one is exclusive.
         let asio = |host: &str| host == "ASIO";
         let new_host = cpal::traits::DeviceTrait::id(&device).map(|id| id.host().name()).unwrap_or_default();
-        if self.stream.is_some() && (self.output_path.host == EXCLUSIVE_HOST || asio(&self.output_path.host) || twin.is_some() || asio(new_host)) {
+        let retired = self.stream.is_some() && (self.output_path.host == EXCLUSIVE_HOST || asio(&self.output_path.host) || twin.is_some() || asio(new_host));
+        if retired {
             self.retire_lost_output();
         }
         let buffer_load = Arc::default();
         // Callbacks from the previous stream must not mark its replacement lost.
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let invalidated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (s, rate, requested_buffer_frames, path) = Self::open_stream(
+        let opened = Self::open_stream(
             self.decks.clone(), device, Arc::clone(&lost), Arc::clone(&invalidated),
             Arc::clone(&buffer_load), twin,
-        )?;
+        );
+        let (s, rate, requested_buffer_frames, path) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                if retired {
+                    // The old stream is gone and nothing replaced it: hand over to the
+                    // recovery that reopens the configured route every 2 s, instead of decks
+                    // that look as if they play in silence.
+                    self.invalidated = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                    self.lost = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                }
+                return Err(error);
+            }
+        };
         self.buffer_load = buffer_load;
         self.output_diagnostics = OutputDiagnostics::default();
         self.requested_buffer_frames = requested_buffer_frames;

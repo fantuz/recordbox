@@ -788,27 +788,80 @@ fn apply_audio(app: &mut App) {
     }
 }
 
+/// Which settings came back after a refused open.
+enum Restored {
+    Working,
+    Defaults,
+}
+
+/// After a refused open: reopens with the settings that last opened the output, then with the
+/// device's own defaults (skipping `skip`, the settings just refused). The first that opens
+/// stays selected; if none does, the defaults stay selected and recovery keeps trying.
+fn restore_settings(
+    prefs: &mut Prefs,
+    working: Option<crate::prefs_ext::AudioSettings>,
+    skip: Option<crate::prefs_ext::AudioSettings>,
+    open: &mut dyn FnMut(&Prefs) -> anyhow::Result<()>,
+) -> anyhow::Result<Restored> {
+    use crate::prefs_ext::AudioSettings;
+    let current = AudioSettings::of(prefs);
+    let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..current };
+    let mut tried: Vec<AudioSettings> = skip.into_iter().collect();
+    let mut last = None;
+    for (candidate, restored) in [(working, Restored::Working), (Some(defaults), Restored::Defaults)] {
+        let Some(candidate) = candidate.filter(|c| !tried.contains(c)) else { continue };
+        tried.push(candidate);
+        candidate.apply_to(prefs);
+        match open(prefs) {
+            Ok(()) => return Ok(restored),
+            Err(error) => last = Some(error),
+        }
+    }
+    defaults.apply_to(prefs);
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no other settings to try")))
+}
+
 /// Opens the output with the settings in `prefs`. If the device refuses them, the settings
-/// that last opened come back (the device's defaults if none has yet) and the output reopens
-/// with those, instead of the user's choices being wiped. Returns the message for the user.
+/// that last opened come back, then the device's defaults (see `restore_settings`), instead
+/// of the user's choices being wiped. Returns the message for the user.
 fn settle_audio(
     prefs: &mut Prefs,
     working: Option<crate::prefs_ext::AudioSettings>,
     mut open: impl FnMut(&Prefs) -> anyhow::Result<()>,
 ) -> Option<String> {
-    use crate::prefs_ext::AudioSettings;
     let refused = open(prefs).err()?;
-    let wanted = AudioSettings::of(prefs);
-    let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..wanted };
-    let previous = working.unwrap_or(defaults);
-    previous.apply_to(prefs);
-    if previous == wanted {
-        let _ = open(prefs);
-        return Some(format!("The audio output could not be opened: {refused}"));
-    }
-    Some(match open(prefs) {
-        Ok(()) => format!("The audio device did not accept that setting, so the previous one is back: {refused}"),
-        Err(again) => format!("The audio device did not accept that setting ({refused}), and the previous one did not reopen either ({again})"),
+    let wanted = crate::prefs_ext::AudioSettings::of(prefs);
+    Some(match restore_settings(prefs, working, Some(wanted), &mut open) {
+        Ok(Restored::Working) => format!("The audio device did not accept that setting, so the previous one is back: {refused}"),
+        Ok(Restored::Defaults) => format!("The audio device did not accept that setting or the previous one, so it uses its own defaults: {refused}"),
+        Err(again) => format!("The audio device did not accept that setting ({refused}), and the previous one did not reopen either ({again}). Recordbox keeps trying."),
+    })
+}
+
+/// Switches to the output `pick`, starting from its own defaults. If it refuses, the previous
+/// output reopens with the settings that last opened it, then with its defaults. Returns the
+/// message for the user.
+fn settle_device(
+    prefs: &mut Prefs,
+    pick: Option<String>,
+    working: Option<crate::prefs_ext::AudioSettings>,
+    mut open: impl FnMut(&Prefs, Option<&str>) -> anyhow::Result<()>,
+) -> Option<String> {
+    use crate::prefs_ext::AudioSettings;
+    let keep = AudioSettings::of(prefs);
+    AudioSettings { rate: 0, buffer: 0, channel: 0, ..keep }.apply_to(prefs);
+    let refused = match open(prefs, pick.as_deref()) {
+        Ok(()) => {
+            prefs.audio_device = pick;
+            return None;
+        }
+        Err(refused) => refused,
+    };
+    let previous = prefs.audio_device.clone();
+    keep.apply_to(prefs);
+    Some(match restore_settings(prefs, Some(working.unwrap_or(keep)), None, &mut |p| open(p, previous.as_deref())) {
+        Ok(_) => format!("Could not open that audio device ({refused}), so the previous output is back."),
+        Err(again) => format!("Could not open that audio device ({refused}), and the previous output did not reopen either ({again}). Recordbox keeps trying."),
     })
 }
 
@@ -943,18 +996,15 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         });
         if let Some(p) = pick {
             // Another device has its own rates, buffers and channels: start from its defaults.
-            let keep = (app.prefs.audio_rate, app.prefs.audio_buffer, app.prefs.audio_channel);
-            app.prefs.audio_rate = 0;
-            app.prefs.audio_buffer = 0;
-            app.prefs.audio_channel = 0;
+            let working = crate::prefs_ext::working_audio_settings();
+            let player = &mut app.player;
+            let refused = settle_device(&mut app.prefs, p, working, |prefs, device| {
+                crate::prefs_ext::set_stream_opts(prefs);
+                player.switch_device(device)
+            });
             crate::prefs_ext::set_stream_opts(&app.prefs);
-            match app.player.switch_device(p.as_deref()) {
-                Ok(()) => app.prefs.audio_device = p,
-                Err(e) => {
-                    (app.prefs.audio_rate, app.prefs.audio_buffer, app.prefs.audio_channel) = keep;
-                    crate::prefs_ext::set_stream_opts(&app.prefs);
-                    app.toast_err(format!("Could not open that audio device: {e}"));
-                }
+            if let Some(message) = refused {
+                app.toast_err(message);
             }
         }
         // The original leaves 32 pt free under the dropdown; Recordbox says there what is
@@ -1984,10 +2034,22 @@ mod tests {
         assert_eq!(AudioSettings::of(&prefs), working, "the working settings are back, not zeros");
         assert!(message.contains("previous one is back") && message.contains("refused"), "{message}");
 
-        // Both refused: the working settings stay selected and both reasons are shown.
+        // The working settings refused as well: the device's own defaults, as before.
+        wanted.apply_to(&mut prefs);
+        let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..wanted };
+        let mut tried = Vec::new();
+        let message = settle_audio(&mut prefs, Some(working), |p| {
+            tried.push(AudioSettings::of(p));
+            if p.audio_rate == 0 { Ok(()) } else { Err(anyhow::anyhow!("busy")) }
+        }).unwrap();
+        assert_eq!(tried, [wanted, working, defaults]);
+        assert_eq!(AudioSettings::of(&prefs), defaults);
+        assert!(message.contains("defaults"), "{message}");
+
+        // Everything refused: the defaults stay selected for recovery, and the reasons show.
         wanted.apply_to(&mut prefs);
         let message = settle_audio(&mut prefs, Some(working), |_| Err(anyhow::anyhow!("busy"))).unwrap();
-        assert_eq!(AudioSettings::of(&prefs), working);
+        assert_eq!(AudioSettings::of(&prefs), defaults);
         assert!(message.contains("busy") && message.contains("did not reopen"), "{message}");
 
         // Accepted: nothing changes and nothing is shown.
@@ -2002,6 +2064,46 @@ mod tests {
             if p.audio_rate == 0 { Ok(()) } else { Err(anyhow::anyhow!("refused")) }
         }).unwrap();
         assert_eq!(tried[1], AudioSettings { rate: 0, buffer: 0, channel: 0, ..wanted });
+    }
+
+    #[test]
+    fn a_refused_output_brings_the_previous_output_back() {
+        use crate::prefs_ext::AudioSettings;
+        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: None, exclusive: false };
+        let fresh = |device: &str| {
+            let mut prefs = Prefs { audio_device: Some(device.into()), ..Prefs::default() };
+            working.apply_to(&mut prefs);
+            prefs
+        };
+        // A busy second ASIO driver: the first one reopens with the settings that worked.
+        let mut prefs = fresh("ASIO: First");
+        let mut tried = Vec::new();
+        let message = settle_device(&mut prefs, Some("ASIO: Second".into()), Some(working), |p, device| {
+            tried.push((device.map(str::to_owned), AudioSettings::of(p)));
+            if device == Some("ASIO: First") { Ok(()) } else { Err(anyhow::anyhow!("driver busy")) }
+        }).unwrap();
+        let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..working };
+        assert_eq!(tried, [(Some("ASIO: Second".into()), defaults), (Some("ASIO: First".into()), working)]);
+        assert_eq!(prefs.audio_device.as_deref(), Some("ASIO: First"));
+        assert_eq!(AudioSettings::of(&prefs), working);
+        assert!(message.contains("driver busy") && message.contains("previous output"), "{message}");
+
+        // The previous output refuses its settings too: its defaults.
+        let mut prefs = fresh("ASIO: First");
+        let mut tried = Vec::new();
+        settle_device(&mut prefs, Some("ASIO: Second".into()), Some(working), |p, device| {
+            tried.push((device.map(str::to_owned), AudioSettings::of(p)));
+            if device == Some("ASIO: First") && p.audio_rate == 0 { Ok(()) } else { Err(anyhow::anyhow!("busy")) }
+        }).unwrap();
+        assert_eq!(tried.last(), Some(&(Some("ASIO: First".into()), defaults)));
+        assert_eq!(tried.len(), 3);
+        assert_eq!(prefs.audio_device.as_deref(), Some("ASIO: First"));
+
+        // Accepted: the new output, at its own defaults.
+        let mut prefs = fresh("ASIO: First");
+        assert_eq!(settle_device(&mut prefs, Some("Speakers".into()), Some(working), |_, _| Ok(())), None);
+        assert_eq!(prefs.audio_device.as_deref(), Some("Speakers"));
+        assert_eq!(AudioSettings::of(&prefs), defaults);
     }
 
     #[test]
