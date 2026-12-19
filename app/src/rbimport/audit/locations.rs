@@ -383,6 +383,7 @@ impl Filter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn matches(&self, row: &Row, search: &str) -> bool {
         self.matcher()(row, search)
     }
@@ -1276,11 +1277,12 @@ impl Progress {
 /// Entries between two looks at the cancel request.
 const CANCEL_EVERY: usize = 256;
 
+#[cfg(test)]
 pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> Audit {
     classify_with(entries, cx, probe, &Progress::default()).unwrap_or_default()
 }
 
-/// [`classify`], reporting progress and returning `None` once cancelled.
+/// Classify every entry, reporting progress and returning `None` once cancelled.
 pub(crate) fn classify_with(
     entries: Vec<Entry>,
     cx: &Context,
