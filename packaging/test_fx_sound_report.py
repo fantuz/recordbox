@@ -185,6 +185,19 @@ class OutputTest(unittest.TestCase):
             self.assertEqual(len(report["gate"]["failures"]), 1)
             self.assertEqual(report["fx"]["schema"], "recordbox-fx-sound-v1")
 
+    def test_a_combined_report_from_ci_regenerates_the_same_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fx, playback = fx_report(), playback_report()
+            (tmp / "fx.json").write_text(json.dumps(fx))
+            (tmp / "pb.json").write_text(json.dumps(playback))
+            args = ["--fx", str(tmp / "fx.json"), "--playback", str(tmp / "pb.json")]
+            self.assertEqual(fx_sound_report.main(args + ["--json", str(tmp / "ci.json")]), 0)
+            self.assertEqual(fx_sound_report.main(args + ["--write-baseline", str(tmp / "a.json")]), 0)
+            self.assertEqual(fx_sound_report.main(["--report", str(tmp / "ci.json"),
+                                                   "--write-baseline", str(tmp / "b.json")]), 0)
+            self.assertEqual((tmp / "a.json").read_text(), (tmp / "b.json").read_text())
+
     def test_a_wrong_schema_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "fx.json")

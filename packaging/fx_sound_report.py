@@ -336,6 +336,18 @@ def load(path, schema):
     return data
 
 
+def load_combined(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (OSError, ValueError) as error:
+        raise InputError(f"{path}: {error}") from error
+    fx, playback = data.get("fx"), data.get("playback")
+    if fx is not None and fx.get("schema") != FX_SCHEMA or playback is not None and playback.get("schema") != PLAYBACK_SCHEMA:
+        raise InputError(f"{path}: not a combined sound report")
+    return fx, playback
+
+
 def dump_baseline(data):
     """One entry per line, so a review shows which figures moved."""
     lines = ["{", f'  "schema": {json.dumps(data["schema"])},']
@@ -362,6 +374,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fx", help="fx-sound.json from the FX sound report test")
     parser.add_argument("--playback", help="playback-sound.json from the playback sound report test")
+    parser.add_argument("--report", help="a combined sound-report.json (the CI artifact) instead of --fx/--playback")
     parser.add_argument("--baseline", help="committed baseline (packaging/fx_sound_baseline.json)")
     parser.add_argument("--write-baseline", help="write the deterministic figures here and exit")
     parser.add_argument("--json", help="write the combined report and gate result here")
@@ -372,6 +385,8 @@ def main(argv=None):
     try:
         fx = load(args.fx, FX_SCHEMA) if args.fx else None
         playback = load(args.playback, PLAYBACK_SCHEMA) if args.playback else None
+        if args.report:
+            fx, playback = load_combined(args.report)
         if fx is None and playback is None:
             raise InputError("give --fx and/or --playback")
         now = baseline_from(fx, playback)
