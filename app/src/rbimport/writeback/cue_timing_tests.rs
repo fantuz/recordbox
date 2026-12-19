@@ -97,7 +97,7 @@ impl Fixture {
                     "INSERT INTO djmdCue(ID,UUID,ContentID,ContentUUID,InMsec,OutMsec,Kind,Color,ActiveLoop,Comment,
                         rb_local_synced,rb_local_usn,updated_at,rb_local_deleted,InFrame,OutFrame,InMpegFrame,InMpegAbs,
                         OutMpegFrame,OutMpegAbs,CueMicrosec,InPointSeekInfo,OutPointSeekInfo,ColorTableIndex,BeatLoopSize)
-                     VALUES (?1,?2,'10',?3,?4,-1,?5,-1,0,?6,1,1,'next',0,?7,0,0,0,0,0,0,?8,'',?9,0)",
+                     VALUES (?1,?2,'10',?3,?4,-1,?5,-1,0,?6,1,1,'2026-12-12 09:00:00.000 +00:00',0,?7,0,0,0,0,0,0,?8,'',?9,0)",
                     params![id, format!("{id}-uuid"), OWNER, ms, kind, comment, ms * 3 / 20, seek, palette],
                 )?;
                 entries.push(entry(id, kind, ms, palette, comment, seek));
@@ -106,10 +106,15 @@ impl Fixture {
         if mirror {
             db.execute(
                 "INSERT INTO contentCue(ID,UUID,ContentID,Cues,rb_cue_count,rb_local_deleted,updated_at,rb_local_synced,rb_local_usn)
-                 VALUES ('cache','mirror-uuid','10',?1,?2,0,'next',1,1)",
+                 VALUES ('cache','mirror-uuid','10',?1,?2,0,'2026-12-12 09:00:00.000 +00:00',1,1)",
                 params![serde_json::to_string(&entries)?, entries.len() as i64],
             )?;
         }
+        // Comparable timestamps, older than the sync times some tests record.
+        db.execute(
+            "UPDATE djmdContent SET updated_at='2026-12-12 09:00:00.000 +00:00' WHERE ID='10'",
+            [],
+        )?;
         drop(db);
         let local = Db::open(&f.local)?;
         rbimport::merge::apply(
@@ -383,10 +388,7 @@ fn unfinished_sync_holds_the_write_before_any_recovery_copy() -> Result<()> {
     native(&x.master)?.execute_batch(
         "ALTER TABLE agentRegistry ADD COLUMN date_1 TEXT;
          INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES ('lastUpdateCount',40,NULL),('lastSyncTime',NULL,'2026-12-13 09:00:00.000 +00:00');
-         UPDATE djmdCue SET usn=41 WHERE ID='other';
-         UPDATE djmdContent SET updated_at='2026-12-12 09:00:00.000 +00:00';
-         UPDATE djmdCue SET updated_at='2026-12-12 09:00:00.000 +00:00';
-         UPDATE contentCue SET updated_at='2026-12-12 09:00:00.000 +00:00';",
+         UPDATE djmdCue SET usn=41 WHERE ID='other';",
     )?;
     x.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
     let before = x.native_state()?;
