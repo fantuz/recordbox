@@ -47,6 +47,22 @@ class SignalTest(unittest.TestCase):
             self.assertEqual(len(channels[0]), data)
 
 
+    def test_float_and_extensible_wav_captures_are_read(self):
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            values = [0.5, -0.25, 1.25, 0.0]
+            data = struct.pack("<4f", *values)
+            path = Path(tmp, "float.wav")
+            fmt = struct.pack("<HHIIHH", 0xFFFE, 2, 48000, 48000 * 8, 8, 32) + struct.pack("<HHI", 22, 32, 3)
+            fmt += struct.pack("<H", 3) + bytes(14)
+            path.write_bytes(b"RIFF" + struct.pack("<I", 4 + 8 + len(fmt) + 8 + len(data)) + b"WAVE"
+                             + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+                             + b"data" + struct.pack("<I", len(data)) + data)
+            rate, channels, frames = ab.read_wav(path)
+            self.assertEqual((rate, frames), (48000, 2))
+            self.assertEqual(channels, [[0.5, 1.25], [-0.25, 0.0]])
+
+
 class AnalyseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
