@@ -4944,17 +4944,20 @@ mod tests {
     fn back_spin_keeps_its_parity_setting_for_the_whole_spin() {
         // Second review of #258: BACK SPIN read the parity setting on every call, so turning
         // it over mid-spin switched the read mode (and could click). It is latched at the press.
-        fn render(flip: bool) -> Vec<f32> {
+        // The press comes after 1.5 s of sound, so the spin reads real history (it reads back
+        // up to two beats, 1 s at 120 BPM); the setting turns over 0.1 s into the spin.
+        const PRESS: usize = 72_192;
+        fn render(parity_from: usize) -> Vec<f32> {
             let rate = 48_000;
             let mut c = Channel::try_without_slots(rate).unwrap();
             let mut p = UnitParams::new();
             p.bpm = [120.0; CHANNELS];
-            p.release = Some((2, 2.0));
             let mut result = Vec::new();
-            for first in (0..24_000).step_by(256) {
-                if flip && first >= 4_800 {
-                    p.live_sound.rekordbox_parity = true;
+            for first in (0..PRESS + 24_064).step_by(256) {
+                if first >= PRESS {
+                    p.release = Some((2, 2.0));
                 }
+                p.live_sound.rekordbox_parity = first >= parity_from;
                 let mut samples: Vec<f32> = (first..first + 256)
                     .flat_map(|n| {
                         let x = (n as f32 * 0.37).sin() * 0.25;
@@ -4967,7 +4970,9 @@ mod tests {
             }
             result
         }
-        assert_eq!(render(false), render(true));
+        let improved = render(usize::MAX);
+        assert_ne!(improved, render(0), "the setting must change this spin's reads");
+        assert_eq!(improved, render(PRESS + 4_864), "the spin switched its reads mid-spin");
     }
 
     #[test]

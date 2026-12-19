@@ -721,7 +721,9 @@ fn a_new_link_after_a_cancelled_fault_never_inherits_the_old_silent_mask() {
     let (mut streams, mut reference) = (StreamDecks::new(), StreamDecks::new());
     let (mut gain, mut gain_all) = (MasterGain::default(), MasterGain::default());
     let (mut out, mut want) = (vec![0.0f32; FRAMES * 2], vec![0.0f32; FRAMES * 2]);
-    // Every buffer: the mix under test and, in lockstep, all three decks audible.
+    // Every buffer: the mix under test and, in lockstep, all three decks audible. The
+    // reference runs without a link and without the injected panics (both are global), so
+    // it never holds a SILENT mask of its own.
     let mut render = |out: &mut Vec<f32>, want: &mut Vec<f32>| {
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_cue(
@@ -737,6 +739,8 @@ fn a_new_link_after_a_cancelled_fault_never_inherits_the_old_silent_mask() {
             );
         }));
         assert!(rendered.is_ok());
+        let mask = TEST_MPL_MASK.swap(0x100, SeqCst);
+        let panics = TEST_PANIC_SOURCES.swap(0, SeqCst);
         render_cue(
             &all,
             want,
@@ -748,6 +752,8 @@ fn a_new_link_after_a_cancelled_fault_never_inherits_the_old_silent_mask() {
             &mut gain_all,
             None,
         );
+        TEST_MPL_MASK.store(mask, SeqCst);
+        TEST_PANIC_SOURCES.store(panics, SeqCst);
         out.iter()
             .zip(want.iter())
             .map(|(a, b)| (a - b).abs())
