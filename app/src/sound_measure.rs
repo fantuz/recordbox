@@ -50,6 +50,44 @@ pub fn max_step(x: &[f32], from: usize, to: usize) -> f32 {
     worst
 }
 
+/// How far a step between adjacent frames stands above the steps around it, in dB: for each
+/// frame of `from..to` and each channel, the step's size over the RMS of the steps within
+/// `half` frames on either side (itself included), the largest of these. A level change
+/// doesn't move it: a 440 Hz sine reads about 3 dB at any level, a hard cut about 23 dB whether
+/// the signal was loud or quiet, a level that doubles over 10 ms hardly anything. `max_step`
+/// grows with the level instead. Frames whose neighbourhood RMS is below `floor` (near
+/// silence) are skipped; `None` when all are.
+pub fn step_crest_db(x: &[f32], from: usize, to: usize, half: usize, floor: f64) -> Option<f64> {
+    let frames = x.len() / 2;
+    let (from, to) = (from.max(1), to.min(frames));
+    if from >= to {
+        return None;
+    }
+    let (lo, hi) = (from.saturating_sub(half).max(1), (to + half).min(frames));
+    let mut worst: Option<f64> = None;
+    let mut energy = Vec::with_capacity(hi - lo + 1);
+    for c in 0..2 {
+        let step = |i: usize| f64::from(x[i * 2 + c]) - f64::from(x[(i - 1) * 2 + c]);
+        // energy[k]: the squared steps of frames lo..lo + k, summed.
+        energy.clear();
+        energy.push(0.0);
+        let mut sum = 0.0;
+        for i in lo..hi {
+            sum += step(i).powi(2);
+            energy.push(sum);
+        }
+        for i in from..to {
+            let (a, b) = (i.saturating_sub(half).max(lo), (i + half + 1).min(hi));
+            let rms = ((energy[b - lo] - energy[a - lo]).max(0.0) / (b - a) as f64).sqrt();
+            if rms > 0.0 && rms >= floor {
+                let v = db(step(i).abs() / rms);
+                worst = Some(worst.map_or(v, |w| w.max(v)));
+            }
+        }
+    }
+    worst
+}
+
 /// RMS of consecutive windows of `window_ms`, from frame `from` to the end.
 pub fn envelope(x: &[f32], rate: u32, from: usize, window_ms: f64) -> Vec<f64> {
     let window = ((f64::from(rate) * window_ms / 1000.0).round() as usize).max(1);
@@ -266,6 +304,110 @@ mod tests {
         let at = max_step(&x, 1990, 2010);
         assert!((at - 0.1).abs() < 0.02, "a 0.1 step reads {at}");
         assert!(max_step(&x, 3000, 4000) < 0.02, "away from the step");
+    }
+
+    /// The neighbourhood the FX sound report uses at 48 kHz: 2.5 ms either side.
+    const HALF: usize = 120;
+
+    #[test]
+    fn step_crest_reads_a_sine_the_same_at_any_level() {
+        let rate = 48_000;
+        let n = rate as usize;
+        let at = |amplitude| {
+            step_crest_db(&stereo(&sine(amplitude, 440.0, rate, n)), 0, n, HALF, 0.0).unwrap()
+        };
+        let (quiet, mid, loud) = (at(0.01), at(0.25), at(1.0));
+        assert!((mid - 2.87).abs() < 0.1, "a 440 Hz sine reads {mid}");
+        assert!(
+            (quiet - mid).abs() < 0.01 && (loud - mid).abs() < 0.01,
+            "{quiet} {mid} {loud}"
+        );
+    }
+
+    #[test]
+    fn step_crest_reads_a_hard_cut_of_a_loud_signal_as_of_a_quiet_one_where_the_step_scales() {
+        let rate = 48_000;
+        let n = rate as usize;
+        let cut = |amplitude| {
+            let mut x = sine(amplitude, 440.0, rate, n);
+            // 24 027 is near a crest of the sine: the cut drops the whole amplitude.
+            for v in &mut x[24_027..] {
+                *v = 0.0;
+            }
+            stereo(&x)
+        };
+        let (loud, quiet) = (cut(0.8), cut(0.08));
+        let crest_loud = step_crest_db(&loud, 0, n, HALF, 1e-9).unwrap();
+        let crest_quiet = step_crest_db(&quiet, 0, n, HALF, 1e-9).unwrap();
+        assert!(crest_loud > 20.0, "a hard cut reads {crest_loud}");
+        assert!(
+            (crest_loud - crest_quiet).abs() < 0.01,
+            "{crest_loud} {crest_quiet}"
+        );
+        let steps = db(f64::from(max_step(&loud, 0, n)) / f64::from(max_step(&quiet, 0, n)));
+        assert!(
+            (steps - 20.0).abs() < 0.01,
+            "the largest step scales with the level: {steps}"
+        );
+    }
+
+    #[test]
+    fn step_crest_rises_in_every_window_with_a_steady_zipper() {
+        let rate = 48_000;
+        let n = rate as usize;
+        let clean = sine(0.25, 440.0, rate, n);
+        // The gain jumps between 1 and 0.8 on every 256-frame block.
+        let zipper: Vec<f64> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, v)| if (i / 256) % 2 == 0 { *v } else { 0.8 * v })
+            .collect();
+        let (clean, zipper) = (stereo(&clean), stereo(&zipper));
+        let reference = step_crest_db(&clean, 0, n, HALF, 0.0).unwrap();
+        for (from, to) in [(0, n), (0, 1440), (n - 1440, n)] {
+            let c = step_crest_db(&zipper, from, to, HALF, 0.0).unwrap();
+            assert!(c > reference + 6.0, "{from}..{to}: {c} against {reference}");
+        }
+    }
+
+    #[test]
+    fn step_crest_hardly_moves_when_the_level_doubles_over_10_ms() {
+        let rate = 48_000;
+        let n = rate as usize;
+        let clean = sine(0.25, 440.0, rate, n);
+        let louder: Vec<f64> = clean
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * (1.0 + ((i as f64 - 24_000.0) / 480.0).clamp(0.0, 1.0)))
+            .collect();
+        let (clean, louder) = (stereo(&clean), stereo(&louder));
+        let reference = step_crest_db(&clean, 0, n, HALF, 0.0).unwrap();
+        let c = step_crest_db(&louder, 0, n, HALF, 0.0).unwrap();
+        assert!(c < reference + 0.5, "{c} against {reference}");
+        let steps = db(f64::from(max_step(&louder, 0, n)) / f64::from(max_step(&clean, 0, n)));
+        assert!(
+            (steps - 6.02).abs() < 0.1,
+            "while the largest step grows 6 dB: {steps}"
+        );
+    }
+
+    #[test]
+    fn step_crest_skips_silence_and_reads_the_window_to_its_last_frame() {
+        assert_eq!(step_crest_db(&vec![0.0; 9600], 0, 4800, HALF, 1e-9), None);
+        let mut x = stereo(&sine(0.25, 440.0, 48_000, 10_000));
+        x[9_999 * 2] += 0.5;
+        x[9_999 * 2 + 1] += 0.5;
+        let whole = step_crest_db(&x, 0, 10_000, HALF, 0.0).unwrap();
+        assert!(whole > 15.0, "a step on the last frame reads {whole}");
+        let short = step_crest_db(&x, 9_990, 10_000, HALF, 0.0).unwrap();
+        assert!(
+            (short - whole).abs() < 1e-6,
+            "a window shorter than the neighbourhood: {short}"
+        );
+        assert!(
+            step_crest_db(&x, 0, 9_990, HALF, 0.0).unwrap() < 4.0,
+            "before the step"
+        );
     }
 
     #[test]
