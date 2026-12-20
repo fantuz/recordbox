@@ -9,9 +9,9 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
-After startup and migration the UI connection waits up to 200 ms per SQLite
-lock attempt. This is not a frame-time limit. Other connections have their own
-timeouts. An ordinary preferences save tries immediately, then retries the
+After startup and migration the UI connection requests zero wait for SQLite
+locks. Reads and admitted writes can still take time. Other connections have
+their own timeouts. A preferences save tries immediately, then retries the
 latest settings every 100 ms for up to five seconds while the UI is running.
 Restore cancels pending retries. A permanent failure is reported through the
 library write-error queue. Other edits can still fail when the library is busy.
@@ -42,21 +42,34 @@ every frame, the data version has stayed unchanged since the previous tick
 and the WAL still exceeds 64 MiB, it attempts a truncating checkpoint with
 zero lock timeout. A busy reader or writer can defer this until a later tick.
 
-While Recordbox applies a cleanup or runs desktop write-back or recovery,
-the UI connection uses a zero busy timeout. It defers completed analysis
-and the latest preferences until the operation ends. The regular analysis
-handoff stays bounded and USB export can queue four messages before its
-worker has to wait. Progress labels may be skipped, while completed results
-stay ordered. On completion the app restores the previous timeout and
-remaining retry budget, and rechecks the track and its protection state.
-An expired result remains expired. These rules apply only to the known
-workers. A different process holding a database lock cannot extend a retry.
+During cleanup, desktop write-back or recovery, the UI defers completed
+analysis, stem keys and the latest preferences. USB export and stem key
+workers can queue four messages each before waiting. Progress labels may
+be skipped while completed results stay ordered. When maintenance ends,
+the UI restores the remaining retry budget and checks the track and its
+protection state again. An expired result remains expired. A different
+process holding a database lock cannot extend a retry.
 
-The 30,000-row contention regression measures the analysis and preferences
-polls while a writer owns the reservation. It checks 120 polls against a
-50 ms ceiling, then checks for one committed waveform after release. This
-test does not measure a complete UI frame, filesystem latency or total
-write-back time.
+Up to 128 cue edits and play credits can wait in memory. The UI retries one
+per frame in a fresh transaction, with a five-second busy budget per entry
+once it reaches the front. Known maintenance and active cue drags pause
+that budget. The original track path and targeted cue must still match.
+Repeated edits to a pad can share one Undo step. Plays retain their dates
+and timestamps. Manual cues take priority over automatic analysis cues.
+Only committed changes update the deck and Undo. Errors, stale edits and
+queue overflow are visible. Replacing the library cancels waiting edits.
+
+The 30,000-row poll regression checks 120 polls against a 50 ms ceiling.
+The separate `full_library_frames_keep_edits_and_analysis_through_a_writer`
+test runs the egui update and tessellation with pointer motion and 30,001
+tracks. A second connection holds a WAL write transaction past the usual
+analysis deadline. Each of 122 contended frames must spend less than 50 ms
+in profiled UI SQL. The test then reopens the library to check the waveform,
+cue, play and preferences. Set `RECORDBOX_LIBRARY_REPORT_DIR` to record
+`writer-frames.json` with baseline, held and resumed timings. SQLite profile
+times have millisecond resolution. Total frame time also includes non-SQL
+work and scheduling. The fixture excludes GPU presentation and simulates
+the writer lock without running a native library conversion.
 
 Completed track analysis prepares its waveform preview on a worker. The UI's
 per-track atomic save does not wait on a competing writer: it retains one

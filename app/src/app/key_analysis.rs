@@ -231,6 +231,40 @@ mod tests {
     }
 
     #[test]
+    fn finished_stem_keys_wait_for_writer_and_recheck_the_manual_key() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::finished_stem_keys_wait_for_writer_and_recheck_the_manual_key"), |dir| {
+            let (mut app, id, _) = fixture(dir)?;
+            let peer = rusqlite::Connection::open(dir.join("library.db"))?;
+            for changed in [false, true] {
+                let t = app.track(id).unwrap();
+                let request = Request::capture(&app, t, true)?;
+                request.timing.begin(&t.path)?;
+                app.key_requested.insert(id, request);
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                tx.send((id, 8)).unwrap();
+                drop(tx);
+                app.key_job = Some((rx, 1, 0));
+                peer.execute_batch("BEGIN IMMEDIATE")?;
+                app.set_library_writer(true, Instant::now())?;
+                app.poll_key_job();
+                assert_eq!(app.analysis_progress(), Some((0, 1)));
+                assert!(app.key_requested.contains_key(&id));
+                if changed {
+                    peer.execute("UPDATE tracks SET key=19, key_manual=1 WHERE id=?1", [id])?;
+                }
+                peer.execute_batch("COMMIT")?;
+                app.set_library_writer(false, Instant::now())?;
+                app.poll_key_job();
+                assert!(app.key_job.is_none());
+                let saved = app.db.track(id).unwrap();
+                assert_eq!(saved.key, if changed { 19 } else { 8 });
+                assert_eq!(saved.key_manual, changed);
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn key_only_keeps_saved_timing_without_creating_analysis_data() -> anyhow::Result<()> {
         isolated(concat!(module_path!(), "::key_only_keeps_saved_timing_without_creating_analysis_data"), |dir| {
             let (mut app, id, grid) = fixture(dir)?;
