@@ -302,12 +302,11 @@ mod snapshot_tests {
             assert!(!before.1.is_empty());
             let source = discovery::manual(db_dir.join("master.db"))?;
             let mapping = media::MediaMapping::new(r"C:\Users\Other\Dropbox\Music", music.clone())?;
-            let report = audit::inspect(&source.dir, Some(&mapping))?;
-            let engine = if encrypted { "SQLCipher" } else { "SQLite" };
-            assert!(report.health.iter().any(|line| line.contains(&format!("Read-only {engine} snapshot"))));
-            let cloud = &report.groups["Cloud or service"];
+            let report = audit::inspect(&source.dir, &source.share, Some(&mapping), &[], &Default::default())?;
+            assert_eq!(report.database.encrypted, encrypted);
+            let cloud: Vec<_> = report.locations.rows.iter().filter(|r| r.class.cloud()).collect();
             assert_eq!(cloud.len(), 1);
-            assert!(cloud[0].contains(&format!("→ {}", song.display())));
+            assert_eq!(cloud[0].found.as_deref().map(Path::new), Some(song.as_path()));
             assert_eq!(bytes()?, before);
             let lib = load_selected(&source, &dir.join("snapshots"), Some(&mapping))?;
             assert_eq!((lib.tracks.len(), lib.not_local, lib.remapped), (1, 1, 1));
