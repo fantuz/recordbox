@@ -80,6 +80,8 @@ mod setup_ui_tests;
 mod browser_transport_tests;
 #[cfg(test)]
 mod universal_tests;
+#[cfg(test)]
+mod cdj_units_tests;
 use routing::{JogInput, Platter, Routing};
 pub(crate) use routing::change_mode;
 
