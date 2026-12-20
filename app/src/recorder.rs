@@ -7,7 +7,8 @@
 //! limiter: rekordbox's REC OUT) to `Engine::tap`. The tap applies the recording level, keeps
 //! the level meters, and writes into a single-producer single-consumer ring without locking,
 //! allocating or touching a file. A writer thread takes the samples out of the ring, converts
-//! them to 44.1 kHz 16-bit and writes the WAV file.
+//! them to 44.1 kHz (`Resampler`: flat to 20 kHz, nothing folded back) and 16 bits (`Pcm16`:
+//! rounded, TPDF dither) and writes the WAV file.
 
 use std::cell::UnsafeCell;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -457,7 +458,8 @@ impl SilenceJudge {
 /// whose passband ends at 20 kHz (0.907 of the lower Nyquist frequency) and whose stopband
 /// starts at the lower Nyquist frequency (22.05 kHz for the 44.1 kHz file), so nothing above
 /// it folds back (#123). The kernel is as long as that 2.05 kHz transition needs at the
-/// device's rate: 75 input frames each side at 48 kHz, 300 at 192 kHz.
+/// device's rate: 75 input frames each side at 48 kHz, 300 at 192 kHz, 600 at 384 kHz (up
+/// to `RS_MAX_HALF`; a device above 650 kHz would get a shorter kernel and a weaker stopband).
 pub struct Resampler {
     advance: u64,
     phases: u64,
@@ -476,7 +478,7 @@ const RS_PASS: f64 = 0.907;
 /// Stopband attenuation the kernel is sized for (dB), and its Kaiser β.
 const RS_STOP_DB: f64 = 100.0;
 const RS_BETA: f64 = 10.06;
-const RS_MAX_HALF: usize = 512;
+const RS_MAX_HALF: usize = 1024;
 const RS_MAX_PHASES: usize = 256;
 
 impl Resampler {
@@ -665,7 +667,8 @@ pub fn wav_header(data_bytes: u64, rate: u32) -> Vec<u8> {
 }
 
 /// 16-bit stereo WAV writer (dithered, `Pcm16`); the sizes in the header are filled in by
-/// `finish`.
+/// `finish`. Any limiting happens on the tap, before the ring; the resampler after it can still
+/// make inter-sample overs, which `Pcm16` clamps to full scale and `clipped_samples` counts.
 pub struct WavWriter {
     file: std::io::BufWriter<std::fs::File>,
     pub frames: u64,
@@ -2169,7 +2172,7 @@ mod tests {
         // 20 kHz the response is flat.
         use crate::sinc::measure::{db, fold, tone_level};
         let file = f64::from(REC_RATE);
-        for (device, ultrasonic) in [(48_000u32, 23_000.0), (88_200, 30_000.0), (96_000, 30_000.0), (192_000, 30_000.0), (192_000, 60_000.0)] {
+        for (device, ultrasonic) in [(48_000u32, 23_000.0), (88_200, 30_000.0), (96_000, 30_000.0), (192_000, 30_000.0), (192_000, 60_000.0), (384_000, 22_500.0)] {
             for hz in [1_000.0, 18_000.0, 20_000.0] {
                 let gain = db(tone_level(&through_src(device, hz), file, hz) / 0.5);
                 assert!(gain.abs() < 0.1, "{device} Hz: {hz} Hz at {gain:.3} dB");
