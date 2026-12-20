@@ -547,6 +547,7 @@ jobs:
           edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests:: ui_fx::merge_
           audio::realtime_tests:: rt_guard:: mix_point_ cue_and_track_gain_ramp
           issue_234_ sampler::wrap_tests:: recorder_source_change_discards_old_preroll
+          censor_never_reads_invalidated_history_even_during_the_out_fade
           fx::bus_recovery::tests:: mfx::tests::damaged_merge_unit_stays_silent
           sampler::tests::looped_clip_callback_uses_no_heap_after_setup
           recorder::tests::recorder_callback_rolls_into_capture_without_heap_activity
@@ -556,6 +557,21 @@ jobs:
       - name: Check the Windows master and REC OUT comparisons
         if: runner.os == 'Windows'
         run: python packaging/check_fx_level_takes.py reports/fx-levels
+      - name: Check the isolated Active Censor monitor and channel meter
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RECORDBOX_CENSOR_PROBE: ${{ github.workspace }}/reports/fx-levels/censor
+        run: |
+          $dir = $env:RECORDBOX_CENSOR_PROBE
+          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+          python packaging/compare_censor_monitor.py probe "$dir/probe.wav"
+          if ($LASTEXITCODE) { throw 'Probe generation failed' }
+          python packaging/native_checks.py test --ignored --exact audio::fault_tests::active_censor_monitor_probe
+          if ($LASTEXITCODE) { throw 'Native monitor test failed' }
+          python packaging/compare_censor_monitor.py compare "$dir/master.wav" "$dir/cue.wav" --expect processed |
+            Tee-Object -FilePath "$dir/recordbox.json"
+          if ($LASTEXITCODE) { throw 'Channel CUE capture failed validation' }
       - name: Preserve Windows level takes and analysis clocks
         if: always() && runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -564,6 +580,7 @@ jobs:
           path: |
             reports/fx-levels/beat-fx-levels*
             reports/fx-levels/issue-234-clocks.json
+            reports/fx-levels/censor/
           if-no-files-found: warn
           overwrite: true
           retention-days: 14
@@ -1195,6 +1212,40 @@ jobs:
             smoke/*.log
             smoke/*.json
           if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
+      # Compare after packaging so only the archived current build can ship.
+      # The comparison also runs on demand with the full Windows test option.
+      - name: Fetch the v0.11.2 mixer for the Windows music comparison
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b3e64432bfbf11666a582a750172231986478326
+          path: fixtures/release-0112
+          persist-credentials: false
+      - name: Fetch the two credited recordings
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: librosa/data
+          ref: d151e0470d92f6bd3c8822e0f255e4376bdf6184
+          path: fixtures/music
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /audio/Hungarian_Dance_number_5_-_Allegro_in_F_sharp_minor_(string_orchestra).hq.ogg
+            /audio/Kevin_MacLeod_-_Vibe_Ace.hq.ogg
+      - name: Compare Windows Beat FX on recorded music against v0.11.2
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        run: python packaging/run_music_fx.py
+      - name: Preserve the credited music takes and level changes
+        if: always() && runner.os == 'Windows' && hashFiles('reports/music-fx/README.md') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: music-fx-windows-x64-${{ github.sha }}
+          path: reports/music-fx/
+          if-no-files-found: error
           overwrite: true
           retention-days: 14
 
