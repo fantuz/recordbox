@@ -33,6 +33,9 @@ pub(crate) const BEAT_FX_RACK_48K: u64 = 352 * MIB;
 /// What the rack may add above 48 kHz, up to 192 kHz (fx.rs, `EXTRA_FX_BYTES`).
 pub(crate) const BEAT_FX_HIGH_RATE: u64 = 192 * MIB;
 
+/// Shared deck and sampler polyphase tables. Checked against retained heap.
+pub(crate) const RESAMPLING_TABLES: u64 = 13 * MIB;
+
 /// The recorder's pre-roll ring: 192,000 stereo f32 frames (recorder.rs).
 pub(crate) const RECORDER_PREROLL: u64 = 192_000 * 2 * 4;
 
@@ -78,6 +81,7 @@ pub(crate) fn expected_set() -> Vec<(&'static str, u64, String)> {
         ("Sampler", SET_SAMPLER, format!("4 banks × 16 pads × 4 s at {khz} kHz, stereo f32")),
         ("Analysis job", analysis_job_bytes(SET_TRACK_SECONDS, SET_RATE), format!(
             "One {minutes}-minute track at {khz} kHz with the beat and key models resident")),
+        ("Resampling tables", RESAMPLING_TABLES, "One set shared by the decks and sampler, rounded up".into()),
         ("Recorder pre-roll", RECORDER_PREROLL, "192,000 stereo f32 frames".into()),
         ("Recorder handoff", RECORDER_HANDOFF, "524,288 f32 samples queued for the writer".into()),
     ]
@@ -380,6 +384,7 @@ mod tests {
             "Beat FX",
             "Sampler",
             "Analysis job",
+            "Resampling tables",
             "Recorder pre-roll",
             "Recorder handoff",
         ] {
@@ -709,7 +714,7 @@ mod tests {
     fn the_startup_line_names_the_set_and_the_target() {
         let line = startup_line();
         assert!(
-            line.starts_with("memory: expected set 6613 MiB (target 7168 MiB"),
+            line.starts_with("memory: expected set 6626 MiB (target 7168 MiB"),
             "{line}"
         );
         assert!(

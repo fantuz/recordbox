@@ -186,6 +186,18 @@ fn build() -> Tables {
 
 static TABLES: OnceLock<Tables> = OnceLock::new();
 
+#[cfg(test)]
+#[test]
+fn resampling_tables_fit_one_shared_budget_line() {
+    // Measure a fresh build even when another test already warmed TABLES.
+    // The prototypes are freed before the measurement ends.
+    let (tables, retained) = crate::rt_guard::heap_retained(build);
+    let line = crate::memory_budget::RESAMPLING_TABLES;
+    let bytes = u64::try_from(retained).unwrap();
+    assert_eq!(tables.levels.len(), LEVELS);
+    assert!(bytes <= line && bytes > line - crate::memory_budget::MIB, "table heap {bytes}, budget {line}");
+}
+
 /// Build the kernel tables now, off the audio thread. `read` never builds them.
 pub fn warm() {
     #[cfg(test)]

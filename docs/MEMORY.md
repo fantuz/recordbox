@@ -26,10 +26,16 @@ the code, the allocations and this table in step:
 | Beat FX | 352 MiB | Rack at 48 kHz, both units on all six channels with the largest effect in every slot (an upper bound). Above 48 kHz it may add up to 192 MiB |
 | Sampler | 94 MiB | 4 banks × 16 pads × 4 s at 48 kHz, stereo f32 |
 | Analysis job | 1543 MiB | One 10-minute track at 48 kHz with the beat and key models resident |
+| Resampling tables | 13 MiB | One set shared by the decks and sampler, rounded up |
 | Recorder pre-roll | 2 MiB | 192,000 stereo f32 frames |
 | Recorder handoff | 2 MiB | 524,288 f32 samples queued for the writer |
-| **Total** | **6613 MiB** | Target: 7168 MiB |
+| **Total** | **6626 MiB** | Target: 7168 MiB |
 <!-- end budget table -->
+
+The deck and sampler share one resampling table set. The budget rounds up
+its retained heap after construction and excludes the temporary prototypes.
+A fresh build in the memory test checks the line even if the player has
+already prepared its own tables.
 
 The recorder prepares both its pre-roll and writer buffers before playback
 can use them. A heap check measures the whole recorder engine against both
