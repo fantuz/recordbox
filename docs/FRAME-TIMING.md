@@ -35,6 +35,39 @@ aggregate interval counts, matched deltas and exclusions, not filenames or raw
 frame rows. `redraw_fps: null` means Display rate. The measurement is time between
 application updates, not frames presented by the GPU.
 
+## Investigate slow playback redraws
+
+Take separate still, sweep and still-again captures at 30, 40 and 60 fps and at
+Display rate. Record the renderer shown at startup, the monitor refresh rate
+and the mouse polling rate. Repeat under the other renderer with the same
+build. For each matched pair, run
+
+```sh
+python packaging/analyze_frame_stats.py candidate.csv --baseline baseline.csv --gap-breakdown --gap-spacing
+```
+
+`--gap-breakdown` examines gaps longer than 40 ms by default in both captures.
+An interval ends when an update starts. To investigate a 50 ms gap, subtract
+the **preceding** row's `update_ms`. If that row spent 3 ms updating, 47 ms
+remains outside the measured update. That time can include normal pacing,
+event-loop waits and rendering. The report also counts the longest measured
+step in each preceding update, such as MIDI or recorder polling. A longest
+step can still be short. The ending row's `prev_cpu_ms` estimate overlaps the
+update, so it is reported separately.
+
+Compare the groups with and without pointer motion. Pointer transitions count
+gaps where the two rows have different activity categories. Audio timeout
+and over-budget counts are the ending rows' counter deltas. The counters
+are sampled during updates and cannot establish exact callback timing.
+`--gap-spacing` shows whether the roughly 167 ms recurrence in #134 returns
+under steady conditions in the candidate. Use a separate presentation trace
+to measure when frames reach the screen or identify a redraw trigger.
+
+With `--json`, each capture's `gap_breakdown` contains aggregate statistics
+for groups with long gaps. Unrecognized step labels appear as `other`.
+Older captures missing these timing columns still work with the ordinary
+interval report.
+
 ## Check frame gaps after analysis saves
 
 To investigate batch analysis, repeat the same workload on the same machine

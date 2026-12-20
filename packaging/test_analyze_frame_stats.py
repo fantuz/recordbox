@@ -230,6 +230,89 @@ class FrameStatsReportTests(unittest.TestCase):
             analyzer.collect(capture("0,,1,1,0,30,0,0", "1,41,1,1,0,30,0,0",
                                      "1e307,41,1,1,0,30,0,0"), gap_spacing=defaultdict(list))
 
+    @staticmethod
+    def gap_capture(*rows):
+        header = ",".join(analyzer.COLUMNS + analyzer.GAP_COLUMNS)
+        return io.StringIO(header + "\n" + "\n".join(rows) + "\n")
+
+    def test_display_rate_gaps_use_previous_update_and_current_counter_deltas(self):
+        gaps, spacing = analyzer.GapBreakdown(), defaultdict(list)
+        analyzer.collect(self.gap_capture(
+            "0,,1,1,0,0,0,0,3,,midi::poll(app),2,0,0",
+            ".050,50,1,1,0,0,0,0,30,6,app.poll_analysis(),25,0,0",
+            ".089,39,1,1,0,0,0,0,1,33,,0,10,11",
+            ".128,39,1,1,0,0,0,0,1,4,,0,0,0",
+            ".167,39,1,1,0,0,0,0,7,4,app.poll_rec(),5,0,0",
+            ".217,50,1,1,0,0,0,0,21,,app.poll_stems(),20,2,3",
+        ), gap_breakdown=gaps, gap_spacing=spacing)
+        self.assertAlmostEqual(spacing[True, 0, "none"][0], 167)
+        result, = gaps.report()["groups"]
+        self.assertIsNone(result["redraw_fps"])
+        self.assertEqual(result["long_gaps"], 2)
+        self.assertEqual(result["previous_update_p95_ms"], 7)
+        self.assertEqual(result["previous_cpu_samples"], 1)
+        self.assertEqual(result["previous_cpu_p95_ms"], 6)
+        self.assertEqual(result["outside_update_p50_ms"], 43)
+        self.assertEqual(result["outside_update_p95_ms"], 47)
+        self.assertEqual((result["audio_timeouts"], result["audio_over_budget"]), (2, 3))
+        self.assertEqual(result["slowest_step_in_previous_update"], [
+            {"phase": "MIDI poll", "updates": 1, "max_ms": 2},
+            {"phase": "recorder poll", "updates": 1, "max_ms": 5},
+        ])
+
+    def test_pointer_gap_excludes_resumes_dropped_rows_changed_cap_and_threshold(self):
+        gaps = analyzer.GapBreakdown()
+        analyzer.collect(self.gap_capture(
+            "0,,0,1,0,,0,0,1,,,0,0,0",
+            "1.26,1260,1,1,0,0,0,0,1,,,0,4,5",
+            "1.31,50,1,1,0,30,0,0,1,,,0,4,5",
+            "1.41,100,1,1,2,30,0,0,1,,,0,4,5",
+            "1.45,40,1,1,0,30,0,0,2,,,0,4,5",
+            "1.50,50,1,1,0,30,3,0,4,,,0,0,0",
+        ), gap_breakdown=gaps)
+        group, = gaps.report()["groups"]
+        self.assertEqual((group["redraw_fps"], group["pointer_activity"]), (30, "window"))
+        self.assertEqual((group["long_gaps"], group["pointer_transitions"]), (1, 1))
+        self.assertEqual((group["audio_timeouts"], group["audio_over_budget"]), (0, 0))
+        self.assertEqual(group["outside_update_max_ms"], 48)
+        self.assertIsNone(group["previous_cpu_p95_ms"])
+
+    def test_gap_breakdown_is_opt_in_and_rejects_invalid_timings(self):
+        with self.assertRaisesRegex(ValueError, "missing frame-stats columns"):
+            analyzer.collect(capture(), gap_breakdown=analyzer.GapBreakdown())
+        for suffix, error in [("2,,,0,0", "incomplete gap"), ("2,NaN,,0,0,0", "prev_cpu_ms"),
+                              ("2,,,0,0,-1", "audio_over_budget"), ("60,,,0,0,0", "exceeds interval")]:
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, error):
+                analyzer.collect(self.gap_capture("0,,1,1,0,0,0,0," + suffix,
+                                                  ".050,50,1,1,0,0,0,0,1,,,0,0,0"),
+                                 gap_breakdown=analyzer.GapBreakdown())
+
+    def test_gap_breakdown_cli_applies_one_threshold_and_keeps_step_names_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            before = Path(directory) / "private-before.csv"
+            after = Path(directory) / "private-after.csv"
+            for path, interval in [(before, 41), (after, 49)]:
+                path.write_text(self.gap_capture(
+                    '0,,1,1,0,30,0,0,2,,"private, unknown step",1,0,0',
+                    f".0{interval},{interval},1,1,0,30,0,0,2,3,,0,0,0",
+                ).getvalue(), encoding="utf-8")
+            command = [sys.executable, analyzer.__file__, str(after), "--baseline", str(before),
+                       "--long-gap-ms", "45"]
+            options = {"check": True, "capture_output": True, "encoding": "utf-8"}
+            legacy = json.loads(subprocess.run([*command, "--json"], **options).stdout)
+            self.assertNotIn("gap_breakdown", legacy["candidate"])
+            raw = subprocess.run([*command, "--gap-breakdown", "--json"], **options).stdout
+            self.assertNotIn("private", raw)
+            report = json.loads(raw)
+            self.assertEqual(report["baseline"]["gap_breakdown"]["groups"], [])
+            group, = report["candidate"]["gap_breakdown"]["groups"]
+            self.assertEqual(group["outside_update_max_ms"], 47)
+            self.assertEqual(group["slowest_step_in_previous_update"][0]["phase"], "other")
+            text = subprocess.run([*command, "--gap-breakdown"], **options).stdout
+            self.assertIn("No continuous playback gaps above the threshold", text)
+            self.assertIn("Outside update p50/p95/max 47.00/47.00/47.00 ms", text)
+            self.assertNotIn("private", text)
+
     def test_comparison_never_claims_result_without_minimum(self):
         stream = capture("0,,1,1,0,30,0,0", ".030,30,1,1,0,30,0,0")
         pair = analyzer.collect(stream)
