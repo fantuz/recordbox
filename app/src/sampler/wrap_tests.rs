@@ -96,11 +96,34 @@ fn synced_repeats_keep_fractional_phase_and_short_clips_can_turn_multiple_times_
     for period in [1, 2, 3, 7, 11, 59] {
         let mut c = clip(96_000, period, MODE_LOOP);
         c.bpm = 60.0;
-        let mut e = launch(c, 240.0);
+        let mut e = launch(c.clone(), 240.0);
         let n = 1025;
         let y = render(&mut e, 48_000, n, 7);
         assert_eq!(e.voices[0].pos, ((8 * n) % period) as f64);
-        assert!(e.voices[0].playing && y.iter().any(|x| x.abs() > 0.2));
+        assert!(e.voices[0].playing);
+
+        // At 8x, much of a tiny square wave is above output Nyquist.
+        // Compare to the band-limited source at the independently computed
+        // phase after the attack and outside the splice at each wrap.
+        let fade = crate::fx::splice_frames(48_000.0, period / 8);
+        let mut checked = 0;
+        for i in 256..n {
+            let pos = 8 * i % period;
+            if pos < fade * 8 {
+                continue;
+            }
+            let (l, r) = crate::sinc::read(&c.audio.samples, period + 1, pos as f64, 8.0, 48_000);
+            assert_eq!(&y[2 * i..2 * i + 2], &[l, r], "period {period} frame {i}");
+            checked += 1;
+        }
+        assert!(checked > n / 2);
+
+        // A DC control must pass unchanged, including across every join.
+        drop(e);
+        Arc::get_mut(&mut c.audio).unwrap().samples.fill(0.375);
+        let mut flat = launch(c, 240.0);
+        let signal = render(&mut flat, 48_000, n, 37);
+        assert!(signal[2 * 256..].iter().all(|&x| (x - 0.375).abs() < 1e-6));
     }
 }
 
