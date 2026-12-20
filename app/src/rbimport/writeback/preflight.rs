@@ -167,31 +167,6 @@ fn service_entries(c: &Connection) -> Result<(bool, bool)> {
     Ok(c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
-fn sync_findings(c: &Connection, evidence: &Evidence) -> (Findings, Result<Option<String>>) {
-    let mut findings = Findings::default();
-    let hold = SyncState::read(c, evidence).and_then(|sync| {
-        findings.synced = sync.recorded;
-        findings.unknown_service = sync.unknown_service;
-        sync_hold(c, evidence, &sync)
-    });
-    (findings, hold)
-}
-
-fn sync_message(hold: Result<Option<String>>) -> Option<String> {
-    hold.unwrap_or_else(|error| Some(format!("{} ({error:#})", text::SYNC_UNREADABLE)))
-}
-
-/// The read-only report uses its snapshot. A write checks again under the lock.
-pub(in crate::rbimport) fn sync_status(
-    c: &Connection,
-    evidence: &Evidence,
-) -> (Option<bool>, Option<String>) {
-    let (findings, hold) = sync_findings(c, evidence);
-    // Missing counters can hold a known synced library. A failed query leaves
-    // the status unknown even though it also prevents writes.
-    (hold.is_ok().then_some(findings.synced), sync_message(hold))
-}
-
 /// Library-wide findings, shown in the review and checked again under the
 /// native writer lock before the recovery copy is made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -208,12 +183,18 @@ impl Preflight {
     /// `ids` are the native `djmdContent.ID` values that could be written.
     pub(super) fn read(c: &Connection, ids: &[&str]) -> Self {
         let evidence = Evidence::read(c);
-        let (mut findings, hold) = sync_findings(c, &evidence);
-        // Keep the conservative writer policy even when the status is unknown.
-        if hold.is_err() {
-            findings.synced = true;
-        }
-        let hold = sync_message(hold);
+        let mut findings = Findings::default();
+        let hold = match SyncState::read(c, &evidence).and_then(|sync| {
+            findings.synced = sync.recorded;
+            findings.unknown_service = sync.unknown_service;
+            sync_hold(c, &evidence, &sync)
+        }) {
+            Ok(hold) => hold,
+            Err(error) => {
+                findings.synced = true;
+                Some(format!("{} ({error:#})", text::SYNC_UNREADABLE))
+            }
+        };
         if evidence.devices.len() > 1 {
             findings.devices = evidence.devices.iter().cloned().collect();
         }
@@ -450,26 +431,23 @@ mod tests {
     }
 
     #[test]
-    fn failed_sync_query_and_missing_counter_have_distinct_statuses_and_both_hold() -> Result<()> {
+    fn a_failed_sync_query_and_a_missing_counter_both_hold_writes() -> Result<()> {
         let c = library();
-        let check = |expected| {
-            let (recorded, hold) = sync_status(&c, &Evidence::read(&c));
-            assert_eq!(recorded, expected);
-            assert!(hold.as_deref().is_some_and(|s| s.starts_with(text::SYNC_UNREADABLE)));
+        let check = || {
             let p = Preflight::read(&c, &["1"]);
             assert!(p.findings.synced);
-            assert_eq!(p.hold, hold);
+            assert!(p.hold.as_deref().is_some_and(|s| s.starts_with(text::SYNC_UNREADABLE)));
             assert!(p.enforce(&p, true).is_err());
         };
-        // Break the service query, then restore it with a known Dropbox row
-        // and no lastUpdateCount. Neither hold can be confirmed away.
+        // A failed query and a known cloud library without a received
+        // counter both block writes, even with the linked-device confirmation.
         c.execute_batch("ALTER TABLE djmdContent RENAME COLUMN FolderPath TO old_path")?;
-        check(None);
+        check();
         c.execute_batch(
             "ALTER TABLE djmdContent RENAME COLUMN old_path TO FolderPath;
              UPDATE djmdContent SET ServiceID=2;",
         )?;
-        check(Some(true));
+        check();
         Ok(())
     }
 

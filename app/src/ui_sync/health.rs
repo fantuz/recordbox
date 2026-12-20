@@ -449,16 +449,16 @@ fn database(ui: &mut Ui, db: &Database) {
 fn sync(ui: &mut Ui, s: &SyncFacts) {
     let count = |v: Option<i64>| v.map_or_else(|| t::NOT_RECORDED.to_owned(), |n| n.to_string());
     let e = &s.evidence;
-    match s.recorded() {
-        Some(true) => ui.label(format!(
+    if s.recorded() {
+        ui.label(format!(
             "{} · {} {}",
             t::SYNC_RECORDED,
             t::LAST_SYNC,
             e.last_sync.as_deref().unwrap_or(t::NOT_RECORDED)
-        )),
-        Some(false) => ui.label(t::SYNC_NONE),
-        None => ui.label(t::SYNC_UNKNOWN),
-    };
+        ));
+    } else {
+        ui.label(t::SYNC_NONE);
+    }
     ui.label(format!(
         "{} {} · {} {}",
         t::RECEIVED,
@@ -466,11 +466,6 @@ fn sync(ui: &mut Ui, s: &SyncFacts) {
         t::LOCAL_COUNTER,
         count(e.local)
     ));
-    if let Some(hold) = &s.writeback_hold {
-        ui.add(
-            egui::Label::new(RichText::new(hold.as_str()).color(ui.visuals().warn_fg_color)).wrap(),
-        );
-    }
     let devices = if e.devices.is_empty() {
         t::NOT_RECORDED.to_owned()
     } else {
@@ -787,8 +782,6 @@ mod tests {
     #[test]
     fn a_finished_check_shows_counts_chips_roots_and_exports_but_no_write() {
         let mut report = Report::default();
-        let hold = "Could not read sync progress. Write-back is held.";
-        report.sync.writeback_hold = Some(hold.to_owned());
         report.locations.rows.push(row("1", Class::Present));
         report.locations.rows.push(row("2", Class::Missing));
         report.locations.counts.insert(Class::Present, 1);
@@ -818,8 +811,6 @@ mod tests {
         }
         for expected in [
             t::BUTTON.to_owned(),
-            t::SYNC_UNKNOWN.to_owned(),
-            hold.to_owned(),
             format!("{} (2)", t::ALL),
             format!("{} (1)", Class::Present.label()),
             format!("{} (1)", Class::Missing.label()),
@@ -831,7 +822,6 @@ mod tests {
         ] {
             assert!(shown.contains(&expected), "{expected:?} not in {shown:?}");
         }
-        assert!(!shown.iter().any(|s| s.starts_with(t::SYNC_RECORDED) || s == t::SYNC_NONE));
         assert!(shown.iter().any(|s| s.starts_with("#2 · ")));
         assert!(!shown.iter().any(|s| {
             let s = s.to_lowercase();

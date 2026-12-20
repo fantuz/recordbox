@@ -30,11 +30,8 @@ Planner statistics are reported as a fact about the file, never as a problem, an
 - Whether the library records Cloud Library Sync, the last sync time, the highest cloud change received (`lastUpdateCount`) and the local change counter (`localUpdateCount`).
 - The devices recorded in `djmdDevice`, the active entries per owning device (`djmdContent.DeviceID`, with this library's own device marked) and per `ServiceID` (`0` local files, `2` rekordbox cloud on Dropbox).
 - How many removed entries the library keeps as sync tombstones (`rb_local_deleted = 1`).
-- The same library-wide sync warning shown before write-back. When changes are pending, the warning counts rows across tables with a `usn` above `lastUpdateCount`, including removed entries. The panel also warns if the sync counter cannot be read or the local change counter trails a row. Write-back repeats these checks under the writer lock.
 
-If a sync query fails, the panel reports that it could not determine sync status. If the library records sync but lacks `lastUpdateCount`, the panel still shows recorded sync. Both cases block write-back.
-
-A snapshot cannot show whether sync is running now. A computer set up as a clone of another shares its identifiers, so it is not listed separately.
+A snapshot cannot show whether sync is running now. A computer set up as a clone of another shares its identifiers, so it is not listed separately. Rows not yet uploaded are counted by the write-back preflight; the panel will show that count once the preflight is merged (#256).
 
 ## Analysis
 
@@ -70,8 +67,6 @@ rekordbox 7.3.0 records cloud entries (`ServiceID = 2`) in two forms (#200):
 ### How paths are compared
 
 Entries are grouped by the file they name, the way rekordbox's computers spell paths. A Windows drive or share path ignores slash direction, accepts a `/` before the drive letter (`/C:/Music/…`) and the `\\?\` and `\\?\UNC\` forms, and compares Unicode names in NFC. Letter case is folded one character at a time to its single upper-case letter, close to NTFS's upcase table: `Straße`, `STRAẞE` and `STRASSE` stay distinct, and `ς` and `σ` meet. Because names are compared in NFC, canonical equivalents meet too: the Kelvin sign groups with `K` and `k`, which NTFS keeps apart. A volume formatted by an older Windows version can treat a few rare letters differently. All of this affects only grouping. A POSIX path keeps its case; only its Unicode form is normalized. A backslash inside a POSIX name is part of the name, and `//Users/…` (or another top folder such as `//Volumes/…`) is a POSIX path with a doubled slash, not a network share. Stored paths and identities are never changed.
-
-Write-back recognizes the same Windows aliases and provider-relative twins. As a precaution on volumes that ignore letter case, it also holds ambiguous case-only differences in POSIX paths. The location report keeps those distinct.
 
 A **path shared with another entry** is one that more than one active entry answers to, by a local entry's `FolderPath` or any entry's `OrgFolderPath`. An XML import or a removal by path reaches only one of them (#211, #212).
 

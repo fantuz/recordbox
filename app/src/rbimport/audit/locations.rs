@@ -18,8 +18,11 @@
 //! stay exact. A move suggestion rests on the relative path and the recorded
 //! size only: it is advice, not proof that two files hold the same audio.
 //!
-//! The report preserves POSIX case. Write-back holds additional ambiguous
-//! spellings as a precaution on case-insensitive volumes.
+//! TODO(#256): the write-back preflight (`writeback::preflight`) and its
+//! `writeback::path_key` read linked computers, sync progress and cloud twins
+//! for writes. Once #256 is merged, show the preflight's sync hold in the
+//! health panel and keep one spelling rule for both: this audit must still
+//! keep POSIX case.
 use super::super::{
     discovery::{self, cloud::DriveState},
     media,
