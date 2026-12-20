@@ -21,7 +21,9 @@ Recordbox can check an AlphaTheta rekordbox desktop library without changing it.
 | Encryption | The SQLCipher settings the copy was decrypted with: page size 4096, `PBKDF2_HMAC_SHA512`, 256,000 iterations, `HMAC_SHA512`, the SQLCipher 4 settings rekordbox 6 and 7 use. These are the connection's settings; a file written with other settings would not open at all, so the panel does not compare them. A plain SQLite file is reported as unencrypted. |
 | Planner statistics | Present or absent, the statistics tables, how many indexes `sqlite_stat1` describes, the flag indexes and how many of them the statistics describe, and how many of the five indexes that the helper's `targeted` profile covers have a row. |
 
-A **flag index** has at most 20 distinct values in its leading column, on a table of 100 rows or more. Recordbox counts the distinct values itself, as `rekordbox-db-helper status` does, so the count does not depend on statistics.
+Expand **Show index coverage** to see each named index, its table, whether it has a matching `sqlite_stat1` row and whether it is a flag index. The list and counts exclude SQLite's automatic indexes and the private `agentRegistry` table.
+
+A **flag index** has at most 20 distinct non-null values in its leading column, on a table of 100 rows or more. Recordbox counts the distinct values itself, as `rekordbox-db-helper status` does, so the count does not depend on statistics.
 
 Planner statistics are reported as a fact about the file, never as a problem, and the panel does not suggest optimizing. In a measured test, statistics for every flag index made rekordbox's Cloud Library Sync and startup slower (#197). The five `targeted` rows made rekordboxAgent read much less (#217). When a rekordbox update removes statistics that the helper applied, the targeted count drops to zero. See [Measured effect](REKORDBOX-DB-HELPER.md#measured-effect).
 

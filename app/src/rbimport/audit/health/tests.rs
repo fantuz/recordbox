@@ -289,6 +289,8 @@ fn statistics_are_reported_as_recorded_and_flags_are_measured() -> Result<()> {
          CREATE INDEX djmd_content_rb_local_deleted ON djmdContent(rb_local_deleted);
          CREATE INDEX djmd_content__u_u_i_d ON djmdContent(UUID);
          CREATE INDEX by_expression ON djmdContent(lower(FolderPath));
+         CREATE TABLE agentRegistry (secret);
+         CREATE INDEX private_index ON agentRegistry(secret);
          CREATE TABLE small (flag);
          CREATE INDEX small_flag ON small(flag);
          INSERT INTO small VALUES (0), (1);
@@ -311,9 +313,48 @@ fn statistics_are_reported_as_recorded_and_flags_are_measured() -> Result<()> {
         after.tables.iter().any(|t| t == "sqlite_stat1"),
         "{after:?}"
     );
-    assert!(after.described >= 3, "{after:?}");
+    assert_eq!(before.index_rows.len(), 4);
+    assert!(before
+        .index_rows
+        .iter()
+        .all(|r| r.starts_with("sqlite_stat1 absent")));
+    assert_eq!(after.described, 4);
+    assert_eq!(after.index_rows.len(), 4);
+    assert!(after
+        .index_rows
+        .iter()
+        .all(|r| r.starts_with("sqlite_stat1 present")));
+    assert!(after
+        .index_rows
+        .iter()
+        .any(|r| r.ends_with("djmd_content_rb_local_deleted · flag index")));
+    assert!(!after.index_rows.iter().any(|r| r.contains("private_index")));
+    c.execute_batch("DELETE FROM sqlite_stat1 WHERE idx='djmd_content_rb_local_deleted';")?;
+    let removed = statistics(&c)?;
+    assert_eq!(
+        (removed.described, removed.described_flags, removed.targeted),
+        (3, 0, 1)
+    );
+    assert!(removed.index_rows.iter().any(
+        |r| r == "sqlite_stat1 absent · djmdContent.djmd_content_rb_local_deleted · flag index"
+    ));
     assert_eq!(after.flag_indexes, before.flag_indexes);
     assert_eq!((after.described_flags, after.targeted), (1, 2));
+    Ok(())
+}
+
+#[test]
+fn flag_threshold_ignores_nulls_and_stops_after_twenty_distinct_values() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    c.execute_batch(
+        "CREATE TABLE flags (kind);
+         CREATE INDEX by_kind ON flags(kind);
+         WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM t WHERE n<100)
+         INSERT INTO flags SELECT CASE WHEN n<=20 THEN n END FROM t;",
+    )?;
+    assert_eq!(statistics(&c)?.flag_indexes, ["flags.by_kind"]);
+    c.execute_batch("INSERT INTO flags VALUES (21);")?;
+    assert!(statistics(&c)?.flag_indexes.is_empty());
     Ok(())
 }
 
