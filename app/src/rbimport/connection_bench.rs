@@ -22,6 +22,14 @@ fn number(c: &Connection, sql: &str) -> rusqlite::Result<i64> {
     c.query_row(sql, [], |r| r.get(0))
 }
 
+// SQLCipher aliases PRAGMA page_size to cipher_page_size (decimal text).
+// Keep the benchmark and the library health report on the same decoder.
+fn page_size(db: &Connection) -> Result<i64> {
+    let bytes = super::audit::health::page_counter(db, "PRAGMA page_size")?;
+    ensure!((512..=65_536).contains(&bytes) && bytes.is_power_of_two());
+    Ok(bytes as i64)
+}
+
 fn string(c: &Connection, sql: &str) -> rusqlite::Result<String> {
     c.query_row(sql, [], |r| r.get(0))
 }
@@ -82,7 +90,7 @@ fn fixture(source: &Path, target_mb: i64) -> Result<Connection> {
          CREATE TABLE payload(data BLOB);",
     )?;
     // Hold the import workload constant while increasing the pages scanned for validation.
-    let page = number(&db, "PRAGMA page_size")?;
+    let page = page_size(&db)?;
     let target = target_mb * 1_000_000;
     let extra = (target + page - 1) / page - number(&db, "PRAGMA page_count")?;
     if extra > 0 {
@@ -129,7 +137,7 @@ fn metadata(source: &Path, c: &Connection) -> Result<Value> {
         "sqlcipher": string(c,"PRAGMA cipher_version")?,
         "journal":string(c,"PRAGMA journal_mode")?,
         "temp_store":number(c,"PRAGMA temp_store")?,
-        "page_size":number(c,"PRAGMA page_size")?,
+        "page_size":page_size(c)?,
         "page_count":number(c,"PRAGMA page_count")?,
         "free_pages":number(c,"PRAGMA freelist_count")?,
         "db_bytes":source.join("master.db").metadata()?.len(),
@@ -510,8 +518,12 @@ fn windows_overlap_readers() -> Result<()> {
             .output()?;
         ensure!(
             output.status.success(),
-            "Windows {mode} reader failed ({})",
-            output.status
+            "Windows {mode} reader failed ({}), {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .find(|line| line.starts_with("Error:"))
+                .unwrap_or("no test diagnostic")
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);

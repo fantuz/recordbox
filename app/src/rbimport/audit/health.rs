@@ -237,7 +237,7 @@ pub(crate) struct Report {
 
 // SQLCipher can answer PRAGMA page_size with a decimal string, whereas
 // ordinary SQLite returns an integer. Reject invalid counts in either form.
-fn page_counter(c: &Connection, sql: &str) -> Result<u64> {
+pub(in crate::rbimport) fn page_counter(c: &Connection, sql: &str) -> Result<u64> {
     match c.query_row(sql, [], |r| r.get::<_, Value>(0))? {
         Value::Integer(n) => Ok(n.try_into()?),
         Value::Text(s) => Ok(s.trim().parse()?),

@@ -1,5 +1,5 @@
 //! Compare file-level candidates only on disposable copies of the generated case.
-use super::{authenticate, extract, number, planner_controls, string};
+use super::{authenticate, extract, number, page_size, planner_controls, string};
 use crate::rbimport::{open_checked_snapshot, snapshot, MASTER_DB_KEY};
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -49,7 +49,7 @@ pub(super) fn compare(source: &Path, copies: &Path) -> Result<Value> {
         let before = number(&writable, "PRAGMA freelist_count")?;
         ensure!(before > 0);
         let original_schema = schema(&writable)?;
-        let page_size = number(&writable, "PRAGMA page_size")?;
+        let initial_page_size = page_size(&writable)?;
         let start = Instant::now();
         writable.execute_batch(sql)?;
         let elapsed = start.elapsed().as_micros();
@@ -59,7 +59,7 @@ pub(super) fn compare(source: &Path, copies: &Path) -> Result<Value> {
         // The fresh, validated reader must see committed changes and persisted stats.
         let db = open_checked_snapshot(&path, true, false, None)?;
         authenticate(&db)?;
-        ensure!(schema(&db)? == original_schema && number(&db, "PRAGMA page_size")? == page_size);
+        ensure!(schema(&db)? == original_schema && page_size(&db)? == initial_page_size);
         ensure!(string(&db, "PRAGMA journal_mode")? == "wal");
         let after = number(&db, "PRAGMA freelist_count")?;
         if sql.contains("VACUUM") {
