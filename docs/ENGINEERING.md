@@ -187,6 +187,11 @@ rules.
   Beat FX and fails if a click grows, a tail is cut, the wet level moves or the output
   starts to depend on the buffer size. A separate test fails if the output callback stops
   flushing denormals. See [FX-QUALITY-BASELINE.md](FX-QUALITY-BASELINE.md).
+- **FX and playback sound report.** A Linux CI step renders every Beat FX from an impulse,
+  a sweep, noise and a click track, measures clicks at switch-on, switch-off, bypass and
+  parameter changes, overs, decay and tail times, high rates and CPU per buffer, plus deck
+  resampling, key lock and the recorder's conversion, and fails on new clicks or overs. See
+  [FX-SOUND-REPORT.md](FX-SOUND-REPORT.md).
 
 When adding a path to the callback, add it to these tests. If something must allocate on
 first use, do it during preparation, not lazily in `process`.

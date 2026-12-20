@@ -7497,6 +7497,9 @@ mod fx_quality;
 #[cfg(test)]
 #[path = "fx/fx_transition_tests.rs"]
 mod fx_transition_tests;
+#[cfg(test)]
+#[path = "fx/fx_sound_report.rs"]
+mod fx_sound_report;
 
 #[cfg(test)]
 mod logical_delay_clear_tests {

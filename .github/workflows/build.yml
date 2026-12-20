@@ -183,6 +183,28 @@ jobs:
           cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- --cap-lints warn 2>&1 | tee reports/clippy.txt
           echo '### Clippy' >> "$GITHUB_STEP_SUMMARY"
           echo 'Completed without compilation errors. All lint findings are advisory and retained in clippy.txt, including existing deny-by-default Clippy lints.' >> "$GITHUB_STEP_SUMMARY"
+      # Last before the upload, so a failing gate skips none of the checks above.
+      - name: FX sound report (fails on new clicks or overs against the committed baseline)
+        shell: bash
+        env:
+          RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-sound
+        run: |
+          set -o pipefail
+          mkdir -p reports/fx-sound
+          cargo test --manifest-path app/Cargo.toml --locked --bin recordbox -- --ignored --exact --nocapture --test-threads=1 fx::fx_sound_report::fx_sound_report audio::playback_sound_report::playback_sound_report 2>&1 | tee reports/fx-sound/cargo-test.txt
+          set +e
+          python packaging/fx_sound_report.py --fx reports/fx-sound/fx-sound.json --playback reports/fx-sound/playback-sound.json --baseline packaging/fx_sound_baseline.json --json reports/fx-sound/sound-report.json --markdown reports/fx-sound/summary.md --tree "Tree ${GITHUB_SHA::7}, debug test build on a shared Linux runner. "
+          status=$?
+          # The combined report in the log as well, so a baseline can be regenerated from the
+          # job log when the artifact can't be fetched (docs/FX-SOUND-REPORT.md).
+          if [ -f reports/fx-sound/sound-report.json ]; then
+            echo FXSOUND-REPORT-BEGIN
+            gzip -9c reports/fx-sound/sound-report.json | base64 -w 120
+            echo FXSOUND-REPORT-END
+          fi
+          set -e
+          if [ -f reports/fx-sound/summary.md ]; then cat reports/fx-sound/summary.md | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          exit "$status"
       - name: Preserve reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
