@@ -192,7 +192,8 @@ fn run_matrix() {
             assert!(
                 rms(&dry.rec) > 0.001 && rms(&dry.cue) > 0.001,
                 "{route} at {sr} Hz, {frames} frames, REC {}, CUE {}",
-                rms(&dry.rec), rms(&dry.cue)
+                rms(&dry.rec),
+                rms(&dry.cue)
             );
             assert!(dry
                 .rec
@@ -237,6 +238,25 @@ fn run_matrix() {
                             .iter()
                             .zip(&wet.rec[first..])
                             .any(|(a, b)| (a - b).abs() > 1.0e-6));
+                    }
+                    // The two DOWN transitions explicitly lower dry gain
+                    // above centre. Keep their own floor without trying to
+                    // undo that law or normalizing the other effects.
+                    let down = matches!(kind, Kind::SpiralDown | Kind::ReverbDown) && depth > 50;
+                    let (first_floor, settled_floor) =
+                        if down { (-3.5, -3.5) } else { (-0.75, -0.5) };
+                    for (tap, a, b) in [
+                        ("REC", &dry.rec, &wet.rec),
+                        ("master", &dry.output, &wet.output),
+                    ] {
+                        let window = a.len() / 10;
+                        for (interval, range, floor) in [
+                            ("engagement", 0..window, first_floor),
+                            ("settled", 7 * window..a.len(), settled_floor),
+                        ] {
+                            let delta = 20.0 * (rms(&b[range.clone()]) / rms(&a[range])).log10();
+                            assert!(delta >= floor, "{route} {name} {depth} {tap} {interval} at {sr} Hz, {frames} frames, {delta} dB below bypass");
+                        }
                     }
                     if let Some(path) = save {
                         save_pair(path, &format!("{name}-{depth}"), &wet);

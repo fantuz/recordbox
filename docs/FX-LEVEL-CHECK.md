@@ -47,6 +47,14 @@ that a repeat becomes audible. The transitions in the Spiral and Reverb
 families can deliberately attenuate dry sound. These results cannot identify
 the original listener's effect or measure a physical audio output.
 
+On the fixed demo passage the first 100 ms must stay within 0.75 dB below
+bypass and the last 300 ms within 0.5 dB below bypass on both taps. At
+75% SPIRAL DOWN and REVERB DOWN deliberately reduce the dry signal above
+centre (`rmx_spiral_law` and `down_dry`). Both windows have a separate
+−3.5 dB lower bound for those two cases. These regression limits apply to
+the fixture. The mixer adds no automatic gain and still permits deliberate
+cuts on other effects.
+
 ## Repeatable Beat FX measurements
 
 The serial CI test `all_beat_fx_depth_positions_and_rapid_turns` writes
