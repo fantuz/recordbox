@@ -21,6 +21,8 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const KEEP: usize = 5;
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 const MEMORY_INTERVAL: Duration = Duration::from_secs(60);
+/// Present while a session runs; a start that finds it knows the last one never closed (#94).
+const SESSION_MARKER: &str = "session.open";
 
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
 static PENDING_INFO: OnceLock<PendingInfo> = OnceLock::new();
@@ -84,6 +86,8 @@ struct Log {
     dirty: bool,
     sync_failure: Option<SyncFailure>,
     dropped: u64,
+    /// `close_session` has run (several orderly exit paths can reach it).
+    closed: bool,
 }
 
 struct SyncFailure {
@@ -98,7 +102,7 @@ impl Log {
         let size = file.metadata()?.len();
         Ok(Self {
             dir: dir.to_path_buf(), file, size, last_sync_attempt: Instant::now(),
-            dirty: false, sync_failure: None, dropped: 0,
+            dirty: false, sync_failure: None, dropped: 0, closed: false,
         })
     }
 
@@ -248,6 +252,95 @@ impl Log {
     }
 }
 
+/// Mark this session as running in the log folder. Returns the warning for the log when the
+/// previous session never closed: a crash, a forced quit, or the computer stopping (#93).
+fn begin_session(dir: &Path) -> Option<String> {
+    let marker = dir.join(SESSION_MARKER);
+    let warning = marker.exists().then(|| match last_entry_time(dir) {
+        Some(at) => format!("The previous session did not close normally; its last log entry is from {at}. If the computer crashed or lost power, the entries before it show what Recordbox was doing."),
+        None => "The previous session did not close normally.".to_owned(),
+    });
+    if warning.is_some() {
+        // Reported once. This start marks its own session when its window opens.
+        let _ = std::fs::remove_file(&marker);
+        sync_folder(dir);
+    }
+    warning
+}
+
+/// Mark a running session in `dir`: written and synced, so a crash right after still finds it.
+fn mark_session_started(dir: &Path) -> std::io::Result<()> {
+    let mut file = File::create(dir.join(SESSION_MARKER))?;
+    file.write_all(format!("{}\n", std::process::id()).as_bytes())?;
+    file.sync_all()?;
+    sync_folder(dir);
+    Ok(())
+}
+
+/// Make a file's creation or removal in `dir` durable (Unix; Windows has no folder sync).
+fn sync_folder(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(folder) = File::open(dir) {
+        let _ = folder.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// The timestamp of the last complete entry in DIR/recordbox.log, read from its tail.
+fn last_entry_time(dir: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 64 * 1024;
+    const STAMP: usize = "2026-12-19 10:00:00.000 +0100".len();
+    let mut file = File::open(dir.join(FILE)).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL))).ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL).read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    // The last line is complete only if the file ends with a newline.
+    let complete = text.rfind('\n').map_or("", |end| &text[..end]);
+    complete.lines().rev().find_map(|line| {
+        let stamp = line.get(..STAMP)?;
+        chrono::DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.3f %z").ok()?;
+        Some(stamp.to_owned())
+    })
+}
+
+/// The window is about to open: mark the session, so that a crash from here on is reported
+/// by the next start. `session_closed` clears it on every orderly exit: the end of `main`
+/// (after the app is dropped), eframe's `on_exit` on macOS (whose Quit ends the process
+/// without returning to `main`), the screenshot and idle-probe exits, the end of a Windows
+/// session and a SIGTERM or SIGHUP (exit_request.rs). Not from `atexit`: by then the main
+/// thread's thread-locals are gone, and the log's timestamp needs one.
+pub fn session_started() {
+    let Some(log) = LOG.get() else { return };
+    let dir = log.lock().dir.clone();
+    if let Err(error) = mark_session_started(&dir) {
+        eprintln!("Could not mark the session in the app log folder: {error}");
+    }
+}
+
+/// The window closed and recordbox is about to exit normally: say so and clear the marker.
+pub fn session_closed() {
+    if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(Duration::from_secs(1))) {
+        close_session(&mut log);
+    }
+}
+
+/// Returns whether this call closed the session (an earlier orderly exit path may have).
+fn close_session(log: &mut Log) -> bool {
+    if log.closed {
+        return false;
+    }
+    log.closed = true;
+    log.write("INFO", "recordbox closed normally");
+    log.sync_with(Instant::now(), File::sync_data);
+    let _ = std::fs::remove_file(log.dir.join(SESSION_MARKER));
+    sync_folder(&log.dir);
+    true
+}
+
 /// Start the log in DATA/logs, record panics there and sample memory every minute. If the
 /// folder cannot be opened, recordbox runs as before with stderr only.
 pub fn init(data: &Path) {
@@ -258,14 +351,20 @@ pub fn init(data: &Path) {
             return;
         }
     };
+    // Read before this session writes anything: the last entry is the previous session's.
+    let previous = begin_session(&log.dir);
     if LOG.set(Mutex::new(log)).is_err() {
         return;
     }
     install_panic_hook();
+    if let Some(warning) = previous {
+        warn(warning);
+    }
     let (send, receive) = mpsc::sync_channel(64);
     let started = std::thread::Builder::new().name("app-log".into()).spawn(move || {
         let (cpu, ram_bytes) = crate::stems::log_inventory();
         info(system_summary(cpu.as_deref(), ram_bytes, crate::package_advice::windows_build()));
+        info(crate::memory_budget::startup_line());
         let mut next_sample = Instant::now();
         let mut next_sync = next_sample;
         #[cfg(windows)]
@@ -276,6 +375,9 @@ pub fn init(data: &Path) {
             let now = Instant::now();
             if now >= next_sample {
                 info(memory());
+                if let Some(report) = crate::gl_debug::take_report() {
+                    warn(report);
+                }
                 next_sample = now + MEMORY_INTERVAL;
             }
             if now >= next_sync {
@@ -552,8 +654,35 @@ pub(crate) fn catch_controller_panic(work: impl FnOnce()) -> bool {
     failed
 }
 
+/// Run one interface frame and keep a panic inside it (#130). The hook still logs the
+/// message and backtrace: the interface thread is not real time.
+pub(crate) fn catch_ui_panic(work: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err()
+}
+
 fn in_controller_handler() -> bool {
     CONTROLLER_PANIC.try_with(std::cell::Cell::get).unwrap_or(false)
+}
+
+/// At most one full panic backtrace per interval; repeats get one line each.
+const PANIC_TRACE_INTERVAL_MS: u64 = 10_000;
+/// When the last full backtrace was logged (ms since the process started, +1; 0 = never).
+static LAST_PANIC_TRACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn process_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// Whether a full backtrace is due at `now_ms`, claiming the slot if so.
+fn trace_due(last: &std::sync::atomic::AtomicU64, now_ms: u64, interval_ms: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let stamp = now_ms.saturating_add(1);
+    let previous = last.load(Relaxed);
+    if previous != 0 && stamp.saturating_sub(previous) < interval_ms {
+        return false;
+    }
+    last.compare_exchange(previous, stamp, Relaxed, Relaxed).is_ok()
 }
 
 fn install_panic_hook() {
@@ -566,7 +695,13 @@ fn install_panic_hook() {
         }
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed");
-        error(format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+        // A frame that panics every frame must not symbolise and sync a full backtrace
+        // each time (#130): one per interval, then one line per panic.
+        if trace_due(&LAST_PANIC_TRACE_MS, process_ms(), PANIC_TRACE_INTERVAL_MS) {
+            error(format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+        } else {
+            error(format!("panic on thread {name}: {info} (backtrace logged in the last {} s)", PANIC_TRACE_INTERVAL_MS / 1000));
+        }
         previous(info);
     }));
 }
@@ -633,6 +768,18 @@ fn memory() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_every_frame_logs_one_full_backtrace_per_interval() {
+        // Review of #258: a UI frame that panics every frame symbolised and synced a full
+        // backtrace each time.
+        let last = std::sync::atomic::AtomicU64::new(0);
+        assert!(trace_due(&last, 5, 10_000), "the first panic gets its backtrace");
+        let repeats = (1..600).filter(|frame| trace_due(&last, 5 + frame * 16, 10_000)).count();
+        assert_eq!(repeats, 0, "frames within the interval logged {repeats} more backtraces");
+        assert!(trace_due(&last, 10_006, 10_000), "the next interval gets one again");
+        assert!(!trace_due(&last, 10_020, 10_000));
+    }
 
     #[test]
     fn controller_hook_path_is_light_only_inside_the_containing_scope() {
@@ -868,6 +1015,50 @@ mod tests {
         assert!(!sample(&mut growth, 9, 992, 2000));
         assert!(!sample(&mut growth, 10, 1024, 2000));
         assert!(sample(&mut growth, 11, 1056, 2000));
+    }
+
+    #[test]
+    fn a_start_after_a_crash_names_the_last_entry_and_a_clean_close_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(begin_session(dir.path()), None, "the first start has nothing to report");
+        assert!(!dir.path().join(SESSION_MARKER).exists(), "no marker until the window opens");
+        mark_session_started(dir.path()).unwrap();
+        assert!(dir.path().join(SESSION_MARKER).exists());
+        let mut log = Log::open(dir.path()).unwrap();
+        log.write("INFO", "deck load: track 7");
+        log.write("INFO", "Beat FX 1: ECHO on");
+        let last = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let stamp = last.lines().last().unwrap()[..29].to_owned();
+        // The process ends here without closing, as in a power cut.
+        let warning = begin_session(dir.path()).expect("the unclosed session is reported");
+        assert!(warning.contains("did not close normally"), "{warning}");
+        assert!(warning.contains(&stamp), "{warning} names the last entry {stamp}");
+        assert!(!dir.path().join(SESSION_MARKER).exists(), "reported once, then cleared");
+        assert_eq!(begin_session(dir.path()), None, "an exit before the window opens is not a crash");
+
+        mark_session_started(dir.path()).unwrap();
+        assert!(close_session(&mut log));
+        assert!(!close_session(&mut log), "a second orderly exit path writes nothing more");
+        assert!(!dir.path().join(SESSION_MARKER).exists());
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.ends_with(" INFO recordbox closed normally\n"), "{text}");
+        assert_eq!(text.matches("closed normally").count(), 1);
+        assert_eq!(begin_session(dir.path()), None, "a clean close leaves nothing to report");
+    }
+
+    #[test]
+    fn the_last_entry_is_found_in_the_tail_of_a_large_log_and_partial_lines_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(last_entry_time(dir.path()), None);
+        let mut text = String::new();
+        for i in 0..20_000 {
+            text.push_str(&format!("2026-12-19 10:{:02}:{:02}.000 +0100 INFO line {i}\n", (i / 60) % 60, i % 60));
+        }
+        text.push_str("2026-12-19 11:59:59.123 +0100 INFO the last whole line\n2026-12-19 12:00:00.0");
+        std::fs::write(dir.path().join(FILE), text).unwrap();
+        assert_eq!(last_entry_time(dir.path()).as_deref(), Some("2026-12-19 11:59:59.123 +0100"));
+        std::fs::write(dir.path().join(FILE), "not a log line\n").unwrap();
+        assert_eq!(last_entry_time(dir.path()), None);
     }
 
     #[test]

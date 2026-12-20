@@ -30,17 +30,15 @@ Choose **Import into recordbox** and read the result in the review. A source wit
 
 For controlled import testing, launch Recordbox with the environment variable `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32`. It suggests a 32 MiB page cache for the full integrity check on the private snapshot connection only. Leave the variable unset for normal use. This is not a memory ceiling and does not change the live AlphaTheta database, import writes, or the default check.
 
-### Check the library before importing
+### Check library health and file locations
 
-Choose **Check library health and file locations** under **Import**. This runs separately from import and is available with Library Protection enabled. Recordbox validates a private snapshot of the selected database and its write-ahead log. It shows the database file size, free pages, SQLCipher settings, integrity result and time for SQLite’s quick check. The snapshot is removed before checking audio locations.
+Choose **Check library health and file locations** under **Import**. This runs separately from import and is available with Library Protection enabled. Recordbox validates a private snapshot of the selected database and its write-ahead log and removes the copy before checking audio locations. The live library is never opened, locked or written.
 
-Planner statistics are an observation. When `sqlite_stat1` exists, the panel uses its row estimates to count indexes that may have few distinct leading values. Neither a count nor the absence of statistics establishes a performance problem. The [database helper guide](REKORDBOX-DB-HELPER.md) describes maintenance and recovery outside Recordbox.
+The panel shows the database file size, free pages, `quick_check` result and time, SQLCipher settings and planner statistics. Statistics are reported as a fact, never as a problem, and the panel does not suggest optimizing. It also shows Cloud Library Sync bookkeeping, recorded devices, entries per owning device and service, sync tombstones and three analysis counts.
 
-Expand a group to inspect its entry IDs and paths. The check reads file metadata and never moves files, deletes entries or rewrites paths.
+**File locations** puts every active entry in one class: present here, relocatable, missing here, another computer's entry, unverified, cloud twin, cloud with a local copy here, cloud only, or rekordbox demo content. Sampler slots and captures, shared paths and online-only placeholders are flagged. Filter the list by class or text and export the entries shown as CSV or JSON. To find moved files, the audit uses this import's music folder mapping, folders you add under **Also look under these folders** (a whole drive such as `D:` is allowed there) and the other local drives or volumes. A move suggestion rests on the relative path and the recorded size only, so it is advice, not proof; another computer's entry is never suggested as moved. It reads file metadata only and never moves files, deletes entries, rewrites paths or changes rekordbox's cloud entries. [Classes, path rules and export format](LIBRARY-HEALTH.md)
 
-- **Present here** and **Missing here** describe local paths on this computer. An inaccessible path, a network share or an unsupported path can be **Unverified**. Ownership information can put an absent file under **Other device or database**.
-- **Relocation candidate** means a file exists under the mapped music folder and matches the recorded size when available. Check the file yourself before importing. A matching size cannot establish identity.
-- **Cloud or service** includes Dropbox-relative entries and uploaded `/contents_` paths. A cloud/local twin means a cloud entry’s original path exactly matches another active entry’s local path. The marker does not compare audio or establish which copy to keep. The panel marks sampler slot references and sampler captures separately.
+The [database helper guide](REKORDBOX-DB-HELPER.md) describes maintenance and recovery outside Recordbox.
 
 ### What happens to existing Recordbox work?
 
@@ -79,11 +77,31 @@ The write-back pilot targets the verified standard desktop library and its stand
 
    Drag the divider below the library paths to give the table more height, or drag a column edge to give a field more width. Choose 20, 50, or 100 **Items per page**. The counts show how many changes are eligible or blocked. Clear **Show blocked changes** to work through eligible edits, and turn it back on to inspect the reasons. The filter keeps your local edits and your current selection. **Select eligible on this page** adds the eligible edits and their required BPM or beat-grid partners to your selection. You can change pages and page sizes while keeping those selections.
 
-3. Select eligible edits, choose **Review selected changes**, and check the target path and count. Open **Recorded devices and sync progress** for the snapshot’s device list, last sync time and update counters where available. The preview shows each entry’s device and originating database when recorded. Check **Selected track owners** for entries created elsewhere or sharing a path with a cloud twin. A deck can load the local entry where that file exists and the cloud entry on another machine. The two can have different cues. These observations do not change write eligibility.
+3. Select eligible edits, choose **Review selected changes**, and check the target path and count. Read the **Write-back preflight** (described below). Open **Recorded devices and sync progress** for the snapshot’s device list, last sync time and update counters where available. The preview shows each entry’s device and originating database when recorded. Check **Selected track owners** for entries created elsewhere.
 
-   Quit rekordbox and its background agent before confirming. A snapshot cannot determine whether Cloud Library Sync is currently enabled, and cloned computers may share identifiers. Use a dedicated local profile for testing and pause cloud synchronization on linked machines. Recordbox reads only `lastSyncTime`, `lastUpdateCount` and `localUpdateCount` for the sync summary.
-4. **Keep a recovery backup before applying changes** starts checked for each preview. With it checked, choose **Back up and apply**. recordbox rechecks the review under a SQLite writer lock and saves a verified encrypted copy including committed write-ahead log data. The result shows its folder under `native-recovery` beside the active recordbox `library.db`. Keep this whole folder together.
+   Quit rekordbox and its background agent before confirming. Use a dedicated local profile for testing. Recordbox reads only `lastSyncTime`, `lastUpdateCount` and `localUpdateCount` from `agentRegistry`; the same table holds a sync credential, which is never read.
+4. **Keep a recovery backup before applying changes** starts checked for each preview. With it checked, choose **Back up and apply**. recordbox rechecks the review under a SQLite writer lock and saves a verified encrypted copy including committed write-ahead log data. The copy gets its own random salt and is verified by opening it again with rekordbox's passphrase, independently of the connection that wrote it. The result shows its folder under `native-recovery` beside the active recordbox `library.db`. Keep this whole folder together.
 5. To skip this copy for one operation, clear the checkbox and read the warning before choosing **Apply without keeping a backup**. Undoing a completed write-back then requires your own earlier backup. For a database-only edit, recordbox uses the SQLite transaction. A beat-grid edit also stages the affected analysis files and records the database state so an interrupted operation can be recovered. Successful completion removes that temporary staging.
+
+### Write-back preflight
+
+Before anything is written, Recordbox reads what `master.db` records about other computers and Cloud Library Sync. It reads the private snapshot for the review, then reads the library again under the writer lock, before the recovery copy. The checks only read. They can hold a write; they never make an edit eligible. The rules come from measurements on rekordbox 7.3.0 for Windows ([#212](https://github.com/fantuz/recordbox/issues/212)).
+
+| Finding | What happens |
+| --- | --- |
+| Rows whose `usn` is above `lastUpdateCount` (tombstones included): changes that have not reached Cloud Library Sync | **Held.** Open AlphaTheta Rekordbox on this computer, let sync finish, quit it and its agent, then compare again. |
+| The library records sync (`lastSyncTime`, `lastUpdateCount`, any row with a `usn`, or any cloud entry) but `lastUpdateCount` cannot be read | **Held.** |
+| A selected track, or its cue rows, changed after `lastSyncTime`: a local change not yet uploaded, an earlier Recordbox write-back included | **Held for that track** until rekordbox has synced again. A timestamp that cannot be compared counts as changed. |
+| A row's `rb_local_usn` is above `localUpdateCount` | **Held.** A new change could reuse a change number. |
+| More than one device in `djmdDevice`, any recorded sync, selected entries owned by another device or created in another database, or a track owner or library identity (`djmdProperty`) that Recordbox cannot read | **Confirm first.** Tick *AlphaTheta Rekordbox is closed, or Cloud Library Sync is paused, on every other computer that uses this library*. Apply stays unavailable until you do. When the write starts, the findings for the selected tracks must all have been in the review: a new device, newly recorded sync or another track owned elsewhere stops the write and asks you to compare again. |
+| A local entry whose path is also a cloud entry’s original path (a cloud twin) | **Held for that track.** A deck on the computer with the file opens the local entry, other computers open the cloud entry, and XML imports update the older one ([#211](https://github.com/fantuz/recordbox/issues/211)). Cloud entries themselves are never written. |
+| Nothing of the above | Ready. Quit rekordbox and its agent on this computer as usual. |
+
+`rb_local_synced` is not used: in both public test catalogs (a synced rekordbox 6 library and a never-synced rekordbox 7 library) every row has `rb_local_synced = 0`, including rows received from the cloud.
+
+Recordbox cannot see other computers. A computer set up as a clone of this one shares its `DBID` and `DeviceID` and has no device row of its own, so it is not listed. Pause Cloud Library Sync on every computer you know of while you test write-back.
+
+Paths are compared as one file when they differ only in `/` or `\`, a `/` before the drive letter, the drive letter's case, letter case, or Unicode composed and decomposed forms ([#126](https://github.com/fantuz/recordbox/issues/126)). Such entries hold the write as ambiguous. The comparison never merges entries and never rewrites a stored path. `ß` and `SS` stay different.
 
 If you want to undo a completed trial through AlphaTheta’s own **Restore Library** command, first make a **Backup Library** ZIP in AlphaTheta Rekordbox. The recordbox native recovery folder supports interrupted write-back and inspection. The **Restore Library** command in Recordbox expects a backup of Recordbox’s own collection.
 
@@ -94,14 +112,36 @@ If the application stops during a grid write-back, close desktop rekordbox and i
 | Rating | The native zero-to-five-star value for a matched track. |
 | BPM | The track's numeric BPM. If that number tracks a constant-tempo native grid, review and select the corresponding grid change together with the BPM change. |
 | Key | A change to an existing, unambiguous native key entry. An unknown key or ambiguous mapping is skipped. |
-| Cues | Change comments and colors, reassign an existing hot cue to another pad at the same time, or remove an existing cue when its native mirrors can stay consistent. Referenced hot-cue banks and unsupported sidecar cue data can block an edit. Creating cues and changing their start or loop times require native seek information that Recordbox does not generate. |
+| Cues | Create hot cues, memory cues and loops; move a cue's start or loop end; change comments and colors; reassign an existing hot cue to another pad; or remove a cue, when its native mirrors can stay consistent. Referenced hot-cue banks and unsupported sidecar cue data can block an edit. See [new and moved cues](#new-and-moved-cues) for what a timing change writes and when it is held. |
 | Beat grid | Shift a supported grid in whole milliseconds or change which beat starts the bar. A constant-tempo grid can also be retimed when a detailed waveform supplies timing evidence and the track has no dependent cues or phrases. A track with only a DAT beat grid can keep that layout. Unknown companion data or edits that add or remove tempo segments block retiming. |
 
 For a whole-grid nudge, choose **Adjust whole Beatgrid** in the deck’s grid editor, then click the left or right arrow. A plain click moves every beat by 1 ms. The desktop writer preserves each beat’s BPM and position in the bar. On a track with a validated `PQT2` revision `0x02000002`, it moves the timestamps in the DAT and clears the secondary table in the EXT, retaining its header. Subsequent nudges keep that table empty. A track with a supported `.3EX` can use this operation when the embedding identifies the track or its unassigned ID can be verified through a unique native file registration. The preview still holds tempo changes and bar rotations for these embeddings.
 
 When a recognized `.3EX` has an unassigned track ID, a cue comment or color edit requires independent native file registration matching the track, path, size and checksum. Pad reassignments and removals are held for these files. An unsupported `PQT2` revision is identified in the timing review so the edit can be completed in AlphaTheta Rekordbox.
 
-For newly placed or retimed cues and more complex tempo maps, **File → Export Collection in xml format** writes cue positions and tempo points to a collection XML file. Review a manual XML import in a disposable AlphaTheta profile and check the resulting cues and downbeats before adopting it in your main collection. [Recordbox XML exporter](../app/src/xmlexport.rs)
+### New and moved cues
+
+On 64,047 cue rows of a real rekordbox 7.3.0 library, and on 536 cues that rekordbox itself created there, every seek field followed from the time alone ([#210](https://github.com/fantuz/recordbox/issues/210)). Write-back writes new and moved cues the same way:
+
+- `InMsec` is the cue time to the nearest millisecond. rekordbox stores whole milliseconds; a time placed with quantize in Recordbox moves by at most 0.5 ms.
+- `InFrame = floor(InMsec × 0.15)`, frames of 1/150 s. Loops get `OutMsec` and `OutFrame` the same way; other cues get `OutMsec = -1` and `OutFrame = 0`.
+- The MPEG fields are 0. `CueMicrosec` and the seek-info strings are NULL, as in rekordbox 7's own deck cues in the public v7 demo. The library measured in #210 showed 0 and empty strings there; both mean "no decoder seek data".
+- A moved hot cue keeps its pad, row and identity; its `BeatLoopSize` is cleared, as rekordbox leaves it unset on cues it creates. A changed memory cue has no pad to identify it, so the old one is removed and a new one created.
+- New rows look like the deck cues rekordbox 7 created in the public rbox v7 demo. They get a random 32-bit ID and a new UUID. Unassigned `Comment`, `ActiveLoop`, `ColorTableIndex`, `BeatLoopSize`, `CueMicrosec`, seek strings and the row's `rb_local_usn` stay NULL, and a memory cue without a colour has `Color = -1`.
+- The `contentCue` entry follows the properties of the track's existing entries. For a track whose list is empty, it gets the sparse set rekordbox writes for a deck cue. `CueUpdated` advances from the track's current value (`'9'` becomes `'10'`), and the mirror, the track and `localUpdateCount` take this write's change numbers.
+
+The write holds a timing change, with its reason in the review, when:
+
+- the cue already carries decoder seek data (MPEG frame, byte offset or seek info; 48 of 64,047 measured rows) or frames that don't follow the rule above;
+- the file type is not one whose cue rows were measured (MP3, MP4, M4A, FLAC, WAV and AIFF are);
+- rekordbox has no `contentCue` list for the track yet: set any cue there in rekordbox and import again;
+- rekordbox has no beat grid for the track, or Recordbox's grid differs from rekordbox's. A cue placed by time lands on the same beat only when both grids agree. Write the beat grid first, or fix it in rekordbox, import again, then write the cues. Write-back never changes a grid to make cues fit, so a locked native grid stays as it is.
+
+With quantize on, rekordbox's own deck snaps a new hot cue to the nearest beat, 0–9 ms from where it was pressed. A cue written back keeps the exact time saved in Recordbox.
+
+Native acceptance still needs a manual check in a disposable AlphaTheta profile: reopen it in rekordbox, press each pad and loop, then export to USB and load the track on a player. The automated tests use synthetic encrypted libraries only.
+
+For tracks the write holds, and for more complex tempo maps, **File → Export Collection in xml format** writes cue positions and tempo points to a collection XML file. Review a manual XML import in a disposable AlphaTheta profile and check the resulting cues and downbeats before adopting it in your main collection. [Recordbox XML exporter](../app/src/xmlexport.rs)
 
 Before you import such a file into your main collection, know what AlphaTheta's import changes. These points were measured with rekordbox 7.3.0 on a library that uses Cloud Library Sync ([measurements](https://github.com/fantuz/recordbox/issues/211)):
 
@@ -190,6 +230,10 @@ Generated desktop-sync tests read committed rows from an encrypted WAL, verify s
 Start Recordbox with `PREPDECK_DESKTOP_DB_TIMINGS=1` to time three existing operations: importing a private AlphaTheta snapshot, reading a private snapshot to prepare a write-back review, and carrying out a confirmed write-back. `PREPDECK_IMPORT_DB_TIMINGS=1` is accepted as an equivalent switch. Neither switch enables writing or skips a confirmation, integrity check, or recovery decision.
 
 Read timings separate copying, the first SQLite read, full integrity validation, the schema check, and extraction or comparison. Extraction includes media lookups; it is not SQL-only. For an import cache experiment, use a consistent offline test copy or official backup on the same disk. Compare fresh default → `PREPDECK_IMPORT_INTEGRITY_CACHE_MIB=32` → default runs. Omit the cache setting on the default runs. SQLite reports negative cache values as suggested KiB and positive values as pages, not as a process memory cap. The optional cache applies only to validation during import and is reset before subsequent queries.
+
+Every open of an AlphaTheta database with its passphrase makes SQLCipher derive the key again: PBKDF2-HMAC-SHA512 with 256,000 iterations, about 0.2 s on a slow machine ([#198](https://github.com/fantuz/recordbox/issues/198)). A write-back with a recovery copy derives it four times: for the writer, a second reader for the copy, the new copy, and the independent check of the copy. Recordbox does not derive keys itself.
+
+Connections are not reused for the copy. SQLite refuses a backup from the connection that holds the writer transaction, and `ATTACH` and `VACUUM INTO` cannot run inside that transaction. On a real 346 MB library the full integrity check (14.9 s in #197) dominates a write-back, and the derivations are about 5 % of it. To measure these costs on a synthetic 30,000-track library, run `cargo test --locked --manifest-path app/Cargo.toml --bin recordbox writeback::open_bench -- --ignored --nocapture --test-threads=1`.
 
 Write-back records the overall time, the guarded native apply (including any backup and analysis-file work), the mutation section, SQLite's native commit, and the local acknowledgement. Times are in microseconds. The item count is the number of reviewed fields committed, not bytes or SQL row count, so compare like-for-like batches and backup choices. This measures Recordbox’s access to AlphaTheta data, not the performance of AlphaTheta’s own app.
 

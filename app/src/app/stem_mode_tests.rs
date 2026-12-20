@@ -33,6 +33,7 @@ fn a_parked_deck_keeps_receiving_stems_as_modes_and_library_windows_change() -> 
             frame_stats: Default::default(),
             renderer_start,
             renderer_frames: 3,
+            ui_panics: Default::default(),
         };
         let app = &mut gui.app;
         app.prefs.stems_auto_download = false;

@@ -73,6 +73,7 @@ pub fn frame_start(app: &mut App, ctx: &egui::Context) {
                 let n = IDLE_COUNT.load(Relaxed);
                 let causes = ctx2.repaint_causes();
                 eprintln!("idle: {n} frames drawn in {secs:.1} s with nothing asking (last causes: {:?})", causes.iter().take(4).map(|c| c.to_string()).collect::<Vec<_>>());
+                crate::applog::session_closed();
                 std::process::exit(0);
             });
         }

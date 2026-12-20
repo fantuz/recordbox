@@ -4,10 +4,15 @@ pub(crate) mod cues;
 mod embedding;
 pub(super) mod grid;
 #[cfg(test)]
+mod cue_timing_tests;
+#[cfg(test)]
 mod integration_tests;
+#[cfg(test)]
+mod open_bench;
 #[cfg(test)]
 pub(crate) use integration_tests::review_fixture;
 pub(in crate::rbimport) mod location;
+pub(crate) mod preflight;
 mod registration;
 mod storage;
 
@@ -292,12 +297,18 @@ pub(crate) struct Row {
     baseline: Baseline,
     desired: Edit,
     guard: String,
+    /// The local beat grid that new or moved cue positions were checked against.
+    local_grid: Option<BeatGrid>,
+    /// The cue edit creates or retimes cues.
+    timing: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     pub rows: Vec<Row>,
     pub sync: super::audit::Evidence,
+    /// Read-only findings about sync progress and linked computers (#212).
+    pub preflight: preflight::Preflight,
     pub tracked: usize,
     source: Source,
     local_library: PathBuf,
@@ -470,6 +481,7 @@ struct Current {
     guard: String,
     write: Mutation,
     companion: Option<Field>,
+    timing: bool,
 }
 
 enum Mutation {
@@ -479,31 +491,93 @@ enum Mutation {
     ObserveOnly,
 }
 
+/// One spelling of a native path for detecting that two entries name the same
+/// file (#126): `/` separators, no `/` before a drive letter, Unicode NFC and
+/// lower case. Use it only to find ambiguity, which holds a write. Identities and
+/// stored paths stay exact, and nothing is merged or rewritten with this key.
+pub(crate) fn path_key(path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let slashed = path.replace('\\', "/");
+    let drive = match slashed.as_bytes() {
+        [b'/', letter, b':', b'/', ..] if letter.is_ascii_alphabetic() => &slashed[1..],
+        _ => slashed.as_str(),
+    };
+    drive.nfc().collect::<String>().to_lowercase()
+}
+
+fn analysis_key(path: &str) -> String {
+    path.replace('\\', "/")
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+}
+
 // Build once per snapshot. Native copies do not always index FolderPath, UUID or
 // AnalysisDataPath, and a count query per edited field would rescan the entire library.
 struct Owners {
     duplicate_ids: HashSet<String>,
     duplicate_paths: HashSet<String>,
     shared_analysis: HashSet<String>,
+    /// Path keys of the original local files of active cloud entries.
+    cloud_originals: HashSet<String>,
+    /// Whether the library records sync, and its last completed sync.
+    sync: preflight::SyncState,
 }
 impl Owners {
     fn read(c: &Connection) -> Result<Self> {
-        fn duplicates(c: &Connection, expr: &str) -> Result<HashSet<String>> {
-            let mut st = c.prepare(&format!(
-                "SELECT {expr} AS identity FROM djmdContent
-                WHERE rb_local_deleted=0 AND {expr} IS NOT NULL GROUP BY {expr} HAVING COUNT(*)>1"
-            ))?;
-            let values = st.query_map([], |r| r.get::<_, String>(0))?;
-            Ok(values.collect::<rusqlite::Result<_>>()?)
+        let probe = c.prepare("SELECT * FROM djmdContent LIMIT 0")?;
+        let column = |name: &'static str| probe.column_index(name).map(|_| name).unwrap_or("NULL");
+        let sql = format!(
+            "SELECT UUID, FolderPath, AnalysisDataPath, {}, CAST({} AS TEXT), CAST({} AS TEXT)
+             FROM djmdContent WHERE rb_local_deleted=0",
+            column("OrgFolderPath"),
+            column("ServiceID"),
+            column("CloudID")
+        );
+        drop(probe);
+        let mut st = c.prepare(&sql)?;
+        let mut rows = st.query([])?;
+        let mut seen: [HashSet<String>; 3] = Default::default();
+        let mut owners = Self {
+            duplicate_ids: HashSet::new(),
+            duplicate_paths: HashSet::new(),
+            shared_analysis: HashSet::new(),
+            cloud_originals: HashSet::new(),
+            // An unreadable sync state counts as recorded with no known sync time,
+            // which holds every track.
+            sync: preflight::SyncState::read(c, &super::audit::Evidence::read(c)).unwrap_or(
+                preflight::SyncState {
+                    recorded: true,
+                    last_sync: None,
+                },
+            ),
+        };
+        while let Some(r) = rows.next()? {
+            let text = |i: usize| r.get::<_, Option<String>>(i);
+            let keys = [
+                text(0)?.map(|uuid| uuid.to_ascii_lowercase()),
+                text(1)?.map(|path| path_key(&path)),
+                text(2)?.map(|analysis| analysis_key(&analysis)),
+            ];
+            let duplicates = [
+                &mut owners.duplicate_ids,
+                &mut owners.duplicate_paths,
+                &mut owners.shared_analysis,
+            ];
+            for ((key, seen), duplicates) in keys.into_iter().zip(&mut seen).zip(duplicates) {
+                if let Some(key) = key {
+                    if !seen.insert(key.clone()) {
+                        duplicates.insert(key);
+                    }
+                }
+            }
+            let path = text(1)?.unwrap_or_default();
+            let unset = |v: Option<String>| v.as_deref().is_none_or(|s| matches!(s, "" | "0"));
+            let cloud = path.starts_with("/contents_") || !unset(text(4)?) || !unset(text(5)?);
+            if let Some(original) = text(3)?.filter(|o| cloud && !o.is_empty()) {
+                owners.cloud_originals.insert(path_key(&original));
+            }
         }
-        Ok(Self {
-            duplicate_ids: duplicates(c, "lower(UUID)")?,
-            duplicate_paths: duplicates(c, "lower(replace(FolderPath,char(92),'/'))")?,
-            shared_analysis: duplicates(
-                c,
-                "lower(ltrim(replace(AnalysisDataPath,char(92),'/'),'/'))",
-            )?,
-        })
+        Ok(owners)
     }
 }
 
@@ -513,6 +587,7 @@ fn checked_current(
     source: &Source,
     baseline: &Baseline,
     desired: &Edit,
+    local_grid: Option<&BeatGrid>,
 ) -> Result<Current> {
     let mut stmt =
         c.prepare_cached("SELECT * FROM djmdContent WHERE ID=?1 AND rb_local_deleted=0")?;
@@ -526,11 +601,35 @@ fn checked_current(
     );
     ensure!(
         !owners.duplicate_ids.contains(&uuid.to_ascii_lowercase())
-            && !owners
-                .duplicate_paths
-                .contains(&path.replace('\\', "/").to_ascii_lowercase()),
+            && !owners.duplicate_paths.contains(&path_key(&path)),
         "Native track path or identity is ambiguous"
     );
+    ensure!(
+        !owners.cloud_originals.contains(&path_key(&path)),
+        preflight::text::TWIN
+    );
+    if owners.sync.recorded {
+        let updated = r.get::<_, Option<String>>("updated_at").ok().flatten();
+        ensure!(
+            !owners.sync.changed_since_sync(updated.as_deref()),
+            preflight::text::CHANGED_SINCE_SYNC
+        );
+        if matches!(desired, Edit::Cues(_)) {
+            let mut st = c.prepare_cached(
+                "SELECT updated_at FROM djmdCue WHERE ContentID=?1 AND rb_local_deleted=0
+                 UNION ALL SELECT updated_at FROM contentCue WHERE ContentID=?1 AND rb_local_deleted=0",
+            )?;
+            let stamps = st.query_map([&baseline.id], |r| r.get::<_, Option<String>>(0))?;
+            for stamp in stamps {
+                ensure!(
+                    !owners
+                        .sync
+                        .changed_since_sync(stamp.ok().flatten().as_deref()),
+                    preflight::text::CHANGED_SINCE_SYNC
+                );
+            }
+        }
+    }
     for name in ["rb_local_usn", "updated_at", "rb_local_synced", "ServiceID"] {
         ensure!(
             r.as_ref().column_index(name).is_ok(),
@@ -572,6 +671,7 @@ fn checked_current(
         proof,
         write: mutation,
         companion: None,
+        timing: false,
     };
     Ok(match desired {
         Edit::Rating(v) => {
@@ -631,6 +731,7 @@ fn checked_current(
                 guard: serde_json::to_string(&(&current_id, &new_id))?,
                 write: Mutation::Column("KeyID", Value::Text(new_id)),
                 companion: None,
+                timing: false,
             }
         }
         Edit::Cues(cue_view) => {
@@ -656,12 +757,17 @@ fn checked_current(
                 registered_embedding = None;
             }
             cues::check_sidecars(&share, &analysis, &baseline.id, registered_embedding, &patch)?;
+            let timing = patch.changes_timing();
+            if timing {
+                cue_timing_allowed(r, &now, &share, &analysis, local_grid)?;
+            }
             Current {
                 value: Edit::Cues(view),
                 proof: now.identity().to_owned(),
                 guard: now.guard(),
                 write: Mutation::Cues(now, patch),
                 companion: None,
+                timing,
             }
         }
         Edit::Grid(new_grid) => {
@@ -728,9 +834,46 @@ fn checked_current(
                 guard: serde_json::to_string(&snap)?,
                 write: Mutation::Grid(files, revision),
                 companion,
+                timing: false,
             }
         }
     })
+}
+
+/// File types for which rekordbox 7.3.0 was measured filling every cue seek
+/// field from the time alone (#210): MP3, MP4, M4A, FLAC, WAV and AIFF.
+const CUE_TIMING_FILE_TYPES: [i64; 6] = [1, 3, 4, 5, 11, 12];
+
+/// Creating or moving a cue writes an exact time. It lands on the same beat in
+/// rekordbox only when both applications hold the same beat grid, so this never
+/// writes a grid and holds the cue edit until the grids agree. A locked native
+/// grid therefore stays as it is; the user writes or fixes the grid first.
+fn cue_timing_allowed(
+    r: &rusqlite::Row<'_>,
+    now: &cues::NativeCues,
+    share: &Path,
+    analysis: &str,
+    local_grid: Option<&BeatGrid>,
+) -> Result<()> {
+    let file_type = r
+        .as_ref()
+        .column_index("FileType")
+        .ok()
+        .and_then(|_| r.get::<_, Option<i64>>("FileType").ok().flatten());
+    match file_type {
+        Some(kind) if CUE_TIMING_FILE_TYPES.contains(&kind) => {}
+        Some(kind) => bail!("{} (FileType {kind})", cues::text::FILE_TYPE),
+        None => bail!(cues::text::FILE_TYPE),
+    }
+    ensure!(now.has_mirror(), cues::text::NO_MIRROR);
+    ensure!(!analysis.is_empty(), cues::text::NO_GRID);
+    let native = grid::inspect(share, analysis)?.grid;
+    ensure!(!native.anchors.is_empty(), cues::text::NO_GRID);
+    ensure!(
+        local_grid.is_some_and(|local| crate::app::grids_match(local, &native)),
+        cues::text::GRID_DIFFERS
+    );
+    Ok(())
 }
 
 pub(crate) fn preview(local_db_path: &Path, source_dir: &Path) -> Result<Plan> {
@@ -763,6 +906,7 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
     let mut plan = Plan {
         rows: vec![],
         sync: super::audit::Evidence::read(&remote),
+        preflight: preflight::Preflight::default(),
         tracked: 0,
         source: source.clone(),
         local_library,
@@ -793,6 +937,11 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
         if problem.is_none() && desired.same_value(&base.field) {
             continue;
         }
+        let local_grid = if field == Field::Cues {
+            local.grid_checked(t.id).ok().flatten()
+        } else {
+            None
+        };
         let mut row = Row {
             owner: String::new(),
             track: if t.title.is_empty() {
@@ -810,6 +959,8 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
             guard: String::new(),
             baseline: base,
             desired,
+            local_grid,
+            timing: false,
         };
         if let Some(problem) = problem {
             row.reason = Some(problem);
@@ -826,11 +977,13 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
             &source,
             &row.baseline,
             &row.desired,
+            row.local_grid.as_ref(),
         ) {
             Ok(now) => {
                 row.current = now.value.display();
                 row.guard = now.guard;
                 row.companion = now.companion;
+                row.timing = now.timing;
                 if now.value.same_value(&row.desired) {
                     row.reason = Some("Already applied".into());
                 } else if !at_baseline(&now.value, &now.proof, &row.baseline) {
@@ -865,7 +1018,10 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
         }
     }
     local_read.commit()?;
-    // This is advisory and stays entirely outside the eligibility and apply paths.
+    // The preflight can hold every write. It is read again under the writer lock.
+    let ids: Vec<&str> = plan.rows.iter().map(|row| row.baseline.id.as_str()).collect::<HashSet<_>>().into_iter().collect();
+    plan.preflight = preflight::Preflight::read(&remote, &ids);
+    // Owner labels are advisory. Twins and sync state hold writes through the checks above.
     if !plan.rows.is_empty() {
         let wanted = plan.rows.iter().map(|row| row.baseline.id.as_str()).collect();
         if let Ok(owners) = super::audit::owners(&remote, &plan.sync, &wanted) {
@@ -897,23 +1053,28 @@ fn matching_tempo(a: &Edit, b: &Edit) -> bool {
     }
 }
 
+/// Applies with a retained recovery copy and no linked-computer confirmation.
 pub(crate) fn apply(
     local_db_path: &Path,
     source_dir: &Path,
     plan: &Plan,
     selected: &[usize],
 ) -> Result<Receipt> {
-    apply_with_backup(local_db_path, source_dir, plan, selected, true)
+    apply_with_backup(local_db_path, source_dir, plan, selected, true, false)
 }
 
+/// `linked_confirmed` records that the user confirmed the preflight's
+/// linked-computer findings. It is required whenever the preflight read under
+/// the writer lock has any.
 pub(crate) fn apply_with_backup(
     local_db_path: &Path,
     source_dir: &Path,
     plan: &Plan,
     selected: &[usize],
     retain_backup: bool,
+    linked_confirmed: bool,
 ) -> Result<Receipt> {
-    apply_with_timings(local_db_path, source_dir, plan, selected, retain_backup,
+    apply_with_timings(local_db_path, source_dir, plan, selected, retain_backup, linked_confirmed,
         crate::db::desktop_timings::enabled())
 }
 
@@ -923,6 +1084,7 @@ fn apply_with_timings(
     plan: &Plan,
     selected: &[usize],
     retain_backup: bool,
+    linked_confirmed: bool,
     collect_timings: bool,
 ) -> Result<Receipt> {
     use std::time::{Duration, Instant};
@@ -971,7 +1133,12 @@ fn apply_with_timings(
     };
     let guarded_apply = Instant::now();
     let mut native_mutations = Duration::ZERO;
-    let (proofs, recovery_files, native_commit) = storage::apply_with_policy(source_dir, &backup_root(local_db_path)?, recovery, |remote| {
+    let selected_ids: Vec<&str> = rows.iter().map(|r| r.baseline.id.as_str()).collect();
+    // The preflight runs under the native writer lock, before any recovery copy.
+    let preflight = |remote: &Connection| {
+        preflight::Preflight::read(remote, &selected_ids).enforce(&plan.preflight, linked_confirmed)
+    };
+    let (proofs, recovery_files, native_commit) = storage::apply_with_policy(source_dir, &backup_root(local_db_path)?, recovery, preflight, |remote| {
         location::verify(source_dir)?;
         ensure!(
             Source::read(remote, source_dir)? == plan.source,
@@ -985,11 +1152,13 @@ fn apply_with_timings(
         let mut patch_bytes = 0usize;
         let mut validated = Vec::with_capacity(rows.len());
         for row in &rows {
-            let now = checked_current(remote, &owners, &plan.source, &row.baseline, &row.desired)?;
+            let now = checked_current(remote, &owners, &plan.source, &row.baseline, &row.desired,
+                row.local_grid.as_ref())?;
             ensure!(
                 at_baseline(&now.value, &now.proof, &row.baseline)
                     && now.guard == row.guard
-                    && now.companion == row.companion,
+                    && now.companion == row.companion
+                    && now.timing == row.timing,
                 "Native {} changed since review for {}",
                 row.field.label(),
                 row.track
@@ -1034,6 +1203,16 @@ fn apply_with_timings(
                 same && t.id == row.local_id && local_edit(&db, &t, row.field)? == row.desired,
                 "Local edit or import baseline changed; review again"
             );
+            if row.timing {
+                let grid = db.grid_checked(t.id)?;
+                ensure!(
+                    match (&grid, &row.local_grid) {
+                        (Some(now), Some(reviewed)) => crate::app::grids_match(now, reviewed),
+                        _ => false,
+                    },
+                    "The local beat grid changed since review; compare again before writing cue positions"
+                );
+            }
         }
         let started = Instant::now();
         let stamp = chrono::Utc::now()
@@ -1233,6 +1412,68 @@ mod provenance_tests {
             .shared_analysis
             .contains("pioneer/usbanlz/a/anlz0000.dat"));
         assert!(!owners.duplicate_ids.contains("b"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_path_spellings_compare_as_one_file_and_find_twins_without_rewriting() -> Result<()> {
+        // Drive-letter case, separators, a `/` before the drive, NFC and NFD (#126).
+        assert_eq!(
+            path_key(r"C:\Music\Café.mp3"),
+            path_key("/c:/music/Cafe\u{301}.MP3")
+        );
+        assert_eq!(
+            path_key(r"\\NAS\Share\Straße.wav"),
+            path_key("//nas/share/straße.wav")
+        );
+        assert_ne!(path_key("/Music/C:/a.mp3"), path_key("C:/a.mp3"));
+        assert_ne!(path_key("D:/STRASSE/a.wav"), path_key("D:/Straße/a.wav"));
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE djmdContent(UUID,FolderPath,AnalysisDataPath,OrgFolderPath,ServiceID,rb_local_deleted);",
+        )?;
+        let mut insert = db.prepare("INSERT INTO djmdContent VALUES (?1,?2,'',?3,?4,0)")?;
+        insert.execute(params!["a", "C:/Music/Café.mp3", None::<String>, 0])?;
+        insert.execute(params![
+            "b",
+            "c:\\Music\\Cafe\u{301}.mp3",
+            None::<String>,
+            0
+        ])?;
+        insert.execute(params!["c", "D:/Sets/one.wav", None::<String>, 0])?;
+        insert.execute(params![
+            "d",
+            "/contents_7/x/one.wav",
+            "d:\\sets\\ONE.wav",
+            2
+        ])?;
+        insert.execute(params!["e", "E:/Local/two.wav", "E:/Local/three.wav", 0])?;
+        drop(insert);
+        let before: Vec<String> = db
+            .prepare("SELECT FolderPath FROM djmdContent")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let owners = Owners::read(&db)?;
+        assert!(owners
+            .duplicate_paths
+            .contains(&path_key("C:/Music/Café.mp3")));
+        assert!(owners
+            .cloud_originals
+            .contains(&path_key("D:/Sets/one.wav")));
+        assert!(
+            !owners
+                .cloud_originals
+                .contains(&path_key("E:/Local/three.wav")),
+            "only cloud entries have twins"
+        );
+        assert!(!owners
+            .duplicate_paths
+            .contains(&path_key("D:/Sets/one.wav")));
+        let after: Vec<String> = db
+            .prepare("SELECT FolderPath FROM djmdContent")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(before, after);
         Ok(())
     }
 

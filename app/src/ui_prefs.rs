@@ -776,16 +776,93 @@ pub(crate) fn change_mixer(app: &mut App, external: Option<(&str, [u16; 2])>) {
 }
 
 fn apply_audio(app: &mut App) {
-    crate::prefs_ext::set_stream_opts(&app.prefs);
-    if let Err(e) = app.player.switch_device(app.prefs.audio_device.as_deref()) {
-        // The device refused: go back to its own defaults.
-        app.prefs.audio_rate = 0;
-        app.prefs.audio_buffer = 0;
-        app.prefs.audio_channel = 0;
-        crate::prefs_ext::set_stream_opts(&app.prefs);
-        let _ = app.player.switch_device(app.prefs.audio_device.as_deref());
-        app.toast_err(format!("The audio device did not accept that setting: {e}"));
+    let working = crate::prefs_ext::working_audio_settings();
+    let device = app.prefs.audio_device.clone();
+    let player = &mut app.player;
+    let refused = settle_audio(&mut app.prefs, working, |prefs| {
+        crate::prefs_ext::set_stream_opts(prefs);
+        player.switch_device(device.as_deref())
+    });
+    if let Some(message) = refused {
+        app.toast_err(message);
     }
+}
+
+/// Which settings came back after a refused open.
+enum Restored {
+    Working,
+    Defaults,
+}
+
+/// After a refused open: reopens with the settings that last opened the output, then with the
+/// device's own defaults (skipping `skip`, the settings just refused). The first that opens
+/// stays selected; if none does, the defaults stay selected and recovery keeps trying.
+fn restore_settings(
+    prefs: &mut Prefs,
+    working: Option<crate::prefs_ext::AudioSettings>,
+    skip: Option<crate::prefs_ext::AudioSettings>,
+    open: &mut dyn FnMut(&Prefs) -> anyhow::Result<()>,
+) -> anyhow::Result<Restored> {
+    use crate::prefs_ext::AudioSettings;
+    let current = AudioSettings::of(prefs);
+    let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..current };
+    let mut tried: Vec<AudioSettings> = skip.into_iter().collect();
+    let mut last = None;
+    for (candidate, restored) in [(working, Restored::Working), (Some(defaults), Restored::Defaults)] {
+        let Some(candidate) = candidate.filter(|c| !tried.contains(c)) else { continue };
+        tried.push(candidate);
+        candidate.apply_to(prefs);
+        match open(prefs) {
+            Ok(()) => return Ok(restored),
+            Err(error) => last = Some(error),
+        }
+    }
+    defaults.apply_to(prefs);
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no other settings to try")))
+}
+
+/// Opens the output with the settings in `prefs`. If the device refuses them, the settings
+/// that last opened come back, then the device's defaults (see `restore_settings`), instead
+/// of the user's choices being wiped. Returns the message for the user.
+fn settle_audio(
+    prefs: &mut Prefs,
+    working: Option<crate::prefs_ext::AudioSettings>,
+    mut open: impl FnMut(&Prefs) -> anyhow::Result<()>,
+) -> Option<String> {
+    let refused = open(prefs).err()?;
+    let wanted = crate::prefs_ext::AudioSettings::of(prefs);
+    Some(match restore_settings(prefs, working, Some(wanted), &mut open) {
+        Ok(Restored::Working) => format!("The audio device did not accept that setting, so the previous one is back: {refused}"),
+        Ok(Restored::Defaults) => format!("The audio device did not accept that setting or the previous one, so it uses its own defaults: {refused}"),
+        Err(again) => format!("The audio device did not accept that setting ({refused}), and the previous one did not reopen either ({again}). Recordbox keeps trying."),
+    })
+}
+
+/// Switches to the output `pick`, starting from its own defaults. If it refuses, the previous
+/// output reopens with the settings that last opened it, then with its defaults. Returns the
+/// message for the user.
+fn settle_device(
+    prefs: &mut Prefs,
+    pick: Option<String>,
+    working: Option<crate::prefs_ext::AudioSettings>,
+    mut open: impl FnMut(&Prefs, Option<&str>) -> anyhow::Result<()>,
+) -> Option<String> {
+    use crate::prefs_ext::AudioSettings;
+    let keep = AudioSettings::of(prefs);
+    AudioSettings { rate: 0, buffer: 0, channel: 0, ..keep }.apply_to(prefs);
+    let refused = match open(prefs, pick.as_deref()) {
+        Ok(()) => {
+            prefs.audio_device = pick;
+            return None;
+        }
+        Err(refused) => refused,
+    };
+    let previous = prefs.audio_device.clone();
+    keep.apply_to(prefs);
+    Some(match restore_settings(prefs, Some(working.unwrap_or(keep)), None, &mut |p| open(p, previous.as_deref())) {
+        Ok(_) => format!("Could not open that audio device ({refused}), so the previous output is back."),
+        Err(again) => format!("Could not open that audio device ({refused}), and the previous output did not reopen either ({again}). Recordbox keeps trying."),
+    })
 }
 
 #[cfg(any(windows, test))]
@@ -808,7 +885,14 @@ fn output_buffer_readout(timing: Option<crate::audio::OutputTiming>) -> String {
     let observed = timing.callback_frame_bounds.and_then(|(min, max)| {
         (min != max).then(|| format!(" · Observed {min}–{max} frames since opening"))
     }).unwrap_or_default();
-    format!("Requested {requested} · {delivered}{observed}")
+    let latency = timing.latency.map_or_else(String::new, |latency| {
+        format!(" · Output latency {:.1} ms (driver estimate)", latency.as_secs_f64() * 1000.0)
+    });
+    let host = if timing.path.host.is_empty() { String::new() } else { format!("{} · ", timing.path.host) };
+    let fallback = timing.path.exclusive_fallback.as_ref().map_or_else(String::new, |reason| {
+        format!("\nExclusive mode unavailable, using shared mode: {reason}")
+    });
+    format!("{host}Requested {requested} · {delivered}{observed}{latency}{fallback}")
 }
 
 /// Audio devices and what the one in use offers. Both questions can block, so they are asked
@@ -912,18 +996,15 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         });
         if let Some(p) = pick {
             // Another device has its own rates, buffers and channels: start from its defaults.
-            let keep = (app.prefs.audio_rate, app.prefs.audio_buffer, app.prefs.audio_channel);
-            app.prefs.audio_rate = 0;
-            app.prefs.audio_buffer = 0;
-            app.prefs.audio_channel = 0;
+            let working = crate::prefs_ext::working_audio_settings();
+            let player = &mut app.player;
+            let refused = settle_device(&mut app.prefs, p, working, |prefs, device| {
+                crate::prefs_ext::set_stream_opts(prefs);
+                player.switch_device(device)
+            });
             crate::prefs_ext::set_stream_opts(&app.prefs);
-            match app.player.switch_device(p.as_deref()) {
-                Ok(()) => app.prefs.audio_device = p,
-                Err(e) => {
-                    (app.prefs.audio_rate, app.prefs.audio_buffer, app.prefs.audio_channel) = keep;
-                    crate::prefs_ext::set_stream_opts(&app.prefs);
-                    app.toast_err(format!("Could not open that audio device: {e}"));
-                }
+            if let Some(message) = refused {
+                app.toast_err(message);
             }
         }
         // The original leaves 32 pt free under the dropdown; Recordbox says there what is
@@ -1002,6 +1083,21 @@ fn page_audio(app: &mut App, ui: &mut Ui, tab: usize) {
         }
         ui.ctx().data_mut(|d| d.insert_temp(drag_id, pending));
         resp.on_hover_text("64 to 2048 samples. A larger buffer avoids drop-outs; a smaller one reacts sooner. \"Reset to defaults\" goes back to the device's own setting.");
+        #[cfg(windows)]
+        {
+            let asio = app.prefs.audio_device.as_deref().is_some_and(|name| name.starts_with("ASIO: "));
+            let mut exclusive = app.prefs.audio_exclusive;
+            let toggled = ui.add_enabled_ui(!asio, |ui| toggle(ui, &mut exclusive, "Exclusive mode (WASAPI)")).inner;
+            if toggled && exclusive != app.prefs.audio_exclusive {
+                app.prefs.audio_exclusive = exclusive;
+                apply_audio(app);
+            }
+            note(ui, if asio {
+                "ASIO drivers are always exclusive."
+            } else {
+                "Opens the output without the Windows audio engine, at the buffer size above, for lower latency. Other applications cannot play through it meanwhile. If the output refuses, it opens in shared mode."
+            });
+        }
         #[cfg(windows)]
         {
             let timing = if app.player.lost.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1906,6 +2002,8 @@ mod tests {
             callback_frames: Some(480),
             callback_frame_bounds: Some((240, 512)),
             load_pct: None,
+            path: Default::default(),
+            latency: None,
         }));
         assert_eq!(readout, "Requested 256 frames · Latest callback 480 frames at 48000 Hz (10.00 ms) · Observed 240–512 frames since opening");
         let restarting = output_buffer_readout(Some(OutputTiming {
@@ -1914,8 +2012,116 @@ mod tests {
             callback_frames: None,
             callback_frame_bounds: None,
             load_pct: None,
+            path: Default::default(),
+            latency: None,
         }));
         assert_eq!(restarting, "Requested device default · Waiting for first callback at 44100 Hz");
+    }
+
+    #[test]
+    fn a_refused_audio_setting_restores_the_one_that_worked_instead_of_wiping_it() {
+        use crate::prefs_ext::AudioSettings;
+        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: Some(4), exclusive: true };
+        let wanted = AudioSettings { rate: 96_000, buffer: 64, channel: 2, phones: Some(4), exclusive: false };
+        let mut prefs = Prefs::default();
+        wanted.apply_to(&mut prefs);
+        let mut tried = Vec::new();
+        let message = settle_audio(&mut prefs, Some(working), |p| {
+            tried.push(AudioSettings::of(p));
+            if AudioSettings::of(p) == working { Ok(()) } else { Err(anyhow::anyhow!("refused")) }
+        }).unwrap();
+        assert_eq!(tried, [wanted, working]);
+        assert_eq!(AudioSettings::of(&prefs), working, "the working settings are back, not zeros");
+        assert!(message.contains("previous one is back") && message.contains("refused"), "{message}");
+
+        // The working settings refused as well: the device's own defaults, as before.
+        wanted.apply_to(&mut prefs);
+        let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..wanted };
+        let mut tried = Vec::new();
+        let message = settle_audio(&mut prefs, Some(working), |p| {
+            tried.push(AudioSettings::of(p));
+            if p.audio_rate == 0 { Ok(()) } else { Err(anyhow::anyhow!("busy")) }
+        }).unwrap();
+        assert_eq!(tried, [wanted, working, defaults]);
+        assert_eq!(AudioSettings::of(&prefs), defaults);
+        assert!(message.contains("defaults"), "{message}");
+
+        // Everything refused: the defaults stay selected for recovery, and the reasons show.
+        wanted.apply_to(&mut prefs);
+        let message = settle_audio(&mut prefs, Some(working), |_| Err(anyhow::anyhow!("busy"))).unwrap();
+        assert_eq!(AudioSettings::of(&prefs), defaults);
+        assert!(message.contains("busy") && message.contains("did not reopen"), "{message}");
+
+        // Accepted: nothing changes and nothing is shown.
+        wanted.apply_to(&mut prefs);
+        assert_eq!(settle_audio(&mut prefs, Some(working), |_| Ok(())), None);
+        assert_eq!(AudioSettings::of(&prefs), wanted);
+
+        // Nothing has opened yet: the device's own defaults, keeping the other choices.
+        let mut tried = Vec::new();
+        settle_audio(&mut prefs, None, |p| {
+            tried.push(AudioSettings::of(p));
+            if p.audio_rate == 0 { Ok(()) } else { Err(anyhow::anyhow!("refused")) }
+        }).unwrap();
+        assert_eq!(tried[1], AudioSettings { rate: 0, buffer: 0, channel: 0, ..wanted });
+    }
+
+    #[test]
+    fn a_refused_output_brings_the_previous_output_back() {
+        use crate::prefs_ext::AudioSettings;
+        let working = AudioSettings { rate: 48_000, buffer: 128, channel: 2, phones: None, exclusive: false };
+        let fresh = |device: &str| {
+            let mut prefs = Prefs { audio_device: Some(device.into()), ..Prefs::default() };
+            working.apply_to(&mut prefs);
+            prefs
+        };
+        // A busy second ASIO driver: the first one reopens with the settings that worked.
+        let mut prefs = fresh("ASIO: First");
+        let mut tried = Vec::new();
+        let message = settle_device(&mut prefs, Some("ASIO: Second".into()), Some(working), |p, device| {
+            tried.push((device.map(str::to_owned), AudioSettings::of(p)));
+            if device == Some("ASIO: First") { Ok(()) } else { Err(anyhow::anyhow!("driver busy")) }
+        }).unwrap();
+        let defaults = AudioSettings { rate: 0, buffer: 0, channel: 0, ..working };
+        assert_eq!(tried, [(Some("ASIO: Second".into()), defaults), (Some("ASIO: First".into()), working)]);
+        assert_eq!(prefs.audio_device.as_deref(), Some("ASIO: First"));
+        assert_eq!(AudioSettings::of(&prefs), working);
+        assert!(message.contains("driver busy") && message.contains("previous output"), "{message}");
+
+        // The previous output refuses its settings too: its defaults.
+        let mut prefs = fresh("ASIO: First");
+        let mut tried = Vec::new();
+        settle_device(&mut prefs, Some("ASIO: Second".into()), Some(working), |p, device| {
+            tried.push((device.map(str::to_owned), AudioSettings::of(p)));
+            if device == Some("ASIO: First") && p.audio_rate == 0 { Ok(()) } else { Err(anyhow::anyhow!("busy")) }
+        }).unwrap();
+        assert_eq!(tried.last(), Some(&(Some("ASIO: First".into()), defaults)));
+        assert_eq!(tried.len(), 3);
+        assert_eq!(prefs.audio_device.as_deref(), Some("ASIO: First"));
+
+        // Accepted: the new output, at its own defaults.
+        let mut prefs = fresh("ASIO: First");
+        assert_eq!(settle_device(&mut prefs, Some("Speakers".into()), Some(working), |_, _| Ok(())), None);
+        assert_eq!(prefs.audio_device.as_deref(), Some("Speakers"));
+        assert_eq!(AudioSettings::of(&prefs), defaults);
+    }
+
+    #[test]
+    fn output_readout_names_the_audio_path_latency_and_exclusive_fallback() {
+        use crate::audio::{OutputPath, OutputTiming};
+        let timing = |host: &str, fallback: Option<&str>| OutputTiming {
+            sample_rate_hz: 48_000,
+            requested_frames: Some(128),
+            callback_frames: Some(144),
+            callback_frame_bounds: Some((144, 144)),
+            load_pct: None,
+            path: OutputPath { host: host.into(), exclusive_fallback: fallback.map(Into::into) },
+            latency: Some(std::time::Duration::from_micros(6_250)),
+        };
+        assert_eq!(output_buffer_readout(Some(timing("WASAPI exclusive", None))),
+            "WASAPI exclusive · Requested 128 frames · Latest callback 144 frames at 48000 Hz (3.00 ms) · Output latency 6.2 ms (driver estimate)");
+        assert_eq!(output_buffer_readout(Some(timing("WASAPI", Some("The output is in use by another application.")))),
+            "WASAPI · Requested 128 frames · Latest callback 144 frames at 48000 Hz (3.00 ms) · Output latency 6.2 ms (driver estimate)\nExclusive mode unavailable, using shared mode: The output is in use by another application.");
     }
 
     #[test]

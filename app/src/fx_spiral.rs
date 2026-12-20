@@ -50,6 +50,26 @@ pub struct SpiralCore {
     z: [[[f32; 2]; 2]; 5],
     /// Output gain (688): `GainSmoother(rate, 2000 ms, 1.0)`.
     og: GainSm,
+    /// recordbox's improved loop limit (#180): a soft knee from 80 % of the limit that
+    /// approaches it smoothly, instead of rekordbox's hard clip (rekordbox parity).
+    pub soft: bool,
+}
+
+/// The loop limit at `th`: rekordbox clips hard; the improved knee is the identity below
+/// 80 % of the limit, then bends smoothly towards it (continuous slope, never beyond it),
+/// which spares the repeats most of the clip's harmonics and their aliasing.
+#[inline]
+pub(crate) fn loop_limit(a: f32, th: f32, soft: bool) -> f32 {
+    if !soft {
+        return if a > th { th } else if a < -th { -th } else { a };
+    }
+    let knee = 0.8 * th;
+    let m = a.abs();
+    if m <= knee || th <= 0.0 {
+        return if th <= 0.0 { 0.0 } else { a };
+    }
+    let room = th - knee;
+    (knee + room * ((m - knee) / room).tanh()).copysign(a)
 }
 
 #[inline]
@@ -59,7 +79,7 @@ fn stereo_level(left: f32, right: f32) -> f32 {
 
 impl SpiralCore {
     pub fn new(rate: f32, mode: u8, pitch: bool) -> SpiralCore {
-        let mut s = SpiralCore { rate: 0.0, mode, pitch, pk: 0.0, thr: 0.0, avg: 0.0, avg_n: 0, quiet: 0, sm: 0.0, blk_max: 0.0, fresh: true, c: [[0.0; 5]; 5], z: [[[0.0; 2]; 2]; 5], og: GainSm::new(1.0) };
+        let mut s = SpiralCore { rate: 0.0, mode, pitch, pk: 0.0, thr: 0.0, avg: 0.0, avg_n: 0, quiet: 0, sm: 0.0, blk_max: 0.0, fresh: true, c: [[0.0; 5]; 5], z: [[[0.0; 2]; 2]; 5], og: GainSm::new(1.0), soft: false };
         s.make(rate, mode, pitch);
         s
     }
@@ -189,8 +209,7 @@ impl SpiralCore {
         let th = self.thr.max(0.0);
         let mut w = [0.0f32; 2];
         for c in 0..2 {
-            let a = d[c] + x[c];
-            let a = if a > th { th } else if a < -th { -th } else { a };
+            let a = loop_limit(d[c] + x[c], th, self.soft);
             let a = bq(&self.c[1], &mut self.z[1][c], a);
             let a = bq(&self.c[2], &mut self.z[2][c], a);
             w[c] = a * fb;
@@ -381,6 +400,25 @@ impl FourEcho {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loop_limit_clips_for_parity_and_bends_softly_by_default() {
+        // #180 item 3: rekordbox clips the loop hard; the improved knee is the identity up to
+        // 80 % of the limit, then bends continuously towards it and never passes it.
+        let th = 0.5;
+        assert_eq!(loop_limit(0.7, th, false), 0.5);
+        assert_eq!(loop_limit(-0.7, th, false), -0.5);
+        assert_eq!(loop_limit(0.3, th, true), 0.3);
+        let mut last = 0.0f32;
+        for i in 0..=2000 {
+            let a = i as f32 * 0.001;
+            let y = loop_limit(a, th, true);
+            assert!(y >= last && y <= th, "{a}: {y}");
+            assert!((y - last).abs() <= 0.0011, "{a}: a step of {}", y - last);
+            last = y;
+        }
+        assert!(loop_limit(f32::from_bits(1), 0.0, true) == 0.0);
+    }
 
     #[test]
     fn spiral_level_does_not_cancel_antiphase_stereo() {

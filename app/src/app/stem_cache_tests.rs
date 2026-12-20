@@ -622,3 +622,92 @@ fn stem_wave_coalesces_masks_and_falls_back_after_a_disconnected_worker() -> Res
         Ok(())
     })
 }
+
+#[test]
+fn a_memory_refusal_is_shown_and_never_starts_a_separation() {
+    use super::{after_cache_failure, cache_read_error, CacheFailure};
+    use crate::memory_budget::{Ledger, Load};
+    use crate::stems::SeparationDevice;
+    let refused = Ledger::new().admit(Load::StemsCache, 808 << 20, Some(1 << 30)).err().unwrap();
+    let text = refused.to_string();
+    // As the cache reader sends it: through its own error wrapping.
+    let error = cache_read_error(Path::new("/cache/track.stems"), anyhow::Error::new(refused));
+    for request in [Some(SeparationDevice::Selected), Some(SeparationDevice::Cpu), None] {
+        let action = after_cache_failure(&error, request);
+        assert_eq!(action, CacheFailure::Refused(text.clone()), "request {request:?}");
+    }
+    let CacheFailure::Refused(shown) = after_cache_failure(&error, None) else { unreachable!() };
+    assert!(shown.contains("808 MiB") && !shown.contains("Separate"), "{shown}");
+
+    // A damaged file still rebuilds when a separation was asked for, and is reported otherwise.
+    let damaged = cache_read_error(Path::new("/cache/track.stems"), anyhow::anyhow!("stems cache file is incomplete"));
+    assert_eq!(after_cache_failure(&damaged, Some(SeparationDevice::Cpu)), CacheFailure::Separate(SeparationDevice::Cpu));
+    let CacheFailure::Report(message) = after_cache_failure(&damaged, None) else { panic!("a damaged file is reported") };
+    assert!(message.contains("/cache/track.stems") && message.contains("Choose Separate to rebuild them"), "{message}");
+}
+
+#[test]
+fn a_stems_load_that_does_not_fit_is_refused_before_it_allocates() {
+    let dir = tempfile::tempdir().unwrap();
+    let frames = 44_100usize;
+    let cache = dir.path().join("one second.stems");
+    let mut bytes = stems::MAGIC.to_vec();
+    bytes.extend_from_slice(&(frames as u64).to_le_bytes());
+    bytes.resize(bytes.len() + frames * 8 * 2, 0);
+    std::fs::write(&cache, bytes).unwrap();
+    let ledger = crate::memory_budget::Ledger::new();
+    let available = crate::memory_budget::SAFETY_MARGIN + 1024;
+    let error = stems::load_with(&cache, &ledger, Some(available)).err().expect("1.4 MB does not fit in 1 KiB");
+    let refused = error.downcast_ref::<crate::memory_budget::Refused>().expect("the refusal keeps its type");
+    assert_eq!(refused.needed, (frames * 8 * 4) as u64);
+    assert_eq!(ledger.outstanding(), 0);
+    let loaded = stems::load_with(&cache, &ledger, Some(available + (8 << 20))).unwrap();
+    assert_eq!(loaded.len, frames);
+    assert_eq!(ledger.outstanding(), 0, "a finished load releases its promise");
+}
+
+#[test]
+fn a_separation_is_admitted_for_its_peak_and_its_promise_shrinks_as_it_writes() {
+    use crate::memory_budget::{Ledger, Load};
+    use stems::SeparationMemory;
+    // The planar input, the result, a channel pair and the sums: 13 planes at 44.1 kHz,
+    // plus the live preview.
+    let plane = 44_100 * 60 * 4;
+    assert_eq!(SeparationMemory::new(2 * 44_100 * 60, 44_100, 0).peak(), 13 * plane);
+    assert_eq!(SeparationMemory::new(2 * 48_000 * 60, 48_000, 0).peak(), 13 * plane);
+    assert_eq!(SeparationMemory::new(2 * 96_000 * 60, 96_000, 1000).peak(), 13 * plane + 1000);
+
+    // Fails if the separation stops noting what it holds: the OS figure counts those pages
+    // too, so the promise must give them up as they are written.
+    let memory = SeparationMemory::new(2 * 44_100 * 60, 44_100, 64 << 20);
+    let ledger = Ledger::new();
+    let admitted = ledger.admit(Load::Separation, memory.peak(), None).unwrap();
+    assert_eq!(ledger.outstanding(), memory.peak());
+    let mut calls = 0;
+    let mut inner = |_: f32| {
+        calls += 1;
+        true
+    };
+    let mut tracked = stems::tracked_progress(&admitted, memory, &mut inner);
+    assert!(tracked(0.5));
+    let half = ledger.outstanding();
+    assert!(half < memory.peak() - 2 * plane, "half-way the promise still holds {half} of {}", memory.peak());
+    assert!(tracked(1.0));
+    let done = ledger.outstanding();
+    assert!(done <= plane, "at the end only the sums may remain promised, not {done}");
+    drop(tracked);
+    assert_eq!(calls, 2, "the job's own progress still runs");
+}
+
+#[test]
+fn a_separation_that_does_not_fit_is_refused_before_the_model_loads() {
+    // Fails if the separation stops admitting itself: with no room it must be refused
+    // before it touches the device or a model (none is installed in tests).
+    let ledger = crate::memory_budget::Ledger::new();
+    let samples = vec![0.0f32; 2 * 44_100];
+    let error = stems::separate_admitted(&ledger, Some(crate::memory_budget::SAFETY_MARGIN), &stems::CATALOG[0], &samples, 44_100,
+        &mut |_| true, stems::SeparationDevice::Cpu, None, &mut |_| {}).err().unwrap();
+    let refused = error.downcast_ref::<crate::memory_budget::Refused>().unwrap_or_else(|| panic!("not a memory refusal: {error:#}"));
+    assert_eq!(refused.load, crate::memory_budget::Load::Separation);
+    assert_eq!(ledger.outstanding(), 0);
+}

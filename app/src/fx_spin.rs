@@ -142,6 +142,16 @@ pub struct BackSpin {
     reach: f64,
     gate: Sf,
     pub filt: SlowPlay,
+    /// rekordbox parity (#180): read whole frames as rekordbox's BackSpinCore does, without
+    /// the fractional reads and fast-speed averaging (anti-aliasing) recordbox adds.
+    /// Latched at the press, so a change mid-spin cannot switch the read mode.
+    parity: bool,
+}
+
+/// rekordbox's read: the whole frame at or before `at`.
+#[inline]
+fn spin_read_parity(at: f64, hist: impl Fn(usize) -> (f32, f32)) -> (f32, f32) {
+    hist(at as usize)
 }
 
 /// Fractional reads for slow movement; at fast speeds average a few points
@@ -175,12 +185,13 @@ impl BackSpin {
     pub fn new(rate: f32) -> BackSpin {
         let mut gate = crate::fx_rev::new_gate(rate);
         gate.reset(1.0);
-        BackSpin { rate, seg: 3, acc: 0.0, slope: 0.0, left: 0, piece: 0, up_f: 1.0, down_f: 1.0, peak: 8.0, back: 0.0, reach: 1.0, gate, filt: SlowPlay::new(rate) }
+        BackSpin { rate, seg: 3, acc: 0.0, slope: 0.0, left: 0, piece: 0, up_f: 1.0, down_f: 1.0, peak: 8.0, back: 0.0, reach: 1.0, gate, filt: SlowPlay::new(rate), parity: false }
     }
 
     /// The press (`onCalledTurnOn`): stop time and two beats (ms), the audio block (frames).
-    pub fn start(&mut self, rate: f32, stop_ms: f32, two_beats_ms: f32, block: usize) {
+    pub fn start(&mut self, rate: f32, stop_ms: f32, two_beats_ms: f32, block: usize, parity: bool) {
         *self = BackSpin::new(rate);
+        self.parity = parity;
         let (stop, two) = (stop_ms.clamp(10.0, 100000.0), two_beats_ms.clamp(10.0, 4000.0));
         // (`ReleaseFxBackSpin::processEffectConcrete`: SPEED UP / SLOW DOWN TIME.)
         let (up, down) = if stop - two * 0.16 >= two * 0.16 { (two * 0.16, stop - two * 0.16) } else { (stop * 0.5, stop * 0.5) };
@@ -262,7 +273,7 @@ impl BackSpin {
         } else if !(self.gate.on && self.gate.target.abs() < 1.1920929e-7) && self.back + v as f64 > self.reach {
             self.gate.set_target(0.0);
         }
-        let (l, r) = spin_read(self.back, v, hist);
+        let (l, r) = if self.parity { spin_read_parity(self.back, hist) } else { spin_read(self.back, v, hist) };
         let g = self.gate.take();
         self.back += v as f64;
         let w = spin_gain(v, self.peak);
@@ -397,6 +408,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rekordbox_parity_reads_whole_frames_without_the_anti_aliasing() {
+        // #180 item 3: improved by default (fractional reads, averaged at speed), rekordbox's
+        // whole-frame reads with parity on.
+        let source = |k: usize| {
+            let sample = (std::f32::consts::TAU * k as f32 / 8.0).cos();
+            (sample, -sample)
+        };
+        assert_eq!(spin_read_parity(2.25, |k| (k as f32, -(k as f32))), (2.0, -2.0));
+        assert_eq!(spin_read_parity(0.0, source), (1.0, -1.0), "parity keeps the alias");
+        assert!(spin_read(0.0, 8.0, source).0.abs() < 1e-6, "improved filters it");
+        // Both settings through the effect: same stop, different reads.
+        let render = |parity: bool| {
+            let mut spin = BackSpin::new(48_000.0);
+            spin.start(48_000.0, 500.0, 1000.0, 512, parity);
+            let mut out = Vec::new();
+            for _ in 0..40 {
+                spin.begin_call();
+                for _ in 0..512 {
+                    out.push(spin.frame(|k| (((k % 37) as f32) * 0.01, 0.0)).0);
+                }
+            }
+            out
+        };
+        let (improved, parity) = (render(false), render(true));
+        assert!(improved.iter().chain(&parity).all(|v| v.is_finite()));
+        assert_ne!(improved, parity);
+    }
+
+    #[test]
     fn backspin_fractional_reads_and_filters_a_fast_alias() {
         assert_eq!(spin_read(2.25, 0.75, |k| (k as f32, -(k as f32))), (2.25, -2.25));
         let source = |k: usize| {
@@ -414,7 +454,7 @@ mod tests {
         // Stop time 2 s, two beats 1 s at 48 kHz: up 160 ms to 8, down 1.84 s to 0.28235, then
         // the stop piece ends with the call it started in.
         let mut s = BackSpin::new(48000.0);
-        s.start(48000.0, 2000.0, 1000.0, 512);
+        s.start(48000.0, 2000.0, 1000.0, 512, false);
         let mut v = Vec::new();
         for _ in 0..400 {
             s.begin_call();
@@ -463,7 +503,7 @@ mod tests {
         // Two beats of 100 ms, block 512: the read goes back at most 4800 - 512 frames, then
         // the gate shuts and it starts again at the press.
         let mut s = BackSpin::new(48000.0);
-        s.start(48000.0, 60000.0, 100.0, 512);
+        s.start(48000.0, 60000.0, 100.0, 512, false);
         let mut far = 0.0f64;
         let mut back_to_start = false;
         for _ in 0..40 {

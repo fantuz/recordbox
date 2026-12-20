@@ -183,6 +183,28 @@ jobs:
           cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- --cap-lints warn 2>&1 | tee reports/clippy.txt
           echo '### Clippy' >> "$GITHUB_STEP_SUMMARY"
           echo 'Completed without compilation errors. All lint findings are advisory and retained in clippy.txt, including existing deny-by-default Clippy lints.' >> "$GITHUB_STEP_SUMMARY"
+      # Last before the upload, so a failing gate skips none of the checks above.
+      - name: FX sound report (fails on new clicks or overs against the committed baseline)
+        shell: bash
+        env:
+          RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-sound
+        run: |
+          set -o pipefail
+          mkdir -p reports/fx-sound
+          cargo test --manifest-path app/Cargo.toml --locked --bin recordbox -- --ignored --exact --nocapture --test-threads=1 fx::fx_sound_report::fx_sound_report audio::playback_sound_report::playback_sound_report 2>&1 | tee reports/fx-sound/cargo-test.txt
+          set +e
+          python packaging/fx_sound_report.py --fx reports/fx-sound/fx-sound.json --playback reports/fx-sound/playback-sound.json --baseline packaging/fx_sound_baseline.json --json reports/fx-sound/sound-report.json --markdown reports/fx-sound/summary.md --tree "Tree ${GITHUB_SHA::7}, debug test build on a shared Linux runner. "
+          status=$?
+          # The combined report in the log as well, so a baseline can be regenerated from the
+          # job log when the artifact can't be fetched (docs/FX-SOUND-REPORT.md).
+          if [ -f reports/fx-sound/sound-report.json ]; then
+            echo FXSOUND-REPORT-BEGIN
+            gzip -9c reports/fx-sound/sound-report.json | base64 -w 120
+            echo FXSOUND-REPORT-END
+          fi
+          set -e
+          if [ -f reports/fx-sound/summary.md ]; then cat reports/fx-sound/summary.md | tee -a "$GITHUB_STEP_SUMMARY"; fi
+          exit "$status"
       - name: Preserve reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -464,7 +486,7 @@ jobs:
           browser_ext::matching::tests:: app::match_enrichment::tests:: app::lookup_query::tests:: onetagger::tests::
           onetagger::file_inspection::tests:: ui_dialogs::file_inspection::tests:: file_ratings::tests:: reviewed_file_ratings_
           output_health_reports_first_frames_and_coalesces_xruns
-          concurrent_deck_loads_share_only_the_remaining_pcm_headroom
+          memory_budget::tests:: gl_debug::tests:: session_log::tests:: exit_request::tests::
           mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state
           recording_writer_counts_actual_pcm_overs_without_changing_quantization
           live_gate_comp_ pitch_echo_live_retime_preserves_stereo_repeat_energy
@@ -509,6 +531,11 @@ jobs:
           fx_quality_matches_the_committed_baseline
           the_quality_guard_flags_clicks_cut_tails_level_and_block_changes
           the_output_callback_runs_with_denormals_flushed
+          audio::fault_tests::
+          master_pitch_crosses_the_centre_without_a_hard_switch
+          master_and_sampler_color_fx_tails_ring_out_after_the_knob_returns_to_centre
+          a_panicking_effect_quarantines_only_its_bus
+          automatic_recovery_waits_rebuilds_and_gives_up_on_a_persistent_fault
       - name: Check oversized stereo callback allocation
         shell: bash
         run: >-
@@ -746,6 +773,45 @@ jobs:
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
           xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+      - name: Measure playback memory on the extracted Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          # #97: play a synthetic track through a test output paced like a sound card (the
+          # runner has none) and fail if memory grows while the transport runs. This guards
+          # Recordbox's own memory on the default path; NVIDIA's Windows driver is not covered
+          # (docs/PLAYBACK-PERFORMANCE.md). 110 s of the job; measured growth was 0.002 MB/s.
+          archives=(dist/*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          name="${archives[0]##*/}"
+          extracted="$(mktemp -d)"
+          tar -xf "${archives[0]}" -C "$extracted"
+          xvfb-run -a -s '-screen 0 1280x960x24' python packaging/memory_growth.py \
+            --executable "$extracted/${name%.tar.gz}/recordbox" --output reports/playback-memory \
+            --warmup 20 --measure 90 --playback-seconds 240 --paced-alsa --max-mb-per-s 0.1
+          # The NVIDIA OpenGL workaround's muted mode installs a callback through the driver's
+          # KHR_debug entry points. Run it once on Mesa (the NVIDIA check bypassed for CI) so
+          # that path stays covered, and check the screenshot exit closes the session (#94).
+          workaround="$(mktemp -d)"
+          if ! PREPDECK_DATA="$workaround/data" PREPDECK_MIDI=off RECORDBOX_GL_DEBUG_OUTPUT=muted \
+              RECORDBOX_GL_WORKAROUND_ANY_DRIVER=1 xvfb-run -a -s '-screen 0 1280x960x24' \
+              "$extracted/${name%.tar.gz}/recordbox" --screenshot "$workaround/window.png" > "$workaround/stderr.log" 2>&1; then
+            cat "$workaround/stderr.log"
+            exit 1
+          fi
+          grep -F 'notifications muted, errors and warnings counted' "$workaround/stderr.log"
+          grep -F 'recordbox closed normally' "$workaround/data/logs/recordbox.log"
+      - name: Preserve the playback memory report
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playback-memory-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
+          path: reports/playback-memory/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
       - name: Capture pull-request UI review gallery
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         shell: bash
@@ -970,7 +1036,8 @@ jobs:
           export VK_ICD_FILENAMES="${icds[0]}"
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/vulkan-runtime"
           install -d -m 700 "$XDG_RUNTIME_DIR"
-          python packaging/native_checks.py test --exact --include-ignored \
+          # --nocapture keeps each Vulkan-versus-CPU error in the log (#88).
+          python packaging/native_checks.py test --exact --nocapture --include-ignored \
             stems::vulkan::tests::projection_limits_bound_every_submission_and_buffer \
             stems::vulkan::tests::convolutions_default_to_dedicated_gpus_and_follow_the_switch \
             stems::vulkan::tests::initialization_deadline_pauses_vulkan \

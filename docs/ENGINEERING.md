@@ -74,7 +74,7 @@ The rules below are a review checklist for changes that touch the audio callback
 
 | Thread | Priority | May block? | Exchanges data through |
 |---|---|---|---|
-| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows and the CoreAudio I/O thread on macOS. On Linux the ALSA worker still runs at normal priority until cpal's realtime promotion is enabled ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
+| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
 | MIDI and HID input/output | Above normal, below audio | Never on anything the UI or a worker holds | Engine commands; published snapshots |
 | Interface (egui) | Normal | Never on file, network or database I/O; locks shared with audio only with a time limit | Commands to the engine and workers; reads published state |
 | Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal while playing | Yes | Channels whose results the interface polls within a time budget |
@@ -96,6 +96,10 @@ rules.
 **Memory**
 - [ ] **No heap traffic.** That covers allocations, frees and reallocations: `Vec` growth,
   `Box`, `String`, `format!`, `collect()`, and dropping the last `Arc` of a buffer.
+  - The one exception is unwinding a caught panic: the panic payload (and its message) is
+    boxed and freed, up to 8 heap calls per panic (`UNWIND_HEAP_CALLS`). It is bounded by
+    the 8-panic take-out per source, after which that source costs nothing until the DJ
+    restarts it (`audio/fault_tests.rs` measures it under `forbid_alloc`).
   - Size buffers when the stream opens or its rate changes.
   - Prepare large structures (decoded audio, stems, FX cores) on a worker and swap them in.
   - Drop the old ones after unlocking or on another thread (see `load_track_to`,
@@ -140,12 +144,22 @@ rules.
   on/off and wet/dry switches.
 
 **Failures**
-- [ ] **The device never receives an over.** The final stage (`soft_limit` in `audio.rs`)
-  rounds samples above -0.45 dBFS towards full scale for the master and headphones. New
-  output paths go through it.
+- [ ] **The device never receives an over.** In every mode the master and the headphone
+  bus each have a peak limiter (`mixer::Limiter`), so an over is turned down instead of
+  squared off. Below full scale it leaves the signal untouched, and after an over it holds
+  for 50 ms, then returns to unity, where the audio is bit-identical again. The final stage
+  (`soft_limit` in `audio.rs`) then rounds anything above -0.45 dBFS towards full scale as a
+  backstop. New output paths go through both.
 - [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
-  reported to the DJ from the interface thread. The panic hook does no heavy work on the
-  audio thread.
+  reported to the DJ from the interface thread. Each deck, the sampler and MIX POINT LINK
+  render inside their own `catch_unwind` into preallocated isolation buffers (`StreamDecks`),
+  so a panic leaves nothing of that source in the mix. A source that panics in 8 callbacks
+  in a row is taken out of the mix; the interface stops it once, tells the DJ, and keeps it
+  out until the DJ restarts or reloads the deck, presses a sampler pad or starts a new link.
+  A Mix Point Link fault keeps the last SILENT mask until the link is cancelled. A panic in one effect
+  bus quarantines only that bus (`fx_health::process_bus`), and the interface rebuilds faulted
+  effects on its own, at most three times a minute (`fx_health::AutoRecovery`). The panic hook
+  does no heavy work on the audio thread.
 
 #### How this is checked
 
@@ -163,10 +177,21 @@ rules.
   (x64 and Arm64). This covers the selected render paths without requiring physical audio
   hardware; it does not replace device testing or a long-running soak.
 
+- **Fault and output tests in `app/src/audio/fault_tests.rs`** inject a panic into one deck
+  or the sampler and require the other deck to stay bit-identical to rendering it alone,
+  with Beat FX still on. They also render two full-scale decks at the centre and require
+  the master and headphones to stay at or below full scale before the device knee, still
+  shaped like a sine.
+
 - **Beat FX quality baseline.** `fx_quality_matches_the_committed_baseline` renders every
   Beat FX and fails if a click grows, a tail is cut, the wet level moves or the output
   starts to depend on the buffer size. A separate test fails if the output callback stops
   flushing denormals. See [FX-QUALITY-BASELINE.md](FX-QUALITY-BASELINE.md).
+- **FX and playback sound report.** A Linux CI step renders every Beat FX from an impulse,
+  a sweep, noise and a click track, measures clicks at switch-on, switch-off, bypass and
+  parameter changes, overs, decay and tail times, high rates and CPU per buffer, plus deck
+  resampling, key lock and the recorder's conversion, and fails on new clicks or overs. See
+  [FX-SOUND-REPORT.md](FX-SOUND-REPORT.md).
 
 When adding a path to the callback, add it to these tests. If something must allocate on
 first use, do it during preparation, not lazily in `process`.
@@ -219,7 +244,12 @@ first use, do it during preparation, not lazily in `process`.
   the device rate, deck buffers before playback) is preferred to allocating on first use.
   Using more RAM for stability is acceptable.
 - **Allocate large, user-driven buffers fallibly** (`try_reserve`), so a load that does not
-  fit fails with a message instead of ending the process.
+  fit fails with a message instead of ending the process. Admit interactive loads (deck audio,
+  STEMS, separation) through `memory_budget::LOADS` first, so a refusal names the sizes.
+- **Keep the tally.** A new buffer on the deck, STEMS or Beat FX paths updates
+  `app/src/memory_budget.rs` and the table in [MEMORY.md](MEMORY.md); tests compare both
+  with what loading and preparing allocate. `audio::prefault_tests` (Linux) requires the
+  steady render path to fault on no new page.
 
 ### 7. Code conventions
 

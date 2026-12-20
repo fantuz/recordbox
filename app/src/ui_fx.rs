@@ -293,11 +293,13 @@ pub struct EffectPrefs {
     pub release_units: u8,
     pub release_on_cfx: bool,
     pub live_depth_limit: LiveDepthLimit,
+    /// #180: echo decay follows LEVEL (off: rekordbox) and rekordbox parity (off: improved).
+    pub live_sound: fx::LiveSound,
 }
 
 impl Default for EffectPrefs {
     fn default() -> Self {
-        EffectPrefs { release_units: 2, release_on_cfx: false, live_depth_limit: LiveDepthLimit::Full }
+        EffectPrefs { release_units: 2, release_on_cfx: false, live_depth_limit: LiveDepthLimit::Full, live_sound: fx::LiveSound::default() }
     }
 }
 
@@ -311,6 +313,10 @@ pub struct FxExtra {
     independent_delay: crate::live_delay::Controls,
     limited_fx_capacity: Option<fx::CapacityReduction>,
     panic_reset: Option<crate::fx_health::PanicEpoch>,
+    /// Rebuilds the rack on its own after an FX fault, a bounded number of times (#128).
+    auto_recovery: crate::fx_health::AutoRecovery,
+    /// The pending `panic_reset` came from automatic recovery, not the Reset button.
+    auto_rebuild: bool,
     rack_sync: RackSyncCache,
     /// CFX multi mode: an effect and an on/off per channel (decks 1 to 4, master, sampler).
     pub cfx_multi: bool,
@@ -329,7 +335,7 @@ pub struct FxExtra {
 
 impl Default for FxExtra {
     fn default() -> Self {
-        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
+        FxExtra { loaded: false, pending: None, logged_beat_fx: [None; 2], independent_delay: Default::default(), limited_fx_capacity: None, panic_reset: None, auto_recovery: Default::default(), auto_rebuild: false, rack_sync: RackSyncCache::default(), cfx_bypassed: false, hardware_color: [false; fx::CHANNELS], cfx_multi: false, cfx_multi_kind: [0; 6], cfx_multi_on: [true; 6], cfx_focus: crate::cfx::DEFAULT_LIST[0], cfx_params: [0.5; 9], pad: Default::default(), mfx: Default::default() }
     }
 }
 
@@ -532,6 +538,41 @@ fn fx_bus_names(mask: u8) -> String {
         .join(", ")
 }
 
+/// Bring faulted effects back without the DJ opening Preferences (#128, #227). A panic is
+/// answered with a freshly prepared rack (the `panic_reset` path in `sync`); a quarantined
+/// bus by dropping the rack so the next sync prepares a fresh one. Either way no stale
+/// effect state returns, and `AutoRecovery` stops after repeated faults.
+fn recover_faulted_fx(app: &mut App) {
+    use crate::fx_health::Recovery;
+    let panic = crate::audio::FX_BYPASSED.pending();
+    let quarantined = crate::fx_health::RACK_HEALTH.quarantined();
+    let now = std::time::Instant::now();
+    match app.px.fxx.auto_recovery.poll(panic.is_some() || quarantined != 0, now) {
+        Recovery::Rebuild => {
+            if let Some(epoch) = panic {
+                if app.px.fxx.panic_reset.is_none() {
+                    app.px.fxx.panic_reset = Some(epoch);
+                    app.px.fxx.auto_rebuild = true;
+                }
+            } else if !reset_faulted_rack() {
+                // The rack was busy: try again after the settle time, counted.
+                app.px.fxx.auto_recovery.failed(now);
+            } else {
+                app.px.fxx.auto_recovery.rebuilt(now);
+                app.px.fxx.rack_sync.applied(None);
+                app.px.fxx.limited_fx_capacity = None;
+                crate::applog::try_info(format!("FX reset automatically after a fault on {}", fx_bus_names(quarantined)));
+                app.toast("FX are back. Their tails were cleared after the fault.");
+            }
+        }
+        Recovery::GaveUp => {
+            crate::applog::try_info("FX stay bypassed after repeated faults; automatic recovery stopped".to_string());
+            app.toast_err("FX stay bypassed after repeated internal errors. Reset them in Preferences → Controller → Effect, or restart Recordbox.");
+        }
+        Recovery::Idle | Recovery::Wait | Recovery::Exhausted => {}
+    }
+}
+
 /// Discard possibly damaged live FX state; the next settings sync builds a fresh rack.
 /// Tails are intentionally lost, but routing and controls still come from the app.
 fn reset_faulted_rack() -> bool {
@@ -543,13 +584,15 @@ fn reset_faulted_rack() -> bool {
     true
 }
 
-fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fresh: Option<Box<fx::Rack>>) -> bool {
+/// `quiet`: an automatic attempt, whose failures are counted by `AutoRecovery` and only
+/// reported when it gives up, instead of a toast on every retry.
+fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fresh: Option<Box<fx::Rack>>, quiet: bool) -> bool {
     let Some(fresh) = fresh else {
-        app.toast_err("Could not prepare a new FX rack. FX are still bypassed; close unused apps or restart Recordbox.");
+        if !quiet { app.toast_err("Could not prepare a new FX rack. FX are still bypassed; close unused apps or restart Recordbox."); }
         return false;
     };
     let Some(mut published) = fx::RACK.try_lock() else {
-        app.toast_err("FX rack is busy. FX are still bypassed; try resetting again.");
+        if !quiet { app.toast_err("FX rack is busy. FX are still bypassed; try resetting again."); }
         return false;
     };
     let (recovered, discard) = crate::audio::FX_BYPASSED.publish_rebuilt(epoch, &mut published, fresh);
@@ -560,7 +603,7 @@ fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fre
     drop(discard);
     if recovered {
         app.toast("FX rack rebuilt. Interrupted FX tails were cleared.");
-    } else {
+    } else if !quiet {
         app.toast_err("Another audio fault arrived. FX are still bypassed; try resetting again.");
     }
     recovered
@@ -597,7 +640,11 @@ impl RackUiState {
         if release_held || pad_active || merge || units.iter().any(|unit| unit.release.is_some()) {
             return None;
         }
-        Some(Self::Mixer { rate, decks, master_bpm, prepare_master_release, units, color })
+        // Tempo is published every frame through `fx::TEMPO` without the rack lock, so a
+        // tempo ride alone must not count as a change (#171).
+        let _ = master_bpm;
+        let units = units.map(|mut unit| { unit.bpm = [0.0; fx::CHANNELS]; unit });
+        Some(Self::Mixer { rate, decks, master_bpm: 0.0, prepare_master_release, units, color })
     }
 }
 
@@ -645,12 +692,30 @@ mod rack_sync_tests {
         let held = shared.lock().unwrap();
         attempt(idle); // failed acquisition: the identical next request must retry
         drop(held);
+        // A tempo change alone is published without the lock (#171).
         for state in [idle, color(120.0, 48_000), color(128.0, 48_000), color(128.0, 96_000)] {
             for _ in 0..1000 { attempt(state); }
         }
         for _ in 0..5 { attempt(None); } // dynamic paths always apply, including unchanged settings
         for _ in 0..1000 { attempt(color(128.0, 96_000)); }
-        assert_eq!(acquisitions, 10);
+        assert_eq!(acquisitions, 9);
+    }
+
+    #[test]
+    fn a_tempo_ride_alone_does_not_take_the_rack_lock() {
+        // #171: tempo is published to the audio thread without the rack lock, so riding a
+        // tempo fader must not turn every frame into a blocking rack update.
+        let mut p = UnitParams::new();
+        p.assign[0] = true;
+        p.one.on = true;
+        let mut faster = p;
+        faster.bpm = [121.5; fx::CHANNELS];
+        let mut cache = RackSyncCache::default();
+        cache.applied(mixer([p, UnitParams::new()], 120.0, 48_000));
+        assert!(cache.matches(mixer([faster, UnitParams::new()], 121.5, 48_000)));
+        let mut edited = faster;
+        edited.one.level = 0.3;
+        assert!(!cache.matches(mixer([edited, UnitParams::new()], 121.5, 48_000)), "other edits still apply");
     }
 
     #[test]
@@ -678,10 +743,9 @@ mod rack_sync_tests {
             assert!(cache.matches(snapshot));
             assert!(shared.try_lock().is_none());
         }
-        let changes: [fn(&mut UnitParams); 4] = [
+        let changes: [fn(&mut UnitParams); 3] = [
             |p: &mut UnitParams| p.one.level = 0.23,
             |p: &mut UnitParams| p.assign[1] = true,
-            |p: &mut UnitParams| p.bpm[0] = 121.0,
             |p: &mut UnitParams| p.quantize[0] = !p.quantize[0],
         ];
         for change in changes {
@@ -689,7 +753,8 @@ mod rack_sync_tests {
             change(&mut changed[0]);
             assert!(!cache.matches(mixer(changed, 120.0, 48_000)));
         }
-        assert!(!cache.matches(mixer(settings, 121.0, 48_000)));
+        // Tempo goes through fx::TEMPO instead of the lock (#171).
+        assert!(cache.matches(mixer(settings, 121.0, 48_000)));
         assert!(!cache.matches(mixer(settings, 120.0, 96_000)));
         cache.applied(None);
         assert!(!cache.matches(snapshot));
@@ -735,9 +800,10 @@ pub fn sync(app: &mut App) {
     if faults != 0 {
         app.px.fxx.rack_sync.applied(None);
         let buses = fx_bus_names(faults);
-        crate::applog::try_info(format!("Bypassed FX after invalid output on {buses}"));
-        app.toast_err(format!("FX bypassed on {buses}. Reset FX via Preferences → Controller → Effect."));
+        crate::applog::try_info(format!("Bypassed FX after an effect fault on {buses}"));
+        app.toast_err(format!("FX bypassed on {buses} after an internal error. They come back on their own in a moment."));
     }
+    recover_faulted_fx(app);
     if !app.px.fxx.loaded {
         app.px.fxx.loaded = true;
         let s = app.prefs.fx.clone();
@@ -803,7 +869,9 @@ pub fn sync(app: &mut App) {
         held(&app.px.fx[0]).or_else(|| held(&app.px.fx[1]))
     } else { None };
     let depth_limit = app.prefs.fx.effect.live_depth_limit;
+    let live_sound = app.prefs.fx.effect.live_sound;
     let mut settings = app.px.fx.each_ref().map(|unit| unit.routed(panel, master_release, depth_limit));
+    for unit in &mut settings { unit.live_sound = live_sound; }
     if perf { app.midi.numark_fx.route(&mut settings[0]); }
     // This uses the same routed settings as the audio rack. Sending a
     // changed snapshot is best-effort and does not wait for disk or the rack.
@@ -881,10 +949,17 @@ pub fn sync(app: &mut App) {
     let prepare_master_release = panel && master_release || release.is_some();
     if let Some(epoch) = panic_reset {
         app.px.fxx.rack_sync.applied(None);
+        let automatic = std::mem::take(&mut app.px.fxx.auto_rebuild);
         if !rebuild_panicked_rack(app, epoch, fx::prepare_recovery_at(
             settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate,
-        )) {
+        ), automatic) {
+            if automatic {
+                app.px.fxx.auto_recovery.failed(std::time::Instant::now());
+            }
             return;
+        }
+        if automatic {
+            app.px.fxx.auto_recovery.rebuilt(std::time::Instant::now());
         }
     }
     let settings = std::array::from_fn(|i| {
@@ -895,6 +970,9 @@ pub fn sync(app: &mut App) {
         params
     });
     let master_bpm = if app.px.fx[0].auto { bpm[fx::MASTER] } else { app.px.fx[0].tap_bpm };
+    let mut pad_bpm = [120.0f32; 4];
+    pad_bpm.copy_from_slice(&bpm[..4]);
+    fx::TEMPO.publish(settings.map(|p| p.bpm), master_bpm, pad_bpm);
     let state = if panic_reset.is_none() {
         RackUiState::mixer(rate, decks, master_bpm, settings, [master_cfx, sampler_cfx],
             prepare_master_release, release.is_some(), pad_active, merge)
@@ -909,6 +987,7 @@ pub fn sync(app: &mut App) {
         app.px.fxx.limited_fx_capacity = rack.capacity_reduction();
         rack.performance = perf;
         rack.enabled = on;
+        rack.tempo_follows = true;
         rack.master_cfx_set = master_cfx;
         rack.sampler_cfx_set = sampler_cfx;
         for (unit, params) in rack.units.iter_mut().zip(settings) {
@@ -1708,6 +1787,13 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
             }
         });
         kit::note(ui, "Caps each effect in FX1 and FX2, including controller input. 100% keeps the current response. Pad, Merge, Release and Color FX are unchanged.");
+    });
+    kit::card(ui, "Beat FX sound", |ui| {
+        let sound = &mut app.prefs.fx.effect.live_sound;
+        changed |= kit::toggle(ui, &mut sound.echo_decay_follows_level, "LEVEL also shortens echo repeats");
+        kit::note(ui, "Off, as in rekordbox: LEVEL sets how much echo you hear and the repeats keep their decay. On: lower LEVEL also shortens the repeats (earlier recordbox response). SPIRAL's LEVEL sets its mix and feedback either way.");
+        changed |= kit::toggle(ui, &mut sound.rekordbox_parity, "rekordbox parity");
+        kit::note(ui, "Off: recordbox's smoother transitions. On: effects keep rekordbox's own numbers where recordbox has improved on them. Clicks, cut tails and clipping stay fixed either way.");
     });
     kit::card(ui, "Independent Master Delay (experimental)", |ui| {
         use crate::live_delay::{Controls, Status, Timing};

@@ -7,6 +7,8 @@
 
 pub mod htdemucs;
 mod live;
+/// The live separator's buffer limit, for the memory budget (memory_budget.rs).
+pub(crate) const LIVE_MAX_BYTES: usize = live::MAX_BYTES;
 pub use live::Live;
 #[cfg(test)]
 mod bench;
@@ -556,8 +558,63 @@ impl SeparationPhase {
 /// A preview uses the same weighted segment results as the final cached output.
 /// All callers without a preview keep the completed-output path.
 pub fn separate_with_live(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool, execution: SeparationDevice, live: Option<&Live>, phase: &mut dyn FnMut(SeparationPhase)) -> Result<Stems> {
+    separate_admitted(&crate::memory_budget::LOADS, crate::memory_budget::available_now(), m, samples, sr, progress, execution, live, phase)
+}
+
+/// What a separation holds (#110). With `L` one f32 plane at 44.1 kHz: the planar input (2L),
+/// the result (8L), one source's channel pair (2L) and the overlap-add sums (1L), 13 planes at
+/// the peak, plus the live preview's blocks. The model's own working set is bounded separately.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SeparationMemory {
+    plane: u64,
+    live: u64,
+}
+
+impl SeparationMemory {
+    pub(crate) fn new(samples: usize, sr: u32, live_bytes: u64) -> Self {
+        let frames = (samples as u64 / 2 * htdemucs::SAMPLE_RATE as u64).div_ceil(u64::from(sr.max(1)));
+        Self { plane: frames * std::mem::size_of::<f32>() as u64, live: live_bytes }
+    }
+
+    pub(crate) fn peak(&self) -> u64 {
+        13 * self.plane + self.live
+    }
+
+    /// (reserved, written) once the planar input exists.
+    pub(crate) fn input(&self) -> (u64, u64) {
+        (2 * self.plane, 2 * self.plane)
+    }
+
+    /// (reserved, written) at `progress` (0 to 1) through the separation: the result, a
+    /// channel pair and the planar input are reserved when it starts; the result and the
+    /// preview are written as it goes.
+    pub(crate) fn at(&self, progress: f32) -> (u64, u64) {
+        let p = f64::from(progress.clamp(0.0, 1.0));
+        let part = |bytes: u64| (bytes as f64 * p) as u64;
+        let reserved = 12 * self.plane + part(self.live);
+        let written = 2 * self.plane + part(10 * self.plane + self.live);
+        (reserved, written)
+    }
+}
+
+/// `progress`, noting on `admitted` what the separation holds at each step, so its promise
+/// shrinks as the OS figure takes the memory over (memory_budget.rs).
+pub(crate) fn tracked_progress<'a>(admitted: &'a crate::memory_budget::Admission<'_>, memory: SeparationMemory, progress: &'a mut dyn FnMut(f32) -> bool) -> impl FnMut(f32) -> bool + 'a {
+    move |p| {
+        let (reserved, written) = memory.at(p);
+        admitted.allocated(reserved, written);
+        progress(p)
+    }
+}
+
+/// `separate_with_live`, admitted on `ledger` against `available`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn separate_admitted(ledger: &crate::memory_budget::Ledger, available: Option<u64>, m: &ModelSpec, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool, execution: SeparationDevice, live: Option<&Live>, phase: &mut dyn FnMut(SeparationPhase)) -> Result<Stems> {
     if !progress(0.0) { anyhow::bail!("stopped"); }
     anyhow::ensure!(sr > 0 && !samples.is_empty() && samples.len() % 2 == 0, "expected nonempty interleaved stereo and a positive sample rate");
+    // Admitted like any interactive load, before the device or the model is touched.
+    let memory = SeparationMemory::new(samples.len(), sr, live.map_or(0, Live::bytes));
+    let admitted = ledger.admit(crate::memory_budget::Load::Separation, memory.peak(), available).map_err(anyhow::Error::new)?;
     phase(SeparationPhase::CheckingDevice);
     let device = execution.device()?;
     let _job = execution.reserve_gpu(progress, || phase(SeparationPhase::WaitingForGpu))?;
@@ -570,6 +627,8 @@ pub fn separate_with_live(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mu
     ));
     phase(SeparationPhase::PreparingAudio);
     let (planar, len) = planar_44k(samples, sr);
+    let (reserved, written) = memory.input();
+    admitted.allocated(reserved, written);
     let live = live.filter(|live| live.len() == len && execution != SeparationDevice::Cpu && !device.is_cpu());
     let n_models = m.files.len();
     let mut run = |progress: &mut dyn FnMut(f32) -> bool| -> Result<Vec<f32>> {
@@ -605,7 +664,7 @@ pub fn separate_with_live(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mu
         }
         Ok(out)
     };
-    let data = run(progress);
+    let data = run(&mut tracked_progress(&admitted, memory, progress));
     match &data {
         Ok(_) => crate::applog::info(format!("stems: finished in {:.1} s", started.elapsed().as_secs_f64())),
         Err(error) => crate::applog::warn(format!("stems: ended without stems: {error:#}")),
@@ -870,7 +929,7 @@ fn mp3_timeline_only_changes_opt_in_mp3_cache_names() {
     assert_eq!(cache_file_name(flac, "model", Legacy), cache_file_name(flac, "model", Rekordbox));
 }
 
-const MAGIC: &[u8; 8] = b"PDSTEMS1";
+pub(crate) const MAGIC: &[u8; 8] = b"PDSTEMS1";
 
 /// Writers in the same cache directory (including other recordbox instances) hold this
 /// advisory lock until publication and retention are complete. Never unlink the lock file:
@@ -965,8 +1024,17 @@ pub(crate) fn open_cache(path: &Path) -> Result<(std::fs::File, usize)> {
 }
 
 pub fn load(path: &Path) -> Result<Stems> {
+    load_with(path, &crate::memory_budget::LOADS, crate::memory_budget::available_now())
+}
+
+/// `load`, admitted against `available` on `ledger` (memory_budget.rs).
+pub(crate) fn load_with(path: &Path, ledger: &crate::memory_budget::Ledger, available: Option<u64>) -> Result<Stems> {
     let (mut file, len) = open_cache(path)?;
     let samples = len.checked_mul(8).context("stems cache is too large")?;
+    // Linux overcommit lets a reservation succeed that the system cannot back (#110).
+    let admission = ledger
+        .admit(crate::memory_budget::Load::StemsCache, (samples * std::mem::size_of::<f32>()) as u64, available)
+        .map_err(anyhow::Error::new)?;
     let mut data = Vec::new();
     data.try_reserve_exact(samples).context("allocating memory for saved stems")?;
     // Decode directly into the playback allocation. A four-minute track has about 169 MB of PCM.
@@ -976,6 +1044,7 @@ pub fn load(path: &Path) -> Result<Stems> {
         let part = &mut block[..count * 2];
         file.read_exact(part)?;
         data.extend(part.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32767.0));
+        admission.allocated((samples * std::mem::size_of::<f32>()) as u64, (data.len() * std::mem::size_of::<f32>()) as u64);
     }
     // Mounted volumes can suppress automatic access times. Restoring audio still works on
     // read-only media even when the cache cannot record this use.
