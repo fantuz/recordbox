@@ -78,7 +78,7 @@ impl EchoCore {
     /// read gate) and feedback, taken when they differ from what is set.
     pub fn set(&mut self, ms: [f32; 2], fb: [f32; 2]) {
         for c in 0..2 {
-            if (ms[c] - self.line[c].ms).abs() >= EPS {
+            if (ms[c] - self.line[c].ms).abs() >= EPS || self.line[c].has_live_taps() {
                 self.line[c].set_delay(ms[c], true);
             }
             if (fb[c] - self.fb[c].target).abs() >= EPS {
@@ -234,7 +234,7 @@ impl PitchEchoCore {
             for line in &mut self.line {
                 line.set_live_delay(ms);
             }
-        } else if (ms - self.line[0].ms).abs() >= EPS {
+        } else if (ms - self.line[0].ms).abs() >= EPS || self.line[0].has_live_taps() {
             self.line[0].set_delay(ms, true);
             self.line[1].set_delay(ms, true);
         }
@@ -942,6 +942,74 @@ mod tests {
         assert!((f.fb[0].target - 0.5).abs() < 1e-6 && f.fb[0].cur.abs() < 1e-6, "feedback glides from 0");
         let steps = (0..400).take_while(|_| { f.fb[0].take(); f.fb[0].on }).count();
         assert!((150..=170).contains(&steps), "feedback glide {steps} frames (3.3333 ms = 160)");
+    }
+
+    #[test]
+    fn live_time_detents_hold_stereo_level_across_callback_sizes() {
+        fn render(rate: usize, block: usize) -> Vec<(f32, f32)> {
+            let mut e = EchoCore::try_new_at(rate).unwrap();
+            e.setup(rate as f32);
+            e.reset([10.0; 2], [0.0; 2]);
+            let mut at = 0;
+            let mut out = Vec::with_capacity(rate / 10);
+            let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                // Opposing 1 ms knob steps, some closer together than one fade.
+                // Unequal stereo signals identify a stale tap or a channel swap.
+                for (time, len) in [(10.0, rate / 10), (11.0, 73), (12.0, 97),
+                    (13.0, 255), (12.0, 81), (11.0, 102), (10.0, rate / 50)] {
+                    for start in (0..len).step_by(block) {
+                        let n = block.min(len - start);
+                        e.set_live([time, 20.0 - time], [0.0; 2]);
+                        e.call(n);
+                        for _ in 0..n {
+                            let x = 0.875 + (at % 97) as f32 / 1024.0;
+                            let y = e.next(x, -0.5 * x);
+                            if at >= rate / 10 { out.push(y); }
+                            at += 1;
+                        }
+                    }
+                }
+            });
+            assert_eq!(allocations, 0);
+            let floor = 0.875 * 10_f32.powf(-3.0 / 20.0);
+            assert!(out.iter().all(|&(l, r)| l >= floor && -r >= floor * 0.5));
+            assert!(e.line.iter().all(|line| !line.has_live_taps() && line.ms == 10.0));
+            out
+        }
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let reference = render(rate, 17);
+            for block in [64, 257, 511] {
+                assert!(render(rate, block) == reference, "rate {rate} block {block}");
+            }
+        }
+    }
+
+    #[test]
+    fn leaving_live_mode_cancels_both_audible_and_queued_taps() {
+        let mut e = EchoCore::new();
+        let mut p = PitchEchoCore::new();
+        e.reset([10.0; 2], [0.0; 2]);
+        p.reset(10.0, 0.0, 0.0);
+        for (ms, n) in [(10.0, 2400), (20.0, 41), (30.0, 37)] {
+            e.set_live([ms; 2], [0.0; 2]);
+            p.set_live(ms, 0.0, 0.0);
+            e.call(n);
+            p.call(n);
+            for _ in 0..n {
+                e.next(0.5, -0.25);
+                p.next(0.5, -0.25);
+            }
+        }
+        assert!(e.line.iter().chain(&p.line).all(|line| line.has_live_taps()));
+        e.set([10.0; 2], [0.0; 2]);
+        p.set(10.0, 0.0, 0.0);
+        e.call(2048);
+        p.call(2048);
+        for _ in 0..2048 {
+            assert_eq!(e.next(0.5, -0.25), (0.5, -0.25));
+            p.next(0.5, -0.25);
+        }
+        assert!(e.line.iter().chain(&p.line).all(|line| !line.has_live_taps() && line.ms == 10.0));
     }
 
     #[test]

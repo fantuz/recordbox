@@ -433,11 +433,19 @@ impl DLine {
         self.rd = (r as i64).rem_euclid(self.size);
     }
 
+    pub(crate) fn has_live_taps(&self) -> bool {
+        self.request.is_some() || self.retime.is_some()
+    }
+
     /// `setDelayTime(ms, smooth)` 0x10298fc28.
     pub fn set_delay(&mut self, ms: f32, smooth: bool) {
         if !(ms > 0.0 && (ms < MAX_MS || (ms - MAX_MS).abs() < EPS)) {
             return;
         }
+        // A legacy gate change supersedes both taps. Otherwise a queued
+        // live time can take over later, even when returning to the old time.
+        self.retime = None;
+        self.request = None;
         let v = ms.max(0.0).min(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)));
         if smooth {
             let cur = if self.pend { self.p_ms } else { self.ms };
@@ -778,7 +786,7 @@ impl RevFx {
                         self.echo[c].set_live_delay(ms[0]);
                         self.rev[c].set_live_delay(ms[0]);
                     }
-                } else if (ms[0] - self.echo[0].ms).abs() >= EPS {
+                } else if self.needs_gated_time(0, ms[0]) {
                     for c in 0..2 {
                         self.echo[c].set_delay(ms[0], true);
                         self.rev[c].set_delay(ms[0], true);
@@ -827,7 +835,7 @@ impl RevFx {
                             self.echo[c].set_live_delay(ms[c]);
                         }
                     } else if self.mode == RevMode::Echo {
-                        if (ms[c] - self.echo[c].ms).abs() >= EPS {
+                        if self.needs_gated_time(c, ms[c]) {
                             self.echo[c].set_delay(ms[c], true);
                             self.rev[c].set_delay(ms[c], true);
                         }
@@ -866,6 +874,11 @@ impl RevFx {
                 }
             }
         }
+    }
+
+    fn needs_gated_time(&self, c: usize, ms: f32) -> bool {
+        (ms - self.echo[c].ms).abs() >= EPS || self.echo[c].has_live_taps()
+            || self.rev[c].requested.is_some() || self.rev[c].retime.is_some()
     }
 
     /// One `processEffectInternal` call in the plan: it takes the restart asked for so far.
@@ -1153,6 +1166,30 @@ mod tests {
         let large = render(511);
         assert!(small == large, "unexpected restart at {:?}", small.iter().zip(&large).position(|(a,b)| a != b));
         assert!(small.into_iter().all(|v| v < -0.45));
+    }
+
+    #[test]
+    fn gated_reverse_time_supersedes_an_unready_longer_live_tap() {
+        for mode in [RevMode::Echo, RevMode::Pitch] {
+            let mut f = RevFx::new();
+            f.setup(mode, 48_000.0);
+            for _ in 0..48 {
+                f.begin_call_mode(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0, true);
+                for _ in 0..128 { f.next(0.5, -0.25); }
+            }
+            // A live request for more history than exists must not take
+            // effect after the caller returns to the original gated time.
+            f.begin_call_mode(128, 128, [200.0; 2], [0.0; 2], [false; 2], 0.0, true);
+            for _ in 0..128 { f.next(0.5, -0.25); }
+            assert!(f.echo.iter().all(DLine::has_live_taps));
+            assert!(f.rev.iter().all(|line| line.requested.is_some()));
+            for _ in 0..64 {
+                f.begin_call(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0);
+                for _ in 0..128 { f.next(0.5, -0.25); }
+            }
+            assert!(f.echo.iter().all(|line| !line.has_live_taps() && line.ms == 50.0));
+            assert!(f.rev.iter().all(|line| line.requested.is_none() && line.ms == 50.0));
+        }
     }
 
     #[test]
