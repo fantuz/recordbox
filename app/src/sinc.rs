@@ -21,15 +21,19 @@
 //!   treble is not cut by rounding down.
 //! - **Short kernel:** reading at most half a source frame per output frame while the file's
 //!   frames still arrive at 42 kHz or more in output time (an output at least twice the
-//!   file's rate, at about the file's own speed), every image lies above 22 kHz. A 34-tap
+//!   file's rate, at about the file's own speed), every image lies above 21 kHz. A 34-tap
 //!   kernel (β = 8, flat to 0.95 of the file's Nyquist, 75 dB down from 1.27 of it: the
-//!   images of everything up to 16 kHz in a 44.1 kHz file) is enough, and costs about half.
-//!   It blends into the full kernel between 0.47 and 0.5 source frames per output frame (a
-//!   44.1 kHz file on 96 kHz reads 0.459, a 48 kHz one 0.5).
-//! - **Exact path:** a whole frame read at exactly one source frame per output frame is the
-//!   sample itself, with no kernel; the decks keep their positions on whole frames when they
-//!   play at the file's own rate (`audio::render_signal`). A constant reads back exactly
-//!   anywhere: the kernel filters the differences from the nearest frame.
+//!   images of everything up to 16 kHz in a 44.1 kHz file) is enough, and costs about two
+//!   thirds. Its weights blend into the full kernel's as the read rate goes from 0.47 to 0.5
+//!   source frames per output frame (a 44.1 kHz file on 96 kHz reads 0.459, a 48 kHz one
+//!   0.5) and as the file's frames slow from 42 to 40 kHz (a 44.1 kHz file on 96 or 192 kHz
+//!   pitched down 4.8 to 9.3 %), so neither switches the filter abruptly either. A blended
+//!   read costs about 1.3 times a full one (it interpolates both rows across the short one).
+//! - **Exact path:** a whole frame read at most one source frame per output frame, with no
+//!   share of the short kernel, is the sample itself; the decks keep their positions on whole
+//!   frames when they play at the file's own rate (`audio::render_signal`), and every other
+//!   read at exactly half rate is one too. A constant reads back exactly anywhere: the
+//!   kernel filters the differences from the nearest frame.
 //!
 //! The whole track is in memory, so the kernel is centred on the read position: no latency.
 //! `read` uses no heap and no locks. `warm` builds the tables (about 12 MB, 50 to 80 ms); the
@@ -61,17 +65,17 @@ const BLEND: f64 = 0.125;
 const SHORT_HALF: usize = 18;
 const SHORT_BETA: f64 = 8.0;
 const SHORT_CUT: f64 = 1.11;
-/// Read rates at or below which the short kernel is used, and where blending into it begins.
+/// The short kernel's share of a read: all of it at read rates up to `SHORT_RATE`, fading
+/// to none at `SHORT_BLEND_TO` ...
 pub const SHORT_RATE: f64 = 0.47;
 const SHORT_BLEND_TO: f64 = 0.5;
-/// The short kernel also needs the file's frames to arrive at least this often in output time
-/// (read rate x output rate, Hz), so that every image lies above 22 kHz: a slowed-down or
-/// low-rate file keeps the full kernel.
-pub const SHORT_MIN_INPUT_HZ: f64 = 42_000.0;
+/// ... and none unless the file's frames arrive at least `SHORT_MIN_INPUT_HZ` often in output
+/// time (read rate x output rate, Hz), so that every image lies above 20 kHz, growing to all of
+/// it at `SHORT_FULL_INPUT_HZ`: a slowed-down or low-rate file keeps the full kernel.
+pub const SHORT_MIN_INPUT_HZ: f64 = 40_000.0;
+const SHORT_FULL_INPUT_HZ: f64 = 42_000.0;
 /// Points per zero crossing of the prototypes the tables are built from.
 const PROTO_RES: usize = 4096;
-/// The most taps one read can use (the widest level).
-const MAX_TAPS: usize = 2 * (HALF * 8 + 1);
 
 /// Polyphase rows: `phases + 1` rows of `2 * reach` weights for the frames
 /// `i - reach + 1 ..= i + reach` around a read between frames `i` and `i + 1`.
@@ -183,6 +187,8 @@ static TABLES: OnceLock<Tables> = OnceLock::new();
 
 /// Build the kernel tables now, off the audio thread. `read` never builds them.
 pub fn warm() {
+    #[cfg(test)]
+    WARM_CALLS.with(|n| n.set(n.get() + 1));
     TABLES.get_or_init(build);
 }
 
@@ -190,6 +196,8 @@ pub fn warm() {
 thread_local! {
     /// Reads that went through a kernel on this thread (the exact path and the cubic don't).
     pub static KERNEL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Calls to `warm` on this thread.
+    pub static WARM_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The 4-point cubic (Catmull-Rom) the decks used before, for reads before `warm`.
@@ -232,8 +240,13 @@ pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64, out_rate: u32) ->
     let i = p as usize;
     let fr = p - i as f64;
     let r = if rate.is_finite() { rate.abs() } else { 1.0 };
-    let short = r <= SHORT_BLEND_TO && r * f64::from(out_rate) >= SHORT_MIN_INPUT_HZ;
-    if fr == 0.0 && r <= 1.0 && !short {
+    // The short kernel's share, fading in and out continuously with both the read rate and
+    // the rate the file's frames arrive at.
+    let input = r * f64::from(out_rate);
+    let short = ((SHORT_BLEND_TO - r) / (SHORT_BLEND_TO - SHORT_RATE)).clamp(0.0, 1.0)
+        * ((input - SHORT_MIN_INPUT_HZ) / (SHORT_FULL_INPUT_HZ - SHORT_MIN_INPUT_HZ))
+            .clamp(0.0, 1.0);
+    if fr == 0.0 && r <= 1.0 && short == 0.0 {
         // A whole frame at full cutoff: the kernel is a unit impulse there.
         return (samples[i * 2], samples[i * 2 + 1]);
     }
@@ -248,9 +261,8 @@ pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64, out_rate: u32) ->
     #[cfg(test)]
     KERNEL_READS.with(|n| n.set(n.get() + 1));
     // Which tables, and how far into the next one.
-    let (a, b, t) = if short {
-        let t = ((r - SHORT_RATE) / (SHORT_BLEND_TO - SHORT_RATE)).max(0.0);
-        (&tables.short, &tables.levels[0], t as f32)
+    let (a, b, t) = if short > 0.0 {
+        (&tables.short, &tables.levels[0], (1.0 - short) as f32)
     } else {
         // The nearest step, blending into the next across the middle of each step.
         let k = (-cutoff(r).log2() * PER_OCTAVE as f64).clamp(0.0, (LEVELS - 1) as f64);
@@ -272,6 +284,87 @@ pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64, out_rate: u32) ->
     (cl + dl, cr + dr)
 }
 
+/// Running sums of weighted differences from the centre frame, kept interleaved like the
+/// frames (left, right, left, right, ...) in eight independent partial sums, so the compiler
+/// can do four frames' sums in two vector operations.
+struct Sums {
+    acc: [f32; 8],
+    centre: [f32; 8],
+}
+
+impl Sums {
+    fn new(cl: f32, cr: f32) -> Self {
+        Self {
+            acc: [0.0; 8],
+            centre: [cl, cr, cl, cr, cl, cr, cl, cr],
+        }
+    }
+
+    #[inline(always)]
+    fn four(&mut self, fs: &[f32; 8], w: [f32; 4]) {
+        for k in 0..8 {
+            self.acc[k] += (fs[k] - self.centre[k]) * w[k / 2];
+        }
+    }
+
+    #[inline(always)]
+    fn one(&mut self, fs: &[f32; 2], w: f32) {
+        self.acc[0] += (fs[0] - self.centre[0]) * w;
+        self.acc[1] += (fs[1] - self.centre[1]) * w;
+    }
+
+    /// Add the frames of `s` (interleaved) weighted `a0 * x0 + a1 * x1`.
+    #[inline(always)]
+    fn add(&mut self, s: &[f32], x0: &[f32], x1: &[f32], a0: f32, a1: f32) {
+        let (s4, s1) = s.as_chunks::<8>();
+        let (x04, x01) = x0.as_chunks::<4>();
+        let (x14, x11) = x1.as_chunks::<4>();
+        for ((fs, x0), x1) in s4.iter().zip(x04).zip(x14) {
+            self.four(fs, std::array::from_fn(|j| a0 * x0[j] + a1 * x1[j]));
+        }
+        for ((fs, &x0), &x1) in s1.as_chunks::<2>().0.iter().zip(x01).zip(x11) {
+            self.one(fs, a0 * x0 + a1 * x1);
+        }
+    }
+
+    /// Add the frames of `s` weighted `a0 * x0 + a1 * x1 + b0 * y0 + b1 * y1`.
+    #[inline(always)]
+    fn add2(
+        &mut self,
+        s: &[f32],
+        x: (&[f32], &[f32]),
+        y: (&[f32], &[f32]),
+        a: (f32, f32),
+        b: (f32, f32),
+    ) {
+        let (s4, s1) = s.as_chunks::<8>();
+        let (x04, x01) = x.0.as_chunks::<4>();
+        let (x14, x11) = x.1.as_chunks::<4>();
+        let (y04, y01) = y.0.as_chunks::<4>();
+        let (y14, y11) = y.1.as_chunks::<4>();
+        for ((((fs, x0), x1), y0), y1) in s4.iter().zip(x04).zip(x14).zip(y04).zip(y14) {
+            let w = std::array::from_fn(|j| a.0 * x0[j] + a.1 * x1[j] + b.0 * y0[j] + b.1 * y1[j]);
+            self.four(fs, w);
+        }
+        let tail = s1
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(x01)
+            .zip(x11)
+            .zip(y01)
+            .zip(y11);
+        for ((((fs, &x0), &x1), &y0), &y1) in tail {
+            self.one(fs, a.0 * x0 + a.1 * x1 + b.0 * y0 + b.1 * y1);
+        }
+    }
+
+    fn total(&self) -> (f32, f32) {
+        let a = &self.acc;
+        ((a[0] + a[2]) + (a[4] + a[6]), (a[1] + a[3]) + (a[5] + a[7]))
+    }
+}
+
 /// One level's weighted sum of the differences from (cl, cr).
 #[inline]
 fn mac(
@@ -286,26 +379,31 @@ fn mac(
     let (row0, row1, f) = lv.rows(fr);
     let taps = 2 * lv.reach;
     let first = i as isize + 1 - lv.reach as isize;
-    let (mut l, mut r) = (0.0f32, 0.0f32);
     if first >= 0 && first as usize + taps <= last + 1 {
-        let s = &samples[first as usize * 2..(first as usize + taps) * 2];
-        for ((frame, &w0), &w1) in s.as_chunks::<2>().0.iter().zip(row0).zip(row1) {
-            let w = w0 + f * (w1 - w0);
-            l += (frame[0] - cl) * w;
-            r += (frame[1] - cr) * w;
-        }
+        let mut sums = Sums::new(cl, cr);
+        sums.add(
+            &samples[first as usize * 2..(first as usize + taps) * 2],
+            row0,
+            row1,
+            1.0 - f,
+            f,
+        );
+        sums.total()
     } else {
+        // Within the kernel's reach of either end of the track: clamp the positions.
+        let (mut l, mut r) = (0.0f32, 0.0f32);
         for (k, (&w0, &w1)) in row0.iter().zip(row1).enumerate() {
             let w = w0 + f * (w1 - w0);
             let at = (first + k as isize).clamp(0, last as isize) as usize * 2;
             l += (samples[at] - cl) * w;
             r += (samples[at + 1] - cr) * w;
         }
+        (l, r)
     }
-    (l, r)
 }
 
-/// Two levels' weights blended (`t` of `b`), over the wider one's taps.
+/// Two levels' weights blended (`t` of `b`), over the wider one's taps, in one pass and without
+/// a scratch row: the wider level alone at both ends, both rows across the narrower one's taps.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn blend(
@@ -324,37 +422,33 @@ fn blend(
     } else {
         (b, a, 1.0 - t)
     };
-    let reach = wide.reach;
-    let taps = 2 * reach;
-    let mut w = [0.0f32; MAX_TAPS];
+    let h = 1.0 - g;
+    let taps = 2 * wide.reach;
+    let first = i as isize + 1 - wide.reach as isize;
+    if first < 0 || first as usize + taps > last + 1 {
+        // Within a kernel's reach of either end of the track: the two sums, weighted.
+        let (wl, wr) = mac(samples, last, i, wide, fr, cl, cr);
+        let (nl, nr) = mac(samples, last, i, narrow, fr, cl, cr);
+        return (h * wl + g * nl, h * wr + g * nr);
+    }
+    let s = &samples[first as usize * 2..(first as usize + taps) * 2];
     let (w0, w1, f) = wide.rows(fr);
-    for (slot, (&x0, &x1)) in w[..taps].iter_mut().zip(w0.iter().zip(w1)) {
-        *slot = (1.0 - g) * (x0 + f * (x1 - x0));
-    }
-    let (n0, n1, f) = narrow.rows(fr);
-    let offset = reach - narrow.reach;
-    for (slot, (&x0, &x1)) in w[offset..offset + 2 * narrow.reach]
-        .iter_mut()
-        .zip(n0.iter().zip(n1))
-    {
-        *slot += g * (x0 + f * (x1 - x0));
-    }
-    let first = i as isize + 1 - reach as isize;
-    let (mut l, mut r) = (0.0f32, 0.0f32);
-    if first >= 0 && first as usize + taps <= last + 1 {
-        let s = &samples[first as usize * 2..(first as usize + taps) * 2];
-        for (frame, &wk) in s.as_chunks::<2>().0.iter().zip(&w[..taps]) {
-            l += (frame[0] - cl) * wk;
-            r += (frame[1] - cr) * wk;
-        }
-    } else {
-        for (k, &wk) in w[..taps].iter().enumerate() {
-            let at = (first + k as isize).clamp(0, last as isize) as usize * 2;
-            l += (samples[at] - cl) * wk;
-            r += (samples[at + 1] - cr) * wk;
-        }
-    }
-    (l, r)
+    let (n0, n1, nf) = narrow.rows(fr);
+    let (m0, m1) = (wide.reach - narrow.reach, wide.reach + narrow.reach);
+    // The wide row's phase interpolation and share folded into two factors, the narrow one's
+    // into two more.
+    let (a0, a1) = (h * (1.0 - f), h * f);
+    let mut sums = Sums::new(cl, cr);
+    sums.add(&s[..m0 * 2], &w0[..m0], &w1[..m0], a0, a1);
+    sums.add2(
+        &s[m0 * 2..m1 * 2],
+        (&w0[m0..m1], &w1[m0..m1]),
+        (n0, n1),
+        (a0, a1),
+        (g * (1.0 - nf), g * nf),
+    );
+    sums.add(&s[m1 * 2..], &w0[m1..], &w1[m1..], a0, a1);
+    sums.total()
 }
 
 /// Tone measurements for this module's tests and the deck and recorder tests that use it as
@@ -683,6 +777,62 @@ mod tests {
             worst.0,
             worst.1
         );
+    }
+
+    #[test]
+    fn the_kernel_blends_across_the_input_rate_threshold_too() {
+        // Second review of #265: a 44.1 kHz file on 96 kHz with the pitch fader swept
+        // through -4.8 % went from the short kernel to the full one in one sample. Sweep the
+        // speed (read rate and input rate together) at a fixed position: no jump.
+        warm();
+        let mut seed = 0x8765_4321u32;
+        let samples: Vec<f32> = (0..2 * 8000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed >> 8) as f32 / 16_777_216.0 - 0.5
+            })
+            .collect();
+        for out in [96_000u32, 192_000] {
+            let mut worst = (0.0f32, 0.0);
+            let mut speed = 0.85;
+            while speed < 1.05 {
+                let next = speed * (1.0 + 2e-5);
+                let rate = |v: f64| 44_100.0 / f64::from(out) * v;
+                let a = read(&samples, 8000, 4000.37, rate(speed), out);
+                let b = read(&samples, 8000, 4000.37, rate(next), out);
+                let d = (a.0 - b.0).abs().max((a.1 - b.1).abs());
+                if d > worst.0 {
+                    worst = (d, speed);
+                }
+                speed = next;
+            }
+            assert!(
+                worst.0 < 2e-3,
+                "{out} Hz: a step of {} at speed {:.5}",
+                worst.0,
+                worst.1
+            );
+        }
+    }
+
+    #[test]
+    fn whole_frames_at_half_rate_are_free() {
+        // Second review of #265: at a read rate of exactly 0.5 (44.1 kHz on 88.2 kHz, 48 kHz
+        // on 96 kHz) every other read is a whole frame, and it went through the full kernel.
+        warm();
+        let samples: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.37).sin()).collect();
+        KERNEL_READS.with(|k| k.set(0));
+        for (rate, out) in [(0.5, 88_200), (0.5, 96_000), (1.0, 48_000), (0.8, 48_000)] {
+            for i in 10..900 {
+                assert_eq!(
+                    read(&samples, 1000, i as f64, rate, out),
+                    (samples[i * 2], samples[i * 2 + 1])
+                );
+            }
+        }
+        assert_eq!(KERNEL_READS.with(|k| k.get()), 0);
     }
 
     #[test]
