@@ -1266,6 +1266,8 @@ pub(crate) struct Slot {
     /// eased over 3.3 ms, so OFF or a resumed turn puts no step into an echo line or a
     /// reverb, where it would come back a delay later.
     reverb_send: f32,
+    /// Exact silence since clear, including the send ramp after OFF (#156).
+    reverb_fed: bool,
     /// How far the dry share has eased back to whole while a tail rings out after OFF
     /// (0 .. 1, over 3.3 ms; #258). The echoes and REVERB are additive, so this only moves
     /// the kinds with a dry share of their own (REVERB DOWN, HELIX).
@@ -1595,6 +1597,7 @@ impl Slot {
             raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
             reverb_send: 0.0,
+            reverb_fed: false,
             ring_restore: 0.0,
             ring_out: false,
             fade_k: 0.0,
@@ -1611,6 +1614,7 @@ impl Slot {
         // (A fresh turn eases its send in too: a send opening on one sample came back from the
         // line a delay later, MT DELAY +6 dB at ON, #258.)
         self.reverb_send = 0.0;
+        self.reverb_fed = false;
         self.ring_restore = 0.0;
         self.ring_out = false;
         self.fade_k = 0.0;
@@ -3349,6 +3353,16 @@ impl Slot {
                     // An abrupt send cut comes back through the combs ~22 ms
                     // later. The send (above) eases over the usual 3.33 ms while
                     // the return and its feedback state stay alive for the full tail.
+                    // A quiet return alone cannot rule out a delayed reflection.
+                    // Once the send has closed, a never-fed reverb has no such
+                    // history. Finish the usual bypass ramp instead of running
+                    // combs for the whole RT60 on an empty deck.
+                    if !self.reverb_fed {
+                        self.reverb_fed = il != 0.0 || ir != 0.0;
+                        if ringing_out && !self.reverb_fed && self.reverb_send == 0.0 {
+                            self.drain_frames = 0;
+                        }
+                    }
                     let (rl, rr) = self.verb.frame(il, ir);
                     mixed(rl, rr)
                 }
@@ -7519,6 +7533,9 @@ fn ab_shipped_unit(u: &mut UnitParams) { u.live_depth = Some(LiveDepthLimit::Ful
 #[cfg(test)]
 #[path = "fx/fx_quality.rs"]
 mod fx_quality;
+#[cfg(test)]
+#[path = "fx/live_route_tests.rs"]
+mod live_route_tests;
 #[cfg(test)]
 #[path = "fx/fx_transition_tests.rs"]
 mod fx_transition_tests;
