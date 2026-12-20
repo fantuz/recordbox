@@ -837,7 +837,11 @@ fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
                 }
             }
             let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
-            assert!(peak(&cue) > 0.5);
+            if strip == 0 {
+                assert_eq!(peak(&cue), 0.0, "Export has no channel CUE send");
+            } else {
+                assert!(peak(&cue) > 0.5);
+            }
             if volume == 1.0 {
                 assert!(take_master_peak()[0] > 1.8);
             }

@@ -51,6 +51,8 @@ fn capture(
                 trim: 1.0,
                 fader: 1.0,
                 ch_fader: 1.0,
+                // Only a mixer strip drives the pre-fader CUE tap.
+                strip: 1,
                 cue_gain: 0.5,
                 smooth: true,
                 tempo: 1.0,
@@ -187,7 +189,11 @@ fn run_matrix() {
         });
         for (bus, route) in [(0, "deck1"), (1, "deck2"), (MASTER, "master")] {
             let dry = capture(&source, frames, bus, None);
-            assert!(rms(&dry.rec) > 0.001 && rms(&dry.cue) > 0.001);
+            assert!(
+                rms(&dry.rec) > 0.001 && rms(&dry.cue) > 0.001,
+                "{route} at {sr} Hz, {frames} frames, REC {}, CUE {}",
+                rms(&dry.rec), rms(&dry.cue)
+            );
             assert!(dry
                 .rec
                 .iter()
