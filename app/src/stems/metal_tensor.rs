@@ -225,18 +225,11 @@ mod tests {
 
     #[test]
     fn tensor_gemm_matches_reference_on_apple10() -> Result<()> {
-        #[cfg(target_os = "macos")]
-        if !crate::stems::backend::metal_runtime_available() {
-            eprintln!("Metal tensor hardware check skipped: macOS 15 or newer is required by this build");
-            return Ok(());
-        }
-        let Ok(Device::Metal(dev)) = Device::new_metal(0) else {
-            eprintln!("Metal tensor hardware check skipped: no Metal device on this runner");
-            return Ok(());
-        };
+        let Some(device) = crate::stems::backend::test_metal_device() else { return Ok(()) };
+        let dev = device.as_metal_device()?;
         let gpu = dev.metal_device().as_ref();
         if gpu.supportsFamily(MTLGPUFamily::Apple10) && gpu.supportsFamily(MTLGPUFamily::Metal4) {
-            compile_and_verify(&dev)?;
+            compile_and_verify(dev)?;
             eprintln!("Metal 4 tensor GEMM verified all three layouts on Apple GPU family 10");
         } else {
             eprintln!("Metal tensor hardware check skipped: the device does not expose Apple10 and Metal 4");

@@ -17,6 +17,30 @@ You need one local audio file of 3 to 6 minutes, WAV or FLAC, with drums, bass a
 
 Close other GPU-heavy programs, plug in the laptop, and use its high-performance power mode.
 
+### macOS Metal eligibility
+
+For [#263](https://github.com/fantuz/recordbox/issues/263), run each command in a
+fresh process with the same build.
+
+```sh
+/Applications/Recordbox.app/Contents/MacOS/recordbox --stems-status
+/Applications/Recordbox.app/Contents/MacOS/recordbox --stems-device
+```
+
+The status check lists eligible devices without starting inference. The matrix
+kernels require macOS 15 or newer and [Apple GPU family 7 SIMD matrix
+operations](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf#page=4).
+An Intel Iris Plus 645 should report CPU and the missing capability. On a compatible
+device, the first explicit device check or new separation in a process verifies
+a small matrix product before loading model weights. A failed check selects CPU
+for the session. Record the device label and the failure reason in the app log.
+
+On a test profile, use an uncached demo track and **Prioritize speed**. Confirm
+the job completes, then relaunch normally and toggle VOCAL on the same track.
+Check that the saved parts load without another separation. Compare the first run
+with a fresh `--stems-cpu` control. On eligible hardware, also run
+`--compare-stems` on the same audio before reporting GPU accuracy or speed.
+
 ### Linux: Vulkan
 
 Use the release `Recordbox-<version>-linux-x86_64.tar.gz` (0.10.0 or later), or the `recordbox-linux-x86_64-<commit>` artifact from a recent CI run. Extract it, then run each of these:

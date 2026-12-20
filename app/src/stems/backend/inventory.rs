@@ -112,29 +112,54 @@ fn inspect() -> Inventory {
     }
 }
 
+// Keep the ordinal in MTLCopyAllDevices order. Only the hardware fingerprint is sorted.
+#[cfg(any(target_os = "macos", test))]
+fn choose_metal(adapters: impl IntoIterator<Item = (String, bool)>) -> Result<(usize, String), String> {
+    let mut names = Vec::new();
+    let mut eligible = None;
+    for (index, (name, simd_matrix)) in adapters.into_iter().enumerate() {
+        names.push(name);
+        if simd_matrix && eligible.is_none() {
+            eligible = Some(index);
+        }
+    }
+    if names.is_empty() {
+        return Err("no Metal adapter detected".into());
+    }
+    names.sort();
+    let identity = names.join(", ");
+    let index = eligible.ok_or_else(|| {
+        format!("{identity} lacks the Apple7 SIMD matrix operations required by Metal STEMS")
+    })?;
+    Ok((index, identity))
+}
+
 #[cfg(target_os = "macos")]
-fn inspect() -> Inventory {
-    use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+pub(super) fn metal_adapter() -> Result<(usize, String), String> {
+    use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily};
+    #[cfg(test)]
+    if std::env::var_os("RECORDBOX_TEST_METAL_NO_MATRIX").is_some() {
+        return choose_metal([("Intel Iris Plus Graphics 645".into(), false)]);
+    }
     if !super::metal_runtime_available() {
-        return Inventory::message(
-            GpuState::Unavailable,
-            format!("CPU · {}", super::METAL_RUNTIME_REQUIREMENT),
-        );
+        return Err(super::METAL_RUNTIME_REQUIREMENT.into());
     }
     let devices = MTLCopyAllDevices();
-    let mut names: Vec<_> = devices.iter().map(|d| d.name().to_string()).collect();
-    names.sort();
-    if names.is_empty() {
-        Inventory::message(GpuState::Unavailable, "CPU · no Metal adapter detected")
-    } else {
-        let mut identity = names.join(", ");
-        // Apple ships Metal drivers with macOS. Even a point update can change
-        // the driver without changing the adapter names.
-        if let Some(build) = crate::stems::hardware::sysctl_string(c"kern.osversion") {
-            identity.push_str(&format!(" · macOS build {build}"));
-        }
-        Inventory::detected(identity, "Metal device initialized on first use")
+    choose_metal(devices.iter().map(|d| (d.name().to_string(), d.supportsFamily(MTLGPUFamily::Apple7))))
+}
+
+#[cfg(target_os = "macos")]
+fn inspect() -> Inventory {
+    let mut identity = match metal_adapter() {
+        Ok((_, identity)) => identity,
+        Err(reason) => return Inventory::message(GpuState::Unavailable, format!("CPU · {reason}")),
+    };
+    // Apple ships Metal drivers with macOS. Even a point update can change
+    // the driver without changing the adapter names.
+    if let Some(build) = crate::stems::hardware::sysctl_string(c"kern.osversion") {
+        identity.push_str(&format!(" · macOS build {build}"));
     }
+    Inventory::detected(identity, "Metal device checked on first use")
 }
 
 #[cfg(all(feature = "cuda12", not(any(target_os = "macos", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan")))))]
@@ -217,6 +242,57 @@ fn inspect() -> Inventory { Inventory::message(GpuState::CpuOnly, "CPU · standa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matrix_support_selects_the_first_eligible_metal_ordinal() {
+        assert!(choose_metal([]).unwrap_err().contains("no Metal adapter"));
+        let iris = ("Intel Iris Plus Graphics 645".to_owned(), false);
+        let reason = choose_metal([iris.clone()]).unwrap_err();
+        assert!(reason.contains("Intel Iris") && reason.contains("Apple7"));
+        let apple = ("Apple M1".to_owned(), true);
+        let (index, identity) = choose_metal([iris, apple.clone(), ("Apple M2".into(), true)]).unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(identity, "Apple M1, Apple M2, Intel Iris Plus Graphics 645");
+        assert_eq!(choose_metal([apple]).unwrap().0, 0);
+    }
+
+    #[test]
+    fn separation_matrix_probe_matches_the_cpu_reference() {
+        super::super::check_matrix_product(&candle_core::Device::Cpu).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unsupported_metal_reuses_cached_parts_and_selects_cpu_for_new_work() {
+        use crate::stems::{self, SeparationDevice};
+        const TEST: &str = "stems::backend::inventory::tests::unsupported_metal_reuses_cached_parts_and_selects_cpu_for_new_work";
+        const CHILD: &str = "RECORDBOX_TEST_METAL_NO_MATRIX";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST]).env(CHILD, "1").output().unwrap();
+            assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "child test did not run");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parts.stems");
+        let parts = stems::Stems { len: 16, data: vec![0.25; 16 * 8] };
+        stems::save(&path, &parts).unwrap();
+        let report = stems::status_report();
+        assert!(report.contains("CPU · Intel Iris") && report.contains("Apple7"));
+        assert_eq!(gpu_capability().state, GpuState::Unavailable);
+        let cached = stems::load(&path).unwrap();
+        assert_eq!(cached.len, parts.len);
+        assert!(cached.data.iter().all(|v| (v - 0.25).abs() < 1.0 / 32767.0));
+        assert!(SeparationDevice::Cpu.device().unwrap().is_cpu());
+        assert!(BACKEND.get().is_none(), "status, cache or explicit CPU opened a backend");
+
+        assert!(SeparationDevice::Selected.device().unwrap().is_cpu());
+        assert!(!forced_cpu());
+        assert!(!gpu_capability().candidate());
+        assert!(SeparationDevice::GpuOnly.device().unwrap_err().to_string().contains("Apple7"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
