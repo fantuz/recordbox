@@ -132,6 +132,7 @@ fn echo_noise_off_preserves_envelope_and_feedback_on_all_routes() {
                     reference = tail;
                     continue;
                 }
+                assert!(reference[..delay].iter().any(|x| x.abs() > 1e-4));
                 assert_eq!(&tail[..delay], &reference[..delay], "step at OFF");
                 let energy = |i: usize| {
                     tail[2 * delay * i - delay / 2..2 * delay * i + delay / 2]

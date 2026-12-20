@@ -455,6 +455,29 @@ jobs:
         run: cargo clean --locked --release --manifest-path app/Cargo.toml --package asio-sys
       - name: Compile the release application and its native test executable
         run: python packaging/native_checks.py build
+      - name: Exercise live FX controls, keylock and Auto phase recovery
+        shell: bash
+        run: |
+          python packaging/native_checks.py test --nocapture \
+            audio::live_fx_controls:: ui_fx::rack_sync_tests:: fx::live_route_tests:: \
+            audio::resample_tests:: analysis::rb_hp::phase::
+          python packaging/native_checks.py test --ignored --exact --nocapture audio::resample_tests::keylock_alignment_timing
+      - name: Measure encrypted reads on disposable libraries
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        shell: bash
+        env:
+          RECORDBOX_SQL_REPORT_DIR: ${{ github.workspace }}/reports/sql-connection
+          PROBE: ${{ runner.os == 'Windows' && 'windows_overlap_readers' || 'encrypted_size_matrix' }}
+        run: python packaging/native_checks.py test --ignored --exact --nocapture "rbimport::connection_bench::$PROBE"
+      - name: Preserve encrypted read measurements
+        if: always() && hashFiles('reports/sql-connection/*.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sql-connection-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
+          path: reports/sql-connection/*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Fetch the public mixed USB export for OneLibrary verification
         if: runner.os == 'Linux'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -485,7 +508,7 @@ jobs:
           rbimport::discovery:: rbimport::media:: rbimport::snapshot_tests:: rbimport::schema_tests:: rbimport::merge::tests:: rbimport::writeback::
           rbimport::audit:: rbimport::pqtz_tests:: app::analysis_save::tests:: delayed_usb_consumer_receives_every_analysis_result
           app::library_edits::tests:: app::library_frame_tests:: finished_stem_keys_wait_for_writer
-          ui_sync::relocation::tests:: ui_sync::health::tests::
+          ui_sync::relocation::tests:: ui_sync::health::tests:: ui_sync::cue_guidance::tests::
           export::usb_fix_test::a1_a_row_too_big_for_a_page_is_an_error_not_a_panic
           export::usb_fix_test::a1_aligned_rows_paginate_at_row_group_boundaries_without_overlap
       - name: Check portable MIDI input, feedback and diagnostics
@@ -1239,6 +1262,11 @@ jobs:
       - name: Compare Windows Beat FX on recorded music against v0.11.2
         if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
         run: python packaging/run_music_fx.py
+      - name: Check for unintended Auto rescue clocks in both recorded tracks
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        env:
+          RECORDBOX_PHASE_CONTROLS: ${{ github.workspace }}/fixtures/music/audio
+        run: python packaging/native_checks.py test --ignored --exact --nocapture analysis::rb_hp::phase::rescue::tests::recorded_controls_have_no_rescue_clock
       - name: Preserve the credited music takes and level changes
         if: always() && runner.os == 'Windows' && hashFiles('reports/music-fx/README.md') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

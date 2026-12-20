@@ -32,6 +32,10 @@ time, HELIX by its loop, which falls to 0.7 a pass instead of being held. A ring
 at most 32 s; a tail still sounding then (an echo at FEEDBACK 1.0, a long REVERB UP) fades
 out over 80 ms instead of being cut. UP ECHO's repeats rise in pitch each time, so its
 ring-out ends the same way once they are four octaves up, before they fold past Nyquist.
+Plain REVERB on an empty deck can sleep once the send reaches zero and the
+bypass ramp finishes. Even a single nonzero input during the closing ramp
+keeps the full tail. A quiet gap between reflections cannot shorten it.
+
 Turning the effect on again during a tail, or assigning the deck again after a bypass kept
 it ringing, resumes the effect where it is instead of starting it over; a tail the rack
 could not run for longer than it would have rung (Performance mode off, a RELEASE FX held)
