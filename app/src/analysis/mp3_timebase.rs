@@ -183,37 +183,41 @@ mod tests {
     }
 
     #[test]
-    fn ape_recovery_requires_complete_audio_at_the_decoder_rate_and_a_matching_tag() {
+    fn issue_234_ape_recovery_requires_complete_audio_at_the_decoder_rate_and_a_matching_tag() {
         for (rate, size, header) in [(44100, 1044, 0xe0), (48000, 960, 0xe4)] {
-            let mut data = b"ID3\x04\0\0\0\0\0\x02xx".to_vec();
-            for tag in [Some(b"Info"), None, None, None] {
-                let mut packet = frame_bytes(0x40, tag);
-                packet[2] = header;
-                data.extend(&packet[..size]);
-            }
-            let end = data.len();
-            let mut tag = [0; 32];
-            tag[..8].copy_from_slice(b"APETAGEX");
-            tag[8..12].copy_from_slice(&2000u32.to_le_bytes());
-            tag[12..16].copy_from_slice(&32u32.to_le_bytes());
-            tag[23] = 0xa0;
-            data.extend(tag);
-            tag[23] = 0x80;
-            data.extend(tag);
-            let frames = 3 * 1152 + lead_frames_in(&data);
-            assert!(complete_before_ape(&data, rate, frames));
-            data.extend(b"TAG");
-            data.extend([0; 125]);
-            assert!(complete_before_ape(&data, rate, frames));
-            assert!(!complete_before_ape(&data, 44100 + 48000 - rate, frames));
-            for wrong in [frames - 1, frames - 1152, frames + 1152] {
-                assert!(!complete_before_ape(&data, rate, wrong));
-            }
-            assert!(!complete_before_ape(&data[..end + 63], rate, frames));
-            for i in [12 + size, end + 12, end + 23, end + 32 + 23] {
-                data[i] ^= 1;
-                assert!(!complete_before_ape(&data, rate, frames));
-                data[i] ^= 1;
+            for lead in [None, Some(b"Info"), Some(b"Xing"), Some(b"VBRI")] {
+                let mut data = b"ID3\x04\0\0\0\0\0\x02xx".to_vec();
+                for tag in [lead, None, None, None] {
+                    let mut packet = frame_bytes(0x40, tag);
+                    packet[2] = header;
+                    data.extend(&packet[..size]);
+                }
+                let end = data.len();
+                let mut tag = [0; 32];
+                tag[..8].copy_from_slice(b"APETAGEX");
+                tag[8..12].copy_from_slice(&2000u32.to_le_bytes());
+                tag[12..16].copy_from_slice(&32u32.to_le_bytes());
+                tag[23] = 0xa0;
+                data.extend(tag);
+                tag[23] = 0x80;
+                data.extend(tag);
+                assert_eq!(lead_frames_in(&data), if lead.is_some() { 1152 } else { 0 });
+                let packets = if lead.is_some() { 3 } else { 4 };
+                let frames = packets * 1152 + lead_frames_in(&data);
+                assert!(complete_before_ape(&data, rate, frames));
+                data.extend(b"TAG");
+                data.extend([0; 125]);
+                assert!(complete_before_ape(&data, rate, frames));
+                assert!(!complete_before_ape(&data, 44100 + 48000 - rate, frames));
+                for wrong in [frames - 1, frames - 1152, frames + 1152] {
+                    assert!(!complete_before_ape(&data, rate, wrong));
+                }
+                assert!(!complete_before_ape(&data[..end + 63], rate, frames));
+                for i in [12 + size, end + 12, end + 23, end + 32 + 23] {
+                    data[i] ^= 1;
+                    assert!(!complete_before_ape(&data, rate, frames));
+                    data[i] ^= 1;
+                }
             }
         }
     }

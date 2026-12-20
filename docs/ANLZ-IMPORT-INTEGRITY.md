@@ -88,6 +88,23 @@ first source record. Its corrected grid is still imported, but native phrases
 are then held rather than attached to the wrong beats; the existing phrase
 analysis fallback remains available. Anchor equality alone is insufficient.
 
+### Synthetic detector boundary checks
+
+The `issue_234_` tests extend the [#222](https://github.com/fantuz/recordbox/issues/222)
+clock checks to the fixes adapted from [Adam Sardo’s work](https://github.com/adamsardo/recordbox/tree/0a739b62f3a46dc28c3bf7fea891a5bfdfeee6e7)
+in [f20e290](https://github.com/fantuz/recordbox/commit/f20e290fba82d4f5152896d3698f74b2a3d56f45).
+Overlapping detections and a quiet tail exercise both directions of beat-list
+extension. Extrapolated beat timestamps now use milliseconds throughout.
+The test checks the sample positions, indices, tempos, bar numbers and phrase
+starting point for 105 lists with 20,100 beats. The CI report
+`issue-234-clocks.json` records skips, errors and drift.
+
+A separate test moves a half-beat forward and backward around the 60, 61,
+89, 90, 150 and 200 second boundaries at 44.1 and 48 kHz. MP3 fixtures
+exercise the optional comparison reader’s APEv2 checks with Info, Xing,
+VBRI and no lead frame. They verify stream timing and rejection of damaged
+metadata without requiring the macOS decoder or any proprietary recording.
+
 ## Recovering a shifted beat in new analyses
 
 A cut in a recording can move the kick while leaving the tempo unchanged.

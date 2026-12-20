@@ -1053,6 +1053,59 @@ mod reference_benchmark {
     }
 
     #[test]
+    fn issue_234_overlapping_detections_keep_dbn_and_phrase_clocks_through_the_last_beat() {
+        // Drive the DBN list builder itself before the #222 full-list scorer.
+        // A quiet opening and long tail require extension in both directions.
+        let mut results = Vec::new();
+        let mut rows = 0;
+        for source in [32_000, 44_100, 48_000, 88_200, 96_000] {
+            let rate = super::super::rb_beat1::analysis_rate(source);
+            for seconds in [20, 60, 61, 89, 90, 150, 200] {
+                for (first, pickup, bar) in [(0, 1, 1), (250, 1, 1), (250, 3, 3)] {
+                    let start = first as f32 / 1000.0;
+                    let detections = [
+                        (start + 0.5, pickup + 1),
+                        (start + 0.5001, 2),
+                        (start + 0.49, 3),
+                        (start + 1.0, (pickup + 1) % 4 + 1),
+                        (start + 1.0, 4),
+                    ];
+                    let total = seconds * rate;
+                    let list = super::dbn::get_beat_list(&detections, i64::from(total), rate as i32, 4);
+                    assert_eq!(list.len(), (seconds * 2) as usize);
+                    let mut expected = Vec::new();
+                    let mut positions = Vec::new();
+                    for (i, beat) in list.iter().enumerate() {
+                        let ms = i64::from(first) + i as i64 * 500;
+                        assert_eq!((beat.index, beat.msec), (i as i64, ms));
+                        expected.push((((pickup as usize - 1 + i) % 4 + 1) as u8, 12000, ms * 1000));
+                        positions.push((beat.pos as i32, beat.num_bar, beat.bpm));
+                    }
+                    let actual = super::grid_from_list(&positions, rate, total as usize)
+                        .beats(f64::from(seconds));
+                    assert_eq!(crate::phrase_rb::grid_input(&actual), Some((12000, first, bar)));
+                    let errors = compare(&expected, &actual, 1);
+                    assert_eq!(errors, Errors::default(), "{source} Hz, {seconds}s");
+                    rows += actual.len();
+                    results.push((errors, 0.0, 0.0));
+                }
+            }
+        }
+        let s = summarize(5 * 7 * 3, &results);
+        assert!(s.complete_match());
+        if let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let report = serde_json::json!({
+                "source": "Synthetic overlapping DBN detections, grid replay and phrase admission",
+                "pairs_analyzed": s.analyzed, "pairs_skipped": s.skipped, "pairs_mismatched": s.mismatched,
+                "beats": rows, "max_abs_us": s.max_abs_us, "max_abs_drift_us": s.max_abs_drift_us,
+            });
+            std::fs::write(dir.join("issue-234-clocks.json"), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
     fn replay_uses_analysis_rate_through_focus_window_boundaries() {
         for (source, rate) in [(32000, 48000), (44100, 44100), (48000, 48000), (88200, 44100), (96000, 48000)] {
             assert_eq!(super::super::rb_beat1::analysis_rate(source), rate);
