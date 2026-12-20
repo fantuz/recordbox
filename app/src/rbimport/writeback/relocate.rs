@@ -57,11 +57,25 @@ fn key(path: &str) -> String {
         }
         _ => path,
     };
-    path_key(
-        path.strip_prefix(r"\\?\")
-            .or_else(|| path.strip_prefix("//?/"))
-            .unwrap_or(path),
-    )
+    // RecordedPath needs the whole prefix to distinguish a verbatim UNC
+    // share from a relative folder named "UNC".
+    path_key(path)
+}
+
+fn in_cloud_root(path: &Path, roots: &[PathBuf]) -> bool {
+    let Some(raw) = path.to_str() else { return true };
+    let candidate = key(raw);
+    roots.iter().any(|root| {
+        if path.starts_with(root) {
+            return true;
+        }
+        let Some(raw) = root.to_str() else { return true };
+        let prefix = key(raw);
+        candidate == prefix
+            || candidate
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 fn destination(
@@ -69,11 +83,8 @@ fn destination(
     probe: &HostProbe,
     bytes: u64,
 ) -> Option<(String, storage::NativeFileId, SystemTime)> {
-    if probe
-        .cloud_roots()
-        .iter()
-        .any(|root| path.starts_with(root))
-    {
+    let roots = probe.cloud_roots();
+    if !roots.is_empty() && in_cloud_root(path, roots) {
         return None;
     }
     let meta = discovery::plain_entry(path).ok()??;
@@ -81,6 +92,11 @@ fn destination(
         return None;
     }
     storage::local_volume(path).ok()?;
+    // Registered roots are canonical. Check the resolved local file too,
+    // without changing the spelling that would be stored in the library.
+    if !roots.is_empty() && in_cloud_root(&path.canonicalize().ok()?, roots) {
+        return None;
+    }
     let file = storage::native_id(path).ok()?;
     let raw = path.to_str()?;
     #[cfg(windows)]
@@ -356,6 +372,35 @@ mod tests {
     use super::*;
     use crate::rbimport::{writeback::integration_tests::Libraries, MASTER_DB_KEY};
     use std::fs;
+
+    #[test]
+    fn relocation_keys_preserve_unc_authority_and_share_boundaries() {
+        let ordinary = key(r"\\NAS\Music\Set A\One.wav");
+        for alias in [
+            r"\\?\UNC\NAS\Music\Set A\One.wav",
+            r"\\?\unc\nas\MUSIC\set a\one.wav",
+            "//?/UNC/NAS/Music/Set A/One.wav",
+            r"//nas/Music\Set A/One.wav",
+        ] {
+            assert_eq!(key(alias), ordinary, "{alias}");
+        }
+        for other in [
+            "UNC/NAS/Music/Set A/One.wav",
+            "//other/Music/Set A/One.wav",
+            "//nas/Other/Set A/One.wav",
+        ] {
+            assert_ne!(key(other), ordinary, "{other}");
+        }
+    }
+
+    #[test]
+    fn registered_cloud_roots_match_aliases_but_not_sibling_folders() {
+        let roots = [PathBuf::from(r"\\?\C:\Sync\Music")];
+        assert!(in_cloud_root(Path::new("c:/sync/music/A.wav"), &roots));
+        assert!(in_cloud_root(Path::new(r"C:\SYNC\Music\A.wav"), &roots));
+        assert!(!in_cloud_root(Path::new("C:/Sync/Music2/A.wav"), &roots));
+        assert!(!in_cloud_root(Path::new("D:/Sync/Music/A.wav"), &roots));
+    }
 
     fn native(file: &Path) -> Result<Connection> {
         let c = Connection::open(file)?;

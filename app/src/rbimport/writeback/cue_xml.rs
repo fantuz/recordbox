@@ -3,7 +3,7 @@
 //! fall back to Recordbox metadata or guess a target for a shared path.
 use super::*;
 use crate::model::CueKind;
-use crate::xmlexport::{esc, location as xml_location, track_children};
+use crate::xmlexport::{cue_location, esc, track_children};
 use chrono::{DateTime, FixedOffset};
 use rusqlite::types::ValueRef;
 use std::io::Write;
@@ -236,8 +236,9 @@ fn render(
         );
     }
     let title = r.get::<_, Option<String>>("Title")?.unwrap_or_default();
+    let uri = cue_location(&b.path).context("XML cannot represent this file location safely")?;
     let mut xml = format!("    <TRACK TrackID=\"{}\" Name=\"{}\" Location=\"{}\" AverageBpm=\"{:.2}\" Tonality=\"{}\" PlayCount=\"{}\" Rating=\"{}\" TotalTime=\"{}\">\n",
-        esc(&b.id), esc(&title), esc(&xml_location(&b.path)), bpm as f64 / 100.0, esc(&key), plays, rating * 51, length);
+        esc(&b.id), esc(&title), esc(&uri), bpm as f64 / 100.0, esc(&key), plays, rating * 51, length);
     for (beat, tempo, ms) in grid::xml_beats(&source.folder.join("share"), &analysis, &b.path)? {
         xml.push_str(&format!(
             "      <TEMPO Inizio=\"{:.3}\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"{beat}\"/>\n",
