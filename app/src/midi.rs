@@ -1081,9 +1081,9 @@ pub enum UiEvent {
     Ports { removed: Vec<String>, paused: Vec<String> },
 }
 
-// Sync, key, jump, loop and effect edits refer to the decks the DJ was hearing when they
-// were made. Don't replay them after a long UI pause. Releases, absolute controls,
-// and controls already applied by the engine must still reach the UI.
+// Time-sensitive presses and relative moves refer to the sound at the time of
+// the gesture. Keep their releases, persistent switch positions and the UI
+// mirrors of actions already applied by the engine, even after a long UI pause.
 const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
 
 fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: impl FnOnce() -> Instant) -> Option<Instant> {
@@ -1093,15 +1093,18 @@ fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: imp
             Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
             | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
             | Act::LoopResize(_) | Act::Stub(Stub::LoopMove(_)) | Act::Sync | Act::Master | Act::KeySync
-            | Act::KeyShift(_) | Act::KeyReset
+            | Act::KeyShift(_) | Act::KeyReset | Act::TapBpm | Act::Search(_) | Act::PitchBend(_)
             | Act::FxOn(..) | Act::FxSelect(..) | Act::FxBeat(..) | Act::CfxSelect(_)
+            | Act::FxUnitBeat(..) | Act::FxTap(_) | Act::FxTapLong(_)
+            | Act::FxReleaseBeat(..) | Act::FxReleaseOn(_)
             | Act::NumarkFx(numark_fx::Action::Select(..) | numark_fx::Action::Paddle)
             | Act::Rx3(Rx3::Loop(..) | Rx3::Jump(..) | Rx3::Gate(_) | Rx3::Slip(_) | Rx3::Release(..))
-            | Act::Stub(Stub::PadFx(..) | Stub::SlicerPad(..))
+            | Act::Stub(Stub::PadFx(..) | Stub::PadFxBeat(..) | Stub::Reverse | Stub::SlipReverse
+                | Stub::SlicerPad(..) | Stub::SlicerShift(..) | Stub::SlicerRoll(..) | Stub::SlicerLength(..))
             | Act::Performance(performance::Action::Jump(_) | performance::Action::KeyPad(_))
         ),
         Val::Rel(delta) => delta != 0 && matches!(act,
-            Act::LoopSize | Act::LoopMoveRot | Act::FxSelect(..) | Act::FxUnitBeatRot(_)
+            Act::LoopSize | Act::LoopMoveRot | Act::FxSelect(..) | Act::FxUnitBeatRot(_) | Act::FxReleaseType(_)
             | Act::Opus(opus_controls::Action::FxTime(_))
             | Act::NumarkFx(numark_fx::Action::Beat)),
         // X-PAD is touch-relative to the effect selected at that instant. Unlike
@@ -2391,17 +2394,14 @@ impl Hub {
         let rx3 = func.filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
         let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
         let expires = func.and_then(|f| deferred_transport_deadline(f.act, ev.val, done, Instant::now));
-        let transport_origin = if expires.is_some() {
-            // A shared control owns the deck selected at the physical press,
-            // not whichever deck has the UI focus when the queue drains.
+        let transport_origin = expires.map(|_| TransportOrigin::capture(dev));
+        let pending_deck = expires.is_some() && func.is_some_and(|f| f.per_deck);
+        // A shared deck button targets the deck selected at the physical press.
+        // A global FX unit has no deck owner and must not delay a fast beat jump.
+        if pending_deck || func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _))) {
             let Some(deck) = self.deck_ix(ev.deck) else { return; };
             ev.deck = deck as u8 + 1;
-            Some(TransportOrigin::capture(dev))
-        } else { None };
-        if expires.is_some() || func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _))) {
-            if let Some(n) = self.deck_ix(ev.deck) {
-                route.deferred_transport[n] = seq;
-            }
+            route.deferred_transport[deck] = seq;
         }
         let capture_at = if matches!(ev.val, Val::On(true, _)) && func.is_some_and(|f| f.act == Act::DrumCapture) {
             self.deck_ix(ev.deck).and_then(|deck| {
@@ -5550,6 +5550,10 @@ mod tests {
             Act::Rx3(Rx3::Loop(1, 0)), Act::Rx3(Rx3::Jump(0, 1)), Act::Rx3(Rx3::Gate(0)),
             Act::Rx3(Rx3::Slip(1)), Act::Rx3(Rx3::Release(2, false)), Act::Rx3(Rx3::Release(6, true)),
             Act::FxOn(0, 1), Act::FxSelect(0, 0, 1), Act::CfxSelect(-1),
+            Act::TapBpm, Act::Search(-1), Act::PitchBend(1), Act::Stub(Stub::Reverse), Act::Stub(Stub::SlipReverse),
+            Act::FxUnitBeat(0, -1), Act::FxTap(0), Act::FxTapLong(1), Act::FxReleaseBeat(0, 1), Act::FxReleaseOn(1),
+            Act::Stub(Stub::PadFxBeat(1, 1)), Act::Stub(Stub::SlicerShift(true, -1)),
+            Act::Stub(Stub::SlicerRoll(false, 1)), Act::Stub(Stub::SlicerLength(true, -1)),
             Act::Stub(Stub::PadFx(1, 0)), Act::Stub(Stub::SlicerPad(false, 0))] {
             let press = Val::On(true, 127);
             let release = Val::On(false, 0);
@@ -5560,14 +5564,19 @@ mod tests {
             assert_eq!(deferred_transport_deadline(act, press, true, || at), None);
         }
         assert_eq!(deferred_transport_deadline(Act::Cue, Val::On(true, 127), false, || at), None);
-        assert_eq!(deferred_transport_deadline(Act::Tempo, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
+        for act in [Act::Stub(Stub::Direction(true)), Act::FxAssignState(0, 1), Act::FxAssignHold(0, 1)] {
+            assert_eq!(deferred_transport_deadline(act, Val::On(true, 127), false, || at), None);
+        }
+        for act in [Act::Tempo, Act::FxUnitBeatRot(0), Act::CfxColor(0), Act::HpLevel] {
+            assert_eq!(deferred_transport_deadline(act, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
+        }
     }
 
     #[test]
     fn stale_loop_and_effect_turns_expire_without_affecting_browser_rotaries() {
         let at = Instant::now();
         for act in [Act::LoopSize, Act::LoopMoveRot, Act::FxSelect(0, 0, 1),
-            Act::FxUnitBeatRot(0), Act::NumarkFx(numark_fx::Action::Beat),
+            Act::FxUnitBeatRot(0), Act::FxReleaseType(1), Act::NumarkFx(numark_fx::Action::Beat),
             Act::Opus(opus_controls::Action::FxTime(0)), Act::Opus(opus_controls::Action::FxTime(1))] {
             for delta in [-1, 1] {
                 let turn = Val::Rel(delta);
@@ -5578,6 +5587,43 @@ mod tests {
             assert_eq!(deferred_transport_deadline(act, Val::Rel(0), false, || at), None);
         }
         assert_eq!(deferred_transport_deadline(Act::Browse, Val::Rel(1), false, || at), None);
+    }
+
+    #[test]
+    fn stale_release_fx_cannot_start_or_block_a_fast_deck_jump() {
+        const TEST: &str = "midi::tests::stale_release_fx_cannot_start_or_block_a_fast_deck_jump";
+        let Some((mut app, hub, sr)) = beat_jump_fixture(TEST) else { return };
+        let mut map = MidiMap::new("Test");
+        for (name, code, column) in [("FX1ReleaseFXOn", 0x9012, 0), ("PAD2_BeatJump", 0x9013, 1)] {
+            let mut input = [None; 5];
+            input[column] = Some(code);
+            let row = crate::midi_csv::Row::new(name, "", Kind::Button, input, [None; 5],
+                crate::midi_csv::Opts { fast: true, ..Default::default() }, "");
+            map.add_row(&row, true, false);
+        }
+        let dev = Device::mapped("Test", "port".into(), map, false, None);
+        let send = |note, velocity| hub.input_message(&dev, [0x90, note, velocity], 1.0, 0, 0);
+        send(0x12, 127);
+        // Age the one queued press without sleeping or changing its originating device.
+        let queue = app.midi.rx.as_ref().unwrap().clone();
+        let mut event = queue.try_recv().unwrap();
+        let UiEvent::Control { deck, expires, .. } = &mut event else { panic!("expected Release FX") };
+        assert_eq!(*deck, 0, "the FX unit is shared");
+        assert!(expires.is_some());
+        *expires = Some(Instant::now());
+        hub.deliver_ui(event, wake::Priority::Urgent);
+        send(0x13, 127);
+        assert!((hub.decks[0].lock().pos / sr - 1.95).abs() < 1e-9, "jump is immediate");
+        drain_jump_replay(&mut app, &hub);
+        assert!(app.px.fx[0].params.release.is_none(), "the old press must not engage the effect");
+        send(0x13, 0);
+        send(0x12, 0);
+        send(0x12, 127);
+        drain_jump_replay(&mut app, &hub);
+        assert!(app.px.fx[0].params.release.is_some(), "a fresh press can engage the effect");
+        send(0x12, 0);
+        drain_jump_replay(&mut app, &hub);
+        assert!(app.px.fx[0].params.release.is_none());
     }
 
     #[test]
