@@ -609,7 +609,7 @@ impl RecordedPath {
         match (&self.root, host) {
             (Root::Drive(d), Host::Windows) => Some(format!(r"{d}:\").into()),
             (Root::Share(h, s), Host::Windows) => Some(format!(r"\\{h}\{s}\").into()),
-            (Root::Volume(v), Host::Unix) => Some(Path::new("/Volumes").join(v)),
+            (Root::Volume(v), Host::Unix) => Some(format!("/Volumes/{v}").into()),
             (Root::Unix, Host::Unix) => Some("/".into()),
             _ => None,
         }
@@ -657,11 +657,16 @@ fn join(base: &Path, names: &[String], host: Host) -> Option<PathBuf> {
             Some(path.into())
         }
         Host::Unix => {
-            let mut path = base.to_owned();
+            // The audit can model a different host from the one running it.
+            // PathBuf::push would insert the current system's separator.
+            let mut path = base.as_os_str().to_owned();
             for name in names {
+                if !path.as_encoded_bytes().ends_with(b"/") {
+                    path.push("/");
+                }
                 path.push(name);
             }
-            Some(path)
+            Some(path.into())
         }
     }
 }
@@ -944,11 +949,24 @@ impl Probe for HostProbe {
     }
 
     fn root(&self, path: &Path) -> Option<bool> {
+        if !path.is_absolute() {
+            return None;
+        }
         if self.volumes.iter().any(|v| same_root(v, path)) {
             return Some(true);
         }
         if let Some(drive) = discovery::cloud::drive_state(path) {
-            return drive_root(Some(drive));
+            let available = drive_root(Some(drive));
+            if available != Some(true) || path.parent().is_none() {
+                return available;
+            }
+            // A local drive can be mounted even when a folder on it is
+            // missing. Use the same link and cloud checks as the file probe.
+            return match self.folder(path) {
+                Folder::Plain => Some(true),
+                Folder::Absent => Some(false),
+                Folder::Refused(_) => None,
+            };
         }
         #[cfg(unix)]
         {

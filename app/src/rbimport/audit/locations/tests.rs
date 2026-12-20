@@ -571,6 +571,9 @@ fn the_import_mapping_relocates_and_finds_cloud_copies() {
 
 #[test]
 fn a_mac_finds_moved_volumes_and_windows_drives_and_keeps_posix_case() {
+    let recorded = RecordedPath::parse("/Volumes/OldDisk/Music/x.mp3").unwrap();
+    let posix = recorded.host_path(Host::Unix).unwrap();
+    assert_eq!(posix.to_str(), Some("/Volumes/OldDisk/Music/x.mp3"));
     let mut probe = Fake::new(Host::Unix)
         .file("/Volumes/USB/Music/x.mp3", Some(9))
         .file("/Volumes/USB/Music/y.mp3", Some(4))
@@ -794,6 +797,8 @@ fn the_host_probe_reads_metadata_and_refuses_links_and_relative_paths() -> Resul
     assert_eq!(probe.file(Path::new("song.wav")), Lookup::Unchecked);
     assert_eq!(probe.root(&dir), Some(true));
     assert_eq!(probe.root(&dir.join("absent")), Some(false));
+    assert_eq!(probe.root(&song), Some(false), "a file is not a folder");
+    assert_eq!(probe.root(Path::new("relative")), None);
     #[cfg(unix)]
     {
         let link = dir.join("link.wav");
