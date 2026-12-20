@@ -333,6 +333,15 @@ fn new_and_moved_cues_get_seek_fields_from_the_time_and_leave_other_rows_alone()
         mirror.iter().find(|e| e["ID"] == "deckcue").unwrap()["InFrame"],
         185
     );
+    // A moved cue's loop length is cleared, in its row and in the mirror.
+    let beat_loop: Option<i64> = db.query_row(
+        "SELECT BeatLoopSize FROM djmdCue WHERE ID='deckcue'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(beat_loop, None);
+    let moved_entry = mirror.iter().find(|e| e["ID"] == "deckcue").unwrap();
+    assert!(moved_entry.get("BeatLoopSize").is_none(), "{moved_entry}");
 
     // Nothing else changed: the pad with seek data, the other track, track metadata.
     assert_eq!(
@@ -418,6 +427,11 @@ fn cue_timing_holds_for_seek_data_grids_types_and_missing_cue_lists() -> Result<
     let x = Fixture::new(false, false, true)?;
     x.edit_cues(|cues, id| cues.push(new_cue(id, 0, 1.25, None, 12, "")))?;
     held(&x, cues::text::NO_GRID)?;
+    // An unreadable CueUpdated is held at review, before any recovery copy.
+    let x = Fixture::new(true, true, true)?;
+    native(&x.master)?.execute("UPDATE djmdContent SET CueUpdated='x' WHERE ID='10'", [])?;
+    x.edit_cues(|cues, _| retime(cues, 0, 1.0))?;
+    held(&x, "Unrecognized native CueUpdated value")?;
     Ok(())
 }
 
@@ -429,7 +443,8 @@ fn unfinished_sync_holds_the_write_before_any_recovery_copy() -> Result<()> {
          INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES ('lastUpdateCount',40,NULL),('lastSyncTime',NULL,'2026-12-13 09:00:00.000 +00:00');
          UPDATE djmdCue SET usn=41 WHERE ID='other';",
     )?;
-    x.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
+    // A synced library: only a move that keeps its row is written (see below).
+    x.edit_cues(|cues, _| retime(cues, 0, 1.0))?;
     let before = x.native_state()?;
     let (plan, row) = x.cue_row()?;
     assert_eq!(
@@ -441,7 +456,7 @@ fn unfinished_sync_holds_the_write_before_any_recovery_copy() -> Result<()> {
         hold.starts_with("1 changed rows have not reached Cloud Library Sync"),
         "{hold}"
     );
-    let error = apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true)
+    let error = apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true, false)
         .err()
         .context("the write must be refused")?;
     assert!(
@@ -486,6 +501,7 @@ fn unfinished_sync_holds_the_write_before_any_recovery_copy() -> Result<()> {
         &[quiet_row],
         true,
         true,
+        false,
     )
     .err()
     .context("the write must be refused")?;
@@ -493,25 +509,102 @@ fn unfinished_sync_holds_the_write_before_any_recovery_copy() -> Result<()> {
         format!("{error:#}").contains("changed since the review"),
         "{error:#}"
     );
-    // With the confirmation the reviewed cue is written.
-    let receipt = apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true)?;
+    // With the confirmation the reviewed move is written, numbered as other edits.
+    let receipt = apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true, false)?;
     assert_eq!(receipt.applied, 1);
-    assert_eq!(
-        native(&x.master)?.query_row(
-            "SELECT count(*) FROM djmdCue WHERE ContentID='10' AND Kind=3",
-            [],
-            |r| r.get::<_, i64>(0)
-        )?,
-        1
-    );
+    let moved: (i64, i64, Option<i64>) = native(&x.master)?.query_row(
+        "SELECT InMsec, InFrame, rb_local_usn FROM djmdCue WHERE ID='deckcue'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    assert_eq!((moved.0, moved.1), (1000, 150));
+    assert!(moved.2.is_some_and(|n| n > 1), "{moved:?}");
     // Until rekordbox has synced again, that write is a local change not yet
-    // uploaded, and the next write-back to the same track is held.
-    x.edit_cues(|cues, id| cues.push(new_cue(id, 4, 6.0, None, 12, "")))?;
+    // uploaded: the next write-back to the same track waits for a sync, or for
+    // the separate confirmation that sync is no longer used.
+    x.edit_cues(|cues, _| retime(cues, 0, 1.5))?;
     let (next, row) = x.cue_row()?;
+    assert_eq!(next.rows[row].reason, None);
+    assert!(next.rows[row].stale_since_sync);
+    Ok(())
+}
+
+/// The ruling for libraries that sync across computers: how rekordbox numbers
+/// the cue rows it creates there is unchecked, so new rows wait; a move that
+/// keeps its row is written. This lifts once the two-PC check is done.
+#[test]
+fn a_synced_library_holds_new_cue_rows_but_writes_moves_that_keep_their_row() -> Result<()> {
+    let x = Fixture::new(true, true, true)?;
+    native(&x.master)?.execute_batch(
+        "ALTER TABLE agentRegistry ADD COLUMN date_1 TEXT;
+         INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES ('lastUpdateCount',0,NULL),('lastSyncTime',NULL,'2026-12-13 09:00:00.000 +00:00');",
+    )?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
+    let (plan, row) = x.cue_row()?;
     assert_eq!(
-        next.rows[row].reason.as_deref(),
-        Some(preflight::text::CHANGED_SINCE_SYNC)
+        plan.rows[row].reason.as_deref(),
+        Some(cues::text::SYNCED_NEW_ROWS)
     );
+    let before = x.native_state()?;
+    let mut forced = plan.clone();
+    forced.rows[row].reason = None;
+    assert!(apply_with_backup(&x.f.local, &x.f.source, &forced, &[row], true, true, true).is_err());
+    assert_eq!(x.native_state()?, before);
+    // The same library takes a hot cue moved on its pad.
+    x.edit_cues(|cues, _| {
+        cues.retain(|c| c.slot != 2);
+        retime(cues, 0, 1.25);
+    })?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None, "{:#?}", plan.rows);
+    apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true, false)?;
+    let start: i64 =
+        native(&x.master)?.query_row("SELECT InMsec FROM djmdCue WHERE ID='deckcue'", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(start, 1250);
+    Ok(())
+}
+
+/// A library that synced once but no longer can (a lapsed subscription) would
+/// otherwise hold every touched track for good.
+#[test]
+fn sync_no_longer_used_lifts_only_the_changed_since_sync_hold() -> Result<()> {
+    let x = Fixture::new(true, true, true)?;
+    // The last sync is older than the track's rows.
+    native(&x.master)?.execute_batch(
+        "ALTER TABLE agentRegistry ADD COLUMN date_1 TEXT;
+         INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES ('lastUpdateCount',0,NULL),('lastSyncTime',NULL,'2026-12-11 09:00:00.000 +00:00');",
+    )?;
+    x.edit_cues(|cues, _| retime(cues, 0, 1.0))?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None);
+    assert!(plan.rows[row].stale_since_sync);
+    let before = x.native_state()?;
+    let refused = |linked: bool, retired: bool| -> Result<String> {
+        let error = apply_with_backup(
+            &x.f.local,
+            &x.f.source,
+            &plan,
+            &[row],
+            true,
+            linked,
+            retired,
+        )
+        .err()
+        .context("the write must be refused")?;
+        Ok(format!("{error:#}"))
+    };
+    assert!(refused(true, false)?.contains(preflight::text::CHANGED_SINCE_SYNC));
+    // It does not stand in for the linked-computer confirmation.
+    assert!(refused(false, true)?.contains("Confirm that AlphaTheta Rekordbox is closed"));
+    assert_eq!(x.native_state()?, before);
+    apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true, true)?;
+    let start: i64 =
+        native(&x.master)?.query_row("SELECT InMsec FROM djmdCue WHERE ID='deckcue'", [], |r| {
+            r.get(0)
+        })?;
+    assert_eq!(start, 1000);
     Ok(())
 }
 
@@ -553,7 +646,8 @@ fn a_local_entry_with_a_cloud_twin_is_held_whatever_its_path_spelling() -> Resul
     let mut forced = plan.clone();
     forced.rows[row].reason = None;
     assert_eq!(plan.preflight.hold, None);
-    let error = apply_with_backup(&f.local, &f.source, &forced, &[row], true, true)
+    // Neither confirmation lifts the twin hold.
+    let error = apply_with_backup(&f.local, &f.source, &forced, &[row], true, true, true)
         .err()
         .context("a twin must be refused")?;
     assert!(format!("{error:#}").contains("cloud twin"));

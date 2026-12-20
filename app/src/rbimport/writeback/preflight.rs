@@ -26,7 +26,11 @@ pub(crate) mod text {
     pub const NOT_CONFIRMED: &str = "Confirm that AlphaTheta Rekordbox is closed, or Cloud Library Sync is paused, on every other computer that uses this library. No selected edits were applied.";
     pub const CHANGED: &str = "The library's devices or sync state changed since the review. No selected edits were applied. Compare again.";
     pub const OWNERS_UNKNOWN: &str = "Recordbox could not read the track owner or this library's identity (djmdProperty). These tracks may belong to another computer.";
-    pub const CHANGED_SINCE_SYNC: &str = "This track changed on this computer after the last completed Cloud Library Sync, so the change has not been uploaded yet. Write-back is held for this track. Open AlphaTheta Rekordbox, let sync finish, quit it and its agent, then compare again.";
+    pub const CHANGED_SINCE_SYNC: &str = "This track changed on this computer after the last completed Cloud Library Sync, so the change has not been uploaded yet. Write-back is held for this track. Open AlphaTheta Rekordbox, let sync finish, quit it and its agent, then compare again. If Cloud Library Sync is no longer used for this library on any computer, confirm that in the review.";
+    pub const SYNC_RETIRED: &str =
+        "Cloud Library Sync is no longer used for this library on any computer";
+    pub const STALE_ROW: &str = "Eligible after confirmation: this track changed after the last Cloud Library Sync. Let rekordbox sync first, or confirm that sync is no longer used.";
+    pub const UNKNOWN_SERVICE: &str = "Some tracks record a service other than rekordbox's Dropbox cloud (ServiceID other than 0 or 2, or a CloudID). Recordbox has no evidence of how they sync.";
     pub const TWIN: &str = "This file also has a cloud entry in rekordbox (a cloud twin). A deck on the computer that holds the file opens the local entry; other computers open the cloud entry, and XML imports update the older one. Write-back is held for both entries.";
 }
 
@@ -42,11 +46,17 @@ struct Findings {
     foreign: BTreeSet<String>,
     /// Owners are recorded on tracks but could not be compared.
     owners_unknown: bool,
+    /// Entries with a service other than rekordbox's Dropbox cloud.
+    unknown_service: bool,
 }
 
 impl Findings {
     fn any(&self) -> bool {
-        !self.devices.is_empty() || self.synced || !self.foreign.is_empty() || self.owners_unknown
+        !self.devices.is_empty()
+            || self.synced
+            || !self.foreign.is_empty()
+            || self.owners_unknown
+            || self.unknown_service
     }
 
     /// Everything here was also in `reviewed`.
@@ -55,6 +65,7 @@ impl Findings {
             && (!self.synced || reviewed.synced)
             && self.foreign.is_subset(&reviewed.foreign)
             && (!self.owners_unknown || reviewed.owners_unknown)
+            && (!self.unknown_service || reviewed.unknown_service)
     }
 }
 
@@ -65,6 +76,8 @@ pub(super) struct SyncState {
     pub(super) recorded: bool,
     /// `lastSyncTime` as recorded, when present.
     pub(super) last_sync: Option<String>,
+    /// Entries with a service other than rekordbox's Dropbox cloud.
+    pub(super) unknown_service: bool,
 }
 
 impl SyncState {
@@ -82,18 +95,27 @@ impl SyncState {
                 }
             }
         }
-        if !recorded {
-            recorded = cloud_entries(c)?;
-        }
+        let (cloud, unknown_service) = service_entries(c)?;
         Ok(Self {
-            recorded,
+            recorded: recorded || cloud,
             last_sync: evidence.last_sync.clone(),
+            unknown_service,
         })
     }
 
-    /// A local change made after the last completed sync has not been uploaded,
-    /// whoever made it (an earlier Recordbox write-back included). Timestamps
-    /// that cannot be compared count as changed.
+    /// A heuristic, chosen to fail safe: a local change made after the last
+    /// completed sync has not been uploaded, whoever made it (an earlier
+    /// Recordbox write-back included). Timestamps that cannot be compared count
+    /// as changed. It assumes rekordbox writes `updated_at` and `lastSyncTime`
+    /// as true UTC (both carry `+00:00` in the public catalogs).
+    ///
+    /// The public v6 catalog shows its limits in both directions. Rows received
+    /// during a sync can carry an `updated_at` after `lastSyncTime`, which holds
+    /// them until the next sync (safe). Rows before `lastSyncTime` can have no
+    /// `usn` at all, perhaps content never uploaded. And a library that synced
+    /// once but no longer can (a lapsed subscription) would hold every touched
+    /// track for good, which is why the user can confirm that sync is no longer
+    /// used; that lifts only this hold.
     pub(super) fn changed_since_sync(&self, updated_at: Option<&str>) -> bool {
         if !self.recorded {
             return false;
@@ -110,27 +132,39 @@ impl SyncState {
     }
 }
 
-/// Active cloud or service entries (`ServiceID` or `CloudID` set, or an uploaded path).
-fn cloud_entries(c: &Connection) -> Result<bool> {
+/// Active entries in rekordbox's cloud: `ServiceID` 2 (Dropbox, both the
+/// `/contents_…` and the Dropbox-relative path forms) or an uploaded
+/// `/contents_` path. Other service values or a `CloudID` are counted apart:
+/// there is no evidence of how such entries sync, so they ask for
+/// confirmation instead of being read as sync state.
+fn service_entries(c: &Connection) -> Result<(bool, bool)> {
     let probe = c.prepare("SELECT * FROM djmdContent LIMIT 0")?;
     let has = |name: &str| probe.column_index(name).is_ok();
-    let mut terms = vec!["FolderPath LIKE '/contents\\_%' ESCAPE '\\'".to_owned()];
-    for col in ["ServiceID", "CloudID"] {
-        if has(col) {
-            terms.push(format!("coalesce(CAST({col} AS TEXT),'') NOT IN ('','0')"));
-        }
-    }
+    let service = if has("ServiceID") {
+        "coalesce(CAST(ServiceID AS TEXT),'')"
+    } else {
+        "''"
+    };
+    let cloud_id = if has("CloudID") {
+        "coalesce(CAST(CloudID AS TEXT),'')"
+    } else {
+        "''"
+    };
     let active = if has("rb_local_deleted") {
         "coalesce(rb_local_deleted,0)=0 AND "
     } else {
         ""
     };
     drop(probe);
+    // A NULL path must not hide an unknown service from the NOT clause.
+    let cloud =
+        format!("(coalesce(FolderPath,'') LIKE '/contents\\_%' ESCAPE '\\' OR {service}='2')");
     let sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE {active}({}))",
-        terms.join(" OR ")
+        "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE {active}{cloud}),
+                EXISTS(SELECT 1 FROM djmdContent WHERE {active}NOT {cloud}
+                       AND ({service} NOT IN ('','0') OR {cloud_id} NOT IN ('','0')))"
     );
-    Ok(c.query_row(&sql, [], |r| r.get(0))?)
+    Ok(c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 /// Library-wide findings, shown in the review and checked again under the
@@ -152,6 +186,7 @@ impl Preflight {
         let mut findings = Findings::default();
         let hold = match SyncState::read(c, &evidence).and_then(|sync| {
             findings.synced = sync.recorded;
+            findings.unknown_service = sync.unknown_service;
             sync_hold(c, &evidence, &sync)
         }) {
             Ok(hold) => hold,
@@ -186,6 +221,9 @@ impl Preflight {
         }
         if findings.owners_unknown {
             linked.push(text::OWNERS_UNKNOWN.into());
+        }
+        if findings.unknown_service {
+            linked.push(text::UNKNOWN_SERVICE.into());
         }
         if findings.any() {
             linked.push(text::CANNOT_SEE.into());
@@ -415,6 +453,27 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_sync_query_and_a_missing_counter_both_hold_writes() -> Result<()> {
+        let c = library();
+        let check = || {
+            let p = Preflight::read(&c, &["1"]);
+            assert!(p.findings.synced);
+            assert!(p.hold.as_deref().is_some_and(|s| s.starts_with(text::SYNC_UNREADABLE)));
+            assert!(p.enforce(&p, true).is_err());
+        };
+        // A failed query and a known cloud library without a received
+        // counter both block writes, even with the linked-device confirmation.
+        c.execute_batch("ALTER TABLE djmdContent RENAME COLUMN FolderPath TO old_path")?;
+        check();
+        c.execute_batch(
+            "ALTER TABLE djmdContent RENAME COLUMN old_path TO FolderPath;
+             UPDATE djmdContent SET ServiceID=2;",
+        )?;
+        check();
+        Ok(())
+    }
+
+    #[test]
     fn a_sync_time_without_a_readable_update_count_holds() {
         let c = library();
         c.execute(
@@ -462,6 +521,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Preflight::read(&c, &["1"]), Preflight::default());
+    }
+
+    #[test]
+    fn other_services_ask_for_confirmation_without_counting_as_sync() {
+        // A streaming entry (a ServiceID other than 0 or 2) or a CloudID: there
+        // is no evidence of how such entries sync, so they neither hold every
+        // write as unreadable sync state nor pass unremarked.
+        for other in [
+            "INSERT INTO djmdContent VALUES ('2', 'stream:track:9', 5, 1, 42, NULL, 12, 0)",
+            "INSERT INTO djmdContent VALUES ('2', NULL, 5, 1, 42, NULL, 12, 0)",
+            "ALTER TABLE djmdContent ADD COLUMN CloudID;
+             INSERT INTO djmdContent VALUES ('2', NULL, 0, 1, 42, NULL, 12, 0, 'cloud-7')",
+            "ALTER TABLE djmdContent ADD COLUMN CloudID;
+             INSERT INTO djmdContent VALUES ('2', 'C:/Music/two.wav', 0, 1, 42, NULL, 12, 0, 'cloud-7')",
+        ] {
+            let c = library();
+            c.execute_batch(other).unwrap();
+            let p = Preflight::read(&c, &["1"]);
+            assert_eq!(p.hold, None, "{other}");
+            assert!(!p.findings.synced, "{other}");
+            assert_eq!(p.linked.first().map(String::as_str), Some(text::UNKNOWN_SERVICE));
+            assert!(p.enforce(&p, false).is_err());
+            p.enforce(&p, true).unwrap();
+            // The confirmation given for a review without the finding does not cover it.
+            let quiet = Preflight::read(&library(), &["1"]);
+            assert!(p.enforce(&quiet, true).is_err());
+        }
     }
 
     #[test]
@@ -598,6 +684,7 @@ mod tests {
         let on = SyncState {
             recorded: true,
             last_sync: Some("2026-12-13 10:00:00.000 +00:00".into()),
+            ..SyncState::default()
         };
         assert!(!on.changed_since_sync(Some("2026-12-13 09:59:59.999 +00:00")));
         assert!(on.changed_since_sync(Some("2026-12-13 10:00:00.001 +00:00")));
@@ -607,7 +694,7 @@ mod tests {
         }
         let no_time = SyncState {
             recorded: true,
-            last_sync: None,
+            ..SyncState::default()
         };
         assert!(no_time.changed_since_sync(Some("2026-12-13 09:00:00.000 +00:00")));
     }
