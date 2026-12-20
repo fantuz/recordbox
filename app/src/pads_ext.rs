@@ -747,12 +747,11 @@ impl App {
             return;
         }
         // (rekordbox: a `djmdActiveCensor` row per region and on / effect per content.)
-        crate::db::logged(self.db.conn.execute_batch(
+        self.pads.tables = crate::db::logged(self.db.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS active_censor(id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL, in_ms REAL NOT NULL, out_ms REAL NOT NULL, params TEXT NOT NULL DEFAULT '');
              CREATE INDEX IF NOT EXISTS active_censor_track ON active_censor(track_id);
              CREATE TABLE IF NOT EXISTS active_censor_content(track_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, effect INTEGER NOT NULL DEFAULT 0);",
-        ), "create active_censor");
-        self.pads.tables = true;
+        ), "create active_censor").is_some();
     }
 
     /// Read the loaded track's regions (`ActiveCensorView::getFromDb` 0x101087dd8).
@@ -919,10 +918,24 @@ impl App {
             return false;
         }
         self.censor_tables();
-        let mut r = CensorRegion { id: 0, a, b, beats: CENSOR_DEFAULT_BEATS };
-        if self.db.conn.execute("INSERT INTO active_censor(track_id, in_ms, out_ms, params) VALUES(?1, ?2, ?3, ?4)", rusqlite::params![track, a * 1000.0, b * 1000.0, encode_beats(&r.beats)]).is_ok() {
-            r.id = self.db.conn.last_insert_rowid();
-        }
+        // Keep IN available for retry. A region that exists only in the audio
+        // engine would disappear on reload and could never be edited by ID.
+        let saved = crate::db::try_ui_write(&self.db.conn, || {
+            let inserted = self.db.conn.execute(
+                "INSERT INTO active_censor(track_id, in_ms, out_ms, params) VALUES(?1, ?2, ?3, ?4)",
+                rusqlite::params![track, a * 1000.0, b * 1000.0, encode_beats(&CENSOR_DEFAULT_BEATS)],
+            )?;
+            anyhow::ensure!(inserted == 1, "The censor region was not saved.");
+            Ok(self.db.conn.last_insert_rowid())
+        });
+        let id = match saved {
+            Ok(id) => id,
+            Err(error) => {
+                self.toast_err(format!("Could not save the censor region. {error:#}"));
+                return false;
+            }
+        };
+        let r = CensorRegion { id, a, b, beats: CENSOR_DEFAULT_BEATS };
         let c = &mut self.pd().censor;
         c.regions.push(r);
         c.regions.sort_by(|x, y| x.a.total_cmp(&y.a));
@@ -984,10 +997,22 @@ impl App {
             self.pd().censor.pending_in = None;
             return false;
         };
-        let r = self.pd().censor.regions.remove(i);
-        if r.id > 0 {
-            crate::db::logged(self.db.conn.execute("DELETE FROM active_censor WHERE id=?1", [r.id]), "delete active_censor");
+        let id = self.pdr().censor.regions[i].id;
+        if id > 0 {
+            let removed = crate::db::try_ui_write(&self.db.conn, || {
+                let changed = self.db.conn.execute(
+                    "DELETE FROM active_censor WHERE id=?1 AND track_id=?2",
+                    rusqlite::params![id, self.deck.track],
+                )?;
+                anyhow::ensure!(changed == 1, "The stored region changed. Reload the track.");
+                Ok(())
+            });
+            if let Err(error) = removed {
+                self.toast_err(format!("Could not clear the censor region. {error:#}"));
+                return false;
+            }
         }
+        self.pd().censor.regions.remove(i);
         self.censor_push();
         true
     }

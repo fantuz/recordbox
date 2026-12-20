@@ -1,6 +1,60 @@
 use super::{hot_cue_persistence_tests::isolated, App, NodeKind, Track};
 
 #[test]
+fn censor_insert_and_clear_change_the_audio_only_after_a_successful_write() -> anyhow::Result<()> {
+    isolated(
+        concat!(module_path!(), "::censor_insert_and_clear_change_the_audio_only_after_a_successful_write"),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            let id = app.db.insert_track(&Track {
+                path: dir.join("censor.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            app.deck.track = Some(id);
+            app.prefs.quantize = false;
+            let audio = std::sync::Arc::new(crate::audio::Decoded {
+                sr: 8000,
+                samples: vec![0.0; 16000],
+                raw_frames: 8000,
+                damaged: 0,
+                truncated: false,
+            });
+            app.deck.audio = Some(audio.clone());
+            app.player.state.lock().audio = Some(audio);
+            app.censor_load();
+            app.censor_in();
+            app.player.state.lock().pos = 4000.0;
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_region BEFORE INSERT ON active_censor
+                 BEGIN SELECT RAISE(ABORT, 'region refused'); END;",
+            )?;
+            assert!(!app.censor_out());
+            assert!(app.player.state.lock().pads.censor.regions.is_empty());
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("region refused")));
+            app.db.conn.execute_batch("DROP TRIGGER reject_region")?;
+            assert!(app.censor_out(), "the original IN point is still available");
+            assert_eq!(app.player.state.lock().pads.censor.regions.len(), 1);
+            app.player.state.lock().pos = 2000.0;
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER protect_region BEFORE DELETE ON active_censor
+                 BEGIN SELECT RAISE(ABORT, 'delete refused'); END;",
+            )?;
+            assert!(!app.censor_clear());
+            assert_eq!(app.player.state.lock().pads.censor.regions.len(), 1);
+            app.db.conn.execute_batch("DROP TRIGGER protect_region")?;
+            assert!(app.censor_clear());
+            app.censor_load();
+            assert!(app.player.state.lock().pads.censor.regions.is_empty());
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn playlist_reorder_and_paste_do_not_publish_a_failed_edit() -> anyhow::Result<()> {
     isolated(
         concat!(module_path!(), "::playlist_reorder_and_paste_do_not_publish_a_failed_edit"),

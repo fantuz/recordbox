@@ -24,9 +24,23 @@ device history import includes the Histories folder in that transaction. For
 playlist files, the first save covers tracks already in the collection. Files
 that need importing still arrive in a separate background step.
 
+Play counts and their history entries commit together. Importing a browser
+XML tree saves the tracks, folders and ordered playlists in one transaction.
+Active Censor only applies an insert or deletion to the deck after the save
+succeeds. Edit renders use a fresh filename and never replace an existing
+catalog entry. If the library save fails, the audio file remains on disk and
+the track, grid, cues, tags and matching links roll back together.
+
 Restoring a removed track rebuilds each affected playlist once. It preserves
 the order of repeated entries and places entries beyond the current length
 at the end. A failure in any playlist rolls back the whole track restore.
+Removed Tracks reuses a snapshot while open and verifies the identities of
+selected entries before permanently deleting them.
+
+The checkpoint worker normally runs a passive checkpoint. If it has copied
+every frame, the data version has stayed unchanged since the previous tick
+and the WAL still exceeds 64 MiB, it attempts a truncating checkpoint with
+zero lock timeout. A busy reader or writer can defer this until a later tick.
 
 Completed track analysis prepares its waveform preview on a worker. The UI's
 per-track atomic save does not wait on a competing writer: it retains one
@@ -40,6 +54,33 @@ A device-free Beat FX test exercises an audio-owned Echo instance with a
 bounded control handoff. It does not replace the production rack or imply
 that live rack lock misses have been eliminated.
 [Prototype scope and verification](FX-OFFLINE-RENDER.md#audio-owned-echo-handoff-test).
+
+## Measuring waveform copies on removal
+
+Schema v5 keeps restorable waveform bytes in `trash`. SQLite copies them
+directly during removal, so the app avoids fetching them into Rust. The
+copy still costs disk writes ([#127](https://github.com/fantuz/recordbox/issues/127)).
+An isolated Windows probe with Python and SQLite 3.45.1 measured the
+following results over three fresh databases per case.
+
+| Ten tracks in one transaction | Median time (range) | WAL bytes after commit |
+|---|---:|---:|
+| No waveform rows | 1.86 ms (1.65–2.00) | 8,272 |
+| 512 KiB waveform and 3 KiB preview per track | 103.6 ms (85.3–115.2) | 5,335,432 |
+
+To reproduce, use a disposable file with WAL, synchronous NORMAL, foreign
+keys enabled and automatic checkpoints disabled. Create only `tracks` with
+an integer primary key, `waves` with a cascading track key and two blobs,
+and the v5 `trash` table. Insert ten tracks and optionally one pair of
+`zeroblob(524288)` and `zeroblob(3072)` per track. Commit and truncate the
+fixture WAL. Time from BEGIN through COMMIT, running the `INSERT … SELECT`
+from `Db::trash_track_in_savepoint` with constant metadata and `{}` JSON
+followed by deletion of each track. Read the WAL size before closing.
+
+These figures isolate the SQL copy and cascading delete. Full library and
+frame timings need a separate test. Skipping the copy would lose data on
+restore. Sharing blob ownership needs a versioned migration with backups,
+rollback, reopen, purge and restore tests, plus safeguards for older clients.
 
 ## Audio and controller review checklist
 

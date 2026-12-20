@@ -894,11 +894,22 @@ pub fn start_render(app: &mut App, dlg: RenderDlg) {
     if app.prefs.edit.render_dir.is_empty() {
         let _ = std::fs::create_dir_all(&dir);
     }
-    // An audio file that is already there is never written over: the name gets a number.
+    // Reserve missing catalog files too. A moved source or locked track can
+    // still own this name even when there is no audio at that path.
     let base = proj::sanitized(&dlg.track);
     let mut path = dir.join(format!("{base}.{}", opt.extension()));
     let mut n = 1;
-    while path.exists() {
+    loop {
+        if !path.exists() {
+            match app.db.track_by_path_checked(&path.to_string_lossy()) {
+                Ok(None) => break,
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    alert(app, "Render Audio", format!("Cannot check the output name. {error}"));
+                    return;
+                }
+            }
+        }
         path = dir.join(format!("{base} ({n}).{}", opt.extension()));
         n += 1;
     }
@@ -922,8 +933,8 @@ fn poll_render(app: &mut App) {
     }
     match r {
         Ok(path) => match import_render(app, &path, &dlg, show) {
-            Some(_) => app.toast(format!("Rendered \"{}\" and added it to the collection.", path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())),
-            None => app.toast_err("The rendered file could not be added to the collection."),
+            Ok(()) => app.toast(format!("Rendered \"{}\" and added it to the collection.", path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default())),
+            Err(error) => app.toast_err(format!("The audio file was rendered, but the collection was not updated. {error:#}")),
         },
         // (An empty message: cancelled.)
         Err(msg) if msg.is_empty() => {}
@@ -1090,68 +1101,86 @@ pub fn cues_for_render(s: &ScoreSet, track_id: i64) -> Vec<Cue> {
     out
 }
 
-/// rekordbox's steps after a render (spec 5.3): the file joins the collection with a
-/// constant grid, the score's cues, the source track's details, My Tags and artwork, and a
-/// link back to the source. Returns the new track's id.
-pub fn import_render(app: &mut App, path: &Path, dlg: &RenderDlg, show: bool) -> Option<i64> {
-    let (src, score) = {
-        let p = app.edit.project.as_ref()?;
-        (p.track.clone(), p.session.cur.clone())
-    };
-    let p = path.to_string_lossy().to_string();
-    let id = match app.db.track_by_path(&p) {
-        Some(id) => id,
-        None => app.db.insert_track(&crate::importer::read_track(path)).ok()?,
-    };
-    // The timeline's grid: constant, from 0, with the timeline's bar lines.
-    let first_beat_no = ((-score.bar_offset).rem_euclid(4) + 1) as u8;
-    crate::db::logged(app.db.save_grid(id, &BeatGrid::constant(0.0, score.bpm, first_beat_no)), "save_grid");
-    crate::db::logged(app.db.replace_cues(id, &cues_for_render(&score, id)), "replace_cues");
-    app.db.set_setting(&edited_key(id), &src.id.to_string());
+/// Add the completed audio, timeline and matching links together. A failed
+/// library write must leave both the rendered file and the old catalog intact.
+fn save_render(
+    db: &crate::db::Db,
+    path: &Path,
+    src: &Track,
+    score: &ScoreSet,
+    dlg: &RenderDlg,
+    tags: &[i64],
+    linked: &[i64],
+) -> anyhow::Result<i64> {
+    // Read the file before starting a transaction. Recheck the target inside.
+    let file = path.to_string_lossy();
+    let mut t = crate::importer::read_track(path);
+    let first_beat_no = ((4 - score.bar_offset.rem_euclid(4)) % 4 + 1) as u8;
+    let grid = BeatGrid::constant(0.0, score.bpm, first_beat_no);
+    crate::db::try_ui_write(&db.conn, || {
+        crate::db::atomic_edit(&db.conn, || {
+            // The name may have been claimed during rendering. Never replace
+            // the source, locked grids or cues on an existing library entry.
+            anyhow::ensure!(file != src.path && db.track_by_path_checked(&file)?.is_none(), "The output path already belongs to a track.");
+            t.id = db.insert_track(&t)?;
+            let id = t.id;
+            anyhow::ensure!(id != src.id, "The output cannot replace the source track.");
+            db.save_grid(id, &grid)?;
+            db.replace_cues(id, &cues_for_render(score, id))?;
+            db.set_setting_checked(&edited_key(id), &src.id.to_string())?;
+            t.title = dlg.track.clone();
+            t.artist = dlg.artist.clone();
+            t.bpm = score.bpm;
+            t.duration = score.len_ms() / 1000.0;
+            t.album = src.album.clone();
+            t.album_artist = src.album_artist.clone();
+            t.genre = src.genre.clone();
+            t.label = src.label.clone();
+            t.remixer = src.remixer.clone();
+            t.original_artist = src.original_artist.clone();
+            t.composer = src.composer.clone();
+            t.lyricist = src.lyricist.clone();
+            t.mix_name = src.mix_name.clone();
+            t.comment = src.comment.clone();
+            t.grouping = src.grouping.clone();
+            t.message = src.message.clone();
+            t.year = src.year;
+            t.track_no = src.track_no;
+            t.disc_no = src.disc_no;
+            t.release_date = src.release_date.clone();
+            t.key = src.key;
+            t.key_text = src.key_text.clone();
+            t.key_manual = src.key_manual;
+            t.rating = src.rating;
+            t.color = src.color;
+            t.artwork = src.artwork.clone();
+            db.update_track(&t)?;
+            for &tag in tags {
+                db.set_track_tag(id, tag, true)?;
+            }
+            for &other in linked {
+                db.set_match(other, id, true)?;
+            }
+            Ok(id)
+        })
+    })
+}
+
+fn import_render(app: &mut App, path: &Path, dlg: &RenderDlg, show: bool) -> anyhow::Result<()> {
+    let p = app.edit.project.as_ref().ok_or_else(|| anyhow::anyhow!("The project is no longer open."))?;
+    let mut linked = app.matching_of(p.track.id);
+    linked.push(p.track.id);
+    let tags: Vec<_> = app.track_tags.get(&p.track.id).into_iter().flatten().copied().collect();
+    let id = save_render(&app.db, path, &p.track, &p.session.cur, dlg, &tags, &linked)?;
     app.edit.edited.get_or_insert_with(Default::default).insert(id);
-    if let Some(mut t) = app.db.track(id) {
-        t.title = dlg.track.clone();
-        t.artist = dlg.artist.clone();
-        t.bpm = score.bpm;
-        t.duration = score.len_ms() / 1000.0;
-        t.album = src.album.clone();
-        t.album_artist = src.album_artist.clone();
-        t.genre = src.genre.clone();
-        t.label = src.label.clone();
-        t.remixer = src.remixer.clone();
-        t.original_artist = src.original_artist.clone();
-        t.composer = src.composer.clone();
-        t.lyricist = src.lyricist.clone();
-        t.mix_name = src.mix_name.clone();
-        t.comment = src.comment.clone();
-        t.grouping = src.grouping.clone();
-        t.message = src.message.clone();
-        t.year = src.year;
-        t.track_no = src.track_no;
-        t.disc_no = src.disc_no;
-        t.release_date = src.release_date.clone();
-        t.key = src.key;
-        t.key_text = src.key_text.clone();
-        t.key_manual = src.key_manual;
-        t.rating = src.rating;
-        t.color = src.color;
-        t.artwork = src.artwork.clone();
-        crate::db::logged(app.db.update_track(&t), "update_track");
-    }
-    for tag in app.track_tags.get(&src.id).cloned().unwrap_or_default() {
-        crate::db::logged(app.db.set_track_tag(id, tag, true), "set_track_tag");
-    }
     app.reload_tracks();
     app.reload_tags();
     app.refresh_cue_counts(id);
-    // Related: the new track matches the source and what the source already matched.
-    let mut linked = app.matching_of(src.id);
-    linked.push(src.id);
-    for other in linked {
-        if other != id {
-            app.matching_set(other, id, true);
-        }
+    match app.db.track_matches() {
+        Ok(matches) => app.ext.matches = matches,
+        Err(error) => app.toast_err(format!("Render saved. Could not refresh matching tracks. {error:#}")),
     }
+
     // Waveform, gain and the rest come from the normal analysis of the new file (its grid,
     // already there, is kept).
     app.analyze(&[id], false);
@@ -1168,7 +1197,7 @@ pub fn import_render(app: &mut App, path: &Path, dlg: &RenderDlg, show: bool) ->
         app.scroll_to_selected = true;
     }
     app.save_prefs();
-    Some(id)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------- menu bar
@@ -1312,6 +1341,47 @@ mod tests {
 
     fn track() -> Track {
         Track { id: 9, path: "/x.wav".into(), title: "T".into(), bpm: 120.0, analyzed: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn render_import_preserves_the_audio_and_rolls_back_on_a_late_failure() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("render.wav");
+        crate::demo::write_wav(&path, 8000, &[0.25, -0.25].repeat(8000))?;
+        let audio = std::fs::read(&path)?;
+        let db = crate::db::Db::open(&dir.path().join("library.db"))?;
+        let mut source = track();
+        source.path = dir.path().join("source.wav").to_string_lossy().into_owned();
+        std::fs::write(&source.path, &audio)?;
+        source.id = db.insert_track(&source)?;
+        let score = new_score(&source, &BeatGrid::constant(0.0, 120.0, 1), &[], 2.0);
+        let dlg = RenderDlg { track: "Edit".into(), artist: "Artist".into() };
+        let tag = db.add_mytag(0, "Saved")?;
+        let save = || save_render(&db, &path, &source, &score, &dlg, &[tag], &[source.id]);
+        db.conn.execute_batch(
+            "CREATE TEMP TRIGGER refuse_link BEFORE INSERT ON track_matches
+             BEGIN SELECT RAISE(ABORT, 'link failed'); END;",
+        )?;
+        assert!(save().is_err());
+        assert!(db.conn.is_autocommit());
+        assert_eq!(db.track_by_path_checked(&path.to_string_lossy())?, None);
+        assert_eq!(std::fs::read(&path)?, audio);
+        db.conn.execute_batch("DROP TRIGGER refuse_link")?;
+        let id = save()?;
+        assert_eq!(db.track(id).unwrap().title, "Edit");
+        assert_eq!(db.setting_checked(&edited_key(id))?, Some(source.id.to_string()));
+        assert!(db.grid_checked(id)?.is_some());
+        assert!(db.track_tags()?[&id].contains(&tag));
+        assert!(db.track_matches()?[&id].contains(&source.id));
+        db.conn.execute("UPDATE tracks SET grid_locked=1 WHERE id=?1", [id])?;
+        let changes = db.conn.total_changes();
+        assert!(save().is_err());
+        assert!(save_render(&db, Path::new(&source.path), &source, &score, &dlg, &[], &[]).is_err());
+        assert_eq!(db.conn.total_changes(), changes);
+        assert!(db.track(id).unwrap().grid_locked);
+        assert_eq!(std::fs::read(&path)?, audio);
+        assert_eq!(std::fs::read(&source.path)?, audio);
+        Ok(())
     }
 
     #[test]
