@@ -224,6 +224,9 @@ fn a_wal_library_reports_health_and_locations_without_changing_a_byte() -> Resul
         );
         let song = audit.rows.iter().find(|r| r.entry.id == "1").unwrap();
         assert!(song.sampler_slot && song.twin.as_deref() == Some("5"));
+        let upload = audit.rows.iter().find(|r| r.entry.id == "5").unwrap();
+        assert!(!upload.sampler_slot);
+        assert_eq!(upload.sampler_match, Some(locations::SamplerMatch::SharedPath));
         assert_eq!(song.entry.path, fx.song.to_string_lossy());
         assert_eq!(audit.twins.cloud_older, 1);
         assert!(audit

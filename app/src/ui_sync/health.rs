@@ -885,6 +885,7 @@ mod tests {
             shared_path: false,
             sampler_slot: false,
             sampler_capture: false,
+            sampler_match: None,
             online_only: false,
             size_unchecked: false,
             root: "/Music".into(),

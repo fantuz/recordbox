@@ -67,6 +67,8 @@ pub(crate) mod text {
     pub const FLAG_TWIN: &str = "Has a cloud twin";
     pub const FLAG_SHARED: &str = "Path shared with another entry";
     pub const FLAG_SAMPLER_SLOT: &str = "Sampler slot";
+    pub const FLAG_SAMPLER_PATH: &str = "Shares a path with Sampler material";
+    pub const FLAG_SAMPLER_FILE: &str = "Possible Sampler copy (same name and size)";
     pub const FLAG_SAMPLER_CAPTURE: &str = "Sampler capture";
     pub const FLAG_ONLINE_ONLY: &str = "Online-only placeholder";
     pub const FLAG_SIZE_UNCHECKED: &str = "No recorded size to compare";
@@ -230,6 +232,28 @@ pub(crate) struct Entry {
     pub created: String,
 }
 
+/// A caution when reviewing apparent duplicates. Never used for identity or writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SamplerMatch {
+    SharedPath,
+    NameAndSize,
+}
+
+impl SamplerMatch {
+    fn key(self) -> &'static str {
+        match self {
+            Self::SharedPath => "shared_path",
+            Self::NameAndSize => "name_and_size",
+        }
+    }
+}
+
+fn sampler_file(entry: &Entry) -> Option<(String, u64)> {
+    let name = entry.path.rsplit(['/', '\\']).next()?;
+    (entry.size > 0 && !name.is_empty()).then(|| (name.to_lowercase(), entry.size))
+}
+
 /// An entry with its class and evidence.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Row {
@@ -249,6 +273,7 @@ pub(crate) struct Row {
     pub shared_path: bool,
     pub sampler_slot: bool,
     pub sampler_capture: bool,
+    pub sampler_match: Option<SamplerMatch>,
     pub online_only: bool,
     /// A file was found, but rekordbox recorded no size to compare.
     pub size_unchecked: bool,
@@ -270,6 +295,12 @@ impl Row {
         }
         if self.sampler_capture {
             flags.push(text::FLAG_SAMPLER_CAPTURE);
+        }
+        if let Some(evidence) = self.sampler_match {
+            flags.push(match evidence {
+                SamplerMatch::SharedPath => text::FLAG_SAMPLER_PATH,
+                SamplerMatch::NameAndSize => text::FLAG_SAMPLER_FILE,
+            });
         }
         if self.online_only {
             flags.push(text::FLAG_ONLINE_ONLY);
@@ -1429,11 +1460,20 @@ pub(crate) fn classify_with(
             answering.entry(key).or_default().push(i);
         }
     }
+    let is_sampler = |e: &Entry| cx.sampler_slots.contains(&e.id) || e.file_type.trim() == "64";
+    let sampler_files: HashSet<_> = entries
+        .iter()
+        .filter(|e| is_sampler(e))
+        .filter_map(sampler_file)
+        .collect();
+    let mut sampler_paths = vec![false; entries.len()];
     let mut shared = vec![false; entries.len()];
     let mut shared_paths = 0;
     for list in answering.values().filter(|list| list.len() > 1) {
         shared_paths += 1;
+        let has_sampler = list.iter().any(|&i| is_sampler(&entries[i]));
         for &i in list {
+            sampler_paths[i] |= has_sampler;
             shared[i] = true;
         }
     }
@@ -1530,6 +1570,18 @@ pub(crate) fn classify_with(
             shared_path: shared[i],
             sampler_slot: cx.sampler_slots.contains(&entry.id),
             sampler_capture: entry.file_type.trim() == "64",
+            sampler_match: if is_sampler(entry) {
+                None
+            } else if sampler_paths[i] {
+                Some(SamplerMatch::SharedPath)
+            } else if forms[i].is_some()
+                && !sampler_files.is_empty()
+                && sampler_file(entry).is_some_and(|key| sampler_files.contains(&key))
+            {
+                Some(SamplerMatch::NameAndSize)
+            } else {
+                None
+            },
             online_only,
             size_unchecked,
             root,
@@ -1564,7 +1616,7 @@ pub(crate) fn classify_with(
 // ---------------------------------------------------------------------------
 // Export
 
-const CSV_HEADER: [&str; 19] = [
+const CSV_HEADER: [&str; 20] = [
     "ID",
     "Class",
     "Title",
@@ -1584,6 +1636,7 @@ const CSV_HEADER: [&str; 19] = [
     "Database",
     "Root",
     "Multiple matching paths",
+    "Sampler match",
 ];
 
 fn csv_field(s: &str) -> Cow<'_, str> {
@@ -1608,7 +1661,7 @@ pub(crate) fn to_csv<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
         } else {
             String::new()
         };
-        let fields: [&str; 19] = [
+        let fields: [&str; 20] = [
             e.id.as_str(),
             row.class.key(),
             &e.title,
@@ -1628,6 +1681,7 @@ pub(crate) fn to_csv<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
             &e.database,
             &row.root,
             yes(row.ambiguous),
+            row.sampler_match.map_or("", SamplerMatch::key),
         ];
         for (i, field) in fields.into_iter().enumerate() {
             if i > 0 {

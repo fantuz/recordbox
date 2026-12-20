@@ -686,6 +686,34 @@ fn the_filter_selects_classes_and_searches_names_paths_and_flags() {
 }
 
 #[test]
+fn sampler_copy_cautions_preserve_slot_and_twin_identity() -> Result<()> {
+    let sampler = HashSet::from(["1".to_string()]);
+    let entries = vec![
+        sized(entry("1", r"C:\Pads\Kick.wav"), 4096),
+        sized(cloud("2", "/contents_x/upload.wav", "c:/pads/kick.wav"), 4096),
+        sized(cloud("3", "/contents_x/unknownartist/unknownalbum/KICK.WAV", ""), 4096),
+        sized(cloud("4", "/contents_x/kick.wav", ""), 4100),
+        cloud("5", "/contents_x/kick.wav", ""),
+        sized(entry("6", "D:/other/kick.wav"), 4096),
+    ];
+    let audit = classify(entries, &own(&sampler), &Fake::new(Host::Windows));
+    assert!(row(&audit, "1").sampler_slot);
+    assert_eq!(row(&audit, "2").sampler_match, Some(SamplerMatch::SharedPath));
+    let copy = row(&audit, "3");
+    assert_eq!(copy.sampler_match, Some(SamplerMatch::NameAndSize));
+    assert!(copy.flags().contains(&text::FLAG_SAMPLER_FILE));
+    assert!(!copy.sampler_slot && copy.twin.is_none() && !copy.shared_path);
+    for id in ["1", "4", "5", "6"] {
+        assert!(row(&audit, id).sampler_match.is_none(), "{id}");
+    }
+    let csv = to_csv(&audit.rows);
+    assert!(csv.contains(",shared_path\r\n") && csv.contains(",name_and_size\r\n"));
+    let json: serde_json::Value = serde_json::from_str(&to_json(&audit, [copy])?)?;
+    assert_eq!(json["rows"][0]["sampler_match"], "name_and_size");
+    Ok(())
+}
+
+#[test]
 fn csv_and_json_exports_hold_every_row_and_quote_names() -> Result<()> {
     let (mut entries, probe, sampler, remaps) = windows_library();
     entries[0].title = "Hello, \"World\"\nPart 2".into();
@@ -701,10 +729,10 @@ fn csv_and_json_exports_hold_every_row_and_quote_names() -> Result<()> {
     let mut lines = csv.trim_start_matches('\u{feff}').split("\r\n");
     assert_eq!(lines.next(), Some(CSV_HEADER.join(",").as_str()));
     assert!(csv.contains(
-        "1,present,\"Hello, \"\"World\"\"\nPart 2\",Artist,C:/Music/a.mp3,,,,,11,yes,no,no,no,100,1,100,C:,no\r\n"
+        "1,present,\"Hello, \"\"World\"\"\nPart 2\",Artist,C:/Music/a.mp3,,,,,11,yes,no,no,no,100,1,100,C:,no,\r\n"
     ));
     assert!(csv.contains(
-        "4,relocatable,Title 4,Artist,D:\\Sets\\b.mp3,,E:\\Sets\\b.mp3,,,,no,no,no,no,200,1,100,D:,no\r\n"
+        "4,relocatable,Title 4,Artist,D:\\Sets\\b.mp3,,E:\\Sets\\b.mp3,,,,no,no,no,no,200,1,100,D:,no,\r\n"
     ));
     assert_eq!(csv.matches("\r\n").count(), 22);
 

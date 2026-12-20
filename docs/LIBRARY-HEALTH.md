@@ -59,6 +59,8 @@ Every active collection entry gets one class.
 | **Cloud only** | A cloud entry without a local copy here. It plays from the cloud. rekordbox can analyse it only after downloading it. |
 | **rekordbox demo content** | rekordbox's own demo tracks, such as `/Contents/Loopmasters/UnknownAlbum/Demo Track 1.mp3`. They are not missing files. |
 
+When reviewing apparent duplicates, check the **Sampler** flags first. An entry sharing a recorded path with a slot or capture gets a `shared_path` warning. A cloud entry with the same filename and positive byte size gets the weaker `name_and_size` warning when there is no shared path. These warnings leave slot membership, twin identity and relocation permissions unchanged.
+
 Flags add detail to a class: **Has a cloud twin** (the local entry of a twin pair), **Path shared with another entry**, **Sampler slot** (used by a `djmdSongSampler` slot), **Sampler capture** (`FileType` 64), **Online-only placeholder**, **No recorded size to compare**, **A file with the same relative path is on this computer** (another computer's entry) and **The file found is another entry's file** (the suggested file already belongs to an entry, which may make the moved entry a duplicate).
 
 ### Cloud path forms
@@ -92,7 +94,7 @@ A file found at another place must have the recorded size when rekordbox recorde
 
 Choose classes to show (none selected shows all) and type in the filter to search IDs, titles, artists, paths, classes and flags. **Export as CSV…** and **Export as JSON…** save the entries shown.
 
-- CSV is UTF-8 with a byte-order mark and CRLF line ends (RFC 4180). Columns: `ID`, `Class`, `Title`, `Artist`, `Path`, `Original path`, `Found at`, `Found file's entry`, `Cloud form`, `Twin entry`, `Shared path`, `Sampler slot`, `Sampler capture`, `Online-only`, `Recorded size`, `Device`, `Database`, `Root`, `Multiple matching paths`. The last column corresponds to the `ambiguous` flag on JSON rows.
+- CSV is UTF-8 with a byte-order mark and CRLF line ends (RFC 4180). Columns: `ID`, `Class`, `Title`, `Artist`, `Path`, `Original path`, `Found at`, `Found file's entry`, `Cloud form`, `Twin entry`, `Shared path`, `Sampler slot`, `Sampler capture`, `Online-only`, `Recorded size`, `Device`, `Database`, `Root`, `Multiple matching paths`, `Sampler match`. The last two columns correspond to `ambiguous` and `sampler_match` on JSON rows.
 - JSON (`"report": "Recordbox location audit"`, `"schema": 1`) holds the counts of the whole audit, the twin statistics, the shared-path count, the unresolved locations, `entries` (how many rows the file holds) and the rows. Class names are `present`, `relocatable`, `missing`, `other_computer`, `unverified`, `cloud_twin`, `cloud_local_copy`, `cloud_only` and `bundled`; cloud forms are `uploaded`, `provider_relative` and `service`.
 
 A report is written by a worker to a temporary file beside the chosen name and renamed when complete. Recordbox refuses a location inside the library folder or its analysis folder, and a name ending in `.db`, `-wal`, `-shm` or `-journal`. An existing file is judged by its resolved path as well, so a link or a Windows short name such as `MASTER~1.DB-` cannot reach a database file or the library folders. Reports hold your library's titles and paths. Keep them private.
