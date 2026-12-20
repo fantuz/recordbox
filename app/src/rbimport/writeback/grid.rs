@@ -1040,22 +1040,36 @@ mod tests {
         fs::remove_file(dat.with_extension("EXT"))?;
         let mut bytes = fs::read(&dat)?;
         let section = grid_section(&bytes, b"PQTZ")?.unwrap();
-        // Both requested first-anchor times below fit in the model. Only checking
-        // every raw timestamp catches the negative first or overflowing last beat.
+        // The raw endpoints fit, but the positive offset already pushes the
+        // final effective timestamp out of range. Reject this before editing.
         bytes[section.start + 18..section.start + 20].copy_from_slice(&5i16.to_be_bytes());
         bytes[section.start + 28..section.start + 32].copy_from_slice(&0u32.to_be_bytes());
         bytes[section.end - 4..section.end].copy_from_slice(&u32::MAX.to_be_bytes());
         fs::write(&dat, &bytes)?;
-        let baseline = inspect(&share, LOCATION)?;
-        for delta in [-0.001, 0.001] {
+        assert!(matches!(inspect(&share, LOCATION), Err(error)
+            if error.to_string().contains("Invalid native PQTZ beat records")));
+        assert_eq!(fs::read(&dat)?, bytes);
+
+        // Start each edit from valid raw AND effective rows. The desired
+        // effective grid still fits, but writing the requested delta back to
+        // the raw records would underflow the first or overflow the last.
+        for (offset, first, last, delta) in [
+            (5i16, 0u32, u32::MAX - 5, -0.001),
+            (-5, 5, u32::MAX, 0.001),
+        ] {
+            bytes[section.start + 18..section.start + 20].copy_from_slice(&offset.to_be_bytes());
+            bytes[section.start + 28..section.start + 32].copy_from_slice(&first.to_be_bytes());
+            bytes[section.end - 4..section.end].copy_from_slice(&last.to_be_bytes());
+            fs::write(&dat, &bytes)?;
+            let baseline = inspect(&share, LOCATION)?;
             let mut desired = baseline.grid.clone();
             // Shift every native point, including the preserved irregular endpoints.
             // Changing only the first would exercise the nonuniform-edit gate.
             for anchor in &mut desired.anchors { anchor.time += delta; }
             let error = plan(&share, LOCATION, &baseline, &desired).unwrap_err();
             assert!(error.to_string().contains("timestamp range"), "{error:#}");
+            assert_eq!(fs::read(&dat)?, bytes);
         }
-        assert_eq!(fs::read(dat)?, bytes);
         Ok(())
     }
 
