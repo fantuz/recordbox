@@ -2116,6 +2116,21 @@ fn playback_cap(fps: u8) -> u8 {
     }
 }
 
+/// Linux parks silent streams. Skip the shared engines during playback,
+/// recording and Performance mode. A busy engine leaves the decision pending
+/// so we neither park nor reopen the device on an uncertain reading (#60).
+#[cfg(any(target_os = "linux", test))]
+fn linux_output_needed(
+    active: bool,
+    sampler: &parking_lot::Mutex<Option<Box<crate::sampler::Engine>>>,
+    editor: &parking_lot::Mutex<crate::edit_audio::Engine>,
+) -> Option<bool> {
+    // An initialized sampler keeps its independent sequencer clock running.
+    if active || sampler.try_lock()?.is_some() { return Some(true); }
+    let edit = editor.try_lock()?;
+    Some(edit.main.playing || edit.any_pal_playing())
+}
+
 /// When the next capped playback frame is due, given when this one was due. The schedule is
 /// fixed: a frame's own work and a late wake-up do not push the later frames back, so a 30 fps
 /// cap draws 30 frames a second. Counting each period from the frame before gave 28. A frame
@@ -2135,6 +2150,29 @@ fn next_playback_frame(due: Option<std::time::Instant>, now: std::time::Instant,
 mod playback_pacing_tests {
     use super::next_playback_frame;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn linux_idle_check_skips_live_engines_and_defers_on_contention() {
+        let sampler = parking_lot::Mutex::new(None);
+        let editor = parking_lot::Mutex::new(crate::edit_audio::Engine::new());
+        let needed = |active| super::linux_output_needed(active, &sampler, &editor);
+        let mut edit = editor.lock();
+        let engine = sampler.lock();
+        assert_eq!(needed(true), Some(true));
+        assert_eq!(needed(false), None);
+        drop(engine);
+        assert_eq!(needed(false), None);
+        *sampler.lock() = Some(Box::new(crate::sampler::Engine::new()));
+        assert_eq!(needed(false), Some(true));
+        *sampler.lock() = None;
+        edit.pals[0].playing = true;
+        drop(edit);
+        assert_eq!(needed(false), Some(true));
+        editor.lock().pals[0].playing = false;
+        assert_eq!(needed(false), Some(false));
+        editor.lock().main.playing = true;
+        assert_eq!(needed(false), Some(true));
+    }
 
     #[test]
     fn every_offered_playback_rate_is_applied_and_others_follow_the_display() {
@@ -4918,14 +4956,16 @@ impl App {
         let running = self.player.transport_running();
         #[cfg(target_os = "linux")]
         {
-            // Performance mode, including an initialized sampler's independent
-            // sequencer/quantization clock, always keeps its low-latency output.
-            let editor_playing = {
-                let edit = crate::edit_audio::EDIT.lock();
-                edit.main.playing || edit.any_pal_playing()
+            let needed = linux_output_needed(
+                running || self.performance() || self.rec.recording(),
+                &crate::sampler::SAMPLER,
+                &crate::edit_audio::EDIT,
+            );
+            let next = match needed {
+                Some(ready) => self.player.service_output(ready, running),
+                None => Some(std::time::Duration::from_millis(25)),
             };
-            let keep_ready = self.performance() || crate::sampler::SAMPLER.lock().is_some() || editor_playing || self.rec.recording();
-            if let Some(delay) = self.player.service_output(keep_ready, running) {
+            if let Some(delay) = next {
                 ctx.request_repaint_after_secs(delay.as_secs_f32() + ctx.input(|i| i.predicted_dt));
             }
         }
