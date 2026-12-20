@@ -991,3 +991,61 @@ fn active_censor_releases_for_reverse_and_starts_fresh_on_return() {
         }
     }
 }
+
+// Same tone, controls and monitoring intervals as the external comparison.
+// Run in isolation so no other test can replace the rack or headphone mix.
+#[test]
+#[ignore = "requires the 20 s probe and a dedicated mixer process"]
+fn active_censor_monitor_probe() {
+    use crate::pad_audio::CensorSpan;
+    let dir = std::path::PathBuf::from(std::env::var_os("RECORDBOX_CENSOR_PROBE").unwrap());
+    let audio = decode_file(dir.join("probe.wav").to_str().unwrap()).unwrap();
+    assert_eq!((audio.sr, audio.frames()), (RATE, 960_000));
+    let mut deck = PlayState {
+        audio: Some(Arc::new(audio)),
+        playing: true,
+        strip: 1,
+        smooth: true,
+        volume: 0.75,
+        ..Default::default()
+    };
+    deck.pads.censor.arm();
+    deck.pads.censor.on = true;
+    deck.pads.censor.kind = 3;
+    deck.pads.censor.regions = Arc::new(vec![CensorSpan {
+        a: 12.0 * f64::from(RATE),
+        b: 16.0 * f64::from(RATE),
+        beat_secs: 0.5 / 16.0,
+    }]);
+    let states = [Arc::new(Mutex::new(deck))];
+    let mut stream = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut master = vec![0.0; 960_000 * 2];
+    let mut cue = vec![0.0; master.len()];
+    let mut meter = String::from("start_ms,peak_l,peak_r\n");
+    for (i, (out, phones)) in master.chunks_exact_mut(960).zip(cue.chunks_exact_mut(960)).enumerate() {
+        {
+            let mut deck = states[0].lock();
+            deck.ch_fader = if (300..600).contains(&i) { 0.0 } else { 1.0 };
+            deck.cue_gain = if (700..1000).contains(&i) { 0.0 } else { 0.5 };
+        }
+        render_cue(&states, out, phones, 2, RATE, &mut stream, None, &mut gain, None);
+        // Observe the actual channel meter independently of both audio captures.
+        let [l, r] = states[0].lock().peak;
+        meter.push_str(&format!("{},{l},{r}\n", i * 10));
+        if matches!(i, 400..=499 | 800..=899 | 1100..=1179 | 1700..=1799) {
+            assert!(l > 0.10 && r > 0.10, "meter dropped at {i} cs");
+        } else if (1300..1580).contains(&i) {
+            assert!(l.max(r) < 0.001, "meter still reads the original at {i} cs");
+        }
+    }
+    std::fs::write(dir.join("channel-meter.csv"), meter).unwrap();
+    for (file, samples) in [("master.wav", master), ("cue.wav", cue)] {
+        let mut wav = crate::recorder::wav_header((samples.len() * 2) as u64, RATE);
+        for sample in samples {
+            assert!(sample.is_finite() && sample.abs() < 1.0);
+            wav.extend(((sample * 32768.0).round() as i16).to_le_bytes());
+        }
+        std::fs::write(dir.join(file), wav).unwrap();
+    }
+}

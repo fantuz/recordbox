@@ -142,4 +142,12 @@ off before monitoring it. A censor region uses the whole deck even if
 some parts normally bypass Beat FX. Ordinary part routing resumes when
 the censor is disabled. The test uses a vocal entering during REV ROLL
 and checks both suppression and the return to normal playback. This is
-Recordbox's monitoring policy. No AlphaTheta listening comparison was run.
+Recordbox's monitoring policy.
+
+During reverse playback, including slip reverse, the censor releases over
+about 3.33 ms and passes the original sound. Reversed audio never enters
+the forward repeat history. If forward playback resumes inside a region
+with no history, REV ROLL and ECHO use silence for the missing repeat.
+The [comparison procedure](CENSOR-COMPARISON.md) distinguishes these
+documented deck behaviors from the separate question of AlphaTheta's
+CUE and meter routing.
