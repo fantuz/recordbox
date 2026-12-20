@@ -6,6 +6,8 @@
 //! its own collection.
 
 #[cfg(test)]
+mod connection_bench;
+#[cfg(test)]
 mod grid_oracle;
 pub(crate) mod audit;
 pub(crate) mod discovery;
