@@ -6,7 +6,9 @@ These crops come from the [#242 Linux gallery](https://github.com/fantuz/recordb
 
 Both 1280×800 and 1920×1080 use the 100% reference. The 1280×800 capture at 150% uses the 150% reference. Identical geometries matched pixel for pixel across both galleries. The two 100% sizes differed by at most two levels per color channel. To allow minor rasterization differences, the check fails when four or more pixels differ by more than eight levels in any RGBA channel.
 
-Pixel comparison runs on the Linux x86-64 pull-request runner with software OpenGL and the exact Mesa 23.2.1 llvmpipe renderer logged in both runs. Other renderers still capture and validate the gallery. A warning and each entry’s `reference` field in `smoke.json` identify a skipped comparison. Before changing `MIDI_RENDERER` in `packaging/smoke_app.py`, review two galleries from the replacement renderer at every size.
+The Linux pull-request gallery starts the packaged app twice at each geometry with separate synthetic MIDI profiles. Both `midi-template` and `midi-template-repeat` must match the reviewed crop independently. The other four views run once per geometry. All 18 full screenshots and logs share the same artifact. In `smoke.json`, look for six passing `reference` fields. Each `crop_rgba_sha256` identifies the decoded pixels, so you can check repeatability without comparing clocks or PNG compression.
+
+Mesa 23.2.1 llvmpipe is the reviewed software OpenGL renderer. A driver change triggers a warning and sets `reviewed_renderer` to false. The same pixel test still runs, including mismatch diagnostics for both captures. Before changing `MIDI_RENDERER` in `packaging/smoke_app.py`, review two galleries from the replacement renderer at every size. A local capture outside PR CI skips comparison unless you set `GITHUB_EVENT_NAME=pull_request` for that command.
 
 | Logical size | Scale | Identical crop SHA-256 in both runs |
 | --- | --- | --- |

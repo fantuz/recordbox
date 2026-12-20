@@ -139,6 +139,7 @@ MIDI_RENDERER = (b"renderer: OpenGL 4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22
 
 
 def midi_reference_runner(env, log):
+    """Identify the reviewed renderer. A version change must never disable the PR check."""
     return (env.get("RUNNER_OS") == "Linux" and env.get("RUNNER_ARCH") == "X64"
             and env.get("GITHUB_EVENT_NAME") == "pull_request"
             and env.get("LIBGL_ALWAYS_SOFTWARE") == "1" and MIDI_RENDERER in log.splitlines())
@@ -201,8 +202,9 @@ def compare_midi_template(shot, compressed, size, scale):
         raise PackageError(f"Wrong MIDI review reference dimensions in {reference.name}")
     expected = review_region(encoded, crop_size, (0, 0, *crop_size))
     actual = review_region(compressed, size, box)
+    digest = hashlib.sha256(actual).hexdigest()
     if expected == actual:
-        return
+        return digest
     diff = bytearray(b"\0\0\0\xff") * (len(expected) // 4)
     changed = 0
     for i in range(0, len(diff), 4):
@@ -214,6 +216,7 @@ def compare_midi_template(shot, compressed, size, scale):
         shot.with_suffix(".actual.png").write_bytes(review_png(crop_size, actual))
         shot.with_suffix(".diff.png").write_bytes(review_png(crop_size, diff))
         raise PackageError(f"MIDI Template review differs in {changed} pixels for {shot.name}")
+    return digest
 
 
 def windows_dll_preflight(bundle: Path, names: list[str], environment: dict, output: Path) -> None:
@@ -263,6 +266,7 @@ UI_REVIEW_VIEWS = (
     ("preferences", "prefs"),
     ("notice", "about"),
     ("midi-template", "performance"),
+    ("midi-template-repeat", "performance"),
 )
 
 
@@ -272,8 +276,9 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
     for logical, scale, expected in UI_REVIEW_GEOMETRIES:
         size = f"{logical[0]}x{logical[1]}"
         suffix = "-150pct" if scale == "1.5" else ""
-        hashes = set()
+        hashes = {}
         for name, view in UI_REVIEW_VIEWS:
+            template = name in ("midi-template", "midi-template-repeat")
             stem = f"{name}-{size}{suffix}"
             shot = output / f"{stem}.png"
             if shot.exists():
@@ -281,7 +286,7 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
             profile = root / f"profile-{stem}"
             variables = dict(env, PREPDECK_DATA=str(profile), PREPDECK_SHOT_SIZE=size,
                              PREPDECK_SHOT_VIEW=view, WINIT_X11_SCALE_FACTOR=scale, PREPDECK_MIDI="off")
-            if name == "midi-template":
+            if template:
                 variables["PREPDECK_SHOT_MIDI"] = "template"
             for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
                 variables.pop(key, None)
@@ -294,7 +299,7 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
                     raise PackageError(f"UI review capture {stem} exceeded {timeout} seconds") from exc
             if result.returncode != 0 or not (profile / "library.db").is_file():
                 raise PackageError(f"UI review capture {stem} did not finish with a synthetic profile")
-            if name == "midi-template":
+            if template:
                 log_data = (output / f"{stem}.log").read_bytes()
                 if b"MIDI gallery: Template menu open" not in log_data:
                     raise PackageError(f"UI review capture {stem} did not open the Template menu")
@@ -303,22 +308,27 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
             if actual != expected:
                 raise PackageError(f"UI review capture {stem} has size {actual}; expected {expected}")
             fingerprint = review_fingerprint(compressed, expected)
-            if fingerprint in hashes:
+            # Only the second independent capture of the same menu may repeat a view.
+            if fingerprint in hashes and not (name == "midi-template-repeat" and hashes[fingerprint] == "midi-template"):
                 raise PackageError(f"UI review capture {stem} duplicates an earlier view")
-            hashes.add(fingerprint)
+            hashes[fingerprint] = name
             shots[stem] = {"width": actual[0], "height": actual[1], "sha256": sha256(shot),
                            "logical_size": list(logical), "x11_scale_factor": float(scale)}
-            if name == "midi-template":
-                if midi_reference_runner(variables, log_data):
+            if template:
+                if variables.get("GITHUB_EVENT_NAME") == "pull_request":
+                    reviewed = midi_reference_runner(variables, log_data)
+                    shots[stem]["reviewed_renderer"] = reviewed
+                    if not reviewed:
+                        print(f"::warning::{stem} renderer changed. Checking the original reference and tolerance.")
                     try:
-                        compare_midi_template(shot, compressed, actual, scale)
+                        shots[stem]["crop_rgba_sha256"] = compare_midi_template(shot, compressed, actual, scale)
                         shots[stem]["reference"] = "passed"
                     except PackageError as error:
                         # Keep collecting every scale for the same review artifact.
                         differences.append(str(error))
                 else:
-                    shots[stem]["reference"] = "skipped: different runner or renderer"
-                    print(f"::warning::{stem} captured on a different runner or renderer. Review the gallery manually.")
+                    shots[stem]["reference"] = "skipped outside pull request"
+                    print(f"::warning::{stem} captured outside PR CI. Review the gallery manually.")
     if differences:
         raise PackageError("\n".join(differences))
     return shots
