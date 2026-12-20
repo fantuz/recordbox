@@ -19,3 +19,21 @@ known aligned markers with `--dry-start`, `--wet-start` and `--frames`.
 Use the first windows to inspect engagement and the later windows for
 steady-state behavior. Trans and Filter can deliberately attenuate; a level
 difference is not by itself evidence of a defect. See [#148](https://github.com/fantuz/recordbox/issues/148).
+
+## Repeatable Beat FX measurements
+
+The serial CI test `all_beat_fx_depth_positions_and_rapid_turns` writes
+`fx-render/fx-depth.json` into the test reports for #107. Use
+`RECORDBOX_FX_RENDER_REPORT_DIR` to choose a local report directory. Each of
+the 36 effects gets a fresh rack at 25%, 50% and 100% with a 440 Hz stereo
+tone at 48 kHz, 512-frame blocks and 2.5 seconds of audio. The reference is
+the current unscaled preset path. The live measurement uses the default
+100% ceiling. These are two routing modes in one build.
+
+Peak and RMS use linear sample units. Delta measures output minus dry,
+including intentional cuts and phase cancellation. The test checks the
+settled depth at each position and limits the blend change to 0.0064 per
+sample during rapid 7-bit turns. The feedback field is the rack's common
+loop target. Some cores have their own feedback. A quarter blend at centre
+does not establish a quarter of the perceived loudness or prove that every
+modulation is click-free. Repeat the listening check on the actual X1.
