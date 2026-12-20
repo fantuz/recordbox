@@ -152,3 +152,103 @@ fn faster_than_real_time_reads_use_no_heap_once_the_tables_exist() {
     });
     assert_eq!(heap, 0, "the band-limited reads touched the heap");
 }
+
+#[test]
+fn a_seek_then_unit_rate_playback_reads_the_samples_exactly_without_the_kernel() {
+    // Review of #265: App::seek sets a fractional frame (t x sr), so after the first cue jump
+    // a deck at the file's own rate paid for the full kernel for the rest of the track.
+    let rate = 48_000u32;
+    let n = rate as usize * 3;
+    let samples: Vec<f32> = (0..n)
+        .flat_map(|i| {
+            let x = (0.4 * (TAU * 997.0 * i as f64 / f64::from(rate)).sin()
+                + 0.1 * (TAU * 15_000.0 * i as f64 / f64::from(rate)).sin())
+                as f32;
+            [x, -0.5 * x]
+        })
+        .collect();
+    let audio = Arc::new(Decoded {
+        sr: rate,
+        samples: samples.clone(),
+        raw_frames: n,
+        damaged: 0,
+        truncated: false,
+    });
+    let mut s = PlayState {
+        audio: Some(audio),
+        volume: 1.0,
+        gain: 1.0,
+        tempo: 1.0,
+        ..Default::default()
+    };
+    let block = |s: &mut PlayState| {
+        let mut out = vec![0.0f32; 512];
+        render_deck(s, &mut out, 2, rate);
+        out
+    };
+    // Paused, a seek to a fractional frame; then play.
+    s.pos = 12_345.678;
+    block(&mut s);
+    assert_eq!(
+        s.pos, 12_346.0,
+        "a deck at rest at the file's rate waits on a whole frame"
+    );
+    s.playing = true;
+    for _ in 0..20 {
+        block(&mut s); // past the start ramps
+    }
+    let check = |s: &mut PlayState, what: &str| {
+        let start = s.pos as usize;
+        assert_eq!(s.pos, start as f64, "{what}: not on a whole frame");
+        crate::sinc::KERNEL_READS.with(|k| k.set(0));
+        let mut out = Vec::new();
+        for _ in 0..40 {
+            out.extend(block(s));
+        }
+        assert_eq!(
+            crate::sinc::KERNEL_READS.with(|k| k.get()),
+            0,
+            "{what}: the kernel ran"
+        );
+        assert_eq!(
+            &out[..],
+            &samples[start * 2..start * 2 + out.len()],
+            "{what}: not the samples"
+        );
+    };
+    check(&mut s, "after a paused seek");
+    // A seek while playing lands on a whole frame too.
+    s.pos = 30_000.4;
+    for _ in 0..4 {
+        block(&mut s);
+    }
+    check(&mut s, "after a seek while playing");
+}
+
+#[test]
+fn a_deck_with_a_start_ramp_settles_on_whole_frames_and_skips_the_kernel() {
+    // The default vinyl start (1 ms) leaves the position between frames; the deck glides onto
+    // a whole frame within a few milliseconds and then reads samples directly.
+    let rate = 44_100u32;
+    let mut s = deck(rate, 997.0, 1.0, false, 0.0);
+    s.playing = false;
+    s.smooth = true;
+    s.dk.start_ms = 1.0;
+    s.pos = 1_000.25;
+    let mut out = vec![0.0f32; 512];
+    render_deck(&mut s, &mut out, 2, rate);
+    s.playing = true;
+    for _ in 0..8 {
+        render_deck(&mut s, &mut out, 2, rate);
+    }
+    assert_eq!(s.pos.fract(), 0.0, "still between frames at {}", s.pos);
+    crate::sinc::KERNEL_READS.with(|k| k.set(0));
+    for _ in 0..20 {
+        render_deck(&mut s, &mut out, 2, rate);
+    }
+    assert_eq!(
+        crate::sinc::KERNEL_READS.with(|k| k.get()),
+        0,
+        "the kernel ran at unit rate"
+    );
+}

@@ -78,6 +78,7 @@ mod tests {
             preview: Some((&live, live.ready_frames())),
             g: Cell::new(gains),
             stem_ratio: 1.0,
+            out_rate: 44_100,
         };
         for i in [0, 11, 247, 3582, 12345] {
             let plain = src.at(i as f64, 1.0);

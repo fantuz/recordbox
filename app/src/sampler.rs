@@ -529,7 +529,7 @@ impl Engine {
                 let speed = if looped && c.sync && c.bpm > 0.0 { (bpm / c.bpm).clamp(0.25, 4.0) as f64 } else { 1.0 };
                 let step = ratio * speed;
                 let pitch_step = if c.mt { ratio } else { step };
-                let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop);
+                let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop, rate);
                 let target = if !c.mute && c.gain.is_finite() { c.gain } else { 0.0 };
                 v.clip_gain.set(target, fade_frames);
                 // The ordinary one-shot stops at the same source position. Approach

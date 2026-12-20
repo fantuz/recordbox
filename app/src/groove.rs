@@ -656,7 +656,7 @@ impl Engine {
                 let ratio = c.audio.sr as f64 / rate_f;
                 let held = synced && fpb > 0.0 && start_beat.is_finite();
                 let step = if held { bpf * fpb * (1.0 + *nudge) } else { ratio };
-                let (l, rr) = reader.frame(&c.audio, *pos, step, ratio, hop);
+                let (l, rr) = reader.frame(&c.audio, *pos, step, ratio, hop, rate);
                 let g = c.gain * deck_gain * *level;
                 let (l, rr) = (l * g, rr * g);
                 mix[i * 2] += l;
