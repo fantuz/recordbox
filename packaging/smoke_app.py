@@ -21,6 +21,7 @@ import zlib
 if __name__ == "__main__" and sys.flags.safe_path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from linux_desktop import desktop_arg
 from build_archive import (MACOS_ENTRYPOINT, PackageError, distribution_signature_files, library_candidates, runtime_closure, sha256,
                            verify_macos_ad_hoc_signature)
 
@@ -323,8 +324,57 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
     return shots
 
 
+def smoke_linux_menu(executable, root, output, env, timeout):
+    """Run the archive's launcher through the desktop parser with synthetic data."""
+    home = root / "menu home"
+    data = home / ".local/share"
+    profile = home / "profile"
+    shot = home / "menu screenshot.png"
+    home.mkdir()
+    env = dict(env, HOME=str(home), XDG_DATA_HOME=str(data), PREPDECK_DATA=str(profile),
+               XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"))
+    entry = data / "applications/com.github.fantuz.recordbox.desktop"
+    with (output / "menu.log").open("wb") as log:
+        def run(*args):
+            try:
+                subprocess.run(args, env=env, cwd=home, stdout=log, stderr=subprocess.STDOUT,
+                               check=True, timeout=timeout)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                raise PackageError("Linux menu command failed; inspect menu.log") from error
+
+        run(executable, "--install-desktop-entry")
+        run("desktop-file-validate", entry)
+        contents = entry.read_text(encoding="utf-8")
+        # Preserve the installed Exec token verbatim. Only the disposable copy
+        # receives screenshot arguments so the GUI exits without user input.
+        lines = contents.splitlines()
+        command, = [line for line in lines if line.startswith("Exec=")]
+        launch = home / "review.desktop"
+        launch.write_text(contents.replace(command, command + " --screenshot " + desktop_arg(str(shot))),
+                          encoding="utf-8")
+        run("gio", "launch", launch)
+        # GIO returns when the application starts. Wait for the PNG end chunk.
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if shot.exists() and shot.stat().st_size >= 12:
+                with shot.open("rb") as stream:
+                    stream.seek(-12, 2)
+                    if stream.read() == b"\0\0\0\0IEND\xaeB\x60\x82":
+                        break
+            time.sleep(0.1)
+        else:
+            raise PackageError("Linux menu launch produced no complete screenshot; inspect menu.log")
+        width, height = png_dimensions(shot)
+        if not (profile / "library.db").is_file():
+            raise PackageError("Linux menu launch did not create the synthetic library")
+        run(executable, "--remove-desktop-entry")
+        if entry.exists() or not (profile / "library.db").is_file():
+            raise PackageError("Removing the launcher must preserve the synthetic library")
+        return {"gio": "passed", "width": width, "height": height, "profile_preserved": True}
+
+
 def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | None = None,
-          *, ui_review: bool = False) -> dict:
+          *, ui_review: bool = False, linux_menu: bool = False) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     report = {"archive": archive.name, "archive_sha256": sha256(archive), "status": "failed", "synthetic_data_only": True}
     started = time.monotonic()
@@ -373,6 +423,10 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                     environment.update(GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="1")
                 windows_dll_preflight(bundle, sorted(set(dlls)), environment, output)
                 report["bundled_dll_load_preflight"] = "passed"
+            if linux_menu:
+                if expected_platform != "linux" or ui_review:
+                    raise PackageError("Menu verification requires a regular Linux smoke test")
+                report["desktop_entry"] = smoke_linux_menu(executable, root, output, environment, timeout)
             if ui_review:
                 if expected_platform != "linux":
                     raise PackageError("UI review captures require the fixed-scale Linux Xvfb runner")
@@ -411,10 +465,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True); parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--windows-opengl-dir", type=Path, help="Pinned x64 Mesa driver directory; temporary smoke copy only")
+    parser.add_argument("--linux-menu", action="store_true", help="Install, launch via GIO and remove a temporary menu entry")
     parser.add_argument("--ui-review", action="store_true", help="Collect fixed Linux Xvfb views for pull-request review")
     parser.add_argument("--timeout", type=int, default=180); args = parser.parse_args()
     if args.timeout < 1: parser.error("--timeout must be positive")
-    try: result = smoke(args.archive.resolve(), args.output.resolve(), args.timeout, args.windows_opengl_dir, ui_review=args.ui_review)
+    try: result = smoke(args.archive.resolve(), args.output.resolve(), args.timeout, args.windows_opengl_dir, ui_review=args.ui_review, linux_menu=args.linux_menu)
     except (PackageError, OSError, KeyError, ValueError) as error: parser.exit(1, f"Smoke failed: {error}\n")
     print(json.dumps(result, indent=2))
 

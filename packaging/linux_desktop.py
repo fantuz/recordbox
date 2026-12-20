@@ -6,16 +6,20 @@ import sys
 import tempfile
 
 
-def entry(executable):
+def desktop_arg(executable):
     # https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html
     # Exec quoting is decoded after desktop string escapes, then field codes.
     if not executable.startswith("/") or "=" in executable or not executable.isprintable():
         raise ValueError("Use an absolute path without '=' or control characters.")
     quoted = "".join(("\\" if char in '\\"$`' else "") + char for char in executable)
     quoted = quoted.replace("\\", "\\\\").replace("%", "%%")
+    return f'"{quoted}"'
+
+
+def entry(executable):
     return (
         "[Desktop Entry]\nType=Application\nName=Recordbox\n"
-        f'Exec="{quoted}"\n'
+        f'Exec={desktop_arg(executable)}\n'
         "Icon=audio-x-generic\nTerminal=false\nCategories=AudioVideo;Audio;Music;\n"
     ).encode("utf-8")
 

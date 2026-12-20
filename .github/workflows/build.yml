@@ -45,6 +45,7 @@ jobs:
       package_ids: ${{ steps.reuse.outputs.package_ids }}
       smoke_ids: ${{ steps.reuse.outputs.smoke_ids }}
       version_changed: ${{ steps.candidate.outputs.version_changed }}
+      stems_changed: ${{ steps.stems.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,6 +81,15 @@ jobs:
         # A release candidate also smoke-tests the Intel package on macOS Tahoe (#80). Pushes never do.
         id: candidate
         run: python packaging/version_change.py >> "$GITHUB_OUTPUT"
+
+      - name: Select real macOS inference for changes to the separation backend
+        id: stems
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          paths=$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA" -- app/src/stems)
+          if [ -n "$paths" ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
 
       - name: Select an exact-source validated main build for tags
         id: reuse
@@ -288,7 +298,7 @@ jobs:
         if: runner.os == 'Linux'
         run: >-
           sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev
-          pkg-config xvfb xauth libgl1 libgl1-mesa-dri libegl1 libx11-6
+          pkg-config xvfb xauth desktop-file-utils libglib2.0-bin libgl1 libgl1-mesa-dri libegl1 libx11-6
           libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
       - name: Fetch pinned Windows OpenSSL build tooling
         if: runner.os == 'Windows'
@@ -458,7 +468,7 @@ jobs:
         run: >-
           python packaging/native_checks.py test
           app::hardware_setup::tests:: ui_prefs_adv::hardware_preferences_tests::
-          stems::backend::inventory::tests:: stems::hardware::tests:: stems::cache_tests:: disk_space::tests:: stems::provider_downloads::tests::
+          stems::backend::inventory::tests:: stems::demo_check::tests:: stems::hardware::tests:: stems::cache_tests:: disk_space::tests:: stems::provider_downloads::tests::
           app::stem_cache_tests:: stems::vocal_summary_tests:: waiting_for_a_shared_gpu
           model_download_reports_progress_across_installed_and_missing_checkpoints
           browser_ext::matching::tests:: app::match_enrichment::tests:: app::lookup_query::tests:: onetagger::tests::
@@ -673,6 +683,27 @@ jobs:
           python packaging/check_prolink_consume.py "$companion/prolink"
           cmp "$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
+          # Use the same pinned research checkpoint as the DirectML tests.
+          # Never bundle it, and never point an inference check at a real library.
+          if [ "${{ needs.version.outputs.stems_changed }}" = true ]; then
+            profile=$(mktemp -d "$RUNNER_TEMP/stems-demo.XXXXXX")
+            mkdir -p "$profile/models"
+            model="$profile/models/955717e8-8726e21a.th"
+            curl --fail --location --silent --show-error --retry 3 --max-time 120 \
+              https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th -o "$model"
+            echo "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4  $model" | shasum -a 256 -c -
+            PREPDECK_DATA="$profile" "$unpacked/Recordbox.app/Contents/MacOS/recordbox" --stems-demo-check | tee smoke/stems-demo.json
+            test ! -e "$profile/library.db"
+            python - <<'PY'
+          import json, platform
+          from pathlib import Path
+          result = json.loads(Path('smoke/stems-demo.json').read_text())
+          assert not result['forced_cpu'] and result['pcm16_round_trip']
+          assert result['segments'] > 0 and result['frames'] > 0
+          if platform.machine() == 'x86_64':
+              assert result['backend'] == 'CPU', result
+          PY
+          fi
           # The drag-to-Applications disk image of this exact sealed app. Mounted read-only, its app
           # must pass codesign and equal this ZIP; installer.json records that for the release.
           mkdir -p installers
@@ -745,7 +776,7 @@ jobs:
           python packaging/check_prolink_consume.py "$extracted/$companion/prolink"
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
-          xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+          xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240 --linux-menu
       - name: Capture pull-request UI review gallery
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         shell: bash

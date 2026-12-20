@@ -4,9 +4,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import build_archive
 import linux_desktop
+import smoke_app
 
 
 class DesktopEntryTests(unittest.TestCase):
@@ -38,6 +40,32 @@ class DesktopEntryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     linux_desktop.register(home, binary, remove=remove)
                 self.assertEqual(target.read_bytes(), b"my custom launcher")
+
+    def test_menu_launch_uses_a_copy_and_requires_a_complete_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher = root / "bundle with spaces/recordbox"
+            installed = b'[Desktop Entry]\nExec="/bundle with spaces/recordbox"\n'
+            commands = []
+
+            def run(args, *, env, **kwargs):
+                commands.append(args)
+                target = Path(env["XDG_DATA_HOME"]) / "applications/com.github.fantuz.recordbox.desktop"
+                if args[1] == "--install-desktop-entry":
+                    target.parent.mkdir(parents=True)
+                    target.write_bytes(installed)
+                elif args[0] == "gio":
+                    self.assertEqual(target.read_bytes(), installed)
+                    self.assertIn(b'Exec="/bundle with spaces/recordbox" --screenshot "', args[2].read_bytes())
+                    (Path(env["HOME"]) / "menu screenshot.png").write_bytes(b"partial PNG")
+
+            with patch.object(smoke_app.subprocess, "run", side_effect=run), \
+                    patch.object(smoke_app, "desktop_arg", return_value='"/menu screenshot.png"'), \
+                    patch.object(smoke_app.time, "monotonic", side_effect=[0, 0, 2]), \
+                    patch.object(smoke_app.time, "sleep"):
+                with self.assertRaisesRegex(build_archive.PackageError, "no complete screenshot"):
+                    smoke_app.smoke_linux_menu(launcher, root, root, {}, 1)
+            self.assertEqual([a[0] for a in commands], [launcher, "desktop-file-validate", "gio"])
 
     def test_script_is_embedded_before_library_and_cuda_checks(self):
         for cuda in (True, False):
