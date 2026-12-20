@@ -211,8 +211,8 @@ fn reverb_resumes_its_tail_when_the_deck_is_assigned_again() {
 fn enigma_jet_comes_back_quietly_when_the_deck_is_assigned_again() {
     // A turn-on at high FEEDBACK starts the sweep at a resonance: rekordbox's jet swells
     // from the dry level to about +8 dB within 5 ms, then settles as the sweep moves on.
-    // That is no discontinuity, so rekordbox parity keeps it; recordbox brings the feedback
-    // in over 100 ms.
+    // That is no discontinuity, so rekordbox parity keeps it; recordbox fades the jet in
+    // over about 200 ms.
     assert_quiet_with(Kind::EnigmaJet, Event::BypassOut, &[false]);
     let (rows, _) = events(Kind::EnigmaJet, true);
     let s = step_at(&rows, Event::BypassOut);
@@ -288,3 +288,11 @@ fn echo_and_reverb_tails_ring_out_after_off() {
     }
     assert!(short.is_empty(), "tails cut at OFF:\n{}", short.join("\n"));
 }
+
+#[test]
+fn helix_resumes_without_a_step_when_the_deck_is_assigned_again() {
+    // Since HELIX rings out, a bypass keeps its loop playing; the input it takes must come
+    // back with the eased send, not at once (#261's report: +6.9 dB at the end of a bypass).
+    assert_quiet(Kind::Helix, Event::BypassOut);
+}
+

@@ -17,9 +17,20 @@ sampler PITCH fade between the dry sound and the shifter over 6 ms as COLOR ente
 leaves the centre, instead of switching. The shifter keeps running at the centre so the
 fade never brings back old audio. Settled at the centre, the output is exactly dry.
 
-REVERB fades its input on OFF while the return continues to ring. A separate
-render check guards that tail and the transitions at HELIX LEVEL and OFF.
-See the [quality measurements](FX-QUALITY-BASELINE.md).
+On the live path the echoes and reverbs ring out after OFF. Delay, Echo, Low Cut Echo,
+Ping Pong, Pitch Echo, Multi Tap, SPIRAL and REVERB already did; UP ECHO, DOWN ECHO, the
+FX+ echoes (BPF, HPF, LPF and CRUSH ECHO), REVERB UP, REVERB DOWN and HELIX now do too.
+The send into the effect eases out over 3.3 ms, the dry sound returns to its full level,
+and the tail decays on its own feedback: UP and DOWN ECHO and the FX+ echoes for as long
+as their repeats take to fall 60 dB (at most 32 s), REVERB UP and DOWN for 8 s as REVERB,
+and HELIX for 20 passes of its loop, which falls to 0.7 a pass instead of being held. Turning the effect on again
+during a tail, or assigning the deck again after a bypass kept it ringing, resumes the
+effect where it is instead of starting it over. VINYL BRAKE keeps its braked sound while
+OFF fades it out. ENIGMA JET's resonant taps bend softly above -2 dBFS, so its sweeps at a
+high FEEDBACK stay below full scale; the dry sound and the lows pass untouched. These hold
+with rekordbox parity on or off. Separate
+render checks guard the tails and the transitions at HELIX LEVEL and OFF, at the end of a
+bypass and at OFF. See the [quality measurements](FX-QUALITY-BASELINE.md).
 
 Sampler loop and Groove captures use the slicer's short edge taper and
 triangular dither when saving 16-bit WAVs. Groove plays the saved samples
@@ -78,6 +89,11 @@ What rekordbox parity switches today:
 - SPIRAL, SPIRAL UP and SPIRAL DOWN on the live path. Off: the loop limit is a soft knee,
   the identity up to 80 % of the limit and then a smooth bend towards it, which spares the
   repeats most of the clip's harmonics. On: rekordbox's hard clip at the limit.
+
+- ENIGMA JET's turn-on on the live path. Off: the jet fades in over about 200 ms (its wet
+  and dry gains move 20 times slower until they first settle). On: rekordbox's fade of a
+  few milliseconds, which at a high FEEDBACK can swell about 8 dB above the dry sound
+  within 5 ms where the sweep starts on a resonance, then settle.
 
 Prepared behind the same switch but not implemented yet, so both settings currently
 sound alike: an all-pass dry path for GATE COMP.

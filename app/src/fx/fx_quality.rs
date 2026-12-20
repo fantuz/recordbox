@@ -263,6 +263,25 @@ fn rekordbox_parity_reproduces_the_hard_spiral_clip_and_improved_bends_softly() 
     parity_reproduces(&SPIRAL_FIGURES_HARD_CLIP);
 }
 
+/// The kinds whose tail rings out after OFF since #258's review, whichever setting: their OFF
+/// click and tail figures now measure the ringing tail, so the pre-change tables can't hold
+/// them (the tail must only be longer than before).
+fn rings_out_since_258(kind: Kind) -> bool {
+    matches!(kind, Kind::UpEcho | Kind::DownEcho | Kind::ReverbUp | Kind::ReverbDown)
+}
+
+/// Whether figure `what` of `kind` still has to match its pre-change value; a tail that rings
+/// out now may only have grown.
+fn still_matches(kind: Kind, what: &str, before: f32, now: f32, failures: &mut Vec<String>, name: &str) -> bool {
+    if !rings_out_since_258(kind) || !matches!(what, "OFF click" | "tail") {
+        return true;
+    }
+    if what == "tail" && now < before {
+        failures.push(format!("{name}: tail {now:.2} dB, shorter than before the change ({before:.2} dB)"));
+    }
+    false
+}
+
 /// With rekordbox parity on, each kind's figures match the given pre-change values, and the
 /// improved default renders differently.
 fn parity_reproduces(figures: &[(&str, Kind, Quality)]) {
@@ -272,7 +291,7 @@ fn parity_reproduces(figures: &[(&str, Kind, Quality)]) {
         let (q, finite) = quality_with(kind, |u| u.live_sound.rekordbox_parity = true);
         assert!(finite, "{name}");
         for (what, b, n) in [("ON click", before.on_click_db, q.on_click_db), ("LEVEL step click", before.level_step_db, q.level_step_db), ("OFF click", before.off_click_db, q.off_click_db), ("wet", before.wet_db, q.wet_db), ("tail", before.tail_db, q.tail_db)] {
-            if (n - b).abs() > 0.05 {
+            if still_matches(kind, what, b, n, &mut failures, name) && (n - b).abs() > 0.05 {
                 failures.push(format!("{name} with parity: {what} {n:.2} dB, before the change {b:.2} dB"));
             }
         }
@@ -306,7 +325,7 @@ fn the_earlier_echo_law_reproduces_the_figures_from_before_the_decision() {
         let (q, finite) = quality_with(kind, |u| u.live_sound.echo_decay_follows_level = true);
         assert!(finite, "{name}");
         for (what, b, n) in [("ON click", before.on_click_db, q.on_click_db), ("LEVEL step click", before.level_step_db, q.level_step_db), ("OFF click", before.off_click_db, q.off_click_db), ("wet", before.wet_db, q.wet_db), ("tail", before.tail_db, q.tail_db)] {
-            if (n - b).abs() > 0.05 {
+            if still_matches(kind, what, b, n, &mut failures, name) && (n - b).abs() > 0.05 {
                 failures.push(format!("{name}: {what} {n:.2} dB, before the decision {b:.2} dB"));
             }
         }

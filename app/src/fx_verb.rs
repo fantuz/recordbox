@@ -547,7 +547,10 @@ impl VerbCore {
         if self.selected {
             self.selected = false;
             self.reset(p);
-            self.armed = !fxplus;
+            // (A turn-on in the same buffer is the first one, and this was its reset. Armed,
+            // the next turn-on reset the core again and cut a tail that was still ringing
+            // there, as when a bypassed deck came back, #258.)
+            self.armed = !fxplus && !starting;
         } else if starting && self.armed {
             // (`BeatFxReverb::onCalledTurnOn` 0x102a112a4: the first turn-on after it was made
             // selected resets the core again.)

@@ -294,6 +294,15 @@ impl PitchShifter {
     }
 }
 
+/// A ceiling for sound whose own resonance can pass full scale (ENIGMA JET's taps, #258): the
+/// identity up to 0.8, then a tanh bend that never reaches 1. Either parity setting: clipping
+/// is a defect.
+#[inline]
+pub(crate) fn soft_ceiling(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.8 { x } else { (0.8 + 0.2 * ((a - 0.8) * 5.0).tanh()).copysign(x) }
+}
+
 /// ENIGMA JET (`BeatFxEnigmaJet::bfx_flanger_updown`): a flanger that seems to rise or fall
 /// without end. The input is split at 70 Hz (a critically damped second-order pair); the lows
 /// stay dry inside the wet sound, the highs feed four short lines (0.1 ms .. 2.1 ms), two per
@@ -319,6 +328,12 @@ pub struct EnigmaJet {
     hp: [f64; 5],
     z: [[f64; 2]; 2],
     was_on: bool,
+    /// recordbox's soft start (#258; off under rekordbox parity): after a turn-on the wet
+    /// and dry gains move 20 times slower than rekordbox's 300 / rate until they first reach
+    /// their targets (about 200 ms), so a high FEEDBACK doesn't burst at the sweep's first
+    /// resonance. `slow` is that first fade-in.
+    pub soft_start: bool,
+    slow: bool,
 }
 
 const EJ_LINE: usize = 512;
@@ -331,7 +346,7 @@ impl EnigmaJet {
     }
 
     pub fn empty() -> EnigmaJet {
-        EnigmaJet { lines: Vec::new(), len: 2, min: 1.0, range: 1.0, w: 0, filled: false, phase: 0.0, wobble: 0.0, wet: 0.0, dry: 1.0, step: 0.0, hp: [0.0; 5], z: [[0.0; 2]; 2], was_on: false }
+        EnigmaJet { lines: Vec::new(), len: 2, min: 1.0, range: 1.0, w: 0, filled: false, phase: 0.0, wobble: 0.0, wet: 0.0, dry: 1.0, step: 0.0, hp: [0.0; 5], z: [[0.0; 2]; 2], was_on: false, soft_start: false, slow: false }
     }
 
     pub fn prepare(&mut self, rate: f32) {
@@ -358,6 +373,7 @@ impl EnigmaJet {
         self.z = [[0.0; 2]; 2];
         self.wet = 0.0;
         self.dry = 1.0;
+        self.slow = self.soft_start;
     }
 
     /// The (feedback low, feedback high) pair and the wet target for LEVEL/DEPTH in 10-bit
@@ -475,8 +491,19 @@ impl EnigmaJet {
                 *g = t;
             }
         };
-        ramp(&mut self.wet, wet_t, self.step);
-        ramp(&mut self.dry, dry_t, self.step);
+        if !on {
+            self.slow = false;
+        }
+        let k = if self.slow { self.step * 0.05 } else { self.step };
+        ramp(&mut self.wet, wet_t, k);
+        ramp(&mut self.dry, dry_t, k);
+        // (Only once it was fading in: `wet_t` is 0 until the lines have filled.)
+        if self.slow && wet_t > 0.0 && self.wet == wet_t && self.dry == dry_t {
+            self.slow = false;
+        }
+        // (#258: its resonant sweeps at a high FEEDBACK went over full scale; the taps bend
+        // softly above 0.8, the dry sound and the lows pass untouched.)
+        let taps = taps.map(soft_ceiling);
         (l * self.dry + (lo[0] + taps[0]) * self.wet, r * self.dry + (lo[1] + taps[1]) * self.wet)
     }
 }

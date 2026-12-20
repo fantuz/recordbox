@@ -1258,8 +1258,16 @@ pub(crate) struct Slot {
     gate: f32,
     /// Remaining frames before an additive Beat FX tail ramps to bypass.
     drain_frames: usize,
-    /// REVERB sends fade independently of the return during a live tail.
+    /// The live send into the effect (REVERB's from the start, every kind's since #258),
+    /// eased over 3.3 ms, so OFF or a resumed turn puts no step into an echo line or a
+    /// reverb, where it would come back a delay later.
     reverb_send: f32,
+    /// How far the dry share has eased back to whole while a tail rings out after OFF
+    /// (0 .. 1, over 3.3 ms; #258). The echoes and REVERB are additive, so this only moves
+    /// the kinds with a dry share of their own (REVERB DOWN, HELIX).
+    ring_restore: f32,
+    /// This OFF rings out (it set a drain); until the next turn-on or the end of the tail.
+    ring_out: bool,
     lfo: f32,
     f1: [[f32; 2]; 2],
     f2: [[f32; 2]; 2],
@@ -1567,6 +1575,8 @@ impl Slot {
             raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
             reverb_send: 1.0,
+            ring_restore: 0.0,
+            ring_out: false,
             fallback_retime: None,
         }
     }
@@ -1574,6 +1584,8 @@ impl Slot {
     fn clear(&mut self) {
         self.drain_frames = 0;
         self.reverb_send = 1.0;
+        self.ring_restore = 0.0;
+        self.ring_out = false;
         // fx7b
         self.spc.selected();
         self.rmx_echo.clear();
@@ -2057,8 +2069,10 @@ impl Slot {
         // #162: the live path crossfades delay-time changes unless the DJ asked for
         // rekordbox parity, which closes the read gate, jumps and reopens it (#180 item 3).
         let retime_live = live && !self.sound.rekordbox_parity;
-        // (#180: SPIRAL's loop limit is a soft knee on the live path unless parity.)
+        // (#180: SPIRAL's loop limit is a soft knee on the live path unless parity; #258:
+        // ENIGMA JET fades in softly after a turn-on, likewise.)
         self.spc.soft = retime_live;
+        self.ej.soft_start = retime_live;
         if p.kind != self.kind {
             self.kind = p.kind;
             self.clear();
@@ -2129,6 +2143,9 @@ impl Slot {
         let frames = buf.len() / 2;
         let starting = p.on && !self.was_on;
         let stopping = !p.on && self.was_on;
+        // A turn-on while the last turn still sounds (its OFF tail, or a bypass that kept it
+        // ringing) resumes the effect where it is: starting it again cut that sound (#258).
+        let resuming = starting && self.gate > 0.0;
         self.was_on = p.on;
         if p.on {
             self.drain_frames = 0;
@@ -2283,7 +2300,7 @@ impl Slot {
                 // (`SingleBeatFxPitchEcho::calculateMixRatio` 0x1029c7bb4: FREEZE's curve and
                 // the law only once the line holds the delay, or turning off; before that the dry
                 // sound alone.)
-                let full = p.on && self.filled && !starting;
+                let full = p.on && self.filled && (!starting || resuming);
                 mix = if b2 && full { let (d, w) = roll_mix(level); (d, w * 0.7) } else if full || !p.on { (if level <= 0.75 { 1.0 } else { 4.0 - 4.0 * level }, if level < 0.5 { 1.4 * level } else { 0.7 }) } else { (1.0, 0.0) };
             }
             LowCutEcho => {
@@ -2390,7 +2407,7 @@ impl Slot {
             _ => None,
         };
         let rev_on = kind == RevDelay || rev_mode.is_some() && e.rev;
-        if starting {
+        if starting && !resuming {
             // (`BeatFxEcho::onCalledTurnOn`: the line is counted again.)
             self.filled = false;
             self.fill_n = 0;
@@ -2481,7 +2498,7 @@ impl Slot {
                     c.setup(pk, r);
                     c.make_selected(&par);
                 }
-                if starting {
+                if starting && !resuming {
                     c.turn_on();
                 }
                 c.call(frames, &par);
@@ -2621,15 +2638,34 @@ impl Slot {
             // Preserve ordinary tails, not time/pitch modulation or deliberate
             // cuts. Account for the longer stereo tap and bound even unity-
             // feedback settings. Pad FX have no live-depth setting.
+            // (#258: UP / DOWN ECHO, the FX+ echoes, REVERB UP / DOWN and HELIX ring out too,
+            // for as long as their own feedback takes to fall 60 dB, at most 32 s: UP / DOWN
+            // ECHO 0.85 a repeat, the FX+ echoes 0.75 a beat, HELIX's loop held at 0.7 a pass.)
             let seconds = match kind {
                 Delay | RevDelay | MtDelay | Echo | PitchEcho | LowCutEcho | PingPong => {
                     (8.0 * rv_ms[0].max(rv_ms[1]) * 0.001).clamp(0.0, 32.0)
                 }
                 Spiral => (8.0 * echo_secs).clamp(0.0, 32.0),
-                Reverb => 8.0,
+                Reverb | ReverbUp | ReverbDown => 8.0,
+                UpEcho | DownEcho => (43.0 * t_ms * 0.001).clamp(0.0, 32.0),
+                BpfEcho | HpfEcho | LpfEcho | CrushEcho if use_fxp => (24.0 * beat_secs).clamp(0.0, 32.0),
+                Helix => (20.0 * echo_secs).clamp(0.0, 32.0),
                 _ => 0.0,
             };
             self.drain_frames = (seconds * r) as usize;
+            self.ring_out = self.drain_frames > 0;
+        }
+        if p.on {
+            self.ring_out = false;
+        }
+        // While a tail rings out after OFF (and while its gate then fades), the dry sound is
+        // whole again (the echoes and REVERB are additive anyway); the FX+ echoes give their
+        // dry share back inside the core.
+        let ringing_out = !p.on && self.ring_out;
+        if use_fxp {
+            if let Some(c) = self.fxp.as_deref_mut() {
+                c.set_ring_out(ringing_out);
+            }
         }
         let rv_fb = if kind == RevDelay { [0.0; 2] } else { [e.fb; 2] };
         let rs = !p.on;
@@ -2684,7 +2720,8 @@ impl Slot {
             let dry = live_additive_dry(kind, freeze_requested, mix.0);
             for (smoother, value) in self.live_gains.iter_mut().zip([dry, mix.1, depth, e.fb]) {
                 smoother.set_rate(r);
-                if starting || made {
+                // (A resumed turn keeps its ramps where they are, #258.)
+                if (starting && !resuming) || made {
                     // The existing on/off gate handles startup; don't start the wet/dry
                     // ramps from the previous effect's state or a different knob position.
                     smoother.reset(value);
@@ -2868,7 +2905,10 @@ impl Slot {
             if starting {
                 self.hxc.turn_on(ms, helix_keep, helix_in, delay_frames / 2);
             }
-            self.hxc.begin(ms, helix_keep, helix_in, helix_v, delay_frames / 2);
+            // Ringing out after OFF (#258): nothing new goes into the loop, which falls
+            // 0.7 a pass like an echo's repeats instead of being held.
+            let keep = if ringing_out { helix_keep.min(0.7) } else { helix_keep };
+            self.hxc.begin(ms, keep, helix_in, helix_v, delay_frames / 2);
         }
         for n in 0..frames {
             if use_dpan && n % 64 == 0 {
@@ -3015,7 +3055,27 @@ impl Slot {
             } else {
                 (mix.0, mix.1, 1.0, e.fb)
             };
-            let (il, ir) = (dl * target, dr * target);
+            // Ringing out after OFF, the dry share eases back to whole (smoothstep, as the
+            // send eases out, so the two add up without a slope step).
+            let restore_to = if ringing_out { 1.0 } else { 0.0 };
+            self.ring_restore += (restore_to - self.ring_restore).clamp(-gate_k, gate_k);
+            let dry = if self.ring_restore > 0.0 {
+                let t = self.ring_restore;
+                dry + (1.0 - dry) * (t * t * (3.0 - 2.0 * t))
+            } else {
+                dry
+            };
+            // The send into the effect. On the live path it eases over 3.3 ms, as REVERB's always
+            // did: an abrupt cut or restart of an echo's or a reverb's input comes back a delay
+            // later (#258). The reference path keeps rekordbox's hard send.
+            let send = if live {
+                self.reverb_send += (target - self.reverb_send).clamp(-gate_k, gate_k);
+                let s = self.reverb_send;
+                s * s * (3.0 - 2.0 * s)
+            } else {
+                target
+            };
+            let (il, ir) = (dl * send, dr * send);
             // The dry sound (whole for the echoes) and the wet sound, mixed by the effect's
             // law; the on/off gate moves both gains over 3.33 ms.
             let (fdl, fdr) = if echo_type || b3_mine || b3_fx9 { (xl, xr) } else { (dl, dr) };
@@ -3172,16 +3232,9 @@ impl Slot {
                 }
                 Reverb => {
                     // An abrupt send cut comes back through the combs ~22 ms
-                    // later. Ease the send over the usual 3.33 ms while keeping
-                    // the return and its feedback state alive for the full tail.
-                    let send = if live {
-                        self.reverb_send += (target - self.reverb_send).clamp(-gate_k, gate_k);
-                        let s = self.reverb_send;
-                        s * s * (3.0 - 2.0 * s)
-                    } else {
-                        target
-                    };
-                    let (rl, rr) = self.verb.frame(dl * send, dr * send);
+                    // later. The send (above) eases over the usual 3.33 ms while
+                    // the return and its feedback state stay alive for the full tail.
+                    let (rl, rr) = self.verb.frame(il, ir);
                     mixed(rl, rr)
                 }
                 ReverbUp | ReverbDown => {
@@ -3387,7 +3440,10 @@ impl Slot {
                     // the input over the loop (IN, KEEP); a new TIME plays the loop faster or
                     // slower in steps and records the new length from it.
                     let mut line = self.raw_history.view(&mut self.delay);
-                    let mut y = self.hxc.frame(&mut line, delay_frames / 2, [dl, dr], n + 1 == frames);
+                    // (On the live path the input it passes or records follows the eased send,
+                    // so a ring-out and a resumed turn neither cut nor restart it with a step.)
+                    let x = if live { [il, ir] } else { [dl, dr] };
+                    let mut y = self.hxc.frame(&mut line, delay_frames / 2, x, n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
                         let k = self.b3t.next(y).0;
@@ -3404,9 +3460,13 @@ impl Slot {
                     // brake was back to 1 as the knob returns, and sinks by 0.1 a beat while the
                     // knob rests. REPEAT ON brakes again every REPEAT beats; ECHO adds an echo.
                     let lv = level;
-                    if lv < 0.0097656 || !p.on {
+                    // OFF keeps the brake's sound while the gate fades it out (#258): dropping
+                    // it at once swapped it for the live sound under a full wet gain, a hard
+                    // cut. A new turn starts the brake again.
+                    if lv < 0.0097656 || (starting && n == 0) {
                         self.vb_state = 0;
-                    } else if self.vb_state == 0 {
+                    }
+                    if p.on && lv >= 0.0097656 && self.vb_state == 0 {
                         self.vb_state = 1;
                         self.speed = 1.0;
                         self.lag = 0.0;
@@ -3517,7 +3577,7 @@ impl Slot {
                         wet_g = 1.0;
                     }
                     let (wl, wr) = out;
-                    let (el, er) = if vb_echo { self.echo(wl * target, wr * target, &e, r) } else { (0.0, 0.0) };
+                    let (el, er) = if vb_echo { self.echo(wl * send, wr * send, &e, r) } else { (0.0, 0.0) };
                     self.ga[0] += (wet_g - self.ga[0]).clamp(-gate_k, gate_k);
                     let w = self.ga[0] * g;
                     // (fx9: the dry side is the whole sound, `updateMixRatio` 0x102a5568c: the
