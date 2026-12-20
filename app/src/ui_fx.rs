@@ -838,12 +838,13 @@ mod rack_sync_tests {
             |p| p.one.kind = Kind::CrushEcho,
             |p| p.single = false,
             |p| p.assign[2] = true,
-            |p| p.quantize[1] = true,
+            |p| p.quantize[1] = !p.quantize[1],
             |p| p.release = Some((0, 1.0)),
         ];
         for change in edges {
             let mut next = edited;
             change(&mut next[1]);
+            assert!(next != edited, "edge case must change the initial settings");
             assert!(cache.controls_only(snapshot(next)).is_none());
         }
     }
