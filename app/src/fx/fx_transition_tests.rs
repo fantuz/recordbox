@@ -692,11 +692,9 @@ fn fx_plus_echoes_ring_out_quietly() {
 }
 
 #[test]
-fn echo_build_up_over_full_scale_stays_where_it_was_accepted() {
-    // A held tone in step with the delay builds towards input / (1 - feedback). Since #180
-    // kept the decay at any LEVEL, ECHO and PING PONG at FEEDBACK 0.8 and LEVEL 0.85 pass full
-    // scale at the effect's output, for the master, headphone and recorder limiters to catch
-    // (accepted in the third review of #258). This keeps it from getting worse.
+fn live_echo_build_up_is_bounded_before_the_next_effect() {
+    // With the LEVEL-independent feedback from #180, the eight-second tone
+    // previously reached +3.43 dBFS. Keep the delay state and limit the return.
     let mut worse = Vec::new();
     for kind in [Kind::Echo, Kind::PingPong] {
         for parity in [false, true] {
@@ -712,7 +710,7 @@ fn echo_build_up_over_full_scale_stays_where_it_was_accepted() {
             let peak = db(f64::from(out.iter().fold(0.0f32, |m, v| m.max(v.abs()))));
             let overs = out.iter().filter(|v| v.abs() > 1.0).count();
             println!("{kind:?} parity {parity}: peak {peak:+.2} dBFS, {overs} samples over");
-            if peak > ACCEPTED_ECHO_PEAK_DBFS {
+            if peak > ACCEPTED_ECHO_PEAK_DBFS || overs != 0 {
                 worse.push(format!("{kind:?} (parity {parity}) peaks at {peak:+.2} dBFS, accepted {ACCEPTED_ECHO_PEAK_DBFS:+.2}"));
             }
         }
@@ -720,5 +718,98 @@ fn echo_build_up_over_full_scale_stays_where_it_was_accepted() {
     assert!(worse.is_empty(), "{}", worse.join("\n"));
 }
 
-/// The accepted build-up (see above): ECHO measured +3.43 dBFS here, plus 0.2 dB.
-const ACCEPTED_ECHO_PEAK_DBFS: f64 = 3.65;
+const ACCEPTED_ECHO_PEAK_DBFS: f64 = 0.0;
+
+#[test]
+fn echo_release_at_each_device_rate_is_finite_and_allocation_free() {
+    use Kind::*;
+    let _fp = ab_shipped_fp();
+    for kind in [Echo, PingPong] {
+        for parity in [false, true] {
+            for rate in [44_100, 48_000, 96_000, 192_000] {
+                let unit = unit_for(kind, parity, true);
+                let shared = Mutex::new(None);
+                drop(lock_prepared_at(
+                    &shared, [unit, UnitParams::new()], [false; 4], [PadSet::NONE; 4],
+                    false, false, rate,
+                ));
+                let mut rack = shared.into_inner().expect("a prepared live rack");
+                rack.enabled = true;
+                rack.units[0].params = unit;
+                let mut buf = [0.0; BLOCK * 2];
+                let mut peak = 0.0_f32;
+                let mut wet = 0.0_f32;
+                let mut heap = 0;
+                // Run past the first half-second repeat, release the route and
+                // reassign it while the tail is playing. No render calls before
+                // we start counting allocations.
+                let blocks = |ms: usize| (ms * rate as usize).div_ceil(1000 * BLOCK);
+                let off = blocks(750);
+                let back = off + blocks(125);
+                let stop = back + blocks(30);
+                for b in 0..stop {
+                    rack.units[0].params.assign[0] = b < off || b >= back;
+                    for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let time = (b * BLOCK + i) as f64 / f64::from(rate);
+                        let v = 0.125 * (TAU * 440.0 * time).sin() as f32;
+                        frame.copy_from_slice(&[v, 0.9 * v]);
+                    }
+                    let dry = buf;
+                    let ((), calls) = crate::rt_guard::forbid_alloc(|| rack.process(0, &mut buf, rate));
+                    heap += calls;
+                    for (&sample, original) in buf.iter().zip(dry) {
+                        assert!(sample.is_finite(), "{kind:?} at {rate}, parity {parity}");
+                        peak = peak.max(sample.abs());
+                        wet = wet.max((sample - original).abs());
+                    }
+                }
+                assert_eq!(heap, 0, "{kind:?} at {rate}, parity {parity}");
+                assert!(peak <= 1.0, "{kind:?} at {rate}, parity {parity}, peak {peak}");
+                assert!(wet > 1e-5, "did not engage {kind:?} at {rate}, parity {parity}");
+                // Also render the complete release at the report's rate. Inactive
+                // routes return the input unchanged and let the rack go to sleep.
+                if rate == RATE {
+                    rack.units[0].params.assign[0] = false;
+                    let dry = [0.0625_f32; BLOCK * 2];
+                    for _ in 0..blocks(33_000) {
+                        if !rack.active() {
+                            break;
+                        }
+                        buf = dry;
+                        let ((), calls) = crate::rt_guard::forbid_alloc(|| rack.process(0, &mut buf, rate));
+                        assert_eq!(calls, 0);
+                        assert!(buf.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+                    }
+                    assert!(!rack.active(), "{kind:?} stayed active after OFF, parity {parity}");
+                    buf = dry;
+                    rack.process(0, &mut buf, rate);
+                    assert_eq!(buf, dry, "{kind:?} changed the bypass signal");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_live_echo_ceiling_only_spends_the_remaining_headroom() {
+    for sign in [-1.0, 1.0] {
+        for value in [0.0, 0.25, 0.8, 0.9, 0.99, 0.99999, 1.0, 1.2] {
+            let dry = sign * value;
+            assert_eq!(limit_echo_return(dry, dry), dry);
+            assert_eq!(limit_echo_return(dry, dry * 0.9), dry * 0.9);
+            assert_eq!(limit_echo_return(dry, -sign * 0.6), -sign * 0.6);
+            if value < 1.0 {
+                let quiet = dry + sign * (1.0 - value) * 0.5;
+                assert_eq!(limit_echo_return(dry, quiet), quiet);
+            }
+            let mut previous = value;
+            for i in 0..=256 {
+                let mixed = dry + sign * (i as f32 / 64.0);
+                let y = sign * limit_echo_return(dry, mixed);
+                assert!(y >= previous && y <= value.max(1.0), "{dry}, {mixed}, {y}");
+                previous = y;
+            }
+            assert!(limit_echo_return(dry, -sign * 2.0).abs() <= 1.0);
+        }
+    }
+}
