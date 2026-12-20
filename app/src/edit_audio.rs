@@ -386,26 +386,11 @@ impl Engine {
 
 pub static EDIT: Mutex<Engine> = Mutex::new(Engine::new());
 
-/// The audio callback's part: add the editor's sound to the mix. The interface holds the
-/// engine only for moments (to set a control or read the position), so a held lock is waited
-/// out briefly rather than giving up a whole buffer.
-pub fn mix(out: &mut [f32], channels: usize, rate: u32) {
-    let mut g = match EDIT.try_lock() {
-        Some(g) => g,
-        None => {
-            let t = std::time::Instant::now();
-            loop {
-                for _ in 0..64 {
-                    std::hint::spin_loop();
-                }
-                if let Some(g) = EDIT.try_lock() {
-                    break g;
-                }
-                if t.elapsed() > std::time::Duration::from_micros(250) {
-                    return;
-                }
-            }
-        }
+/// EDIT runs late in the callback. Only retry a busy editor while the common
+/// budget lasts, leaving the already mixed decks intact on a miss.
+pub(crate) fn mix(out: &mut [f32], channels: usize, rate: u32, wait: &mut std::time::Duration) {
+    let Some(mut g) = crate::audio::lock_for_audio(&EDIT, &crate::audio::EDIT_LOCK_TIMEOUTS, wait) else {
+        return;
     };
     let e = &mut *g;
     if !e.main.playing && e.main.gate <= 0.0 && e.pals.iter().all(|v| !v.playing && v.gate <= 0.0) {
