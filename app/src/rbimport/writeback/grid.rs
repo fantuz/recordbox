@@ -602,6 +602,30 @@ pub fn inspect(share: &Path, analysis_path: &str) -> Result<GridSnapshot> {
     Ok(native_grid(share, analysis_path, None)?.state)
 }
 
+/// Preserve the current native beats, including a signed deck offset. Never
+/// extrapolate the local grid or apply the collection XML preference here.
+pub(super) fn xml_beats(
+    share: &Path,
+    analysis: &str,
+    media_path: &str,
+) -> Result<Vec<(u16, u16, u32)>> {
+    let native = native_grid(share, analysis, None)?;
+    let media = path_section(&native.dat)?
+        .and_then(anlz::parse_ppth)
+        .context("The native grid has no media path")?;
+    ensure!(
+        super::path_key(&media) == super::path_key(media_path),
+        "The native grid refers to another media path"
+    );
+    let records = crate::rbimport::pqtz_section_beats(&native.dat[native.pqtz])
+        .context("Missing native tempo records")?
+        .map(|b| b.as_ref().map(anlz::beat_record))
+        .collect::<Option<Vec<_>>>()
+        .context("Invalid native tempo records")?;
+    ensure!(!records.is_empty(), "Empty native grid");
+    Ok(records)
+}
+
 /// Returns complete replacement bytes for the transaction's verified backup and
 /// recovery journal. Nothing is written by this function.
 pub fn plan(

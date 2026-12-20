@@ -4,7 +4,7 @@
 use crate::app::App;
 use crate::model::*;
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     // Newlines and tabs as character references: XML parsers turn literal ones in attribute
     // values into spaces.
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
@@ -48,7 +48,7 @@ fn portable_windows_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
     Some(ordinary)
 }
 
-fn location(path: &str) -> String {
+pub(crate) fn location(path: &str) -> String {
     location_for_platform(path, cfg!(windows))
 }
 

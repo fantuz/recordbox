@@ -34,6 +34,10 @@ pub(crate) mod text {
     pub const TWIN: &str = "This file also has a cloud entry in rekordbox (a cloud twin). A deck on the computer that holds the file opens the local entry; other computers open the cloud entry, and XML imports update the older one. Write-back is held for both entries.";
 }
 
+/// Keep the recorded identity as well as the track ID. A different foreign
+/// computer can take ownership of the same track between preview and apply.
+type Owner = (String, Option<String>, Option<String>);
+
 /// What the library records about other computers. Under the writer lock the
 /// findings for the selected tracks must be covered by those the user reviewed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,9 +47,9 @@ struct Findings {
     /// Any evidence that the library has used Cloud Library Sync.
     synced: bool,
     /// Checked native IDs that another device or database owns.
-    foreign: BTreeSet<String>,
+    foreign: BTreeSet<Owner>,
     /// Owners are recorded on tracks but could not be compared.
-    owners_unknown: bool,
+    owners_unknown: BTreeSet<Owner>,
     /// Entries with a service other than rekordbox's Dropbox cloud.
     unknown_service: bool,
 }
@@ -55,7 +59,7 @@ impl Findings {
         !self.devices.is_empty()
             || self.synced
             || !self.foreign.is_empty()
-            || self.owners_unknown
+            || !self.owners_unknown.is_empty()
             || self.unknown_service
     }
 
@@ -64,7 +68,7 @@ impl Findings {
         self.devices.is_subset(&reviewed.devices)
             && (!self.synced || reviewed.synced)
             && self.foreign.is_subset(&reviewed.foreign)
-            && (!self.owners_unknown || reviewed.owners_unknown)
+            && self.owners_unknown.is_subset(&reviewed.owners_unknown)
             && (!self.unknown_service || reviewed.unknown_service)
     }
 }
@@ -198,11 +202,8 @@ impl Preflight {
         if evidence.devices.len() > 1 {
             findings.devices = evidence.devices.iter().cloned().collect();
         }
-        match foreign(c, &evidence, ids) {
-            Ok(Some(set)) => findings.foreign = set,
-            // Ownership columns differ between versions. An unreadable answer
-            // asks for the same confirmation as a foreign owner.
-            Ok(None) | Err(_) => findings.owners_unknown = true,
+        if check_owners(c, &evidence, ids, &mut findings).is_err() {
+            findings.owners_unknown.extend(ids.iter().map(|id| ((*id).to_owned(), None, None)));
         }
         let mut linked = vec![];
         if !findings.devices.is_empty() {
@@ -219,7 +220,7 @@ impl Preflight {
         if !findings.foreign.is_empty() {
             linked.push(format!("{} {}.", findings.foreign.len(), text::FOREIGN));
         }
-        if findings.owners_unknown {
+        if !findings.owners_unknown.is_empty() {
             linked.push(text::OWNERS_UNKNOWN.into());
         }
         if findings.unknown_service {
@@ -351,28 +352,24 @@ fn sync_hold(c: &Connection, evidence: &Evidence, sync: &SyncState) -> Result<Op
     Ok(None)
 }
 
-/// Checked entries recorded as owned by another device or created by another
-/// database. `None` when tracks record owners but this library's own identity
-/// cannot be read, so the owners cannot be compared.
-fn foreign(c: &Connection, evidence: &Evidence, ids: &[&str]) -> Result<Option<BTreeSet<String>>> {
+/// Compare every recorded dimension independently. A matching database
+/// alone cannot vouch for an unreadable device, or vice versa.
+fn check_owners(c: &Connection, evidence: &Evidence, ids: &[&str], findings: &mut Findings) -> Result<()> {
     let probe = c.prepare("SELECT * FROM djmdContent LIMIT 0")?;
     let recorded = |name: &'static str| probe.column_index(name).map(|_| name).ok();
     let (device_col, db_col) = (recorded("DeviceID"), recorded("MasterDBID"));
     drop(probe);
     let (dbid, device) = evidence.identity();
     if ids.is_empty() || (device_col.is_none() && db_col.is_none()) {
-        return Ok(Some(BTreeSet::new()));
+        return Ok(());
     }
-    if dbid.is_none() && device.is_none() {
-        return Ok(None);
-    }
+    let unique = c.query_row("SELECT count(*)=1 FROM djmdProperty", [], |r| r.get::<_, bool>(0)).unwrap_or(false);
     let sql = format!(
         "SELECT CAST({} AS TEXT), CAST({} AS TEXT) FROM djmdContent WHERE ID=?1",
         device_col.unwrap_or("NULL"),
         db_col.unwrap_or("NULL")
     );
     let mut st = c.prepare(&sql)?;
-    let mut out = BTreeSet::new();
     for id in ids {
         let owner = st
             .query_row([id], |r| {
@@ -381,16 +378,26 @@ fn foreign(c: &Connection, evidence: &Evidence, ids: &[&str]) -> Result<Option<B
                     r.get::<_, Option<String>>(1)?,
                 ))
             })
-            .optional()?;
-        let Some((row_device, row_db)) = owner else {
-            continue;
+            .optional();
+        let (row_device, row_db) = match owner {
+            Ok(Some(pair)) => pair,
+            Ok(None) => continue,
+            Err(_) => (None, None),
         };
-        let differs = |row: Option<String>, mine: Option<&str>| matches!((row.as_deref(), mine), (Some(r), Some(m)) if !r.is_empty() && r != m);
-        if differs(row_device, device) || differs(row_db, dbid) {
-            out.insert((*id).to_owned());
+        let compare = |row: Option<&str>, mine: Option<&str>| {
+            Some(row.filter(|s| !s.trim().is_empty())? == mine.filter(|s| !s.trim().is_empty())?)
+        };
+        let device_match = compare(row_device.as_deref(), device);
+        let db_match = compare(row_db.as_deref(), dbid);
+        let owner = ((*id).to_owned(), row_device, row_db);
+        if unique && (device_match == Some(false) || db_match == Some(false)) {
+            findings.foreign.insert(owner.clone());
+        }
+        if !unique || (device_col.is_some() && device_match.is_none()) || (db_col.is_some() && db_match.is_none()) {
+            findings.owners_unknown.insert(owner);
         }
     }
-    Ok(Some(out))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -640,6 +647,38 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("changed since the review"));
+    }
+
+    #[test]
+    fn confirmation_is_bound_to_the_reviewed_owner_and_track() -> Result<()> {
+        let c = library();
+        c.execute_batch(
+            "INSERT INTO djmdContent VALUES ('2','/two.wav',0,2,24,NULL,11,0);
+             INSERT INTO djmdContent VALUES ('3','/three.wav',0,NULL,42,NULL,12,0);",
+        )?;
+        let reviewed = Preflight::read(&c, &["1", "2", "3"]);
+        let unknown = Preflight::read(&c, &["3"]);
+        assert_eq!(unknown.linked[0], text::OWNERS_UNKNOWN);
+        unknown.enforce(&reviewed, true)?;
+        c.execute_batch(
+            "UPDATE djmdContent SET DeviceID=3 WHERE ID='2';
+             UPDATE djmdContent SET MasterDBID='' WHERE ID='1';",
+        )?;
+        for id in ["1", "2"] {
+            assert!(Preflight::read(&c, &[id]).enforce(&reviewed, true).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_property_identity_is_not_local() -> Result<()> {
+        for sql in ["UPDATE djmdProperty SET DeviceID=NULL", "UPDATE djmdProperty SET DBID=' '",
+                    "INSERT INTO djmdProperty VALUES (24,2)"] {
+            let c = library();
+            c.execute_batch(sql)?;
+            assert_eq!(Preflight::read(&c, &["1"]).linked[0], text::OWNERS_UNKNOWN);
+        }
+        Ok(())
     }
 
     #[test]

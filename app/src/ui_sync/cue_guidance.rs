@@ -1,6 +1,6 @@
 use crate::rbimport::writeback::{cues::text, Field};
 
-const XML_CUE_WORKFLOW: &str = "Keep your cue edits in Recordbox. In File → Export Collection in xml format…, save a separate XML file. Import it in AlphaTheta Rekordbox and verify the cue positions in a test library before relying on them. The XML export itself does not change master.db.";
+const XML_CUE_WORKFLOW: &str = "Choose Review cue XML… to check matching native entries and keep their current tempo, grid, key, rating and play count. Import the saved XML in AlphaTheta Rekordbox and verify the cue positions in a test library. Saving XML does not change master.db.";
 
 pub(super) fn blocked_row_help(field: Field, reason: &str) -> Option<&'static str> {
     // Only the cue timing holds that an XML import can resolve point to it.
@@ -32,7 +32,7 @@ mod tests {
             text::SYNCED_NEW_ROWS.to_owned(),
         ] {
             let guidance = blocked_row_help(Field::Cues, &reason).expect("guide for a timing hold");
-            assert!(guidance.contains("File → Export Collection in xml format…"));
+            assert!(guidance.contains("Review cue XML…"));
             assert!(guidance.contains("verify the cue positions in a test library"));
             assert!(guidance.contains("does not change master.db"));
         }

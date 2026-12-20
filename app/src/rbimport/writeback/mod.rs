@@ -1,6 +1,7 @@
 //! Reviewed native edits. Evidence is recorded only where a local field and a
 //! specific native record agreed during a desktop import.
 pub(crate) mod cues;
+pub(crate) mod cue_xml;
 mod embedding;
 pub(super) mod grid;
 #[cfg(test)]
@@ -741,20 +742,30 @@ fn checked_current(
         }
         Edit::Key(v) => {
             let current_id = super::text(r.get("KeyID")?);
+            let pitch = |id: &str| -> Result<i32> {
+                let name: String = c.query_row(
+                    "SELECT ScaleName FROM djmdKey WHERE ID=? AND rb_local_deleted=0",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                recognized_key(&name).context("Unrecognized native key name")
+            };
             let current_key = if current_id.is_empty() || current_id == "0" {
                 -1
             } else {
-                let name: String = c.query_row(
-                    "SELECT ScaleName FROM djmdKey WHERE ID=? AND rb_local_deleted=0",
-                    [&current_id],
-                    |r| r.get(0),
-                )?;
-                recognized_key(&name).context("Unrecognized native key name")?
+                pitch(&current_id)?
             };
             let new_id = resolve_key(c, *v)?;
+            // rekordbox can swap equivalent label rows on load (Bm -> 10A).
+            // Check both labels against the imported pitch. The apply guard
+            // still pins the exact pair of native IDs seen at review.
+            let equivalent = current_id != baseline.proof
+                && current_key >= 0
+                && baseline.field == Edit::Key(current_key)
+                && pitch(&baseline.proof).ok() == Some(current_key);
             Current {
                 value: Edit::Key(current_key),
-                proof: current_id.clone(),
+                proof: if equivalent { baseline.proof.clone() } else { current_id.clone() },
                 guard: serde_json::to_string(&(&current_id, &new_id))?,
                 write: Mutation::Column("KeyID", Value::Text(new_id)),
                 companion: None,

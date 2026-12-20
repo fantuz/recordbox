@@ -101,6 +101,30 @@ impl Libraries {
     }
 }
 
+#[test]
+fn equivalent_key_relabel_and_cue_revision_are_noise_but_review_is_pinned() -> Result<()> {
+    let f = Libraries::new()?;
+    let master = f.source.join("master.db");
+    native(&master)?.execute_batch(
+        "ALTER TABLE djmdContent ADD COLUMN OrgFolderPath TEXT DEFAULT '';
+         INSERT INTO djmdKey(ID,ScaleName) VALUES ('3','8A'),('4','Bm');
+         UPDATE djmdContent SET KeyID='3', CueUpdated=2, OrgFolderPath=NULL;",
+    )?;
+    assert!(preview(&f.local, &f.source)?.rows.is_empty());
+    f.edit()?;
+    let plan = preview(&f.local, &f.source)?;
+    let key = plan.rows.iter().position(|r| r.field == Field::Key).unwrap();
+    assert_eq!(plan.rows[key].reason, None);
+    native(&master)?.execute("UPDATE djmdContent SET KeyID='1'", [])?;
+    assert!(apply(&f.local, &f.source, &plan, &[key]).is_err());
+    assert_eq!(f.state(&master)?.2, "1");
+    native(&master)?.execute("UPDATE djmdContent SET KeyID='4'", [])?;
+    assert!(preview(&f.local, &f.source)?.rows.iter().any(|r| {
+        r.field == Field::Key && r.reason.as_deref().is_some_and(|s| s.contains("Conflict"))
+    }));
+    Ok(())
+}
+
 pub(crate) fn review_fixture() -> Result<Plan> {
     let libraries = Libraries::new()?;
     libraries.edit()?;
