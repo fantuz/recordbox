@@ -55,18 +55,22 @@ and aliases are at least 90 dB down unless they land there (above 19.8 kHz for a
 file, above 21.6 kHz on a 48 kHz output). The time stretcher and the sampler and Groove
 Circuit clips read through it too; stem parts keep 4-point cubic reads.
 
-- The tables hold 32 cutoffs per octave (about 12 MB, built in 50–80 ms when the player
-  starts, after each decode and before each output stream; the audio thread never builds
-  them). A read takes the nearest step and blends two steps' weights across the middle of each,
-  so sweeping the tempo or bending never switches the filter abruptly.
+- The tables hold 32 cutoffs per octave (about 12 MB, built in 50–80 ms). The player builds
+  them when it starts and before each output stream, and every decode (deck loads, sampler
+  pads, analysis) builds them first on its own worker thread; the audio thread never does.
+  A read takes the nearest step and blends two steps' weights across the middle of each, so
+  sweeping the tempo or bending never switches the filter abruptly.
 - When the output is at least twice the file's rate and the file plays at about its own speed
   (its frames arrive at 42 kHz or more in output time), every image is ultrasonic and a 34-tap
   kernel is used instead of 64 (images of everything up to 16 kHz in a 44.1 kHz file stay
-  75 dB down).
-- A deck at the file's own rate and speed reads samples directly, with no kernel: positions
-  land on whole frames after seeks and cue jumps, a paused deck waits on one, and after a start
-  ramp, a bend or a loop wrap the deck glides onto one (at most 0.2 % fast or slow for a few
-  milliseconds). A constant reads back exactly anywhere.
+  75 dB down). Its weights blend into the full kernel's between read rates of 0.47 and 0.5
+  and as the frames slow from 42 to 40 kHz, so neither switches abruptly either.
+- A deck at the file's own rate and speed reads samples directly, with no kernel. A move
+  while playing lands on a whole frame. A paused deck keeps the position it is moved to (rim
+  and jog moves keep their fractions); once it plays, and after a start ramp, a bend or a loop
+  wrap, it glides onto a whole frame, at most 0.2 % fast or slow (3.5 cents) for at most 250
+  frames. A whole frame at exactly half rate (44.1 kHz on 88.2 kHz) is read directly too. A
+  constant reads back exactly anywhere.
 - The kernel adds no latency: the track is in memory, so it is centred on the position.
 
 | Measured (#123, the sound report's measures) | 4-point cubic | Band-limited |
