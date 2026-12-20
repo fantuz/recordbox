@@ -237,8 +237,8 @@ impl AudioRealtime {
         match device_eligible(device) {
             Ok(()) => Some(Self::for_stream()),
             Err(why) => {
-                // No realtime thread for SIGXCPU to demote from now on.
-                RT_TID.store(0, Ordering::Release);
+                // The current output can keep playing if this replacement cannot open.
+                // Only the owner unregisters its callback, in Drop.
                 log_once(format!(
                     "Audio thread realtime priority not requested: {why}."
                 ));
@@ -935,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_stream_or_an_ineligible_output_unregisters_its_thread() {
+    fn only_the_owning_stream_unregisters_its_realtime_thread() {
         let _signals = SIGNALS.lock();
         let rt = AudioRealtime {
             attempted: true,
@@ -958,11 +958,13 @@ mod tests {
         RT_TID.store(777_003, Ordering::Release);
         drop(rt);
         assert_eq!(RT_TID.load(Ordering::Acquire), 777_003);
+        // A replacement is probed before the old stream is retired. If opening the new
+        // output fails, SIGXCPU must still be able to demote the old callback.
         assert!(AudioRealtime::for_device(
             &crate::audio::exclusive::tests_support::scripted_device("{plain-test-output}")
         )
         .is_none());
-        assert_eq!(RT_TID.load(Ordering::Acquire), 0);
+        assert_eq!(RT_TID.swap(0, Ordering::AcqRel), 777_003);
     }
 
     #[test]

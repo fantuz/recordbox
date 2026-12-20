@@ -539,6 +539,8 @@ struct Control {
 pub(crate) struct ExclusiveStream {
     control: Arc<Control>,
     thread: parking_lot::Mutex<Option<std::thread::JoinHandle<()>>>,
+    first_play: parking_lot::Mutex<Option<crossbeam_channel::Receiver<Result<(), Error>>>>,
+    start_timeout: Duration,
     negotiated: Negotiated,
     born: Instant,
 }
@@ -564,6 +566,8 @@ impl ExclusiveStream {
         });
         let born = Instant::now();
         let (report, opened) = crossbeam_channel::bounded(1);
+        // Rendezvous before rendering so a timed-out start cannot call into a replacement.
+        let (ready, first_play) = crossbeam_channel::bounded(0);
         let thread_control = control.clone();
         let thread = std::thread::Builder::new()
             .name("audio-out exclusive".into())
@@ -587,7 +591,15 @@ impl ExclusiveStream {
                 if report.send(Ok(negotiated)).is_err() {
                     return;
                 }
-                run(session, &thread_control, negotiated, born, data, error);
+                run(
+                    session,
+                    &thread_control,
+                    negotiated,
+                    born,
+                    ready,
+                    data,
+                    error,
+                );
             })
             .map_err(|failure| {
                 Error::with_message(ErrorKind::ResourceExhausted, failure.to_string())
@@ -613,6 +625,8 @@ impl ExclusiveStream {
         Ok(Self {
             control,
             thread: parking_lot::Mutex::new(Some(thread)),
+            first_play: parking_lot::Mutex::new(Some(first_play)),
+            start_timeout: timeout,
             negotiated,
             born,
         })
@@ -627,6 +641,7 @@ impl ExclusiveStream {
 
 impl cpal::traits::StreamTrait for ExclusiveStream {
     fn play(&self) -> Result<(), Error> {
+        let mut first_play = self.first_play.lock();
         if self
             .control
             .state
@@ -637,10 +652,28 @@ impl cpal::traits::StreamTrait for ExclusiveStream {
             return Err(Error::new(ErrorKind::StreamInvalidated));
         }
         self.wake();
+        // Player can still fall back to shared mode until the first play succeeds.
+        if let Some(started) = first_play.take() {
+            return match started.recv_timeout(self.start_timeout) {
+                Ok(result) => result,
+                Err(_) => {
+                    self.control.state.store(CLOSING, Ordering::Release);
+                    // A stalled driver must not hold up Drop. If it answers later the
+                    // rendezvous fails and the render thread releases the endpoint.
+                    drop(self.thread.lock().take());
+                    Err(Error::with_message(
+                        ErrorKind::DeviceNotAvailable,
+                        "the exclusive output did not start in time",
+                    ))
+                }
+            };
+        }
         Ok(())
     }
 
     fn pause(&self) -> Result<(), Error> {
+        // Avoid pausing between the first play request and its acknowledgement.
+        let _first_play = self.first_play.lock();
         let _ = self.control.state.compare_exchange(
             PLAYING,
             PAUSED,
@@ -696,6 +729,7 @@ fn run(
     control: &Control,
     negotiated: Negotiated,
     born: Instant,
+    ready: crossbeam_channel::Sender<Result<(), Error>>,
     mut data: impl FnMut(&mut Data, &OutputCallbackInfo),
     mut error: impl FnMut(Error),
 ) {
@@ -703,6 +737,7 @@ fn run(
         f64::from(negotiated.period_frames) / f64::from(negotiated.rate.max(1)),
     );
     let wait = (period * 4).clamp(Duration::from_millis(20), Duration::from_millis(500));
+    let mut first_play = Some(ready);
     let mut started = false;
     let mut stalled = Duration::ZERO;
     loop {
@@ -725,10 +760,24 @@ fn run(
                 .and_then(|_| session.submit(true))
                 .and_then(|()| session.start())
             {
+                if let Some(ready) = first_play.take() {
+                    // Release the endpoint before the caller opens it in shared mode.
+                    // The runtime error callback shares the replacement's loss flags.
+                    control.state.store(CLOSING, Ordering::Release);
+                    drop(session);
+                    let _ = ready.send(Err(failure));
+                    return;
+                }
                 error(running_failure(failure));
                 break;
             }
             started = true;
+            if first_play
+                .take()
+                .is_some_and(|ready| ready.send(Ok(())).is_err())
+            {
+                break;
+            }
         }
         match render_period(session.as_mut(), negotiated, born, wait, &mut data) {
             Ok(true) => stalled = Duration::ZERO,
@@ -790,6 +839,7 @@ mod tests {
     enum Step {
         Open(Layout, u32, i64),
         Start,
+        Buffer,
         Submit(bool),
         Stop,
     }
@@ -800,6 +850,8 @@ mod tests {
         periods: (i64, i64),
         open_error: Option<ErrorKind>,
         fail_after: Option<(usize, ErrorKind)>,
+        refuse: Option<Step>,
+        start_gate: Option<crossbeam_channel::Receiver<()>>,
         log: Arc<Mutex<Vec<Step>>>,
         written: Arc<Mutex<Vec<i16>>>,
         /// Shared by every device on the same converter: at most one open stream, as while a
@@ -813,6 +865,8 @@ mod tests {
         buffer: Vec<i16>,
         periods: usize,
         fail_after: Option<(usize, ErrorKind)>,
+        refuse: Option<Step>,
+        start_gate: Option<crossbeam_channel::Receiver<()>>,
         log: Arc<Mutex<Vec<Step>>>,
         written: Arc<Mutex<Vec<i16>>>,
         hardware: Option<Arc<std::sync::atomic::AtomicUsize>>,
@@ -862,10 +916,24 @@ mod tests {
                 buffer: vec![7; frames as usize * usize::from(channels)],
                 periods: 0,
                 fail_after: self.fail_after,
+                refuse: self.refuse,
+                start_gate: self.start_gate.clone(),
                 log: self.log.clone(),
                 written: self.written.clone(),
                 hardware: self.hardware.clone(),
             }))
+        }
+    }
+
+    impl Scripted {
+        fn check_startup(&self, step: Step) -> Result<(), Error> {
+            if self.refuse == Some(step) {
+                return Err(Error::with_message(
+                    ErrorKind::BackendError,
+                    "scripted startup refusal",
+                ));
+            }
+            Ok(())
         }
     }
 
@@ -878,7 +946,11 @@ mod tests {
         }
         fn start(&mut self) -> Result<(), Error> {
             self.log.lock().push(Step::Start);
-            Ok(())
+            if let Some(gate) = self.start_gate.take() {
+                gate.recv_timeout(Duration::from_secs(5))
+                    .expect("release the scripted start");
+            }
+            self.check_startup(Step::Start)
         }
         fn stop(&mut self) {
             self.log.lock().push(Step::Stop);
@@ -893,6 +965,7 @@ mod tests {
             Ok(true)
         }
         fn buffer(&mut self) -> Result<*mut u8, Error> {
+            self.check_startup(Step::Buffer)?;
             Ok(self.buffer.as_mut_ptr().cast())
         }
         fn submit(&mut self, silent: bool) -> Result<(), Error> {
@@ -905,7 +978,7 @@ mod tests {
             }
             self.log.lock().push(Step::Submit(silent));
             let _ = self.channels;
-            Ok(())
+            self.check_startup(Step::Submit(silent))
         }
     }
 
@@ -924,6 +997,8 @@ mod tests {
             periods: (100_000, 30_000),
             open_error: None,
             fail_after: None,
+            refuse: None,
+            start_gate: None,
             log: Default::default(),
             written: Default::default(),
             hardware: None,
@@ -1152,6 +1227,81 @@ mod tests {
                 .unwrap();
             assert_eq!(unsupported.kind(), ErrorKind::UnsupportedConfig);
         }
+    }
+
+    #[test]
+    fn a_refused_first_period_falls_back_without_marking_the_shared_stream_lost() {
+        use std::sync::atomic::AtomicUsize;
+        for step in [Step::Buffer, Step::Submit(true), Step::Start] {
+            let hardware = Arc::new(AtomicUsize::new(0));
+            let mut endpoint = script(RATES.iter().map(|&rate| (I16, rate)).collect());
+            endpoint.hardware = Some(hardware.clone());
+            endpoint.refuse = Some(step);
+            let exclusive =
+                cpal::Device::from(cpal::platform::CustomDevice::from_device(device(endpoint)));
+            let shared = scripted_output("{endpoint}", Some(hardware.clone()), None);
+            let mut player =
+                scripted_player(Some(Arc::new(move |_| Some(Ok(Some(exclusive.clone()))))));
+            player.open_resolved_output(shared).unwrap();
+            assert_ne!(
+                player.output_path.host,
+                crate::audio::EXCLUSIVE_HOST,
+                "{step:?}"
+            );
+            assert!(
+                player
+                    .output_path
+                    .exclusive_fallback
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("scripted startup refusal")),
+                "{step:?}"
+            );
+            assert!(!player.lost.load(Ordering::Acquire));
+            assert!(!player.invalidated.load(Ordering::Acquire));
+            assert_eq!(hardware.load(Ordering::Acquire), 1);
+            drop(player);
+            assert_eq!(hardware.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn a_late_start_never_renders_into_the_replacement_stream() {
+        use std::sync::atomic::AtomicUsize;
+        let (release, gate) = crossbeam_channel::bounded(1);
+        let mut endpoint = script(vec![(I16, 48_000)]);
+        let hardware = Arc::new(AtomicUsize::new(0));
+        endpoint.hardware = Some(hardware.clone());
+        endpoint.start_gate = Some(gate);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let data_calls = calls.clone();
+        let error_calls = calls.clone();
+        let stream = device(endpoint)
+            .build_output_stream_raw(
+                StreamConfig {
+                    channels: 2,
+                    sample_rate: 48_000,
+                    buffer_size: BufferSize::Default,
+                },
+                SampleFormat::I16,
+                move |_, _| {
+                    data_calls.fetch_add(1, Ordering::Relaxed);
+                },
+                move |_| {
+                    error_calls.fetch_add(1, Ordering::Relaxed);
+                },
+                Some(Duration::from_millis(500)),
+            )
+            .unwrap();
+        let started = stream.play();
+        let _ = release.send(());
+        drop(stream);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while hardware.load(Ordering::Acquire) != 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(started.unwrap_err().kind(), ErrorKind::DeviceNotAvailable);
+        assert_eq!(hardware.load(Ordering::Acquire), 0);
+        assert_eq!(calls.load(Ordering::Acquire), 0);
     }
 
     #[test]
