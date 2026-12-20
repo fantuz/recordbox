@@ -102,6 +102,45 @@ fn merge_desktop(db: &Db, lib: crate::rbimport::RbLibrary) -> Result<Report> {
 }
 
 impl App {
+    /// The worker can have committed while still checking media. A cached
+    /// full-row save would silently overwrite the newly imported fields even
+    /// though SQLite is already accepting writes again.
+    pub(crate) fn track_edit_blocked(&mut self) -> bool {
+        if self.rb_job.is_none() {
+            return false;
+        }
+        const MESSAGE: &str = "Track changes were not saved. Wait for the collection import to finish and try again.";
+        let now = std::time::Instant::now();
+        if !self.toasts.iter().any(|t| t.error && t.text == MESSAGE && t.until > now) {
+            self.toast_err(MESSAGE);
+        }
+        true
+    }
+
+    /// A few controls optimistically change the visible row before saving.
+    /// Restore its persisted fields without creating an Undo entry or losing
+    /// transient state that only exists on the display thread.
+    pub(super) fn reject_track_save_during_import(&mut self, id: i64) -> bool {
+        if !self.track_edit_blocked() {
+            return false;
+        }
+        match self.db.track_checked(id) {
+            Ok(Some(mut saved)) => {
+                if let Some(row) = self.track_mut(id) {
+                    saved.missing = row.missing;
+                    if row.analyzed == 3 {
+                        saved.analyzed = 3;
+                    }
+                    *row = saved;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.toast_err(format!("Could not reload the saved track. {e}")),
+        }
+        self.list_dirty = true;
+        true
+    }
+
     /// Source files are only copied. All writes target the already-open private library.
     pub fn start_rekordbox_sync(&mut self, source: crate::rbimport::discovery::Candidate, mapping: Option<crate::rbimport::media::MediaMapping>) {
         let label = crate::ui_sync::display_library_path(&source.dir.join("master.db"));
@@ -297,6 +336,72 @@ mod tests {
             assert!(app.rb_job.is_none() && app.library_write_pause.is_none());
             assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("read-only")));
             app.db.conn.execute_batch("PRAGMA query_only=OFF;")?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn stale_row_edits_cannot_overwrite_a_commit_before_import_refresh() -> Result<()> {
+        isolated(concat!(module_path!(), "::stale_row_edits_cannot_overwrite_a_commit_before_import_refresh"), |dir| {
+            let mut app = App::open_library(
+                &Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            app.prefs.auto_analysis = false;
+            let id = app.db.insert_track(&crate::model::Track {
+                path: dir.join("missing.wav").to_string_lossy().into_owned(),
+                title: "Before import".into(),
+                ..Default::default()
+            })?;
+            assert!(app.reload_all());
+            let undo = app.undo_len();
+            let (signal, ready) = crossbeam_channel::bounded(1);
+            let (resume, wait) = crossbeam_channel::bounded(1);
+            app.start_collection_import(Some("fixture".into()), move |db, _| {
+                let tx = db.conn.unchecked_transaction()?;
+                tx.execute("UPDATE tracks SET title='Imported title' WHERE id=?1", [id])?;
+                signal.send(())?;
+                wait.recv_timeout(Duration::from_secs(10))?;
+                tx.commit()?;
+                signal.send(())?;
+                wait.recv_timeout(Duration::from_secs(10))?;
+                Ok(Report { message: "Saved".into(), locations: String::new(), desktop_added: Some(vec![]) })
+            });
+
+            // While SQLite is locked the UI still sees the previous snapshot.
+            ready.recv_timeout(Duration::from_secs(10))?;
+            app.track_mut(id).unwrap().grid_locked = true;
+            app.save_track(id);
+            assert!(!app.track(id).unwrap().grid_locked);
+            assert!(app.track(id).unwrap().missing);
+            assert_eq!(app.undo_len(), undo);
+            resume.send(())?;
+
+            // The writer has committed but the display is still stale. A
+            // whole-row UPDATE would now succeed and erase the imported title.
+            ready.recv_timeout(Duration::from_secs(10))?;
+            assert_eq!(app.track(id).unwrap().title, "Before import");
+            app.track_mut(id).unwrap().grid_locked = true;
+            app.save_track(id);
+            assert_eq!(app.track(id).unwrap().title, "Imported title");
+            assert!(!app.track(id).unwrap().grid_locked);
+            app.track_mut(id).unwrap().comment = "stale".into();
+            app.save_track_quiet(id);
+            assert!(app.track(id).unwrap().comment.is_empty());
+            let original_grid = app.deck.grid.clone();
+            app.set_deck_grid(crate::model::BeatGrid::constant(0.0, 128.0, 1), true);
+            assert_eq!(app.deck.grid, original_grid);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("not saved")));
+            assert_eq!(app.undo_len(), undo);
+            let saved = app.db.track_checked(id)?.unwrap();
+            assert_eq!(saved.title, "Imported title");
+            assert!(!saved.grid_locked && saved.comment.is_empty());
+            resume.send(())?;
+            complete(&mut app)?;
+            app.track_mut(id).unwrap().grid_locked = true;
+            app.save_track(id);
+            assert!(app.db.track_checked(id)?.unwrap().grid_locked);
+            assert_eq!(app.undo_len(), undo + 1);
             Ok(())
         })
     }

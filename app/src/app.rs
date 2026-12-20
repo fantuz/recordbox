@@ -3230,6 +3230,7 @@ impl App {
 
     /// Save a track without recording an undo step (analysis, sync and other system updates).
     pub fn save_track_quiet(&mut self, id: i64) {
+        if self.reject_track_save_during_import(id) { return; }
         if let Some(t) = self.track(id).cloned() {
             let mut t = t;
             if t.analyzed == 3 {
@@ -3241,6 +3242,7 @@ impl App {
     }
 
     pub fn save_track(&mut self, id: i64) {
+        if self.reject_track_save_during_import(id) { return; }
         // The database still holds the previous values: keep them for Undo.
         if let Some(before) = self.db.track(id) {
             if self.track(id).map(|t| format!("{t:?}") != format!("{before:?}")).unwrap_or(false) {
@@ -5291,6 +5293,7 @@ impl App {
     }
 
     pub fn set_deck_grid(&mut self, g: BeatGrid, save: bool) {
+        if save && self.track_edit_blocked() { return; }
         let dur = if self.deck.duration > 0.0 { self.deck.duration } else { self.deck.track.and_then(|id| self.track(id)).map(|t| t.duration).unwrap_or(0.0) };
         let bpm = g.first_bpm();
         let tempo_changed = bpm != self.deck.grid.first_bpm();
@@ -6227,7 +6230,7 @@ impl App {
 
     pub fn set_tag(&mut self, ids: &[i64], tag: i64, on: bool) {
         // (Advanced > Browse > Library Protection.)
-        if crate::prefs_bridge::library_protected(self) {
+        if crate::prefs_bridge::library_protected(self) || self.track_edit_blocked() {
             return;
         }
         if let Err(error) = self.db.set_track_tag_batch(ids, tag, on) {
@@ -6251,6 +6254,7 @@ impl App {
     }
 
     pub(crate) fn apply_file_ratings(&mut self, changes: &crate::file_ratings::Validated) -> anyhow::Result<()> {
+        anyhow::ensure!(self.rb_job.is_none(), "Wait for the collection import to finish and review file ratings again.");
         let before = changes.proposals().iter().map(|p| {
             self.track(p.target.id)
                 .filter(|t| t.path == p.target.path && t.rating == p.target.before)
@@ -6269,6 +6273,7 @@ impl App {
     }
 
     pub fn reload_tags_from_files(&mut self, ids: &[i64]) {
+        if self.track_edit_blocked() { return; }
         for id in ids {
             let Some(t) = self.track(*id).cloned() else { continue };
             let mut fresh = crate::importer::read_track(std::path::Path::new(&t.path));

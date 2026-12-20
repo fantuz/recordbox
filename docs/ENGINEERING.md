@@ -47,6 +47,12 @@ only paths missing from the snapshot. It still reads the collection, cues,
 tags, previews and playlists on the UI connection. A refresh failure after a
 commit must tell the user that the import was saved.
 
+Until that refresh, even an unlocked database may contain newer metadata
+than the displayed rows. Reject whole-track saves during this interval,
+restore any optimistic row edits and leave Undo untouched. The
+`stale_row_edits_cannot_overwrite_a_commit_before_import_refresh` test
+holds a worker on both sides of the commit and retries after refresh.
+
 Regular file imports remain incremental. A failed playlist append leaves
 already committed tracks in the collection. Incomplete imports and worker
 disconnects report an error. Retrying adds only missing playlist members.

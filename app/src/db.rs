@@ -743,7 +743,7 @@ impl Db {
     pub fn track(&self, id: i64) -> Option<Track> {
         self.track_checked(id).ok().flatten()
     }
-    fn track_checked(&self, id: i64) -> rusqlite::Result<Option<Track>> {
+    pub(crate) fn track_checked(&self, id: i64) -> rusqlite::Result<Option<Track>> {
         self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"))?
             .query_row([id], Self::row_to_track).optional()
     }
