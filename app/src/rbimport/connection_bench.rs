@@ -310,9 +310,9 @@ fn planner_controls(db: &Connection) -> Result<Value> {
     let sql = "SELECT ContentID FROM djmdSongPlaylist WHERE PlaylistID=1 ORDER BY TrackNo";
     let mut stmt = db.prepare(sql)?;
     let ids = stmt
-        .query_map([], |r| r.get::<_, usize>(0))?
+        .query_map([], |r| r.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    ensure!(ids.into_iter().eq((1..=TRACKS).rev()));
+    ensure!(ids.into_iter().eq((1..=TRACKS as i64).rev()));
     let steps = stmt.get_status(StatementStatus::VmStep);
     let sorts = stmt.get_status(StatementStatus::Sort);
     ensure!((1..300_000).contains(&steps) && sorts == 0);
