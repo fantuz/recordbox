@@ -807,6 +807,11 @@ impl eframe::App for Gui {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.frame_stats.finish_at_exit();
+        // The direct controller readers outlive the window: darken their lamps now, waiting at
+        // most 100 ms (#195).
+        if let Some(hub) = &self.app.midi.hub {
+            hub.shutdown_direct(std::time::Duration::from_millis(100));
+        }
         if self.shutdown.needs_exit_fallback() {
             midi::trace::finish();
             prefs_bridge::on_exit(&mut self.app);
