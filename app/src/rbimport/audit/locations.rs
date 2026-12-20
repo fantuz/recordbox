@@ -18,11 +18,9 @@
 //! stay exact. A move suggestion rests on the relative path and the recorded
 //! size only: it is advice, not proof that two files hold the same audio.
 //!
-//! TODO(#256): the write-back preflight (`writeback::preflight`) and its
-//! `writeback::path_key` read linked computers, sync progress and cloud twins
-//! for writes. Once #256 is merged, show the preflight's sync hold in the
-//! health panel and keep one spelling rule for both: this audit must still
-//! keep POSIX case.
+//! The health panel uses the write-back preflight's sync counters. Location
+//! grouping remains advisory and keeps POSIX case. Never use a suggested
+//! path or the grouping key as authorization for write-back.
 use super::super::{
     discovery::{self, cloud::DriveState},
     media,
@@ -51,7 +49,7 @@ pub(crate) mod text {
     pub const OTHER_COMPUTER: &str = "Another computer's entry";
     pub const OTHER_COMPUTER_HELP: &str = "A local entry created on another computer or in another database, whose file is not here. Decide whether it is missing on the computer that owns it.";
     pub const UNVERIFIED: &str = "Unverified";
-    pub const UNVERIFIED_HELP: &str = "A path this computer cannot check: a path of another operating system, a network share or mapped network drive, a linked or online-only folder, or an unusual path.";
+    pub const UNVERIFIED_HELP: &str = "A path this computer cannot check, or more than one possible location. This includes paths from another operating system, network drives, links and online-only folders.";
     pub const CLOUD_TWIN: &str = "Cloud twin";
     pub const CLOUD_TWIN_HELP: &str = "A cloud entry whose original path is the path of another active local entry: two entries for one file. A deck on the computer that holds the file opens the local entry. An XML import or a removal by path reaches the older one.";
     pub const CLOUD_LOCAL_COPY: &str = "Cloud, local copy here";
@@ -74,6 +72,7 @@ pub(crate) mod text {
     pub const FLAG_SIZE_UNCHECKED: &str = "No recorded size to compare";
     pub const FLAG_COPY_HERE: &str = "A file with the same relative path is on this computer";
     pub const FLAG_FOUND_TAKEN: &str = "The file found is another entry's file";
+    pub const FLAG_AMBIGUOUS: &str = "Multiple matching paths. Check the copies before relocating.";
 
     pub const ROOT_AVAILABLE: &str = "connected";
     pub const ROOT_NOT_CONNECTED: &str = "not connected";
@@ -243,6 +242,8 @@ pub(crate) struct Row {
     pub found: Option<String>,
     /// The entry whose recorded path is the file found, when there is one.
     pub found_entry: Option<String>,
+    /// More than one alternative matched. Never pick a winner by search order.
+    pub ambiguous: bool,
     /// The other entry of a cloud twin pair.
     pub twin: Option<String>,
     pub shared_path: bool,
@@ -281,6 +282,9 @@ impl Row {
         }
         if self.found_entry.is_some() {
             flags.push(text::FLAG_FOUND_TAKEN);
+        }
+        if self.ambiguous {
+            flags.push(text::FLAG_AMBIGUOUS);
         }
         flags
     }
@@ -1099,6 +1103,28 @@ struct Found {
     size_unchecked: bool,
 }
 
+/// A folder mapping and a mounted volume can point at the same path.
+/// Retain one candidate at most and stop on a second distinct path. Never
+/// collapse different names by the looser case and Unicode grouping rules.
+enum Matches {
+    None,
+    One(Found),
+    Ambiguous,
+}
+
+impl Matches {
+    fn add(&mut self, candidate: Found) {
+        match self {
+            Self::None => *self = Self::One(candidate),
+            Self::One(first) if first.path == candidate.path => {
+                first.online_only |= candidate.online_only;
+                first.size_unchecked |= candidate.size_unchecked;
+            }
+            Self::One(_) | Self::Ambiguous => *self = Self::Ambiguous,
+        }
+    }
+}
+
 fn accept(probe: &dyn Probe, path: PathBuf, size: u64, check: Check) -> Option<Found> {
     let Lookup::File { len, online_only } = probe.file(&path) else {
         return None;
@@ -1125,19 +1151,32 @@ struct Locator<'a> {
 impl Locator<'_> {
     /// The same names under the user's folders, then under other drives or
     /// volumes when the path was recorded on a drive or volume.
-    fn elsewhere(&self, recorded: &RecordedPath, size: u64) -> Option<Found> {
+    fn elsewhere(&self, e: &Entry, recorded: Option<&RecordedPath>, mut found: Matches) -> Matches {
+        if let Some(mapped) = self.mapped(e) {
+            found.add(mapped);
+            if matches!(found, Matches::Ambiguous) {
+                return found;
+            }
+        }
+        let Some(recorded) = recorded else {
+            return found;
+        };
+        let size = e.size;
         for remap in self.cx.remaps {
             let Some(names) = remap.below(recorded) else {
                 continue;
             };
-            if let Some(found) = join(&remap.local, names, self.host)
+            if let Some(candidate) = join(&remap.local, names, self.host)
                 .and_then(|path| accept(self.probe, path, size, Check::Sized))
             {
-                return Some(found);
+                found.add(candidate);
+                if matches!(found, Matches::Ambiguous) {
+                    return found;
+                }
             }
         }
         if !matches!(recorded.root, Root::Drive(_) | Root::Volume(_)) {
-            return None;
+            return found;
         }
         let exact = recorded.host_path(self.host);
         for volume in self.probe.volumes() {
@@ -1147,11 +1186,14 @@ impl Locator<'_> {
             if exact.as_ref() == Some(&path) {
                 continue;
             }
-            if let Some(found) = accept(self.probe, path, size, Check::Sized) {
-                return Some(found);
+            if let Some(candidate) = accept(self.probe, path, size, Check::Sized) {
+                found.add(candidate);
+                if matches!(found, Matches::Ambiguous) {
+                    return found;
+                }
             }
         }
-        None
+        found
     }
 
     fn mapped(&self, e: &Entry) -> Option<Found> {
@@ -1170,7 +1212,7 @@ impl Locator<'_> {
     }
 
     /// A local entry: present, relocatable, another computer's, missing or unverified.
-    fn local(&self, e: &Entry, recorded: Option<&RecordedPath>) -> (Class, Option<Found>) {
+    fn local(&self, e: &Entry, recorded: Option<&RecordedPath>) -> (Class, Matches) {
         let exact = recorded
             .and_then(|r| r.host_path(self.host))
             .map(|path| (self.probe.file(&path), path));
@@ -1180,23 +1222,20 @@ impl Locator<'_> {
                 online_only: *online_only,
                 size_unchecked: false,
             };
-            return (Class::Present, Some(found));
+            return (Class::Present, Matches::One(found));
         }
-        let moved = self
-            .mapped(e)
-            .or_else(|| recorded.and_then(|r| self.elsewhere(r, e.size)));
+        let moved = self.elsewhere(e, recorded, Matches::None);
         // Missing or moved is decided on the computer that owns the entry. A
         // copy found here is only shown with it.
         if self.other_owner(e) {
             return (Class::OtherComputer, moved);
         }
-        if moved.is_some() {
-            return (Class::Relocatable, moved);
-        }
-        match exact {
-            Some((Lookup::Absent, _)) => (Class::Missing, None),
-            _ => (Class::Unverified, None),
-        }
+        let class = match moved {
+            Matches::One(_) => Class::Relocatable,
+            Matches::None if matches!(exact, Some((Lookup::Absent, _))) => Class::Missing,
+            _ => Class::Unverified,
+        };
+        (class, moved)
     }
 
     /// A cloud entry's local copy: its original file, the same path in this
@@ -1207,26 +1246,29 @@ impl Locator<'_> {
         form: CloudForm,
         recorded: Option<&RecordedPath>,
         original: Option<&RecordedPath>,
-    ) -> Option<Found> {
+    ) -> Matches {
         if let Some(found) = original
             .and_then(|o| o.host_path(self.host))
             .and_then(|path| accept(self.probe, path, e.size, Check::Exact))
         {
-            return Some(found);
+            return Matches::One(found);
         }
+        let mut copies = Matches::None;
         if form == CloudForm::ProviderRelative {
             if let Some(recorded) = recorded.filter(|r| !r.windows()) {
                 for root in self.probe.cloud_roots() {
                     if let Some(found) = join(root, &recorded.parts, self.host)
                         .and_then(|path| accept(self.probe, path, e.size, Check::Exact))
                     {
-                        return Some(found);
+                        copies.add(found);
+                        if matches!(copies, Matches::Ambiguous) {
+                            return copies;
+                        }
                     }
                 }
             }
         }
-        self.mapped(e)
-            .or_else(|| original.and_then(|o| self.elsewhere(o, e.size)))
+        self.elsewhere(e, original, copies)
     }
 }
 
@@ -1382,17 +1424,22 @@ pub(crate) fn classify_with(
         let path = recorded[i].as_ref();
         let (class, found) = if let Some(form) = forms[i] {
             if twin[i].is_some() {
-                (Class::CloudTwin, None)
+                (Class::CloudTwin, Matches::None)
             } else {
                 match locator.cloud_copy(entry, form, path, originals[i].as_ref()) {
-                    Some(found) => (Class::CloudLocalCopy, Some(found)),
-                    None => (Class::CloudOnly, None),
+                    Matches::None => (Class::CloudOnly, Matches::None),
+                    copies => (Class::CloudLocalCopy, copies),
                 }
             }
         } else if bundled[i] {
-            (Class::Bundled, None)
+            (Class::Bundled, Matches::None)
         } else {
             locator.local(entry, path)
+        };
+        let (found, ambiguous) = match found {
+            Matches::None => (None, false),
+            Matches::One(path) => (Some(path), false),
+            Matches::Ambiguous => (None, true),
         };
         let root = path.map_or_else(|| text::ROOT_UNPARSED.to_owned(), RecordedPath::root_label);
         if matches!(
@@ -1427,6 +1474,7 @@ pub(crate) fn classify_with(
                 .filter(|_| class != Class::Present)
                 .map(|f| f.path.display().to_string()),
             found_entry,
+            ambiguous,
             twin: twin[i].map(|t| entries[t].id.clone()),
             shared_path: shared[i],
             sampler_slot: cx.sampler_slots.contains(&entry.id),
@@ -1465,7 +1513,7 @@ pub(crate) fn classify_with(
 // ---------------------------------------------------------------------------
 // Export
 
-const CSV_HEADER: [&str; 18] = [
+const CSV_HEADER: [&str; 19] = [
     "ID",
     "Class",
     "Title",
@@ -1484,6 +1532,7 @@ const CSV_HEADER: [&str; 18] = [
     "Device",
     "Database",
     "Root",
+    "Multiple matching paths",
 ];
 
 fn csv_field(s: &str) -> Cow<'_, str> {
@@ -1508,7 +1557,7 @@ pub(crate) fn to_csv<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
         } else {
             String::new()
         };
-        let fields: [&str; 18] = [
+        let fields: [&str; 19] = [
             e.id.as_str(),
             row.class.key(),
             &e.title,
@@ -1527,6 +1576,7 @@ pub(crate) fn to_csv<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
             &e.device,
             &e.database,
             &row.root,
+            yes(row.ambiguous),
         ];
         for (i, field) in fields.into_iter().enumerate() {
             if i > 0 {

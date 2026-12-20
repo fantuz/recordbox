@@ -843,6 +843,7 @@ mod tests {
             cloud: None,
             found: None,
             found_entry: None,
+            ambiguous: false,
             twin: None,
             shared_path: false,
             sampler_slot: false,
