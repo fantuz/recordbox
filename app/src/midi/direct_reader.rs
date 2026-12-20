@@ -8,6 +8,13 @@ use std::sync::{
 
 use super::{reader_retry::Retry, wake, Device, Hub, UiEvent};
 
+/// Darkens a direct controller's lamps at quit (#195). The reader threads are detached and
+/// outlive the window, so their own cleanup can come too late.
+pub(crate) trait OutputShutdown: Send + Sync {
+    /// Ask for the final all-off report and wait up to `timeout`. True once it was attempted.
+    fn shutdown(&self, timeout: std::time::Duration) -> bool;
+}
+
 /// One worker per transport, even if a switch is toggled during a blocking read.
 /// An odd revision enables the transport. A quick off/on still retires the old
 /// USB handle and its held controls before opening a new one.
@@ -16,6 +23,8 @@ pub(crate) struct Control {
     revision: AtomicU64,
     worker: Mutex<Option<std::thread::Thread>>,
     error: Mutex<Option<String>>,
+    /// The connected controller's quit hook, while it has lamps to darken.
+    pub(super) output_shutdown: Mutex<Option<Arc<dyn OutputShutdown>>>,
 }
 
 impl Control {
@@ -76,6 +85,23 @@ impl Hub {
                 .iter()
                 .any(|d| super::x1_usb::is_device(d)),
         )
+    }
+
+    /// At quit: stop the Rmx reader and give its lamps up to `timeout` for a final all-off
+    /// report. True when there was nothing to darken or the report was attempted in time.
+    pub(crate) fn shutdown_direct(&self, timeout: std::time::Duration) -> bool {
+        #[cfg(feature = "rmx-hid")]
+        {
+            // The reader can drop its connection and clear the hook as soon as
+            // set(false) publishes the new revision. Keep our own reference first.
+            let hook = self.rmx.output_shutdown.lock().clone();
+            self.rmx.set(false);
+            if let Some(hook) = hook {
+                return hook.shutdown(timeout);
+            }
+        }
+        let _ = timeout;
+        true
     }
 
     pub(crate) fn configure_direct(self: &Arc<Self>, prefs: &super::MidiPrefs) {
@@ -227,6 +253,54 @@ mod tests {
         assert!(!hub.rmx.enabled());
         #[cfg(feature = "x1-usb")]
         assert!(!hub.x1.enabled());
+    }
+
+    #[cfg(feature = "rmx-hid")]
+    #[test]
+    fn quitting_turns_the_rmx_reader_off_and_bounds_the_lamp_hook() {
+        use std::time::Duration;
+        struct Hook(Mutex<Option<Duration>>, bool);
+        impl OutputShutdown for Hook {
+            fn shutdown(&self, timeout: Duration) -> bool {
+                *self.0.lock() = Some(timeout);
+                self.1
+            }
+        }
+        let (hub, _) = Hub::new(Default::default(), Default::default(), false);
+        assert!(
+            hub.shutdown_direct(Duration::from_millis(100)),
+            "nothing to darken"
+        );
+        assert!(hub.rmx.set(true));
+        let late = Arc::new(Hook(Mutex::new(None), false));
+        *hub.rmx.output_shutdown.lock() = Some(late.clone());
+        std::thread::scope(|scope| {
+            // Stop set(false) between publishing the revision and waking the worker.
+            // A reader returning from a read can already observe that revision.
+            let worker = hub.rmx.worker.lock();
+            let quit = scope.spawn(|| hub.shutdown_direct(Duration::from_millis(100)));
+            let start = std::time::Instant::now();
+            while hub.rmx.enabled() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "reader still enabled"
+                );
+                std::thread::yield_now();
+            }
+            // Simulate Connection::drop clearing its hook before set(false) returns.
+            *hub.rmx
+                .output_shutdown
+                .try_lock_for(Duration::from_secs(5))
+                .expect("shutdown must release the hook lock before stopping the reader") = None;
+            drop(worker);
+            assert!(!quit.join().unwrap(), "the lamps did not answer in time");
+        });
+        assert!(!hub.rmx.enabled(), "the reader is told to stop");
+        assert_eq!(*late.0.lock(), Some(Duration::from_millis(100)));
+        let prompt = Arc::new(Hook(Mutex::new(None), true));
+        *hub.rmx.output_shutdown.lock() = Some(prompt.clone());
+        assert!(hub.shutdown_direct(Duration::from_millis(80)));
+        assert_eq!(*prompt.0.lock(), Some(Duration::from_millis(80)));
     }
 
     #[test]
