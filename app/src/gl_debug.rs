@@ -264,9 +264,13 @@ pub(crate) fn install(cc: &eframe::CreationContext<'_>, mode: Mode) -> Option<St
         }
         installed = true;
     }
+    let status = if installed {
+        "notifications muted, errors and warnings counted"
+    } else {
+        "callback or message control unavailable, notification settings unchanged"
+    };
     Some(format!(
-        "renderer: NVIDIA OpenGL memory workaround on: debug output enabled, notifications muted, {} (#97); {ENV}=off turns it off",
-        if installed { "errors and warnings counted" } else { "no callback entry point" },
+        "renderer: NVIDIA OpenGL memory workaround on: debug output enabled, {status} (#97); {ENV}=off turns it off"
     ))
 }
 

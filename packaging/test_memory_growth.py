@@ -3,7 +3,7 @@
 import ctypes
 import ctypes.util
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -133,12 +133,14 @@ class ArithmeticTests(unittest.TestCase):
             check.write_playback_track(Path("unused.wav"), 0.5)
 
     def test_the_paced_output_configuration_loads_the_system_configuration_first(self):
-        config = check.paced_alsa_config(Path("/tmp/x y/libasound_module_pcm_paced.so"))
+        config = check.paced_alsa_config(PurePosixPath("/tmp/x y/libasound_module_pcm_paced.so"))
         self.assertTrue(config.startswith("</usr/share/alsa/alsa.conf>"))
         self.assertIn('lib "/tmp/x y/libasound_module_pcm_paced.so"', config)
         self.assertIn("pcm.!default { type paced }", config)
         with self.assertRaises(check.CheckError):
-            check.paced_alsa_config(Path('/tmp/"quoted"/plugin.so'))
+            check.paced_alsa_config(PurePosixPath('/tmp/"quoted"/plugin.so'))
+        with self.assertRaises(check.CheckError):
+            check.paced_alsa_config(PurePosixPath(r"/tmp/back\slash/plugin.so"))
 
     def test_alsa_splits_its_configuration_path_at_spaces_and_colons(self):
         # ALSA_CONFIG_PATH is a list: a folder such as "recordbox memory x" would name three files.

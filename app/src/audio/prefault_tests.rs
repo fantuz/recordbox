@@ -58,8 +58,8 @@ fn decks() -> Vec<Arc<Mutex<PlayState>>> {
 }
 
 /// The per-stream state `render_cue` keeps between callbacks.
-fn stream_state() -> [DeckRecovery; 4] {
-    [DeckRecovery::default(); 4]
+fn stream_state() -> StreamDecks {
+    StreamDecks::new()
 }
 
 #[test]
