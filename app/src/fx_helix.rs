@@ -57,6 +57,14 @@ pub struct HelixCore {
     v: f32,
 }
 
+// Both write heads start at zero and are reset or clamped on length
+// changes. The integer read head is bounded before it reaches this path.
+#[inline]
+fn next_index(index: usize, len: usize) -> usize {
+    debug_assert!(index < len);
+    if index + 1 == len { 0 } else { index + 1 }
+}
+
 impl HelixCore {
     pub fn new(rate: f32) -> HelixCore {
         let mut h = HelixCore { rate, state: 0, last_ms: 10.0, a_ms: 10.0, a_len: 1, a_written: 0, b_ms: 10.0, b_len: 1, b_written: 0, a_half: 0, a_r: 0.0, splice: Default::default(), splice_next: false, a_w: 0, b_w: 0, speed: 1.0, mult: 1.0, mult_set: false, step: 16, step_left: 0, keep: Sf::new(rate), inp: Sf::new(rate), gate: crate::fx_rev::new_gate(rate), keep_v: 0.0, v: 0.5 };
@@ -193,7 +201,7 @@ impl HelixCore {
             1 => {
                 let g = self.gate.take();
                 line.put(self.a_half * half + self.a_w, [x[0] * g, x[1] * g]);
-                self.a_w = (self.a_w + 1) % self.a_len;
+                self.a_w = next_index(self.a_w, self.a_len);
                 self.a_written += 1;
                 if self.a_written >= self.a_len {
                     self.state = 2;
@@ -209,8 +217,8 @@ impl HelixCore {
                 let y = [a[0] * kg + x[0] * ig, a[1] * kg + x[1] * ig];
                 line.put(base + self.a_w, y);
                 self.splice_next = i + 1 == self.a_len;
-                self.a_r = ((i + 1) % self.a_len) as f64;
-                self.a_w = (self.a_w + 1) % self.a_len;
+                self.a_r = next_index(i, self.a_len) as f64;
+                self.a_w = next_index(self.a_w, self.a_len);
                 y
             }
             3 => {
@@ -250,7 +258,7 @@ impl HelixCore {
                 self.advance_read();
                 let y = [x[0] * ig + s[0] * g * kg, x[1] * ig + s[1] * g * kg];
                 line.put((1 - self.a_half) * half + self.b_w, y);
-                self.b_w = (self.b_w + 1) % self.b_len;
+                self.b_w = next_index(self.b_w, self.b_len);
                 self.b_written += 1;
                 if self.b_written >= self.b_len {
                     if self.keep_v == 1.0 {
@@ -302,6 +310,20 @@ impl HelixCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_heads_match_modulo_for_all_short_loops_and_long_boundaries() {
+        for len in 1..=257 {
+            for i in 0..len {
+                assert_eq!(next_index(i, len), (i + 1) % len);
+            }
+        }
+        for len in [44_100, 48_000, 96_000, 4 * 192_000] {
+            for i in [0, len / 2, len - 2, len - 1] {
+                assert_eq!(next_index(i, len), (i + 1) % len);
+            }
+        }
+    }
 
     #[test]
     fn loop_wrap_preserves_the_boundary_sample_then_reaches_the_loop_head() {
