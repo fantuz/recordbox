@@ -17,18 +17,22 @@ import zipfile
 
 KIT_DIR = "rekordbox-db-helper"
 TOOL = Path("tools/rekordbox-db-helper")
-# The release targets whose package job builds the helper. Windows on Arm has none yet.
-TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"))
+WINDOWS_ARM = ("windows", "arm64")
+TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"), WINDOWS_ARM)
 # Releases before this version were published without helper ZIPs; keep them reproducible.
 FIRST_RELEASE = (0, 11, 4)
+FIRST_WINDOWS_ARM_RELEASE = (0, 11, 6)
 
 
-def released(version: str) -> bool:
+def released(version: str, target: tuple[str, str] | None = None) -> bool:
     """Whether release `version` carries standalone rekordbox-db-helper ZIPs."""
     base = re.split(r"[-+]", version, maxsplit=1)[0]
     if not re.fullmatch(r"\d+\.\d+\.\d+", base):
         raise ValueError(f"Not a release version: {version}")
-    return tuple(int(part) for part in base.split(".")) >= FIRST_RELEASE
+    if target is not None and target not in TARGETS:
+        raise ValueError(f"Unknown helper target: {target}")
+    minimum = FIRST_WINDOWS_ARM_RELEASE if target == WINDOWS_ARM else FIRST_RELEASE
+    return tuple(int(part) for part in base.split(".")) >= minimum
 
 
 def archive_name(platform: str, architecture: str, version: str | None = None) -> str:
@@ -37,8 +41,8 @@ def archive_name(platform: str, architecture: str, version: str | None = None) -
 
 def release_assets(version: str):
     """(platform, architecture, name) of every helper ZIP that release `version` publishes."""
-    if released(version):
-        for platform, architecture in TARGETS:
+    for platform, architecture in TARGETS:
+        if released(version, (platform, architecture)):
             yield platform, architecture, archive_name(platform, architecture, version)
 
 
@@ -165,6 +169,9 @@ def zip_folder(folder: Path, archive: Path, platform: str) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 5 and sys.argv[1] == "--released":
+        print("yes" if released(sys.argv[2], (sys.argv[3], sys.argv[4])) else "no")
+        return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--released":
         # Exit 0 when this release version publishes helper ZIPs, 1 when it does not.
         return 0 if released(sys.argv[2]) else 1

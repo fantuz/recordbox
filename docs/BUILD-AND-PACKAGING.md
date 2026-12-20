@@ -258,7 +258,8 @@ can find them near the top of the published description. Historical notes still
 use the renderer's previous fallback when recovering an older release.
 
 From 0.11.4 each release also carries `rekordbox-db-helper-VERSION-PLATFORM-ARCH.zip`
-for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The package job for that
+for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. Versions after 0.11.5
+add a native Windows Arm64 helper ZIP and its embedded copy. The package job for that
 target builds it with `packaging/db_helper_kit.py`, runs the helper from the extracted ZIP
 and adds it beside the Recordbox archive. Before staging, `prepare_release.py` checks each
 ZIP's checksum, single `rekordbox-db-helper` folder, file list and modes, that its guide,

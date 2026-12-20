@@ -769,6 +769,16 @@ class DbHelperReleaseTests(ReleaseTests):
 
 
 class DbHelperReleaseVersionTests(unittest.TestCase):
+    def test_windows_arm_helper_pairs_only_with_new_standard_archives(self):
+        for version in ("0.11.4", "0.11.5", "0.11.5+rebuild"):
+            targets = {(p, a) for p, a, _ in db_helper_kit.release_assets(version)}
+            self.assertEqual(targets, set(release.TARGETS))
+        for version in ("0.11.6-rc.1", "0.11.6", "0.12.0"):
+            standard = {(p, a) for p, a, variant, _ in package.release_archives(version) if not variant}
+            assets = list(db_helper_kit.release_assets(version))
+            self.assertEqual({(p, a) for p, a, _ in assets}, standard)
+            self.assertIn(("windows", "arm64", f"rekordbox-db-helper-{version}-windows-arm64.zip"), assets)
+
     def test_helper_zips_pair_with_standard_apps_only(self):
         archives = list(package.release_archives("0.11.4"))
         targets = {(p, a) for p, a, _ in db_helper_kit.release_assets("0.11.4")}
@@ -784,7 +794,7 @@ class DbHelperReleaseVersionTests(unittest.TestCase):
         for version in ("0.11.4", "0.11.4-rc.1", "0.12.0", "1.0.0+build.5"):
             self.assertTrue(db_helper_kit.released(version), version)
         self.assertEqual([name for *_, name in db_helper_kit.release_assets("0.12.0")],
-                         [f"rekordbox-db-helper-0.12.0-{p}-{a}.zip" for p, a in release.TARGETS])
+                         [f"rekordbox-db-helper-0.12.0-{p}-{a}.zip" for p, a in db_helper_kit.TARGETS])
         with self.assertRaises(ValueError):
             db_helper_kit.released("v0.12")
 

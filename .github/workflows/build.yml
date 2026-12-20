@@ -1226,10 +1226,30 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build @cargo --bin recordbox
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build and check the native Windows Arm64 database helper
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $target = '${{ matrix.rust_target }}'
+          cargo build --locked --release --target $target --manifest-path tools/rekordbox-db-helper/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $helper = "tools/rekordbox-db-helper/target/$target/release/rekordbox-db-helper.exe"
+          python packaging/db_helper_kit.py --binary $helper --platform windows --arch arm64 --version $version --zip --output arm-helper --runtime-dir "$env:RECORDBOX_OPENSSL/bin" --runtime-dir "$env:RECORDBOX_VC_CRT"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $published = python packaging/db_helper_kit.py --released $version windows arm64
+          if ($LASTEXITCODE -or $published -notin 'yes', 'no') { throw 'Cannot determine helper release targets' }
+          "RECORDBOX_ARM_HELPER=$helper" >> $env:GITHUB_ENV
+          "RECORDBOX_ARM_HELPER_RELEASE=$published" >> $env:GITHUB_ENV
+          $zip = Get-Item -LiteralPath "arm-helper/rekordbox-db-helper-$version-windows-arm64.zip"
+          $check = Join-Path $env:RUNNER_TEMP 'arm-helper-check'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $check
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $help = & (Join-Path $check 'rekordbox-db-helper/rekordbox-db-helper.exe') help 2>&1
+          if ($LASTEXITCODE -or ($help -join ' ') -notlike '*--if-needed*') { throw 'Extracted Arm64 database helper failed' }
       - name: Package the archive
         shell: pwsh
         run: |
-          $options = @('--runtime-notice', "$env:RECORDBOX_OPENSSL/share/openssl/copyright")
+          $options = @('--runtime-notice', "$env:RECORDBOX_OPENSSL/share/openssl/copyright", '--db-helper', $env:RECORDBOX_ARM_HELPER)
           if ($env:RECORDBOX_ASIO) {
             $version = (Get-Content VERSION -Raw).Trim()
             @(
@@ -1274,6 +1294,12 @@ jobs:
           # Only Windows' own folders on PATH, and a throwaway library folder.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-check-data'
+          $helper = Join-Path $bundle 'extras/rekordbox-db-helper/rekordbox-db-helper.exe'
+          $help = & $helper help 2>&1
+          if ($LASTEXITCODE -or ($help -join ' ') -notlike '*--if-needed*') { throw 'Embedded Arm64 database helper failed' }
+          $standalone = Join-Path $env:RUNNER_TEMP 'arm-helper-check/rekordbox-db-helper'
+          $inventory = { param($dir) Get-ChildItem -LiteralPath $dir -File | ForEach-Object { $_.Name + '=' + (Get-FileHash -LiteralPath $_.FullName).Hash } }
+          if (Compare-Object (& $inventory $standalone) (& $inventory (Split-Path -Parent $helper))) { throw 'Arm64 helper kits differ' }
           $exe = Join-Path $bundle 'recordbox.exe'
           $status = & $exe --stems-status
           Write-Host ($status -join "`n")
@@ -1283,6 +1309,21 @@ jobs:
           # 1 means no output answered in time (hosted runners have no sound card), not a crash.
           if ($LASTEXITCODE -notin 0, 1) { throw "Listing the audio outputs failed with exit code $LASTEXITCODE" }
           exit 0
+      - name: Stage the Arm64 helper after the single-ZIP startup check
+        if: env.RECORDBOX_ARM_HELPER_RELEASE == 'yes'
+        shell: pwsh
+        run: Copy-Item -Path 'arm-helper/*.zip', 'arm-helper/*.zip.sha256' -Destination windows-dist
+      - name: Preserve the Arm64 helper preview for earlier version numbers
+        if: env.RECORDBOX_ARM_HELPER_RELEASE == 'no'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: db-helper-preview-windows-arm64-${{ github.sha }}
+          path: |
+            arm-helper/*.zip
+            arm-helper/*.zip.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Upload the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
