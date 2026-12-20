@@ -65,6 +65,8 @@ mod direct_reader;
 pub(crate) mod rmx_hid;
 #[cfg(feature = "x1-usb")]
 pub(crate) mod x1_usb;
+#[cfg(test)]
+mod x1_fx_tests;
 mod wake;
 #[cfg(test)]
 mod grv6_groove_tests;

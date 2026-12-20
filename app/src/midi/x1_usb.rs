@@ -883,6 +883,19 @@ mod tests {
     }
 
     #[test]
+    fn native_x1_turns_drive_the_live_delay_and_filter_sweep() {
+        let device = mapped_device().unwrap();
+        let mut panel = Panel::new(&map());
+        crate::midi::x1_fx_tests::check_sweep(true, |hub, index, raw| {
+            let start = 8 + 2 * index;
+            panel.report[start..start + 2].copy_from_slice(&raw.to_be_bytes());
+            panel.decoder.decode(&panel.report, |packet, native| {
+                hub.mapped_message(&device, packet, 0.0, 0, 0, native);
+            });
+        });
+    }
+
+    #[test]
     fn knobs_send_seven_bits_without_flicker() {
         let map = map();
         let mut panel = Panel::new(&map);
