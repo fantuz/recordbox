@@ -541,6 +541,8 @@ impl Engine {
                 let step = ratio * speed;
                 let pitch_step = if c.mt { ratio } else { step };
                 let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop);
+                let target = if !c.mute && c.gain.is_finite() { c.gain } else { 0.0 };
+                v.clip_gain.set(target, fade_frames);
                 // Splice in output frames so SYNC, MT and a different device
                 // rate keep the same duration. Never shorten a cycle or read
                 // past its end to get outgoing samples. Preserve the gain,
@@ -558,8 +560,6 @@ impl Engine {
                     v.wrapped = false;
                     [l, r]
                 };
-                let target = if !c.mute && c.gain.is_finite() { c.gain } else { 0.0 };
-                v.clip_gain.set(target, fade_frames);
                 // The ordinary one-shot stops at the same source position. Approach
                 // that cutoff over the last 3 ms of output, even when rates differ.
                 // The loop join above does not taper the entire pad to zero.
