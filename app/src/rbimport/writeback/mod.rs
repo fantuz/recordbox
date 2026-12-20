@@ -14,6 +14,7 @@ pub(crate) use integration_tests::review_fixture;
 pub(in crate::rbimport) mod location;
 pub(crate) mod preflight;
 mod registration;
+pub(crate) mod relocate;
 mod storage;
 
 use super::RbTrack;

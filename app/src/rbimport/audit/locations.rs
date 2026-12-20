@@ -1334,6 +1334,39 @@ impl Progress {
     }
 }
 
+/// Recompute the local evidence for a separate, explicit write-back review.
+/// A suggestion alone is insufficient. Require an absent source, an exact
+/// size, and a unique destination produced by a user-entered folder rule.
+/// Automatic drive discovery or import mappings can veto, never grant, a move.
+pub(in crate::rbimport) fn explicit_destination(
+    e: &Entry,
+    cx: &Context,
+    probe: &dyn Probe,
+) -> Option<PathBuf> {
+    if e.size == 0 || e.service != "0" || cloud_form(e).is_some()
+        || e.path.starts_with("/Contents/") || e.file_type.trim() == "64"
+        || cx.sampler_slots.contains(&e.id)
+        || cx.dbid != Some(e.database.as_str()) || cx.device != Some(e.device.as_str())
+    {
+        return None;
+    }
+    let host = probe.host();
+    let source = RecordedPath::parse(&e.path)?;
+    let old = source.host_path(host)?;
+    if probe.file(&old) != Lookup::Absent {
+        return None;
+    }
+    let locator = Locator { cx, probe, host };
+    let (Class::Relocatable, Matches::One(found)) = locator.local(e, Some(&source)) else {
+        return None;
+    };
+    if found.online_only || found.size_unchecked {
+        return None;
+    }
+    cx.remaps.iter().filter_map(|r| join(&r.local, r.below(&source)?, host))
+        .find(|path| *path == found.path)
+}
+
 /// Entries between two looks at the cancel request.
 const CANCEL_EVERY: usize = 256;
 
