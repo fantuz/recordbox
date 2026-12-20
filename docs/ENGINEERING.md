@@ -16,6 +16,18 @@ latest settings every 100 ms for up to five seconds while the UI is running.
 Restore cancels pending retries. A permanent failure is reported through the
 library write-error queue. Other edits can still fail when the library is busy.
 
+When saving a playlist from a selection, Tag List, history, Automix, Related
+Tracks, a planned mix or a browser list, the UI tries the write immediately.
+Recordbox commits the new playlist and its ordered entries together. A busy
+library or failed insert leaves the source available for another try. Manual
+device history import includes the Histories folder in that transaction. For
+playlist files, the first save covers tracks already in the collection. Files
+that need importing still arrive in a separate background step.
+
+Restoring a removed track rebuilds each affected playlist once. It preserves
+the order of repeated entries and places entries beyond the current length
+at the end. A failure in any playlist rolls back the whole track restore.
+
 Completed track analysis prepares its waveform preview on a worker. The UI's
 per-track atomic save does not wait on a competing writer: it retains one
 pending result and retries admission for 750 ms. A late repaint after that

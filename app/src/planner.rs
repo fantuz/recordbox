@@ -122,22 +122,15 @@ pub fn open(app: &mut App, playlist: i64) {
     }
 }
 
-fn save(app: &mut App, p: &Plan) {
-    if crate::prefs_bridge::library_protected(app) {
-        return;
-    }
+fn save(app: &mut App, p: &Plan) -> bool {
     let parent = app.node(p.playlist).map(|n| n.parent).unwrap_or(0);
     let taken: Vec<String> = app.nodes.iter().filter(|n| n.parent == parent).map(|n| n.name.clone()).collect();
     let name = crate::library_ext::unique_name(&format!("{} (planned)", p.name), &taken);
-    let id = match app.db.create_node(parent, &name, NodeKind::Playlist, None) {
-        Ok(id) => id,
-        Err(e) => return app.toast_err(format!("Could not create the playlist: {e:#}")),
-    };
-    if let Err(e) = app.db.set_playlist_tracks(id, &p.tracks) {
-        return app.toast_err(format!("Could not save the planned order: {e:#}"));
+    if app.save_new_playlist(parent, &name, &p.tracks).is_none() {
+        return false;
     }
-    app.reload_playlists();
     app.toast(format!("Saved \"{name}\"."));
+    true
 }
 
 /// The plan's preview window.
@@ -170,8 +163,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Save as New Playlist").clicked() {
-                save(app, &p);
-                keep = false;
+                keep = !save(app, &p);
             }
             if ui.button("Cancel").clicked() {
                 keep = false;

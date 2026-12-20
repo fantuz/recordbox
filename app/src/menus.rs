@@ -770,14 +770,9 @@ pub fn handle(app: &mut App, id: &str) {
                 let ids = app.list.clone();
                 let name = crate::ui_browser::view_title(app);
                 let name = name.split(" (").next().unwrap_or("Playlist").trim().to_string();
-                match app.db.create_node(0, if name.is_empty() { "Playlist" } else { &name }, NodeKind::Playlist, None) {
-                    Ok(pl) => {
-                        crate::db::logged(app.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
-                        app.reload_playlists();
-                        app.side = SideMode::Playlists;
-                        app.set_view(View::Playlist(pl));
-                    }
-                    Err(e) => app.toast_err(format!("The playlist could not be created: {e}")),
+                if let Some(pl) = app.save_new_playlist(0, if name.is_empty() { "Playlist" } else { &name }, &ids) {
+                    app.side = SideMode::Playlists;
+                    app.set_view(View::Playlist(pl));
                 }
             }
         }

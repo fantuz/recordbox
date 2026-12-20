@@ -712,6 +712,50 @@ impl App {
     }
 
     // ---------------------------------------------------------------- playlists
+    /// Refresh the browser only after the playlist and its membership commit.
+    fn save_playlist_from(&mut self, save: impl FnOnce(&Db) -> Result<i64>) -> Option<i64> {
+        if crate::prefs_bridge::library_protected(self) {
+            return None;
+        }
+        match crate::db::try_ui_write(&self.db.conn, || save(&self.db)) {
+            Ok(id) => {
+                self.reload_playlists();
+                Some(id)
+            }
+            Err(error) => {
+                self.toast_err(format!("Could not save the playlist. {error:#}"));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn save_new_playlist(&mut self, parent: i64, name: &str, tracks: &[i64]) -> Option<i64> {
+        self.save_playlist_from(|db| db.create_playlist_with_tracks(parent, name, tracks))
+    }
+
+    /// Add To Playlist → Create New Playlist uses the same selection limit
+    /// as an append. The new node must also roll back if the append fails.
+    pub(crate) fn create_playlist_for_selection(&mut self, parent: i64, tracks: &[i64]) -> Option<i64> {
+        if tracks.is_empty() {
+            return None;
+        }
+        let name = "Untitled Playlist";
+        let id = self.save_playlist_from(|db| {
+            crate::db::atomic_edit(&db.conn, || {
+                let id = db.create_node(parent, name, NodeKind::Playlist, None)?;
+                db.append_playlist_selection(id, tracks, false)?;
+                Ok(id)
+            })
+        })?;
+        if parent > 0 {
+            self.expanded.insert(parent);
+        }
+        self.dialogs.rename = Some((id, name.into()));
+        self.side = SideMode::Playlists;
+        self.toast(format!("Added {} track(s) to \"{name}\"", tracks.len()));
+        Some(id)
+    }
+
     /// "Renumber Track Order": the playlist's stored order becomes the order now displayed.
     /// Only when it is sorted by something other than # and nothing is filtered out.
     pub fn renumber_track_order(&mut self, pl: i64) -> bool {
@@ -852,10 +896,17 @@ impl App {
         let mut to_import: Vec<PathBuf> = vec![];
         for e in &entries {
             if !e.path.is_empty() {
-                if let Some(id) = self.db.track_by_path(&e.path) {
-                    have.insert(e.path.clone(), id);
-                    order.push(e.path.clone());
-                    continue;
+                match self.db.track_by_path_checked(&e.path) {
+                    Ok(Some(id)) => {
+                        have.insert(e.path.clone(), id);
+                        order.push(e.path.clone());
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.toast_err(format!("Could not look up the playlist tracks. {error:#}"));
+                        return None;
+                    }
                 }
                 if Path::new(&e.path).is_file() {
                     if !to_import.iter().any(|p| p.to_string_lossy() == e.path.as_str()) {
@@ -878,10 +929,8 @@ impl App {
         let parent = if self.node(parent).map(|n| n.kind == NodeKind::Folder).unwrap_or(false) { parent } else { 0 };
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == parent).map(|n| n.name.clone()).collect();
         let name = unique_name(&path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled Playlist".into()), &taken);
-        let id = self.db.create_node(parent, &name, NodeKind::Playlist, None).ok()?;
         let now: Vec<i64> = order.iter().filter_map(|k| have.get(k).copied()).collect();
-        crate::db::logged(self.db.set_playlist_tracks(id, &now), "set_playlist_tracks");
-        self.reload_playlists();
+        let id = self.save_new_playlist(parent, &name, &now)?;
         if parent > 0 {
             self.expanded.insert(parent);
         }
@@ -1007,14 +1056,19 @@ impl App {
         self.ext.histories = self.db.histories().unwrap_or_default();
     }
 
-    /// "Save as Playlist": a playlist with the history's tracks, in the "Histories" folder.
+    /// "Save as Playlist": a root playlist in the history's play order.
     pub fn history_save_as_playlist(&mut self, history: i64) -> Option<i64> {
         let name = self.ext.histories.iter().find(|h| h.id == history)?.name.clone();
-        let tracks = self.db.history_tracks(history).unwrap_or_default();
+        let tracks = match self.db.history_tracks(history) {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                self.toast_err(format!("Could not read the play history. {error:#}"));
+                return None;
+            }
+        };
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
-        let id = self.db.create_node(0, &unique_name(&name, &taken), NodeKind::Playlist, None).ok()?;
-        crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
-        self.reload_playlists();
+        let name = unique_name(&name, &taken);
+        let id = self.save_new_playlist(0, &name, &tracks)?;
         self.toast(format!("Saved \"{name}\" as a playlist."));
         Some(id)
     }
@@ -1051,23 +1105,45 @@ impl App {
     /// "import History": one device history as a playlist in the "Histories" folder.
     pub fn import_device_history(&mut self, root: &str, id: u32) -> Option<i64> {
         let dev = self.devices.iter().find(|d| d.root == root)?;
-        let lib = dev.lib.clone()?;
-        let dev_name = dev.name.clone();
+        let lib = dev.lib.as_ref()?;
         let h = lib.histories.iter().find(|h| h.id == id)?;
-        let ids: Vec<i64> = h.entries.iter().filter_map(|e| lib.tracks.get(e)).filter_map(|dt| self.match_device_track(&dt.source, &dt.title, &dt.artist)).collect();
-        let folder = match self.nodes.iter().find(|n| n.parent == 0 && n.name == "Histories" && n.kind == NodeKind::Folder) {
-            Some(n) => n.id,
-            None => self.db.create_node(0, "Histories", NodeKind::Folder, None).ok()?,
-        };
-        let name = format!("{} ({dev_name})", h.name);
-        let existing = self.db.playlists().unwrap_or_default().into_iter().find(|n| n.parent == folder && n.name == name && n.kind == NodeKind::Playlist).map(|n| n.id);
-        let pl = match existing {
-            Some(p) => p,
-            None => self.db.create_node(folder, &name, NodeKind::Playlist, None).ok()?,
-        };
-        crate::db::logged(self.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
-        self.reload_playlists();
-        self.toast(format!("Imported \"{}\" ({} of {} tracks are in the collection).", h.name, ids.len(), h.entries.len()));
+        let mut ids = Vec::new();
+        for track in h.entries.iter().filter_map(|key| lib.tracks.get(key)) {
+            if !track.source.is_empty() {
+                match self.db.track_by_path_checked(&track.source) {
+                    Ok(Some(id)) => {
+                        ids.push(id);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.toast_err(format!("Could not look up the history tracks. {error:#}"));
+                        return None;
+                    }
+                }
+            }
+            if let Some(id) = self.match_device_track("", &track.title, &track.artist) {
+                ids.push(id);
+            }
+        }
+        let name = format!("{} ({})", h.name, dev.name);
+        let message = format!("Imported \"{}\" ({} of {} tracks are in the collection).", h.name, ids.len(), h.entries.len());
+        let pl = self.save_playlist_from(|db| {
+            crate::db::atomic_edit(&db.conn, || {
+                let nodes = db.playlists()?;
+                let folder = match nodes.iter().find(|n| n.parent == 0 && n.name == "Histories" && n.kind == NodeKind::Folder) {
+                    Some(n) => n.id,
+                    None => db.create_node(0, "Histories", NodeKind::Folder, None)?,
+                };
+                let pl = match nodes.iter().find(|n| n.parent == folder && n.name == name && n.kind == NodeKind::Playlist) {
+                    Some(n) => n.id,
+                    None => db.create_node(folder, &name, NodeKind::Playlist, None)?,
+                };
+                db.set_playlist_tracks(pl, &ids)?;
+                Ok(pl)
+            })
+        })?;
+        self.toast(message);
         Some(pl)
     }
 
@@ -1115,11 +1191,10 @@ impl App {
             return None;
         }
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
-        let id = self.db.create_node(0, &unique_name("Tag List", &taken), NodeKind::Playlist, None).ok()?;
         let list = self.ext.tag_list.clone();
-        crate::db::logged(self.db.set_playlist_tracks(id, &list), "set_playlist_tracks");
-        self.reload_playlists();
-        self.dialogs.rename = Some((id, self.node(id).map(|n| n.name.clone()).unwrap_or_default()));
+        let name = unique_name("Tag List", &taken);
+        let id = self.save_new_playlist(0, &name, &list)?;
+        self.dialogs.rename = Some((id, name));
         self.side = SideMode::Playlists;
         Some(id)
     }
@@ -1351,10 +1426,7 @@ impl App {
         let tracks = self.related_tracks();
         let name = self.prefs.related_lists.get(self.prefs.related_sel).map(|l| l.name.clone()).unwrap_or_else(|| "Related Tracks".into());
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
-        let id = self.db.create_node(0, &unique_name(&name, &taken), NodeKind::Playlist, None).ok()?;
-        crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
-        self.reload_playlists();
-        Some(id)
+        self.save_new_playlist(0, &unique_name(&name, &taken), &tracks)
     }
 
     // ---------------------------------------------------------------- iTunes / rekordbox xml

@@ -550,9 +550,7 @@ pub fn add_to_playlist_menu(app: &mut App, ui: &mut Ui, sel: &[i64]) {
         }
         ui.separator();
         if ui.button("Create New Playlist").clicked() {
-            let id = app.create_node(parent, NodeKind::Playlist);
-            app.add_to_playlist(id, sel);
-            app.side = SideMode::Playlists;
+            app.create_playlist_for_selection(parent, sel);
             ui.close_menu();
         }
     }
