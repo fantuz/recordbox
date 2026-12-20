@@ -978,8 +978,32 @@ pub fn any_on(app: &crate::app::App) -> bool {
     app.prefs.fx.mfx.enabled && app.px.fxx.mfx.units.iter().any(|u| u.on)
 }
 
+/// Both the panel and controller must keep the deck until the release
+/// and drop finish. The drop may request a stop on that same deck.
+pub(crate) fn can_assign(state: &UnitUi, upper: bool, four: bool) -> bool {
+    !state.on && !state.phase_on && (!upper || four)
+}
+
+pub(crate) fn assign(app: &mut crate::app::App, u: usize, upper: bool) {
+    if app.prefs.fx.mfx.upper[u] != upper
+        && can_assign(&app.px.fxx.mfx.units[u], upper, app.deck_count() == 4)
+    {
+        app.prefs.fx.mfx.upper[u] = upper;
+        app.save_prefs();
+    }
+}
+
+/// A parked deck's saved assignment survives a layout change. It can be
+/// stopped or cancelled, but a new build must target a visible deck.
+pub(crate) fn can_toggle(app: &crate::app::App, u: usize) -> bool {
+    app.px.fxx.mfx.units[u].on || app.prefs.fx.mfx.deck(u) < usize::from(app.deck_count())
+}
+
 /// Switch a unit ON or OFF (`cancel`: Shift + ON, which stops it without release and drop).
 pub fn toggle(app: &mut crate::app::App, u: usize, cancel: bool) {
+    if !cancel && !can_toggle(app, u) {
+        return;
+    }
     let s = &mut app.px.fxx.mfx.units[u];
     if cancel {
         s.on = false;
@@ -1094,7 +1118,9 @@ pub fn sync(app: &mut crate::app::App, rack: &mut crate::fx::Rack, bpm: &[f32; c
             }
         }
         let s = &mut st.units[u];
-        s.phase_on = m.phase(u) != Phase::Idle;
+        // An ON can still be waiting for its first audio buffer when OFF
+        // and a deck reassignment arrive together, before our next sync.
+        s.phase_on = s.on || m.phase(u) != Phase::Idle;
         if m.dropped[u] != s.seen {
             s.seen = m.dropped[u];
             if p.stop_deck {

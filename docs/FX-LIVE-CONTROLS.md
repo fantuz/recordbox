@@ -2,8 +2,11 @@
 
 Enabling **MERGE FX** adds its own row in the Beat FX, Color FX and combined
 layouts. Choose the target deck before switching the unit on. Both deck
-buttons are disabled while the unit is active. Decks 3 and 4 require the
-four-deck layout.
+buttons stay disabled through the release and drop. This also applies to
+MIDI deck assignments, so the drop cannot stop a newly selected deck. Decks
+3 and 4 require the four-deck layout. If you switch to two decks with deck 3
+or 4 selected, choose a visible deck before starting another build. The
+saved assignment stays in place until you change it.
 
 On the live path, changing TIME blends between the old and new reads for
 reverse, Multi Tap and FX+ echoes. A reverse read can start on the next piece

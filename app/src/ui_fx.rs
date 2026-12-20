@@ -42,10 +42,6 @@ fn merge_row(panel: Rect) -> Rect {
     Rect::from_min_max(pos2(panel.left(), panel.bottom() - 24.0), panel.max)
 }
 
-fn merge_deck_enabled(on: bool, upper: bool, four: bool) -> bool {
-    !on && (!upper || four)
-}
-
 #[test]
 fn merge_fx_has_an_independent_row_and_locks_its_deck_while_on() {
     for (rows, last_bottom) in [((true, true), 77.0), ((true, false), 50.0), ((false, true), 24.0)] {
@@ -59,11 +55,84 @@ fn merge_fx_has_an_independent_row_and_locks_its_deck_while_on() {
     }
     for four in [true, false] {
         for upper in [true, false] {
-            assert!(!merge_deck_enabled(true, upper, four));
-            assert_eq!(merge_deck_enabled(false, upper, four), !upper || four);
+            let mut unit = crate::mfx::UnitUi::default();
+            assert_eq!(crate::mfx::can_assign(&unit, upper, four), !upper || four);
+            unit.on = true;
+            assert!(!crate::mfx::can_assign(&unit, upper, four));
+            unit.on = false;
+            unit.phase_on = true;
+            assert!(!crate::mfx::can_assign(&unit, upper, four));
         }
     }
 }
+
+#[test]
+fn merge_controls_take_pointer_input_in_every_layout_and_keep_the_drop_on_its_deck() -> anyhow::Result<()> {
+    const TEST: &str = "ui_fx::merge_controls_take_pointer_input_in_every_layout_and_keep_the_drop_on_its_deck";
+    const PROFILE: &str = "RECORDBOX_MERGE_PANEL_TEST";
+    if std::env::var_os(PROFILE).is_none() {
+        let dir = tempfile::tempdir()?;
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--nocapture"])
+            .env(PROFILE, dir.path())
+            .env("PREPDECK_DATA", dir.path())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        anyhow::ensure!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+        return Ok(());
+    }
+    assert_eq!(std::env::var_os(PROFILE), std::env::var_os("PREPDECK_DATA"));
+    let ctx = egui::Context::default();
+    let mut app = App::open_library(&ctx, None, crate::DeckOptions { disable_play: true, disable_load: true });
+    app.prefs.app_mode = 1;
+    app.prefs.fx.mfx.enabled = true;
+    app.deck_options.disable_play = false;
+    for (layout, width) in [(1, 960.0), (2, 1110.0), (3, 1512.0)] {
+        app.prefs.rb.fx_panel_layout = layout;
+        let full = Rect::from_min_size(pos2(10.0, 28.0), vec2(width, fx_h(&app) - 1.0));
+        let click = |app: &mut App, x: f32| {
+            let pos = pos2(full.left() + x * width / 1280.0, full.bottom() - 12.0);
+            for press in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width + 20.0, 700.0))),
+                    ..Default::default()
+                };
+                input.events.push(egui::Event::PointerMoved(pos));
+                if let Some(pressed) = press {
+                    input.events.push(egui::Event::PointerButton {
+                        pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+                    });
+                }
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| panel(app, ui, full));
+                });
+            }
+        };
+        for u in 0..2 {
+            let x = u as f32 * 400.0;
+            app.prefs.perf_four = true;
+            click(&mut app, x + 93.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u + 2, "layout {layout}");
+            click(&mut app, x + 234.0);
+            assert!(app.px.fxx.mfx.units[u].on);
+            click(&mut app, x + 73.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u + 2);
+            app.px.fxx.mfx.units[u].phase_on = true;
+            app.prefs.perf_four = false;
+            click(&mut app, x + 234.0);
+            assert!(!app.px.fxx.mfx.units[u].on, "OFF remains available");
+            click(&mut app, x + 73.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u + 2, "release still owns the deck");
+            app.px.fxx.mfx.units[u].phase_on = false;
+            click(&mut app, x + 234.0);
+            assert!(!app.px.fxx.mfx.units[u].on, "cannot start on a parked deck");
+            click(&mut app, x + 73.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u);
+        }
+    }
+    Ok(())
+}
+
 const BEAT_H: f32 = 52.0;
 
 /// A single-mode snapshot: knob 1, knob 2, button 1, button 2.
@@ -1506,11 +1575,10 @@ fn mfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
         for (i, upper) in [false, true].into_iter().enumerate() {
             let deck = u + if upper { 2 } else { 0 };
             let lit = app.prefs.fx.mfx.upper[u] == upper;
-            let enabled = merge_deck_enabled(app.px.fxx.mfx.units[u].on, upper, four);
+            let enabled = mfx::can_assign(&app.px.fxx.mfx.units[u], upper, four);
             let resp = small(ui, h.r(64.0 + i as f32 * 20.0, 3.0, 18.0, 18.0), ("mfxdeck", u, i), &format!("{}", deck + 1), lit, enabled);
             if enabled && !lit && resp.clicked() {
-                app.prefs.fx.mfx.upper[u] = upper;
-                app.save_prefs();
+                mfx::assign(app, u, upper);
             }
         }
         let sel = app.prefs.fx.mfx.select[u].min(3) as usize;
@@ -1531,11 +1599,17 @@ fn mfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
         });
         let on = app.px.fxx.mfx.units[u].on;
         let or = h.r(212.0, 3.0, 44.0, 18.0);
+        let available = mfx::can_toggle(app, u);
         let oresp = ui.interact(or, ui.id().with(("mfxon", u)), Sense::click());
         let busy = app.px.fxx.mfx.units[u].phase_on && !on;
         p.rect_filled(or, 2.0, if on { BLUE.c() } else if busy { hex(0x1E468C) } else { crate::ui_feel::hl(&oresp, BTN.c(), lighten(BTN.c())) });
-        p.text(or.center(), Align2::CENTER_CENTER, "ON", caps(9.0), WHITE.c());
-        if oresp.on_hover_text("MERGE FX ON/OFF (Shift + click: cancel)").clicked() {
+        p.text(or.center(), Align2::CENTER_CENTER, "ON", caps(9.0), if available { WHITE.c() } else { OFF.c() });
+        let hint = if available {
+            "MERGE FX ON/OFF (Shift + click: cancel)"
+        } else {
+            "Select a visible deck before starting MERGE FX. Shift + click cancels a release."
+        };
+        if oresp.on_hover_text(hint).clicked() {
             let shift = ui.input(|i| i.modifiers.shift);
             mfx::toggle(app, u, shift);
         }
@@ -1777,8 +1851,8 @@ pub fn selftest_steps(app: &App) -> Vec<(&'static str, egui::Pos2, egui::Pos2)> 
     let k = 1512.0 / 1280.0;
     let top = 28.0 + 3.0;
     let (y1, y2, ya, cy) = (top + 11.0, top + 37.0, top + 16.0, 28.0 + 66.0);
-    // (MERGE FX's row sits under the CFX row.)
-    let my = cy + MFX_ROW_H;
+    // This script enables MERGE later. Aim at the new row in every layout.
+    let my = 28.0 + fx_rows_height(app.prefs.rb.fx_rows(), true) - 1.0 - 12.0;
     let p = |x: f32, y: f32| (pos2(x * k, y), pos2(x * k, y));
     let st = |n: &'static str, (a, b): (egui::Pos2, egui::Pos2)| (n, a, b);
     let pad = |i: usize| { let c = app.px.fxx.pad.rects[0][i].center(); (c, c) };
