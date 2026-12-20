@@ -40,6 +40,7 @@ impl Reviewer {
                 confirm: false,
                 retain_backup: true,
                 linked_confirmed: false,
+                sync_retired: false,
             },
         };
         let mut reviewer = Self { ctx, review, protected: false, shapes: Vec::new() };
@@ -341,4 +342,102 @@ fn preflight_holds_or_asks_for_linked_computer_confirmation_before_apply() {
         Shape::Text(text) if text.galley.text() == writeback::preflight::text::CONFIRM)));
     ui.click(apply);
     assert!(ui.selection().1, "a held write-back never starts");
+}
+
+#[test]
+fn linked_edits_count_as_one_track_and_back_clears_both_confirmations() {
+    let mut ui = Reviewer::new();
+    let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {
+        unreachable!()
+    };
+    // The linked BPM and grid changes belong to a single track across two pages.
+    plan.rows[19].stale_since_sync = true;
+    plan.rows[20].stale_since_sync = true;
+    plan.preflight = writeback::preflight::Preflight::synced_for_test(
+        None,
+        "This library uses Cloud Library Sync (last sync 2026-12-13).",
+    );
+    ui.settle();
+    ui.click("Select eligible on this page");
+    assert!(ui.selection().0.contains(&19) && ui.selection().0.contains(&20));
+    ui.click("Review selected changes");
+    ui.label("1 selected track changed after the last Cloud Library Sync.");
+    ui.click(writeback::preflight::text::CONFIRM);
+    ui.click(writeback::preflight::text::SYNC_RETIRED);
+    assert!(matches!(
+        &ui.review.outbound,
+        Outbound::Preview {
+            linked_confirmed: true,
+            sync_retired: true,
+            ..
+        }
+    ));
+    ui.click("Back to selection");
+    ui.click("Review selected changes");
+    assert!(matches!(
+        &ui.review.outbound,
+        Outbound::Preview {
+            confirm: true,
+            linked_confirmed: false,
+            sync_retired: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn tracks_changed_after_the_last_sync_need_their_own_confirmation_before_apply() {
+    let mut ui = Reviewer::new();
+    let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {
+        unreachable!()
+    };
+    plan.rows[0].stale_since_sync = true;
+    plan.rows[1].stale_since_sync = true;
+    plan.preflight = writeback::preflight::Preflight::synced_for_test(
+        None,
+        "This library uses Cloud Library Sync (last sync 2026-12-13).",
+    );
+    ui.settle();
+    ui.label(writeback::preflight::text::STALE_ROW);
+    ui.click("Select eligible on this page");
+    ui.click("Review selected changes");
+    ui.label("2 selected tracks changed after the last Cloud Library Sync.");
+    let apply = "Back up and apply 20 changes";
+    // Neither tick stands in for the other.
+    ui.click(writeback::preflight::text::SYNC_RETIRED);
+    ui.click(apply);
+    assert!(
+        ui.selection().1,
+        "the linked-computer confirmation is still required"
+    );
+    ui.click(writeback::preflight::text::SYNC_RETIRED);
+    ui.click(writeback::preflight::text::CONFIRM);
+    ui.click(apply);
+    assert!(
+        ui.selection().1,
+        "tracks changed after the last sync need the sync tick"
+    );
+    ui.click(writeback::preflight::text::SYNC_RETIRED);
+    ui.click(apply);
+    assert!(matches!(
+        ui.review.outbound,
+        Outbound::Working { writing: true, .. } | Outbound::Failed(_)
+    ));
+
+    // Each review starts unticked.
+    let mut ui = Reviewer::new();
+    let Outbound::Preview {
+        plan, sync_retired, ..
+    } = &mut ui.review.outbound
+    else {
+        unreachable!()
+    };
+    assert!(!*sync_retired);
+    plan.rows[0].stale_since_sync = true;
+    ui.settle();
+    ui.click("Select eligible on this page");
+    ui.click("Review selected changes");
+    ui.label("1 selected track changed after the last Cloud Library Sync.");
+    ui.click(apply);
+    assert!(ui.selection().1);
 }

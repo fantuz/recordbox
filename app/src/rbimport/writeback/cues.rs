@@ -25,6 +25,7 @@ pub(crate) mod text {
     pub const NO_GRID: &str = "rekordbox has no beat grid for this track, so new or moved cue positions are held. Analyse the track in AlphaTheta Rekordbox, import again, then write back";
     pub const GRID_DIFFERS: &str = "Recordbox and rekordbox hold different beat grids for this track. New or moved cues would land on different beats. Write the beat grid first (or fix it in AlphaTheta Rekordbox), import again, then write the cues";
     pub const ACTIVE_LOOP: &str = "An active loop needs a loop end";
+    pub const SYNCED_NEW_ROWS: &str = "This library uses Cloud Library Sync. Recordbox does not create new cue rows in a synced library yet: how rekordbox numbers the cue rows it creates for other computers has not been checked (the two-PC check listed in PR #256). Moving a hot cue on its pad, names, colours and removals can still be written. Set new cues in AlphaTheta Rekordbox, or use the collection XML route";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -526,6 +527,10 @@ impl CuePatch {
     fn is_empty(&self) -> bool {
         self.edits.is_empty() && self.creates.is_empty()
     }
+    /// Inserts new djmdCue rows (a new cue, or a changed memory cue replaced).
+    pub(crate) fn creates_rows(&self) -> bool {
+        !self.creates.is_empty()
+    }
 }
 
 fn native_kind(slot: i32) -> i64 {
@@ -549,14 +554,7 @@ fn check_comment(comment: &str) -> Result<()> {
 fn native_color(slot: i32, color: u8) -> Result<(i64, i64)> {
     if slot < 0 {
         ensure!(color <= 8, "Unknown memory cue color");
-        Ok((
-            if color == 0 {
-                255
-            } else {
-                i64::from(color - 1)
-            },
-            0,
-        ))
+        Ok((if color == 0 { -1 } else { i64::from(color - 1) }, 0))
     } else {
         ensure!((1..=64).contains(&color), "Unknown hot cue palette index");
         Ok((-1, i64::from(color)))
@@ -627,6 +625,7 @@ pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> 
     // A memory cue has no pad to identify it, so a changed one is removed and a
     // new one created: seek data or an active-loop flag on the old row then
     // holds nothing.
+    let mut seek_memory_removed = false;
     for (cue, mut edit) in orphans {
         let to = if cue.position.slot >= 0 {
             unmatched
@@ -649,10 +648,20 @@ pub(crate) fn plan(current: &NativeCues, desired: &CueView) -> Result<CuePatch> 
                 edit.retime = Some(to.clone());
                 label_edit(&mut edit, cue, label)?;
             }
-            None => edit.remove = true,
+            None => {
+                seek_memory_removed |= cue.seek && cue.position.slot < 0;
+                edit.remove = true;
+            }
         }
         edits.push(edit);
     }
+    // Replacing a memory cue that carries decoder seek data would drop that data,
+    // which a hot cue's move on its pad never does; hold it the same way. Only
+    // removing it stays possible, as before.
+    ensure!(
+        !(seek_memory_removed && unmatched.keys().any(|p| p.slot < 0)),
+        text::SEEK_DATA
+    );
     let mut creates = Vec::with_capacity(unmatched.len());
     for (position, label) in unmatched {
         check_comment(&label.comment)?;
@@ -1007,6 +1016,11 @@ fn mirror_entry(
         ));
     }
     Ok(format!("{{{}}}", parts.join(",")))
+}
+
+/// Checked during review before any recovery copy, then under the writer lock before mutation.
+pub(crate) fn check_cue_revision(current: rusqlite::types::Value) -> Result<()> {
+    next_cue_revision(current).map(|_| ())
 }
 
 /// `CueUpdated` advances from the track's current value and keeps its storage
@@ -1382,10 +1396,11 @@ mod tests {
             attrs,
             (5, 5, "original-seek".to_owned(), "native-pad".to_owned())
         );
+        // "No colour" on a memory cue is -1, as rekordbox writes it.
         assert_eq!(
             c.query_row("SELECT Color FROM djmdCue WHERE ID='mem'", [], |r| r
                 .get::<_, i64>(0))?,
-            255
+            -1
         );
         let updated = read(&c, "song")?;
         assert_eq!(updated.view(), target);
@@ -1656,6 +1671,23 @@ mod tests {
         assert_eq!(local(&[cue(1.2345678)])?, local(&[cue(1.235)])?);
         assert_ne!(local(&[cue(1.2344)])?, local(&[cue(1.235)])?);
         assert!(local(&[cue(-0.001)]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_moved_memory_cue_with_seek_data_is_held_but_can_still_be_removed() -> Result<()> {
+        let c = fixture()?; // the memory loop carries seek info
+        let base = read(&c, "song")?;
+        let mut moved = base.view().0;
+        moved[0].0.start = 8100;
+        let error = plan(&base, &finish(moved)?)
+            .err()
+            .context("the move must be held")?;
+        assert_eq!(error.to_string(), text::SEEK_DATA);
+        let mut removed = base.view().0;
+        removed.remove(0);
+        let patch = plan(&base, &finish(removed)?)?;
+        assert!(patch.edits.iter().any(|e| e.remove && e.id == "mem") && !patch.creates_rows());
         Ok(())
     }
 
