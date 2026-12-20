@@ -5,6 +5,7 @@
 //! previous / next track and layouts.
 
 use crate::app::*;
+use crate::audio::lock_for_control;
 use crate::model::*;
 use eframe::egui;
 
@@ -630,7 +631,7 @@ impl App {
         // The first other deck (1, 2, 3, 4 in that order) that has the same track.
         let Some(src) = (0..self.deck_count()).find(|n| *n != self.px.active && self.deck_of(*n).track == self.deck.track) else { return };
         let (pos, playing, rate) = {
-            let o = self.player.decks[src as usize].lock();
+            let o = lock_for_control(&self.player.decks[src as usize]);
             (o.pos, o.playing, o.audio.as_ref().map(|a| a.sr))
         };
         if rate.is_none() {
@@ -641,7 +642,7 @@ impl App {
         self.deck.x.tempo_range = from.tempo_range;
         self.deck.x.master_tempo = from.master_tempo;
         {
-            let mut s = self.player.state.lock();
+            let mut s = lock_for_control(&self.player.state);
             if s.audio.as_ref().map(|a| a.sr) == rate {
                 s.pos = pos;
                 s.playing = playing && !self.deck_options.disable_play;
@@ -661,7 +662,7 @@ impl App {
 
     /// The active deck's SLIP is holding a background position (the button blinks).
     pub fn slip_running(&self) -> bool {
-        self.player.state.lock().slip_pos.is_some()
+        lock_for_control(&self.player.state).slip_pos.is_some()
     }
 
     /// Run `f` with deck `n` (0 = A, 1 = B) in place as `self.deck` / `self.player.state`.
@@ -742,7 +743,7 @@ impl App {
             self.px.master = 0;
         }
         for n in count..4 {
-            let mut o = self.player.decks[n as usize].lock();
+            let mut o = lock_for_control(&self.player.decks[n as usize]);
             o.playing = false;
             o.search = 0.0;
         }
@@ -792,7 +793,7 @@ impl App {
             let reading = self.player.deck_reading(index);
             link_playing[index] = reading.is_some_and(|(_, playing)| playing);
             let (position, can_take_over) = reading.unwrap_or_else(|| {
-                let state = self.player.decks[index].lock();
+                let state = lock_for_control(&self.player.decks[index]);
                 let can = state.playing && state.search == 0.0 && state.dk.jog == crate::deck::Jog::None && !state.dk.reverse;
                 (state.audio.as_ref().map_or(0.0, |audio| state.pos / f64::from(audio.sr)), can)
             });
@@ -926,7 +927,7 @@ impl App {
                     ([0.5; 3], [1.0; 4])
                 };
 
-                let mut s = self.player.decks[index].lock();
+                let mut s = lock_for_control(&self.player.decks[index]);
                 s.tempo = pending.tempo.map_or(tempo, |value| 1.0 + f64::from(value));
                 s.ui_bend = ui_bend;
                 s.bend = ui_bend + s.midi_jog_bend;
@@ -968,7 +969,7 @@ impl App {
     // ------------------------------------------------------------------ tempo, sync and key
     /// The speed the active deck plays at (1.0 = the track's own tempo).
     pub fn deck_speed(&self) -> f64 {
-        self.player.state.lock().tempo
+        lock_for_control(&self.player.state).tempo
     }
 
     /// The tempo heard on the active deck: the grid's BPM at the playhead times the speed.
@@ -1093,7 +1094,7 @@ impl App {
             return;
         }
         let (pf, pm, gf, gm, both) = {
-            let (f, m) = (self.player.state.lock(), self.player.decks[self.px.master.min(3) as usize].lock());
+            let (f, m) = (lock_for_control(&self.player.state), lock_for_control(&self.player.decks[self.px.master.min(3) as usize]));
             let t = |s: &crate::audio::PlayState| s.audio.as_ref().map(|a| s.pos / a.sr as f64);
             (t(&f), t(&m), f.grid.clone(), m.grid.clone(), f.playing && m.playing)
         };
@@ -1164,7 +1165,7 @@ impl App {
 
     /// The active deck's gain in dB (the loaded track's auto gain, or what A-GAIN set).
     pub fn gain_db(&self) -> f32 {
-        let g = self.player.state.lock().gain;
+        let g = lock_for_control(&self.player.state).gain;
         if self.deck.track.is_none() || g <= 0.0 {
             0.0
         } else {
@@ -1177,7 +1178,7 @@ impl App {
     pub fn set_gain_db(&mut self, db: f32, store: bool) {
         let Some(id) = self.deck.track else { return };
         let db = (db.clamp(-GAIN_RANGE_DB, 12.0) * 10.0).round() / 10.0;
-        self.player.state.lock().gain = 10f32.powf(db / 20.0);
+        lock_for_control(&self.player.state).gain = 10f32.powf(db / 20.0);
         if store {
             let changed = self.track(id).map(|t| !(t.gain_db - db).abs().lt(&0.05)).unwrap_or(false);
             if changed {
@@ -1196,7 +1197,7 @@ impl App {
         if !self.prefs.stem_waveform {
             return false;
         }
-        let on = self.player.state.lock().stem_on;
+        let on = lock_for_control(&self.player.state).stem_on;
         self.deck.x.stem_wave.as_ref().map(|w| w.0 == on).unwrap_or(false) && !on.iter().all(|x| *x)
     }
 
@@ -1206,7 +1207,7 @@ impl App {
         if !self.prefs.stem_waveform {
             return false;
         }
-        let s = self.player.state.lock();
+        let s = lock_for_control(&self.player.state);
         s.stems.is_some() && !s.stem_on.iter().all(|x| *x) && self.deck.x.stem_wave_failed != Some(s.stem_on) && !self.deck.x.stem_wave.as_ref().map(|w| w.0 == s.stem_on).unwrap_or(false)
     }
 
@@ -1226,9 +1227,13 @@ impl App {
     }
 
     pub(crate) fn poll_stem_wave_with(&mut self, render: impl FnOnce(&crate::stems::Stems, [bool; 4], Option<&crate::audio::Decoded>) -> Waveform + Send + 'static) {
-        let (stems, on) = {
-            let s = self.player.state.lock();
+        // Empty decks and disabled waveforms have no new work. Still retire
+        // a finished job below without touching the engine on every frame.
+        let (stems, on) = if self.prefs.stem_waveform && self.deck.track.is_some() {
+            let s = lock_for_control(&self.player.state);
             (s.stems.clone(), s.stem_on)
+        } else {
+            (None, [true; 4])
         };
         let wanted = self.prefs.stem_waveform && !on.iter().all(|x| *x);
         if !wanted || self.deck.x.stem_wave_failed != Some(on) {
@@ -1361,7 +1366,7 @@ impl App {
             hub.set_master_volume(volume);
         } else {
             for deck in &self.player.decks {
-                deck.lock().volume = volume;
+                lock_for_control(deck).volume = volume;
             }
         }
     }
@@ -1369,7 +1374,7 @@ impl App {
     pub fn toggle_mute(&mut self) {
         self.px.muted = !self.px.muted;
         for deck in &self.player.decks {
-            deck.lock().muted = self.px.muted;
+            lock_for_control(deck).muted = self.px.muted;
         }
         self.poll_decks();
     }
@@ -1406,12 +1411,12 @@ impl App {
 
     /// Hold a SEARCH button: -1 backward, +1 forward, 0 released.
     pub fn search(&mut self, dir: i32) {
-        let mut s = self.player.state.lock();
+        let mut s = lock_for_control(&self.player.state);
         s.search = if !self.deck_options.disable_play && s.audio.is_some() { dir.signum() as f64 * SEARCH_SPEED } else { 0.0 };
     }
 
     pub fn searching(&self) -> i32 {
-        let s = self.player.state.lock().search;
+        let s = lock_for_control(&self.player.state).search;
         if s > 0.0 {
             1
         } else if s < 0.0 {
@@ -1426,7 +1431,7 @@ impl App {
         self.forget_keyboard_midi_route();
         self.deck.cancel_work.store(true, std::sync::atomic::Ordering::Relaxed);
         let previous = {
-            let mut s = self.player.state.lock();
+            let mut s = lock_for_control(&self.player.state);
             s.playing = false;
             s.clear_held_slip_loop();
             s.dk.jog = crate::deck::Jog::None;
@@ -1475,7 +1480,7 @@ impl App {
         let a = self.deck.loop_in.unwrap_or(self.deck.cue_point);
         let b = self.quantized(t.clamp(0.0, self.deck.duration.max(0.0)));
         if b > a + MIN_LOOP {
-            self.player.state.lock().loop_range = Some((a, b));
+            lock_for_control(&self.player.state).loop_range = Some((a, b));
             self.deck.last_loop = Some((a, b));
             self.deck.loop_in = Some(a);
         } else {
@@ -1587,7 +1592,7 @@ impl App {
         let Some(l) = self.loop_active() else { return };
         let cur = if edge == 1 { l.0 } else { l.1 };
         let n = adjust_loop(l, edge, self.quantized(t) - cur, self.deck.duration);
-        self.player.state.lock().loop_range = Some(n);
+        lock_for_control(&self.player.state).loop_range = Some(n);
         self.deck.last_loop = Some(n);
     }
 
@@ -1603,7 +1608,7 @@ impl App {
             0.005
         };
         let n = adjust_loop(l, edge, dir as f64 * step, self.deck.duration);
-        self.player.state.lock().loop_range = Some(n);
+        lock_for_control(&self.player.state).loop_range = Some(n);
         self.deck.last_loop = Some(n);
     }
 

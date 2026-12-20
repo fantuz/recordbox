@@ -20,6 +20,7 @@
 //! stay unsupported), HID players and PRO DJ LINK.
 
 use crate::app::*;
+use crate::audio::lock_for_control;
 use crate::audio::PlayState;
 use crate::midi_csv::{Entry, Kind};
 use crate::midi_map::*;
@@ -2495,7 +2496,7 @@ impl Hub {
     /// PLAY/PAUSE. A cue preview that is running becomes normal play.
     pub fn play_pause(&self, n: usize) {
         if !self.playback_enabled { return; }
-        let mut s = self.decks[n].lock();
+        let mut s = lock_for_control(&self.decks[n]);
         if s.audio.is_none() {
             return;
         }
@@ -2511,7 +2512,7 @@ impl Hub {
     /// Halt at the current position and retire any MIDI preview that would seek
     /// back to its cue on release. Keep the cue and loop points intact.
     fn stop_deck(&self, n: usize) {
-        let mut s = self.decks[n].lock();
+        let mut s = lock_for_control(&self.decks[n]);
         s.playing = false;
         s.search = 0.0;
         s.dk.jog = crate::deck::Jog::None;
@@ -2529,7 +2530,7 @@ impl Hub {
     /// sets the cue point there (the interface does that, with quantize).
     pub fn cue(&self, n: usize, down: bool) -> bool {
         let cue = self.snap.lock().decks[n].cue_point;
-        let mut s = self.decks[n].lock();
+        let mut s = lock_for_control(&self.decks[n]);
         let mut preview = self.cue_preview[n].lock();
         if !down {
             if let Some(frame) = preview.take().filter(|p| p.belongs_to(&s)).and_then(|p| p.return_frame) {
@@ -2568,7 +2569,7 @@ impl Hub {
     fn hot_cue_mode(&self, n: usize, slot: usize, down: bool, force_gate: bool) -> bool {
         let deck_snapshot = self.snap.lock().decks[n];
         let hot = deck_snapshot.hot.get(slot).copied().flatten();
-        let mut s = self.decks[n].lock();
+        let mut s = lock_for_control(&self.decks[n]);
         let mut preview = self.hot_preview[n].lock();
         if !down {
             self.pads_down[n].store(0, Relaxed);
@@ -2657,7 +2658,7 @@ impl Hub {
             Act::BeatJumpFixed(beats) if beats.fract() == 0.0 => (beats.signum(), Some(beats.abs())),
             _ => return false,
         };
-        let mut s = self.decks[n].lock();
+        let mut s = lock_for_control(&self.decks[n]);
         if !s.playing || s.loop_range.is_some() || s.dk.arm_loop.is_some() || s.dk.warp.is_some() {
             return false;
         }
@@ -2689,10 +2690,10 @@ impl Hub {
             return false;
         }
         match p {
-            Param::ChFader => self.decks[n].lock().ch_fader = crate::mixer::channel_fader_gain(pos, snap.curve),
+            Param::ChFader => lock_for_control(&self.decks[n]).ch_fader = crate::mixer::channel_fader_gain(pos, snap.curve),
             Param::Trim => {
                 let gain = crate::mixer::trim_gain(pos);
-                let mut s = self.decks[n].lock();
+                let mut s = lock_for_control(&self.decks[n]);
                 s.trim = gain * s.trim_headroom;
             }
             Param::Eq(b) => {
@@ -2703,7 +2704,7 @@ impl Hub {
                 if !self.pickup.lock()[n][b].feed(pos, sw) {
                     return false;
                 }
-                let mut s = self.decks[n].lock();
+                let mut s = lock_for_control(&self.decks[n]);
                 if d.stem_iso_on {
                     let g = crate::audio::stem_iso_gain(pos);
                     match b {
@@ -2722,7 +2723,7 @@ impl Hub {
                 let g = crate::audio::performance_crossfader_gains(pos, snap.hardware_crossfader);
                 let routed = crate::audio::routed_crossfader_gains(pos, snap.hardware_crossfader, snap.performance_crossfader_curve);
                 for i in 0..(snap.count as usize).min(4) {
-                    let mut s = self.decks[i].lock();
+                    let mut s = lock_for_control(&self.decks[i]);
                     if s.dk.route != 255 { s.dk.xf = [routed.0, routed.1]; }
                     s.fader = match snap.decks[i].assign {
                         1 => g.0,
@@ -2731,7 +2732,7 @@ impl Hub {
                     };
                 }
             }
-            Param::Tempo => self.decks[n].lock().tempo = 1.0 + pos as f64,
+            Param::Tempo => lock_for_control(&self.decks[n]).tempo = 1.0 + pos as f64,
         }
         true
     }
@@ -2760,7 +2761,7 @@ impl Hub {
     pub(crate) fn set_master_volume(&self, volume: f32) {
         let _guard = self.overlay.lock();
         for deck in &self.decks {
-            deck.lock().volume = volume;
+            lock_for_control(deck).volume = volume;
         }
     }
 
@@ -2768,7 +2769,7 @@ impl Hub {
     /// set (a fraction), when the slider has the deck.
     pub fn tempo_slider(&self, n: usize, raw: i32) -> Option<f64> {
         let d = self.snap.lock().decks[n];
-        let deck_pct = (self.decks[n].lock().tempo - 1.0) * 100.0;
+        let deck_pct = (lock_for_control(&self.decks[n]).tempo - 1.0) * 100.0;
         self.takeover.lock()[n].position(raw, deck_pct, d.loaded, d.follower, d.range * 100.0).map(|p| p / 100.0)
     }
 
@@ -2793,7 +2794,7 @@ impl Hub {
             // Establish the new pickup target under the same lock used to dispatch
             // a fader packet. A later packet that picks up keeps priority until
             // the UI receives its event.
-            self.decks[n].lock().tempo = 1.0 + target.tempo;
+            lock_for_control(&self.decks[n]).tempo = 1.0 + target.tempo;
         }
         self.takeover.lock()[n].rearm(target.tempo * 100.0, target.loaded, target.follower, target.range * 100.0);
     }
@@ -2811,7 +2812,7 @@ impl Hub {
         match out {
             JogOut::Nothing => {}
             JogOut::Bend(b) => {
-                let mut deck = self.decks[n].lock();
+                let mut deck = lock_for_control(&self.decks[n]);
                 deck.midi_jog_bend = b;
                 deck.bend = deck.ui_bend + b;
             }
@@ -2933,7 +2934,7 @@ impl Hub {
             }
             Act::JogTouch => {
                 let Val::On(on, _) = val else { return true };
-                let playing = self.decks[n].lock().playing;
+                let playing = lock_for_control(&self.decks[n]).playing;
                 let snap = *self.snap.lock();
                 let out = {
                     let mut j = dev.jog.lock();
@@ -2949,7 +2950,7 @@ impl Hub {
                     if !self.playback_enabled { return true; }
                     let (out, distance_ms) = dev.jog.lock()[n].report_speed(speed, t_ms, scratch_row, Instant::now());
                     if !scratch_row && distance_ms != 0.0 {
-                        let mut deck = self.decks[n].lock();
+                        let mut deck = lock_for_control(&self.decks[n]);
                         if !deck.playing {
                             // Rim movement can position a stopped deck, but must not
                             // take a scratch already owned by a pointer or platter.
@@ -2976,7 +2977,7 @@ impl Hub {
                     };
                     if !touched {
                         let paused = {
-                            let mut deck = self.decks[n].lock();
+                            let mut deck = lock_for_control(&self.decks[n]);
                             if deck.playing {
                                 false
                             } else {
@@ -3016,7 +3017,7 @@ impl Hub {
                     if jog.touched() { return true; }
                     jog.k_at(rpm) * f64::from(delta)
                 };
-                let mut s = self.decks[n].lock();
+                let mut s = lock_for_control(&self.decks[n]);
                 if s.dk.jog == crate::deck::Jog::None && s.search == 0.0 {
                     if let Some(a) = &s.audio {
                         let position = (s.pos + distance_ms * f64::from(a.sr) / 1000.0).clamp(0.0, a.frames() as f64);
@@ -3030,7 +3031,7 @@ impl Hub {
                 if !self.playback_enabled { return true; }
                 let k = dev.jog.lock()[n].jog.k();
                 let Some(secs) = dev.scan.lock()[n].value(delta, t_ms, k) else { return true };
-                let mut s = self.decks[n].lock();
+                let mut s = lock_for_control(&self.decks[n]);
                 if let Some(a) = s.audio.clone() {
                     s.pos = (s.pos + secs * a.sr as f64).clamp(0.0, a.frames() as f64);
                 }
@@ -3064,6 +3065,10 @@ impl Hub {
     /// since the last locked read; the caller then takes the lock.
     fn published_feedback(&self, n: usize, snap: &Snapshot) -> Option<(feedback::Deck, TransportView)> {
         let sample = crate::audio::DECK_FEEDBACK.get(n)?.read(Duration::from_millis(100))?;
+        self.feedback_from_sample(n, snap, &sample)
+    }
+
+    fn feedback_from_sample(&self, n: usize, snap: &Snapshot, sample: &crate::audio::FeedbackSample) -> Option<(feedback::Deck, TransportView)> {
         if sample.audio == 0 {
             let view = TransportView { audio: None, seconds: 0.0, at_end: false, playing: sample.playing };
             return Some((feedback::Deck::default(), view));
@@ -3077,7 +3082,7 @@ impl Hub {
             at_end: sample.seconds * sr >= frames.saturating_sub(1) as f64,
             playing: sample.playing,
         };
-        Some((feedback::Deck::from_sample(&sample, weak, snap.decks[n], snap.rpm45), view))
+        Some((feedback::Deck::from_sample(sample, weak, snap.decks[n], snap.rpm45), view))
     }
 
     /// `copy_engine_feedback` under the deck lock, remembering the deck's audio for
@@ -3177,7 +3182,7 @@ impl Hub {
 /// to follow the spin down with.
 fn jog_scratch(hub: &Hub, n: usize, out: JogOut, input: JogInput) {
     use crate::deck::Jog;
-    let mut s = hub.decks[n].lock();
+    let mut s = lock_for_control(&hub.decks[n]);
     // Pointer takeovers, late worker deadlines and MIDI input share this state lock.
     if s.dk.jog != Jog::None && s.dk.jog_left.is_none() {
         return;
@@ -5166,6 +5171,26 @@ fn leds(app: &mut App, hub: &Arc<Hub>) {
     }
     let mut ds: [Option<D>; 4] = std::array::from_fn(|_| None);
     Hub::send_engine_outputs(&devs, &snap, |n| {
+        // Ordinary playback can draw all lamps from one callback sample. Only
+        // trust the current track. A stopped deck or a pad that needs exact
+        // loop boundaries still gets a nonblocking live read below (#60).
+        let recent = crate::audio::DECK_FEEDBACK[n].read(Duration::from_millis(100))
+            .filter(|s| s.playing && !s.pad_detail && app.deck_of(n as u8).audio.as_ref()
+                .is_some_and(|a| Arc::as_ptr(a) as usize == s.audio));
+        if let Some(sample) = recent {
+            if let Some(copied) = hub.feedback_from_sample(n, &snap, &sample) {
+                ds[n] = Some(D {
+                    loaded: true,
+                    looping: sample.looping,
+                    slip: sample.slip_enabled,
+                    searching: sample.searching,
+                    reverse: sample.reverse,
+                    stem_on: sample.stem_on,
+                    rx3: Default::default(),
+                });
+                return Some(hub.engine_feedback(n, copied, &snap));
+            }
+        }
         // Copy under the deck lock and work out the lamps after releasing it (#60).
         let copied = {
             let state = hub.decks[n].try_lock()?;

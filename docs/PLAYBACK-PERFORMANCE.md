@@ -238,6 +238,15 @@ batch so it keeps its place between sweeps.
 
 Master volume and mute now update all four decks on each edit, including
 parked decks, so routine redraws skip a separate pass over the deck locks.
+During ordinary playback, controller lamps can use the audio callback's last
+sample for the same track, including the slip switch, search direction and
+stem mutes. Stopped decks, loop pad details and stale samples use a
+nonblocking read. An unavailable deck keeps its previous lights.
+
+In debug builds, the player and MIDI control paths log deck locks held longer
+than 100 microseconds. Timing starts after acquisition. The lock is released
+before logging, and repeated warnings are limited to counts 1, 2, 4, 8 and so
+on. These messages are separate from audio callback timeout counters.
 
 Recordbox discards deferred gestures that are at least 500 ms old for search,
 pitch bend, reverse buttons, tempo taps, Pad FX beat changes, slicer adjustments
