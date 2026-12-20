@@ -168,13 +168,30 @@ jobs:
           sparse-checkout: |
             /.testdata/RBv7/demo/rekordbox/
             /.testdata/RBv7/demo/export/PIONEER/
+      - name: Fetch the two public rekordcrate timing pairs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Holzhaus/rekordcrate
+          ref: 68cd702e9c78bde4b9eab477e0a7547a0cb69768
+          path: fixtures/rekordcrate
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P016/0000875E/ANLZ0000.DAT
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P016/0000875E/ANLZ0000.EXT
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P053/0001D21F/ANLZ0000.DAT
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P053/0001D21F/ANLZ0000.EXT
       - name: Verify desktop write-back and USB compatibility on disposable v6 and v7 exports
         env:
           RECORDBOX_TEST_PYREKORDBOX: ${{ github.workspace }}/fixtures/pyrekordbox
           RECORDBOX_TEST_RBOX: ${{ github.workspace }}/fixtures/rbox
+          RECORDBOX_TEST_ORACLES: ${{ github.workspace }}/fixtures/rekordcrate
+        shell: bash
         run: |
           cargo test --manifest-path app/Cargo.toml --locked rbimport::writeback:: -- --ignored --test-threads=1
-          cargo test --manifest-path app/Cargo.toml --locked export::public_device_tests:: -- --ignored --test-threads=1
+          cargo test --manifest-path app/Cargo.toml --locked --bin recordbox export::public_device_tests:: \
+            -- --ignored --nocapture --test-threads=1 2>&1 | tee reports/public-device-tests.txt
+          grep -F 'Replayed 2 unique public pairs, 625 rows' reports/public-device-tests.txt
       - name: Formatting report (existing formatting debt is advisory)
         shell: bash
         run: |
