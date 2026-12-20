@@ -374,7 +374,11 @@ fn a_size_match_under_two_roots_never_selects_the_first_copy() -> Result<()> {
             assert!(r.ambiguous && r.found.is_none() && r.found_entry.is_none());
             assert!(r.search_text().contains("multiple matching paths"));
         }
-        assert!(to_csv(&audit.rows).ends_with(",yes\r\n"));
+        let csv = to_csv(&audit.rows);
+        let mut lines = csv.split_terminator("\r\n");
+        assert!(lines.next().unwrap().ends_with(",Multiple matching paths,Sampler match"));
+        // Both rows must report the ambiguity and leave the Sampler evidence blank.
+        assert_eq!(lines.filter(|line| line.ends_with(",yes,")).count(), 2);
         let json: serde_json::Value = serde_json::from_str(&to_json(&audit, &audit.rows)?)?;
         assert_eq!(json["rows"][0]["ambiguous"], true);
         assert!(json["rows"][0]["found"].is_null());
