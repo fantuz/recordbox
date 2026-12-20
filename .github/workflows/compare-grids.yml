@@ -8,6 +8,8 @@ on:
       - 'app/src/model.rs'
       - 'app/src/ui_player2/pulse*.rs'
       - 'app/Cargo.lock'
+      - 'packaging/phase_acceptance.py'
+      - 'packaging/test_phase_acceptance.py'
   workflow_dispatch:
     inputs:
       full:
@@ -19,6 +21,59 @@ permissions:
   contents: read
 
 jobs:
+  full-model-phase:
+    name: Compare Auto and Dynamic on independent phase changes and radio
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Retrieve the pre-repair detector at the same dependency versions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a122e54148cb90cb1fcd19df42acc3e12d4bd622
+          path: baseline
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            app/src/analysis
+            app/src/analysis.rs
+            app/src/model.rs
+            app/Cargo.lock
+      - name: Retrieve the reconstruction project's public CPU model adapter
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fantuz/rekordbox-beatgrid-reconstruction
+          ref: 6d179fcfdd0f3fd9fe04f78cca8f2c28102d5bdb
+          path: harness
+          persist-credentials: false
+          sparse-checkout: |
+            tests/recordbox
+            models
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Measure both grids on the same PCM and score labelled audio
+        run: |
+          python -m pip install --only-binary=:all: numpy==1.26.0
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg
+          fi
+          python -m unittest discover -s packaging -p test_phase_acceptance.py
+          python packaging/phase_acceptance.py baseline harness phase-acceptance.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase-acceptance-${{ github.sha }}
+          path: phase-acceptance.json
+          if-no-files-found: error
+          retention-days: 14
   compare:
     uses: fantuz/rekordbox-beatgrid-reconstruction/.github/workflows/grid-regression.yml@8ec0a146b9d6533aa6fc6d765eb4e335d9b4cb4b
     with:
