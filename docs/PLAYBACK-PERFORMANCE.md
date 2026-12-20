@@ -42,19 +42,6 @@ In a Linux dev build, a replay of four 1,440-pixel deck waveforms measured the C
 A two-deck callback replay also compared an FX rack switched off after use with an unopened rack. At 48 kHz the processed audio was bit-identical and the bypassed rack skipped the FX processor across all 728 warm-up and timed callbacks at 128 and 512 frames. Physical MIDI and audio-interface latency depend on the controller, driver and buffer size.
 
 
-## MIDI after a window stall
-
-Recordbox discards deferred gestures that are at least 500 ms old for search,
-pitch bend, reverse buttons, tempo taps, Pad FX beat changes, slicer adjustments
-and Release FX presses and turns. Button releases still reach the original
-control. Persistent direction switches, faders and controls already handled by
-the engine retain their usual behavior.
-
-An FX unit shared across decks can wait for the window while a mapped Fast
-Beat Jump goes straight to the playing deck. A pending loop or jump-page
-change on that deck still takes precedence. Other controls can still depend
-on a UI update.
-
 ## Auditioning Rekordbox MP3 timing
 
 A cue stores a time into a track. MP3 encoders can put a short lead-in before
@@ -150,6 +137,19 @@ In **Export → 2 Players** and **Dual Player**, use **STEMS · SEPARATE** on on
 recordbox runs one full deck separation at a time. The deck reports when it is reading audio, checking the device, waiting for another GPU job, loading the model or saving. The first segment can take some time on older hardware. The percentage begins when the model reports measured progress. A queued track can play its original audio. Canceling that request leaves the running track alone. If both decks request the same track and model, they share one job.
 
 Switching layouts, entering Edit or Full Browser, and detaching or closing the library window let an existing job continue while its track stays on a deck. Ejecting or replacing the last copy requests cancellation. Completed parts load from cache on later deck loads and application launches, subject to the storage limits in Preferences. The Linux Vulkan build requires a manual request to start a new separation. [STEMS storage and backups](LIBRARY-SYNC.md#how-much-separation-is-saved)
+
+## MIDI after a window stall
+
+Recordbox discards deferred gestures that are at least 500 ms old for search,
+pitch bend, reverse buttons, tempo taps, Pad FX beat changes, slicer adjustments
+and Release FX presses and turns. Button releases still reach the original
+control. Persistent direction switches, faders and controls already handled by
+the engine retain their usual behavior.
+
+An FX unit shared across decks can wait for the window while a mapped Fast
+Beat Jump goes straight to the playing deck. A pending loop or jump-page
+change on that deck still takes precedence. Other controls can still depend
+on a UI update.
 
 ## Hardware setup
 

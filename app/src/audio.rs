@@ -2503,8 +2503,8 @@ pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
 /// explicit fresh-rack rebuild acknowledges that exact fault generation.
 pub(crate) static FX_BYPASSED: crate::fx_health::FxPanicLatch = crate::fx_health::FxPanicLatch::new();
 
-// Decks, FX, Groove Circuit, sampler and EDIT share at most half of this
-// output period for retries. Each successful immediate lock is free.
+// Retain short retries on brief UI holds. Multiple contended deck/rack/sampler locks
+// share at most half of this output period; each successful immediate lock is free.
 fn audio_wait_budget(frames: usize, rate: u32) -> std::time::Duration {
     std::time::Duration::from_nanos((frames as u64).saturating_mul(500_000_000) / u64::from(rate.max(1)))
 }
@@ -3015,6 +3015,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     if let Some((effect, route)) = master_delay.zip(delay_route) {
         effect.apply(route, rate, out);
     }
+    // EDIT can spend only what the earlier sources left in the shared budget.
     crate::edit_audio::mix(out, channels, rate, &mut wait);
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
     let master_faults = master_fx_faults + crate::fx_health::sanitize(out);
