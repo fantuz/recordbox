@@ -513,6 +513,26 @@ mod tests {
     }
 
     #[test]
+    fn invalid_sync_time_holds_even_with_a_valid_received_counter() -> Result<()> {
+        let c = library();
+        c.execute_batch(
+            "INSERT INTO agentRegistry VALUES ('lastUpdateCount',100,NULL), ('lastSyncTime',NULL,'broken');"
+        )?;
+        for date in ["broken", "2026-02-29", "2026-01-01 99:00:00", ""] {
+            c.execute("UPDATE agentRegistry SET date_1=? WHERE registry_id='lastSyncTime'", [date])?;
+            let p = Preflight::read(&c, &[]);
+            assert_eq!(p.hold.as_deref(), Some(text::SYNC_UNREADABLE));
+            assert!(snapshot_pending(&c, &Evidence::read(&c)).is_err());
+        }
+        for date in ["2026-12-13", "2026-12-13 09:00:00", "2026-12-13T09:00:00Z", "2026-12-13 09:00:00.124 +01:00"] {
+            c.execute("UPDATE agentRegistry SET date_1=? WHERE registry_id='lastSyncTime'", [date])?;
+            assert_eq!(snapshot_pending(&c, &Evidence::read(&c))?, Some(0));
+            assert!(Preflight::read(&c, &[]).hold.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sync_progress_must_still_match_the_confirmed_review() -> Result<()> {
         let c = library();
         c.execute_batch("INSERT INTO agentRegistry VALUES ('lastUpdateCount',100,NULL);")?;

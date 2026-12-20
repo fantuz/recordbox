@@ -81,6 +81,17 @@ impl Evidence {
         };
         let received = counter("lastUpdateCount");
         let local = counter("localUpdateCount");
+        let last_sync = last_sync.filter(|raw| {
+            let stamp = raw.trim();
+            // Historical profiles also contain dates and local timestamps.
+            // Accept them as observations without inventing a timezone.
+            let known = chrono::DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.f %:z").is_ok()
+                || chrono::DateTime::parse_from_rfc3339(stamp).is_ok()
+                || chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.f").is_ok()
+                || chrono::NaiveDate::parse_from_str(stamp, "%Y-%m-%d").is_ok();
+            invalid_progress |= !known;
+            known
+        });
         let devices = (|| -> rusqlite::Result<Vec<String>> {
             let st = c.prepare("SELECT * FROM djmdDevice LIMIT 0")?;
             let name = if st.column_index("Name").is_ok() {
