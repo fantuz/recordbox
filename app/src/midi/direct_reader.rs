@@ -92,8 +92,10 @@ impl Hub {
     pub(crate) fn shutdown_direct(&self, timeout: std::time::Duration) -> bool {
         #[cfg(feature = "rmx-hid")]
         {
-            self.rmx.set(false);
+            // The reader can drop its connection and clear the hook as soon as
+            // set(false) publishes the new revision. Keep our own reference first.
             let hook = self.rmx.output_shutdown.lock().clone();
+            self.rmx.set(false);
             if let Some(hook) = hook {
                 return hook.shutdown(timeout);
             }
@@ -272,10 +274,27 @@ mod tests {
         assert!(hub.rmx.set(true));
         let late = Arc::new(Hook(Mutex::new(None), false));
         *hub.rmx.output_shutdown.lock() = Some(late.clone());
-        assert!(
-            !hub.shutdown_direct(Duration::from_millis(100)),
-            "the lamps did not answer in time"
-        );
+        std::thread::scope(|scope| {
+            // Stop set(false) between publishing the revision and waking the worker.
+            // A reader returning from a read can already observe that revision.
+            let worker = hub.rmx.worker.lock();
+            let quit = scope.spawn(|| hub.shutdown_direct(Duration::from_millis(100)));
+            let start = std::time::Instant::now();
+            while hub.rmx.enabled() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "reader still enabled"
+                );
+                std::thread::yield_now();
+            }
+            // Simulate Connection::drop clearing its hook before set(false) returns.
+            *hub.rmx
+                .output_shutdown
+                .try_lock_for(Duration::from_secs(5))
+                .expect("shutdown must release the hook lock before stopping the reader") = None;
+            drop(worker);
+            assert!(!quit.join().unwrap(), "the lamps did not answer in time");
+        });
         assert!(!hub.rmx.enabled(), "the reader is told to stop");
         assert_eq!(*late.0.lock(), Some(Duration::from_millis(100)));
         let prompt = Arc::new(Hook(Mutex::new(None), true));
