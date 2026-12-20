@@ -34,11 +34,12 @@ is dropped instead, so no old audio comes back. Choosing another effect while on
 sounds fades the old one out over 50 ms before the new one starts. VINYL BRAKE keeps its
 braked sound while OFF fades it out. ENIGMA JET's resonant taps bend softly above -2 dBFS,
 so its resonance at a high FEEDBACK no longer builds past full scale on its own; loud input
-can still take the output past full scale. The master, headphone and recorder limiters
-protect those outputs. With ECHO and PING PONG, a held tone can line up with its repeats.
-In either parity mode the repeats ease into the last fifth of the available headroom
-before the next effect. The dry signal and feedback loop stay unchanged, so LEVEL still
-controls the mix independently of decay (#180). Separate render checks guard the tails,
+can still take the output past full scale. A held tone in step with an ECHO or PING PONG
+delay at a high FEEDBACK can also build past full scale at the effect's output, since the
+decay no longer follows LEVEL (#180): at FEEDBACK 0.8 and LEVEL 0.85, a -12 dBFS tone
+repeating in phase every beat peaks at +3.4 dBFS after 8 s. That build-up is kept, as
+decided for #258; the master, headphone and recorder limiters catch it and the limited
+output stays at full scale (0.0 dBFS, no sample over). A render check holds both figures. These hold with rekordbox parity on or off. Separate render checks guard the tails,
 the transitions at HELIX LEVEL and OFF, at the end of a bypass, at OFF and when another
 effect is chosen. See the [quality measurements](FX-QUALITY-BASELINE.md).
 

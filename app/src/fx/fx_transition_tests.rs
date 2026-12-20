@@ -692,35 +692,6 @@ fn fx_plus_echoes_ring_out_quietly() {
 }
 
 #[test]
-fn live_echo_build_up_is_bounded_before_the_next_effect() {
-    // With the LEVEL-independent feedback from #180, the eight-second tone
-    // previously reached +3.43 dBFS. Keep the delay state and limit the return.
-    let mut worse = Vec::new();
-    for kind in [Kind::Echo, Kind::PingPong] {
-        for parity in [false, true] {
-            let _fp = ab_shipped_fp();
-            let mut unit = unit_for(kind, parity, true);
-            slot_of(&mut unit).level = 0.85;
-            unit.one.knob[0] = 0.8;
-            let mut rack = rack_for(unit);
-            let carrier = stereo((0..frames(8000.0)).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()));
-            let mut out = Vec::new();
-            run(&mut rack, &carrier, &mut out);
-            assert!(out.iter().all(|v| v.is_finite()));
-            let peak = db(f64::from(out.iter().fold(0.0f32, |m, v| m.max(v.abs()))));
-            let overs = out.iter().filter(|v| v.abs() > 1.0).count();
-            println!("{kind:?} parity {parity}: peak {peak:+.2} dBFS, {overs} samples over");
-            if peak > ACCEPTED_ECHO_PEAK_DBFS || overs != 0 {
-                worse.push(format!("{kind:?} (parity {parity}) peaks at {peak:+.2} dBFS, accepted {ACCEPTED_ECHO_PEAK_DBFS:+.2}"));
-            }
-        }
-    }
-    assert!(worse.is_empty(), "{}", worse.join("\n"));
-}
-
-const ACCEPTED_ECHO_PEAK_DBFS: f64 = 0.0;
-
-#[test]
 fn echo_release_at_each_device_rate_is_finite_and_allocation_free() {
     use Kind::*;
     let _fp = ab_shipped_fp();
@@ -791,25 +762,45 @@ fn echo_release_at_each_device_rate_is_finite_and_allocation_free() {
 }
 
 #[test]
-fn the_live_echo_ceiling_only_spends_the_remaining_headroom() {
-    for sign in [-1.0, 1.0] {
-        for value in [0.0, 0.25, 0.8, 0.9, 0.99, 0.99999, 1.0, 1.2] {
-            let dry = sign * value;
-            assert_eq!(limit_echo_return(dry, dry), dry);
-            assert_eq!(limit_echo_return(dry, dry * 0.9), dry * 0.9);
-            assert_eq!(limit_echo_return(dry, -sign * 0.6), -sign * 0.6);
-            if value < 1.0 {
-                let quiet = dry + sign * (1.0 - value) * 0.5;
-                assert_eq!(limit_echo_return(dry, quiet), quiet);
+fn echo_build_up_over_full_scale_stays_where_it_was_accepted() {
+    // A held tone in step with the delay builds towards input / (1 - feedback). Since #180
+    // kept the decay at any LEVEL, ECHO and PING PONG at FEEDBACK 0.8 and LEVEL 0.85 pass full
+    // scale at the effect's output, for the master, headphone and recorder limiters to catch
+    // (the user's decision in the third review of #258: keep the build-up). This keeps it from
+    // getting worse, and checks the limited output stays within full scale.
+    let mut worse = Vec::new();
+    for kind in [Kind::Echo, Kind::PingPong] {
+        for parity in [false, true] {
+            let _fp = ab_shipped_fp();
+            let mut unit = unit_for(kind, parity, true);
+            slot_of(&mut unit).level = 0.85;
+            unit.one.knob[0] = 0.8;
+            let mut rack = rack_for(unit);
+            let carrier = stereo((0..frames(8000.0)).map(|i| CARRIER.1 * (TAU * CARRIER.0 * i as f64 / f64::from(RATE)).sin()));
+            let mut out = Vec::new();
+            run(&mut rack, &carrier, &mut out);
+            assert!(out.iter().all(|v| v.is_finite()));
+            let peak = db(f64::from(out.iter().fold(0.0f32, |m, v| m.max(v.abs()))));
+            let overs = out.iter().filter(|v| v.abs() > 1.0).count();
+            // What the master (and the headphone and recorder) limiter makes of it.
+            let mut limited = out.clone();
+            let mut limiter = crate::mixer::Limiter::new();
+            for block in limited.chunks_mut(BLOCK * 2) {
+                limiter.process(block, 2, RATE, true);
             }
-            let mut previous = value;
-            for i in 0..=256 {
-                let mixed = dry + sign * (i as f32 / 64.0);
-                let y = sign * limit_echo_return(dry, mixed);
-                assert!(y >= previous && y <= value.max(1.0), "{dry}, {mixed}, {y}");
-                previous = y;
+            let limited_peak = db(f64::from(limited.iter().fold(0.0f32, |m, v| m.max(v.abs()))));
+            let limited_overs = limited.iter().filter(|v| v.abs() > 1.0).count();
+            println!("{kind:?} parity {parity}: peak {peak:+.2} dBFS, {overs} samples over; limited {limited_peak:+.2} dBFS, {limited_overs} over");
+            if peak > ACCEPTED_ECHO_PEAK_DBFS {
+                worse.push(format!("{kind:?} (parity {parity}) peaks at {peak:+.2} dBFS, accepted {ACCEPTED_ECHO_PEAK_DBFS:+.2}"));
             }
-            assert!(limit_echo_return(dry, -sign * 2.0).abs() <= 1.0);
+            if limited_overs != 0 {
+                worse.push(format!("{kind:?} (parity {parity}): the output limiter let {limited_overs} samples over full scale ({limited_peak:+.2} dBFS)"));
+            }
         }
     }
+    assert!(worse.is_empty(), "{}", worse.join("\n"));
 }
+
+/// The accepted build-up (see above): ECHO measured +3.43 dBFS here, plus 0.2 dB.
+const ACCEPTED_ECHO_PEAK_DBFS: f64 = 3.65;

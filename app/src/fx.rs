@@ -1176,28 +1176,6 @@ pub(crate) fn live_strength(value: f32) -> f32 {
     value * value
 }
 
-/// Live ECHO and PING PONG add their repeats to the playing deck. Bend only
-/// the part of a repeat that uses the last fifth of the available headroom.
-/// Keep the dry sample exact, including full-scale peaks. A repeat of the
-/// opposite polarity may cancel it freely before using the other side.
-#[inline]
-fn limit_echo_return(dry: f32, mixed: f32) -> f32 {
-    if mixed.abs() <= 0.8 {
-        return mixed;
-    }
-    let anchor = if mixed.is_sign_negative() { dry.min(0.0) } else { dry.max(0.0) };
-    let room = 1.0 - anchor.abs();
-    if room <= 0.0 {
-        // The source already reaches full scale. Allow cancellation, never
-        // add to that peak or turn down the source on its own.
-        return if mixed.abs() > anchor.abs() { anchor } else { mixed };
-    }
-    if mixed.abs() <= anchor.abs() + 0.8 * room {
-        return mixed;
-    }
-    anchor + room * crate::fx_core::soft_ceiling((mixed - anchor) / room)
-}
-
 /// Preserve the original track when the live effect adds a time-domain layer.
 /// Intentional replacement, cuts, modulation and transition variants keep
 /// their existing laws; an explicitly held echo freeze may still take over.
@@ -3799,20 +3777,10 @@ impl Slot {
                     mixed(y[0], y[1])
                 }
             };
-            let blend = |original: f32, processed: f32| {
-                let mixed = match amount {
-                    0.0 => original,
-                    1.0 => processed,
-                    a => original + (processed - original) * a,
-                };
-                if live && matches!(kind, Echo | PingPong) && amount > 0.0 {
-                    // FREEZE may replace part of the dry signal. Use the dry
-                    // contribution after that blend, outside the feedback loop.
-                    let direct = original * (1.0 + (dry - 1.0) * g * amount);
-                    limit_echo_return(direct, mixed)
-                } else {
-                    mixed
-                }
+            let blend = |original: f32, processed: f32| match amount {
+                0.0 => original,
+                1.0 => processed,
+                a => original + (processed - original) * a,
             };
             buf[n * 2] = blend(xl, ol + tl);
             buf[n * 2 + 1] = blend(xr, or + tr);
