@@ -237,10 +237,15 @@ class PinTests(unittest.TestCase):
 
     def test_release_without_its_helper_zips_is_never_pinned(self):
         helper = [a for a in self.release["assets"] if a["name"].startswith("rekordbox-db-helper-")]
-        self.assertEqual(len(helper), 4)
-        with patch.dict(self.release, {"assets": [a for a in self.release["assets"] if a not in helper]}):
-            with self.assertRaisesRegex(pin.PinError, "missing"):
-                pin.reconcile("prepare", "main")
+        self.assertEqual({a["name"] for a in helper}, {
+            f"rekordbox-db-helper-{self.tag[1:]}-{target}.zip"
+            for target in ("macos-arm64", "macos-x86_64", "linux-x86_64", "windows-x86_64", "windows-arm64")
+        })
+        for missing in helper:
+            with self.subTest(missing=missing["name"]), patch.dict(
+                    self.release, {"assets": [a for a in self.release["assets"] if a is not missing]}):
+                with self.assertRaisesRegex(pin.PinError, "missing"):
+                    pin.reconcile("prepare", "main")
 
     def test_release_without_its_installers_is_never_pinned(self):
         setups = [a for a in self.release["assets"] if a["name"].endswith((".dmg", "-setup.exe"))]
