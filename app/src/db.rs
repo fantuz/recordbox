@@ -900,7 +900,7 @@ impl Db {
     pub fn restore_trash(&self, trash_id: i64) -> Result<Option<i64>> {
         atomic_edit(&self.conn, || -> Result<Option<i64>> {
             let json: String = self.conn.query_row("SELECT json FROM trash WHERE id=?1", [trash_id], |r| r.get(0))?;
-            let e: TrashEntry = serde_json::from_str(&json)?;
+            let mut e: TrashEntry = serde_json::from_str(&json)?;
             if self.track_by_path_checked(&e.track.path)?.is_some() {
                 return Ok(None);
             }
@@ -931,13 +931,29 @@ impl Db {
             for tag in &e.tags {
                 self.conn.execute("INSERT OR IGNORE INTO track_tags(track_id,tag_id) SELECT ?1, id FROM mytags WHERE id=?2", params![id, tag])?;
             }
-            for (pl, seq) in &e.playlists {
-                let exists: bool = self.conn.query_row("SELECT COUNT(*) FROM playlists WHERE id=?1", [pl], |r| r.get::<_, i64>(0))? > 0;
-                if exists {
-                    let mut list = self.playlist_tracks(*pl)?;
-                    list.insert((*seq as usize).min(list.len()), id);
-                    self.set_playlist_tracks(*pl, &list)?;
+            // Older trash entries can list repeats out of order. Positions are
+            // offsets in the *restored* list. Merge once per playlist, even
+            // when the same track occurs hundreds of times.
+            e.playlists.sort_unstable_by_key(|&(pl, seq)| (pl, seq as usize));
+            for group in e.playlists.chunk_by(|a, b| a.0 == b.0) {
+                let pl = group[0].0;
+                let exists: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1)", [pl], |r| r.get(0),
+                )?;
+                if !exists {
+                    continue;
                 }
+                let mut remaining = self.playlist_tracks(pl)?.into_iter();
+                let mut list = Vec::new();
+                list.try_reserve_exact(remaining.len() + group.len())?;
+                for &(_, seq) in group {
+                    // A shorter playlist may have no tracks left at this offset.
+                    let gap = (seq as usize).saturating_sub(list.len());
+                    list.extend(remaining.by_ref().take(gap));
+                    list.push(id);
+                }
+                list.extend(remaining);
+                self.set_playlist_tracks(pl, &list)?;
             }
             // Re-enable desktop sync for the restored path in the same
             // savepoint: a failed or invalid settings write must not report
@@ -1735,6 +1751,52 @@ mod schema_tests {
         let trash = db.trash_list()?[0].0;
         assert_eq!(db.restore_trash(trash)?, Some(repeated));
         assert_eq!(db.playlist_tracks(playlist)?, vec![first, repeated, middle, repeated, last]);
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_repeats_writes_each_playlist_once_and_rolls_back_a_late_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let db = Db::open(&path)?;
+        let add = |path: &str| db.insert_track(&Track { path: path.into(), ..Default::default() });
+        let a = add("/first.wav")?;
+        let b = add("/second.wav")?;
+        let r = add("/repeat.wav")?;
+        let first = db.create_playlist_with_tracks(0, "First", &[r, a, r, r, b, r])?;
+        let second = db.create_playlist_with_tracks(0, "Second", &[b, r, a, r])?;
+        db.trash_track(r)?;
+        let trash = db.trash_list()?[0].0;
+        // The end positions now extend beyond the shortened playlist.
+        db.set_playlist_tracks(first, &[a])?;
+        db.conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER reject_last BEFORE INSERT ON playlist_tracks
+             WHEN NEW.playlist_id={second} AND NEW.seq=3
+             BEGIN SELECT RAISE(ABORT, 'last entry refused'); END;"
+        ))?;
+        assert!(db.restore_trash(trash).is_err());
+        assert!(db.conn.is_autocommit());
+        drop(db);
+
+        let db = Db::open(&path)?;
+        assert_eq!(db.trash_list()?[0].0, trash);
+        assert_eq!(db.playlist_tracks(first)?, [a]);
+        assert_eq!(db.playlist_tracks(second)?, [b, a]);
+        assert!(db.track(r).is_none());
+        db.conn.execute_batch(
+            "CREATE TEMP TABLE restored_rows(playlist INTEGER);
+             CREATE TEMP TRIGGER count_restore AFTER INSERT ON playlist_tracks
+             BEGIN INSERT INTO restored_rows VALUES(NEW.playlist_id); END;"
+        )?;
+        assert_eq!(db.restore_trash(trash)?, Some(r));
+        assert_eq!(db.playlist_tracks(first)?, [r, a, r, r, r]);
+        assert_eq!(db.playlist_tracks(second)?, [b, r, a, r]);
+        for (pl, expected) in [(first, 5), (second, 4)] {
+            let writes: i64 = db.conn.query_row(
+                "SELECT count(*) FROM restored_rows WHERE playlist=?1", [pl], |row| row.get(0),
+            )?;
+            assert_eq!(writes, expected, "each final membership is inserted once");
+        }
         Ok(())
     }
 
