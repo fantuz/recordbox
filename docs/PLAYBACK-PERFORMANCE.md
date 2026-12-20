@@ -82,17 +82,23 @@ Circuit clips read through it too; stem parts keep 4-point cubic reads.
 | 997 Hz THD+N, 44.1 kHz file on 48 kHz | -89.6 dB | below -100 dB |
 
 Cost per stereo read on a shared 2-core VM (release; figures move by up to half with the
-machine's load): cubic 10–15 ns; band-limited 89–142 ns at up to one source frame per output
-frame, 94–118 ns at 1.06, 154–200 ns at 2.1, 330–430 ns at 5 (192 kHz files on 44.1 kHz),
-65–86 ns with the short kernel. A deck playing at the file's own rate and speed costs what
-the cubic did.
+machine's load): cubic 10–15 ns; band-limited 88–142 ns at up to one source frame per output
+frame, 94–118 ns at 1.06, 150–200 ns at 2.1, 314–430 ns at 5 (192 kHz files on 44.1 kHz),
+62–86 ns with the short kernel. A read that blends two kernels costs about 1.3 times a full
+one near unit rate (114–136 ns between the short and full kernels, 130–134 ns between two
+cutoff steps at 1.06) and 1.45 times at 2.3 (239–253 ns), because across the narrower kernel
+it interpolates both. A deck playing at the file's own rate and speed costs what the cubic
+did.
 
 | Worst case: four key-locked decks (two reads a frame while grains cross-fade) and four sampler pads | Cubic | Band-limited |
 |---|---|---|
-| 48 kHz, 44.1 kHz files | 0.6–0.8 % of a core | 5.3–5.7 % |
-| 44.1 kHz, 96 kHz files on the decks | 0.6–0.8 % | 7.7–10.7 % |
+| 48 kHz, 44.1 kHz files | 0.6–0.8 % of a core | 5.2–5.7 % |
+| 48 kHz, 48 kHz files, key up about 0.9 semitone (blending two cutoff steps) | 0.8 % | 6.7 % |
+| 44.1 kHz, 96 kHz files on the decks | 0.6–0.8 % | 7.5–10.7 % |
+| 44.1 kHz, 96 kHz files, key up (blending two cutoff steps at 2.3) | 0.7 % | 10.7 % |
 | 96 kHz, 44.1 kHz files | 1.2–1.7 % | 7.4–7.6 % |
-| 192 kHz, 44.1 kHz files | 2.4–3.3 % | 15–16 % |
+| 96 kHz, 44.1 kHz files at +2.4 to +8.9 % or the key up 0.4 to 1.5 semitones (short and full kernels blending) | 1.6 % | 11.2 % |
+| 192 kHz, 44.1 kHz files | 2.4–3.3 % | 14.7–16 % |
 
 Recordings are converted to 16 bits by rounding to nearest with TPDF dither of ±1 LSB
 (`recorder::Pcm16`): no offset (JUCE's conversion, which rekordbox uses, sat half an LSB
