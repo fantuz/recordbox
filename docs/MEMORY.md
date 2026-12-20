@@ -36,21 +36,36 @@ this table. Leave headroom for them and for other applications.
 
 ### Loads are admitted with their size
 
-Deck audio and STEMS are admitted against a loading budget before they are read: half of the
-memory the operating system reports as available (on Windows also half of the remaining
-commit; on Linux within cgroup limits) or a quarter of installed memory on macOS, minus loads
-still in flight. A deck decode may take what is left, up to its 1 GiB ceiling, and stops
-there. STEMS need their exact size, known from the cache header. A load that does not fit is
-refused with both sizes, for example *STEMS for this track need 612 MiB, and 410 MiB is
-available for loading now*, or *This track needs 1240 MiB of decoded audio, and 830 MiB is
-available for loading a deck now*. This replaces Linux overcommit, where a reservation could
-succeed and the process be stopped later.
+A deck's audio, STEMS from the cache and a separation are admitted before they allocate,
+against the memory the operating system reports as available now, less a safety margin of
+512 MiB for the system and other applications, less what loads in progress still need.
+"Available" is the figure the system's own monitor shows: `MemAvailable` on Linux (as `free`
+shows it, within cgroup limits), the smaller of Task Manager's Available and the remaining
+commit on Windows, and installed memory times the kernel's available level on macOS. (Batch
+analysis keeps its stricter half-of-available rule.)
+
+Each load promises an estimate: a deck its duration × rate × 2 channels × 4 bytes, plus 5 % and
+8 MiB for the decoder; STEMS their exact size from the cache header; a separation its result
+and planar input, ten f32 planes at 44.1 kHz. As a load writes its memory it counts in the
+system's figure instead, so its promise shrinks by what it has written and nothing counts
+twice. A deck decode may grow to the memory that was free for it when it was admitted, at
+most 1 GiB. On an 8 GB Mac with 4 GiB available, two 7-minute decks decoding at once promise
+about 315 MiB, which leaves room for 7-minute STEMS (565 MiB).
+
+A refusal names the sizes, for example *Not enough memory to load STEMS for this track: they
+need 808 MiB, 1024 MiB is available now and Recordbox keeps 512 MiB free for the system.* It
+stops there: saved STEMS that do not fit are not separated again instead, and a separation is
+admitted the same way. This replaces Linux overcommit, where a reservation could succeed and
+the process be stopped later.
 
 ### The callback faults on no page
 
-`audio::prefault_tests` (Linux) renders four playing decks for several seconds after the first
-callbacks and counts the output thread's page faults: a steady pass must have none, and a
-control deck whose audio was never written must fault, which shows the count works. The
+`audio::prefault_tests` (Linux) renders four playing decks for four passes of about 2.7 s
+after the first callbacks and counts the output thread's page faults. Each pass reads about
+230 new pages per deck, so a path that needed new pages would fault hundreds of times in
+every pass; at most one pass may show a few (no more than 8), which the kernel can cause on
+resident pages (NUMA balancing, huge-page collapsing). A control deck whose pages were
+discarded must fault, which shows the count works. The
 allocation tests in `audio::realtime_tests` still require zero heap calls on the same path.
 
 Not done yet: pinning loaded audio in RAM (`mlock`, or a raised working-set minimum on

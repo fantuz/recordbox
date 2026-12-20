@@ -230,7 +230,7 @@ fn build_workers(count: usize) -> rayon::ThreadPool {
 }
 
 #[cfg(windows)]
-pub(crate) fn batch_memory_bytes() -> Option<u64> {
+fn batch_memory_bytes() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // Windows can exhaust its commit limit even with physical RAM available.
@@ -238,7 +238,7 @@ pub(crate) fn batch_memory_bytes() -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn batch_memory_bytes() -> Option<u64> {
+fn batch_memory_bytes() -> Option<u64> {
     linux_available_bytes().map(|bytes| bytes / 2)
 }
 
@@ -295,7 +295,7 @@ fn analysis_and_usb_respect_nested_linux_memory_limits() {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn batch_memory_bytes() -> Option<u64> {
+fn batch_memory_bytes() -> Option<u64> {
     let mut bytes = 0u64;
     let mut len = std::mem::size_of::<u64>();
     // Darwin counts reclaimable memory differently. Reserve a conservative
@@ -306,7 +306,41 @@ pub(crate) fn batch_memory_bytes() -> Option<u64> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub(crate) fn batch_memory_bytes() -> Option<u64> { None }
+fn batch_memory_bytes() -> Option<u64> { None }
+
+/// Available memory as the OS's own monitor shows it, for interactive loads
+/// (memory_budget.rs): no halving, which is the batch rule above.
+#[cfg(windows)]
+pub(crate) fn interactive_available_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // Task Manager's Available, or the remaining commit when that is smaller (no pagefile).
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then(|| mem.ullAvailPhys.min(mem.ullAvailPageFile))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn interactive_available_bytes() -> Option<u64> {
+    linux_available_bytes()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn interactive_available_bytes() -> Option<u64> {
+    // Installed memory times the kernel's available-memory percentage (what memory pressure
+    // is computed from).
+    let mut bytes = 0u64;
+    let mut len = std::mem::size_of::<u64>();
+    let mut level: libc::c_int = 0;
+    let mut level_len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: each call writes at most `len` bytes into the variable it is given.
+    let ok = unsafe {
+        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut bytes as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) == 0
+            && libc::sysctlbyname(c"kern.memorystatus_level".as_ptr(), (&mut level as *mut libc::c_int).cast(), &mut level_len, std::ptr::null_mut(), 0) == 0
+    };
+    (ok && (0..=100).contains(&level)).then(|| bytes / 100 * level as u64)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub(crate) fn interactive_available_bytes() -> Option<u64> { None }
 
 /// Share the same available-memory policy between library jobs and USB preparation.
 pub(crate) fn analysis_memory_budget() -> u64 {
@@ -453,18 +487,22 @@ fn rb_waveform_columns(section: &[u8]) -> Option<Vec<[u8; 3]>> {
     Some(body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
-// Admission runs on deck workers, never on the UI/audio callback. Deck PCM and STEMS share
-// one pool of in-flight promises (memory_budget.rs, tested there): the OS estimate already
-// includes finished loads, so simultaneous loads cannot each assume the same free memory.
+// Admission runs on deck workers, never on the UI/audio callback (memory_budget.rs, tested
+// there). The deck promises its estimated decoded size; the decoder notes what it has written,
+// which the OS figure then already counts.
 
-pub fn spawn_load(track_id: i64, path: String, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
+/// Decode a deck track on a worker. `estimate` is `memory_budget::deck_estimate` of the track's
+/// duration and rate; the decode may grow to the memory that was free when it was admitted.
+pub fn spawn_load(track_id: i64, path: String, estimate: u64, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
     let (tx, rx) = bounded(1);
     std::thread::spawn(move || {
-        let reserved = crate::memory_budget::Admission::up_to(
-            &crate::memory_budget::IN_FLIGHT, WHOLE_PCM_BYTES as u64, crate::memory_budget::loading_budget());
-        let r = reserved.map_err(anyhow::Error::msg).and_then(|reservation| decode_for_deck(
-            &path, usize::try_from(reservation.bytes).unwrap_or(WHOLE_PCM_BYTES), || cancel.load(Ordering::Relaxed),
-        )).map(|audio| {
+        use crate::memory_budget::{available_now, Load, LOADS};
+        let admitted = LOADS.admit(Load::Deck, estimate, available_now());
+        let r = admitted.map_err(anyhow::Error::new).and_then(|admission| {
+            let _noted = admission.on_this_thread();
+            let room = usize::try_from(admission.room).unwrap_or(usize::MAX).min(WHOLE_PCM_BYTES);
+            decode_for_deck(&path, room, || cancel.load(Ordering::Relaxed))
+        }).map(|audio| {
             // The same .2EX contains both waveforms and vocals. Keep its read and parsing off the UI thread.
             let sections = native_base.as_ref().filter(|_| !cancel.load(Ordering::Relaxed))
                 .map(|base| crate::export::anlz::read_sections(&base.with_extension("2EX")))

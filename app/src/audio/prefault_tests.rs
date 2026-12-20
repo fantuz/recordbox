@@ -83,9 +83,10 @@ fn steady_playback_faults_on_no_new_page() {
             None,
         );
     }
-    // Several passes of about 2.7 s each, reading new parts of every track: a pass with no
-    // fault shows the path needs no new pages. (A kernel can still fault a resident page,
-    // e.g. for NUMA balancing; that would show in some passes but not all.)
+    // Four passes of about 2.7 s each, each reading new parts of every track (about 230 pages
+    // per deck). A path that needed new pages would fault hundreds of times in every pass. The
+    // kernel can still fault a page that is resident, now and then (NUMA balancing samples
+    // pages; khugepaged collapses them), so one pass may show a few faults, and no more.
     let mut passes = Vec::new();
     for _ in 0..4 {
         let before = page_faults();
@@ -108,9 +109,9 @@ fn steady_playback_faults_on_no_new_page() {
         passes.push(page_faults() - before);
     }
     assert!(out.iter().any(|v| v.abs() > 1e-4), "the decks are audible");
-    assert_eq!(
-        passes.iter().min(),
-        Some(&0),
+    let faulting = passes.iter().filter(|&&faults| faults > 0).count();
+    assert!(
+        faulting <= 1 && passes.iter().all(|&faults| faults <= 8),
         "page faults per pass of steady playback: {passes:?}"
     );
 }

@@ -288,6 +288,11 @@ impl DecodeLimit {
             }
         }
         let frames = frames.min(room);
+        if matches!(self, Self::Deck(_)) {
+            // The deck's admission promised its estimate; what is written now counts in the
+            // OS figure instead (memory_budget.rs).
+            crate::memory_budget::note_allocated(((used + frames) * 2 * std::mem::size_of::<f32>()) as u64);
+        }
         if (used + frames) * 2 > out.capacity() {
             // Grow fallibly in moderate chunks. A bad duration tag must never
             // cause a whole album's PCM to be committed before the first packet.

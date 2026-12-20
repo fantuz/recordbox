@@ -386,7 +386,28 @@ The growth is process memory, not GPU memory. It follows the number of frames dr
 
 What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
 
-From this version recordbox enables OpenGL debug output on NVIDIA's Windows driver (`app/src/gl_debug.rs`), with notifications off; the driver's errors and warnings are counted and the app log reports new ones once a minute. The startup log says `renderer: OpenGL debug output on …`. Set `RECORDBOX_GL_DEBUG_OUTPUT=0` to turn it off for a comparison, or `=1` to turn it on with another driver. Whether it stops the growth on the A2000 laptop has not been measured yet: run the playback check below once with the default and once with `--env RECORDBOX_GL_DEBUG_OUTPUT=0`, on the same build and frame cap.
+That does not settle #97: the standalone WGL program above kept nothing, and the A2000 laptop still grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads cannot explain.
+
+**The NVIDIA OpenGL memory workaround** is therefore off by default. On Windows, **Preferences → View → Graphics → NVIDIA OpenGL memory workaround** chooses it from the next start; `RECORDBOX_GL_DEBUG_OUTPUT` (any case) overrides the saved choice for one session:
+
+| Choice | `RECORDBOX_GL_DEBUG_OUTPUT` | What it does |
+|---|---|---|
+| Off (default) | `off`, `0`, `false` | Nothing |
+| Debug output, unfiltered | `unfiltered`, `on`, `1`, `true` | `glEnable(GL_DEBUG_OUTPUT)` with no filter and no callback: what the forum reports |
+| Debug output, notifications muted | `muted` | Debug output with notifications disabled and a callback that counts errors and warnings; the app log reports new counts once a minute |
+
+The startup log names the choice (`renderer: NVIDIA OpenGL memory workaround on: …`). When the private-memory growth warning fires while NVIDIA's OpenGL driver draws the window and the workaround is off, the warning points to this setting and to Direct3D 12. Its cost on NVIDIA has not been measured.
+
+**Measuring it on the A2000 laptop** (same extracted build, same frame cap, pagefile on, nothing else running):
+
+```bat
+set exe=<folder>\recordbox.exe
+python packaging\memory_growth.py --executable %exe% --output off        --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=off
+python packaging\memory_growth.py --executable %exe% --output unfiltered --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=unfiltered
+python packaging\memory_growth.py --executable %exe% --output muted      --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=muted
+```
+
+Then run the three again with the window minimised: start the command, wait for the deck to play (the report's `playback_started_s`), minimise the window, and leave it minimised until the command ends. Use `--output off-min` and so on. For each run keep `memory-growth.json` (MB/s, KB per frame, frames per second) and the two `renderer:` lines from `application.log`. If a mode stops the growth with the window shown but not when minimised, the minimised growth has another cause.
 
 | Setup | Result |
 |---|---|
@@ -394,7 +415,7 @@ From this version recordbox enables OpenGL debug output on NVIDIA's Windows driv
 | Windows Optimus laptop, CUDA12 build | Draws on the NVIDIA GPU by default, so it grows |
 | Windows Optimus laptop, standard build | Drew on Intel graphics by default |
 | Windows, Intel OpenGL driver | Measured: no growth |
-| Windows, NVIDIA OpenGL with debug output on | Not measured yet (see above) |
+| Windows, NVIDIA OpenGL with the workaround on (either mode) | Not measured yet (see above) |
 | Linux, Mesa llvmpipe, a deck playing | Measured: no growth (0.9.20 and 0.11.4, 120 s; CI checks each build) |
 | Windows AMD, Windows on Arm, Linux NVIDIA | Not measured |
 | macOS | No NVIDIA OpenGL driver |

@@ -487,7 +487,7 @@ impl eframe::App for Gui {
         app.poll_preferences();
         #[cfg(target_os = "linux")]
         if applog::take_growth_warning() {
-            app.toast_err("Recordbox memory is growing quickly. Pause playback and save your work.");
+            app.toast_err(gl_debug::growth_toast_now());
         }
         #[cfg(windows)]
         {
@@ -496,7 +496,7 @@ impl eframe::App for Gui {
             if commit_warning {
                 app.toast_err("Windows is close to its system commit limit. Save your work and free memory.");
             } else if growth_warning {
-                app.toast_err("Recordbox memory is growing quickly. Pause playback and save your work.");
+                app.toast_err(gl_debug::growth_toast_now());
             }
         }
         if let Some(msg) = self.frame_stats.begin(ctx) {
@@ -1495,11 +1495,15 @@ fn main() -> eframe::Result<()> {
         options.run_and_return = false;
     }
     let t0 = std::time::Instant::now();
+    let gl_workaround = gl_debug::for_this_start(gl_debug::saved(&data), gl_debug::env_setting().as_deref());
+    // From here an exit that does not close the window or return from main is reported by
+    // the next start (#94).
+    applog::session_started();
     let result = eframe::run_native("recordbox", options, Box::new(move |cc| {
         #[cfg(target_os = "linux")]
         x11_fullscreen::install(cc);
         log_gl_driver(cc);
-        if let Some(line) = gl_debug::install(cc) {
+        if let Some(line) = gl_debug::install(cc, gl_workaround) {
             eprintln!("{line}");
             applog::info(line);
         }

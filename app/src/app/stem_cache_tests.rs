@@ -622,3 +622,55 @@ fn stem_wave_coalesces_masks_and_falls_back_after_a_disconnected_worker() -> Res
         Ok(())
     })
 }
+
+#[test]
+fn a_memory_refusal_is_shown_and_never_starts_a_separation() {
+    use super::{after_cache_failure, cache_read_error, CacheFailure};
+    use crate::memory_budget::{Ledger, Load};
+    use crate::stems::SeparationDevice;
+    let refused = Ledger::new().admit(Load::StemsCache, 808 << 20, Some(1 << 30)).err().unwrap();
+    let text = refused.to_string();
+    // As the cache reader sends it: through its own error wrapping.
+    let error = cache_read_error(Path::new("/cache/track.stems"), anyhow::Error::new(refused));
+    for request in [Some(SeparationDevice::Selected), Some(SeparationDevice::Cpu), None] {
+        let action = after_cache_failure(&error, request);
+        assert_eq!(action, CacheFailure::Refused(text.clone()), "request {request:?}");
+    }
+    let CacheFailure::Refused(shown) = after_cache_failure(&error, None) else { unreachable!() };
+    assert!(shown.contains("808 MiB") && !shown.contains("Separate"), "{shown}");
+
+    // A damaged file still rebuilds when a separation was asked for, and is reported otherwise.
+    let damaged = cache_read_error(Path::new("/cache/track.stems"), anyhow::anyhow!("stems cache file is incomplete"));
+    assert_eq!(after_cache_failure(&damaged, Some(SeparationDevice::Cpu)), CacheFailure::Separate(SeparationDevice::Cpu));
+    let CacheFailure::Report(message) = after_cache_failure(&damaged, None) else { panic!("a damaged file is reported") };
+    assert!(message.contains("/cache/track.stems") && message.contains("Choose Separate to rebuild them"), "{message}");
+}
+
+#[test]
+fn a_stems_load_that_does_not_fit_is_refused_before_it_allocates() {
+    let dir = tempfile::tempdir().unwrap();
+    let frames = 44_100usize;
+    let cache = dir.path().join("one second.stems");
+    let mut bytes = stems::MAGIC.to_vec();
+    bytes.extend_from_slice(&(frames as u64).to_le_bytes());
+    bytes.resize(bytes.len() + frames * 8 * 2, 0);
+    std::fs::write(&cache, bytes).unwrap();
+    let ledger = crate::memory_budget::Ledger::new();
+    let available = crate::memory_budget::SAFETY_MARGIN + 1024;
+    let error = stems::load_with(&cache, &ledger, Some(available)).err().expect("1.4 MB does not fit in 1 KiB");
+    let refused = error.downcast_ref::<crate::memory_budget::Refused>().expect("the refusal keeps its type");
+    assert_eq!(refused.needed, (frames * 8 * 4) as u64);
+    assert_eq!(ledger.outstanding(), 0);
+    let loaded = stems::load_with(&cache, &ledger, Some(available + (8 << 20))).unwrap();
+    assert_eq!(loaded.len, frames);
+    assert_eq!(ledger.outstanding(), 0, "a finished load releases its promise");
+}
+
+#[test]
+fn a_separation_is_admitted_for_its_output_and_planar_input() {
+    // Four stereo parts at 44.1 kHz plus the planar copy of the mix: ten f32 planes.
+    assert_eq!(stems::separation_bytes(2 * 44_100, 44_100), 10 * 44_100 * 4);
+    assert_eq!(stems::separation_bytes(2 * 48_000, 48_000), 10 * 44_100 * 4);
+    assert_eq!(stems::separation_bytes(2 * 96_000 * 60, 96_000), 10 * 44_100 * 60 * 4);
+}
+

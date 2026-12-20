@@ -1333,6 +1333,36 @@ pub enum StemMsg {
 }
 
 // Keep recoverable Rust panics on the job's normal error/completion path.
+/// What follows a failed read of saved STEMS (#110).
+#[derive(Debug, PartialEq)]
+pub(crate) enum CacheFailure {
+    /// Not enough memory: show why and stop. A separation would need more.
+    Refused(String),
+    /// The file is unusable and a separation was asked for: rebuild the STEMS.
+    Separate(crate::stems::SeparationDevice),
+    /// The file is unusable: say so.
+    Report(String),
+}
+
+pub(crate) fn after_cache_failure(error: &anyhow::Error, request: Option<crate::stems::SeparationDevice>) -> CacheFailure {
+    if let Some(refused) = error.downcast_ref::<crate::memory_budget::Refused>() {
+        return CacheFailure::Refused(refused.to_string());
+    }
+    match request {
+        Some(execution) => CacheFailure::Separate(execution),
+        None => CacheFailure::Report(format!("Could not load saved stems from {error:#}. Choose Separate to rebuild them.")),
+    }
+}
+
+/// The cache reader's error, with the file named, except a memory refusal, which keeps its
+/// type so `after_cache_failure` can tell it apart.
+pub(crate) fn cache_read_error(saved: &std::path::Path, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<crate::memory_budget::Refused>() {
+        return error;
+    }
+    anyhow::anyhow!("{}: {error:#}", saved.display())
+}
+
 pub(crate) fn guard_stem_work<T>(name: &str, run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|payload| {
         let reason = payload.downcast_ref::<String>().map(String::as_str)
@@ -3950,7 +3980,7 @@ impl App {
                 let parts = Arc::new(crate::stems::load(&saved)?);
                 if needs_vocal { key.send_vocal_levels(&tx, &parts); }
                 Ok(parts)
-            }).map_err(|error| anyhow::anyhow!("{}: {error:#}", saved.display()));
+            }).map_err(|error| cache_read_error(&saved, error));
             let _ = tx.send(StemMsg::Cached(key, r));
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
@@ -4196,15 +4226,16 @@ impl App {
                 StemMsg::Cached(key, result) => {
                     let request = self.stem.loading.remove(&key).flatten();
                     let Some(deck) = (0..4).find(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key)) else { continue };
-                    match (result, request) {
-                        (Ok(st), _) => self.apply_stems(&key, Ok(st)),
-                        (Err(_), Some(execution)) => {
-                            self.with_deck(deck, |app| app.start_stem_separation(key, execution));
-                        }
-                        (Err(e), None) => {
-                            self.stem.errors.insert(Some(key.track), StemError { retry_model: None,
-                                detail: format!("Could not load saved stems from {e:#}. Choose Separate to rebuild them.") });
-                        }
+                    match result {
+                        Ok(st) => self.apply_stems(&key, Ok(st)),
+                        Err(error) => match after_cache_failure(&error, request) {
+                            CacheFailure::Separate(execution) => {
+                                self.with_deck(deck, |app| app.start_stem_separation(key, execution));
+                            }
+                            CacheFailure::Refused(detail) | CacheFailure::Report(detail) => {
+                                self.stem.errors.insert(Some(key.track), StemError { retry_model: None, detail });
+                            }
+                        },
                     }
                 }
                 StemMsg::Done(id, result) => {
@@ -5077,7 +5108,8 @@ impl App {
         let first_mem = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).map(|c| c.start).fold(f64::NAN, f64::min);
         self.deck.cue_point = if first_mem.is_nan() { self.deck.beats.first().map(|b| b.time).unwrap_or(0.0) } else { first_mem };
         crate::prefs_bridge::on_load(self);
-        self.deck.loading = Some(spawn_load(id, t.path, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
+        let estimate = crate::memory_budget::deck_estimate(t.duration, t.sample_rate);
+        self.deck.loading = Some(spawn_load(id, t.path, estimate, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
         let previous_stems = {
             let mut st = self.player.state.lock();
             // Preferences > STEMS: "Reset the MUTE/SOLO state while loading".

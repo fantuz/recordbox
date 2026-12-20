@@ -5,9 +5,9 @@
 //! docs/MEMORY.md is the one `markdown_table` prints. Adding a buffer to one of these paths
 //! without updating this tally fails those tests.
 //!
-//! Loads that grow with the track (deck PCM, STEMS) are admitted against the memory the
-//! operating system reports as available, minus loads still in flight (`Admission`), and a
-//! refusal names both sizes.
+//! Interactive loads (a deck's audio, STEMS, a separation) are admitted against the memory the
+//! operating system reports as available, less a safety margin and what loads in progress
+//! still need (`Ledger`). A refusal names the sizes.
 
 pub(crate) const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -101,20 +101,14 @@ pub(crate) fn markdown_table() -> String {
     table
 }
 
-/// Memory the loaders may promise in all: half of what the operating system reports as
-/// available (Windows: also half the remaining commit; Linux: within cgroup limits), a
-/// quarter of installed memory on macOS. `None` when it cannot be read.
-pub(crate) fn loading_budget() -> Option<u64> {
-    crate::jobs::batch_memory_bytes()
-}
-
 /// For the app log at startup: the expected set, the target and what loads may take now.
 pub(crate) fn startup_line() -> String {
     format!(
-        "memory: expected set {} (target {}, docs/MEMORY.md) · loading budget now {}",
+        "memory: expected set {} (target {}, docs/MEMORY.md) · available now {} · loads keep {} free",
         size(expected_total()),
         size(TARGET_BYTES),
-        loading_budget().map_or_else(|| "unknown".to_owned(), size),
+        available_now().map_or_else(|| "unknown".to_owned(), size),
+        size(SAFETY_MARGIN),
     )
 }
 
@@ -127,70 +121,213 @@ pub(crate) fn size(bytes: u64) -> String {
     }
 }
 
-/// Loads admitted but not finished, shared by deck PCM and STEMS. The OS estimate of available
-/// memory already includes finished loads; in-flight ones are subtracted so simultaneous
-/// loads cannot each assume the same free memory.
-pub(crate) static IN_FLIGHT: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
+/// What an interactive load leaves free for the system and other applications.
+pub(crate) const SAFETY_MARGIN: u64 = 512 * MIB;
 
-/// Memory promised to one load until it finishes or fails.
-pub(crate) struct Admission<'a> {
-    total: &'a parking_lot::Mutex<u64>,
-    pub(crate) bytes: u64,
+/// Memory the operating system reports as available now, as its own monitor shows it: Linux
+/// `MemAvailable` (as `free` shows it) within cgroup limits; Windows the smaller of available
+/// physical memory and remaining commit (Task Manager's Available and Committed); macOS
+/// installed memory times `kern.memorystatus_level`. `None` when it cannot be read.
+pub(crate) fn available_now() -> Option<u64> {
+    crate::jobs::interactive_available_bytes()
 }
 
-impl<'a> Admission<'a> {
-    /// Admit `needed` bytes for `what` if the loading `budget` (see `loading_budget`) minus
-    /// loads in flight covers it; otherwise refuse with both sizes. An unknown budget admits.
-    pub(crate) fn exact(
-        total: &'a parking_lot::Mutex<u64>,
-        what: &str,
-        needed: u64,
-        budget: Option<u64>,
-    ) -> Result<Self, String> {
-        let mut held = total.lock();
-        if let Some(budget) = budget {
-            let left = budget.saturating_sub(*held);
-            if needed > left {
-                return Err(format!(
-                    "{what} need {}, and {} is available for loading now. Close other applications, eject a deck or wait for another load to finish, then try again.",
-                    size(needed), size(left),
-                ));
-            }
+/// Interactive loads: a deck's audio, STEMS from the cache, a separation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Load {
+    Deck,
+    StemsCache,
+    Separation,
+}
+
+/// A load that does not fit, with the figures behind the refusal.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) load: Load,
+    pub(crate) needed: u64,
+    pub(crate) available: u64,
+    pub(crate) outstanding: u64,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (action, needs) = match self.load {
+            Load::Deck => ("load this track", "its audio needs"),
+            Load::StemsCache => ("load STEMS for this track", "they need"),
+            Load::Separation => ("separate STEMS for this track", "the separation needs"),
+        };
+        write!(
+            f,
+            "Not enough memory to {action}: {needs} {}, {} is available now and Recordbox keeps {} free for the system",
+            size(self.needed),
+            size(self.available),
+            size(SAFETY_MARGIN),
+        )?;
+        if self.outstanding > 0 {
+            write!(
+                f,
+                "; loads in progress still need {}",
+                size(self.outstanding)
+            )?;
         }
-        *held += needed;
-        Ok(Self {
-            total,
-            bytes: needed,
-        })
+        write!(
+            f,
+            ". Close other applications or eject a deck, then try again."
+        )
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A promise: the estimate for one load, and how much of it the load has allocated so far.
+struct Promise {
+    needed: u64,
+    allocated: std::sync::atomic::AtomicU64,
+}
+
+/// Interactive loads in progress. The OS figure already includes what they have allocated, so
+/// each counts only the part of its estimate it has not allocated yet.
+pub(crate) struct Ledger {
+    promises: parking_lot::Mutex<Vec<std::sync::Arc<Promise>>>,
+}
+
+/// The ledger the app's loads share.
+pub(crate) static LOADS: Ledger = Ledger::new();
+
+impl Ledger {
+    pub(crate) const fn new() -> Self {
+        Self {
+            promises: parking_lot::Mutex::new(Vec::new()),
+        }
     }
 
-    /// Promise a deck decode whatever the budget has left, up to `ceiling`. The decode stops
-    /// when it reaches the promise. An unknown budget promises the ceiling.
-    pub(crate) fn up_to(
-        total: &'a parking_lot::Mutex<u64>,
-        ceiling: u64,
-        budget: Option<u64>,
-    ) -> Result<Self, String> {
-        let mut held = total.lock();
-        let bytes = budget.unwrap_or(ceiling).saturating_sub(*held).min(ceiling);
-        // Less than one stereo frame cannot hold any audio.
-        if bytes < 2 * std::mem::size_of::<f32>() as u64 {
-            return Err(format!(
-                "Not enough memory to load a deck: no memory is left for loading another deck (budget {}, held by other loads {}). Close other applications or wait for another load to finish, then try again.",
-                size(budget.unwrap_or(ceiling)), size(*held),
-            ));
-        }
-        *held += bytes;
-        Ok(Self { total, bytes })
+    /// Estimates of loads in progress, less what they have allocated.
+    pub(crate) fn outstanding(&self) -> u64 {
+        Self::still_needed(&self.promises.lock())
+    }
+
+    fn still_needed(promises: &[std::sync::Arc<Promise>]) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        promises
+            .iter()
+            .map(|promise| {
+                promise
+                    .needed
+                    .saturating_sub(promise.allocated.load(Relaxed))
+            })
+            .sum()
+    }
+
+    /// Admit a load of about `needed` bytes against `available` (see `available_now`) minus
+    /// the safety margin and what loads in progress still need. Unknown availability admits.
+    pub(crate) fn admit(
+        &self,
+        load: Load,
+        needed: u64,
+        available: Option<u64>,
+    ) -> Result<Admission<'_>, Refused> {
+        let mut promises = self.promises.lock();
+        let outstanding = Self::still_needed(&promises);
+        let room = match available {
+            Some(available) => {
+                let room = available
+                    .saturating_sub(SAFETY_MARGIN)
+                    .saturating_sub(outstanding);
+                if needed > room {
+                    return Err(Refused {
+                        load,
+                        needed,
+                        available,
+                        outstanding,
+                    });
+                }
+                room
+            }
+            None => u64::MAX,
+        };
+        let promise = std::sync::Arc::new(Promise {
+            needed,
+            allocated: std::sync::atomic::AtomicU64::new(0),
+        });
+        promises.push(std::sync::Arc::clone(&promise));
+        Ok(Admission {
+            ledger: self,
+            promise,
+            room,
+        })
+    }
+}
+
+/// An admitted load. Dropping it ends the promise.
+pub(crate) struct Admission<'a> {
+    ledger: &'a Ledger,
+    promise: std::sync::Arc<Promise>,
+    /// What the load may grow to: the memory that was free for it when it was admitted.
+    pub(crate) room: u64,
+}
+
+impl Admission<'_> {
+    /// The load has allocated `bytes` so far.
+    pub(crate) fn allocated(&self, bytes: u64) {
+        self.promise
+            .allocated
+            .store(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Report allocations made by `note_allocated` on this thread to this admission until the
+    /// guard is dropped (the deck decoder notes its growth there).
+    pub(crate) fn on_this_thread(&self) -> ThreadGuard {
+        CURRENT.with(|current| *current.borrow_mut() = Some(std::sync::Arc::clone(&self.promise)));
+        ThreadGuard(())
     }
 }
 
 impl Drop for Admission<'_> {
     fn drop(&mut self) {
-        let mut total = self.total.lock();
-        *total = total.saturating_sub(self.bytes);
+        self.ledger
+            .promises
+            .lock()
+            .retain(|promise| !std::sync::Arc::ptr_eq(promise, &self.promise));
     }
 }
+
+pub(crate) struct ThreadGuard(());
+
+impl Drop for ThreadGuard {
+    fn drop(&mut self) {
+        CURRENT.with(|current| current.borrow_mut().take());
+    }
+}
+
+thread_local! {
+    static CURRENT: std::cell::RefCell<Option<std::sync::Arc<Promise>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A load on this thread has allocated `bytes` in all (see `Admission::on_this_thread`).
+pub(crate) fn note_allocated(bytes: u64) {
+    CURRENT.with(|current| {
+        if let Some(promise) = &*current.borrow() {
+            promise
+                .allocated
+                .store(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+}
+
+/// What decoding a deck track of `seconds` at `rate` will hold: the PCM plus 5 % and 8 MiB for
+/// decoder scratch. Unknown or implausible metadata uses `DECK_UNKNOWN`.
+pub(crate) fn deck_estimate(seconds: f64, rate: u32) -> u64 {
+    if !(seconds.is_finite() && seconds > 0.0 && seconds <= 24.0 * 3600.0)
+        || !(8_000..=768_000).contains(&rate)
+    {
+        return DECK_UNKNOWN;
+    }
+    let pcm = (seconds * f64::from(rate)).ceil() as u64 * 2 * std::mem::size_of::<f32>() as u64;
+    pcm + pcm / 20 + 8 * MIB
+}
+
+/// The estimate when a track's duration or rate is unknown: ten minutes at 96 kHz.
+pub(crate) const DECK_UNKNOWN: u64 = deck_bytes(600, 96_000);
 
 #[cfg(test)]
 mod tests {
@@ -327,56 +464,158 @@ mod tests {
         );
     }
 
+    const GB8_AVAILABLE: u64 = 4 * GIB;
+
     #[test]
-    fn a_load_that_does_not_fit_is_refused_with_both_sizes() {
-        let pool = parking_lot::Mutex::new(0);
-        let first =
-            Admission::exact(&pool, "STEMS for this track", 300 * MIB, Some(500 * MIB)).unwrap();
-        assert_eq!(*pool.lock(), 300 * MIB);
-        let error = Admission::exact(&pool, "STEMS for this track", 300 * MIB, Some(500 * MIB))
+    fn two_deck_decodes_on_an_8_gb_mac_leave_room_for_stems() {
+        // An 8 GB Mac with 4 GiB available. Before, each decode promised min(half, 1 GiB),
+        // so two decodes left nothing for STEMS.
+        let ledger = Ledger::new();
+        let track = deck_estimate(7.0 * 60.0, 44_100);
+        let first = ledger
+            .admit(Load::Deck, track, Some(GB8_AVAILABLE))
+            .unwrap();
+        let second = ledger
+            .admit(Load::Deck, track, Some(GB8_AVAILABLE))
+            .unwrap();
+        assert_eq!(ledger.outstanding(), 2 * track);
+        let stems = ledger.admit(Load::StemsCache, stems_bytes(7 * 60), Some(GB8_AVAILABLE));
+        assert!(
+            stems.is_ok(),
+            "{}",
+            stems.err().map(|e| e.to_string()).unwrap_or_default()
+        );
+        drop((first, second));
+    }
+
+    #[test]
+    fn what_a_load_has_allocated_counts_once() {
+        // The OS figure (1.5 GiB) already excludes the 500 MiB a deck decode has written; only
+        // the 200 MiB it has not allocated yet is still promised.
+        let ledger = Ledger::new();
+        let deck = ledger.admit(Load::Deck, 700 * MIB, Some(3 * GIB)).unwrap();
+        deck.allocated(500 * MIB);
+        assert_eq!(ledger.outstanding(), 200 * MIB);
+        let stems = ledger
+            .admit(Load::StemsCache, 700 * MIB, Some(3 * GIB / 2))
+            .unwrap();
+        deck.allocated(900 * MIB);
+        assert_eq!(
+            ledger.outstanding(),
+            700 * MIB,
+            "the STEMS promise remains; an overrun is not negative"
+        );
+        drop(stems);
+    }
+
+    #[test]
+    fn a_refusal_states_the_available_figure_the_margin_and_what_loads_in_progress_need() {
+        let ledger = Ledger::new();
+        let error = ledger
+            .admit(Load::StemsCache, 808 * MIB, Some(GIB))
             .err()
             .unwrap();
+        assert_eq!(
+            (error.needed, error.available, error.outstanding),
+            (808 * MIB, GIB, 0)
+        );
+        let text = error.to_string();
         assert!(
-            error.contains("STEMS for this track need 300 MiB"),
-            "{error}"
+            text.starts_with("Not enough memory to load STEMS for this track: they need 808 MiB"),
+            "{text}"
+        );
+        assert!(text.contains("1024 MiB is available now"), "{text}");
+        assert!(text.contains("keeps 512 MiB free"), "{text}");
+        assert!(!text.contains("in progress"), "{text}");
+
+        let decoding = ledger.admit(Load::Deck, 300 * MIB, Some(2 * GIB)).unwrap();
+        let error = ledger
+            .admit(Load::Separation, 1300 * MIB, Some(2 * GIB))
+            .err()
+            .unwrap();
+        let text = error.to_string();
+        assert!(
+            text.starts_with("Not enough memory to separate STEMS for this track"),
+            "{text}"
         );
         assert!(
-            error.contains("200 MiB is available"),
-            "the 500 MiB budget minus the 300 MiB in flight: {error}"
+            text.contains("loads in progress still need 300 MiB"),
+            "names what other loads still need: {text}"
         );
-        drop(first);
-        assert_eq!(*pool.lock(), 0);
+        drop(decoding);
+        let deck = Ledger::new()
+            .admit(Load::Deck, 2 * GIB, Some(GIB))
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
-            Admission::exact(&pool, "STEMS for this track", 300 * MIB, Some(500 * MIB)).is_ok()
-        );
-        assert!(
-            Admission::exact(&pool, "x", 50 * GIB, None).is_ok(),
-            "unknown availability admits"
+            deck.starts_with("Not enough memory to load this track: its audio needs 2048 MiB"),
+            "{deck}"
         );
     }
 
     #[test]
-    fn a_deck_takes_what_is_left_up_to_its_ceiling() {
-        let pool = parking_lot::Mutex::new(0);
-        let gib = DECK_CEILING;
-        let first = Admission::up_to(&pool, gib, Some(gib * 2)).unwrap();
-        assert_eq!(first.bytes, gib);
-        let second = Admission::up_to(&pool, gib, Some(gib + 512)).unwrap();
-        assert_eq!(second.bytes, 512);
-        let error = Admission::up_to(&pool, gib, Some(gib + 512)).err().unwrap();
-        assert!(
-            error.contains("no memory is left for loading another deck"),
-            "{error}"
+    fn unknown_availability_admits_and_a_finished_load_releases_its_promise() {
+        let ledger = Ledger::new();
+        let admitted = ledger.admit(Load::Separation, 50 * GIB, None).unwrap();
+        assert_eq!(admitted.room, u64::MAX);
+        assert_eq!(ledger.outstanding(), 50 * GIB);
+        drop(admitted);
+        assert_eq!(ledger.outstanding(), 0);
+    }
+
+    #[test]
+    fn a_deck_may_grow_to_the_memory_free_for_it_when_admitted() {
+        let ledger = Ledger::new();
+        let first = ledger.admit(Load::Deck, 100 * MIB, Some(2 * GIB)).unwrap();
+        assert_eq!(first.room, 2 * GIB - SAFETY_MARGIN);
+        let second = ledger.admit(Load::Deck, 100 * MIB, Some(2 * GIB)).unwrap();
+        assert_eq!(
+            second.room,
+            2 * GIB - SAFETY_MARGIN - 100 * MIB,
+            "less the first deck's promise"
         );
+        drop((first, second));
+    }
+
+    #[test]
+    fn a_deck_estimate_covers_its_decoded_audio() {
+        let pcm = deck_bytes(7 * 60, 44_100);
+        let estimate = deck_estimate(7.0 * 60.0, 44_100);
         assert!(
-            error.contains(&size(gib + 512)),
-            "{error} names what other loads hold"
+            estimate >= pcm + pcm / 20 && estimate <= pcm + pcm / 20 + 9 * MIB,
+            "{estimate} for {pcm}"
         );
-        drop(second);
-        assert_eq!(*pool.lock(), gib);
-        drop(first);
-        assert_eq!(*pool.lock(), 0);
-        assert_eq!(Admission::up_to(&pool, gib, None).unwrap().bytes, gib);
+        assert_eq!(deck_estimate(0.0, 44_100), DECK_UNKNOWN);
+        assert_eq!(deck_estimate(f64::NAN, 44_100), DECK_UNKNOWN);
+        assert_eq!(deck_estimate(300.0, 0), DECK_UNKNOWN);
+        assert_eq!(
+            deck_estimate(1e9, 44_100),
+            DECK_UNKNOWN,
+            "a corrupt duration does not claim terabytes"
+        );
+    }
+
+    #[test]
+    fn allocations_are_noted_for_the_admission_on_this_thread_only() {
+        let ledger = Ledger::new();
+        let deck = ledger.admit(Load::Deck, 100 * MIB, None).unwrap();
+        note_allocated(10 * MIB);
+        assert_eq!(
+            ledger.outstanding(),
+            100 * MIB,
+            "no admission on this thread yet"
+        );
+        {
+            let _guard = deck.on_this_thread();
+            note_allocated(40 * MIB);
+            std::thread::scope(|scope| {
+                scope.spawn(|| note_allocated(90 * MIB));
+            });
+            assert_eq!(ledger.outstanding(), 60 * MIB);
+        }
+        note_allocated(100 * MIB);
+        assert_eq!(ledger.outstanding(), 60 * MIB, "the guard has ended");
     }
 
     #[test]
@@ -386,7 +625,10 @@ mod tests {
             line.starts_with("memory: expected set 6611 MiB (target 7168 MiB"),
             "{line}"
         );
-        assert!(line.contains("loading budget now "), "{line}");
+        assert!(
+            line.contains("available now ") && line.ends_with("loads keep 512 MiB free"),
+            "{line}"
+        );
     }
 
     #[test]

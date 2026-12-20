@@ -179,6 +179,17 @@ fn display_type(app: &mut App, ui: &mut Ui, mode: Mode) {
             }
             it.no_hint();
         });
+        let workaround = crate::gl_debug::saved(&data);
+        item(ui, "ViewGlWorkaround", 144.0, |it| {
+            it.title("NVIDIA OpenGL memory workaround");
+            it.hint("Takes effect at the next start, with OpenGL. Enables OpenGL debug output, which NVIDIA's forum reports stops its driver from keeping memory for buffer uploads on some workstation GPUs. Leave it off unless you are measuring it or memory grows while you play.");
+            let modes = crate::gl_debug::Mode::ALL;
+            let mut selected = modes.iter().position(|&mode| mode == workaround).unwrap_or(0);
+            if it.radios(52.0, 56.0, &mut selected, &modes.map(crate::gl_debug::Mode::label)) {
+                crate::gl_debug::save(&data, modes[selected]);
+            }
+            it.no_hint();
+        });
     }
     item(ui, "ViewBeatCount", 144.0, |it| {
         it.title("Beat Count Display");

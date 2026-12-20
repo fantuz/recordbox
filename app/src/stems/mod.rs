@@ -560,6 +560,11 @@ impl SeparationPhase {
 pub fn separate_with_live(m: &ModelSpec, samples: &[f32], sr: u32, progress: &mut dyn FnMut(f32) -> bool, execution: SeparationDevice, live: Option<&Live>, phase: &mut dyn FnMut(SeparationPhase)) -> Result<Stems> {
     if !progress(0.0) { anyhow::bail!("stopped"); }
     anyhow::ensure!(sr > 0 && !samples.is_empty() && samples.len() % 2 == 0, "expected nonempty interleaved stereo and a positive sample rate");
+    // The result and the planar input are admitted like any interactive load (#110); the
+    // model's own working set is bounded separately.
+    let _admitted = crate::memory_budget::LOADS
+        .admit(crate::memory_budget::Load::Separation, separation_bytes(samples.len(), sr), crate::memory_budget::available_now())
+        .map_err(anyhow::Error::new)?;
     phase(SeparationPhase::CheckingDevice);
     let device = execution.device()?;
     let _job = execution.reserve_gpu(progress, || phase(SeparationPhase::WaitingForGpu))?;
@@ -967,13 +972,24 @@ pub(crate) fn open_cache(path: &Path) -> Result<(std::fs::File, usize)> {
 }
 
 pub fn load(path: &Path) -> Result<Stems> {
+    load_with(path, &crate::memory_budget::LOADS, crate::memory_budget::available_now())
+}
+
+/// Memory a separation of `samples` interleaved stereo samples at `sr` allocates for its
+/// result and its planar input: ten f32 planes at 44.1 kHz.
+pub(crate) fn separation_bytes(samples: usize, sr: u32) -> u64 {
+    let at_44k = (samples as u64 / 2 * htdemucs::SAMPLE_RATE as u64).div_ceil(u64::from(sr.max(1)));
+    10 * at_44k * std::mem::size_of::<f32>() as u64
+}
+
+/// `load`, admitted against `available` on `ledger` (memory_budget.rs).
+pub(crate) fn load_with(path: &Path, ledger: &crate::memory_budget::Ledger, available: Option<u64>) -> Result<Stems> {
     let (mut file, len) = open_cache(path)?;
     let samples = len.checked_mul(8).context("stems cache is too large")?;
     // Linux overcommit lets a reservation succeed that the system cannot back (#110).
-    let _admitted = crate::memory_budget::Admission::exact(
-        &crate::memory_budget::IN_FLIGHT, "STEMS for this track",
-        (samples * std::mem::size_of::<f32>()) as u64, crate::memory_budget::loading_budget(),
-    ).map_err(anyhow::Error::msg)?;
+    let admission = ledger
+        .admit(crate::memory_budget::Load::StemsCache, (samples * std::mem::size_of::<f32>()) as u64, available)
+        .map_err(anyhow::Error::new)?;
     let mut data = Vec::new();
     data.try_reserve_exact(samples).context("allocating memory for saved stems")?;
     // Decode directly into the playback allocation. A four-minute track has about 169 MB of PCM.
@@ -983,6 +999,7 @@ pub fn load(path: &Path) -> Result<Stems> {
         let part = &mut block[..count * 2];
         file.read_exact(part)?;
         data.extend(part.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32767.0));
+        admission.allocated((data.len() * std::mem::size_of::<f32>()) as u64);
     }
     // Mounted volumes can suppress automatic access times. Restoring audio still works on
     // read-only media even when the cache cannot record this use.

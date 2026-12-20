@@ -86,6 +86,8 @@ struct Log {
     dirty: bool,
     sync_failure: Option<SyncFailure>,
     dropped: u64,
+    /// `close_session` has run (it can be reached from main and from atexit).
+    closed: bool,
 }
 
 struct SyncFailure {
@@ -100,7 +102,7 @@ impl Log {
         let size = file.metadata()?.len();
         Ok(Self {
             dir: dir.to_path_buf(), file, size, last_sync_attempt: Instant::now(),
-            dirty: false, sync_failure: None, dropped: 0,
+            dirty: false, sync_failure: None, dropped: 0, closed: false,
         })
     }
 
@@ -258,10 +260,36 @@ fn begin_session(dir: &Path) -> Option<String> {
         Some(at) => format!("The previous session did not close normally; its last log entry is from {at}. If the computer crashed or lost power, the entries before it show what Recordbox was doing."),
         None => "The previous session did not close normally.".to_owned(),
     });
-    if let Err(error) = std::fs::write(&marker, format!("{}\n", std::process::id())) {
-        eprintln!("Could not mark the session in the app log folder: {error}");
+    if warning.is_some() {
+        // Reported once. This start marks its own session when its window opens.
+        let _ = std::fs::remove_file(&marker);
+        sync_folder(dir);
     }
     warning
+}
+
+/// Mark a running session in `dir`: written and synced, so a crash right after still finds it.
+fn mark_session_started(dir: &Path) -> std::io::Result<()> {
+    let mut file = File::create(dir.join(SESSION_MARKER))?;
+    file.write_all(format!("{}\n", std::process::id()).as_bytes())?;
+    file.sync_all()?;
+    sync_folder(dir);
+    Ok(())
+}
+
+/// Make a file's creation or removal in `dir` durable (Unix; Windows has no folder sync).
+fn sync_folder(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(folder) = File::open(dir) {
+        let _ = folder.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+#[cfg(unix)]
+extern "C" fn close_session_at_exit() {
+    session_closed();
 }
 
 /// The timestamp of the last complete entry in DIR/recordbox.log, read from its tail.
@@ -284,6 +312,26 @@ fn last_entry_time(dir: &Path) -> Option<String> {
     })
 }
 
+/// The window is about to open: mark the session, so that a crash from here on is reported
+/// by the next start. Unix also closes the session from `atexit`, which an orderly quit runs
+/// (macOS's Quit ends the process through `exit`); a crash, a kill or power loss does not.
+pub fn session_started() {
+    let Some(log) = LOG.get() else { return };
+    let dir = log.lock().dir.clone();
+    if let Err(error) = mark_session_started(&dir) {
+        eprintln!("Could not mark the session in the app log folder: {error}");
+    }
+    #[cfg(unix)]
+    {
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        // SAFETY: atexit stores a plain function pointer; the handler only locks the log with
+        // a time limit and writes one line.
+        REGISTERED.call_once(|| unsafe {
+            libc::atexit(close_session_at_exit);
+        });
+    }
+}
+
 /// The window closed and recordbox is about to exit normally: say so and clear the marker.
 pub fn session_closed() {
     if let Some(mut log) = LOG.get().and_then(|log| log.try_lock_for(Duration::from_secs(1))) {
@@ -291,10 +339,17 @@ pub fn session_closed() {
     }
 }
 
-fn close_session(log: &mut Log) {
+/// Returns whether this call closed the session (an earlier orderly exit path may have).
+fn close_session(log: &mut Log) -> bool {
+    if log.closed {
+        return false;
+    }
+    log.closed = true;
     log.write("INFO", "recordbox closed normally");
     log.sync_with(Instant::now(), File::sync_data);
     let _ = std::fs::remove_file(log.dir.join(SESSION_MARKER));
+    sync_folder(&log.dir);
+    true
 }
 
 /// Start the log in DATA/logs, record panics there and sample memory every minute. If the
@@ -932,6 +987,8 @@ mod tests {
     fn a_start_after_a_crash_names_the_last_entry_and_a_clean_close_clears_it() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(begin_session(dir.path()), None, "the first start has nothing to report");
+        assert!(!dir.path().join(SESSION_MARKER).exists(), "no marker until the window opens");
+        mark_session_started(dir.path()).unwrap();
         assert!(dir.path().join(SESSION_MARKER).exists());
         let mut log = Log::open(dir.path()).unwrap();
         log.write("INFO", "deck load: track 7");
@@ -942,9 +999,16 @@ mod tests {
         let warning = begin_session(dir.path()).expect("the unclosed session is reported");
         assert!(warning.contains("did not close normally"), "{warning}");
         assert!(warning.contains(&stamp), "{warning} names the last entry {stamp}");
-        close_session(&mut log);
+        assert!(!dir.path().join(SESSION_MARKER).exists(), "reported once, then cleared");
+        assert_eq!(begin_session(dir.path()), None, "an exit before the window opens is not a crash");
+
+        mark_session_started(dir.path()).unwrap();
+        assert!(close_session(&mut log));
+        assert!(!close_session(&mut log), "a second orderly exit path writes nothing more");
         assert!(!dir.path().join(SESSION_MARKER).exists());
-        assert!(std::fs::read_to_string(dir.path().join(FILE)).unwrap().ends_with(" INFO recordbox closed normally\n"));
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.ends_with(" INFO recordbox closed normally\n"), "{text}");
+        assert_eq!(text.matches("closed normally").count(), 1);
         assert_eq!(begin_session(dir.path()), None, "a clean close leaves nothing to report");
     }
 
