@@ -14,7 +14,13 @@ pub fn notice(app: &mut App, ctx: &Context) {
     if !open { return; }
     let mut keep_open = true;
     let mut dismiss = false;
-    let title = if advice.urgent { "This download cannot use its GPU here" } else { "A better download for this computer" };
+    let title = if advice.action == Action::CheckMacLocation {
+        "Check where macOS opened Recordbox"
+    } else if advice.urgent {
+        "This download cannot use its GPU here"
+    } else {
+        "A better download for this computer"
+    };
     egui::Window::new(title)
         .id(egui::Id::new("package_notice"))
         .collapsible(false)

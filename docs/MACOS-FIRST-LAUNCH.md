@@ -13,6 +13,12 @@ From 0.11.5 each release also offers a disk image per architecture (`Recordbox-<
 
 The matching digest confirms you received the archive published with that release. The decision to trust the publisher is yours.
 
+## If Recordbox reports a temporary location
+
+macOS can run the downloaded app from an App Translocation mount even after you copy it into Applications. Recordbox checks the running executable at launch. The notice and the package report in **Preferences → Extensions → STEMS** identify this condition without recording the temporary path. The check leaves the app, library and macOS security settings alone.
+
+After playback, quit Recordbox, eject the installer disk image if mounted and open the verified copy from Applications. If the notice returns, share the package report and macOS version with support. For a physical installation check, open the browser-downloaded app in Finder and inspect the running process in Activity Monitor under **Open Files and Ports**. A package check launched separately in Terminal describes that separate process.
+
 ## If macOS cannot verify the developer
 
 If the message says the developer cannot be verified or Apple cannot check the app for malicious software, dismiss the message. If you trust this copy and choose to run it, open **System Settings → Privacy & Security**, scroll to **Security**, find the entry for **Recordbox**, and click **Open Anyway**. Confirm and authenticate if prompted. Apple makes this option available for about an hour after the blocked launch. This approval applies to the selected app. [Apple’s illustrated instructions](https://support.apple.com/en-us/102445#openanyway) · [Mac User Guide](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)
