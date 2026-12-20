@@ -35,7 +35,11 @@ fn deck(file_rate: u32, hz: f64, tempo: f64, keylock: bool, key_shift: f32) -> P
 }
 
 /// One second of the deck's left channel at `out` Hz, after 200 ms.
-fn play(mut s: PlayState, out: u32) -> Vec<f64> {
+fn play(s: PlayState, out: u32) -> Vec<f64> {
+    play_stereo(s, out, -0.5)
+}
+
+fn play_stereo(mut s: PlayState, out: u32, right_gain: f32) -> Vec<f64> {
     crate::sinc::warm();
     let frames = out as usize * 6 / 5;
     let mut buf = vec![0.0f32; frames * 2];
@@ -46,7 +50,7 @@ fn play(mut s: PlayState, out: u32) -> Vec<f64> {
         .as_chunks::<2>()
         .0
         .iter()
-        .all(|f| f[0].is_finite() && (f[1] + 0.5 * f[0]).abs() < 1e-6));
+        .all(|f| f[0].is_finite() && (f[1] - right_gain * f[0]).abs() < 1e-6));
     buf.iter()
         .step_by(2)
         .skip(out as usize / 5)
@@ -106,9 +110,8 @@ fn tempo_key_lock_and_key_shift_keep_their_pitch() {
             "tempo {tempo}: {a} {rest}"
         );
     }
-    // Master Tempo holds the pitch; a key shift moves it by semitones. The time stretcher's
-    // own grain joins are unchanged (#123 item 2) and shift the phase from grain to grain, so
-    // check the tone in 100 ms windows rather than its purity over the second.
+    // Master Tempo holds the pitch and a key shift moves it by semitones.
+    // Check the pitch in the same 100 ms windows as the sound report.
     for (tempo, shift) in [
         (0.94, 0.0),
         (1.06, 0.0),
@@ -131,6 +134,65 @@ fn tempo_key_lock_and_key_shift_keep_their_pitch() {
             "tempo {tempo}, key {shift:+}: {level:.3} at {hz:.1} Hz, {off:.3} beside it"
         );
     }
+}
+
+#[test]
+fn keylock_grain_joins_hold_phase_even_when_stereo_cancels_in_mono() {
+    // The sound report previously measured residuals near -20 dB at +/-6 and 16%.
+    // A wholly out-of-phase pair also defeats a mono-only correlation search.
+    for tempo in [0.5, 0.84, 0.94, 1.06, 1.16, 1.5] {
+        for right in [1.0, -1.0] {
+            let mut s = deck(OUT, 997.0, tempo, true, 0.0);
+            let file = Arc::get_mut(s.audio.as_mut().unwrap()).unwrap();
+            for pair in file.samples.chunks_exact_mut(2) {
+                pair[1] = right * pair[0];
+            }
+            let x = play_stereo(s, OUT, right);
+            for w in x.chunks_exact(OUT as usize / 10) {
+                let (a, rms) = fit(w, f64::from(OUT), 997.0);
+                let noise = db(rms / (a / 2.0_f64.sqrt()));
+                assert!(
+                    db(a / 0.5).abs() < 0.1 && noise < -40.0,
+                    "tempo {tempo}, R/L {right}: amplitude {a}, residual {noise:.1} dB"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn alignment_filter_rejects_the_tone_that_folds_to_dc_at_fourfold_decimation() {
+    let s = deck(OUT, 12_000.0, 1.06, true, 0.0);
+    let audio = s.audio.as_deref().unwrap();
+    let src = super::Src {
+        audio,
+        frames: audio.frames(),
+        stems: None,
+        preview: None,
+        g: std::cell::Cell::new([1.0, 0.0, 0.0, 0.0, 0.0]),
+        stem_ratio: 1.0,
+        out_rate: OUT,
+    };
+    for i in 32..64 {
+        let (mid, side) = src.alignment(i, 4);
+        assert!(mid.abs() < 1e-6 && side.abs() < 1e-6);
+    }
+}
+
+#[test]
+fn a_96k_ultrasonic_sweep_stays_out_of_the_audible_band() {
+    let mut s = deck(96_000, 0.0, 1.0, false, 0.0);
+    let file = Arc::get_mut(s.audio.as_mut().unwrap()).unwrap();
+    for (i, pair) in file.samples.chunks_exact_mut(2).enumerate() {
+        let t = i as f64 / 96_000.0;
+        // Linear sweep from 30 to 42 kHz over the 1.2 s render.
+        pair[0] = (0.5 * (TAU * (30_000.0 + 5_000.0 * t) * t).sin()) as f32;
+        pair[1] = -0.5 * pair[0];
+    }
+    let x = play(s, OUT);
+    let rms = (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
+    let level = db(rms / (0.5 / 2.0_f64.sqrt()));
+    assert!(level < -85.0, "folded sweep level {level:.1} dB");
 }
 
 #[test]

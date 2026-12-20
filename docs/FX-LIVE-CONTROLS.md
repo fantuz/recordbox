@@ -121,8 +121,10 @@ What rekordbox parity switches today:
   few milliseconds, which at a high FEEDBACK can swell about 8 dB above the dry sound
   within 5 ms where the sweep starts on a resonance, then settle.
 
-Prepared behind the same switch but not implemented yet, so both settings currently
-sound alike: an all-pass dry path for GATE COMP.
+- GATE COMP on decks, master and sampler. The default dry path follows the
+  phase of the 284 Hz band split to reduce cancellation when mixed with the
+  processed bands. Parity selects the original direct dry signal. Switching
+  glides between the two paths, and the resting centre stays dry.
 
 The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
 rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and

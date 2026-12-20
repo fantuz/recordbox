@@ -839,6 +839,7 @@ impl App {
         let two = self.two_players();
         let dual = self.dual_player();
         let keys = self.key_controls();
+        let gate_parity = self.prefs.fx.effect.live_sound.rekordbox_parity;
         let hp_cue = crate::midi::headphones::publish(self);
         let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
         // The sampler deck as the sync master: every deck is a follower of its tempo.
@@ -935,6 +936,7 @@ impl App {
                 s.cfx_kind = ck;
                 s.cfx_color = cc;
                 s.cfx_param = cp;
+                s.set_gate_parity(gate_parity);
                 s.cue_gain = pending.cue_gain.unwrap_or(cue_gain);
                 s.deck_no = n;
                 s.slip = perf && x.slip;

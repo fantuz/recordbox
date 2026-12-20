@@ -1110,6 +1110,7 @@ pub struct Cfx {
     /// SPACE and GATE COMP (`cfx_space`), made with the rest so nothing is allocated later.
     space: crate::cfx_space::Space,
     gc: crate::cfx_space::GateComp,
+    gate_alignment: Option<bool>,
     /// FILTER (`ColorFxFilterDjm900NXS2`).
     flt: NxsFilter,
     /// LPF / HPF (`InstFxLPF` / `InstFxHPF`) and CRUSH's high-pass (`ColorFxCrush::IfxHPF`).
@@ -1142,7 +1143,7 @@ fn live_filter_color(color: f32) -> f32 {
 impl Cfx {
     pub fn new() -> Cfx {
         warm_tables();
-        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, pitch_mix: 0.0, pitch_stale: false, pitch_prime: 0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
+        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), gate_alignment: None, flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, pitch_mix: 0.0, pitch_stale: false, pitch_prime: 0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
     }
 
     fn reset(&mut self) {
@@ -1337,6 +1338,12 @@ impl Cfx {
         self.was_audible = false;
     }
 
+    /// All three live routes share the sound preference. Leave standalone
+    /// reference renders on their original dry path.
+    pub(crate) fn set_gate_parity(&mut self, parity: bool) {
+        self.gate_alignment = Some(!parity);
+    }
+
     /// Live deck Sound Color FILTER has a gentler bipolar knob. Its existing internal
     /// cutoff and filter-gain ramps still follow the mapped value, sample by sample.
     pub fn process_live(&mut self, kind: u8, color: f32, param: f32, buf: &mut [f32], rate: u32) {
@@ -1482,7 +1489,7 @@ impl Cfx {
             self.color = color;
             if kind == 5 {
                 self.space.process(buf, ci, pi, rate);
-            } else if live {
+            } else if self.gate_alignment.unwrap_or(live) {
                 self.gc.process_live(buf, ci, pi, rate);
             } else {
                 self.gc.process(buf, ci, pi, rate);

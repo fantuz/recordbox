@@ -800,6 +800,10 @@ pub struct PlayState {
 pub const DEFAULT_VOLUME: f32 = 0.9;
 
 impl PlayState {
+    pub(crate) fn set_gate_parity(&mut self, parity: bool) {
+        self.dsp.cfx.set_gate_parity(parity);
+    }
+
     /// Normalize before either the main mix or a drum swap can use a gain.
     pub(crate) fn stem_levels(&self) -> [f32; 4] {
         std::array::from_fn(|i| {
@@ -2433,11 +2437,20 @@ impl Src<'_> {
             (mixed, dry)
         }
     }
-    /// Left + right of whole source frame `i` (for aligning grains).
+    /// Low-pass both channels before subsampling for the alignment search. A triangle
+    /// (two boxcars) has its first null at the search sample rate. Only the similarity
+    /// measure uses this filter, never the signal sent to the mixer.
     #[inline]
-    fn mono(&self, i: isize) -> f32 {
-        let k = i.clamp(0, self.frames as isize - 1) as usize * 2;
-        self.audio.samples[k] + self.audio.samples[k + 1]
+    fn alignment(&self, i: isize, width: isize) -> (f32, f32) {
+        let (mut l, mut r) = (0.0f32, 0.0f32);
+        for q in (1 - width)..width {
+            let k = (i + q).clamp(0, self.frames as isize - 1) as usize * 2;
+            let weight = (width - q.abs()) as f32;
+            l += self.audio.samples[k] * weight;
+            r += self.audio.samples[k + 1] * weight;
+        }
+        let scale = 1.0 / (width * width) as f32;
+        ((l + r) * scale, (l - r) * scale)
     }
 }
 
@@ -2563,6 +2576,9 @@ impl Stretch {
     /// Where the next grain starts: near `nominal`, at the offset (within ±12 ms) whose audio
     /// best matches what follows the current grain (`natural`).
     fn pick(&mut self, src: &Src, nominal: f64, natural: f64) -> f64 {
+        if (nominal - natural).abs() < 1e-6 {
+            return natural;
+        }
         let sr = src.audio.sr as f64;
         let mut dec = 4usize;
         while self.hop / dec > ST_TMPL {
@@ -2578,20 +2594,32 @@ impl Stretch {
         if span > ST_WIN {
             return nominal;
         }
-        let base = nominal.floor() as isize - delta as isize;
-        for (i, w) in self.win[..span].iter_mut().enumerate() {
-            *w = src.mono(base + i as isize);
-        }
-        let mut te = 0.0f32;
+        // Use the stronger of mid and side for one common stereo lag. A mono
+        // sum alone can lose the entire signal. Reuse the candidate scratch
+        // until we know which projection to search.
+        let width = d.round().clamp(1.0, 16.0) as isize;
+        let (mut mid, mut side) = (0.0f32, 0.0f32);
         for j in 0..m {
-            let o = j as f64 * d;
-            self.off[j] = o.round() as u32;
-            let v = src.mono((natural + o).round() as isize);
-            self.tmpl[j] = v;
-            te += v * v;
+            self.off[j] = (j as f64 * d).round() as u32;
+            let (a, b) = src.alignment(natural.floor() as isize + self.off[j] as isize, width);
+            self.tmpl[j] = a;
+            self.win[j] = b;
+            mid += a * a;
+            side += b * b;
         }
-        if te < 1e-9 {
+        if mid.max(side) < 1e-9 {
             return nominal;
+        }
+        if side > mid {
+            self.tmpl[..m].copy_from_slice(&self.win[..m]);
+        }
+        // Match both windows at identical whole-frame offsets, carrying the
+        // outgoing grain's fractional position across the join.
+        let fraction = natural - natural.floor();
+        let base = (nominal - fraction).round() as isize - delta as isize;
+        for (i, w) in self.win[..span].iter_mut().enumerate() {
+            let (a, b) = src.alignment(base + i as isize, width);
+            *w = if side > mid { b } else { a };
         }
         let (tmpl, off, win) = (&self.tmpl[..m], &self.off[..m], &self.win[..span]);
         let score = |k: usize| -> f32 {
@@ -2620,7 +2648,21 @@ impl Stretch {
                 best_k = k;
             }
         }
-        (base + best_k as isize) as f64 + (nominal - nominal.floor())
+        let start = (base + best_k as isize) as f64 + fraction;
+        if start == natural {
+            return natural;
+        }
+        // Refine the correlation peak below one frame. Using the transport's
+        // fractional position here would introduce a fresh phase step every hop.
+        let mut lag = 0.0;
+        if best_k > 0 && best_k < 2 * delta {
+            let (lo, hi) = (score(best_k - 1), score(best_k + 1));
+            let curvature = (best - lo) + (best - hi);
+            if curvature > 0.0 {
+                lag = (0.5 * (hi - lo) / curvature).clamp(-0.5, 0.5) as f64;
+            }
+        }
+        (start + lag).clamp(nominal - delta as f64, nominal + delta as f64)
     }
 
     /// One output frame with the play position at source frame `pos`, read at `ps` source
