@@ -377,6 +377,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     if let Some((source, mapping)) = request {
         app.start_rekordbox_sync(source, mapping);
     }
+    app.refresh_library_writer();
 }
 
 fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, auto_analysis: bool,

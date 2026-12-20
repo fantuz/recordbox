@@ -2023,6 +2023,7 @@ pub struct App {
     /// First failed track and the number of failures in this batch.
     analysis_failures: Option<(String, usize)>,
     pending_analysis_save: Option<analysis_save::Pending>,
+    library_write_pause: Option<(Instant, std::time::Duration)>,
     pub analysis_total: usize,
     pub analysis_done: usize,
     pub importing: Option<Receiver<Option<Track>>>,
@@ -2376,6 +2377,7 @@ impl App {
             analysis_previous_status: HashMap::new(),
             analysis_failures: None,
             pending_analysis_save: None,
+            library_write_pause: None,
             analysis_total: 0,
             analysis_done: 0,
             importing: None,
@@ -2868,6 +2870,13 @@ impl App {
 
     fn retry_preferences(&self, now: Instant) {
         use std::time::Duration;
+        if let Some((start, _)) = self.library_write_pause {
+            // Serialize the latest settings once the review finishes.
+            if self.prefs_retry.get().is_none() {
+                self.prefs_retry.set(Some((start, start + Duration::from_secs(5))));
+            }
+            return;
+        }
         let deadline = match self.prefs_retry.get() {
             Some((next, _)) if next > now => {
                 self.ctx.request_repaint_after(next - now);
@@ -4507,6 +4516,12 @@ impl App {
             if pending.result.as_ref().is_some_and(|r| r.as_ref().is_ok_and(PreparedAnalysis::was_stopped)) {
                 pending.result = Some(Err("stopped".into()));
                 pending.next_attempt = now;
+            }
+            if self.library_write_pause.is_some() && matches!(pending.result.as_ref(), Some(Ok(_))) {
+                // One completion here plus the existing bounded handoff.
+                // Stop and worker errors above must still drain immediately.
+                self.pending_analysis_save = Some(pending);
+                break;
             }
             if let Some(wait) = pending.next_attempt.checked_duration_since(now).filter(|d| !d.is_zero()) {
                 self.pending_analysis_save = Some(pending);
@@ -6653,6 +6668,9 @@ impl App {
 
     pub fn poll_export(&mut self) {
         let Some(job) = self.export_job.as_mut() else { return };
+        // USB analysis also publishes to library.db. Its bounded worker
+        // channel preserves ordering until we can recheck file identities.
+        if self.library_write_pause.is_some() { return; }
         let mut finished = None;
         let mut report = None;
         let mut analyzed = vec![];

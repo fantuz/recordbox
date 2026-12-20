@@ -128,6 +128,7 @@ jobs:
       - name: Application tests
         env:
           RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-render
+          RECORDBOX_LIBRARY_REPORT_DIR: ${{ github.workspace }}/reports/library
         run: python packaging/run_tests.py --output reports
       - name: FX benchmark (per-effect CPU and sound; fails if silence costs 4x playing)
         shell: bash

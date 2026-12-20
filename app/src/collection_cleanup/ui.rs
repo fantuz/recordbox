@@ -557,4 +557,5 @@ pub fn show(app: &mut App, ctx: &Context) {
     if !response.inner || applying {
         app.ext.cleanup = Some(review);
     }
+    app.refresh_library_writer();
 }

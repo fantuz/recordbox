@@ -42,6 +42,22 @@ every frame, the data version has stayed unchanged since the previous tick
 and the WAL still exceeds 64 MiB, it attempts a truncating checkpoint with
 zero lock timeout. A busy reader or writer can defer this until a later tick.
 
+While Recordbox applies a cleanup or runs desktop write-back or recovery,
+the UI connection uses a zero busy timeout. It defers completed analysis
+and the latest preferences until the operation ends. The regular analysis
+handoff stays bounded and USB export can queue four messages before its
+worker has to wait. Progress labels may be skipped, while completed results
+stay ordered. On completion the app restores the previous timeout and
+remaining retry budget, and rechecks the track and its protection state.
+An expired result remains expired. These rules apply only to the known
+workers. A different process holding a database lock cannot extend a retry.
+
+The 30,000-row contention regression measures the analysis and preferences
+polls while a writer owns the reservation. It checks 120 polls against a
+50 ms ceiling, then checks for one committed waveform after release. This
+test does not measure a complete UI frame, filesystem latency or total
+write-back time.
+
 Completed track analysis prepares its waveform preview on a worker. The UI's
 per-track atomic save does not wait on a competing writer: it retains one
 pending result and retries admission for 750 ms. A late repaint after that
