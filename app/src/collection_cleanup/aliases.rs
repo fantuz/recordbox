@@ -380,13 +380,13 @@ impl Review {
                  'track_matches','grids','waves','wave_previews','cues','vocals','peaks','xml_extra',
                  'media_stamps','match_enrichment','match_enrichment_sources','native_edit_baseline',
                  'file_rating_history'))", [], |r| r.get::<_,bool>(0))?, "Unrecognized library links");
-        let fields: usize = db.conn.query_row(
+        let fields: i64 = db.conn.query_row(
             "SELECT count(*) FROM pragma_table_xinfo('tracks')",
             [],
             |r| r.get(0),
         )?;
         ensure!(
-            fields == crate::db::TRACK_COLS.split(',').count(),
+            usize::try_from(fields)? == crate::db::TRACK_COLS.split(',').count(),
             "Unrecognized library fields"
         );
         db.conn.execute_batch("PRAGMA query_only=OFF;")?;
