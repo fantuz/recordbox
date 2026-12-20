@@ -18,7 +18,6 @@ fn sample() -> Result<(tempfile::TempDir, PathBuf, Db)> {
         INSERT INTO history_entries(history_id,track_id,played_at) VALUES(1,1,114),(1,2,280);
         INSERT INTO playlists VALUES(1,0,'Playlist',1,0,NULL);
         INSERT INTO playlist_tracks VALUES(1,2,0),(1,1,1);
-        INSERT INTO mytags VALUES(1,0,'intro',0),(2,0,'House',1);
         INSERT INTO track_tags VALUES(1,1),(2,1),(2,2);
         INSERT INTO tag_list(track_id,seq) VALUES(1,7);
         INSERT INTO waves VALUES(2,X'1234',X'56');",
@@ -31,10 +30,12 @@ fn sample() -> Result<(tempfile::TempDir, PathBuf, Db)> {
 fn evidence(db_path: &Path) -> impl Fn(&str) -> PathFinding + '_ {
     move |path| {
         let key = windows_spelling_key(path).unwrap();
-        let file = db_path
-            .parent()
-            .unwrap()
-            .join(key.strip_prefix("C:/").unwrap());
+        let file = db_path.parent().unwrap().join(
+            key.strip_prefix("C:/")
+                .unwrap()
+                .split('/')
+                .collect::<PathBuf>(),
+        );
         let file = file.canonicalize().unwrap();
         let metadata = fs::symlink_metadata(&file).unwrap();
         PathFinding {
