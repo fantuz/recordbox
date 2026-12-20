@@ -42,6 +42,10 @@ RECORDBOX_FX_BENCH_ALL=1 cargo test --release --locked --manifest-path app/Cargo
   --bin recordbox performance_fx_callback_latency -- --ignored --nocapture --test-threads=1
 ```
 
+Every Beat FX kind, with gated clicks and overs, is covered by the
+[FX and playback sound report](FX-SOUND-REPORT.md); its rekordbox comparison is
+[FX-AB-REKORDBOX.md](FX-AB-REKORDBOX.md).
+
 The separate `playback_quality` tests measure generated tones through the deck
 resampler and key lock. Run with `--nocapture` to see the measured tone amplitude
 and residual RMS. These checks do not compare the sound with rekordbox.

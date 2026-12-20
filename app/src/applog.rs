@@ -654,8 +654,35 @@ pub(crate) fn catch_controller_panic(work: impl FnOnce()) -> bool {
     failed
 }
 
+/// Run one interface frame and keep a panic inside it (#130). The hook still logs the
+/// message and backtrace: the interface thread is not real time.
+pub(crate) fn catch_ui_panic(work: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err()
+}
+
 fn in_controller_handler() -> bool {
     CONTROLLER_PANIC.try_with(std::cell::Cell::get).unwrap_or(false)
+}
+
+/// At most one full panic backtrace per interval; repeats get one line each.
+const PANIC_TRACE_INTERVAL_MS: u64 = 10_000;
+/// When the last full backtrace was logged (ms since the process started, +1; 0 = never).
+static LAST_PANIC_TRACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn process_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// Whether a full backtrace is due at `now_ms`, claiming the slot if so.
+fn trace_due(last: &std::sync::atomic::AtomicU64, now_ms: u64, interval_ms: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let stamp = now_ms.saturating_add(1);
+    let previous = last.load(Relaxed);
+    if previous != 0 && stamp.saturating_sub(previous) < interval_ms {
+        return false;
+    }
+    last.compare_exchange(previous, stamp, Relaxed, Relaxed).is_ok()
 }
 
 fn install_panic_hook() {
@@ -668,7 +695,13 @@ fn install_panic_hook() {
         }
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("unnamed");
-        error(format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+        // A frame that panics every frame must not symbolise and sync a full backtrace
+        // each time (#130): one per interval, then one line per panic.
+        if trace_due(&LAST_PANIC_TRACE_MS, process_ms(), PANIC_TRACE_INTERVAL_MS) {
+            error(format!("panic on thread {name}: {info}\n{}", std::backtrace::Backtrace::force_capture()));
+        } else {
+            error(format!("panic on thread {name}: {info} (backtrace logged in the last {} s)", PANIC_TRACE_INTERVAL_MS / 1000));
+        }
         previous(info);
     }));
 }
@@ -735,6 +768,18 @@ fn memory() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_every_frame_logs_one_full_backtrace_per_interval() {
+        // Review of #258: a UI frame that panics every frame symbolised and synced a full
+        // backtrace each time.
+        let last = std::sync::atomic::AtomicU64::new(0);
+        assert!(trace_due(&last, 5, 10_000), "the first panic gets its backtrace");
+        let repeats = (1..600).filter(|frame| trace_due(&last, 5 + frame * 16, 10_000)).count();
+        assert_eq!(repeats, 0, "frames within the interval logged {repeats} more backtraces");
+        assert!(trace_due(&last, 10_006, 10_000), "the next interval gets one again");
+        assert!(!trace_due(&last, 10_020, 10_000));
+    }
 
     #[test]
     fn controller_hook_path_is_light_only_inside_the_containing_scope() {

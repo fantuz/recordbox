@@ -2,6 +2,8 @@
 
 Every Beat FX kind is measured on each test run, and the build fails if one of them sounds worse than the committed baseline. The test is in `app/src/fx/fx_quality.rs`; the baseline is `app/src/fx/fx_quality_baseline.json`.
 
+The broader [FX and playback sound report](FX-SOUND-REPORT.md) adds impulse, sweep, noise and click-track renders, bypass and parameter-change clicks, overs, decay and tail times, high rates, CPU per buffer and the deck and recorder measurements of #123, in the Linux CI job.
+
 ## What is measured
 
 Each of the 36 kinds is driven through `Rack::process` on deck 0 at 48 kHz with a 440 Hz sine at −12 dBFS, as the interface routes it: on the live path with the default depth limit. It runs in the audio callback's floating-point mode, with denormals flushed. All metrics come from the left channel.

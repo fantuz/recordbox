@@ -333,9 +333,14 @@ effects rack mutex released. The audio callback can keep using the previous
 settings during setup. Later assignments reuse the prepared buffers and their
 delay history.
 
+Tempo reaches the effects without the rack mutex: the interface publishes each
+unit's channel tempos, the master RELEASE FX tempo and each PAD FX tempo every frame
+(`fx::TEMPO`), and the callback copies them into the rack it already holds. Riding a
+tempo fader therefore no longer turns each frame into a blocking rack update (#171).
+
 An idle master RELEASE FX preference reuses the last fully prepared rack
 settings. Pressing or releasing the control still reaches the rack. Changes
-to the sample rate, tempo or effect settings invalidate the cached values.
+to the sample rate or effect settings invalidate the cached values.
 Active PAD FX and MERGE FX retain their per-frame updates.
 
 With a test track loaded, the screenshot benchmark can report how often the
