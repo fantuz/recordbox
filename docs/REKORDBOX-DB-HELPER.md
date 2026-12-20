@@ -12,17 +12,17 @@ From 0.11.4, the standard Windows x64, macOS and Linux x64 Recordbox archives ca
 
 | Archive | Folder |
 | --- | --- |
-| Windows x64 ZIP and new Windows Arm64 builds | `extras\rekordbox-db-helper` |
+| Windows x64 ZIP and Windows Arm64 ZIP (from 0.11.7) | `extras\rekordbox-db-helper` |
 | macOS ZIP | `Recordbox.app/Contents/Resources/extras/rekordbox-db-helper` |
 | Linux x64 archive | `extras/rekordbox-db-helper` |
 
-From 0.11.4 each release also lists the folder on its own, as `rekordbox-db-helper-VERSION-macos-arm64.zip`, `-macos-x86_64.zip`, `-windows-x86_64.zip` and `-linux-x86_64.zip`, covered by the release's `SHA256SUMS`. Copy the folder anywhere; it does not need Recordbox. The [db-helper workflow](../.github/workflows/db-helper.yml) builds the same folder as `rekordbox-db-helper-PLATFORM-ARCH.zip` for every change to the helper, including Apple Silicon and Windows x64 builds from pull requests.
+From 0.11.4 each release also lists the folder on its own, as `rekordbox-db-helper-VERSION-macos-arm64.zip`, `-macos-x86_64.zip`, `-windows-x86_64.zip` and `-linux-x86_64.zip`, covered by the release's `SHA256SUMS`. From 0.11.7 the [release downloads](https://github.com/fantuz/recordbox/releases/latest) also include `rekordbox-db-helper-VERSION-windows-arm64.zip`. Copy the folder anywhere to use it independently of Recordbox. The [db-helper workflow](../.github/workflows/db-helper.yml) builds the same folder as `rekordbox-db-helper-PLATFORM-ARCH.zip` for every change to the helper, including Apple Silicon and Windows x64 builds from pull requests.
 
 The optional CUDA 12 builds use the standalone Windows or Linux x64 helper ZIP. The helper has no GPU dependency, so these downloads can share the same kit without duplicating the helper and its libraries in each CUDA package.
 
 On hosted macOS runners the helper workflow installs the packaged LaunchAgent under a disposable home. It verifies the first run and a manual start both reject an explicitly missing library, checks status and removes the agent. A host without a GUI login reports a skipped qualification. This checks scheduling and error handling only. A real library and Cloud Library Sync timing still need a separate trial.
 
-The Windows Arm64 package job also builds a native helper with Arm64 OpenSSL. It checks the extracted standalone kit and the copy in the app archive with only system directories on PATH. Development builds numbered 0.11.6 offer the standalone ZIP as a separate CI preview. Release asset verification requires the Windows Arm64 ZIP starting with 0.11.7. Previously published downloads are unchanged.
+The Windows Arm64 package job also builds a native helper with Arm64 OpenSSL. It checks the extracted standalone kit and the copy in the app archive with only system directories on PATH. Release verification compares the standalone kit with the embedded copy starting with 0.11.7. The 0.11.6 release has four helper ZIPs and omits the Windows Arm64 kit.
 
 ## What one library contained
 
