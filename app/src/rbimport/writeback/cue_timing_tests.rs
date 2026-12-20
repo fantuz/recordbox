@@ -1,0 +1,684 @@
+//! Creating and retiming cues (#210, #104), the write-back preflight (#212) and
+//! cloud twins, on encrypted disposable libraries.
+use super::integration_tests::Libraries;
+use super::*;
+use crate::model::{Beat, Cue, CueKind};
+use crate::{db::Db, export::anlz, rbimport};
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde_json::json;
+
+const OWNER: &str = "f0214d3b-d66c-46a1-8927-04de39519c39";
+const ANALYSIS: &str = "/PIONEER/USBANLZ/P002/ANLZ0000.DAT";
+const FLAC_SEEK: &str = "2478080,7209402,4096";
+
+fn native(file: &Path) -> Result<Connection> {
+    let db = Connection::open(file)?;
+    db.pragma_update(None, "key", rbimport::MASTER_DB_KEY)?;
+    Ok(db)
+}
+
+fn rows(db: &Connection, sql: &str) -> Result<Vec<Vec<Value>>> {
+    let mut st = db.prepare(sql)?;
+    let n = st.column_count();
+    let rows = st.query_map([], |r| (0..n).map(|i| r.get::<_, Value>(i)).collect())?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+struct Fixture {
+    f: Libraries,
+    master: PathBuf,
+}
+
+impl Fixture {
+    /// Track 10 gets a native beat grid (120 BPM, first beat at 250 ms) and the
+    /// cue columns of rekordbox 7. With `cues`, it also gets hot cue A at 500 ms
+    /// and hot cue B at 8 s carrying FLAC seek info, mirrored in contentCue.
+    /// Track 11, never imported, has a cue of its own that must stay untouched.
+    fn new(grid: bool, cues: bool, mirror: bool) -> Result<Self> {
+        let f = Libraries::new()?;
+        let master = f.source.join("master.db");
+        let db = native(&master)?;
+        db.execute_batch(
+            "ALTER TABLE djmdCue ADD COLUMN InFrame INTEGER; ALTER TABLE djmdCue ADD COLUMN OutFrame INTEGER;
+             ALTER TABLE djmdCue ADD COLUMN InMpegFrame INTEGER; ALTER TABLE djmdCue ADD COLUMN InMpegAbs INTEGER;
+             ALTER TABLE djmdCue ADD COLUMN OutMpegFrame INTEGER; ALTER TABLE djmdCue ADD COLUMN OutMpegAbs INTEGER;
+             ALTER TABLE djmdCue ADD COLUMN CueMicrosec INTEGER; ALTER TABLE djmdCue ADD COLUMN InPointSeekInfo TEXT;
+             ALTER TABLE djmdCue ADD COLUMN OutPointSeekInfo TEXT; ALTER TABLE djmdCue ADD COLUMN ColorTableIndex INTEGER;
+             ALTER TABLE djmdCue ADD COLUMN BeatLoopSize INTEGER; ALTER TABLE djmdCue ADD COLUMN created_at TEXT;
+             ALTER TABLE djmdCue ADD COLUMN rb_data_status INTEGER; ALTER TABLE djmdCue ADD COLUMN rb_local_data_status INTEGER;
+             ALTER TABLE djmdCue ADD COLUMN usn INTEGER;
+             INSERT INTO djmdContent(ID,UUID,FolderPath,Title,Rating,BPM) VALUES
+                ('11','5d3c1a0e-63a4-4f55-9a43-2f3f7d8d1e11','/elsewhere/other.wav','Other',3,12800);
+             INSERT INTO djmdCue(ID,UUID,ContentID,InMsec,OutMsec,Kind,Color,ActiveLoop,Comment,rb_local_synced,
+                rb_local_usn,updated_at,rb_local_deleted,InFrame,OutFrame,InMpegFrame,InMpegAbs,CueMicrosec,InPointSeekInfo)
+                VALUES ('other','other-uuid','11',700,-1,1,-1,0,'Keep',1,1,'first',0,105,0,0,0,0,'');
+             INSERT INTO contentCue(ID,UUID,ContentID,Cues,rb_cue_count,rb_local_deleted,updated_at,rb_local_synced,rb_local_usn)
+                VALUES ('other-cache','other-mirror','11','[{\"ID\":\"other\"}]',1,0,'first',1,1);",
+        )?;
+        if grid {
+            let dat = f
+                .source
+                .join("share")
+                .join(ANALYSIS.trim_start_matches('/'));
+            std::fs::create_dir_all(dat.parent().unwrap())?;
+            let beats: Vec<_> = (0..64)
+                .map(|index| Beat {
+                    index,
+                    beat: (index % 4) as u8 + 1,
+                    time: 0.25 + 0.5 * index as f64,
+                    bpm: 120.0,
+                })
+                .collect();
+            std::fs::write(
+                &dat,
+                anlz::build(&f.audio, &beats, &Default::default(), &[], 0, 44100).dat,
+            )?;
+            db.execute(
+                "UPDATE djmdContent SET AnalysisDataPath=? WHERE ID='10'",
+                [ANALYSIS],
+            )?;
+        }
+        let entry = |id: &str, kind: i64, ms: i64, palette: i64, comment: &str, seek: &str| {
+            json!({"ID": id, "UUID": format!("{id}-uuid"), "ContentID": "10", "ContentUUID": OWNER, "Kind": kind,
+                "InMsec": ms, "InFrame": ms * 3 / 20, "InMpegFrame": 0, "InMpegAbs": 0, "OutMsec": -1, "OutFrame": 0,
+                "OutMpegFrame": 0, "OutMpegAbs": 0, "Color": -1, "ColorTableIndex": palette, "ActiveLoop": 0,
+                "Comment": comment, "BeatLoopSize": 0, "CueMicrosec": 0, "InPointSeekInfo": seek, "OutPointSeekInfo": "",
+                "rb_local_usn": 1, "rb_local_synced": 1, "created_at": "2026-12-13T10:00:00.000+00:00",
+                "updated_at": "2026-12-13T10:00:00.000+00:00"})
+        };
+        let mut entries = vec![];
+        if cues {
+            for (id, kind, ms, palette, comment, seek) in [
+                ("deckcue", 1, 500, 19, "First", ""),
+                ("flaccue", 2, 8000, 5, "Seek", FLAC_SEEK),
+            ] {
+                db.execute(
+                    "INSERT INTO djmdCue(ID,UUID,ContentID,ContentUUID,InMsec,OutMsec,Kind,Color,ActiveLoop,Comment,
+                        rb_local_synced,rb_local_usn,updated_at,rb_local_deleted,InFrame,OutFrame,InMpegFrame,InMpegAbs,
+                        OutMpegFrame,OutMpegAbs,CueMicrosec,InPointSeekInfo,OutPointSeekInfo,ColorTableIndex,BeatLoopSize)
+                     VALUES (?1,?2,'10',?3,?4,-1,?5,-1,0,?6,1,1,'2026-12-12 09:00:00.000 +00:00',0,?7,0,0,0,0,0,0,?8,'',?9,0)",
+                    params![id, format!("{id}-uuid"), OWNER, ms, kind, comment, ms * 3 / 20, seek, palette],
+                )?;
+                entries.push(entry(id, kind, ms, palette, comment, seek));
+            }
+        }
+        if mirror {
+            db.execute(
+                "INSERT INTO contentCue(ID,UUID,ContentID,Cues,rb_cue_count,rb_local_deleted,updated_at,rb_local_synced,rb_local_usn)
+                 VALUES ('cache','mirror-uuid','10',?1,?2,0,'2026-12-12 09:00:00.000 +00:00',1,1)",
+                params![serde_json::to_string(&entries)?, entries.len() as i64],
+            )?;
+        }
+        // Comparable timestamps, older than the sync times some tests record.
+        db.execute(
+            "UPDATE djmdContent SET updated_at='2026-12-12 09:00:00.000 +00:00' WHERE ID='10'",
+            [],
+        )?;
+        drop(db);
+        let local = Db::open(&f.local)?;
+        rbimport::merge::apply(
+            &local,
+            &rbimport::load_from(&f.source, f.local.parent().unwrap())?,
+        )?;
+        Ok(Self { f, master })
+    }
+
+    fn local(&self) -> Result<(Db, i64)> {
+        let db = Db::open(&self.f.local)?;
+        let id = db
+            .track_at_path(&self.f.audio)?
+            .context("imported track")?
+            .id;
+        Ok((db, id))
+    }
+
+    /// Replace the local cues of track 10 through `edit`.
+    fn edit_cues(&self, edit: impl FnOnce(&mut Vec<Cue>, i64)) -> Result<()> {
+        let (db, id) = self.local()?;
+        let mut cues = db.cues(id)?;
+        edit(&mut cues, id);
+        db.replace_cues(id, &cues)?;
+        Ok(())
+    }
+
+    fn cue_row(&self) -> Result<(Plan, usize)> {
+        let plan = preview(&self.f.local, &self.f.source)?;
+        let index = plan
+            .rows
+            .iter()
+            .position(|r| r.field == Field::Cues)
+            .context("no cue row")?;
+        Ok((plan, index))
+    }
+
+    fn native_state(&self) -> Result<Vec<Vec<Value>>> {
+        let db = native(&self.master)?;
+        let mut all = rows(&db, "SELECT * FROM djmdCue ORDER BY ID")?;
+        all.extend(rows(&db, "SELECT * FROM contentCue ORDER BY ID")?);
+        all.extend(rows(&db, "SELECT * FROM djmdContent ORDER BY ID")?);
+        all.extend(rows(
+            &db,
+            "SELECT * FROM agentRegistry ORDER BY registry_id",
+        )?);
+        Ok(all)
+    }
+}
+
+fn new_cue(
+    track_id: i64,
+    slot: i32,
+    start: f64,
+    end: Option<f64>,
+    color: u8,
+    comment: &str,
+) -> Cue {
+    Cue {
+        id: 0,
+        track_id,
+        kind: if slot < 0 {
+            CueKind::Memory
+        } else {
+            CueKind::Hot
+        },
+        slot,
+        start,
+        end,
+        color,
+        comment: comment.into(),
+        active_loop: false,
+    }
+}
+
+fn retime(cues: &mut [Cue], slot: i32, start: f64) {
+    cues.iter_mut()
+        .find(|c| c.kind == CueKind::Hot && c.slot == slot)
+        .unwrap()
+        .start = start;
+}
+
+#[test]
+fn new_and_moved_cues_get_seek_fields_from_the_time_and_leave_other_rows_alone() -> Result<()> {
+    let x = Fixture::new(true, true, true)?;
+    let native_before = native(&x.master)?;
+    let other_before = rows(&native_before, "SELECT * FROM djmdCue WHERE ContentID='11'")?;
+    let flac_before = rows(&native_before, "SELECT * FROM djmdCue WHERE ID='flaccue'")?;
+    let track_before = rows(
+        &native_before,
+        "SELECT Title,Rating,BPM,KeyID,FolderPath FROM djmdContent ORDER BY ID",
+    )?;
+    let counter_before = read_counter(&native_before)?;
+    drop(native_before);
+    x.edit_cues(|cues, id| {
+        retime(cues, 0, 1.2345678); // a quantized local time; rekordbox stores whole ms
+        cues.push(new_cue(id, 2, 2.0004, None, 41, ""));
+        cues.push(new_cue(id, -1, 3.0, Some(4.5), 3, "Drop ♫"));
+    })?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None, "{:#?}", plan.rows);
+    assert!(plan.rows[row].timing);
+    assert_eq!(plan.preflight, preflight::Preflight::default());
+    let receipt = apply(&x.f.local, &x.f.source, &plan, &[row])?;
+
+    let db = native(&x.master)?;
+    let cue = |sql: &str| -> Result<(String, i64, i64, i64, i64, i64)> {
+        Ok(db.query_row(
+            &format!("SELECT UUID,Kind,InMsec,InFrame,OutMsec,OutFrame FROM djmdCue WHERE rb_local_deleted=0 AND {sql}"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )?)
+    };
+    // The moved pad keeps its identity; its frame is floor(1235 × 0.15).
+    assert_eq!(
+        cue("ID='deckcue'")?,
+        ("deckcue-uuid".into(), 1, 1235, 185, -1, 0)
+    );
+    let (uuid, kind, start, frame, end, out) = cue("ContentID='10' AND Kind=3")?;
+    assert!(
+        valid_uuid(&uuid) && uuid.as_bytes()[14] == b'4',
+        "a new cue needs a version 4 UUID"
+    );
+    assert_eq!((kind, start, frame, end, out), (3, 2000, 300, -1, 0));
+    let (_, kind, start, frame, end, out) = cue("ContentID='10' AND Kind=0")?;
+    assert_eq!((kind, start, frame, end, out), (0, 3000, 450, 4500, 675));
+    /// MPEG frames and offsets, microseconds, seek info, owner, colors and comment.
+    type Created = (
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+        i64,
+        Option<i64>,
+        Option<String>,
+    );
+    let created: Vec<Created> = db
+        .prepare(
+            "SELECT InMpegFrame,InMpegAbs,OutMpegFrame,OutMpegAbs,CueMicrosec,InPointSeekInfo,OutPointSeekInfo,
+                    ContentUUID,Color,ColorTableIndex,Comment
+             FROM djmdCue WHERE ContentID='10' AND ID NOT IN ('deckcue','flaccue') ORDER BY Kind DESC",
+        )?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+                r.get(8)?, r.get(9)?, r.get(10)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    // As rekordbox's own deck cues: unassigned properties NULL, memory colour in Color.
+    assert_eq!(
+        created,
+        [
+            (
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                OWNER.into(),
+                -1,
+                Some(41),
+                None
+            ),
+            (
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                OWNER.into(),
+                2,
+                None,
+                Some("Drop ♫".into())
+            ),
+        ]
+    );
+    let ids: Vec<String> = db
+        .prepare("SELECT ID FROM djmdCue WHERE ContentID='10' AND ID NOT IN ('deckcue','flaccue')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert!(
+        ids.iter()
+            .all(|id| id.parse::<u32>().is_ok_and(|n| n >= 100)),
+        "{ids:?}"
+    );
+
+    // The mirror lists all four cues, follows the template's properties and its ISO times.
+    let native_cues = cues::read(&db, "10")?;
+    assert_eq!(native_cues.view().summary().lines().count(), 4);
+    let (mirror, count): (String, i64) = db.query_row(
+        "SELECT Cues,rb_cue_count FROM contentCue WHERE ID='cache'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mirror: Vec<serde_json::Value> = serde_json::from_str(&mirror)?;
+    assert_eq!((mirror.len(), count), (4, 4));
+    let loop_entry = mirror.iter().find(|e| e["Kind"] == 0).unwrap();
+    assert_eq!(
+        (
+            loop_entry["InFrame"].as_i64(),
+            loop_entry["OutFrame"].as_i64()
+        ),
+        (Some(450), Some(675))
+    );
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(loop_entry["updated_at"].as_str().unwrap()).is_ok()
+    );
+    assert_eq!(
+        mirror.iter().find(|e| e["ID"] == "deckcue").unwrap()["InFrame"],
+        185
+    );
+
+    // Nothing else changed: the pad with seek data, the other track, track metadata.
+    assert_eq!(
+        rows(&db, "SELECT * FROM djmdCue WHERE ID='flaccue'")?,
+        flac_before
+    );
+    assert_eq!(
+        rows(&db, "SELECT * FROM djmdCue WHERE ContentID='11'")?,
+        other_before
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "SELECT Title,Rating,BPM,KeyID,FolderPath FROM djmdContent ORDER BY ID"
+        )?,
+        track_before
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT CueUpdated FROM djmdContent WHERE ID='10'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    // One change number each for the moved cue, the mirror and the track; new rows keep rb_local_usn NULL.
+    assert_eq!(read_counter(&db)?, counter_before + 3);
+    let old = native(
+        &receipt
+            .backup
+            .context("retained by default")?
+            .join("master.db"),
+    )?;
+    assert_eq!(cues::read(&old, "10")?.view().summary().lines().count(), 2);
+    // A second comparison finds nothing left to write.
+    assert!(!preview(&x.f.local, &x.f.source)?
+        .rows
+        .iter()
+        .any(|r| r.field == Field::Cues && r.reason.is_none()));
+    Ok(())
+}
+
+#[test]
+fn cue_timing_holds_for_seek_data_grids_types_and_missing_cue_lists() -> Result<()> {
+    let held = |x: &Fixture, expected: &str| -> Result<()> {
+        let before = x.native_state()?;
+        let (plan, row) = x.cue_row()?;
+        let reason = plan.rows[row].reason.clone().unwrap_or_default();
+        assert!(
+            reason.contains(expected),
+            "expected {expected:?}, got {reason:?}"
+        );
+        // A forced selection of the held row is refused and changes nothing.
+        let mut forced = plan.clone();
+        forced.rows[row].reason = None;
+        assert!(apply(&x.f.local, &x.f.source, &forced, &[row]).is_err());
+        assert_eq!(x.native_state()?, before);
+        Ok(())
+    };
+    // A pad with decoder seek info is not moved.
+    let x = Fixture::new(true, true, true)?;
+    x.edit_cues(|cues, _| retime(cues, 1, 9.0))?;
+    held(&x, cues::text::SEEK_DATA)?;
+    // A local grid that differs from rekordbox's would put new cues on other beats.
+    let x = Fixture::new(true, true, true)?;
+    let (db, id) = x.local()?;
+    let mut grid = db.grid_checked(id)?.context("imported grid")?;
+    grid.anchors[0].time += 0.010;
+    db.save_grid(id, &grid)?;
+    drop(db);
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 3, 4.25, None, 12, "")))?;
+    held(&x, cues::text::GRID_DIFFERS)?;
+    // File types whose cue rows were not measured.
+    let x = Fixture::new(true, true, true)?;
+    native(&x.master)?.execute("UPDATE djmdContent SET FileType=16 WHERE ID='10'", [])?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 3, 4.25, None, 12, "")))?;
+    held(&x, cues::text::FILE_TYPE)?;
+    // No contentCue row for the track yet.
+    let x = Fixture::new(true, false, false)?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 0, 1.25, None, 12, "")))?;
+    held(&x, cues::text::NO_MIRROR)?;
+    // No native beat grid.
+    let x = Fixture::new(false, false, true)?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 0, 1.25, None, 12, "")))?;
+    held(&x, cues::text::NO_GRID)?;
+    Ok(())
+}
+
+#[test]
+fn unfinished_sync_holds_the_write_before_any_recovery_copy() -> Result<()> {
+    let x = Fixture::new(true, true, true)?;
+    native(&x.master)?.execute_batch(
+        "ALTER TABLE agentRegistry ADD COLUMN date_1 TEXT;
+         INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES ('lastUpdateCount',40,NULL),('lastSyncTime',NULL,'2026-12-13 09:00:00.000 +00:00');
+         UPDATE djmdCue SET usn=41 WHERE ID='other';",
+    )?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
+    let before = x.native_state()?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(
+        plan.rows[row].reason, None,
+        "rows stay reviewable; the preflight holds the write"
+    );
+    let hold = plan.preflight.hold.as_deref().expect("sync is unfinished");
+    assert!(
+        hold.starts_with("1 changed rows have not reached Cloud Library Sync"),
+        "{hold}"
+    );
+    let error = apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true)
+        .err()
+        .context("the write must be refused")?;
+    assert!(
+        format!("{error:#}").contains("Write-back is held"),
+        "{error:#}"
+    );
+    assert_eq!(x.native_state()?, before);
+    assert!(
+        !backup_root(&x.f.local)?.exists(),
+        "the refusal comes before the recovery copy"
+    );
+
+    // Once sync has caught up, the write needs the linked-computer confirmation.
+    native(&x.master)?.execute(
+        "UPDATE agentRegistry SET int_1=41 WHERE registry_id='lastUpdateCount'",
+        [],
+    )?;
+    let before = x.native_state()?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.preflight.hold, None);
+    assert!(plan.preflight.needs_confirmation());
+    let error = apply(&x.f.local, &x.f.source, &plan, &[row])
+        .err()
+        .context("the write must be refused")?;
+    assert!(
+        format!("{error:#}").contains("Confirm that AlphaTheta Rekordbox is closed"),
+        "{error:#}"
+    );
+    assert_eq!(x.native_state()?, before);
+    // A new device recorded after the review does not slip through an earlier confirmation.
+    let quiet = Fixture::new(true, true, true)?;
+    quiet.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
+    let (reviewed, quiet_row) = quiet.cue_row()?;
+    assert!(!reviewed.preflight.needs_confirmation());
+    native(&quiet.master)?.execute_batch(
+        "CREATE TABLE djmdDevice(ID,Name); INSERT INTO djmdDevice VALUES (1,'Studio'),(2,'Laptop');",
+    )?;
+    let error = apply_with_backup(
+        &quiet.f.local,
+        &quiet.f.source,
+        &reviewed,
+        &[quiet_row],
+        true,
+        true,
+    )
+    .err()
+    .context("the write must be refused")?;
+    assert!(
+        format!("{error:#}").contains("changed since the review"),
+        "{error:#}"
+    );
+    // With the confirmation the reviewed cue is written.
+    let receipt = apply_with_backup(&x.f.local, &x.f.source, &plan, &[row], true, true)?;
+    assert_eq!(receipt.applied, 1);
+    assert_eq!(
+        native(&x.master)?.query_row(
+            "SELECT count(*) FROM djmdCue WHERE ContentID='10' AND Kind=3",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    // Until rekordbox has synced again, that write is a local change not yet
+    // uploaded, and the next write-back to the same track is held.
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 4, 6.0, None, 12, "")))?;
+    let (next, row) = x.cue_row()?;
+    assert_eq!(
+        next.rows[row].reason.as_deref(),
+        Some(preflight::text::CHANGED_SINCE_SYNC)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_local_entry_with_a_cloud_twin_is_held_whatever_its_path_spelling() -> Result<()> {
+    let f = Libraries::new()?;
+    let master = f.source.join("master.db");
+    let db = native(&master)?;
+    // rekordbox records Windows paths with `/`; the twin's original uses `\` and another case.
+    let original = f.audio.replace('/', "\\").to_uppercase();
+    // A recorded, finished sync, so that only the twin stops the write.
+    db.execute_batch(
+        "ALTER TABLE djmdContent ADD COLUMN OrgFolderPath TEXT;
+         ALTER TABLE agentRegistry ADD COLUMN date_1 TEXT;
+         INSERT INTO agentRegistry(registry_id,int_1,date_1) VALUES ('lastUpdateCount',0,NULL),('lastSyncTime',NULL,'2026-12-13 09:00:00.000 +00:00');",
+    )?;
+    db.execute(
+        "INSERT INTO djmdContent(ID,UUID,FolderPath,OrgFolderPath,ServiceID) VALUES
+         ('20','f0214d3b-d66c-46a1-8927-04de39519c40','/contents_42/artist/album/music.wav',?1,2)",
+        [&original],
+    )?;
+    drop(db);
+    let rb = Db::open(&f.local)?;
+    let mut track = rb.track_at_path(&f.audio)?.unwrap();
+    track.rating = 5;
+    rb.update_track(&track)?;
+    drop(rb);
+    let before = std::fs::read(&master)?;
+    let plan = preview(&f.local, &f.source)?;
+    let row = plan
+        .rows
+        .iter()
+        .position(|r| r.field == Field::Rating)
+        .unwrap();
+    assert_eq!(
+        plan.rows[row].reason.as_deref(),
+        Some(preflight::text::TWIN)
+    );
+    let mut forced = plan.clone();
+    forced.rows[row].reason = None;
+    assert_eq!(plan.preflight.hold, None);
+    let error = apply_with_backup(&f.local, &f.source, &forced, &[row], true, true)
+        .err()
+        .context("a twin must be refused")?;
+    assert!(format!("{error:#}").contains("cloud twin"));
+    assert_eq!(std::fs::read(&master)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_local_grid_changed_after_review_stops_the_cue_write_under_the_lock() -> Result<()> {
+    let x = Fixture::new(true, true, true)?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None);
+    let (db, id) = x.local()?;
+    let mut grid = db.grid_checked(id)?.context("imported grid")?;
+    grid.anchors[0].time += 0.010;
+    db.save_grid(id, &grid)?;
+    drop(db);
+    let before = x.native_state()?;
+    let error = apply(&x.f.local, &x.f.source, &plan, &[row])
+        .err()
+        .context("the write must stop")?;
+    assert!(
+        format!("{error:#}").contains("local beat grid changed since review"),
+        "{error:#}"
+    );
+    assert_eq!(x.native_state()?, before);
+    Ok(())
+}
+
+#[test]
+fn a_native_grid_changed_after_review_stops_the_cue_write_under_the_lock() -> Result<()> {
+    let x = Fixture::new(true, true, true)?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None);
+    // rekordbox moves its grid by 10 ms before the write.
+    let beats: Vec<_> = (0..64)
+        .map(|index| Beat {
+            index,
+            beat: (index % 4) as u8 + 1,
+            time: 0.26 + 0.5 * index as f64,
+            bpm: 120.0,
+        })
+        .collect();
+    let dat =
+        x.f.source
+            .join("share")
+            .join(ANALYSIS.trim_start_matches('/'));
+    std::fs::write(
+        &dat,
+        anlz::build(&x.f.audio, &beats, &Default::default(), &[], 0, 44100).dat,
+    )?;
+    let before = x.native_state()?;
+    let error = apply(&x.f.local, &x.f.source, &plan, &[row])
+        .err()
+        .context("the write must stop")?;
+    assert!(
+        format!("{error:#}").contains(cues::text::GRID_DIFFERS),
+        "{error:#}"
+    );
+    assert_eq!(x.native_state()?, before);
+    Ok(())
+}
+
+#[test]
+fn a_review_that_did_not_change_cue_timing_cannot_apply_one() -> Result<()> {
+    let x = Fixture::new(true, true, true)?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 2, 2.0, None, 41, "")))?;
+    let (mut plan, row) = x.cue_row()?;
+    assert!(plan.rows[row].timing);
+    plan.rows[row].timing = false;
+    let before = x.native_state()?;
+    let error = apply(&x.f.local, &x.f.source, &plan, &[row])
+        .err()
+        .context("the write must stop")?;
+    assert!(
+        format!("{error:#}").contains("changed since review"),
+        "{error:#}"
+    );
+    assert_eq!(x.native_state()?, before);
+    Ok(())
+}
+
+#[test]
+fn a_first_cue_in_an_empty_cue_list_gets_rekordboxs_sparse_entry() -> Result<()> {
+    let x = Fixture::new(true, false, true)?;
+    x.edit_cues(|cues, id| cues.push(new_cue(id, 1, 32.025, None, 41, "")))?;
+    let (plan, row) = x.cue_row()?;
+    assert_eq!(plan.rows[row].reason, None, "{:#?}", plan.rows);
+    apply(&x.f.local, &x.f.source, &plan, &[row])?;
+    let db = native(&x.master)?;
+    let (mirror, count): (String, i64) = db.query_row(
+        "SELECT Cues,rb_cue_count FROM contentCue WHERE ID='cache'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(count, 1);
+    let keys: Vec<String> = db
+        .prepare("SELECT key FROM json_each(json_extract(?1,'$[0]'))")?
+        .query_map([&mirror], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    // The keys, in order, of a deck cue rekordbox 7 wrote in the public v7 demo, plus its assigned colour.
+    assert_eq!(
+        keys,
+        [
+            "ID",
+            "ContentID",
+            "ContentUUID",
+            "InMsec",
+            "InFrame",
+            "InMpegFrame",
+            "InMpegAbs",
+            "OutMsec",
+            "OutFrame",
+            "OutMpegFrame",
+            "OutMpegAbs",
+            "Kind",
+            "Color",
+            "ColorTableIndex",
+            "UUID",
+            "created_at",
+            "updated_at"
+        ]
+    );
+    assert!(cues::read(&db, "10").is_ok());
+    Ok(())
+}

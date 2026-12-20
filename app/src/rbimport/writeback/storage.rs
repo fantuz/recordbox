@@ -792,8 +792,19 @@ fn apply<T>(
     backup_root: &Path,
     under_lock: impl FnOnce(&Connection) -> Result<(T, Vec<FileChange>)>,
 ) -> Result<(T, PathBuf)> {
-    let (result, directory, _) = apply_with_policy(source_dir, backup_root, RecoveryCopy::Keep, under_lock)?;
-    Ok((result, directory.backup.context("missing requested recovery backup")?))
+    let (result, directory, _) = apply_with_policy(
+        source_dir,
+        backup_root,
+        RecoveryCopy::Keep,
+        |_| Ok(()),
+        under_lock,
+    )?;
+    Ok((
+        result,
+        directory
+            .backup
+            .context("missing requested recovery backup")?,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -803,10 +814,13 @@ pub(super) enum RecoveryCopy {
     DatabaseTransaction,
 }
 
+/// `preflight` runs read-only checks under the writer lock, after the integrity
+/// check and before any recovery copy is made. An error leaves no files behind.
 pub(super) fn apply_with_policy<T>(
     source_dir: &Path,
     backup_root: &Path,
     policy: RecoveryCopy,
+    preflight: impl FnOnce(&Connection) -> Result<()>,
     under_lock: impl FnOnce(&Connection) -> Result<(T, Vec<FileChange>)>,
 ) -> Result<(T, RecoveryFiles, std::time::Duration)> {
     let source = source_dir.canonicalize()?;
@@ -835,6 +849,7 @@ pub(super) fn apply_with_policy<T>(
         Err(error) => return Err(error.into()),
     }
     drop(triggers);
+    preflight(&tx)?;
     let verify_before_commit = || -> Result<()> {
         check_native_files(&source, true)?;
         ensure!(native_id(&source.join("master.db"))? == identity, "native library file changed during review");
@@ -1263,26 +1278,86 @@ mod tests {
     #[test]
     fn optional_database_backup_uses_sql_rollback_and_refuses_unjournaled_grids() -> Result<()> {
         let f = Fixture::new()?;
-        let update = |db: &Connection| -> Result<()> { db.execute("UPDATE djmdContent SET Rating=5", [])?; Ok(()) };
-        assert!(apply_with_policy::<()>(&f.source, &f.backups, RecoveryCopy::DatabaseTransaction, |db| {
-            update(db)?; bail!("interrupted before commit")
-        }).is_err());
-        assert!(apply_with_policy(&f.source, &f.backups, RecoveryCopy::DatabaseTransaction, |db| {
-            update(db)?; Ok(((), vec![f.change()]))
-        }).is_err());
-        assert_eq!(f.db()?.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?, 1);
+        let update = |db: &Connection| -> Result<()> {
+            db.execute("UPDATE djmdContent SET Rating=5", [])?;
+            Ok(())
+        };
+        assert!(apply_with_policy::<()>(
+            &f.source,
+            &f.backups,
+            RecoveryCopy::DatabaseTransaction,
+            |_| Ok(()),
+            |db| {
+                update(db)?;
+                bail!("interrupted before commit")
+            }
+        )
+        .is_err());
+        assert!(apply_with_policy(
+            &f.source,
+            &f.backups,
+            RecoveryCopy::DatabaseTransaction,
+            |_| Ok(()),
+            |db| {
+                update(db)?;
+                Ok(((), vec![f.change()]))
+            }
+        )
+        .is_err());
+        assert_eq!(
+            f.db()?
+                .query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
         assert!(!pending(&f.source) && !f.backups.exists());
         assert_eq!(f.bytes()?, b"original beats");
         Ok(())
     }
 
     #[test]
+    fn a_preflight_refusal_comes_before_any_recovery_copy_or_write() -> Result<()> {
+        let f = Fixture::new()?;
+        for policy in [
+            RecoveryCopy::Keep,
+            RecoveryCopy::TemporaryForGrids,
+            RecoveryCopy::DatabaseTransaction,
+        ] {
+            let mut called = false;
+            let error = apply_with_policy::<()>(
+                &f.source,
+                &f.backups,
+                policy,
+                |db| {
+                    // The check sees the locked database read-only.
+                    db.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?;
+                    bail!("held by preflight")
+                },
+                |_| {
+                    called = true;
+                    Ok(((), vec![f.change()]))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "held by preflight");
+            assert!(!called && !f.backups.exists() && !pending(&f.source));
+            assert_eq!(f.bytes()?, b"original beats");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn optional_grid_backup_retires_only_its_own_files_after_success_or_recovery() -> Result<()> {
         let f = Fixture::new()?;
-        let (_, retained, _) = apply_with_policy(&f.source, &f.backups, RecoveryCopy::TemporaryForGrids, |db| {
-            db.execute("UPDATE djmdContent SET Rating=5", [])?;
-            Ok(((), vec![f.change()]))
-        })?;
+        let (_, retained, _) = apply_with_policy(
+            &f.source,
+            &f.backups,
+            RecoveryCopy::TemporaryForGrids,
+            |_| Ok(()),
+            |db| {
+                db.execute("UPDATE djmdContent SET Rating=5", [])?;
+                Ok(((), vec![f.change()]))
+            },
+        )?;
         assert!(retained.backup.is_none() && retained.remaining_staging.is_none());
         assert_eq!(fs::read_dir(&f.backups)?.count(), 0);
         assert_eq!(f.bytes()?, b"reviewed beats");
