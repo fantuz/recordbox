@@ -38,7 +38,15 @@ fn capture(
     bus: usize,
     effect: Option<(Kind, bool, u8)>,
 ) -> Take {
-    let sr = source.sr;
+    capture_at(source, (source.sr, frames, 1), bus, effect)
+}
+
+fn capture_at(
+    source: &Arc<Decoded>,
+    (sr, frames, seconds): (u32, usize, usize),
+    bus: usize,
+    effect: Option<(Kind, bool, u8)>,
+) -> Take {
     let deck = usize::from(bus == 1);
     let states: Vec<_> = (0..2)
         .map(|index| {
@@ -62,7 +70,7 @@ fn capture(
         .collect();
 
     *RACK.lock() = None;
-    let mut stream = StreamDecks::new();
+    let mut stream = level_stream();
     let mut gain = MasterGain::default();
     let mut render_blocks = |count: usize| {
         let mut t = Take {
@@ -119,7 +127,7 @@ fn capture(
         rack.enabled = true;
         assert!(rack.active());
     }
-    let t = render_blocks(sr as usize);
+    let t = render_blocks(sr as usize * seconds);
     assert!(states[deck].lock().playing);
     assert!(t
         .rec
@@ -134,10 +142,12 @@ fn rms(x: &[f32]) -> f64 {
     (x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
 }
 
-fn metrics(dry: &[f32], wet: &[f32]) -> Value {
+fn metrics(dry: &[f32], wet: &[f32], rate: u32) -> Value {
     let db = |x: f64| (x > 0.0).then(|| 20.0 * x.log10());
     let peak = |x: &[f32]| x.iter().map(|v| f64::from(v.abs())).fold(0.0_f64, f64::max);
-    let window = dry.len() / 10;
+    let window = rate as usize / 10 * 2;
+    assert_eq!(dry.len(), wet.len());
+    assert_eq!(dry.len() % window, 0);
     let delta = |offset: usize, end: usize| {
         let d = rms(&dry[offset..end]);
         assert!(d > 0.0, "silent bypass");
@@ -146,21 +156,112 @@ fn metrics(dry: &[f32], wet: &[f32]) -> Value {
     json!({
         "first_changed_frame": dry.chunks_exact(2).zip(wet.chunks_exact(2))
             .position(|(a,b)| (a[0]-b[0]).abs().max((a[1]-b[1]).abs()) > 1.0e-6),
-        "rms_delta_db_100ms": (0..10).map(|i| delta(i * window, (i + 1) * window)).collect::<Vec<_>>(),
+        "rms_delta_db_100ms": (0..dry.len()/window).map(|i| delta(i * window, (i + 1) * window)).collect::<Vec<_>>(),
         "settled_delta_db": delta(7 * window, wet.len()),
         "bypass_peak_dbfs": db(peak(dry)), "wet_peak_dbfs": db(peak(wet)),
     })
 }
 
-fn save_pair(dir: &Path, name: &str, t: &Take) {
+fn save_pair(dir: &Path, name: &str, t: &Take, rate: u32) {
     for (tap, data) in [("rec", &t.rec), ("output", &t.output)] {
-        let mut wav = recorder::wav_header((data.len() * 2) as u64, RATE);
+        let mut wav = recorder::wav_header((data.len() * 2) as u64, rate);
         for x in data {
             let q = (x.clamp(-1.0, 1.0) * 32768.0).round() as i16;
             wav.extend(q.to_le_bytes());
         }
         std::fs::write(dir.join(format!("beat-fx-levels-{tap}-{name}.wav")), wav).unwrap();
     }
+}
+
+// Run in a dedicated test process, both here and against the tagged release.
+// The input is always decoded by that revision. Keep its original sample rate
+// and let the actual deck reader handle each device clock.
+#[test]
+#[ignore = "requires the pinned music fixtures and its own recorder process"]
+fn recorded_music_levels() {
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
+    let root = std::path::PathBuf::from(std::env::var_os("RECORDBOX_TEST_MUSIC").unwrap());
+    let report =
+        std::path::PathBuf::from(std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR").unwrap());
+    recorder::arm_level_test();
+    let mut rows = Vec::new();
+    for (track, start) in [("strings", 6usize), ("vibe", 16)] {
+        let path = root.join(format!("{track}.ogg"));
+        let mut decoded = decode_file(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            (decoded.sr, decoded.damaged, decoded.truncated),
+            (44_100, 0, false)
+        );
+        let index = start * decoded.sr as usize * 2;
+        decoded.samples = decoded.samples[index..index + 4 * decoded.sr as usize * 2]
+            .iter()
+            .map(|v| v * 0.25)
+            .collect();
+        decoded.raw_frames = decoded.samples.len() / 2;
+        let source = Arc::new(decoded);
+        let dir = report.join(track);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (sr, frames) in [(44_100, 128), (48_000, 512), (96_000, 512), (48_000, 128)] {
+            for (bus, target) in [(0, "deck1"), (1, "deck2"), (MASTER, "master")] {
+                let format = (sr, frames, 3);
+                let dry = capture_at(&source, format, bus, None);
+                assert!(rms(&dry.cue) > 0.001 && rms(&dry.rec) > 0.001);
+                assert!(dry
+                    .rec
+                    .iter()
+                    .zip(&dry.output)
+                    .all(|(r, o)| (r * 0.75 - o).abs() < 1e-6));
+                let save = sr == 44_100 && bus == MASTER;
+                if save {
+                    save_pair(&dir, "bypass", &dry, sr);
+                }
+                for (kind, stacked) in EFFECTS
+                    .into_iter()
+                    .map(|k| (k, false))
+                    .chain([(Kind::Echo, true)])
+                {
+                    if sr == RATE && frames == 128 && kind != Kind::Echo {
+                        continue;
+                    }
+                    let effect = if stacked {
+                        "EchoReverb".to_string()
+                    } else {
+                        format!("{kind:?}")
+                    };
+                    for depth in [25, 50, 75] {
+                        let wet = capture_at(&source, format, bus, Some((kind, stacked, depth)));
+                        assert!(
+                            wet.cue == dry.cue,
+                            "{track} {target} {effect} changed the channel cue"
+                        );
+                        if save {
+                            save_pair(&dir, &format!("{effect}-{depth}"), &wet, sr);
+                        }
+                        rows.push(json!({
+                            "track": track, "start_s": start, "target": target,
+                            "sample_rate": sr, "block_frames": frames, "effect": effect,
+                            "level_percent": depth, "rec": metrics(&dry.rec,&wet.rec,sr),
+                            "output": metrics(&dry.output,&wet.output,sr)
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(rows.len(), 900);
+    assert_eq!(
+        recorder::engine()
+            .dropped
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(crate::fx_health::RACK_HEALTH.quarantined(), 0);
+    let result = json!({"version":env!("CARGO_PKG_VERSION"), "cases":rows});
+    std::fs::write(
+        report.join("music.json"),
+        serde_json::to_vec_pretty(&result).unwrap(),
+    )
+    .unwrap();
 }
 
 fn run_matrix() {
@@ -204,7 +305,7 @@ fn run_matrix() {
                 .as_deref()
                 .filter(|_| sr == RATE && frames == 512 && bus == MASTER);
             if let Some(path) = save {
-                save_pair(path, "bypass", &dry);
+                save_pair(path, "bypass", &dry, sr);
             }
             for (kind, stacked) in EFFECTS
                 .into_iter()
@@ -259,12 +360,12 @@ fn run_matrix() {
                         }
                     }
                     if let Some(path) = save {
-                        save_pair(path, &format!("{name}-{depth}"), &wet);
+                        save_pair(path, &format!("{name}-{depth}"), &wet, sr);
                     }
                     rows.push(json!({
                         "target": route, "sample_rate": sr, "block_frames": frames,
                         "effect": name, "level_percent": depth,
-                        "rec": metrics(&dry.rec, &wet.rec), "output": metrics(&dry.output,&wet.output)
+                        "rec": metrics(&dry.rec, &wet.rec, sr), "output": metrics(&dry.output,&wet.output,sr)
                     }));
                 }
             }

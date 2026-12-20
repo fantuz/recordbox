@@ -6,6 +6,11 @@
 #[path = "beat_fx_levels.rs"]
 mod levels;
 
+// The v0.11.2 test adapter supplies its four saved deck fades here.
+fn level_stream() -> StreamDecks {
+    StreamDecks::new()
+}
+
 use super::*;
 use crate::rt_guard::forbid_alloc;
 
