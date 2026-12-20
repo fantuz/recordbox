@@ -609,8 +609,8 @@ fn fx_bus_names(mask: u8) -> String {
 
 /// Bring faulted effects back without the DJ opening Preferences (#128, #227). A panic is
 /// answered with a freshly prepared rack (the `panic_reset` path in `sync`); a quarantined
-/// bus by dropping the rack so the next sync prepares a fresh one. Either way no stale
-/// effect state returns, and `AutoRecovery` stops after repeated faults.
+/// bus by swapping only its DSP and affected MERGE units. Healthy buses
+/// keep running. `AutoRecovery` stops after repeated faults.
 fn recover_faulted_fx(app: &mut App) {
     use crate::fx_health::Recovery;
     let panic = crate::audio::FX_BYPASSED.pending();
@@ -623,20 +623,20 @@ fn recover_faulted_fx(app: &mut App) {
                     app.px.fxx.panic_reset = Some(epoch);
                     app.px.fxx.auto_rebuild = true;
                 }
-            } else if !reset_faulted_rack() {
-                // The rack was busy: try again after the settle time, counted.
+            } else if !fx::repair_quarantined(&fx::RACK, &crate::fx_health::RACK_HEALTH, quarantined) {
+                // Busy rack, failed preparation or new fault. Retry after settling.
                 app.px.fxx.auto_recovery.failed(now);
             } else {
                 app.px.fxx.auto_recovery.rebuilt(now);
                 app.px.fxx.rack_sync.applied(None);
-                app.px.fxx.limited_fx_capacity = None;
-                crate::applog::try_info(format!("FX reset automatically after a fault on {}", fx_bus_names(quarantined)));
-                app.toast("FX are back. Their tails were cleared after the fault.");
+                let buses = fx_bus_names(quarantined);
+                crate::applog::try_info(format!("FX reset automatically after a fault on {buses}"));
+                app.toast(format!("FX restored on {buses}. The affected tails were cleared."));
             }
         }
         Recovery::GaveUp => {
             crate::applog::try_info("FX stay bypassed after repeated faults; automatic recovery stopped".to_string());
-            app.toast_err("FX stay bypassed after repeated internal errors. Reset them in Preferences → Controller → Effect, or restart Recordbox.");
+            app.toast_err("Affected FX stay bypassed after repeated internal errors. Reset them in Preferences → Controller → Effect, or restart Recordbox.");
         }
         Recovery::Idle | Recovery::Wait | Recovery::Exhausted => {}
     }
@@ -870,7 +870,7 @@ pub fn sync(app: &mut App) {
         app.px.fxx.rack_sync.applied(None);
         let buses = fx_bus_names(faults);
         crate::applog::try_info(format!("Bypassed FX after an effect fault on {buses}"));
-        app.toast_err(format!("FX bypassed on {buses} after an internal error. They come back on their own in a moment."));
+        app.toast_err(format!("FX bypassed on {buses} after an internal error."));
     }
     recover_faulted_fx(app);
     if !app.px.fxx.loaded {

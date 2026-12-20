@@ -3454,9 +3454,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
             rec_lift.restore_deck(index, &mut s);
             if let Some(activity) = activity { activity.publish(index, &s); }
             drop(s);
-            crate::fx_health::RACK_HEALTH.process_bus(i, &mut buf[..out.len()], |samples| {
-                rack.process(i, samples, rate);
-            });
+            rack.process_guarded(i, &mut buf[..out.len()], rate);
             // Recombine after Pad / Beat FX, before the master bus and REC.
             // Neither dry audio nor a decaying effect may escape a silent route.
             if split {
@@ -3514,9 +3512,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
         note_source(sampler_panics, SOURCE_SAMPLER, ok);
     }
     let master_fx_faults = if let Some(rack) = active_rack {
-        crate::fx_health::RACK_HEALTH.process_bus(crate::fx::MASTER, out, |samples| {
-            rack.process(crate::fx::MASTER, samples, rate);
-        })
+        rack.process_guarded(crate::fx::MASTER, out, rate)
     } else { 0 };
     drop(rack);
     // The independent preview treats the main mix, before REC and master gain/limiter.

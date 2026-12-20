@@ -467,10 +467,28 @@ impl UnitEng {
 /// Frames the build sample is made in at a time (longer buffers go in pieces).
 const SBUF: usize = 2048;
 
+/// Construct and destroy the large histories outside the audio rack lock.
+pub(crate) struct Repairs([Option<Box<UnitEng>>; 2]);
+
+impl Repairs {
+    pub(crate) fn prepare(rates: [Option<usize>; 2]) -> Option<Self> {
+        let mut next = Self([None, None]);
+        for (u, rate) in rates.into_iter().enumerate() {
+            if let Some(rate) = rate {
+                next.0[u] = Some(Box::new(UnitEng::try_new_at(rate)?));
+            }
+        }
+        Some(next)
+    }
+}
+
 /// The MERGE FX engine (about 25 MB; made when MERGE FX is first enabled).
 pub struct Engine {
     pub cmd: [Cmd; 2],
     units: [UnitEng; 2],
+    // Both halves of a unit share one history, even when it changes decks.
+    suspended: [bool; 2],
+    capacity_rate: usize,
     samples: SampleTable,
     /// Per unit, the files chosen for the BUILD SAMPLE and DROP SAMPLE columns (decoded on
     /// the interface's side and handed over).
@@ -486,7 +504,30 @@ impl Engine {
 
     pub fn try_new_at(rate: usize) -> Option<Engine> {
         let cmd = Cmd { on: false, cancel: 0, knob: 0.0, comps: [NONE; 4], deck: 0, bpm: 120.0, gain: 1.0, playing: false };
-        Some(Engine { cmd: [cmd, Cmd { deck: 1, ..cmd }], units: [UnitEng::try_new_at(rate)?, UnitEng::try_new_at(rate)?], samples: Default::default(), user: Default::default(), dropped: [0; 2], off: SlotParams::new(Kind::Delay) })
+        Some(Engine { suspended: [false; 2], capacity_rate: rate, cmd: [cmd, Cmd { deck: 1, ..cmd }], units: [UnitEng::try_new_at(rate)?, UnitEng::try_new_at(rate)?], samples: Default::default(), user: Default::default(), dropped: [0; 2], off: SlotParams::new(Kind::Delay) })
+    }
+
+    /// Called before the next bus runs. A fault in the master mix can
+    /// involve either unit. A deck fault only affects the units routed there.
+    pub(crate) fn suspend_bus(&mut self, bus: usize) {
+        for (u, cmd) in self.cmd.iter().enumerate() {
+            self.suspended[u] |= bus == crate::fx::MASTER || cmd.deck as usize == bus;
+        }
+    }
+
+    pub(crate) fn suspended_rates(&self) -> [Option<usize>; 2] {
+        self.suspended.map(|s| s.then_some(self.capacity_rate))
+    }
+
+    pub(crate) fn install_repairs(&mut self, prepared: &mut Repairs) {
+        for (u, next) in prepared.0.iter_mut().enumerate() {
+            if let Some(next) = next.as_deref_mut() {
+                // Keep the immutable samples, command and drop counter.
+                next.cancel = self.cmd[u].cancel;
+                std::mem::swap(&mut self.units[u], next);
+                self.suspended[u] = false;
+            }
+        }
     }
 
     /// Hand over (or take back) the file of a unit's column (0 BUILD SAMPLE, 1 DROP SAMPLE).
@@ -551,7 +592,7 @@ impl Engine {
         let r = rate as f32;
         for u in 0..2 {
             let cmd = self.cmd[u];
-            if cmd.deck as usize != ch {
+            if self.suspended[u] || cmd.deck as usize != ch {
                 continue;
             }
             let e = &mut self.units[u];
@@ -679,6 +720,7 @@ impl Engine {
         let r = rate as f32;
         let frames = buf.len() / 2;
         for u in 0..2 {
+            if self.suspended[u] { continue; }
             let cmd = self.cmd[u];
             let e = &mut self.units[u];
             if cmd.cancel != e.cancel {
@@ -1147,6 +1189,34 @@ mod tests {
             assert!(state.may_prepare(), "the notice stays, the engine is asked for again");
             assert!(state.is_unavailable());
         }
+    }
+
+    #[test]
+    fn damaged_merge_unit_stays_silent_across_reassignment_and_keeps_the_other_unit_running() {
+        let mut engine = Engine::new();
+        let mut audio = [0.0; 512];
+        engine.cmd[0].on = true;
+        engine.cmd[1].on = true;
+        engine.dropped = [7, 9];
+        engine.master(&mut audio, 48_000);
+        engine.units[0].pe_line[0] = f32::NAN;
+        let t = engine.units[0].t;
+        let other = engine.units[1].t;
+        engine.suspend_bus(0);
+        engine.cmd[0].deck = 2;
+        engine.deck(2, &mut audio, 48_000, None);
+        engine.master(&mut audio, 48_000);
+        assert_eq!(engine.units[0].t, t);
+        assert!(engine.units[1].t > other);
+        let healthy = engine.units[1].t;
+        let mut repairs = Repairs::prepare(engine.suspended_rates()).unwrap();
+        assert_eq!(crate::rt_guard::forbid_alloc(|| engine.install_repairs(&mut repairs)).1, 0);
+        assert_eq!(engine.units[0].pe_line[0], 0.0);
+        assert_eq!(engine.units[1].t, healthy);
+        assert_eq!(engine.dropped, [7, 9]);
+        assert_eq!(engine.suspended_rates(), [None, None]);
+        engine.suspend_bus(crate::fx::MASTER);
+        assert_eq!(engine.suspended_rates(), [Some(48_000); 2]);
     }
 
     #[test]
