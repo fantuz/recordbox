@@ -63,7 +63,9 @@ RECORDBOX_FX_RENDER_REPORT_DIR="$PWD/reports/fx-render" \
 `fx-reverse.json` compares the full and muted paths for ECHO and PITCH
 ECHO at 48 kHz in 256-frame calls. Each pair runs with identical input,
 playing through the same sequence of restarts, with feedback at zero
-and at 0.7. The report gives the median nanoseconds per stereo frame
+and at 0.7. Rows with `retime` set alternate the two delay times between
+22/36 ms and 38/24 ms every four calls. Other rows hold 22/36 ms
+throughout. The report gives the median nanoseconds per stereo frame
 across seven alternating runs after warmup. Shared-runner numbers are
 diagnostic. A negative saving means the muted run took longer.
 
