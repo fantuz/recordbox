@@ -140,6 +140,14 @@ Switching layouts, entering Edit or Full Browser, and detaching or closing the l
 
 ## MIDI after a window stall
 
+In Performance mode with the internal mixer and a headphone output, mapped
+channel CUE, MASTER CUE, headphone MIX and LEVEL update the monitor signal
+on the MIDI worker. MIX and LEVEL also follow the sampler's cue switch.
+A knob sweep leaves at most one headphone notification for the interface.
+The next frame shows the final settings without playing back the sweep.
+Master volume and mute now update all four decks on each edit, including
+parked decks, so routine redraws skip a separate pass over the deck locks.
+
 Recordbox discards deferred gestures that are at least 500 ms old for search,
 pitch bend, reverse buttons, tempo taps, Pad FX beat changes, slicer adjustments
 and Release FX presses and turns. Button releases still reach the original

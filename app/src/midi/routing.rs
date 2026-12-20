@@ -558,6 +558,7 @@ pub(crate) fn change_mode(app: &mut App, mode: u8) {
         }
         app.midi.pending_double = None;
         hub.overlay.lock().clear();
+        hub.headphones.lock().cancel();
     }
     app.prefs.app_mode = mode;
     let mut route = hub.routing.lock();

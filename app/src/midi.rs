@@ -68,6 +68,7 @@ pub(crate) mod x1_usb;
 #[cfg(test)]
 mod x1_fx_tests;
 mod wake;
+pub(crate) mod headphones;
 #[cfg(test)]
 mod grv6_groove_tests;
 #[cfg(test)]
@@ -1076,6 +1077,8 @@ struct PendingParam {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
+    /// One notification for the latest headphone controls, regardless of sweep length.
+    Headphones,
     Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, transport_origin: Option<TransportOrigin>, capture_at: Option<crate::groove::capture::Edge> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
@@ -1802,6 +1805,7 @@ pub struct Hub {
     // A worker holds this from its engine write through recording the pending value.
     // The UI holds it through publishing one deck. Both take the deck lock second.
     overlay: Mutex<VecDeque<PendingParam>>,
+    headphones: Mutex<headphones::Monitor>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
     tx: crossbeam_channel::Sender<UiEvent>,
@@ -1897,6 +1901,7 @@ impl Hub {
             decks,
             snap: Mutex::new(Snapshot::default()),
             overlay: Mutex::new(VecDeque::new()),
+            headphones: Default::default(),
             seq: AtomicU64::new(1),
             ui_transport_ack: AtomicU64::new(0),
             tx,
@@ -2381,11 +2386,15 @@ impl Hub {
             }
             return;
         }
-        let done = ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq));
+        // Factory maps do not consistently mark the monitor knobs Fast. They
+        // use the same mixer gate as other controls, ahead of this dispatch.
+        let monitor = func.is_some_and(|f| headphones::handle(self, f.act, ev.deck, ev.val));
+        let done = monitor || (ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq)));
         trace::record(|| {
             let name = registry().get(ev.tag).map(|f| f.name.as_str()).unwrap_or("unknown");
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
         });
+        if monitor { return; }
         // An engine-only jog, touch or master-level update has no UI-side action. Keep
         // a coalesced wake for paused playheads, without allocating and queueing
         // thousands of no-op control messages while a window is hidden.
@@ -2692,6 +2701,15 @@ impl Hub {
         applied
     }
 
+    /// Serialize controller and UI edits without ever holding two deck
+    /// locks at once. An interleaved pair could leave decks at different levels.
+    pub(crate) fn set_master_volume(&self, volume: f32) {
+        let _guard = self.overlay.lock();
+        for deck in &self.decks {
+            deck.lock().volume = volume;
+        }
+    }
+
     /// The tempo slider at `raw` (0..16383): through the soft takeover. The tempo change to
     /// set (a fraction), when the slider has the deck.
     pub fn tempo_slider(&self, n: usize, raw: i32) -> Option<f64> {
@@ -2856,9 +2874,7 @@ impl Hub {
             }
             Act::MasterLevel => {
                 let Some(pos) = val.unit() else { return false };
-                for d in &self.decks {
-                    d.lock().volume = pos;
-                }
+                self.set_master_volume(pos);
                 true
             }
             Act::JogTouch => {
@@ -3213,7 +3229,9 @@ impl Default for MidiState {
 impl MidiState {
     pub(crate) fn set_external_mixer(&self, external: bool) {
         if let Some(hub) = &self.hub {
-            hub.routing.lock().external_mixer = external;
+            let mut route = hub.routing.lock();
+            route.external_mixer = external;
+            if external { hub.headphones.lock().cancel(); }
         }
     }
 
@@ -3238,6 +3256,7 @@ fn start(app: &mut App, midi_ready: bool) {
     hub.routing.lock().performance = app.performance();
     hub.routing.lock().external_mixer = app.prefs.rb.mixer_external;
     *hub.snap.lock() = snapshot(app);
+    hub.headphones.lock().refresh(app);
     // The hardware probe (`probe`) has the port to itself: the hub opens nothing.
     if std::env::var("PREPDECK_MIDI_PROBE").is_ok() {
         *hub.only.lock() = Some(vec![]);
@@ -3496,6 +3515,7 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
     trace::observe_ui_backlog(|| queue.len());
     hub.ui_wake.drain(&queue, |ev| {
         match ev {
+            UiEvent::Headphones => hub.headphones.lock().mirror(app),
             UiEvent::Ports { removed, paused } => {
                 if paused.iter().any(|name| !app.midi.paused_inputs.contains(name)) {
                     app.toast_err(format!("MIDI input paused for controllers with conflicting port names ({}). Disconnect one or give their inputs distinct names.", paused.join(", ")));
@@ -3541,6 +3561,7 @@ pub(crate) fn before_push(app: &mut App) {
 /// Latest accepted hardware positions the UI has yet to mirror.
 #[derive(Default)]
 pub(crate) struct PendingDeckControls {
+    pub(crate) cue_gain: Option<f32>,
     pub(crate) channel_fader: Option<f32>,
     pub(crate) trim: Option<f32>,
     pub(crate) eq: [Option<f32>; 3],
@@ -3557,7 +3578,9 @@ impl MidiState {
         };
         // Keep the worker from overtaking the snapshot while the UI waits for the deck.
         let pending = hub.overlay.lock();
+        let headphones = hub.headphones.lock();
         if performance {
+            controls.cue_gain = headphones.deck_gain(usize::from(n));
             for entry in pending.iter().rev() {
                 let target = match entry.param {
                     Param::CrossFader => &mut controls.crossfader,
@@ -3572,6 +3595,7 @@ impl MidiState {
             }
         }
         publish(controls);
+        drop(headphones);
         drop(pending);
     }
 }
@@ -4487,7 +4511,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::MasterLevel => {
             if let (Some(p), false) = (unit, fast_done) {
-                app.player.state.lock().volume = p;
+                app.set_master_volume(p);
             }
         }
         Act::StemIso => {
@@ -5421,8 +5445,8 @@ mod tests {
         assert!(allow_controller_panic_log(&first, 5_000));
     }
 
-    fn beat_jump_fixture(test: &str) -> Option<(App, Arc<Hub>, f64)> {
-        const CHILD: &str = "RECORDBOX_BEAT_JUMP_REPLAY";
+    pub(super) fn isolated_performance(test: &str) -> Option<(App, Arc<Hub>)> {
+        const CHILD: &str = "RECORDBOX_PERFORMANCE_REPLAY";
         if std::env::var_os(CHILD).is_none() {
             let profile = tempfile::tempdir().unwrap();
             let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -5434,16 +5458,22 @@ mod tests {
         }
         let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
         app.prefs.app_mode = 1;
-        app.prefs.pads.beat_jump_page[0] = 5;
-        let audio = tone(6.0);
-        let sr = f64::from(audio.sr);
-        app.deck.audio = Some(audio.clone());
-        app.deck.duration = audio.duration();
         let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), true);
         app.midi.hub = Some(hub.clone());
         app.midi.rx = Some(rx);
         *hub.snap.lock() = snapshot(&app);
         hub.routing.lock().performance = true;
+        Some((app, hub))
+    }
+
+    fn beat_jump_fixture(test: &str) -> Option<(App, Arc<Hub>, f64)> {
+        let (mut app, hub) = isolated_performance(test)?;
+        app.prefs.pads.beat_jump_page[0] = 5;
+        let audio = tone(6.0);
+        let sr = f64::from(audio.sr);
+        app.deck.audio = Some(audio.clone());
+        app.deck.duration = audio.duration();
+        *hub.snap.lock() = snapshot(&app);
         {
             let mut s = hub.decks[0].lock();
             s.audio = Some(audio);
@@ -5452,6 +5482,41 @@ mod tests {
             s.playing = true;
         }
         Some((app, hub, sr))
+    }
+
+    #[test]
+    fn master_edits_reach_active_and_parked_decks_without_polling() {
+        const TEST: &str = "midi::tests::master_edits_reach_active_and_parked_decks_without_polling";
+        let Some((mut app, hub)) = isolated_performance(TEST) else { return };
+        let check = |level, muted| {
+            for deck in &hub.decks {
+                let state = deck.lock();
+                assert_eq!((state.volume, state.muted), (level, muted));
+            }
+        };
+        app.set_master_volume(0.25);
+        app.activate_deck(1);
+        crate::prefs_ext::run_action(&mut app, crate::prefs_ext::Act::Volume(0.25));
+        check(0.5, false);
+        app.toggle_mute();
+        check(0.5, true);
+        let dev = Device::mapped("Test", "port".into(), MidiMap::new("Test"), false, None);
+        let mut event = Event {
+            entry: 0, tag: registry().tag("MasterLevel"), deck: 0, fast: false,
+            val: Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 },
+        };
+        hub.dispatch(&mut hub.routing.lock(), &dev, event);
+        apply_pending(&mut app, &hub);
+        check(1.0, true);
+        event.fast = true;
+        event.val = Val::Abs { v: 0, lo: 0, mid: 64, hi: 127 };
+        hub.dispatch(&mut hub.routing.lock(), &dev, event);
+        check(0.0, true);
+        app.toggle_mute();
+        check(0.0, false);
+        app.midi.hub = None;
+        app.set_master_volume(0.75);
+        check(0.75, false);
     }
 
     // A preference write during a page change can use the entire 2 ms UI

@@ -159,7 +159,7 @@ fn header_output(app: &mut App, ui: &mut Ui, r: Rect) -> Option<f32> {
 
     let volume = app.player.state.lock().volume;
     if let Some(volume) = master_volume_control(ui, pos2(rx - 223.0, ty + 14.0), volume, app.prefs.tooltips) {
-        for deck in &app.player.decks { deck.lock().volume = volume; }
+        app.set_master_volume(volume);
     }
     for (channel, &db) in app.px.master_db.iter().enumerate() {
         let bar = Rect::from_min_size(pos2(rx - 204.0, ty + 9.0 + 6.0 * channel as f32), vec2(80.0, 3.0));
