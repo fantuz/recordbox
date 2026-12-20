@@ -181,7 +181,7 @@ impl Track {
             labels.push("Cloud or service entry".into());
         }
         if self.twin {
-            labels.push("Cloud/local twin · ambiguous path".into());
+            labels.push("Cloud/local twin · ambiguous path. A rekordbox deck normally opens the local entry on the computer with the file and the cloud entry elsewhere.".into());
         }
         labels.join(" · ")
     }
@@ -305,6 +305,8 @@ mod tests {
         assert_eq!(rows.len(), 3);
         for track in rows {
             assert_eq!(track.twin, track.id != "3");
+            let note = track.owner(&Evidence::default());
+            assert_eq!(note.contains("opens the local entry"), track.twin);
         }
         Ok(())
     }
