@@ -2091,6 +2091,7 @@ pub struct App {
     pub analysis_done: usize,
     pub importing: Option<Receiver<Option<Track>>>,
     pub import_count: usize,
+    import_incomplete: bool,
     pub import_to_playlist: Option<i64>,
     pub export_job: Option<ExportJob>,
     /// What the last export did (shown in the export window until it is closed).
@@ -2449,6 +2450,7 @@ impl App {
             analysis_done: 0,
             importing: None,
             import_count: 0,
+            import_incomplete: false,
             import_to_playlist: None,
             export_job: None,
             export_report: None,
@@ -3902,10 +3904,14 @@ impl App {
         }
         self.import_to_playlist = to_playlist;
         self.import_count = 0;
+        self.import_incomplete = false;
         self.importing = Some(spawn_import(paths, self.ctx.clone()));
     }
 
     pub fn poll_import(&mut self) {
+        // A file drop during a collection import can finish reading its tags,
+        // but must not race the worker's transaction or invalidate its scan.
+        if self.rb_job.is_some() { return; }
         let Some(rx) = self.importing.clone() else { return };
         let mut added = vec![];
         let mut inserted = vec![];
@@ -3913,12 +3919,27 @@ impl App {
         // Bound the UI-thread work per frame (#65); the rest waits in the channel.
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_millis(8) {
-            let Ok(m) = rx.try_recv() else { break };
+            let m = match rx.try_recv() {
+                Ok(message) => message,
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.import_incomplete = true;
+                    finished = true;
+                    break;
+                }
+            };
             match m {
                 Some(mut t) => {
-                    if let Some(id) = self.db.track_by_path(&t.path) {
-                        added.push(id);
-                        continue;
+                    match crate::db::logged(self.db.track_by_path_checked(&t.path), "check imported track") {
+                        Some(Some(id)) => {
+                            added.push(id);
+                            continue;
+                        }
+                        Some(None) => {}
+                        None => {
+                            self.import_incomplete = true;
+                            continue;
+                        }
                     }
                     // Preferences > DJ System > Others: Hot Cue Auto Load for imported tracks.
                     t.autoload_hotcue = self.prefs.hot_cue_auto_load_on_import;
@@ -3926,9 +3947,14 @@ impl App {
                         added.push(id);
                         inserted.push(id);
                         self.import_count += 1;
+                    } else {
+                        self.import_incomplete = true;
                     }
                 }
-                None => finished = true,
+                None => {
+                    finished = true;
+                    break;
+                }
             }
         }
         if !rx.is_empty() {
@@ -3947,6 +3973,8 @@ impl App {
                         *count = count.saturating_add(appended);
                         self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
                     }
+                } else {
+                    self.import_incomplete = true;
                 }
             }
             if self.prefs.auto_analysis {
@@ -3966,14 +3994,22 @@ impl App {
                         self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
                     }
                     // A destination removed outside this view must not leave a stale tree entry.
-                    Some(None) if self.node(pl).is_some() => self.reload_playlists(),
+                    Some(None) => {
+                        self.import_incomplete = true;
+                        if self.node(pl).is_some() { self.reload_playlists(); }
+                    }
+                    None => self.import_incomplete = true,
                     _ => {}
                 }
             }
             let n = self.import_count;
-            self.toast(format!("{n} track(s) added to the collection"));
+            if std::mem::take(&mut self.import_incomplete) {
+                self.toast_err(format!("Import incomplete. {n} track(s) added to the collection. Check the collection and destination playlist before retrying."));
+            } else {
+                self.toast(format!("{n} track(s) added to the collection"));
+            }
             if let Some(p) = self.load_after_import.take() {
-                if let Some(id) = self.db.track_by_path(&p) {
+                if let Some(Some(id)) = crate::db::logged(self.db.track_by_path_checked(&p), "load imported track") {
                     self.load_track(id);
                 }
             }
@@ -7020,6 +7056,49 @@ mod track_list_cache_tests {
             app.db.rename_node(node, "Closing")?;
             app.reload_playlists();
             assert_ne!(app.menu_playlists_signature, opening);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn file_import_reports_partial_playlist_failure_and_recovers_after_disconnect() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::file_import_reports_partial_playlist_failure_and_recovers_after_disconnect"), |dir| {
+            let mut app = App::open_library(&Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true });
+            app.prefs.auto_analysis = false;
+            let playlist = app.db.create_node(0, "Set", super::NodeKind::Playlist, None)?;
+            let file = Track { path: dir.join("test.wav").to_string_lossy().into_owned(), ..Default::default() };
+            app.db.conn.execute_batch("CREATE TEMP TRIGGER reject_playlist BEFORE INSERT ON playlist_tracks
+                BEGIN SELECT RAISE(ABORT, 'playlist unavailable'); END;")?;
+            for attempt in 0..3 {
+                let (tx, rx) = crossbeam_channel::unbounded();
+                app.importing = Some(rx);
+                app.import_to_playlist = Some(playlist);
+                app.import_count = 0;
+                if attempt != 1 {
+                    tx.send(Some(file.clone()))?;
+                    tx.send(None)?;
+                }
+                drop(tx);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while app.importing.is_some() {
+                    anyhow::ensure!(std::time::Instant::now() < deadline, "stalled file import");
+                    app.poll_import();
+                }
+                let id = app.db.track_by_path_checked(&file.path)?.expect("track was saved");
+                let last = app.toasts.last().unwrap();
+                if attempt < 2 {
+                    assert!(last.error && last.text.contains("Import incomplete"));
+                    assert!(app.db.playlist_tracks(playlist)?.is_empty());
+                } else {
+                    assert!(!last.error);
+                    assert_eq!(app.db.playlist_tracks(playlist)?, [id]);
+                }
+                if attempt == 0 {
+                    assert_eq!(app.import_count, 1);
+                    app.db.conn.execute_batch("DROP TRIGGER reject_playlist;")?;
+                }
+            }
             Ok(())
         })
     }

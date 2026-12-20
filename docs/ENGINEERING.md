@@ -37,12 +37,26 @@ at the end. A failure in any playlist rolls back the whole track restore.
 Removed Tracks reuses a snapshot while open and verifies the identities of
 selected entries before permanently deleting them.
 
+The [collection import worker](../app/src/app/collection_import.rs) handles
+one standalone XML collection or desktop sync at a time ([#65](https://github.com/fantuz/recordbox/issues/65)).
+It reopens the existing private library without creating or migrating a file.
+Parsing, media inspection and the import transaction run on that worker.
+After commit it collects paths, releases the SQLite reader, then checks
+file stamps. The UI reloads current rows using those observations, checking
+only paths missing from the snapshot. It still reads the collection, cues,
+tags, previews and playlists on the UI connection. A refresh failure after a
+commit must tell the user that the import was saved.
+
+Regular file imports remain incremental. A failed playlist append leaves
+already committed tracks in the collection. Incomplete imports and worker
+disconnects report an error. Retrying adds only missing playlist members.
+
 The checkpoint worker normally runs a passive checkpoint. If it has copied
 every frame, the data version has stayed unchanged since the previous tick
 and the WAL still exceeds 64 MiB, it attempts a truncating checkpoint with
 zero lock timeout. A busy reader or writer can defer this until a later tick.
 
-During cleanup, desktop write-back or recovery, the UI defers completed
+During collection import, cleanup, desktop write-back or recovery, the UI defers completed
 analysis, stem keys and the latest preferences. USB export and stem key
 workers can queue four messages each before waiting. Progress labels may
 be skipped while completed results stay ordered. When maintenance ends,
@@ -115,6 +129,14 @@ sample ownership and cancellation across delayed feedback. These are
 device-free regression tests. They do not measure driver latency.
 
 ## Measuring waveform copies on removal
+
+The private library and collection import connections cache up to 48
+prepared statements each. Run
+`db::schema_tests::cached_bulk_edits_reuse_the_same_programs_and_match_an_uncached_library`
+with `--nocapture` for a disposable 32-track save, removal and restore
+comparison. It checks SQLite execution counts on reused statements and
+verifies playlist order and waveform bytes against a cache-disabled run.
+Elapsed times are diagnostic. This test leaves the v5 storage format intact.
 
 Schema v5 keeps restorable waveform bytes in `trash`. SQLite copies them
 directly during removal, so the app avoids fetching them into Rust. The
