@@ -809,6 +809,7 @@ impl eframe::App for Gui {
         self.frame_stats.finish_at_exit();
         // The direct controller readers outlive the window: darken their lamps now, waiting at
         // most 100 ms (#195).
+        #[cfg(any(feature = "rmx-hid", feature = "x1-usb"))]
         if let Some(hub) = &self.app.midi.hub {
             hub.shutdown_direct(std::time::Duration::from_millis(100));
         }

@@ -690,6 +690,7 @@ fn performance_midi_button_opens_setup_offline_and_learns_from_a_connected_port(
     };
     let (trial, native) = (port(trial_name), port(native_name));
     hub.devices.lock().extend([trial.clone(), native]);
+    #[cfg_attr(not(feature = "rmx-hid"), allow(unused_mut))]
     let mut pages = vec![
         (trial_name, "Try profile status"),
         (native_name, "native-mode warning"),
