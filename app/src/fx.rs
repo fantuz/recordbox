@@ -1194,6 +1194,10 @@ fn live_additive_dry(kind: Kind, freeze_requested: bool, original: f32) -> f32 {
 pub(crate) struct Slot {
     /// Sample ramps for dry/wet gains, the live delta blend, and direct feedback loops.
     live_gains: [crate::fx_lfo::Sf; 4],
+    // Measure the actual live signal before the final blend. A preset run
+    // can have different sends, delay reads and feedback at the same LEVEL.
+    #[cfg(test)]
+    live_delta_energy: Option<(f64, usize)>,
     // fx7b
     /// SPIRAL / SPIRAL UP / SPIRAL DOWN: rekordbox's `SpiralCore` (`crate::fx_spiral`), and
     /// SPIRAL UP / DOWN's input gain (`RmxSpiral` 656, 0.66667 ms).
@@ -1551,6 +1555,8 @@ impl Slot {
     pub(crate) fn empty() -> Slot {
         Slot {
             live_gains: [crate::fx_lfo::Sf::new(48000.0); 4],
+            #[cfg(test)]
+            live_delta_energy: None,
             // fx7b
             spc: crate::fx_spiral::SpiralCore::new(48000.0, 0, false),
             rmx_ig: crate::fx_echo::GainSm::new(0.0),
@@ -3779,6 +3785,11 @@ impl Slot {
                     mixed(y[0], y[1])
                 }
             };
+            #[cfg(test)]
+            if let Some((energy, samples)) = &mut self.live_delta_energy {
+                *energy += f64::from(ol + tl - xl).powi(2) + f64::from(or + tr - xr).powi(2);
+                *samples += 2;
+            }
             let blend = |original: f32, processed: f32| match amount {
                 0.0 => original,
                 1.0 => processed,

@@ -34,10 +34,19 @@ delay changes crossfade. These are two routing modes in one build.
 
 Peak and RMS use linear sample units. Delta measures output minus dry,
 including intentional cuts and phase cancellation. The test checks the
-settled depth at each position. At half depth the RMS difference from dry
-may reach at most 25.1% of the unscaled difference for each effect on this
-tone. The test also limits the blend change to 0.0064 per
-sample during rapid 7-bit turns. The feedback field is the rack's common
+settled depth and the measured RMS ratio at each position. A test-only
+meter records the live difference from dry before the final blend in
+`pre_blend_delta_rms`. The ratio of the output difference to this input
+(`blend_rms_ratio`) must be within 0.001 of 0.0625, 0.25 and 1.0 respectively.
+The test also limits the blend change to 0.0064 per sample during rapid
+7-bit turns.
+
+The separate `preset_rms_ratio` compares live and preset differences from
+dry wherever the reference is audible. That comparison includes changes
+in the sound of the effect itself. For example, REVERB DOWN interpolates
+its reads on the default live path and uses whole frames on the 48 kHz
+preset path. A 25% live blend can therefore exceed 25% of the preset
+difference. The feedback field is the rack's common
 loop target. Some cores have their own feedback. A quarter blend at centre
 does not establish a quarter of the perceived loudness or prove that every
 modulation is click-free. Repeat the listening check on the actual X1.

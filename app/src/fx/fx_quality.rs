@@ -122,9 +122,9 @@ fn ms(m: usize) -> usize {
     m * RATE as usize / 1000
 }
 
-/// Compare the unscaled rack to the live path at matching knob positions.
-/// Dry subtraction includes cancellations and deliberate replacement effects,
-/// so the quarter-depth requirement is checked on the actual gain envelope.
+/// Retain the preset comparison and independently check the output against
+/// the same live signal before blending. Preset and live now differ in their
+/// send envelopes and, for example, whether REVERB DOWN interpolates reads.
 #[test]
 fn all_beat_fx_depth_positions_and_rapid_turns() {
     let _fp = ab_shipped_fp();
@@ -137,7 +137,10 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
             let mut reference_delta = 0.0;
             for live in [false, true] {
                 let mut rack = rack_for(info.kind, level);
-                if !live {
+                let index = if rack.units[0].params.single { 3 } else { 0 };
+                if live {
+                    rack.units[0].channels[0].as_mut().unwrap().slots[index].live_delta_energy = Some((0.0, 0));
+                } else {
                     rack.units[0].params.live_depth = None;
                 }
                 let mut at = 0;
@@ -149,19 +152,32 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
                 let delta_rms = rms(&delta);
                 if !live {
                     reference_delta = delta_rms;
-                } else if level == 0.5 {
-                    // Independent sound check on this fixture, including the
-                    // core's response. Leave headroom for floating-point drift.
-                    assert!(reference_delta > 1e-6, "{} needs a stronger reference", info.name);
-                    assert!(delta_rms <= 0.251 * reference_delta,
-                            "{} half-depth RMS {delta_rms} vs {reference_delta}", info.name);
+                    if level == 0.5 {
+                        assert!(reference_delta > 1e-6, "{} needs a stronger reference", info.name);
+                    }
                 }
                 let mut metrics = serde_json::json!({
                     "peak": peak(&out), "rms": rms(&out),
                     "delta_peak": peak(&delta), "delta_rms": delta_rms,
                 });
                 if live {
-                    let index = if rack.units[0].params.single { 3 } else { 0 };
+                    let (energy, count) = rack.units[0].channels[0].as_mut().unwrap().slots[index]
+                        .live_delta_energy.take().unwrap();
+                    assert_eq!(count, delta.len(), "{}", info.name);
+                    let before = (energy / count as f64).sqrt();
+                    assert!(before.is_finite() && before > 1e-6, "{} needs an audible live signal", info.name);
+                    // Measure the output after the whole rack. The input meter
+                    // observes the signal, without changing any gains or samples.
+                    let after = (delta.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / count as f64).sqrt();
+                    let ratio = after / before;
+                    let target = f64::from(level * level);
+                    assert!((target - 0.001..=target + 0.001).contains(&ratio),
+                        "{} at {level} live RMS ratio {ratio} vs {target}", info.name);
+                    metrics["pre_blend_delta_rms"] = before.into();
+                    metrics["blend_rms_ratio"] = ratio.into();
+                    if reference_delta > 1e-6 {
+                        metrics["preset_rms_ratio"] = (delta_rms / reference_delta).into();
+                    }
                     let gains = |r: &Rack| {
                         r.units[0].channels[0].as_ref().unwrap().slots[index].live_gains
                     };
