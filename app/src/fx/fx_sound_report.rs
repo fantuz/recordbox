@@ -26,10 +26,8 @@
 //! - **CPU**: the time `Rack::process` takes per 512-frame buffer on pink noise with the
 //!   effect ON, at 48 and 192 kHz: median, p99 and maximum, also as a share of the buffer
 //!   period. Timing depends on the machine; it is reported, never compared.
-//! - **rekordbox parity** (#180) is a dimension: every render and event is repeated for each
-//!   setting in `PARITY`. This tree has no switch, so it renders the default only ("off",
-//!   recordbox's improved transitions). Where `LiveSound` exists, `PARITY` becomes
-//!   `[("off", rekordbox_parity = false), ("on", rekordbox_parity = true)]`.
+//! - **rekordbox parity** (#180): render every signal, event and CPU sample with
+//!   `LiveSound::rekordbox_parity` off and on.
 //!
 //! `fx_sound_report` is ignored (a measurement job, about a minute): the "FX sound report"
 //! CI step runs it with `RECORDBOX_FX_RENDER_REPORT_DIR` set, and
@@ -75,15 +73,17 @@ struct Parity {
     apply: fn(&mut UnitParams),
 }
 
-fn parity_default(_: &mut UnitParams) {}
-
-/// The settings this tree can render. Main has no switch: only the default, "off".
-const PARITY: [Parity; 1] = [Parity {
-    label: "off",
-    apply: parity_default,
-}];
-/// Whether this tree has the switch at all (so a report says why "on" is missing).
-const PARITY_SWITCH: bool = false;
+const PARITY: [Parity; 2] = [
+    Parity {
+        label: "off",
+        apply: |unit| unit.live_sound.rekordbox_parity = false,
+    },
+    Parity {
+        label: "on",
+        apply: |unit| unit.live_sound.rekordbox_parity = true,
+    },
+];
+const PARITY_SWITCH: bool = true;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Signal {
@@ -682,6 +682,20 @@ fn report(kinds: &[&Info]) -> Report {
 }
 
 #[test]
+fn the_sound_report_applies_both_live_parity_settings() {
+    let rows = report(&[info_of(Kind::Echo)]);
+    assert!(rows.parity_switch);
+    assert_eq!(rows.parity, ["off", "on"]);
+    for setting in &PARITY {
+        let unit = unit_for(Kind::Echo, setting, true);
+        assert_eq!(unit.live_sound.rekordbox_parity, setting.label == "on");
+        assert!(rows.signals.iter().any(|s| s.parity == setting.label));
+        assert!(rows.events.iter().any(|e| e.parity == setting.label));
+        assert!(rows.cpu.iter().any(|c| c.parity == setting.label));
+    }
+}
+
+#[test]
 fn the_sound_report_measures_echo_tails_and_quiet_switching() {
     let echo = info_of(Kind::Echo);
     let r = report(&[echo]);
@@ -742,24 +756,26 @@ fn fx_sound_report() {
         )
         .collect();
     for info in &kinds {
-        let worst = r
-            .events
-            .iter()
-            .filter(|e| e.kind == info.name)
-            .filter_map(|e| e.step_db.map(|s| (s, e.event)))
-            .fold((f64::MIN, ""), |a, b| if b.0 > a.0 { b } else { a });
-        let cpu = r
-            .cpu
-            .iter()
-            .find(|c| c.kind == info.name && c.rate == RATE)
-            .unwrap();
-        println!(
-            "FXSOUND {} worst_step_db={:.1} ({}) cpu_p99_pct_48k={:.2}",
-            info.name.replace(' ', "_"),
-            worst.0,
-            worst.1,
-            cpu.p99_pct
-        );
+        for parity in &r.parity {
+            let worst = r
+                .events
+                .iter()
+                .filter(|e| e.kind == info.name && e.parity == *parity)
+                .filter_map(|e| e.step_db.map(|s| (s, e.event)))
+                .fold((f64::MIN, ""), |a, b| if b.0 > a.0 { b } else { a });
+            let cpu = r
+                .cpu
+                .iter()
+                .find(|c| c.kind == info.name && c.rate == RATE && c.parity == *parity)
+                .unwrap();
+            println!(
+                "FXSOUND {} parity={parity} worst_step_db={:.1} ({}) cpu_p99_pct_48k={:.2}",
+                info.name.replace(' ', "_"),
+                worst.0,
+                worst.1,
+                cpu.p99_pct
+            );
+        }
     }
     println!(
         "FXSOUND rendered {} signals and {} events in {:.1} s",
