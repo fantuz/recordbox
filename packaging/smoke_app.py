@@ -465,7 +465,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True); parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--windows-opengl-dir", type=Path, help="Pinned x64 Mesa driver directory; temporary smoke copy only")
-    parser.add_argument("--linux-menu", action="store_true", help="Install, launch via GIO and remove a temporary menu entry")
+    parser.add_argument("--linux-menu", action="store_true", default=os.getenv("RECORDBOX_TEST_LINUX_MENU") == "1",
+                        help="Install, launch via GIO and remove a temporary menu entry")
     parser.add_argument("--ui-review", action="store_true", help="Collect fixed Linux Xvfb views for pull-request review")
     parser.add_argument("--timeout", type=int, default=180); args = parser.parse_args()
     if args.timeout < 1: parser.error("--timeout must be positive")

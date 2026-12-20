@@ -765,6 +765,7 @@ jobs:
         shell: bash
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
+          RECORDBOX_TEST_LINUX_MENU: '1'
         run: |
           archives=(dist/*.tar.gz)
           test "${#archives[@]}" -eq 1
@@ -776,7 +777,7 @@ jobs:
           python packaging/check_prolink_consume.py "$extracted/$companion/prolink"
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
-          xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240 --linux-menu
+          xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
       - name: Capture pull-request UI review gallery
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         shell: bash
