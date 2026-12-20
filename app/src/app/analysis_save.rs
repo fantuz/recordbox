@@ -299,6 +299,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_phase_or_bar_only_edit_survives_analysis_and_reopening() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::a_phase_or_bar_only_edit_survives_analysis_and_reopening"), |dir| {
+            let (mut app, id, _) = fixture(dir)?;
+            let path = dir.join("library.db");
+            let peer = Db { conn: Connection::open(&path)? };
+            for downbeat in [1, 3] {
+                let edited = BeatGrid::constant(0.375, 118.0, downbeat);
+                // The queued estimate sees the old anchors. Neither the track
+                // path nor the tempo changes when the DJ corrects the bar.
+                peer.save_grid(id, &edited)?;
+                app.poll_analysis(None);
+                assert!(app.pending_analysis_save.is_none());
+                let reopened = Db { conn: Connection::open(&path)? };
+                assert_eq!(reopened.grid(id).as_ref(), Some(&edited));
+                if downbeat == 1 {
+                    queue_fixture(&mut app, id, &edited);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
     fn competing_writer_can_lock_existing_analysis_while_a_save_waits() -> anyhow::Result<()> {
         isolated(concat!(module_path!(), "::competing_writer_can_lock_existing_analysis_while_a_save_waits"), |dir| {
             let (mut app, id, old_grid) = fixture(dir)?;

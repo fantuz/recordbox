@@ -1,7 +1,7 @@
 //! Secondary clock fit for an offbeat start or small cumulative model error.
 //! Keep the first pass authoritative. Only one-to-one, bar-accented pulse
 //! trains qualify here. Never invent or remove a marker or choose a new bar.
-use super::{Attack, Beat, SUPPORT};
+use super::{around, Attack, Beat, SUPPORT};
 
 struct Clock {
     start: usize,
@@ -12,6 +12,24 @@ struct Clock {
 impl Clock {
     fn at(&self, i: usize) -> f64 {
         self.origin + (i as f64 - self.start as f64) * self.step
+    }
+
+    fn explains(&self, section: &[Attack], tolerance: f64) -> bool {
+        section
+            .iter()
+            .enumerate()
+            .all(|(i, h)| (self.at(self.start + i) - f64::from(h.frame)).abs() <= tolerance)
+    }
+
+    // Look for actual competing attacks, including ones outside the proposed
+    // assignment. A shift of exactly half a beat is not evidence on its own.
+    fn supported(&self, hits: &[Attack], start: usize, tolerance: f64) -> bool {
+        (start..start + SUPPORT).all(|i| {
+            let at = self.at(i);
+            around(hits, at.round() as i32, tolerance.ceil() as i32)
+                .iter()
+                .any(|h| (f64::from(h.frame) - at).abs() <= tolerance)
+        })
     }
 
     // Fit each section independently so a tempo change cannot be hidden by
@@ -34,15 +52,62 @@ impl Clock {
             origin: mean - mid * step,
             step,
         };
-        if hits
-            .iter()
-            .enumerate()
-            .any(|(i, h)| (clock.at(start + i) - f64::from(h.frame)).abs() > tolerance)
-        {
+        clock.explains(hits, tolerance).then_some(clock)
+    }
+}
+
+// Compare free section tempos with an offset-only model. Centering within
+// each section removes its intercept. The remaining least-squares slope is
+// weighted by sum((i - mean(i))²) = n(n² - 1)/12, independent of the jump.
+fn common_period(
+    hits: &[Attack],
+    clocks: &mut [Clock],
+    ends: &[usize],
+    step: f64,
+    tolerance: f64,
+) -> Option<()> {
+    let first = &clocks[0];
+    let mut sum = 0.0;
+    let mut weight = 0.0;
+    for (clock, &end) in clocks.iter().zip(ends) {
+        let n = (end - clock.start) as f64;
+        let difference = (clock.step - first.step).abs();
+        // Even a small sustained tempo difference can move the far end
+        // beyond the uncertainty of both clocks. Abstain on mixed edits.
+        if difference > step * 0.0007 || difference * (n - 1.0) > 2.0 * tolerance {
             return None;
         }
-        Some(clock)
+        let w = n * (n * n - 1.0);
+        sum += clock.step * w;
+        weight += w;
     }
+    let pooled = sum / weight;
+    for (clock, &end) in clocks.iter_mut().zip(ends) {
+        let mid = (end - clock.start - 1) as f64 * 0.5;
+        clock.origin += mid * (clock.step - pooled);
+        clock.step = pooled;
+        if !clock.explains(&hits[clock.start..end], tolerance) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn unambiguous_edit(hits: &[Attack], clocks: &[Clock], step: f64, tolerance: f64) -> bool {
+    for pair in clocks.windows(2) {
+        let (prev, next) = (&pair[0], &pair[1]);
+        let shift = (next.origin - prev.at(next.start)).abs();
+        // If the old pulse continues, or the new one already sounded as
+        // a subdivision before the cut, the boundary is ambiguous.
+        if prev.supported(hits, next.start, tolerance)
+            || next.supported(hits, next.start - SUPPORT, tolerance)
+            || shift < step / 8.0
+            || shift > step / 2.0 + tolerance
+        {
+            return false;
+        }
+    }
+    clocks.len() != 3 || (clocks[2].origin - clocks[0].at(clocks[2].start)).abs() <= 2.0 * tolerance
 }
 
 fn sections(hits: &[Attack], step: f64, tolerance: f64) -> Option<Vec<usize>> {
@@ -131,18 +196,12 @@ pub(super) fn positions(
     if !offbeat && (!drifts || initial > tolerance * 2.0) {
         return None;
     }
-    for pair in clocks.windows(2) {
-        let (prev, next) = (&pair[0], &pair[1]);
-        let shift = (next.origin - prev.at(next.start)).abs();
-        // Reject a continuing pulse and a sustained change of slope.
-        if (next.step - first.step).abs() > step * 0.0007
-            || shift < step / 8.0
-            || shift > step / 2.0 + tolerance
-        {
-            return None;
-        }
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
+        return None;
     }
-    if clocks.len() == 3 && (clocks[2].origin - first.at(clocks[2].start)).abs() > 2.0 * tolerance {
+    common_period(hits, &mut clocks, &cuts[1..], step, tolerance)?;
+    // A pooled fit must still describe the same edit and any return.
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
         return None;
     }
     let mut positions: Vec<_> = beats.iter().map(|b| b.0).collect();
