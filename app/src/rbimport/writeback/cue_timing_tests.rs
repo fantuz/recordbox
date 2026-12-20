@@ -244,6 +244,73 @@ fn cue_xml_preserves_current_native_fields_and_rechecks_before_save() -> Result<
 }
 
 #[test]
+fn cue_xml_rejects_unknown_cue_and_mirror_flags_at_review_and_save() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    let f = &fx.f;
+    fx.edit_cues(|cues, _| retime(cues, 1, 6.5))?;
+    let (plan, _) = fx.cue_row()?;
+    let review = || cue_xml::review(&f.local, &f.source, plan.clone());
+    let path = f.local.with_file_name("unsafe.xml");
+    for table in ["djmdCue", "contentCue"] {
+        // A tombstone is unambiguous, and an unknown flag on a different
+        // track must not block the chosen track.
+        native(&fx.master)?.execute_batch(&format!(
+            "INSERT INTO {table}(ID,ContentID,rb_local_deleted) VALUES
+                ('extra','10',1),('unrelated','11',NULL);"
+        ))?;
+        let approved = review()?;
+        assert_eq!(approved.output.included.len(), 1);
+        for flag in ["NULL", "2", "'unknown'"] {
+            native(&fx.master)?.execute(
+                &format!("UPDATE {table} SET rb_local_deleted={flag} WHERE ID='extra'"),
+                [],
+            )?;
+            let output = review()?.output;
+            assert!(output.included.is_empty());
+            assert!(output.skipped[0].contains("unknown deletion flag"));
+        }
+        native(&fx.master)?.execute(
+            &format!("UPDATE {table} SET rb_local_deleted=NULL WHERE ID='extra'"),
+            [],
+        )?;
+        assert!(cue_xml::save(&f.local, &f.source, approved, &path).is_err());
+        assert!(!path.exists());
+        native(&fx.master)?.execute(
+            &format!("DELETE FROM {table} WHERE ID IN ('extra','unrelated')"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn cue_xml_never_exports_an_unreadable_key_as_unset() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    let f = &fx.f;
+    fx.edit_cues(|cues, _| retime(cues, 1, 6.5))?;
+    let (plan, _) = fx.cue_row()?;
+    let review = || cue_xml::review(&f.local, &f.source, plan.clone());
+    native(&fx.master)?.execute("UPDATE djmdContent SET KeyID=NULL WHERE ID='10'", [])?;
+    let approved = review()?;
+    assert_eq!(approved.output.included.len(), 1);
+    native(&fx.master)?.execute("UPDATE djmdContent SET KeyID=X'80' WHERE ID='10'", [])?;
+    let output = review()?.output;
+    assert!(output.included.is_empty());
+    assert!(output.skipped[0].contains("Unsupported native KeyID"));
+    let path = f.local.with_file_name("bad-key.xml");
+    assert!(cue_xml::save(&f.local, &f.source, approved, &path).is_err());
+    assert!(!path.exists());
+    native(&fx.master)?.execute_batch(
+        "UPDATE djmdContent SET KeyID='1' WHERE ID='10';
+         UPDATE djmdKey SET ScaleName=' ' WHERE ID='1';",
+    )?;
+    let output = review()?.output;
+    assert!(output.included.is_empty());
+    assert!(output.skipped[0].contains("Native key label is empty"));
+    Ok(())
+}
+
+#[test]
 fn cue_xml_names_the_oldest_cloud_or_local_match_and_never_exports_twins() -> Result<()> {
     let fx = Fixture::new(true, true, true)?;
     fx.edit_cues(|cues, _| retime(cues, 1, 5.0))?;

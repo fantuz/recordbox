@@ -5,6 +5,7 @@ use super::*;
 use crate::model::CueKind;
 use crate::xmlexport::{esc, location as xml_location, track_children};
 use chrono::{DateTime, FixedOffset};
+use rusqlite::types::ValueRef;
 use std::io::Write;
 
 pub(crate) struct Review {
@@ -148,6 +149,23 @@ fn render(
         |r| r.get(0),
     )?;
     ensure!(same, "The import baseline changed");
+    // Import To Collection replaces the full set. The active-row reader
+    // below cannot detect a newly added cue or mirror with an unknown flag.
+    let unknown: bool = c
+        .prepare_cached(
+            "SELECT EXISTS(
+            SELECT 1 FROM djmdCue WHERE ContentID=?1
+              AND (typeof(rb_local_deleted)!='integer' OR rb_local_deleted NOT IN (0,1))
+            UNION ALL
+            SELECT 1 FROM contentCue WHERE ContentID=?1
+              AND (typeof(rb_local_deleted)!='integer' OR rb_local_deleted NOT IN (0,1))
+         )",
+        )?
+        .query_row([&b.id], |r| r.get(0))?;
+    ensure!(
+        !unknown,
+        "A native cue or mirror has an unknown deletion flag"
+    );
     let native = cues::read(c, &b.id)?;
     ensure!(
         at_baseline(&Edit::Cues(native.view()), native.identity(), b),
@@ -181,15 +199,24 @@ fn render(
         (1..=65535).contains(&bpm) && (0..=5).contains(&rating) && plays >= 0 && length > 0,
         "Invalid native BPM, rating, play count or duration"
     );
-    let key_id = super::super::text(r.get("KeyID")?);
+    // The display reader treats blobs as empty text. In a replacement XML
+    // that would silently clear a key whose representation we cannot read.
+    let key_id = match r.get_ref("KeyID")? {
+        ValueRef::Null => String::new(),
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes)?.to_owned(),
+        ValueRef::Integer(id) if id >= 0 => id.to_string(),
+        _ => bail!("Unsupported native KeyID"),
+    };
     let key: String = if key_id.is_empty() || key_id == "0" {
         String::new()
     } else {
-        c.query_row(
+        let label: String = c.query_row(
             "SELECT ScaleName FROM djmdKey WHERE ID=? AND rb_local_deleted=0",
             [key_id],
             |r| r.get(0),
-        )?
+        )?;
+        ensure!(!label.trim().is_empty(), "Native key label is empty");
+        label
     };
     for cue in &cues {
         ensure!(

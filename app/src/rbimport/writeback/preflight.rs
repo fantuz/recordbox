@@ -34,9 +34,9 @@ pub(crate) mod text {
     pub const TWIN: &str = "This file also has a cloud entry in rekordbox (a cloud twin). A deck on the computer that holds the file opens the local entry; other computers open the cloud entry, and XML imports update the older one. Write-back is held for both entries.";
 }
 
-/// Keep the recorded identity as well as the track ID. A different foreign
-/// computer can take ownership of the same track between preview and apply.
-type Owner = (String, Option<String>, Option<String>);
+/// Keep both ID tokens even if one is malformed. Confirming an unreadable
+/// owner must not authorize a different unreadable owner on the same track.
+type Owner = (String, Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// What the library records about other computers. Under the writer lock the
 /// findings for the selected tracks must be covered by those the user reviewed.
@@ -373,9 +373,11 @@ fn check_owners(c: &Connection, evidence: &Evidence, ids: &[&str], findings: &mu
     for id in ids {
         let owner = st
             .query_row([id], |r| {
+                // CAST gives numeric and textual IDs the same spelling. Read
+                // the bytes before decoding each dimension independently.
                 Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, Option<String>>(1)?,
+                    r.get_ref(0)?.as_bytes_or_null()?.map(<[u8]>::to_vec),
+                    r.get_ref(1)?.as_bytes_or_null()?.map(<[u8]>::to_vec),
                 ))
             })
             .optional();
@@ -384,8 +386,9 @@ fn check_owners(c: &Connection, evidence: &Evidence, ids: &[&str], findings: &mu
             Ok(None) => continue,
             Err(_) => (None, None),
         };
-        let compare = |row: Option<&str>, mine: Option<&str>| {
-            Some(row.filter(|s| !s.trim().is_empty())? == mine.filter(|s| !s.trim().is_empty())?)
+        let compare = |row: Option<&[u8]>, mine: Option<&str>| {
+            let token = std::str::from_utf8(row?).ok().filter(|s| !s.trim().is_empty())?;
+            Some(token == mine.filter(|s| !s.trim().is_empty())?)
         };
         let device_match = compare(row_device.as_deref(), device);
         let db_match = compare(row_db.as_deref(), dbid);
@@ -701,6 +704,28 @@ mod tests {
         assert!(locked.enforce(&reviewed, true).is_err());
         assert!(locked.enforce(&locked, false).is_err());
         locked.enforce(&locked, true).unwrap();
+    }
+
+    #[test]
+    fn malformed_owner_tokens_do_not_hide_changes_to_either_id() -> Result<()> {
+        for (bad, other) in [("DeviceID", "MasterDBID"), ("MasterDBID", "DeviceID")] {
+            let c = library();
+            let set = |column: &str, value: &str| {
+                c.execute(&format!("UPDATE djmdContent SET {column}={value} WHERE ID='1'"), [])
+            };
+            set(bad, "X'80'")?;
+            let reviewed = Preflight::read(&c, &["1"]);
+            assert_eq!(reviewed.linked[0], text::OWNERS_UNKNOWN);
+            reviewed.enforce(&reviewed, true)?;
+            set(other, "24")?;
+            let foreign = Preflight::read(&c, &["1"]);
+            assert_eq!(foreign.findings.foreign.len(), 1);
+            assert!(foreign.enforce(&reviewed, true).is_err());
+            foreign.enforce(&foreign, true)?;
+            set(bad, "X'81'")?;
+            assert!(Preflight::read(&c, &["1"]).enforce(&foreign, true).is_err());
+        }
+        Ok(())
     }
 
     #[test]
