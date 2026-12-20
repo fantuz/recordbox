@@ -10,10 +10,6 @@
 //! Planner statistics are a fact about the file, never a finding: in a
 //! measured test, statistics for every flag index made rekordbox slower
 //! (#197). The panel does not suggest optimizing.
-//!
-//! TODO(#256): once the write-back preflight is merged, add its sync hold
-//! (rows not yet uploaded) to [`SyncFacts`] by calling `writeback::preflight`,
-//! rather than counting `usn` here a second time.
 use super::{
     locations::{self, Audit, Progress, Remap, Stage},
     Evidence,
@@ -55,6 +51,8 @@ pub(crate) mod text {
     pub const SYNC: &str = "Cloud Library Sync and computers";
     pub const SYNC_RECORDED: &str = "Cloud Library Sync bookkeeping is recorded";
     pub const SYNC_NONE: &str = "This library records no Cloud Library Sync.";
+    pub const SYNC_UNKNOWN: &str = "The snapshot cannot establish how many rows are pending. Check Cloud Library Sync in rekordbox.";
+    pub const SYNC_ROWS: &str = "Rows above the received sync counter, including removed rows";
     pub const SYNC_LIMIT: &str = "A snapshot cannot show whether sync is running now. A computer set up as a clone of another shares its identifiers.";
     pub const NOT_RECORDED: &str = "not recorded";
     pub const THIS_DEVICE: &str = "this library's device";
@@ -193,9 +191,18 @@ pub(crate) struct Owner {
     pub this_device: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Uploads {
+    #[default]
+    Unknown,
+    NotRecorded,
+    Pending(i64),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SyncFacts {
     pub evidence: Evidence,
+    pub uploads: Uploads,
     /// `ServiceID` and its number of active entries. `0` is local, `2` Dropbox.
     pub services: Vec<(String, usize)>,
     pub owners: Vec<Owner>,
@@ -204,10 +211,6 @@ pub(crate) struct SyncFacts {
 }
 
 impl SyncFacts {
-    pub(crate) fn recorded(&self) -> bool {
-        self.evidence.last_sync.is_some() || self.evidence.received.is_some()
-    }
-
     pub(crate) fn service_label(id: &str) -> Option<&'static str> {
         match id {
             "" | "0" => Some(text::SERVICE_LOCAL),
@@ -427,8 +430,14 @@ fn sync(c: &Connection, evidence: Evidence) -> Result<SyncFacts> {
         [],
         |r| r.get(0),
     )?;
+    let uploads = match crate::rbimport::writeback::preflight::snapshot_pending(c, &evidence) {
+        Ok(Some(rows)) => Uploads::Pending(rows),
+        Ok(None) => Uploads::NotRecorded,
+        Err(_) => Uploads::Unknown,
+    };
     Ok(SyncFacts {
         evidence,
+        uploads,
         services,
         owners,
         removed: removed.max(0) as usize,

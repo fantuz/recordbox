@@ -161,7 +161,7 @@ fn a_wal_library_reports_health_and_locations_without_changing_a_byte() -> Resul
         assert_eq!(stats.described_flags, 0);
 
         let sync = &report.sync;
-        assert!(sync.recorded());
+        assert_eq!(sync.uploads, Uploads::Pending(0));
         assert_eq!(
             sync.evidence.last_sync.as_deref(),
             Some("2026-12-13 10:00:00")
@@ -236,6 +236,48 @@ fn a_wal_library_reports_health_and_locations_without_changing_a_byte() -> Resul
             assert!(!text.contains("secret-never-read"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn pending_rows_include_tombstones_but_exclude_the_credential_table() -> Result<()> {
+    let fx = library(true)?;
+    fx._db.execute_batch(
+        "CREATE TABLE changes(usn INTEGER, rb_local_deleted INTEGER);
+         INSERT INTO changes VALUES (500,0), (501,1), (NULL,0);
+         CREATE TABLE more_changes(usn INTEGER);
+         INSERT INTO more_changes VALUES (502);
+         ALTER TABLE agentRegistry ADD COLUMN usn INTEGER;
+         UPDATE agentRegistry SET usn=999 WHERE registry_id='agentCredentials';",
+    )?;
+    let before = fx.files();
+    let report = inspect(&fx.source, &fx.share, None, &[], &Progress::default())?;
+    assert_eq!(report.sync.uploads, Uploads::Pending(2));
+    assert!(!format!("{:?}", report.sync).contains("secret-never-read"));
+    assert_eq!(fx.files(), before);
+    Ok(())
+}
+
+#[test]
+fn a_missing_sync_counter_is_distinct_from_no_sync_and_zero_pending_rows() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    c.execute_batch(
+        "CREATE TABLE djmdContent(FolderPath, rb_local_deleted, ServiceID, usn);
+         INSERT INTO djmdContent VALUES ('/local/song.wav',0,0,NULL);
+         CREATE TABLE agentRegistry(registry_id, int_1, date_1);",
+    )?;
+    let uploads = || sync(&c, Evidence::read(&c)).map(|s| s.uploads);
+    assert_eq!(uploads()?, Uploads::NotRecorded);
+    c.execute_batch("UPDATE djmdContent SET ServiceID=2")?;
+    assert_eq!(uploads()?, Uploads::Unknown);
+    c.execute_batch("UPDATE djmdContent SET ServiceID=0, usn=7")?;
+    assert_eq!(uploads()?, Uploads::Unknown);
+    c.execute_batch("INSERT INTO agentRegistry VALUES ('lastUpdateCount','broken',NULL)")?;
+    assert_eq!(uploads()?, Uploads::Unknown);
+    c.execute_batch("UPDATE agentRegistry SET int_1=7")?;
+    assert_eq!(uploads()?, Uploads::Pending(0));
+    c.execute_batch("UPDATE agentRegistry SET int_1=6")?;
+    assert_eq!(uploads()?, Uploads::Pending(1));
     Ok(())
 }
 

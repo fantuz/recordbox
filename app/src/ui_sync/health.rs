@@ -9,7 +9,7 @@ use super::*;
 use crate::rbimport::audit::locations::{self, Class, Filter, Progress, Remap, Row, Stage};
 use crate::rbimport::audit::{
     self,
-    health::{text as t, Database, Report, SyncFacts},
+    health::{text as t, Database, Report, SyncFacts, Uploads},
 };
 use std::sync::Arc;
 
@@ -449,16 +449,19 @@ fn database(ui: &mut Ui, db: &Database) {
 fn sync(ui: &mut Ui, s: &SyncFacts) {
     let count = |v: Option<i64>| v.map_or_else(|| t::NOT_RECORDED.to_owned(), |n| n.to_string());
     let e = &s.evidence;
-    if s.recorded() {
+    if e.last_sync.is_some() || e.received.is_some() {
         ui.label(format!(
             "{} · {} {}",
             t::SYNC_RECORDED,
             t::LAST_SYNC,
             e.last_sync.as_deref().unwrap_or(t::NOT_RECORDED)
         ));
-    } else {
-        ui.label(t::SYNC_NONE);
     }
+    match s.uploads {
+        Uploads::NotRecorded => ui.label(t::SYNC_NONE),
+        Uploads::Unknown => ui.add(egui::Label::new(t::SYNC_UNKNOWN).wrap()),
+        Uploads::Pending(n) => ui.label(format!("{} · {n}", t::SYNC_ROWS)),
+    };
     ui.label(format!(
         "{} {} · {} {}",
         t::RECEIVED,

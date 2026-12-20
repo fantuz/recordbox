@@ -31,7 +31,9 @@ Planner statistics are reported as a fact about the file, never as a problem, an
 - The devices recorded in `djmdDevice`, the active entries per owning device (`djmdContent.DeviceID`, with this library's own device marked) and per `ServiceID` (`0` local files, `2` rekordbox cloud on Dropbox).
 - How many removed entries the library keeps as sync tombstones (`rb_local_deleted = 1`).
 
-A snapshot cannot show whether sync is running now. A computer set up as a clone of another shares its identifiers, so it is not listed separately. Rows not yet uploaded are counted by the write-back preflight; the panel will show that count once the preflight is merged (#256).
+The panel uses the [write-back preflight](../app/src/rbimport/writeback/preflight.rs) to count rows whose `usn` exceeds `lastUpdateCount`, including tombstones. It distinguishes zero pending rows from a library with no sync evidence. If a cloud entry or a recorded change indicates sync and the counter is missing or unreadable, the count is unknown. A count of zero tells you only about this counter. The separate write-back review still checks the local counter and individual changes.
+
+A snapshot cannot show whether sync is running now. A computer set up as a clone of another shares its identifiers, so it is not listed separately.
 
 ## Analysis
 

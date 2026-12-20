@@ -260,6 +260,32 @@ fn tables_with(c: &Connection, column: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The snapshot and the write guard count the same rows, including tombstones.
+/// `tables_with` excludes agentRegistry, which contains credentials.
+fn pending_rows(c: &Connection, received: i64) -> Result<i64> {
+    let mut pending = 0i64;
+    for table in tables_with(c, "usn")? {
+        let sql = format!("SELECT count(*) FROM {} WHERE usn>?1", quoted(&table));
+        pending += c.query_row(&sql, [received], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(pending)
+}
+
+/// A missing counter on a library with sync evidence is unknown, not zero.
+/// A count describes only the snapshot and never authorizes a write.
+pub(in crate::rbimport) fn snapshot_pending(
+    c: &Connection,
+    evidence: &Evidence,
+) -> Result<Option<i64>> {
+    if !SyncState::read(c, evidence)?.recorded {
+        return Ok(None);
+    }
+    let Some(received) = evidence.received else {
+        bail!(text::SYNC_UNREADABLE);
+    };
+    pending_rows(c, received).map(Some)
+}
+
 /// Measured on rekordbox 7.3.0: a change has reached the cloud when its row's
 /// `usn` is at or below `lastUpdateCount`, and `localUpdateCount` is at or
 /// above every `rb_local_usn` (#212). Tombstones count as changes.
@@ -268,11 +294,7 @@ fn sync_hold(c: &Connection, evidence: &Evidence, sync: &SyncState) -> Result<Op
         return Ok(Some(text::SYNC_UNREADABLE.into()));
     }
     if let Some(received) = evidence.received {
-        let mut pending = 0i64;
-        for table in tables_with(c, "usn")? {
-            let sql = format!("SELECT count(*) FROM {} WHERE usn>?1", quoted(&table));
-            pending += c.query_row(&sql, [received], |r| r.get::<_, i64>(0))?;
-        }
+        let pending = pending_rows(c, received)?;
         if pending > 0 {
             return Ok(Some(format!("{pending} {}", text::SYNC_PENDING)));
         }
