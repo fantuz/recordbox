@@ -460,6 +460,7 @@ jobs:
         run: |
           python packaging/native_checks.py test --nocapture \
             audio::live_fx_controls:: ui_fx::rack_sync_tests:: fx::live_route_tests:: \
+            fx::live:: fx::bus_recovery:: mfx::tests:: \
             audio::resample_tests:: analysis::rb_hp::phase::
           python packaging/native_checks.py test --ignored --exact --nocapture audio::resample_tests::keylock_alignment_timing
       - name: Measure encrypted reads on disposable libraries
@@ -469,6 +470,13 @@ jobs:
           RECORDBOX_SQL_REPORT_DIR: ${{ github.workspace }}/reports/sql-connection
           PROBE: ${{ runner.os == 'Windows' && 'windows_overlap_readers' || 'encrypted_size_matrix' }}
         run: python packaging/native_checks.py test --ignored --exact --nocapture "rbimport::connection_bench::$PROBE"
+      - name: Check interruption, import fidelity and planner work on the second library
+        shell: bash
+        env:
+          RECORDBOX_SQL_REPORT_DIR: ${{ github.workspace }}/reports/sql-connection
+        run: |
+          python packaging/native_checks.py test rbimport::connection_bench::trials::
+          python packaging/native_checks.py test --ignored --exact --nocapture rbimport::connection_bench::cross_platform_snapshot_trials
       - name: Preserve encrypted read measurements
         if: always() && hashFiles('reports/sql-connection/*.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
