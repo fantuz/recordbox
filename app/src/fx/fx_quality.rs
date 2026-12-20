@@ -32,6 +32,11 @@ use std::time::Instant;
 const RATE: u32 = 48_000;
 const BLOCK: usize = 512;
 
+/// Tail floors kept from before a baseline change lowered them. Interpolated REVERB reads
+/// moved REVERB DOWN's tail from -9.7 to -11.0 dB; its floor stays at the old -12.7 dB instead
+/// of following the new figure down to -14.0 dB.
+const TAIL_FLOORS_DB: [(&str, f32); 1] = [("REVERB_DOWN", -12.72)];
+
 /// How far a measurement may move from the baseline before the guard fails. Wide enough
 /// for platform differences in `sin`/`exp`/`tan` (Linux, macOS, Windows), narrow enough to
 /// catch a new click (+6 dB is twice the step), a cut tail or a level change.
@@ -54,6 +59,11 @@ fn tone(frames: usize, start: usize) -> Vec<f32> {
 }
 
 fn rack_for(kind: Kind, level: f32) -> Box<Rack> {
+    rack_for_with(kind, level, |_| {})
+}
+
+/// `rack_for` with a change to the routed unit (a #180 sound choice).
+fn rack_for_with(kind: Kind, level: f32, choose: fn(&mut UnitParams)) -> Box<Rack> {
     let mut rack = Box::new(Rack::new());
     let mut unit = UnitParams::new();
     unit.assign[0] = true;
@@ -65,6 +75,7 @@ fn rack_for(kind: Kind, level: f32) -> Box<Rack> {
         unit.slots[0] = slot;
     }
     ab_shipped_unit(&mut unit);
+    choose(&mut unit);
     rack.enabled = true;
     rack.units[0].params = unit;
     rack.units[0].prepare(&unit.assign);
@@ -123,6 +134,11 @@ struct Quality {
 }
 
 fn quality(kind: Kind) -> (Quality, bool) {
+    quality_with(kind, |_| {})
+}
+
+fn quality_with(kind: Kind, choose: fn(&mut UnitParams)) -> (Quality, bool) {
+    let rack_for = |kind, level| rack_for_with(kind, level, choose);
     let dry_d2 = d2_peak(&tone(ms(100), 0)).max(1e-9);
     let dry_rms = rms(&tone(ms(1000), 0));
     // 100 ms off, 2.5 s ON at LEVEL 0.55, a step to 0.85 for 500 ms, OFF, 600 ms more.
@@ -206,6 +222,122 @@ fn regressions(base: &Quality, now: &Quality) -> Vec<String> {
     out
 }
 
+/// The echo figures committed before the #180 decision (LEVEL also scaled feedback).
+const ECHO_BASELINE_BEFORE_180: [(&str, Kind, Quality); 6] = [
+    ("ECHO", Kind::Echo, Quality { wet_db: -11.06391, on_click_db: 0.0020281875, level_step_db: 6.230879, off_click_db: 7.68427, tail_db: 12.534381, block_diff: 0.0 }),
+    ("PING_PONG", Kind::PingPong, Quality { wet_db: -11.045079, on_click_db: 0.0020281875, level_step_db: 6.230879, off_click_db: 7.68427, tail_db: 12.596215, block_diff: 0.04991126 }),
+    ("LOW_CUT_ECHO", Kind::LowCutEcho, Quality { wet_db: -12.453575, on_click_db: 0.0020281875, level_step_db: 5.3586, off_click_db: 6.8518143, tail_db: 12.5345335, block_diff: 0.0 }),
+    ("UP_ECHO", Kind::UpEcho, Quality { wet_db: -13.036052, on_click_db: 0.0020281875, level_step_db: 5.4753156, off_click_db: 4.1927986, tail_db: -15.200938, block_diff: 0.0 }),
+    ("DOWN_ECHO", Kind::DownEcho, Quality { wet_db: -13.054955, on_click_db: 0.0020281875, level_step_db: 4.569686, off_click_db: 3.3932865, tail_db: -17.379608, block_diff: 0.10562978 }),
+    ("PITCH_ECHO", Kind::PitchEcho, Quality { wet_db: -12.958231, on_click_db: 0.0020281875, level_step_db: 3.5949097, off_click_db: 3.4704394, tail_db: 8.622702, block_diff: 0.0 }),
+];
+
+/// The SPIRAL figures committed before the soft loop limit (rekordbox's hard clip), which
+/// rekordbox parity must reproduce.
+const SPIRAL_FIGURES_HARD_CLIP: [(&str, Kind, Quality); 3] = [
+    ("SPIRAL", Kind::Spiral, Quality { wet_db: -32.896393, on_click_db: 0.0020281875, level_step_db: 4.3690495, off_click_db: 4.4100943, tail_db: 16.597393, block_diff: 0.0015284866 }),
+    ("SPIRAL_UP", Kind::SpiralUp, Quality { wet_db: -26.918224, on_click_db: 0.0020281875, level_step_db: 9.478578, off_click_db: 17.348158, tail_db: -6.0182614, block_diff: 0.0132186115 }),
+    ("SPIRAL_DOWN", Kind::SpiralDown, Quality { wet_db: -31.29094, on_click_db: -0.048979484, level_step_db: 0.34418923, off_click_db: 1.292242, tail_db: -2.0320175, block_diff: 0.03037709 }),
+];
+
+/// The REVERB figures committed before interpolated reads (rekordbox's whole-frame reads
+/// at 48 kHz), which rekordbox parity must reproduce.
+const REVERB_FIGURES_WHOLE_FRAME_READS: [(&str, Kind, Quality); 3] = [
+    ("REVERB", Kind::Reverb, Quality { wet_db: -19.887407, on_click_db: 0.0020281875, level_step_db: -0.08199704, off_click_db: 0.63597196, tail_db: 10.184382, block_diff: 0.026362732 }),
+    ("REVERB_UP", Kind::ReverbUp, Quality { wet_db: -26.69013, on_click_db: 0.0020281875, level_step_db: 18.9063, off_click_db: 21.303236, tail_db: -13.115328, block_diff: 0.0 }),
+    ("REVERB_DOWN", Kind::ReverbDown, Quality { wet_db: -18.219341, on_click_db: 0.003744375, level_step_db: 3.312779, off_click_db: 1.5311134, tail_db: -9.71859, block_diff: 0.005887702 }),
+];
+
+#[test]
+fn rekordbox_parity_reproduces_the_whole_frame_reverb_and_improved_reads_interpolate() {
+    // #180 item 3: improved by default (interpolated line reads at every rate), rekordbox's
+    // whole-frame reads at 44.1/48 kHz with parity on, which reproduces the figures from
+    // before the change exactly.
+    parity_reproduces(&REVERB_FIGURES_WHOLE_FRAME_READS);
+}
+
+#[test]
+fn rekordbox_parity_reproduces_the_hard_spiral_clip_and_improved_bends_softly() {
+    // #180 item 3: improved by default (a soft knee in SPIRAL's loop limit), rekordbox's hard
+    // clip with parity on, which reproduces the figures from before the change exactly.
+    parity_reproduces(&SPIRAL_FIGURES_HARD_CLIP);
+}
+
+/// The kinds whose tail rings out after OFF since #258's review, whichever setting: their OFF
+/// click and tail figures now measure the ringing tail, so the pre-change tables can't hold
+/// them (the tail must only be longer than before).
+fn rings_out_since_258(kind: Kind) -> bool {
+    matches!(kind, Kind::UpEcho | Kind::DownEcho | Kind::ReverbUp | Kind::ReverbDown)
+}
+
+/// Whether figure `what` of `kind` still has to match its pre-change value; a tail that rings
+/// out now may only have grown.
+fn still_matches(kind: Kind, what: &str, before: f32, now: f32, failures: &mut Vec<String>, name: &str) -> bool {
+    if !rings_out_since_258(kind) || !matches!(what, "OFF click" | "tail") {
+        return true;
+    }
+    if what == "tail" && now < before {
+        failures.push(format!("{name}: tail {now:.2} dB, shorter than before the change ({before:.2} dB)"));
+    }
+    false
+}
+
+/// With rekordbox parity on, each kind's figures match the given pre-change values, and the
+/// improved default renders differently.
+fn parity_reproduces(figures: &[(&str, Kind, Quality)]) {
+    let _fp = ab_shipped_fp();
+    let mut failures = Vec::new();
+    for &(name, kind, before) in figures {
+        let (q, finite) = quality_with(kind, |u| u.live_sound.rekordbox_parity = true);
+        assert!(finite, "{name}");
+        for (what, b, n) in [("ON click", before.on_click_db, q.on_click_db), ("LEVEL step click", before.level_step_db, q.level_step_db), ("OFF click", before.off_click_db, q.off_click_db), ("wet", before.wet_db, q.wet_db), ("tail", before.tail_db, q.tail_db)] {
+            if still_matches(kind, what, b, n, &mut failures, name) && (n - b).abs() > 0.05 {
+                failures.push(format!("{name} with parity: {what} {n:.2} dB, before the change {b:.2} dB"));
+            }
+        }
+        // (Block-size dependence may only have fallen: since #258's eased send a fresh turn no
+        // longer depends on where the block starts.)
+        if q.block_diff > before.block_diff + 1e-4 {
+            failures.push(format!("{name} with parity: block difference {:.2e}, before the change {:.2e}", q.block_diff, before.block_diff));
+        }
+        let render = |choose: fn(&mut UnitParams)| {
+            let mut rack = rack_for_with(kind, 0.7, choose);
+            let (mut at, mut out) = (0usize, Vec::new());
+            run(&mut rack, &mut at, ms(1500), BLOCK, false, &mut out);
+            out
+        };
+        let improved = render(|_| {});
+        let parity = render(|u| u.live_sound.rekordbox_parity = true);
+        if improved == parity {
+            failures.push(format!("{name}: the improved default sounds exactly like parity"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn the_earlier_echo_law_reproduces_the_figures_from_before_the_decision() {
+    // Review of #258: the baseline was regenerated over higher LEVEL-step and OFF click
+    // figures for the echoes. They come from the louder repeats of the decided law (LEVEL is
+    // dry/wet only), not from a new discontinuity: with "LEVEL also shortens echo repeats"
+    // on, every echo figure returns to the committed pre-decision value, click by click.
+    let _fp = ab_shipped_fp();
+    let mut failures = Vec::new();
+    for (name, kind, before) in ECHO_BASELINE_BEFORE_180 {
+        let (q, finite) = quality_with(kind, |u| u.live_sound.echo_decay_follows_level = true);
+        assert!(finite, "{name}");
+        for (what, b, n) in [("ON click", before.on_click_db, q.on_click_db), ("LEVEL step click", before.level_step_db, q.level_step_db), ("OFF click", before.off_click_db, q.off_click_db), ("wet", before.wet_db, q.wet_db), ("tail", before.tail_db, q.tail_db)] {
+            if still_matches(kind, what, b, n, &mut failures, name) && (n - b).abs() > 0.05 {
+                failures.push(format!("{name}: {what} {n:.2} dB, before the decision {b:.2} dB"));
+            }
+        }
+        if q.block_diff > before.block_diff + 1e-4 {
+            failures.push(format!("{name}: block difference {:.2e}, before {:.2e}", q.block_diff, before.block_diff));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn fx_quality_matches_the_committed_baseline() {
     let _fp = ab_shipped_fp();
@@ -250,6 +382,13 @@ fn fx_quality_matches_the_committed_baseline() {
     for name in base.kinds.keys() {
         if !now.kinds.contains_key(name) {
             failures.push(format!("{name}: in the baseline but no longer rendered"));
+        }
+    }
+    for (name, floor) in TAIL_FLOORS_DB {
+        if let Some(q) = now.kinds.get(name) {
+            if q.tail_db < floor {
+                failures.push(format!("{name}: tail {:.1} dB < its kept floor {floor:.1} dB (cut short?)", q.tail_db));
+            }
         }
     }
     assert!(failures.is_empty(), "Beat FX quality left the committed baseline (fx/fx_quality_baseline.json):\n{}", failures.join("\n"));
@@ -313,4 +452,30 @@ fn fx_ab_bench() {
         );
     }
     assert!(slow.is_empty(), "silence costs more than {SILENT_RATIO_LIMIT}x playing (denormals?):\n{}", slow.join("\n"));
+}
+
+/// #148: does switching a Beat FX on make the track quieter? For every kind on the live
+/// path, at LEVEL 25 % and 50 %: the output level against the dry tone in steady state, and
+/// the quietest 10 ms window in the 200 ms after ON (an engagement dip). Prints one `FXLOUD`
+/// line per kind; asserts nothing (a report for the issue, not a guard).
+#[test]
+#[ignore]
+fn fx_engagement_loudness_report() {
+    let _fp = ab_shipped_fp();
+    let dry = rms(&tone(RATE as usize, 0));
+    println!("FXLOUD kind | level | steady output vs dry (dB) | quietest 10 ms after ON vs dry (dB)");
+    for info in INFO.iter() {
+        for level in [0.25f32, 0.5] {
+            let mut rack = rack_for(info.kind, level);
+            slot_mut(&mut rack).on = false;
+            let (mut at, mut out) = (0usize, Vec::new());
+            run(&mut rack, &mut at, RATE as usize / 2, BLOCK, false, &mut out);
+            slot_mut(&mut rack).on = true;
+            let mut on = Vec::new();
+            run(&mut rack, &mut at, RATE as usize * 3, BLOCK, false, &mut on);
+            let steady = rms(&on[on.len() - RATE as usize * 2..]);
+            let dip = on[..ms(200) * 2].chunks(ms(10) * 2).map(rms).fold(f32::MAX, f32::min);
+            println!("FXLOUD {} | {:.0}% | {:+.1} | {:+.1}", name_of(info), level * 100.0, db(steady / dry), db(dip / dry));
+        }
+    }
 }

@@ -95,6 +95,8 @@ struct AudioSide {
     was_recording: bool,
     gain: f32,
     rate: u32,
+    /// Turns overs down before the file's 16-bit conversion would clip them (#120).
+    limiter: crate::mixer::Limiter,
 }
 
 /// Three readers take the level meters: the panel, the standby trigger and Preferences.
@@ -190,7 +192,7 @@ impl Engine {
             rate: AtomicU32::new(REC_RATE),
             peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             // One second at up to 192 kHz.
-            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0 }),
+            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
         }
     }
 
@@ -218,9 +220,12 @@ impl Engine {
         let step = (target - a.gain) / frames as f32;
         if a.rate != rate {
             (a.rate, a.pre_len, a.pre_pos) = (rate, 0, 0);
+            a.limiter = crate::mixer::Limiter::new();
         }
         let pre_cap = ((rate as u64 * PREROLL_MS / 1000) as usize * 2).min(a.pre.len());
         if recording && !a.was_recording {
+            // (One limiter runs through standby, pre-roll and take, so the pre-roll joins the
+            // take without a gain step; after a quiet standby it is back at unity.)
             // The first block of a recording: the kept second goes in ahead of it.
             let mut sent = 0u64;
             if preroll && a.pre_len > 0 && pre_cap > 0 {
@@ -251,6 +256,11 @@ impl Engine {
                 chunk[k * 2] = l;
                 chunk[k * 2 + 1] = r;
             }
+            // The tap is before the master limiter, and `to_i16` clamps: limit the recorder's
+            // own copy so an over is turned down instead of clipped in the file (#120). Below
+            // full scale this leaves every sample exactly as it was. The meter above still
+            // shows the over, so the DJ can lower the recording level.
+            a.limiter.process(&mut chunk[..n * 2], 2, rate, true);
             if recording {
                 if self.ring.push(&chunk[..n * 2]) {
                     self.frames.fetch_add(n as u64, Relaxed);
@@ -1813,6 +1823,111 @@ mod tests {
         assert_eq!(engine.ring.pop(&mut samples), samples.len());
         assert!(samples[..4 * 512].iter().all(|sample| *sample == 0.5));
         assert!(samples[4 * 512..].iter().all(|sample| *sample == 0.25));
+    }
+
+    #[test]
+    fn a_recording_turns_an_over_down_instead_of_clipping_it() {
+        // #120: the recorder taps the mix before the master limiter, and to_i16 clamps, so
+        // two loud decks used to be hard-clipped in the file. Below full scale the recording
+        // must stay exactly the mix (rekordbox's conversion); above it, it is limited.
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        engine.recording.store(true, SeqCst);
+        let sine = |amp: f32, i: usize| amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin();
+        let block = 256usize;
+        let blocks = rate as usize / 2 / block;
+        // Half a second at -6 dBFS: recorded unchanged.
+        for b in 0..blocks {
+            let mix: Vec<f32> = (0..block).flat_map(|k| { let v = sine(0.5, b * block + k); [v, v] }).collect();
+            engine.tap(&mix, 2, rate);
+        }
+        let mut quiet = vec![0.0f32; blocks * block * 2];
+        assert_eq!(engine.ring.pop(&mut quiet), quiet.len());
+        for (i, f) in quiet.chunks_exact(2).enumerate() {
+            assert_eq!(f[0], sine(0.5, i), "frame {i}: a mix below full scale was changed");
+        }
+        // Half a second at +6 dBFS: limited, still a sine.
+        for b in 0..blocks {
+            let mix: Vec<f32> = (0..block).flat_map(|k| { let v = sine(2.0, b * block + k); [v, v] }).collect();
+            engine.tap(&mix, 2, rate);
+        }
+        let mut loud = vec![0.0f32; blocks * block * 2];
+        assert_eq!(engine.ring.pop(&mut loud), loud.len());
+        let left: Vec<f32> = loud.chunks_exact(2).map(|f| f[0]).collect();
+        let peak = left.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak <= 1.0 + 1e-6, "the recording reached {peak}: it would be clipped by to_i16");
+        let settled = &left[rate as usize / 20..];
+        let rms = (settled.iter().map(|v| v * v).sum::<f32>() / settled.len() as f32).sqrt();
+        let crest = settled.iter().fold(0.0f32, |a, v| a.max(v.abs())) / rms;
+        assert!(crest > 1.35, "crest factor {crest:.3}: the over was squared off");
+    }
+
+    #[test]
+    fn the_pre_roll_joins_the_take_without_a_gain_step() {
+        // Second review of #258: a fresh limiter per recording made a step where the pre-roll
+        // (limited at the old gain after an over) joins the take (+4.1 dB, about 1.4 ms of
+        // clipping while the mix is still over).
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        engine.set_preroll(true);
+        let x = |i: usize| {
+            let amp = if i < rate as usize * 3 / 2 { 0.5 } else { 2.0 };
+            amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin()
+        };
+        let block = 256usize;
+        let standby = rate as usize * 2; // the last half second of it is over full scale
+        let mut i = 0;
+        while i < standby + rate as usize / 10 {
+            if i == standby {
+                engine.recording.store(true, SeqCst);
+            }
+            let mix: Vec<f32> = (i..i + block).flat_map(|k| [x(k), x(k)]).collect();
+            engine.tap(&mix, 2, rate);
+            i += block;
+        }
+        let pre = (rate as u64 * PREROLL_MS / 1000) as usize;
+        let mut file = vec![0.0f32; (pre + rate as usize / 10) * 2];
+        assert_eq!(engine.ring.pop(&mut file), file.len());
+        assert!(file.iter().all(|v| v.abs() <= 1.0));
+        // The gain the limiter applied, frame by frame, where the input is far from zero.
+        let gain: Vec<(usize, f32)> = (0..file.len() / 2)
+            .map(|f| (f, standby - pre + f))
+            .filter(|&(_, k)| x(k).abs() > 0.5)
+            .map(|(f, k)| (f, file[f * 2] / x(k)))
+            .collect();
+        let around: Vec<f32> = gain.iter().filter(|(f, _)| f.abs_diff(pre) < rate as usize / 200).map(|(_, g)| *g).collect();
+        let (lo, hi) = around.iter().fold((f32::MAX, 0.0f32), |(lo, hi), g| (lo.min(*g), hi.max(*g)));
+        assert!(!around.is_empty());
+        assert!(20.0 * (hi / lo).log10() < 0.5, "the gain jumps {:.1} dB where the pre-roll joins the take", 20.0 * (hi / lo).log10());
+    }
+
+    #[test]
+    fn each_recording_starts_with_a_fresh_limiter() {
+        // Review of #258: the recorder's limiter state carried over from one recording to
+        // the next, so a quiet take could start turned down after a loud one. It is one
+        // continuous limiter, so after a quiet standby a new take starts at unity.
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        let tone = |amp: f32, frames: usize| -> Vec<f32> {
+            (0..frames).flat_map(|i| { let v = amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin(); [v, v] }).collect()
+        };
+        engine.recording.store(true, SeqCst);
+        engine.tap(&tone(2.0, 4800), 2, rate);
+        engine.recording.store(false, SeqCst);
+        let mut drain = vec![0.0f32; 9600];
+        engine.ring.pop(&mut drain);
+        // A second of standby between the takes, as the output stream keeps tapping: the
+        // limiter has held and released by then (50 ms, then a 600 ms time constant).
+        for _ in 0..(rate as usize / 256) {
+            engine.tap(&tone(0.5, 256), 2, rate);
+        }
+        // The very next recording, at once: its first block is the mix, untouched.
+        engine.recording.store(true, SeqCst);
+        let quiet = tone(0.5, 256);
+        engine.tap(&quiet, 2, rate);
+        let mut got = vec![0.0f32; 512];
+        assert_eq!(engine.ring.pop(&mut got), 512);
+        assert_eq!(got, quiet, "the new recording started limited");
     }
 
     #[test]

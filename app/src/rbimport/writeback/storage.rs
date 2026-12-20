@@ -351,10 +351,14 @@ fn check_native_files(source: &Path, transaction_open: bool) -> Result<()> {
     Ok(())
 }
 
-fn native(source: &Path, mode: OpenFlags) -> Result<Connection> {
+pub(super) fn native(source: &Path, mode: OpenFlags) -> Result<Connection> {
+    native_keyed(source, mode, MASTER_DB_KEY)
+}
+
+fn native_keyed(source: &Path, mode: OpenFlags, key: &str) -> Result<Connection> {
     let conn = Connection::open_with_flags(source, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     conn.busy_timeout(Duration::ZERO)?;
-    conn.pragma_update(None, "key", MASTER_DB_KEY)?;
+    conn.pragma_update(None, "key", key)?;
     conn.pragma_update(None, "trusted_schema", false)?;
     Ok(conn)
 }
@@ -453,13 +457,28 @@ fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
     publish(temp, path, false)
 }
 
-fn backup_database(source: &Path, directory: &Path) -> Result<()> {
+/// Copy the locked library into `directory`. The copy gets its own random salt,
+/// so a stale `-wal` left beside a restored copy fails loudly instead of being
+/// replayed, and it is verified by an independent open with rekordbox's
+/// passphrase, never with the key that wrote it.
+///
+/// The copy needs its own reader: SQLite refuses a backup from the connection
+/// that holds the writer transaction (see
+/// `a_backup_cannot_be_taken_through_the_writer_connection`).
+pub(super) fn backup_database(source: &Path, directory: &Path) -> Result<()> {
+    backup_database_keyed(source, directory, MASTER_DB_KEY)
+}
+
+/// `copy_key` is rekordbox's passphrase except in tests that prove the check
+/// below catches a copy written with any other key.
+fn backup_database_keyed(source: &Path, directory: &Path, copy_key: &str) -> Result<()> {
     let reader = native(&source.join("master.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let path = directory.join("master.db");
     {
-        let mut copy = native(
+        let mut copy = native_keyed(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            copy_key,
         )?;
         {
             let backup = Backup::new(&reader, &mut copy)?;
@@ -792,8 +811,19 @@ fn apply<T>(
     backup_root: &Path,
     under_lock: impl FnOnce(&Connection) -> Result<(T, Vec<FileChange>)>,
 ) -> Result<(T, PathBuf)> {
-    let (result, directory, _) = apply_with_policy(source_dir, backup_root, RecoveryCopy::Keep, under_lock)?;
-    Ok((result, directory.backup.context("missing requested recovery backup")?))
+    let (result, directory, _) = apply_with_policy(
+        source_dir,
+        backup_root,
+        RecoveryCopy::Keep,
+        |_| Ok(()),
+        under_lock,
+    )?;
+    Ok((
+        result,
+        directory
+            .backup
+            .context("missing requested recovery backup")?,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -803,10 +833,13 @@ pub(super) enum RecoveryCopy {
     DatabaseTransaction,
 }
 
+/// `preflight` runs read-only checks under the writer lock, after the integrity
+/// check and before any recovery copy is made. An error leaves no files behind.
 pub(super) fn apply_with_policy<T>(
     source_dir: &Path,
     backup_root: &Path,
     policy: RecoveryCopy,
+    preflight: impl FnOnce(&Connection) -> Result<()>,
     under_lock: impl FnOnce(&Connection) -> Result<(T, Vec<FileChange>)>,
 ) -> Result<(T, RecoveryFiles, std::time::Duration)> {
     let source = source_dir.canonicalize()?;
@@ -835,6 +868,7 @@ pub(super) fn apply_with_policy<T>(
         Err(error) => return Err(error.into()),
     }
     drop(triggers);
+    preflight(&tx)?;
     let verify_before_commit = || -> Result<()> {
         check_native_files(&source, true)?;
         ensure!(native_id(&source.join("master.db"))? == identity, "native library file changed during review");
@@ -1260,29 +1294,162 @@ mod tests {
         Ok(())
     }
 
+    fn plain(path: &Path) -> Result<Connection> {
+        let c = Connection::open(path)?;
+        c.pragma_update(None, "key", MASTER_DB_KEY)?;
+        Ok(c)
+    }
+
+    #[test]
+    fn recovery_copy_has_its_own_salt_and_opens_with_the_plain_passphrase() -> Result<()> {
+        let f = Fixture::new()?;
+        let directory = f.backups.join("copy");
+        fs::create_dir_all(&directory)?;
+        let mut db = f.db()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        backup_database(&f.source, &directory)?;
+        drop(tx);
+        // Only the passphrase, as AlphaTheta's tools and a manual restore would use it.
+        let copy = plain(&directory.join("master.db"))?;
+        let salt =
+            |c: &Connection| c.query_row("PRAGMA cipher_salt", [], |r| r.get::<_, String>(0));
+        assert_ne!(
+            salt(&copy)?,
+            salt(&plain(&f.source.join("master.db"))?)?,
+            "a stale -wal beside a restored copy must fail loudly"
+        );
+        assert_eq!(
+            copy.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        assert_eq!(
+            copy.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+            "ok"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_written_with_the_wrong_key_fails_verification() -> Result<()> {
+        let f = Fixture::new()?;
+        let directory = f.backups.join("copy");
+        fs::create_dir_all(&directory)?;
+        let error = backup_database_keyed(&f.source, &directory, "not the rekordbox passphrase")
+            .err()
+            .context("a copy that the passphrase cannot open must not pass as verified")?;
+        assert!(
+            format!("{error:#}")
+                .to_lowercase()
+                .contains("not a database"),
+            "{error:#}"
+        );
+        assert!(plain(&directory.join("master.db"))?
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r
+                .get::<_, i64>(0))
+            .is_err());
+        Ok(())
+    }
+
+    /// Why the recovery copy opens a second connection (and SQLCipher derives the
+    /// key again, #198): a backup from the writer's own connection is refused.
+    #[test]
+    fn a_backup_cannot_be_taken_through_the_writer_connection() -> Result<()> {
+        let f = Fixture::new()?;
+        let mut db = f.db()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        fs::create_dir_all(&f.backups)?;
+        let mut copy = native(
+            &f.backups.join("copy.db"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )?;
+        let backup = Backup::new(&tx, &mut copy)?;
+        assert!(!matches!(backup.step(-1), Ok(StepResult::Done)));
+        Ok(())
+    }
+
     #[test]
     fn optional_database_backup_uses_sql_rollback_and_refuses_unjournaled_grids() -> Result<()> {
         let f = Fixture::new()?;
-        let update = |db: &Connection| -> Result<()> { db.execute("UPDATE djmdContent SET Rating=5", [])?; Ok(()) };
-        assert!(apply_with_policy::<()>(&f.source, &f.backups, RecoveryCopy::DatabaseTransaction, |db| {
-            update(db)?; bail!("interrupted before commit")
-        }).is_err());
-        assert!(apply_with_policy(&f.source, &f.backups, RecoveryCopy::DatabaseTransaction, |db| {
-            update(db)?; Ok(((), vec![f.change()]))
-        }).is_err());
-        assert_eq!(f.db()?.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?, 1);
+        let update = |db: &Connection| -> Result<()> {
+            db.execute("UPDATE djmdContent SET Rating=5", [])?;
+            Ok(())
+        };
+        assert!(apply_with_policy::<()>(
+            &f.source,
+            &f.backups,
+            RecoveryCopy::DatabaseTransaction,
+            |_| Ok(()),
+            |db| {
+                update(db)?;
+                bail!("interrupted before commit")
+            }
+        )
+        .is_err());
+        assert!(apply_with_policy(
+            &f.source,
+            &f.backups,
+            RecoveryCopy::DatabaseTransaction,
+            |_| Ok(()),
+            |db| {
+                update(db)?;
+                Ok(((), vec![f.change()]))
+            }
+        )
+        .is_err());
+        assert_eq!(
+            f.db()?
+                .query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
         assert!(!pending(&f.source) && !f.backups.exists());
         assert_eq!(f.bytes()?, b"original beats");
         Ok(())
     }
 
     #[test]
+    fn a_preflight_refusal_comes_before_any_recovery_copy_or_write() -> Result<()> {
+        let f = Fixture::new()?;
+        for policy in [
+            RecoveryCopy::Keep,
+            RecoveryCopy::TemporaryForGrids,
+            RecoveryCopy::DatabaseTransaction,
+        ] {
+            let mut called = false;
+            let error = apply_with_policy::<()>(
+                &f.source,
+                &f.backups,
+                policy,
+                |db| {
+                    // The check sees the locked database read-only.
+                    db.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?;
+                    bail!("held by preflight")
+                },
+                |_| {
+                    called = true;
+                    Ok(((), vec![f.change()]))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "held by preflight");
+            assert!(!called && !f.backups.exists() && !pending(&f.source));
+            assert_eq!(f.bytes()?, b"original beats");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn optional_grid_backup_retires_only_its_own_files_after_success_or_recovery() -> Result<()> {
         let f = Fixture::new()?;
-        let (_, retained, _) = apply_with_policy(&f.source, &f.backups, RecoveryCopy::TemporaryForGrids, |db| {
-            db.execute("UPDATE djmdContent SET Rating=5", [])?;
-            Ok(((), vec![f.change()]))
-        })?;
+        let (_, retained, _) = apply_with_policy(
+            &f.source,
+            &f.backups,
+            RecoveryCopy::TemporaryForGrids,
+            |_| Ok(()),
+            |db| {
+                db.execute("UPDATE djmdContent SET Rating=5", [])?;
+                Ok(((), vec![f.change()]))
+            },
+        )?;
         assert!(retained.backup.is_none() && retained.remaining_staging.is_none());
         assert_eq!(fs::read_dir(&f.backups)?.count(), 0);
         assert_eq!(f.bytes()?, b"reviewed beats");

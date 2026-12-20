@@ -544,9 +544,50 @@ fn sort_rows(w: &mut Win, col: usize) {
 
 // ---------------------------------------------------------------------- drawing
 
+/// JUCE's `drawFittedText` on one line, as the buttons and status lines use it: the text at
+/// `size` when it fits `width`, else squashed to fit down to 70 % of the size, else elided with
+/// "…" at 70 %. JUCE squashes the glyphs horizontally; egui scales the font instead. Returns
+/// the galley and whether it was elided, so the caller can put the full text on hover.
+fn fitted_galley(ui: &Ui, text: &str, size: f32, width: f32, color: Color32) -> (std::sync::Arc<egui::Galley>, bool) {
+    const MIN_SCALE: f32 = 0.7;
+    let painter = ui.painter();
+    let full = painter.layout_no_wrap(text.to_owned(), jf(size), color);
+    if full.size().x <= width {
+        return (full, false);
+    }
+    let smallest = size * MIN_SCALE;
+    let mut fitted = (size * width / full.size().x).max(smallest);
+    loop {
+        let galley = painter.layout_no_wrap(text.to_owned(), jf(fitted), color);
+        if galley.size().x <= width {
+            return (galley, false);
+        }
+        if fitted <= smallest {
+            break;
+        }
+        fitted = (fitted - 0.5).max(smallest);
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), jf(smallest), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    (ui.fonts(|fonts| fonts.layout_job(job)), true)
+}
+
+/// A status line in its slot, fitted like a button label, with the full text on hover when it
+/// had to be elided.
+fn status_text(ui: &Ui, slot: Rect, id: &str, text: &str, color: Color32) {
+    let (galley, elided) = fitted_galley(ui, text, 13.0, slot.width().max(1.0), color);
+    let at = Align2::LEFT_CENTER.anchor_size(slot.left_center(), galley.size()).min;
+    ui.painter().with_clip_rect(slot).galley(at, galley, color);
+    if elided {
+        ui.interact(slot, ui.id().with(id), Sense::hover()).on_hover_text(text);
+    }
+}
+
 /// A text button as JUCE's LookAndFeel_V4 draws it: 6 pt corners (square on a side joined to
-/// its neighbour), 1 pt outline, text at 0.6 of the height.
-fn text_button(ui: &mut Ui, r: Rect, id: &str, label: &str, on: bool, enabled: bool, join: (bool, bool)) -> egui::Response {
+/// its neighbour), 1 pt outline, text at 0.6 of the height inside a 5 pt indent on each side.
+/// A label that does not fit is squashed, then elided with its full text on hover
+/// (`drawFittedText`); it never spills over its neighbours.
+pub(crate) fn text_button(ui: &mut Ui, r: Rect, id: &str, label: &str, on: bool, enabled: bool, join: (bool, bool)) -> egui::Response {
     let resp = ui.interact(r, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let mut bg = if on { BTN_ON.c() } else { BTN_BG.c() };
     let (hv, dn) = (crate::ui_feel::hover_if(&resp, enabled), crate::ui_feel::press_if(&resp, enabled));
@@ -559,8 +600,11 @@ fn text_button(ui: &mut Ui, r: Rect, id: &str, label: &str, on: bool, enabled: b
     let p = ui.painter();
     p.rect_filled(r.shrink(0.5), rounding, bg.gamma_multiply(a));
     p.rect_stroke(r.shrink(0.5), rounding, Stroke::new(1.0_f32, Color32::BLACK), egui::StrokeKind::Middle);
-    p.text(r.center(), Align2::CENTER_CENTER, label, jf((r.height() * 0.6).min(16.0)), TEXT.gamma_multiply(a));
-    resp
+    let color = TEXT.gamma_multiply(a);
+    let (galley, elided) = fitted_galley(ui, label, (r.height() * 0.6).min(16.0), (r.width() - 10.0).max(1.0), color);
+    let at = Align2::CENTER_CENTER.anchor_size(r.center(), galley.size()).min;
+    ui.painter().with_clip_rect(r).galley(at, galley, color);
+    if elided { resp.on_hover_text(label) } else { resp }
 }
 
 /// JUCE's `Colour::contrasting(amount)` for the greys used here: towards white for a dark
@@ -572,8 +616,9 @@ fn mix(c: Color32, amount: f32) -> Color32 {
 }
 
 /// A combo box as LookAndFeel_V4 draws it: 3 pt corners, the arrow in the 20 pt zone 30 pt
-/// from the right edge.
-fn combo_box(ui: &mut Ui, r: Rect, id: impl std::hash::Hash, text: &str, dim: bool, enabled: bool) -> egui::Response {
+/// from the right edge. With `fit` the text is fitted like a button label, with the full text
+/// on hover when elided; table cells clip their data instead.
+fn combo_box(ui: &mut Ui, r: Rect, id: impl std::hash::Hash, text: &str, dim: bool, enabled: bool, fit: bool) -> egui::Response {
     let resp = ui.interact(r, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     p.rect_filled(r, 3.0, BOX_BG);
@@ -582,8 +627,16 @@ fn combo_box(ui: &mut Ui, r: Rect, id: impl std::hash::Hash, text: &str, dim: bo
     let col = WHITE.c().gamma_multiply(if enabled { 0.9 } else { 0.2 });
     p.add(egui::Shape::line(vec![pos2(ax + 3.0, cy - 2.0), pos2(ax + 10.0, cy + 3.0), pos2(ax + 17.0, cy - 2.0)], Stroke::new(2.0_f32, col)));
     let tc = TEXT.gamma_multiply(if dim || !enabled { 0.5 } else { 1.0 });
-    p.with_clip_rect(Rect::from_min_max(r.min, pos2(r.max.x - 30.0, r.max.y))).text(pos2(r.min.x + 6.0, cy), Align2::LEFT_CENTER, text, jf((r.height() * 0.85).min(15.0)), tc);
-    resp
+    let clip = Rect::from_min_max(r.min, pos2(r.max.x - 30.0, r.max.y));
+    let size = (r.height() * 0.85).min(15.0);
+    if !fit {
+        p.with_clip_rect(clip).text(pos2(r.min.x + 6.0, cy), Align2::LEFT_CENTER, text, jf(size), tc);
+        return resp;
+    }
+    let (galley, elided) = fitted_galley(ui, text, size, (r.width() - 36.0).max(1.0), tc);
+    let at = Align2::LEFT_CENTER.anchor_size(pos2(r.min.x + 6.0, cy), galley.size()).min;
+    ui.painter().with_clip_rect(clip).galley(at, galley, tc);
+    if elided { resp.on_hover_text(text) } else { resp }
 }
 
 /// Fit long transient menus to the viewport and allow dragging the grip
@@ -740,11 +793,20 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         if modal { child.disable(); }
         let canvas = body.size().max(vec2(984.0, 240.0));
         if body.size() == canvas {
+            #[cfg(test)]
+            for edge in ["midi_viewport:min", "midi_viewport:max"] {
+                app.midi.win.at.remove(edge);
+            }
             content(app, &mut child, origin, canvas, !modal);
         } else {
             // On smaller windows pan the fixed-width button and tab layout
             // rather than allowing buttons or table columns to overlap.
             egui::ScrollArea::both().auto_shrink([false, false]).show(&mut child, |ui| {
+                #[cfg(test)]
+                {
+                    app.midi.win.at.insert("midi_viewport:min".into(), ui.clip_rect().min);
+                    app.midi.win.at.insert("midi_viewport:max".into(), ui.clip_rect().max);
+                }
                 let (rect, _) = ui.allocate_exact_size(canvas, Sense::hover());
                 let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("midi_canvas"));
                 content(app, &mut content_ui, rect.min, canvas, !modal);
@@ -789,7 +851,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
     let cur = app.midi.win.device.clone();
     let shown = if !cur.is_empty() { cur.clone() } else if names.is_empty() { "(no choices)".to_string() } else { "Please Select".to_string() };
     let cr = at(16.0, 40.0, 208.0, 24.0);
-    let cresp = combo_box(ui, cr, "device", &shown, cur.is_empty(), live);
+    let cresp = combo_box(ui, cr, "device", &shown, cur.is_empty(), live, true);
     app.midi.win.at.insert("device".into(), cr.center());
     let source_tip = if hid {
         "This controller is read straight from USB with a fixed built-in mapping: the original Rmx over HID, the first Traktor Kontrol X1 over its bulk interface. MIDI Learn is available when a controller connects over MIDI."
@@ -808,12 +870,14 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
     } else {
         app.midi.win.at = at_map;
     }
+    // Status lines end 8 pt before DEFAULT and Controller setup….
+    let status = |x: f32| Rect::from_min_max(o + vec2(x, 40.0), pos2((o.x + w - 192.0).max(o.x + x + 1.0), o.y + 64.0));
     if hid {
-        p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Direct USB · fixed mapping", jf(13.0), hex(0xAEB3B6));
+        status_text(ui, status(240.0), "status_direct", "Direct USB · fixed mapping", hex(0xAEB3B6));
     } else if let Some(profile) = selected.as_ref().and_then(|d| d.automatic_profile()).filter(|_| !trial) {
         let label = format!("{} · built-in test profile", profile.model());
         let r = at(240.0, 40.0, 405.0, 24.0);
-        p.text(r.left_center(), Align2::LEFT_CENTER, label, jf(13.0), hex(0xAEB3B6));
+        status_text(ui, r.intersect(status(240.0)), "status_builtin", &label, hex(0xAEB3B6));
         ui.interact(r, ui.id().with("builtin_profile_info"), Sense::hover()).on_hover_text(profile.setup_tip());
     } else if let Some((d, profile)) = selected.as_ref().and_then(|d| Some((d, crate::midi_csv::trial_profile(&d.name).filter(|p| p.has_data())?))) {
         let short = profile.model();
@@ -832,7 +896,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
             ui.ctx().request_repaint();
             return;
         }
-        p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, format!("{short} · this connection only"), jf(13.0), hex(0xAEB3B6));
+        status_text(ui, status(401.0), "status_trial", &format!("{short} · this connection only"), hex(0xAEB3B6));
     } else if let Some(d) = selected.as_ref().filter(|d| !d.needs_auth || trial) {
         // General-purpose controllers (pad grids, knob boxes, keyboards) are never matched by
         // port name; a template is applied here, for this connection only.
@@ -848,7 +912,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
                 ui.ctx().request_repaint();
                 return;
             }
-            p.text(o + vec2(401.0, 52.0), Align2::LEFT_CENTER, "Template · this connection only", jf(13.0), hex(0xAEB3B6));
+            status_text(ui, status(401.0), "status_template", "Template · this connection only", hex(0xAEB3B6));
         } else {
             let templates: Vec<_> = crate::midi_csv::TrialProfile::templates().collect();
             let names: Vec<String> = templates.iter().map(|t| t.template_menu_label()).collect();
@@ -875,7 +939,7 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
     } else if selected.as_ref().is_some_and(|d| d.needs_auth) {
         // A generic MIDI profile has its own setup tip. Show the native-mode
         // warning only when there is no profile, rather than covering its label.
-        p.text(o + vec2(240.0, 52.0), Align2::LEFT_CENTER, "Native mode requires a hardware handshake. Check the controller's USB MIDI mode.", jf(13.0), hex(0xE04848));
+        status_text(ui, status(240.0), "status_native", "Native mode requires a hardware handshake. Check the controller's USB MIDI mode.", hex(0xE04848));
     }
 
     let setup_button = at(w - 184.0, 8.0, 150.0, 24.0);
@@ -915,7 +979,10 @@ fn content(app: &mut App, ui: &mut Ui, o: Pos2, size: Vec2, live: bool) {
             m.add_triangle(0, 2, 3);
             p.add(egui::Shape::mesh(m));
         }
-        p.text(r.center(), Align2::CENTER_CENTER, name, jf(15.0), WHITE.c().gamma_multiply(0.8 + 0.2 * crate::ui_feel::hover(&resp)));
+        let color = WHITE.c().gamma_multiply(0.8 + 0.2 * crate::ui_feel::hover(&resp));
+        let (galley, elided) = fitted_galley(ui, name, 15.0, (wd - 4.0).max(1.0), color);
+        p.with_clip_rect(r).galley(Align2::CENTER_CENTER.anchor_size(r.center(), galley.size()).min, galley, color);
+        let resp = if elided { resp.on_hover_text(name) } else { resp };
         app.midi.win.at.insert(format!("tab:{name}"), r.center());
         if resp.clicked() {
             app.midi.win.tab = *ti;
@@ -1091,6 +1158,11 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
     let tab = app.midi.win.tab;
     let n = app.midi.win.rows.get(tab).map(|r| r.len()).unwrap_or(0);
     let body = Rect::from_min_max(pos2(tr.min.x, head.max.y), tr.max);
+    #[cfg(test)]
+    {
+        app.midi.win.at.insert("table_rows:min".into(), body.min);
+        app.midi.win.at.insert("table_rows:max".into(), body.max);
+    }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("midi_table", tab)));
     child.set_clip_rect(body);
     {
@@ -1139,7 +1211,7 @@ fn table(app: &mut App, ui: &mut Ui, tr: Rect, live: bool) {
                         let per_deck = row.deck != 0;
                         let choices: Vec<String> = if c == 1 { if per_deck { (1..=4).map(|d| d.to_string()).collect() } else { vec![] } } else { type_choices(row.ty).iter().map(|t| type_text(*t).to_string()).collect() };
                         let en = live && !choices.is_empty();
-                        let cresp = combo_box(ui, cell.shrink2(vec2(1.0, 1.0)), ("cell", r, c), &text, false, en);
+                        let cresp = combo_box(ui, cell.shrink2(vec2(1.0, 1.0)), ("cell", r, c), &text, false, en, false);
                         if cresp.clicked() {
                             actions.push((r, RowAct::Select));
                         }
@@ -1250,7 +1322,8 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
     let center = Align2::CENTER_CENTER;
     if let Some((title, msg)) = app.midi.win.alert.clone() {
         let mut done = false;
-        kit::dialog(ctx, if title.is_empty() { "recordbox".to_string() } else { title }).order(egui::Order::Tooltip).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+        // egui opens a resizable window 340 pt wide; open it as wide as its message.
+        kit::dialog(ctx, if title.is_empty() { "recordbox".to_string() } else { title }).order(egui::Order::Tooltip).resizable(true).scroll([true, true]).default_width(380.0).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
             kit::apply_style(ui);
             ui.set_width(380.0);
             kit::message(ui, &msg);
@@ -1270,7 +1343,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
         Ask::Import => ("MIDI setting file Import", "The MIDI setting file will be imported.\nDo you want to save the file you are currently editing?", &["Yes", "No", "Cancel"]),
     };
     let mut answer = None;
-    kit::dialog(ctx, title).order(egui::Order::Tooltip).resizable(true).scroll([true, true]).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
+    kit::dialog(ctx, title).order(egui::Order::Tooltip).resizable(true).scroll([true, true]).default_width(420.0).anchor(center, vec2(0.0, 0.0)).show(ctx, |ui| {
         kit::apply_style(ui);
         ui.set_width(420.0);
         kit::message(ui, msg);

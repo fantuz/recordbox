@@ -253,7 +253,8 @@ pub(crate) fn linux_available_bytes() -> Option<u64> {
 }
 
 /// A service or an ancestor slice can have less headroom than the host.
-/// Compare each memory.current with its own memory.max (siblings count).
+/// Compare each memory.current with its own memory.max (siblings count). cgroup v1 and hybrid
+/// hierarchies are not read: there the host figure applies.
 #[cfg(any(target_os = "linux", test))]
 fn linux_headroom(root: &std::path::Path, groups: &str, mut available: u64) -> u64 {
     use std::path::{Component, Path};
@@ -267,10 +268,34 @@ fn linux_headroom(root: &std::path::Path, groups: &str, mut available: u64) -> u
     for group in dir.ancestors().take_while(|path| path.starts_with(root)) {
         let read = |name: &str| std::fs::read_to_string(group.join(name)).ok()?.trim().parse::<u64>().ok();
         if let Some(limit) = read("memory.max") {
-            available = available.min(limit.saturating_sub(read("memory.current").unwrap_or(0)));
+            // The kernel reclaims the group's inactive page cache under its limit (kubelet's
+            // working set does the same).
+            let inactive_file = std::fs::read_to_string(group.join("memory.stat")).ok().and_then(|stat| {
+                stat.lines().find_map(|line| line.strip_prefix("inactive_file ")?.trim().parse::<u64>().ok())
+            }).unwrap_or(0);
+            let used = read("memory.current").unwrap_or(0).saturating_sub(inactive_file);
+            available = available.min(limit.saturating_sub(used));
         }
     }
     available
+}
+
+#[test]
+fn page_cache_does_not_count_against_a_cgroup_limit() {
+    // As kubelet's working set: memory.current includes the group's page cache, which the
+    // kernel reclaims under its limit, so inactive_file is not taken as used.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let service = root.join("player");
+    std::fs::create_dir_all(&service).unwrap();
+    std::fs::write(service.join("memory.max"), "1000\n").unwrap();
+    std::fs::write(service.join("memory.current"), "990\n").unwrap();
+    std::fs::write(service.join("memory.stat"), "anon 300\nfile 690\nactive_file 90\ninactive_file 600\n").unwrap();
+    assert_eq!(linux_headroom(root, "0::/player\n", 5000), 610);
+    std::fs::write(service.join("memory.stat"), "anon 990\n").unwrap();
+    assert_eq!(linux_headroom(root, "0::/player\n", 5000), 10, "no inactive_file line: nothing subtracted");
+    std::fs::write(service.join("memory.stat"), "inactive_file 5000\n").unwrap();
+    assert_eq!(linux_headroom(root, "0::/player\n", 5000), 1000, "never more than the limit");
 }
 
 #[test]
@@ -307,6 +332,124 @@ fn batch_memory_bytes() -> Option<u64> {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn batch_memory_bytes() -> Option<u64> { None }
+
+/// Available memory as the OS's own monitor shows it, for interactive loads
+/// (memory_budget.rs): no halving, which is the batch rule above.
+#[cfg(windows)]
+pub(crate) fn interactive_available_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // Task Manager's Available, or the remaining commit when that is smaller (no pagefile).
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then(|| mem.ullAvailPhys.min(mem.ullAvailPageFile))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn interactive_available_bytes() -> Option<u64> {
+    linux_available_bytes()
+}
+
+/// The page counts macOS reports (`host_statistics64`), in pages.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MacPages {
+    pub free: u64,
+    pub inactive: u64,
+    pub speculative: u64,
+    pub purgeable: u64,
+    /// File-backed pages (active or inactive).
+    pub external: u64,
+}
+
+/// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const MAC_PRESSURE_NORMAL: i32 = 1;
+
+/// What an interactive load may count on (#110). macOS keeps little memory free: it caches
+/// files and compresses and swaps idle memory before it refuses any. So the figure is the
+/// memory it can hand out without that: free, speculative, purgeable, inactive and file-backed
+/// pages, at most the installed memory. While the system reports normal pressure, at least a
+/// quarter of installed memory counts as available: the compressor absorbs that much without
+/// the user noticing. Under warning or critical pressure, only the page figure counts.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn mac_available(pages: MacPages, page_size: u64, installed: u64, pressure: i32) -> u64 {
+    let handed_out = pages.free + pages.inactive + pages.speculative + pages.purgeable + pages.external;
+    let figure = handed_out.saturating_mul(page_size).min(installed);
+    if pressure == MAC_PRESSURE_NORMAL {
+        figure.max(installed / 4)
+    } else {
+        figure
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn interactive_available_bytes() -> Option<u64> {
+    let mut installed = 0u64;
+    let mut len = std::mem::size_of::<u64>();
+    let mut pressure: libc::c_int = 0;
+    let mut pressure_len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: each call writes at most `len` bytes into the variable it is given.
+    let read = unsafe {
+        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut installed as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) == 0
+    };
+    if !read || installed == 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    let pressure_read = unsafe {
+        libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&mut pressure as *mut libc::c_int).cast(), &mut pressure_len, std::ptr::null_mut(), 0) == 0
+    };
+    // An unknown level is treated as warning: only the page figure counts.
+    let pressure = if pressure_read { pressure } else { 2 };
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: host_statistics64 fills at most `count` integers of the structure it is given
+    // and sets `count` to what it wrote. mach_host_self returns this task's host port.
+    #[allow(deprecated)]
+    let status = unsafe {
+        libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, (&mut stats as *mut libc::vm_statistics64).cast(), &mut count)
+    };
+    if status != libc::KERN_SUCCESS {
+        return None;
+    }
+    // SAFETY: vm_page_size is a constant the system sets before main.
+    let page_size = unsafe { libc::vm_page_size } as u64;
+    let pages = MacPages {
+        free: u64::from(stats.free_count),
+        inactive: u64::from(stats.inactive_count),
+        speculative: u64::from(stats.speculative_count),
+        purgeable: u64::from(stats.purgeable_count),
+        external: u64::from(stats.external_page_count),
+    };
+    Some(mac_available(pages, page_size, installed, pressure))
+}
+
+#[test]
+fn an_8_gb_mac_under_normal_pressure_loads_a_track_and_its_stems() {
+    use crate::memory_budget::{deck_estimate, stems_bytes, Ledger, Load};
+    const GIB: u64 = 1 << 30;
+    let installed = 8 * GIB;
+    // A busy browser: 16 KiB pages, little free, some cache.
+    let busy = MacPages { free: 6_000, inactive: 30_000, speculative: 2_000, purgeable: 3_000, external: 40_000 };
+    let normal = mac_available(busy, 16_384, installed, MAC_PRESSURE_NORMAL);
+    assert!(normal >= installed / 4, "{normal}");
+    let ledger = Ledger::new();
+    let deck = ledger.admit(Load::Deck, deck_estimate(420.0, 44_100), Some(normal));
+    assert!(deck.is_ok(), "{}", deck.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+    let stems = ledger.admit(Load::StemsCache, stems_bytes(420), Some(normal));
+    assert!(stems.is_ok(), "{}", stems.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+    drop((deck, stems));
+
+    // Under warning or critical pressure only the pages macOS can hand out count.
+    let page_figure = (6_000 + 30_000 + 2_000 + 3_000 + 40_000) * 16_384;
+    assert_eq!(mac_available(busy, 16_384, installed, 2), page_figure);
+    assert_eq!(mac_available(busy, 16_384, installed, 4), page_figure);
+    // A large cache under normal pressure counts in full, up to the installed memory.
+    let cached = MacPages { free: 100_000, inactive: 200_000, speculative: 0, purgeable: 0, external: 300_000 };
+    assert_eq!(mac_available(cached, 16_384, installed, MAC_PRESSURE_NORMAL), installed);
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub(crate) fn interactive_available_bytes() -> Option<u64> { None }
 
 /// Share the same available-memory policy between library jobs and USB preparation.
 pub(crate) fn analysis_memory_budget() -> u64 {
@@ -453,58 +596,22 @@ fn rb_waveform_columns(section: &[u8]) -> Option<Vec<[u8; 3]>> {
     Some(body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
 
-// Admission runs on deck workers, never on the UI/audio callback. The OS
-// estimate already includes existing decks; subtract other in-flight promises
-// too so simultaneous decoders cannot each assume the same free memory.
-static DECK_PCM_PROMISED: parking_lot::Mutex<usize> = parking_lot::Mutex::new(0);
+// Admission runs on deck workers, never on the UI/audio callback (memory_budget.rs, tested
+// there). The deck promises its estimated decoded size; the decoder notes what it has written,
+// which the OS figure then already counts.
 
-struct DeckPcmReservation<'a> {
-    total: &'a parking_lot::Mutex<usize>,
-    bytes: usize,
-}
-
-impl<'a> DeckPcmReservation<'a> {
-    fn try_admit(total: &'a parking_lot::Mutex<usize>, available: Option<u64>) -> Option<Self> {
-        let available = available.unwrap_or(WHOLE_PCM_BYTES as u64);
-        let mut reserved = total.lock();
-        let bytes = usize::try_from(available).unwrap_or(usize::MAX)
-            .saturating_sub(*reserved).min(WHOLE_PCM_BYTES);
-        if bytes < 2 * std::mem::size_of::<f32>() { return None; }
-        *reserved += bytes;
-        Some(Self { total, bytes })
-    }
-}
-
-impl Drop for DeckPcmReservation<'_> {
-    fn drop(&mut self) {
-        *self.total.lock() -= self.bytes;
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn concurrent_deck_loads_share_only_the_remaining_pcm_headroom() {
-    let total = parking_lot::Mutex::new(0);
-    let gib = WHOLE_PCM_BYTES as u64;
-    let first = DeckPcmReservation::try_admit(&total, Some(gib * 2)).unwrap();
-    assert_eq!(first.bytes, WHOLE_PCM_BYTES);
-    let second = DeckPcmReservation::try_admit(&total, Some(gib + 512)).unwrap();
-    assert_eq!(second.bytes, 512);
-    assert!(DeckPcmReservation::try_admit(&total, Some(gib + 512)).is_none());
-    drop(second);
-    assert_eq!(*total.lock(), WHOLE_PCM_BYTES);
-    drop(first);
-    assert_eq!(*total.lock(), 0);
-    assert_eq!(DeckPcmReservation::try_admit(&total, None).unwrap().bytes, WHOLE_PCM_BYTES);
-}
-
-pub fn spawn_load(track_id: i64, path: String, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
+/// Decode a deck track on a worker. `estimate` is `memory_budget::deck_estimate` of the track's
+/// duration and rate; the decode may grow to the memory that was free when it was admitted.
+pub fn spawn_load(track_id: i64, path: String, estimate: u64, native_base: Option<PathBuf>, ctx: egui::Context, cancel: Arc<AtomicBool>) -> Receiver<(i64, Result<LoadedTrack, String>)> {
     let (tx, rx) = bounded(1);
     std::thread::spawn(move || {
-        let reserved = DeckPcmReservation::try_admit(&DECK_PCM_PROMISED, batch_memory_bytes());
-        let r = reserved.as_ref().ok_or_else(|| anyhow::anyhow!(
-            "Not enough PCM memory is available for another deck load. Free memory or wait for another load to finish."
-        )).and_then(|reservation| decode_for_deck(&path, reservation.bytes, || cancel.load(Ordering::Relaxed))).map(|audio| {
+        use crate::memory_budget::{available_now, Load, LOADS};
+        let admitted = LOADS.admit(Load::Deck, estimate, available_now());
+        let r = admitted.map_err(anyhow::Error::new).and_then(|admission| {
+            let _noted = admission.on_this_thread();
+            let room = usize::try_from(admission.room).unwrap_or(usize::MAX).min(WHOLE_PCM_BYTES);
+            decode_for_deck(&path, room, || cancel.load(Ordering::Relaxed))
+        }).map(|audio| {
             // The same .2EX contains both waveforms and vocals. Keep its read and parsing off the UI thread.
             let sections = native_base.as_ref().filter(|_| !cancel.load(Ordering::Relaxed))
                 .map(|base| crate::export::anlz::read_sections(&base.with_extension("2EX")))

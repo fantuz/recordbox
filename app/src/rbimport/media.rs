@@ -125,7 +125,8 @@ impl MediaMapping {
     }
 }
 
-fn windows_filename(s: &str) -> bool {
+/// A name Windows opens as a file: no device name, stream or trailing dot.
+pub(super) fn windows_filename(s: &str) -> bool {
     if s.ends_with(['.', ' '])
         || s.contains([':', '<', '>', '"', '|', '?', '*'])
         || s.chars().any(char::is_control)

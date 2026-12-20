@@ -2,7 +2,9 @@
 //! are documented in the controller guide. Encode them as the corresponding
 //! documented MIDI CCs so both transports use the same Recordbox action map.
 //! The explicit lamp probe writes only the ten steady lamp bits already present
-//! in the built-in MIDI profile; normal `--rmx-hid` sessions remain input-only.
+//! in the built-in MIDI profile. A normal session drives the same ten lamps from
+//! the deck state through a second handle when the interface declares the lamp
+//! report (`lamps`, #195).
 use anyhow::{bail, ensure, Context, Result};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
 use std::io::Write as _;
@@ -12,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use super::{direct_reader, Device, Hub, MappingSource, MidiMap, Val};
 use crate::midi_csv::{self, TrialProfile};
+
+mod lamps;
 
 const INPUT_ID: &str = "recordbox:original-rmx-hid";
 const REPORT_SIZE: usize = 25;
@@ -128,10 +132,73 @@ fn lamp_report(payload_byte: usize, bit: u8) -> [u8; LAMP_REPORT_SIZE] {
     report
 }
 
+/// Whether an Output report write took the whole report. Windows reports zero bytes when
+/// the write completes at once (hidapi `windows-native`).
+fn complete_write(written: usize, expected: usize, windows: bool) -> bool {
+    written == expected || (windows && written == 0)
+}
+
 fn write_lamps(hid: &HidDevice, report: &[u8; LAMP_REPORT_SIZE]) -> Result<()> {
-    let written = hid.write(report).context("Could not write the Rmx lamp Output report")?;
-    ensure!(written == report.len(), "Short Rmx lamp write: expected {} bytes, wrote {written}", report.len());
-    Ok(())
+    lamps::write_report(hid, report).context("Could not write the Rmx lamp Output report")
+}
+
+/// A second handle for the lamp writer, so a slow Output report never delays input.
+fn open_output(input: &HidDevice) -> Result<HidDevice> {
+    let info = input
+        .get_device_info()
+        .context("Could not identify the Rmx HID interface")?;
+    let api = HidApi::new().context("Could not enumerate USB HID devices")?;
+    api.open_path(info.path())
+        .context("Could not open a second Rmx HID handle for the lamps")
+}
+
+/// One registered Rmx. Fields drop in order: the device leaves the hub first, then the lamps
+/// stop with a final all-off report.
+struct Connection<'a> {
+    registration: direct_reader::Registration<'a>,
+    lamps: Option<lamps::Feedback>,
+    hub: &'a Weak<Hub>,
+    status: String,
+}
+
+impl<'a> Connection<'a> {
+    /// Start lamp feedback on `port` when it qualifies, then register the device.
+    fn new(
+        hub: &'a Weak<Hub>,
+        device: &'a Arc<Device>,
+        port: Result<Box<dyn lamps::LampPort>>,
+    ) -> Self {
+        let lamps = port
+            .map_err(|error| format!("{error:#}"))
+            .and_then(|port| lamps::Feedback::start(device, port));
+        let status = match &lamps {
+            Ok(_) => "lamp feedback on".to_owned(),
+            Err(reason) => format!("input only, {reason}"),
+        };
+        let lamps = lamps.ok();
+        if let (Some(lamps), Some(owner)) = (&lamps, hub.upgrade()) {
+            *owner.rmx.output_shutdown.lock() = Some(lamps.shutdown_hook());
+        }
+        let registration = direct_reader::Registration::new(hub, device, "Rmx HID");
+        Self {
+            registration,
+            lamps,
+            hub,
+            status,
+        }
+    }
+}
+
+impl Drop for Connection<'_> {
+    /// Runs before the fields drop: forget this connection's quit hook.
+    fn drop(&mut self) {
+        if let (Some(lamps), Some(owner)) = (&self.lamps, self.hub.upgrade()) {
+            let mut hook = owner.rmx.output_shutdown.lock();
+            if hook.as_ref().is_some_and(|hook| lamps.owns(hook)) {
+                *hook = None;
+            }
+        }
+    }
 }
 
 struct DarkOnDrop<'a>(&'a HidDevice);
@@ -315,9 +382,8 @@ pub(super) fn start(hub: &Arc<Hub>) {
 fn mapped_device() -> Result<Arc<Device>> {
     let profile = TrialProfile::ConsoleRmx;
     let name = profile.model();
-    let mut map = MidiMap::load(name, Some(profile.csv()), None)
+    let map = MidiMap::load(name, Some(profile.csv()), None)
         .map_err(|_| anyhow::anyhow!("Could not load the built-in Rmx mapping"))?;
-    map.outputs.clear();
     let source = MappingSource {
         builtin: Some(profile),
         ..Default::default()
@@ -358,8 +424,10 @@ fn run(hub: &Weak<Hub>, hid: HidDevice, session: &direct_reader::Session<'_>) ->
         }
     }
     let device = mapped_device()?;
-    let _registration = direct_reader::Registration::new(hub, &device, "Rmx HID");
-    eprintln!("Rmx HID: connected · input only");
+    let output = open_output(&hid).map(|port| Box::new(port) as Box<dyn lamps::LampPort>);
+    let connection = Connection::new(hub, &device, output);
+    eprintln!("Rmx HID: connected · {}", connection.status);
+    crate::applog::try_info(format!("Rmx HID: {}", connection.status));
     let mut jog_until = started;
     loop {
         let check_jog = Instant::now() < jog_until;
@@ -407,6 +475,136 @@ mod tests {
         0x75, 0x08, 0x95, 0x04, 0x15, 0x00, 0x26, 0xff, 0x00, 0x91, 0x02, 0x09, 0x02,
         0x75, 0x08, 0x95, 0x18, 0x81, 0x02, 0xc0,
     ];
+
+    #[test]
+    fn windows_reports_an_immediate_lamp_write_as_zero_bytes() {
+        assert!(complete_write(5, 5, false) && complete_write(5, 5, true));
+        assert!(
+            complete_write(0, 5, true),
+            "windows-native returns Ok(0) when WriteFile completes at once"
+        );
+        assert!(!complete_write(0, 5, false));
+        assert!(!complete_write(3, 5, true) && !complete_write(3, 5, false));
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out waiting until {what}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn closing_a_connection_darkens_the_lamps_after_the_device_left_the_hub() {
+        use lamps::fake::FakePort;
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let weak = Arc::downgrade(&hub);
+        let device = mapped_device().unwrap();
+        let port = FakePort {
+            hub: Some(weak.clone()),
+            ..FakePort::new()
+        };
+        {
+            let connection = Connection::new(&weak, &device, Ok(Box::new(port.clone())));
+            assert_eq!(connection.status, "lamp feedback on");
+            assert!(device.has_output());
+            assert!(hub.devices.lock().iter().any(|d| Arc::ptr_eq(d, &device)));
+            assert!(
+                hub.rmx.output_shutdown.lock().is_some(),
+                "the quit hook is registered"
+            );
+            // Stale lamps go dark before the device is registered; Sync lights after.
+            device.set_led(crate::midi::registry().tag("Sync"), 1, crate::midi::Led::On);
+            wait_until("Sync is lit", || {
+                port.reports().last() == Some(&vec![1, 0x20, 0, 0, 0])
+            });
+            assert_eq!(port.writes().last().unwrap().devices, Some(1));
+        }
+        let writes = port.writes();
+        let last = writes.last().unwrap();
+        assert_eq!(last.report, DARK_LAMPS);
+        assert_eq!(
+            last.devices,
+            Some(0),
+            "the device left the hub before the final all-off report"
+        );
+        assert!(
+            hub.rmx.output_shutdown.lock().is_none(),
+            "the quit hook is gone"
+        );
+        assert!(!device.has_output());
+
+        // Without a second handle the Rmx is still registered, input only.
+        let device = mapped_device().unwrap();
+        {
+            let no_handle = Err(anyhow::anyhow!("no second handle"));
+            let connection = Connection::new(&weak, &device, no_handle);
+            assert_eq!(connection.status, "input only, no second handle");
+            assert!(!device.has_output() && hub.rmx.output_shutdown.lock().is_none());
+            assert!(hub.devices.lock().iter().any(|d| Arc::ptr_eq(d, &device)));
+        }
+        assert!(hub.devices.lock().is_empty());
+    }
+
+    #[test]
+    fn quitting_darkens_the_lamps_within_the_shutdown_bound() {
+        use crate::midi::{registry, Led};
+        use lamps::fake::FakePort;
+        let (hub, _events) = Hub::new(Default::default(), Default::default(), true);
+        let weak = Arc::downgrade(&hub);
+        let device = mapped_device().unwrap();
+        let port = FakePort::new();
+        let connection = Connection::new(&weak, &device, Ok(Box::new(port.clone())));
+        device.set_led(registry().tag("Sync"), 1, Led::On);
+        wait_until("Sync is lit", || {
+            port.reports().last() == Some(&vec![1, 0x20, 0, 0, 0])
+        });
+        let quitting = Instant::now();
+        assert!(hub.shutdown_direct(Duration::from_millis(100)));
+        assert!(quitting.elapsed() < Duration::from_millis(100));
+        assert_eq!(
+            port.reports().last(),
+            Some(&DARK_LAMPS.to_vec()),
+            "all off before the process exits"
+        );
+        let written = port.writes().len();
+        device.set_led(registry().tag("Sync"), 1, Led::Off);
+        drop(connection);
+        assert_eq!(
+            port.writes().len(),
+            written,
+            "nothing is written after the all-off report"
+        );
+
+        // A unit that does not answer cannot hold the quit for longer than the bound.
+        let device = mapped_device().unwrap();
+        let slow = FakePort {
+            delay: Duration::from_millis(400),
+            ..FakePort::new()
+        };
+        let connection = Connection::new(&weak, &device, Ok(Box::new(slow.clone())));
+        wait_until("the first report is being written", || slow.started() == 1);
+        let quitting = Instant::now();
+        assert!(
+            !hub.shutdown_direct(Duration::from_millis(100)),
+            "the writer is still inside a slow write"
+        );
+        let waited = quitting.elapsed();
+        assert!(
+            waited >= Duration::from_millis(100) && waited < Duration::from_millis(250),
+            "{waited:?}"
+        );
+        drop(connection);
+        // Its first report was still in progress; the all-off report follows it.
+        wait_until("the slow writer finishes with all off", || {
+            slow.reports().len() == 2
+        });
+        assert_eq!(slow.reports(), [DARK_LAMPS.to_vec(), DARK_LAMPS.to_vec()]);
+    }
 
     #[test]
     fn lamp_probe_requires_the_numbered_four_byte_output_report() {
@@ -468,7 +666,13 @@ mod tests {
         hub.edit_mapping(&dev, |_| panic!("changed the fixed direct HID map"));
         hub.set_profile_trial(&dev, true);
         assert!(!dev.profile_trial_active());
-        assert!(dev.map.lock().outputs.is_empty());
+        // The fixed map keeps the ten lamp rows that drive HID lamp feedback (#195).
+        assert_eq!(dev.map.lock().outputs.len(), LAMP_PROBE.len());
+        assert_eq!(
+            dev.out_keys().len(),
+            LAMP_PROBE.len(),
+            "every lamp row follows a function"
+        );
         assert!(hub.save_map(&dev).is_err());
         let empty = midi_csv::empty_user_file(&dev.name);
         assert!(hub.write_override(&dev.name, empty.as_bytes()).is_err());

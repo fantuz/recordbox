@@ -68,7 +68,7 @@ fn the_deck_and_mixer_render_path_never_touches_the_heap() {
     let decks = four_decks();
     let mut out = vec![0.0f32; FRAMES * 2];
     let mut cue = vec![0.0f32; FRAMES * 2];
-    let mut recovery = [DeckRecovery::default(); 4];
+    let mut recovery = StreamDecks::new();
     let mut gain = MasterGain::default();
     // Warm-up: first-use buffers (scratch, stretch grains) are sized here, as they are in the
     // first callbacks after a stream opens.
@@ -91,7 +91,7 @@ fn a_track_jump_and_pause_do_not_touch_the_heap() {
     let decks = four_decks();
     let mut out = vec![0.0f32; FRAMES * 2];
     let mut cue = vec![0.0f32; FRAMES * 2];
-    let mut recovery = [DeckRecovery::default(); 4];
+    let mut recovery = StreamDecks::new();
     let mut gain = MasterGain::default();
     for _ in 0..64 {
         render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut recovery, None, &mut gain, None);
@@ -214,13 +214,13 @@ fn preview_master_delay_uses_the_live_render_entry_without_heap_traffic() {
         }))]
     };
     let mut gain = MasterGain::default();
-    let mut rec = [DeckRecovery::default(); 4];
+    let mut rec = StreamDecks::new();
     let mut preview = MasterDelay::for_stream(RATE);
     let configured = Controls { enabled: true, timing: Timing::Fixed, time_ms: 20, mix_pct: 50, feedback_pct: 0 };
     let mut dry = [0.0f32; FRAMES * 2 * 12];
     let mut wet = dry;
     let mut deferred = dry;
-    fn render(deck: &[Arc<Mutex<PlayState>>], data: &mut [f32], armed: bool, delay: Option<&mut MasterDelay>, rec: &mut [DeckRecovery; 4], gain: &mut MasterGain) {
+    fn render(deck: &[Arc<Mutex<PlayState>>], data: &mut [f32], armed: bool, delay: Option<&mut MasterDelay>, rec: &mut StreamDecks, gain: &mut MasterGain) {
         let mut cue = [0.; FRAMES * 2];
         // Constructing a fresh deck can allocate before it renders the first callback.
         let mut d: Option<&mut MasterDelay> = delay;
@@ -233,11 +233,11 @@ fn preview_master_delay_uses_the_live_render_entry_without_heap_traffic() {
     }
     render(&setup(), &mut dry, false, None, &mut rec, &mut gain);
     gain = MasterGain::default();
-    rec = [DeckRecovery::default(); 4];
+    rec = StreamDecks::new();
     render(&setup(), &mut deferred, false, Some(&mut preview), &mut rec, &mut gain);
     assert_eq!(deferred.map(f32::to_bits), dry.map(f32::to_bits));
     gain = MasterGain::default();
-    rec = [DeckRecovery::default(); 4];
+    rec = StreamDecks::new();
     configured.publish(true, None); // UI-side allocation, before the marked callback.
     render(&setup(), &mut wet, true, Some(&mut preview), &mut rec, &mut gain);
     let at = dry.iter().position(|v| v.abs() > 0.1).expect("dry impulse");
@@ -301,7 +301,7 @@ fn beat_fx_routes_by_mixer_deck_slot_even_with_stale_hidden_state() {
             rack.enabled = true;
             assert!(rack.active());
         }
-        let mut rec = [DeckRecovery::default(); 4];
+        let mut rec = StreamDecks::new();
         let mut gain = MasterGain::default();
         let mut out = vec![0.0; FRAMES * 2 * 192];
         for block in out.chunks_exact_mut(FRAMES * 2) {
@@ -364,7 +364,7 @@ fn groove_audio_uses_fixed_slots_and_respects_exhausted_callback_budget() {
         assert!(engine.launch(0, 0));
         *ENGINES[0].lock() = Some(Box::new(engine));
         ACTIVE[0].store(true, Relaxed);
-        let mut rec = [DeckRecovery::default(); 4];
+        let mut rec = StreamDecks::new();
         let mut gain = MasterGain::default();
         let activity = DeckActivity::default();
         let mut out = vec![0.0; FRAMES * 2 * 8];

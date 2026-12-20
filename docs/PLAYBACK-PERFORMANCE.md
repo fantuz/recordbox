@@ -158,6 +158,8 @@ recordbox data folder, or under `PREPDECK_DATA` if you set it.
 
 ## Linux deck loading and playback
 
+**Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller workers' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
+
 The published 0.5.3 Linux build can start HTDemucs when an already-analyzed
 track is loaded and the model has been downloaded. Ejecting the track previously
 left the separation worker running. In the Linux build, the model runs on the
@@ -397,9 +399,14 @@ effects rack mutex released. The audio callback can keep using the previous
 settings during setup. Later assignments reuse the prepared buffers and their
 delay history.
 
+Tempo reaches the effects without the rack mutex: the interface publishes each
+unit's channel tempos, the master RELEASE FX tempo and each PAD FX tempo every frame
+(`fx::TEMPO`), and the callback copies them into the rack it already holds. Riding a
+tempo fader therefore no longer turns each frame into a blocking rack update (#171).
+
 An idle master RELEASE FX preference reuses the last fully prepared rack
 settings. Pressing or releasing the control still reaches the rack. Changes
-to the sample rate, tempo or effect settings invalidate the cached values.
+to the sample rate or effect settings invalidate the cached values.
 Active PAD FX and MERGE FX retain their per-frame updates.
 
 With a test track loaded, the screenshot benchmark can report how often the
@@ -436,9 +443,25 @@ Compare the timestamps of audible gaps, long updates and audio counter changes. 
 
 In **Preferences → Audio → Buffer size** on Windows, check the active stream's request and latest callback size, sample rate, and block duration. If callback sizes vary, the panel shows their observed range since opening. After reopening a stream, the readout waits for its first observed callback. The values update when the panel redraws.
 
-The Windows package uses shared-mode WASAPI. CPAL 0.18.2 converts the fixed frame request to a buffer duration, rounded to the nearest 100 ns, at stream initialization. With the device default it passes no duration, and Windows chooses one. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/stream.rs)
+The Windows package uses shared-mode WASAPI unless exclusive mode is selected (below). CPAL 0.18.2 converts the fixed frame request to a buffer duration, rounded to the nearest 100 ns, at stream initialization. With the device default it passes no duration, and Windows chooses one. On each event it asks the audio engine for available frames, so the delivered block size can differ from the request and vary between callbacks. Compare the requested and observed columns in steady captures at two supported buffer settings on the same device and sample rate. The CSV samples the latest callback at each UI update. A block's duration is one part of the output path, and end-to-end latency needs a separate loopback measurement. [CPAL WASAPI stream creation](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/device.rs) · [CPAL WASAPI callbacks](https://docs.rs/crate/cpal/0.18.2/source/src/host/wasapi/stream.rs)
 
-`.\recordbox.exe --audio-devices` prints the outputs recordbox can open, with the names **Preferences → Audio** uses, and exits. Windows x64 downloads (from 0.10.0) also list ASIO drivers as `ASIO: <driver>`. They bypass WASAPI, so the notes above do not apply to them. If the chosen output is missing at startup, recordbox plays through the system default and says so. If a device changes its format under a running stream, for example after a sample-rate change or a driver reset, recordbox opens the chosen output again.
+`.\recordbox.exe --audio-devices` prints the outputs recordbox can open, with the names **Preferences → Audio** uses, and exits. Windows x64 downloads (from 0.10.0) also list ASIO drivers as `ASIO: <driver>`. They bypass WASAPI, so the notes above do not apply to them.
+
+### WASAPI exclusive mode
+
+**Preferences → Audio → Exclusive mode (WASAPI)** (off by default, Windows only) opens the selected WASAPI output exclusively and event-driven, without the Windows audio engine's mixing and buffering ([#61](https://github.com/fantuz/recordbox/issues/61)). Each device event asks for exactly one period, so the callback size is fixed: the buffer size chosen above, or the device's default period for **Device setting**, and never less than the device's minimum period. If Windows reports that the period is not aligned, recordbox asks again for the aligned period Windows proposes. Recordbox tries 32-bit float, 32-bit integer, 24 bits in a 32-bit container and 16-bit integer PCM at the chosen rate, in that order. Outputs that accept only packed 24-bit samples stay in shared mode.
+
+If the device is busy, exclusive mode is disabled in Windows Sound settings or the selected format is unavailable, Recordbox tries shared mode on the same device. It also does this if the exclusive stream cannot queue its first silent buffer or start in time. The log records the reason. When shared mode succeeds, the Audio page shows why exclusive mode was unavailable.
+
+Exclusive mode reserves the output even when playback is paused. To let other apps use it, turn off exclusive mode, select another device or exit Recordbox. ASIO drivers already hold the output exclusively, so this setting only applies to WASAPI.
+
+Changing the buffer size, rate, channel pair or output can cause a short gap. If either stream is exclusive, Recordbox closes the current stream before opening the replacement. If a setting fails, it restores the last working settings, then tries the device defaults. If another output refuses to open, it tries the previous one again. Recordbox remembers successful format and period probes for the session and clears them after a configuration refusal.
+
+If a named output is missing at startup, Recordbox waits for that output. When a device is unplugged during playback, Recordbox pauses playback and retries the selected output every two seconds. After a sample-rate change or driver reset, Recordbox tries to reopen the selected output.
+
+The Audio page shows the path (`WASAPI`, `WASAPI exclusive`, `ASIO`), requested buffer and delivered period. When available, **Output latency** is the difference between CPAL’s playback and callback timestamps. For WASAPI exclusive it includes the endpoint’s stream latency plus one period. Use a loopback measurement to check actual end-to-end latency. The `audio output opened` log entry records the path, sample format, requested buffer and any period reported at open.
+
+Before relying on exclusive mode, test an onboard codec and a USB interface at 44.1 and 48 kHz. Check playback, pause, switching back to shared mode, a second app holding the device, exclusive mode disabled in Windows and unplugging during playback. Compare the smallest buffer that stays free of dropouts with shared mode and ASIO on the same hardware. Measure jog-to-sound delay with the [MIDI replay tooling](studies/midi-replay/README.md).
 
 For frame pacing, capture steady playback at each redraw cap and at display rate. Keep the display refresh rate and workload fixed. Compare each `interval_ms` with the previous row's `playback_redraw_fps`. Use uninterrupted rows with `skipped_rows` at zero and check the nominal periods of 66.7, 33.3, and 25 ms for 15, 30, and 40 fps. Capped frames follow a fixed schedule, so their mean interval should equal the nominal period. Before 0.9.20 each period was counted from the frame before it, which added that frame's update time and the wake-up delay: a 30 fps cap measured 35.7 ms, 28.0 fps, on one Windows PC, and 33.3 ms, 30.0 fps, from 0.9.20. A cluster near 15.6 ms can also reflect redraw events, display synchronization, or scheduling under load. The pinned winit already attempts a high-resolution waitable timer for deadline waits on supported Windows versions, with a fallback when unavailable. [winit Windows event loop](https://docs.rs/crate/winit/0.30.13/source/src/platform_impl/windows/event_loop.rs)
 
@@ -448,7 +471,32 @@ For jog timing, launch with `RECORDBOX_MIDI_LOG=1`. Each input row's `backend_ms
 
 On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox draws (#97). On one laptop with driver 621.47 (RTX A2000 Laptop GPU), private memory grew by about 0.11 MB per frame with an empty library, and by about 0.6 MB per frame with a deck playing in PERFORMANCE: 35 MB/s at 60 frames/s. A run left playing crashed with an access violation (`0xC0000005`) when its private memory reached about 36 GB, the commit limit on that laptop. On the same laptop, Intel's OpenGL driver kept nothing per frame for the same builds.
 
-The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. The OpenGL call that keeps the memory is not known. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
+The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
+
+What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
+
+That does not settle #97: the standalone WGL program above kept nothing, and the A2000 laptop still grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads cannot explain.
+
+**The NVIDIA OpenGL memory workaround** is therefore off by default. On Windows, **Preferences → View → Graphics → NVIDIA OpenGL memory workaround** chooses it from the next start; `RECORDBOX_GL_DEBUG_OUTPUT` (any case) overrides the saved choice for one session:
+
+| Choice | `RECORDBOX_GL_DEBUG_OUTPUT` | What it does |
+|---|---|---|
+| Off (default) | `off`, `0`, `false` | Nothing |
+| Debug output, unfiltered | `unfiltered`, `on`, `1`, `true` | `glEnable(GL_DEBUG_OUTPUT)` with no filter and no callback: what the forum reports |
+| Debug output, notifications muted | `muted` | Debug output with notifications disabled and a callback that counts errors and warnings; the app log reports new counts once a minute |
+
+Either mode applies only when GL_VENDOR or GL_RENDERER names NVIDIA; on another driver the log says it was not applied. When the environment variable sets the mode, Preferences shows the choice disabled with "Set by RECORDBOX_GL_DEBUG_OUTPUT for this session". CI runs the muted mode once on Mesa with `RECORDBOX_GL_WORKAROUND_ANY_DRIVER=1`, a switch for that check only, so the callback setup stays covered. The startup log names the choice (`renderer: NVIDIA OpenGL memory workaround on: …`). When the private-memory growth warning fires while NVIDIA's OpenGL driver draws the window and the workaround is off, the warning points to this setting and to Direct3D 12. Its cost on NVIDIA has not been measured.
+
+**Measuring it on the A2000 laptop** (same extracted build, same frame cap, pagefile on, nothing else running):
+
+```bat
+set exe=<folder>\recordbox.exe
+python packaging\memory_growth.py --executable %exe% --output off        --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=off
+python packaging\memory_growth.py --executable %exe% --output unfiltered --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=unfiltered
+python packaging\memory_growth.py --executable %exe% --output muted      --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=muted
+```
+
+Then run the three again with the window minimised: start the command, wait for the deck to play (the report's `playback_started_s`), minimise the window, and leave it minimised until the command ends. Use `--output off-min` and so on. For each run keep `memory-growth.json` (MB/s, KB per frame, frames per second) and the two `renderer:` lines from `application.log`. If a mode stops the growth with the window shown but not when minimised, the minimised growth has another cause.
 
 | Setup | Result |
 |---|---|
@@ -456,6 +504,8 @@ The growth is process memory, not GPU memory. It follows the number of frames dr
 | Windows Optimus laptop, CUDA12 build | Draws on the NVIDIA GPU by default, so it grows |
 | Windows Optimus laptop, standard build | Drew on Intel graphics by default |
 | Windows, Intel OpenGL driver | Measured: no growth |
+| Windows, NVIDIA OpenGL with the workaround on (either mode) | Not measured yet (see above) |
+| Linux, Mesa llvmpipe, a deck playing | Measured: no growth (0.9.20 and 0.11.4, 120 s; CI checks each build) |
 | Windows AMD, Windows on Arm, Linux NVIDIA | Not measured |
 | macOS | No NVIDIA OpenGL driver |
 
@@ -473,7 +523,20 @@ To measure a build, run the check with the recordbox executable:
 python packaging/memory_growth.py --executable <folder>/recordbox.exe --output memory-report
 ```
 
-The check starts the screenshot benchmark on a new, empty data folder, waits 15 seconds, samples memory for 30 seconds, and divides the growth by the frame rate from the app's frame statistics. It fails above 32 KB per frame, and writes `memory-growth.json` and the application log to the output folder. Windows measures private bytes (the commit charge), Linux anonymous resident plus swapped memory, and macOS resident memory. Add `--env SHIM_MCCOMPAT=0x800000001` to draw on an Optimus laptop's NVIDIA GPU. The benchmark draws as fast as the driver allows, so compare KB per frame between drivers rather than MB per second. CI tests the check against a stand-in process; CI runners have no NVIDIA GPU, so the driver measurement is manual.
+The check starts the screenshot benchmark on a new data folder, waits 15 seconds, samples memory for 30 seconds, and divides the growth by the frame rate from the app's frame statistics. It fails above 32 KB per frame, and writes `memory-growth.json` and the application log to the output folder. Windows measures private bytes (the commit charge), Linux anonymous resident plus swapped memory, and macOS resident memory. Add `--env SHIM_MCCOMPAT=0x800000001` to draw on an Optimus laptop's NVIDIA GPU. The benchmark draws as fast as the driver allows, so compare KB per frame between drivers rather than MB per second. CI tests the check against a stand-in process; CI runners have no NVIDIA GPU, so the driver measurement is manual.
+
+### Measure while a deck plays
+
+The leak in #97 showed while the transport ran. `--playback-seconds` writes a synthetic demo track of that length (a 124 BPM kick and chord) into the new data folder, waits until the benchmark's deck is playing, starts the warm-up from there, and fails if the transport stops before the measurement ends. `--max-mb-per-s` adds a limit in MB per second beside the one per frame. The report lists every sample in `series_mb`.
+
+```sh
+python packaging/memory_growth.py --executable <folder>/recordbox.exe --output playing \
+  --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1
+```
+
+A machine without a sound card cannot run the output callback, and ALSA's `null` device takes audio millions of times faster than real time. On Linux, `--paced-alsa` builds `packaging/alsa_paced_output.c` (needs `cc` and the ALSA headers) and selects it through `ALSA_CONFIG_PATH` for recordbox only: a test output that takes 48 kHz audio at the wall-clock rate in periods of up to 1024 frames. CI runs this on every Linux archive under Xvfb and Mesa (`--warmup 20 --measure 90 --playback-seconds 240 --max-mb-per-s 1`) and keeps the report as an artifact. It covers recordbox's own memory and Mesa, not NVIDIA's driver.
+
+On a 2-core Linux VM with Mesa llvmpipe, 0.11.4 and 0.9.20 both played the synthetic track for 120 s at 48 kHz with 1024-frame callbacks and kept their anonymous memory flat (+0.02 MB, 0.02 KB per frame at about 9 drawn frames per second).
 
 ### Compare renderers during the Windows crash investigation
 

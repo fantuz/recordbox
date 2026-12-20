@@ -738,6 +738,7 @@ fn vulkan_convolutions_match_cpu() -> anyhow::Result<()> {
         assert!(engine.completed_matmuls() > before, "{ci}x{k} convolution stayed on the CPU");
         assert_eq!(cpu.dims(), gpu.dims());
         let error = super::compare::relative_error(&cpu.flatten_all()?.to_vec1()?, &gpu.flatten_all()?.to_vec1()?)?;
+        eprintln!("STEMS accuracy · Vulkan vs CPU · conv1d {ci}->{co} k{k} stride {stride} dilation {dilation}: relative error {error:.3e}");
         assert!(error < 1e-5, "conv1d {ci}->{co} k{k}: relative error {error}");
     }
     let (b, ci, h, wd, co) = (1, 48, 64, 120, 96);
@@ -746,6 +747,7 @@ fn vulkan_convolutions_match_cpu() -> anyhow::Result<()> {
     let gpu = vulkan_conv(engine, &x, &w, (1, 1), 1, 1, &mut || Ok(()))?.expect("large enough for the GPU");
     let cpu = x.conv2d(&w, 1, 1, 1, 1)?;
     let error = super::compare::relative_error(&cpu.flatten_all()?.to_vec1()?, &gpu.flatten_all()?.to_vec1()?)?;
+    eprintln!("STEMS accuracy · Vulkan vs CPU · conv2d 3x3 {ci}->{co}: relative error {error:.3e}");
     assert!(error < 1e-5, "conv2d 3x3: relative error {error}");
     // A convolution too wide for one submission stays on the CPU rather than pausing Vulkan.
     let wide = Tensor::from_vec(samples(4 * 768 * 40), (4, 768, 1, 40), &Device::Cpu)?;
@@ -776,6 +778,7 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     let strips = engine.completed_matmuls() - before;
     assert_eq!(strips as usize, (b * h * wd).div_ceil(9));
     let error = super::compare::relative_error(&cpu, &gpu.flatten_all()?.to_vec1()?)?;
+    eprintln!("STEMS accuracy · Vulkan vs CPU · multi-strip conv2d: relative error {error:.3e}");
     assert!(error < 1e-5, "multi-strip conv2d: relative error {error}");
     // Strided, dilated 1-D convolution split into strips that cross the batch boundary.
     let (b1, c1, t1, o1) = (3, 64, 1500, 96);
@@ -784,6 +787,7 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     let cpu1 = x1.squeeze(2)?.conv1d(&w1.squeeze(2)?, 2, 2, 2, 1)?.flatten_all()?.to_vec1::<f32>()?;
     let gpu1 = vulkan_conv_strips(engine, &x1, &w1, (0, 2), 2, 2, 700 * 192, &mut || Ok(()))?.expect("large enough");
     let error = super::compare::relative_error(&cpu1, &gpu1.flatten_all()?.to_vec1()?)?;
+    eprintln!("STEMS accuracy · Vulkan vs CPU · multi-strip strided conv1d: relative error {error:.3e}");
     assert!(error < 1e-5, "multi-strip strided conv1d: relative error {error}");
 
     // Stop after exactly one completed GPU submission: the checkpoint starts failing once the
@@ -800,6 +804,7 @@ fn vulkan_convolution_strips_and_stop() -> anyhow::Result<()> {
     assert!(super::backend::vulkan_hold().is_none());
     let again = vulkan_conv_strips(engine, &x, &w, (1, 1), 1, 1, 9 * inner + 5, &mut || Ok(()))?.expect("large enough");
     let error = super::compare::relative_error(&cpu, &again.flatten_all()?.to_vec1()?)?;
+    eprintln!("STEMS accuracy · Vulkan vs CPU · conv2d after a Stop: relative error {error:.3e}");
     assert!(error < 1e-5, "after a stop: relative error {error}");
     Ok(())
 }
@@ -828,6 +833,8 @@ fn vulkan_transformer_projections_match_cpu() -> anyhow::Result<()> {
     graph.vulkan = Some(engine);
     let gpu = project(&graph)?;
     assert_eq!(engine.completed_matmuls(), before + 1);
+    let max_abs = cpu.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    eprintln!("STEMS accuracy · Vulkan vs CPU · transformer projection: max absolute difference {max_abs:.3e}");
     assert!(cpu.iter().zip(gpu).all(|(a, b)| (a - b).abs() < 1e-4));
 
     let mut checks = 0;

@@ -259,10 +259,13 @@ fn mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state() 
     assert!(eq.run(0, 0.4).is_finite());
 }
 
-/// The master peak limiter, as rekordbox's `Limitter`: stereo-linked, sample by sample, no
-/// look-ahead. An immediate sample-peak ceiling protects each overloaded frame; the slower gain
-/// envelope falls with a 3 ms time constant while the output is over full scale, holds
-/// for 50 ms, and recovers with a 600 ms time constant once the output is 3 dB under.
+/// The peak limiter of the master, the headphones and the recorder, after rekordbox's
+/// `Limitter`: stereo-linked, sample by sample, no look-ahead. An immediate sample-peak
+/// ceiling protects each overloaded frame; the slower gain envelope falls with a 3 ms time
+/// constant while the output is over full scale, holds for 50 ms after the input was last
+/// over, then recovers with a 600 ms time constant to unity, where the audio is untouched.
+/// (rekordbox's hold restarts while the output stays within 3 dB of full scale, which kept
+/// a loud passage after an over turned down indefinitely.) A non-finite sample is silence.
 pub struct Limiter {
     gain: f32,
     hold: u32,
@@ -270,6 +273,10 @@ pub struct Limiter {
     attack: f32,
     release: f32,
     hold_len: u32,
+}
+
+impl Default for Limiter {
+    fn default() -> Self { Self::new() }
 }
 
 impl Limiter {
@@ -288,6 +295,15 @@ impl Limiter {
             return;
         }
         for f in out.chunks_mut(channels.max(1)) {
+            // A non-finite sample is silence here: it must not decide the frame's gain and
+            // so silence the other channel.
+            let mut raw = 0.0f32;
+            for v in f.iter_mut() {
+                if !v.is_finite() {
+                    *v = 0.0;
+                }
+                raw = raw.max(v.abs());
+            }
             let mut p = 0.0f32;
             for v in f.iter_mut() {
                 *v *= self.gain;
@@ -302,14 +318,16 @@ impl Limiter {
                 }
                 self.gain *= self.attack;
                 self.hold = self.hold_len;
-            } else if p <= 0.70795 || !enabled {
-                if self.hold < 1 || !enabled {
-                    self.gain = (self.gain * self.release).min(1.0);
-                } else {
-                    self.hold -= 1;
-                }
-            } else {
+            } else if enabled && raw > 1.0 {
+                // Still over at unity gain: keep the reduction for the hold time.
                 self.hold = self.hold_len;
+            } else if self.hold > 0 && enabled {
+                self.hold -= 1;
+            } else {
+                // Under full scale at unity: return to unity, where the audio is untouched.
+                // (The hold used to restart on every frame between -3 and 0 dBFS, which kept
+                // a loud passage after an over turned down indefinitely.)
+                self.gain = (self.gain * self.release).min(1.0);
             }
         }
     }
@@ -435,6 +453,44 @@ mod tests {
         let want = quiet.clone();
         lim.process(&mut quiet, 2, 48000, true);
         assert_eq!(quiet, want);
+    }
+
+    #[test]
+    fn the_limiter_returns_to_unity_and_bit_identical_audio_after_an_over() {
+        // Review of #258: the hold restarted on every frame between -3 and 0 dBFS, so after
+        // a 5 ms +1 dB over a -0.5 dBFS sine stayed about 1 dB down, every sample changed.
+        // That now reaches recordings, headphones and the Export master.
+        for rate in [44_100u32, 48_000, 96_000] {
+            let sine = |amp: f32, i: usize| amp * (std::f32::consts::TAU * 220.0 * i as f32 / rate as f32).sin();
+            let over = rate as usize / 200; // 5 ms
+            let n = rate as usize * 2;
+            let input: Vec<f32> = (0..n)
+                .flat_map(|i| {
+                    let v = if i < over { sine(1.122, i) } else { sine(0.944, i) };
+                    [v, -v]
+                })
+                .collect();
+            let mut out = input.clone();
+            let mut lim = Limiter::new();
+            for block in out.chunks_mut(512) {
+                lim.process(block, 2, rate, true);
+            }
+            assert!(out.iter().all(|v| v.abs() <= 1.0));
+            // After the hold and release (well under a second) the audio is untouched.
+            let settled = rate as usize * 2;
+            let changed = out[settled..].iter().zip(&input[settled..]).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "{rate} Hz: {changed} samples still changed a second after the over");
+        }
+    }
+
+    #[test]
+    fn a_non_finite_sample_cannot_silence_the_other_channel() {
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let mut lim = Limiter::new();
+            let mut frames = [bad, 0.5, 0.25, -0.25, 0.5, bad];
+            lim.process(&mut frames, 2, 48_000, true);
+            assert_eq!(frames, [0.0, 0.5, 0.25, -0.25, 0.5, 0.0], "{bad}");
+        }
     }
 
     #[test]
