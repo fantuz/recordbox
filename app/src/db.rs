@@ -541,6 +541,8 @@ impl Db {
                 b INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, PRIMARY KEY(a, b));
             CREATE INDEX IF NOT EXISTS tm_b ON track_matches(b);",
         )?;
+        #[cfg(any(windows, test))]
+        conn.execute_batch(MIXED_PATH_INDEX)?;
         // Columns added after the first release, and the version stamp, in one transaction:
         // an interrupted upgrade leaves the library as it was (a backup was taken above).
         conn.execute_batch("BEGIN")?;
@@ -733,17 +735,37 @@ impl Db {
         if exact.is_some() || !windows {
             return Ok(exact);
         }
-        // Probe only indexed, byte-exact alternatives. Do not infer case
-        // insensitivity for names, normalize Unicode, or touch existing rows.
+        let aliases = windows_path_spellings(path);
+        if aliases.is_empty() {
+            return Ok(None);
+        }
+        // A legacy /C:\... row can match both indexes. Count IDs, not hits.
         let mut found = None;
-        for alias in windows_path_spellings(path) {
+        let mut remember = |id: i64| -> rusqlite::Result<()> {
+            if found.is_some_and(|other| other != id) {
+                return Err(rusqlite::Error::InvalidParameterName(format!(
+                    "More than one library track matches Windows path {path:?}; use an exact path to choose a track"
+                )));
+            }
+            found = Some(id);
+            Ok(())
+        };
+        for alias in &aliases {
             if let Some(id) = stmt.query_row([alias], |r| r.get(0)).optional()? {
-                if found.is_some() {
-                    return Err(rusqlite::Error::InvalidParameterName(format!(
-                        "More than one library track matches Windows path {path:?}; use an exact path to choose a track"
-                    )));
-                }
-                found = Some(id);
+                remember(id)?;
+            }
+        }
+        // Include the input itself when it uses forward slashes. A mixed
+        // stored path can normalize to it even though the exact lookup missed.
+        // There are four drive keys (letter case and optional /) or one UNC key.
+        let mut keys = aliases.iter().map(String::as_str).chain([path]).filter(|p| !p.contains('\\'));
+        let mut mixed = self.conn.prepare_cached(MIXED_PATH_LOOKUP)?;
+        let mut rows = mixed.query([keys.next(), keys.next(), keys.next(), keys.next()])?;
+        while let Some(row) = rows.next()? {
+            // Replacement alone would also accept malformed prefixes (\C:/, /\host).
+            let stored: String = row.get(1)?;
+            if !windows_path_spellings(&stored).is_empty() {
+                remember(row.get(0)?)?;
             }
         }
         Ok(found)
@@ -1561,6 +1583,16 @@ struct TrashEntry {
     #[serde(default)]
     stamp: Option<(i64, i64)>,
 }
+
+// Legacy rows may mix separators anywhere in the path. Keep these uncommon
+// rows in a small non-unique index so a miss never requires scanning tracks or
+// generating every combination of separators. The ordinary path index still
+// serves exact hits and uniform aliases. Only the private catalog gets this index.
+#[cfg(any(windows, test))]
+const MIXED_PATH_INDEX: &str = r"CREATE INDEX IF NOT EXISTS tracks_mixed_path
+    ON tracks(replace(path,'\','/')) WHERE instr(path,'/')>0 AND instr(path,'\')>0";
+const MIXED_PATH_LOOKUP: &str = r"SELECT id,path FROM tracks
+    WHERE instr(path,'/')>0 AND instr(path,'\')>0 AND replace(path,'\','/') IN (?1,?2,?3,?4)";
 
 /// Only safe Windows spelling aliases, not filesystem canonicalization. Never
 /// fold directory/file case or Unicode, interpret device namespaces, or
