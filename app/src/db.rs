@@ -339,7 +339,7 @@ impl Drop for WalCheckpointer {
     }
 }
 
-const TRACK_COLS: &str = "id,path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text";
+pub(crate) const TRACK_COLS: &str = "id,path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text";
 
 /// Library schema version (SQLite user_version). Version 0 is a library from before
 /// versioning. Version 5 indexes imported analysis paths by audio path.
@@ -732,8 +732,14 @@ impl Db {
     fn track_by_path_for_platform(&self, path: &str, windows: bool) -> rusqlite::Result<Option<i64>> {
         let mut stmt = self.conn.prepare_cached("SELECT id FROM tracks WHERE path=?1")?;
         let exact = stmt.query_row([path], |r| r.get(0)).optional()?;
-        if exact.is_some() || !windows {
+        if exact.is_some() {
             return Ok(exact);
+        }
+        if !windows {
+            #[cfg(target_os = "macos")]
+            return self.mac_spelling(path);
+            #[cfg(not(target_os = "macos"))]
+            return Ok(None);
         }
         let aliases = windows_path_spellings(path);
         if aliases.is_empty() {
@@ -771,10 +777,43 @@ impl Db {
         Ok(found)
     }
 
+    // Only resolve a Unicode alias after both names have independently
+    // identified the same regular file. Distinct case-sensitive or remote
+    // catalogue entries must never be collapsed based on spelling alone.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    fn mac_spelling(&self, path: &str) -> rusqlite::Result<Option<i64>> {
+        use std::os::unix::fs::MetadataExt;
+        use unicode_normalization::UnicodeNormalization;
+        if path.is_ascii() || !path.starts_with('/') || path.starts_with("//") {
+            return Ok(None);
+        }
+        let identity = |name: &str| {
+            let m = std::fs::symlink_metadata(name).ok()?;
+            m.is_file().then_some((m.dev(), m.ino()))
+        };
+        let mut stmt = self.conn.prepare_cached("SELECT id FROM tracks WHERE path=?1")?;
+        let mut found = None;
+        for alias in [path.nfc().collect::<String>(), path.nfd().collect()] {
+            if alias == path {
+                continue;
+            }
+            if let Some(id) = stmt.query_row([&alias], |r| r.get::<_, i64>(0)).optional()? {
+                if identity(&alias).is_some_and(|file| Some(file) == identity(path)) {
+                    if found.is_some_and(|other| other != id) {
+                        return Err(rusqlite::Error::InvalidParameterName(
+                            "Several Unicode spellings match this file. Use an exact path.".into()));
+                    }
+                    found = Some(id);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     pub fn track_at_path(&self, path: &str) -> rusqlite::Result<Option<Track>> {
         let exact = self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE path=?1"))?
             .query_row([path], Self::row_to_track).optional()?;
-        if exact.is_some() || !cfg!(windows) {
+        if exact.is_some() || !cfg!(any(windows, target_os = "macos")) {
             return Ok(exact);
         }
         let Some(id) = self.track_by_path_checked(path)? else { return Ok(None) };
@@ -784,20 +823,20 @@ impl Db {
 
     // Keep the alias check and write on the same SQLite snapshot. The UNIQUE
     // column alone only catches identical bytes; existing rows remain untouched.
-    fn with_available_windows_path<T>(
+    fn with_available_path<T>(
         &self,
         path: &str,
         owner: Option<i64>,
         windows: bool,
         write: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        if !windows {
+        if !windows && (!cfg!(target_os = "macos") || path.is_ascii()) {
             return write();
         }
         atomic_edit(&self.conn, || {
-            if let Some(existing) = self.track_by_path_for_platform(path, true)? {
+            if let Some(existing) = self.track_by_path_for_platform(path, windows)? {
                 anyhow::ensure!(Some(existing) == owner,
-                    "That Windows file is already in the collection under another path spelling.");
+                    "That file is already in the collection under another path spelling.");
             }
             write()
         })
@@ -808,7 +847,7 @@ impl Db {
     }
 
     fn set_track_path_for_platform(&self, id: i64, path: &str, windows: bool) -> Result<()> {
-        self.with_available_windows_path(path, Some(id), windows, || {
+        self.with_available_path(path, Some(id), windows, || {
             let changed = self.conn.execute("UPDATE tracks SET path=?1 WHERE id=?2", params![path, id])?;
             anyhow::ensure!(changed == 1, "The track is no longer in the collection");
             Ok(())
@@ -821,7 +860,7 @@ impl Db {
     }
 
     fn insert_track_for_platform(&self, t: &Track, windows: bool) -> Result<i64> {
-        self.with_available_windows_path(&t.path, None, windows, || self.insert_track_row(t))
+        self.with_available_path(&t.path, None, windows, || self.insert_track_row(t))
     }
 
     fn insert_track_row(&self, t: &Track) -> Result<i64> {
@@ -865,7 +904,7 @@ impl Db {
     }
 
     pub fn update_track(&self, t: &Track) -> Result<()> {
-        self.with_available_windows_path(&t.path, Some(t.id), cfg!(windows), || self.update_track_row(t))
+        self.with_available_path(&t.path, Some(t.id), cfg!(windows), || self.update_track_row(t))
     }
 
     fn update_track_row(&self, t: &Track) -> Result<()> {

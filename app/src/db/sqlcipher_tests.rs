@@ -164,3 +164,37 @@ fn encrypted_wal_reads_backup_reopen_and_wrong_key() -> Result<(), Box<dyn std::
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn unicode_alias_requires_file_identity_before_reusing_a_track() -> anyhow::Result<()> {
+    use crate::model::Track;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = super::Db::open(&root.join("library.db"))?;
+    let composed = root.join("Caf\u{e9}.wav");
+    let decomposed = root.join("Cafe\u{301}.wav");
+    let name = composed.to_str().unwrap();
+    let alias = decomposed.to_str().unwrap();
+    let id = db.insert_track(&Track { path: name.into(), ..Default::default() })?;
+    assert_eq!(db.mac_spelling(alias)?, None);
+    std::fs::write(&composed, b"fixture")?;
+    if !decomposed.exists() {
+        std::fs::write(&decomposed, b"fixture")?;
+        assert_eq!(db.mac_spelling(alias)?, None, "equal bytes in a different file");
+        std::fs::remove_file(&decomposed)?;
+        std::fs::hard_link(&composed, &decomposed)?;
+    }
+    assert_eq!(db.mac_spelling(alias)?, Some(id));
+    assert_eq!(db.mac_spelling(&alias.to_uppercase())?, None);
+    #[cfg(target_os = "macos")]
+    {
+        let xml = format!("file://localhost{}/Cafe%CC%81.wav", root.display());
+        let decoded = crate::importer::decode_location(&xml);
+        assert_eq!(db.track_by_path_checked(&decoded)?, Some(id));
+        assert_eq!(db.track_at_path(alias)?.unwrap().id, id);
+        assert!(db.insert_track(&Track { path: decoded, ..Default::default() }).is_err());
+        assert_eq!(db.all_tracks()?.len(), 1);
+    }
+    Ok(())
+}

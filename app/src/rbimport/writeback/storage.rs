@@ -280,12 +280,12 @@ fn grid_target(source: &Path, relative: &Path) -> Result<PathBuf> {
 // Also bind the operation to this particular master.db. A backup restored at
 // the same path or an externally replaced library needs a fresh review.
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
-pub(super) struct NativeFileId {
+pub(crate) struct NativeFileId {
     volume: u64,
     file: [u8; 16],
 }
 
-pub(super) fn native_id(path: &Path) -> Result<NativeFileId> {
+pub(crate) fn native_id(path: &Path) -> Result<NativeFileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

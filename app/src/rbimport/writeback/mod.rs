@@ -16,6 +16,7 @@ pub(crate) mod preflight;
 mod registration;
 pub(crate) mod relocate;
 mod storage;
+pub(crate) use storage::{native_id as reviewed_file_id, NativeFileId as ReviewedFileId};
 
 use super::RbTrack;
 use crate::db::Db;

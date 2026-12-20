@@ -42,24 +42,16 @@ fn id_set(db: &Db, sql: &str) -> Result<HashSet<i64>> {
 
 // Conservative comparison used only to *protect* slots that can be resolved by path.
 fn slot_path(path: &str) -> String {
-    path.replace('\\', "/").to_lowercase()
+    let key = super::windows_spelling_key(path).unwrap_or_else(|| path.replace('\\', "/"));
+    use unicode_normalization::UnicodeNormalization;
+    key.nfc().collect::<String>().to_lowercase()
 }
 
-pub(super) fn protections(db: &Db) -> Result<Protections> {
-    let mut native = id_set(db, "SELECT id FROM tracks WHERE id NOT IN
-        (SELECT track_id FROM direct_file_imports) UNION ALL SELECT track_id FROM native_edit_baseline")?;
-    let mut prepared = id_set(db, "SELECT id FROM tracks WHERE
-        rating!=0 OR play_count!=0 OR color!=0 OR analyzed!=0 OR grid_locked!=0 OR key_manual!=0
-        OR gain_db!=0 OR comment!='' OR message!='' OR grouping!='' OR artwork!=''
-        UNION ALL SELECT track_id FROM playlist_tracks UNION ALL SELECT track_id FROM history_entries
-        UNION ALL SELECT track_id FROM tag_list UNION ALL SELECT track_id FROM track_tags
-        UNION ALL SELECT a FROM track_matches UNION ALL SELECT b FROM track_matches
-        UNION ALL SELECT track_id FROM grids UNION ALL SELECT track_id FROM waves
-        UNION ALL SELECT track_id FROM cues UNION ALL SELECT track_id FROM vocals
-        UNION ALL SELECT track_id FROM peaks UNION ALL SELECT track_id FROM xml_extra
-        UNION ALL SELECT track_id FROM media_stamps
-        UNION ALL SELECT id FROM tracks WHERE EXISTS (
-            SELECT 1 FROM settings WHERE key='phrase_edit:'||tracks.id AND value!='')")?;
+// Settings and derived links are not all represented by SQL foreign keys.
+// A reviewed alias merge must leave every such association intact.
+pub(super) fn linked_tracks(db: &Db) -> Result<(HashSet<i64>, HashSet<i64>)> {
+    let mut prepared = HashSet::new();
+    let mut native = HashSet::new();
     // DJs can remove a Matching Tracks pair while the edit or stem still links to its source.
     crate::db::visit_derived_links(&db.conn, |child, source| {
         prepared.insert(child.context("Cannot verify a derived track ID")?);
@@ -100,7 +92,7 @@ pub(super) fn protections(db: &Db) -> Result<Protections> {
     if !paths.is_empty() || !native_paths.is_empty() {
         let mut statement = db
             .conn
-            .prepare("SELECT id,path FROM tracks JOIN direct_file_imports ON track_id=id")?;
+            .prepare("SELECT id,path FROM tracks")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let path = slot_path(row.get_ref(1)?.as_str()?);
@@ -112,6 +104,27 @@ pub(super) fn protections(db: &Db) -> Result<Protections> {
             }
         }
     }
+    Ok((prepared, native))
+}
+
+pub(super) fn protections(db: &Db) -> Result<Protections> {
+    let mut native = id_set(db, "SELECT id FROM tracks WHERE id NOT IN
+        (SELECT track_id FROM direct_file_imports) UNION ALL SELECT track_id FROM native_edit_baseline")?;
+    let mut prepared = id_set(db, "SELECT id FROM tracks WHERE
+        rating!=0 OR play_count!=0 OR color!=0 OR analyzed!=0 OR grid_locked!=0 OR key_manual!=0
+        OR gain_db!=0 OR comment!='' OR message!='' OR grouping!='' OR artwork!=''
+        UNION ALL SELECT track_id FROM playlist_tracks UNION ALL SELECT track_id FROM history_entries
+        UNION ALL SELECT track_id FROM tag_list UNION ALL SELECT track_id FROM track_tags
+        UNION ALL SELECT a FROM track_matches UNION ALL SELECT b FROM track_matches
+        UNION ALL SELECT track_id FROM grids UNION ALL SELECT track_id FROM waves
+        UNION ALL SELECT track_id FROM cues UNION ALL SELECT track_id FROM vocals
+        UNION ALL SELECT track_id FROM peaks UNION ALL SELECT track_id FROM xml_extra
+        UNION ALL SELECT track_id FROM media_stamps
+        UNION ALL SELECT id FROM tracks WHERE EXISTS (
+            SELECT 1 FROM settings WHERE key='phrase_edit:'||tracks.id AND value!='')")?;
+    let (linked, paths) = linked_tracks(db)?;
+    prepared.extend(linked);
+    native.extend(paths);
     let mut smart = Vec::new();
     let mut stmt = db
         .conn
@@ -187,14 +200,14 @@ fn move_reviewed(
     move_reviewed_with_backup(db, path, ids, verify, write_cleanup_backup)
 }
 
-fn write_cleanup_backup(path: &Path, artwork: &Path, archive: &Path) -> Result<()> {
+pub(super) fn write_cleanup_backup(path: &Path, artwork: &Path, archive: &Path) -> Result<()> {
     backup::write_backup(
         path, artwork, archive, false, &|_, _, _| {}, &AtomicBool::new(false),
     )?;
     Ok(())
 }
 
-fn check_schema(db: &Db) -> Result<()> {
+pub(super) fn check_schema(db: &Db) -> Result<()> {
     ensure!(
         db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == SCHEMA_VERSION,
         "The library schema changed. Reopen Recordbox."
@@ -202,11 +215,11 @@ fn check_schema(db: &Db) -> Result<()> {
     Ok(())
 }
 
-fn data_version(db: &Db) -> Result<i64> {
+pub(super) fn data_version(db: &Db) -> Result<i64> {
     Ok(db.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
 }
 
-fn check_data_version(db: &Db, expected: i64) -> Result<()> {
+pub(super) fn check_data_version(db: &Db, expected: i64) -> Result<()> {
     ensure!(data_version(db)? == expected,
         "The library changed while preparing the backup. Nothing was moved. Scan the collection again.");
     Ok(())
@@ -222,6 +235,34 @@ fn move_reviewed_with_backup(
     verify: impl Fn() -> Result<()>,
     backup: impl FnOnce(&Path, &Path, &Path) -> Result<()>,
 ) -> Result<PathBuf> {
+    change_with_backup(db, path, verify, backup, || {
+        for id in ids {
+            let _: i64 = db
+                .conn
+                .query_row("SELECT id FROM tracks WHERE id=?1", [id], |r| r.get(0))?;
+            db.trash_track(*id)?;
+            ensure!(
+                db.conn.changes() == 1
+                    && db.conn.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM tracks WHERE id=?1)
+                        AND EXISTS(SELECT 1 FROM trash WHERE track_id=?1 AND id=last_insert_rowid())",
+                        [id],
+                        |row| row.get::<_, bool>(0)
+                    )?,
+                "Track {id} could not be moved to Removed Tracks."
+            );
+        }
+        Ok(())
+    }).map(|(archive, ())| archive)
+}
+
+pub(super) fn change_with_backup<T>(
+    db: &Db,
+    path: &Path,
+    verify: impl Fn() -> Result<()>,
+    backup: impl FnOnce(&Path, &Path, &Path) -> Result<()>,
+    change: impl FnOnce() -> Result<T>,
+) -> Result<(PathBuf, T)> {
     let version = data_version(db)?;
     check_schema(db)?;
     verify()?;
@@ -252,25 +293,10 @@ fn move_reviewed_with_backup(
     check_data_version(db, version)?;
     // File access can change even when SQLite's data version did not.
     verify()?;
-    for id in ids {
-        let _: i64 = db
-            .conn
-            .query_row("SELECT id FROM tracks WHERE id=?1", [id], |r| r.get(0))?;
-        db.trash_track(*id)?;
-        ensure!(
-            db.conn.changes() == 1
-                && db.conn.query_row(
-                    "SELECT NOT EXISTS(SELECT 1 FROM tracks WHERE id=?1)
-                    AND EXISTS(SELECT 1 FROM trash WHERE track_id=?1 AND id=last_insert_rowid())",
-                    [id],
-                    |row| row.get::<_, bool>(0)
-                )?,
-            "Track {id} could not be moved to Removed Tracks."
-        );
-    }
+    let result = change()?;
     let _kept = dir.keep();
     tx.commit()?;
-    Ok(archive)
+    Ok((archive, result))
 }
 
 fn verify_backup(path: &Path, scratch: &Path, expected_tracks: i64) -> Result<()> {

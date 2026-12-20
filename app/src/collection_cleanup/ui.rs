@@ -1,5 +1,5 @@
 //! Review a local collection before moving selected references to Removed Tracks.
-use super::{review_path_cancellable, store, Candidate, Report, Row};
+use super::{aliases, review_path_cancellable, store, Candidate, Report, Row};
 use crate::app::App;
 use crate::theme::CAUTION_TX;
 use crate::ui_kit::{self as kit, btn};
@@ -13,6 +13,8 @@ use std::sync::Arc;
 enum Outcome {
     Scan(Report),
     Applied(PathBuf),
+    Aliases(aliases::Review),
+    Merged(PathBuf, Vec<aliases::Merged>),
 }
 
 enum Phase {
@@ -24,6 +26,9 @@ enum Phase {
     Browse,
     Confirm,
     Done(PathBuf),
+    Aliases,
+    MergeConfirm,
+    Merged(PathBuf, usize),
     Failed(String),
 }
 
@@ -39,6 +44,8 @@ pub struct Review {
     scope: Option<BTreeSet<i64>>,
     phase: Phase,
     report: Option<Arc<Report>>,
+    aliases: Option<aliases::Review>,
+    page: usize,
     os_summary: String,
     cancel_scan: Arc<AtomicBool>,
     visible: Vec<usize>,
@@ -63,6 +70,8 @@ pub fn open(app: &mut App, scope: Option<BTreeSet<i64>>) {
         scope,
         phase: Phase::Start,
         report: None,
+        aliases: None,
+        page: 0,
         os_summary: String::new(),
         cancel_scan: Arc::new(AtomicBool::new(false)),
         visible: Vec::new(),
@@ -102,6 +111,7 @@ impl Review {
         self.volume = None;
         self.compare = compare;
         self.report = None;
+        self.aliases = None;
         self.visible.clear();
         let path = self.library.clone();
         let cancel = Arc::clone(&self.cancel_scan);
@@ -145,10 +155,47 @@ impl Review {
                 self.refilter();
                 Phase::Browse
             }
+            Ok(Outcome::Aliases(aliases)) => {
+                self.aliases = Some(aliases);
+                self.page = 0;
+                Phase::Aliases
+            }
             Ok(Outcome::Applied(backup)) => {
                 let report = self.report.as_ref().expect("applied reviewed selection");
-                let removed: BTreeSet<_> =
-                    self.selected.iter().map(|i| report.rows[*i].id).collect();
+                let removed = self.selected.iter().map(|i| report.rows[*i].id).collect();
+                Self::remove_references(app, &removed);
+                Phase::Done(backup)
+            }
+            Ok(Outcome::Merged(backup, changes)) => {
+                let removed: BTreeSet<i64> = changes.iter().flat_map(|c| c.removed.iter().copied()).collect();
+                // A pre-merge Undo could overwrite the transferred cues or
+                // put a keeper back at its old, invalid XML spelling.
+                let mut affected: BTreeSet<i64> = changes.iter().map(|c| c.track.id).collect();
+                affected.extend(removed.iter().copied());
+                retain_unaffected(&mut app.undo, &affected);
+                retain_unaffected(&mut app.redo, &affected);
+                for change in changes {
+                    let id = change.track.id;
+                    retarget_tags(&mut app.ext.tag_list, &mut app.ext.tag_set, &change.removed, id);
+                    if let Some(t) = app.track_mut(id) {
+                        *t = change.track;
+                    }
+                    app.cue_counts.insert(id, change.counts);
+                    app.hot_positions.insert(id, change.hot);
+                    app.track_tags.insert(id, change.tags);
+                    app.match_audio.get_mut().remove(&id);
+                }
+                app.ext.panel_cache = [None, None];
+                app.ext.mix_plan = None;
+                app.ext.missing_sel.retain(|id| !affected.contains(id));
+                Self::remove_references(app, &removed);
+                Phase::Merged(backup, removed.len())
+            }
+            Err(e) => Phase::Failed(format!("{e:#}")),
+        };
+    }
+
+    fn remove_references(app: &mut App, removed: &BTreeSet<i64>) {
                 // Reloading the entire library here would stat every file and could start
                 // unrelated analyses on changed audio. Only these references moved.
                 app.tracks.retain(|t| !removed.contains(&t.id));
@@ -165,11 +212,8 @@ impl Review {
                 app.match_audio.get_mut().retain(|id, _| !removed.contains(id));
                 app.cue_counts.retain(|id, _| !removed.contains(id));
                 app.hot_positions.retain(|id, _| !removed.contains(id));
+                app.track_tags.retain(|id, _| !removed.contains(id));
                 app.list_dirty = true;
-                Phase::Done(backup)
-            }
-            Err(e) => Phase::Failed(format!("{e:#}")),
-        };
     }
 
     fn refilter(&mut self) {
@@ -354,7 +398,15 @@ impl Review {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.add(btn("Scan references again")).clicked() {
+            if report.can_apply && self.scope.is_none() && ui.add(btn("Review path spellings…"))
+                .on_hover_text("Check this collection for several paths to the same local Music file. Nothing is merged during the scan.").clicked() {
+                self.selected.clear();
+                self.clear_confirmation();
+                let path = self.library.clone();
+                let cancelled = Arc::clone(&self.cancel_scan);
+                cancelled.store(false, Ordering::Relaxed);
+                self.work(ui.ctx(), false, move || aliases::scan(&path, &cancelled).map(Outcome::Aliases));
+            } else if ui.add(btn("Scan references again")).clicked() {
                 self.compare = false;
                 self.scan(ui.ctx(), false);
             } else if report.can_apply && ui.add_enabled(self.compare, btn("Compare audio bytes…")).on_hover_text("Reads eligible local files with matching sizes, up to 8 GiB per scan. Clears the previous selection.").clicked() {
@@ -475,6 +527,36 @@ pub(super) fn chosen_paths(
     }
 }
 
+pub(super) fn retarget_tags(
+    list: &mut Vec<i64>,
+    set: &mut std::collections::HashSet<i64>,
+    removed: &[i64],
+    keep: i64,
+) {
+    for old in removed {
+        if set.remove(old) {
+            if set.insert(keep) {
+                if let Some(tag) = list.iter_mut().find(|id| **id == *old) {
+                    *tag = keep;
+                }
+            } else {
+                list.retain(|id| id != old);
+            }
+        }
+    }
+}
+
+pub(super) fn retain_unaffected(edits: &mut Vec<crate::app::Edit>, affected: &BTreeSet<i64>) {
+    use crate::app::Edit;
+    edits.retain(|edit| {
+        let id = match edit {
+            Edit::Cues { track, .. } | Edit::Grid { track, .. } | Edit::Phrases { track, .. } => *track,
+            Edit::Track { before } => before.id,
+        };
+        !affected.contains(&id)
+    });
+}
+
 fn reason(row: &Row) -> String {
     match &row.candidate {
         Some(Candidate::Duplicate { keeper }) => format!("{} · keep #{keeper}", row.explanation()),
@@ -486,9 +568,13 @@ fn reason(row: &Row) -> String {
 }
 
 fn busy(app: &App, report: &Report, selected: &BTreeSet<usize>) -> bool {
-    let selected_track =
-        |id: Option<i64>| id.is_some_and(|id| selected.iter().any(|&i| report.rows[i].id == id));
-    app.importing.is_some()
+    busy_ids(app, |id| selected.iter().any(|&i| report.rows[i].id == id))
+}
+
+fn busy_ids(app: &App, selected: impl Fn(i64) -> bool) -> bool {
+    let selected_track = |id: Option<i64>| id.is_some_and(&selected);
+    app.has_pending_library_edits()
+        || app.importing.is_some()
         || app.rb_job.is_some()
         || app.dialogs.library_sync_review.is_some()
         || app.analysis_total > 0
@@ -515,12 +601,13 @@ pub fn show(app: &mut App, ctx: &Context) {
     }
     review.poll(app);
     let applying = matches!(review.phase, Phase::Working { applying: true, .. });
+    let mut locations = false;
     let response = egui::Modal::new("collection_cleanup".into()).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
         kit::apply_style(ui);
         ui.set_width((ctx.screen_rect().width() - 50.0).clamp(250.0, 740.0));
         ui.heading("Review collection cleanup");
         let browsing = matches!(review.phase, Phase::Browse);
-        let confirming = matches!(review.phase, Phase::Confirm);
+        let confirming = matches!(review.phase, Phase::Confirm | Phase::Aliases | Phase::MergeConfirm);
         let footer = if browsing && review.report.as_ref().is_some_and(|r| r.can_apply) { 235.0 } else { 145.0 };
         let body_height = (ctx.screen_rect().height() - footer).clamp(60.0, 650.0);
         // Give the area its final viewport immediately when the asynchronous scan returns.
@@ -536,7 +623,18 @@ pub fn show(app: &mut App, ctx: &Context) {
                         review.cancel_scan.store(true, Ordering::Relaxed);
                     }
                 }
-                Phase::Browse => review.browse(ui),
+                Phase::Browse => {
+                    locations = ui.add_enabled(app.dialogs.library_sync_review.is_none(),
+                        btn("Review rekordbox file locations…")).clicked();
+                    review.browse(ui);
+                }
+                Phase::Aliases => review.alias_list(ui),
+                Phase::MergeConfirm => review.confirm_merge(app, ui),
+                Phase::Merged(backup, count) => {
+                    ui.label(format!("Merged {count} redundant path(s). Audio files were left in place."));
+                    ui.label(format!("Verified recovery backup · {}", backup.display()));
+                    ui.label("To undo the migration, use Preferences → Advanced → Database → Restore Library. Restoring the backup also rolls back later edits.");
+                }
                 Phase::Confirm => review.confirm(app, ui),
                 Phase::Done(backup) => {
                     ui.label(format!("Moved {} reference(s) to Removed Tracks.", review.selected.len()));
@@ -554,8 +652,98 @@ pub fn show(app: &mut App, ctx: &Context) {
         }
         ui.add_enabled(!matches!(review.phase, Phase::Working { .. }), btn("Close")).clicked()
     });
-    if !response.inner || applying {
+    if locations && matches!(review.phase, Phase::Browse) {
+        app.dialogs.library_sync_review = Some(crate::ui_sync::Review::locations(&app.db, ctx));
+    } else if !response.inner || applying {
         app.ext.cleanup = Some(review);
     }
     app.refresh_library_writer();
+}
+
+// Alias migration has its own confirmation. It never shares the MOVE
+// selection and always includes the keeper when checking loaded decks.
+impl Review {
+    fn alias_list(&mut self, ui: &mut Ui) {
+        let Some(report) = self.aliases.as_ref() else { return };
+        let mut count: usize = self.selected.iter().map(|i| report.groups[*i].paths.len()).sum();
+        ui.heading("Merge path spellings");
+        ui.label("Select complete groups of paths that resolve to one verified local file. Review the retained track and prepare a backup before making changes.");
+        ui.label(format!("{} eligible groups · {} protected groups", report.groups.len(), report.blocked.len()));
+        const PAGE: usize = 12;
+        let pages = (report.groups.len() + report.blocked.len()).div_ceil(PAGE).max(1);
+        if pages > 1 {
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(self.page > 0, btn("Previous")).clicked() { self.page -= 1; }
+                ui.label(format!("{} / {pages}", self.page + 1));
+                if ui.add_enabled(self.page + 1 < pages, btn("Next")).clicked() { self.page += 1; }
+            });
+        }
+        let start = self.page * PAGE;
+        for i in start..(start + PAGE).min(report.groups.len()+report.blocked.len()) {
+            if let Some(g) = report.groups.get(i) {
+                let n = g.paths.len();
+                let mut yes = self.selected.contains(&i);
+                let label = format!("Keep #{} · {n} entries · {}", g.keeper, g.destination);
+                if ui.add_enabled(yes || count+n <= store::MAX_SELECTION, egui::Checkbox::new(&mut yes, label)).changed() {
+                    if yes { self.selected.insert(i); count += n; }
+                    else { self.selected.remove(&i); count -= n; }
+                }
+            } else {
+                ui.label(format!("Protected · {}", report.blocked[i-report.groups.len()]));
+            }
+        }
+        ui.label(format!("Selected {count} of up to {} entries, including keepers.",store::MAX_SELECTION));
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(btn("Back to cleanup")).clicked() {
+                self.aliases = None;
+                self.selected.clear();
+                self.phase = Phase::Browse;
+            } else if ui.add_enabled(count>0, btn("Review merge…")).clicked() {
+                self.clear_confirmation();
+                self.phase = Phase::MergeConfirm;
+            }
+        });
+    }
+
+    fn confirm_merge(&mut self, app: &App, ui: &mut Ui) {
+        let Some(report) = self.aliases.as_ref() else { return };
+        let mut ids = BTreeSet::new();
+        ui.heading("Review spelling migration");
+        for i in &self.selected {
+            let group = &report.groups[*i];
+            ui.separator();
+            ui.strong(format!("Keep #{} · {}",group.keeper,group.destination));
+            ui.label(format!("{} cues · {} plays · {} history entries · {} playlist entries{}",
+                group.cues, group.plays, group.history, group.playlists,
+                if group.locked {" · Grid stays locked"} else {""}));
+            for (id,path) in &group.paths {
+                ids.insert(*id);
+                ui.add(egui::Label::new(format!("#{id} · {path}")).selectable(true).wrap());
+            }
+        }
+        let count = ids.len();
+        let phrase = format!("MERGE {count}");
+        ui.label(format!("Consolidate {count} entries into {}. Keep the earliest date added, add play counts, and preserve history and playlist occurrences. Audio and the AlphaTheta library stay untouched.", self.selected.len()));
+        ui.label("This removes the redundant catalogue IDs after verifying a backup. Undo history is cleared for the merged entries. Restoring the backup also rolls back later edits. Removed Tracks cannot undo a merge.");
+        ui.checkbox(&mut self.confirmed_local, "These entries belong to the same local Music files on this computer, outside sync folders.");
+        ui.label(format!("Type {phrase} to confirm."));
+        ui.text_edit_singleline(&mut self.confirmation);
+        let busy = app.db.conn.path().map(std::path::Path::new) != Some(self.library.as_path())
+            || busy_ids(app, |id| ids.contains(&id));
+        if busy { ui.label("Finish pending library edits and unload every affected track, then review again."); }
+        if app.prefs.rb.library_protection { ui.label("Library Protection is enabled."); }
+        if ui.add(btn("Back to path spellings")).clicked() {
+            self.clear_confirmation();
+            self.phase=Phase::Aliases;
+        } else if ui.add_enabled(!busy && !app.prefs.rb.library_protection && count>0
+            && self.confirmed_local && self.confirmation==phrase,
+            btn("Back up and merge reviewed entries")).clicked() {
+            let Some(report) = self.aliases.take() else { return };
+            let selected = self.selected.clone();
+            let confirmation = self.confirmation.clone();
+            let confirmed = self.confirmed_local;
+            self.work(ui.ctx(), true, move || report.apply(selected, confirmed, &confirmation)
+                .map(|(backup,changes)| Outcome::Merged(backup,changes)));
+        }
+    }
 }
