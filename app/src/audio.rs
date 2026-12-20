@@ -4028,6 +4028,10 @@ mod fx_latency_bench;
 mod playback_quality;
 
 #[cfg(test)]
+#[path = "audio/playback_sound_report.rs"]
+mod playback_sound_report;
+
+#[cfg(test)]
 #[path = "audio/realtime_tests.rs"]
 mod realtime_tests;
 

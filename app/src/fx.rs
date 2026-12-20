@@ -6935,6 +6935,9 @@ fn ab_shipped_unit(u: &mut UnitParams) { u.live_depth = Some(LiveDepthLimit::Ful
 #[cfg(test)]
 #[path = "fx/fx_quality.rs"]
 mod fx_quality;
+#[cfg(test)]
+#[path = "fx/fx_sound_report.rs"]
+mod fx_sound_report;
 
 #[cfg(test)]
 mod logical_delay_clear_tests {
