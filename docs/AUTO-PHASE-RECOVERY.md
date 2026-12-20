@@ -27,10 +27,37 @@ fit the common tempo within 6 ms. Extrapolate each clock across the cut.
 Three bars of support for the previous pulse continuing or for the new
 pulse already present before the edit make the boundary ambiguous.
 
-The fit moves positions only. It preserves the model's beat count, beat
+The ordinary fit moves positions only. It preserves the model's beat count, beat
 numbers and BPM metadata, including a small estimation error. Sections
 already within 6 ms of the fitted clock stay sample-identical. Replay the
 entire saved grid to catch invented beats before or after a shift.
+
+### When rounding masks a straight clock
+
+One full-model Auto run reported 138.86 BPM. Its rounded tempo placed the
+last marker 2.21 ms from the predicted time, yet every marker lay within
+two frames of the line through the first and last. The opening hit was
+about 56 ms early relative to this line, converged on it before the edit
+and then stayed separated by much of a beat. The accent fell on the
+model's second beat throughout.
+
+A separate check for this type of cumulative drift requires constant BPM
+metadata and sequential bars. The tempo from the endpoints must round
+to the same hundredth and each marker must follow the line to within
+four frames. Only one jump with at least 36 attacks on each side qualifies.
+The opening error must shrink by at least 12 ms to within 12 ms of the
+reference before the jump. Every subsequent fitted beat must be at least
+an eighth of a beat away from that reference. The fitted tempo may differ
+by at most 0.25% in period, with the same slope and residual checks as above.
+
+Every sliding group of four attacks must agree on one accent phase and
+that attack must be more than 50% stronger than each alternative. Only
+then can a fresh Auto estimate rotate all four beat numbers together.
+A late shift may discard one terminal estimate if the next fitted beat
+lies beyond the recording by over 6 ms and the last 10 ms are silent
+below −60 dBFS. No internal beat may be dropped. Dynamic and varying
+tempo results stay on their existing paths. Existing saved grids remain
+subject to the same lock and manual edit checks.
 
 ## Evidence and scope
 

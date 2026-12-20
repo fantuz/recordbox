@@ -226,35 +226,63 @@ pub(super) fn recover(
         return false;
     }
     let step = 6000.0 * f64::from(sr) / f64::from(tempo);
+    let mut nominal = true;
     for (i, &(pos, bar, bpm)) in beats.iter().enumerate() {
         if pos < 0
             || pos as usize > frames
             || bpm != tempo
             || bar != (number - 1 + i as i32) % 4 + 1
-            || (f64::from(pos - first) - i as f64 * step).abs() > f64::from(sr) / 500.0
         {
             return false;
         }
+        nominal &= (f64::from(pos - first) - i as f64 * step).abs() <= f64::from(sr) / 500.0;
+    }
+    // Centi-BPM metadata is rounded. A perfectly straight model clock
+    // can accumulate more than 2 ms against it. Never broaden the primary
+    // correction or Dynamic mode to admit such a result.
+    let measured = auto.then(|| rescue::straight_period(beats, sr)).flatten();
+    if !nominal && measured.is_none() {
+        return false;
     }
     let Some(hits) = attacks(env, cancelled) else {
         return false;
     };
-    let Some(change) = find_repair(&hits, beats, sr as i32, step.round() as i32, frames as i32)
-    else {
+    let change = nominal
+        .then(|| find_repair(&hits, beats, sr as i32, step.round() as i32, frames as i32))
+        .flatten();
+    let Some(change) = change else {
         // The original correction needs an already aligned prefix. Do not
         // broaden its tolerance for an entire track to rescue a drifting one.
         if !auto {
             return false;
         }
-        let Some(positions) = rescue::positions(&hits, beats, sr, step, frames) else {
+        if nominal {
+            if let Some(positions) = rescue::positions(&hits, beats, sr, step, frames) {
+                if cancelled() {
+                    return false;
+                }
+                for (beat, frame) in beats.iter_mut().zip(positions) {
+                    beat.0 = frame;
+                }
+                return true;
+            }
+        }
+        let Some(period) = measured else { return false };
+        let Some(candidate) = rescue::long_drift(&hits, beats, sr, period, frames) else {
             return false;
         };
-        if cancelled() {
+        if cancelled()
+            || (candidate.len() < beats.len()
+                && env
+                    .all
+                    .iter()
+                    .rev()
+                    .take(sr as usize / 100)
+                    .any(|&a| a > 32))
+        {
             return false;
         }
-        for (beat, frame) in beats.iter_mut().zip(positions) {
-            beat.0 = frame;
-        }
+        *beats = candidate;
         return true;
     };
     // The attack detector needs 40 ms of context. If there is any signal

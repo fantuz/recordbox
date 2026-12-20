@@ -138,6 +138,65 @@ fn issue_251_half_beat_jump_requires_no_supported_competitor() {
     }
 }
 
+// The exact rounded marker intervals seen in the independent CPU probe.
+// Its 138.86 BPM label is valid, but the last marker is over 2 ms away
+// from an extrapolation at that rounded rate. Audio hits come from a
+// different clock. The detector gets neither the edit index nor the bar.
+#[test]
+fn issue_251_rounded_model_drift_requires_a_unanimous_accent_and_a_real_crossing() {
+    let frames = 64 * 48_000;
+    let period = 48_000.0 * 60.0 / 138.60;
+    let beats: Vec<Beat> = (0..148)
+        .map(|i| {
+            let pos = 12580 + 4 * (i as f64 * 762233.0 / 147.0).round() as i32;
+            (pos, 1 + (i + 1) % 4, 13886)
+        })
+        .collect();
+    let step = straight_period(&beats, 48_000).unwrap();
+    assert!((step - 20741.034).abs() < 0.001);
+    let mut bent = beats.clone();
+    bent[23].0 += 12;
+    assert!(straight_period(&bent, 48_000).is_none());
+    for (shift, n) in [(-0.5, 148), (0.5, 147)] {
+        let hits: Vec<_> = (0..n)
+            .map(|i| {
+                let t = i as f64 + if i < 71 { 0.0 } else { shift };
+                let jitter = (i as i32 * 37 % 167) - 83;
+                let mut hit = accented(i, 9888 + (period * t).round() as i32 + jitter);
+                if i % 4 == 0 {
+                    hit.level = 1.7;
+                }
+                hit
+            })
+            .collect();
+        let run = |h: &[Attack]| long_drift(h, &beats, 48_000, step, frames);
+        let actual = run(&hits).unwrap();
+        assert_eq!(actual.len(), n);
+        for (i, &(at, bar, tempo)) in actual.iter().enumerate() {
+            assert!((at - hits[i].frame).abs() < 240);
+            assert_eq!((bar, tempo), (1 + i as i32 % 4, 13886));
+        }
+        let grid = super::super::super::grid_from_list(&actual, 48_000, frames);
+        assert!(super::super::super::grid_replays(
+            &grid, &actual, 48_000, frames
+        ));
+        let mut tie = hits.clone();
+        tie[80].level = 1.5;
+        assert!(run(&tie).is_none());
+        let mut missing = hits.clone();
+        missing.remove(95);
+        assert!(run(&missing).is_none());
+        let mut parallel = hits.clone();
+        for hit in &mut parallel {
+            hit.frame += 1000;
+        }
+        assert!(run(&parallel).is_none());
+        if shift > 0.0 {
+            assert!(long_drift(&hits, &beats, 48_000, step, frames + 4800).is_none());
+        }
+    }
+}
+
 fn ordered(want: &[Beat], got: &[Beat], tolerance: i32) -> [usize; 4] {
     let (mut next, mut matched, mut bars) = (0, 0, 0);
     for &(at, number, _) in want {
