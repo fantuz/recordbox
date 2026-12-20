@@ -3,6 +3,9 @@
 //! the output stream runs, after a short warm-up, with the test allocator counting every heap
 //! call made on this thread (`rt_guard`).
 
+#[path = "beat_fx_levels.rs"]
+mod levels;
+
 use super::*;
 use crate::rt_guard::forbid_alloc;
 

@@ -20,6 +20,33 @@ Use the first windows to inspect engagement and the later windows for
 steady-state behavior. Trans and Filter can deliberately attenuate; a level
 difference is not by itself evidence of a defect. See [#148](https://github.com/fantuz/recordbox/issues/148).
 
+## Reproduce the live level matrix
+
+The device-free `beat_fx_live_level_matrix` test renders the first bar of the
+built-in Night Drive demo through the Performance mixer. It starts with
+100 ms of bypass, switches on the effect, then captures one second at the
+recorder ring and at the stereo output after the master limiter. Trim, deck
+faders and recording gain stay at unity. Source gain is 0.25 and master
+volume is 0.75. The headphone cue must match bypass sample for sample.
+
+Set `RECORDBOX_FX_RENDER_REPORT_DIR` to an absolute directory, run the test,
+then run `python packaging/check_fx_level_takes.py <directory>`. The report
+`beat-fx-levels.json` includes ten 100 ms RMS changes per take, the first
+changed frame, peak levels and the settled RMS change over 700–1000 ms.
+It compares 15 individual effects and a two-slot Echo plus Reverb chain
+at 25%, 50% and 75% on Deck 1, Deck 2 and Master at 44.1, 48 and 96 kHz.
+The 48 kHz Echo and chain cases repeat at 128 and 512 frames. A separate
+stereo kick and chord test peaks at 0.99 before the stacked effects.
+
+The WAV files are aligned PCM16 copies of both taps for Master at 48 kHz,
+512 frames. The checker runs the same comparison as above and writes
+`beat-fx-levels.csv`. It rejects missing takes and any 100 ms window whose
+PCM delta differs from the float measurement by more than 0.05 dB. The
+test verifies unity dry gain before the 125 ms Echo repeat, then checks
+that a repeat becomes audible. The transitions in the Spiral and Reverb
+families can deliberately attenuate dry sound. These results cannot identify
+the original listener's effect or measure a physical audio output.
+
 ## Repeatable Beat FX measurements
 
 The serial CI test `all_beat_fx_depth_positions_and_rapid_turns` writes

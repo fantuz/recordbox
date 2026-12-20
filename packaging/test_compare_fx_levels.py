@@ -1,10 +1,13 @@
 import csv
 import io
 import struct
+import tempfile
+from pathlib import Path
 import unittest
 import wave
 
 from compare_fx_levels import compare
+from check_fx_level_takes import read_pair, validate_windows
 
 
 def take(samples, rate=8_000):
@@ -40,6 +43,23 @@ class FxLevelTests(unittest.TestCase):
                                 dry_start=0, wet_start=8, frames=81)
         self.assertEqual([row["frames"] for row in rows], ["80", "1"])
         self.assertTrue(all(row["wet_minus_dry_db"] == "0.000" for row in rows))
+
+    def test_level_matrix_confirms_quantized_takes_and_rejects_missing_or_changed_windows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dry, wet = Path(folder) / "dry.wav", Path(folder) / "wet.wav"
+            for path, value in [(dry, 8192), (wet, 4096)]:
+                with wave.open(str(path), "wb") as wav:
+                    wav.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+                    wav.writeframes(struct.pack("<hh", value, -value) * 48000)
+            windows = read_pair(dry, wet)
+        validate_windows(windows, [-6.0206] * 10)
+        with self.assertRaisesRegex(ValueError, "ten"):
+            validate_windows(windows[:-1], [-6.0206] * 10)
+        with self.assertRaisesRegex(ValueError, "window 3"):
+            validate_windows(windows, [-6.0206] * 3 + [0.0] * 7)
+        windows[0]["wet_peak_dbfs"] = "nan"
+        with self.assertRaisesRegex(ValueError, "peak"):
+            validate_windows(windows, [-6.0206] * 10)
 
     def test_refuses_implicit_truncation_or_sample_rate_mismatch(self):
         with self.assertRaisesRegex(ValueError, "lengths differ"):
