@@ -270,8 +270,11 @@ pub struct Rmx4 {
     /// Forward cores (index 0 = a quarter beat .. 3 = a beat; without `four` only the half).
     fwd: Vec<Box<EchoCore>>,
     rev_c: Vec<Box<RevFx>>,
-    /// This call's input weights.
+    /// Current input weights. While moving in live mode, replay the MIX
+    /// stepper at its sample positions and interpolate each single step.
     w: [f32; 4],
+    mix_steps: Option<ShiftInt>,
+    mix_ramp: Sf,
     /// Frames of zero writes still required before both histories are empty.
     tail: [usize; 4],
     idle: [bool; 4],
@@ -299,6 +302,8 @@ impl Rmx4 {
             fwd: (0..n).map(|_| EchoCore::try_new_at(rate)).collect::<Option<_>>()?,
             rev_c: (0..if four { 4 } else { 0 }).map(|_| RevFx::try_new_at(rate)).collect::<Option<_>>()?,
             w: [0.0; 4],
+            mix_steps: None,
+            mix_ramp: Sf::new(48000.0),
             tail: [0; 4],
             idle: [false; 4],
         };
@@ -321,6 +326,9 @@ impl Rmx4 {
         self.count = 0;
         self.lim = (rate as f32 * 4.0).ceil() as i32;
         let r = rate as f32;
+        self.mix_steps = None;
+        self.mix_ramp = Sf::new(r);
+        self.mix_ramp.set_time(0.33333);
         for g in [&mut self.g_in, &mut self.g_fwd, &mut self.g_rev] {
             *g = new_gate(r);
         }
@@ -350,6 +358,8 @@ impl Rmx4 {
         } else {
             self.fwd[0].reset([t[1]; 2], [0.75; 2]);
         }
+        self.mix_steps = None;
+        self.mix_ramp.reset(self.mix);
         self.g_in.reset(0.0);
         self.g_fwd.reset(0.0);
         self.g_rev.reset(0.0);
@@ -366,8 +376,27 @@ impl Rmx4 {
         self.call_mode(len, false);
     }
 
-    /// The start of a `processEffect` call of `len` frames (0x1029ecbf4).
+    #[cfg(test)]
     fn call_mode(&mut self, len: usize, live: bool) {
+        self.call_with_mix(len, live, None);
+    }
+
+    #[inline]
+    fn weights(m: f32) -> [f32; 4] {
+        let x = m * 4.0;
+        if m < 0.25 {
+            [x, 0.0, 0.0, 0.0]
+        } else if m < 0.5 {
+            [2.0 - x, x + -1.0, 0.0, 0.0]
+        } else if m < 0.75 {
+            [0.0, 3.0 - x, x + -2.0, 0.0]
+        } else {
+            [0.0, 0.0, 4.0 - x, x + -3.0]
+        }
+    }
+
+    /// The start of a `processEffect` call of `len` frames (0x1029ecbf4).
+    fn call_with_mix(&mut self, len: usize, live: bool, steps: Option<ShiftInt>) {
         let t = self.times();
         if self.four {
             if self.rev {
@@ -403,25 +432,31 @@ impl Rmx4 {
             for (c, ms) in self.rev_c.iter_mut().zip(t) {
                 c.begin_call_mode(len, len, [ms; 2], [fb; 2], [true; 2], 0.0, live);
             }
-            let m = self.mix;
-            let x = m * 4.0;
-            self.w = if m < 0.25 {
-                [x, 0.0, 0.0, 0.0]
-            } else if m < 0.5 {
-                [2.0 - x, x + -1.0, 0.0, 0.0]
-            } else if m < 0.75 {
-                [0.0, 3.0 - x, x + -2.0, 0.0]
-            } else {
-                [0.0, 0.0, 4.0 - x, x + -3.0]
-            };
+            // Parity applies the final step to the entire call. Live MIX
+            // starts from the last sample, even across a direction change.
+            let start = steps.map_or(self.mix, |s| s.cur as f32 * 0.0039216);
+            if steps.is_none() || self.mix_ramp.target != start {
+                self.mix_ramp.reset(start);
+            }
+            self.mix_steps = steps.filter(|s| s.moving() || self.mix_ramp.on);
+            self.w = Self::weights(self.mix_ramp.cur);
+            // On reversal the unfinished ramp can still reach the old
+            // target before the integer stepper moves back.
+            let low = self.mix_ramp.cur.min(start).min(self.mix);
+            let high = self.mix_ramp.cur.max(start).max(self.mix);
+            let first = Self::weights(low);
+            let last = Self::weights(high);
             for i in 0..4 {
-                // MIX weights the inputs. A muted lane can still have a
-                // sounding (even frozen) feedback tail on either side.
-                self.idle[i] = self.w[i] == 0.0 && self.tail[i] == 0 && len > 0;
+                // Both endpoints can miss a lane whose peak is crossed.
+                // Frozen or fading repeats also keep the lane awake.
+                let peak = (i + 1) as f32 * 0.25;
+                let crosses = low < peak && high > peak;
+                let unused = first[i] == 0.0 && last[i] == 0.0 && !crosses;
+                self.idle[i] = unused && self.tail[i] == 0 && len > 0;
                 if self.idle[i] {
                     self.fwd[i].advance_silent(len);
                     self.rev_c[i].advance_silent(len);
-                } else if self.w[i] != 0.0 {
+                } else if self.mix_steps.is_none() && self.w[i] != 0.0 {
                     self.tail[i] = self.rev_c[i].history_frames();
                 }
             }
@@ -443,6 +478,17 @@ impl Rmx4 {
         if !self.four {
             return self.fwd[0].next(el, er);
         }
+        if let Some(s) = &mut self.mix_steps {
+            let old = s.cur;
+            s.advance(1);
+            if old != s.cur {
+                self.mix_ramp.set_target(s.cur as f32 * 0.0039216);
+            }
+            if self.mix_ramp.on {
+                self.mix_ramp.take();
+                self.w = Self::weights(self.mix_ramp.cur);
+            }
+        }
         let mut y = [(0.0f32, 0.0f32); 4];
         let mut v = [(0.0f32, 0.0f32); 4];
         for i in 0..4 {
@@ -452,11 +498,11 @@ impl Rmx4 {
             let (a, b) = (el * self.w[i], er * self.w[i]);
             y[i] = self.fwd[i].next(a, b);
             v[i] = self.rev_c[i].next(a, b);
-            if self.w[i] == 0.0 {
-                // With no input, zero output in BOTH directions means only
-                // zeros went back into the lines. Require an entire ring,
-                // so a later TIME increase cannot uncover an older repeat.
-                self.tail[i] = if y[i] == (0.0, 0.0) && v[i] == (0.0, 0.0) {
+            if self.w[i] == 0.0 || self.mix_steps.is_some() {
+                // A sweep can touch a lane for just one frame. Count actual
+                // sends and both returns so silence never starts a tail and
+                // a later TIME increase cannot uncover an older repeat.
+                self.tail[i] = if (a, b) == (0.0, 0.0) && y[i] == (0.0, 0.0) && v[i] == (0.0, 0.0) {
                     self.tail[i].saturating_sub(1)
                 } else {
                     self.rev_c[i].history_frames()
@@ -799,12 +845,14 @@ impl FxPlusEcho {
         self.pos = 0;
         self.plen = self.piece.min(len).max(1);
         if self.single {
-            // (The echoes run after the pieces, on ECHO MIX as the last piece left it.)
+            // The final step gives the parity weight and the far end of
+            // the range we may have to keep awake during a live sweep.
             let mut s = self.sh[1];
             s.advance(len as i32);
             self.rmx.mix = s.cur as f32 * 0.0039216;
         }
-        self.rmx.call_mode(len, p.live);
+        let steps = (self.single && p.live).then_some(self.sh[1]);
+        self.rmx.call_with_mix(len, p.live, steps);
     }
 
     /// One frame of the call: the effect's output (the dry share, the filtered sound, echoes).
@@ -926,6 +974,105 @@ mod tests {
                 run(&mut f, &p, &mut x);
                 assert!(x.iter().zip(&y0).all(|(a, b)| a == b), "{k:?} single {single}");
             }
+        }
+    }
+
+    #[test]
+    fn live_echo_mix_sweep_tracks_samples_across_buffers_and_reversals() {
+        for (kind, rate) in [(PlusKind::Bpf, 44_100), (PlusKind::Hpf, 48_000),
+                             (PlusKind::Lpf, 96_000), (PlusKind::Crush, 192_000)] {
+            let render = |block: usize| {
+                let mut f = FxPlusEcho::new(true);
+                f.setup(kind, rate as f32);
+                let mut p = par(0.5, 0.0, 0.0);
+                p.live = true;
+                p.beat_ms = 40.0;
+                f.make_selected(&p);
+                let span = rate / 10;
+                let mut out = Vec::with_capacity(3 * span);
+                let mut prev = [0.0; 4];
+                let mut seen = [false; 4];
+                let ((), events) = crate::rt_guard::forbid_alloc(|| {
+                    for (mix, frames) in [(1.0, span), (0.0, span / 4 + 3), (1.0, span / 8), (0.0, span)] {
+                        p.echo = mix;
+                        for at in (0..frames).step_by(block) {
+                            let n = block.min(frames - at);
+                            f.call(n, &p);
+                            for _ in 0..n {
+                                f.next(0.0, 0.0);
+                                let w = f.rmx.w;
+                                for i in 0..4 {
+                                    assert!((w[i] - prev[i]).abs() <= 0.0012, "{kind:?} step {prev:?} -> {w:?}");
+                                    assert!(w[i] == 0.0 || !f.rmx.idle[i], "{kind:?} sleeping lane {i}");
+                                    seen[i] |= w[i] > 0.95;
+                                }
+                                prev = w;
+                                out.push(w);
+                            }
+                        }
+                    }
+                });
+                assert_eq!(events, 0);
+                assert_eq!(prev, [0.0; 4]);
+                assert_eq!(seen, [true; 4]);
+                out
+            };
+            let reference = render(37);
+            for block in [511, 4096] {
+                let actual = render(block);
+                assert!(actual == reference, "{kind:?} block {block} first difference {:?}",
+                    reference.iter().zip(actual).position(|(a, b)| *a != b));
+            }
+        }
+    }
+
+    #[test]
+    fn live_echo_mix_silent_sweep_sleeps_then_wakes_bit_exactly() {
+        let (mut fast, mut full) = (FxPlusEcho::new(true), FxPlusEcho::new(true));
+        let mut p = par(0.5, 0.0, 0.0);
+        p.beat_ms = 64.0;
+        p.live = true;
+        for f in [&mut fast, &mut full] { f.make_selected(&p); }
+        let ((), events) = crate::rt_guard::forbid_alloc(|| {
+            for (block, (mix, n)) in [(1.0, 4096), (0.0, 4096), (0.0, 511),
+                                      (1.0, 4096), (0.0, 4096), (0.0, 2048)].into_iter().enumerate() {
+                p.echo = mix;
+                p.rev = block == 5;
+                full.rmx.tail = [usize::MAX; 4];
+                fast.call(n, &p);
+                full.call(n, &p);
+                if block == 2 { assert_eq!(fast.rmx.idle, [true; 4]); }
+                if block == 5 { assert_eq!(fast.rmx.idle, [false; 4]); }
+                for i in 0..n {
+                    let x = if block == 3 { (i % 101) as f32 / 128.0 - 0.4 } else { 0.0 };
+                    let a = fast.next(x, -x);
+                    let b = full.next(x, -x);
+                    assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()]);
+                }
+            }
+        });
+        assert_eq!(events, 0);
+    }
+
+    #[test]
+    fn parity_echo_mix_still_uses_the_final_step_for_the_whole_call() {
+        let mut f = FxPlusEcho::new(true);
+        let mut p = par(0.5, 0.0, 0.0);
+        f.make_selected(&p);
+        p.echo = 1.0;
+        p.live = true;
+        f.call(23, &p);
+        for _ in 0..23 { f.next(0.0, 0.0); }
+        assert!(f.rmx.mix_ramp.on);
+        p.live = false;
+        f.call(511, &p);
+        let mut expected = f.sh[1];
+        expected.advance(511);
+        let weights = Rmx4::weights(expected.cur as f32 * 0.0039216);
+        assert!(f.rmx.mix_steps.is_none() && !f.rmx.mix_ramp.on);
+        for _ in 0..511 {
+            f.next(0.0, 0.0);
+            assert_eq!(f.rmx.w, weights);
         }
     }
 

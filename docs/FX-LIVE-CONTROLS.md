@@ -9,12 +9,21 @@ or 4 selected, choose a visible deck before starting another build. The
 saved assignment stays in place until you change it.
 
 By default, changing TIME blends between the old and new reads for reverse,
-Multi Tap and FX+ echoes. A reverse read can start on the next piece boundary.
+Multi Tap and FX+ echoes. If TIME changes during a reverse restart, the
+new read starts as soon as the gate reopens and enough audio is available.
 Turning on **rekordbox parity** cancels queued live taps and restores the
-original read gate. Silent FX+ lanes can skip sample processing after their
-feedback has drained. With REV fully off and zero feedback, the reverse echo
-keeps writing input history but skips unused reads. Pitch Echo can skip pitch
-interpolation. Moving or nonzero feedback still needs the repeats for later.
+original read gate.
+
+In single mode, BPF, HPF, LPF and CRUSH ECHO smooth each ECHO MIX step over
+about a third of a millisecond. A quick turn passes through the intermediate
+beat divisions even within one audio buffer. **rekordbox parity** uses the
+final MIX step for the whole buffer.
+
+Silent FX+ lanes can skip sample processing after their feedback has drained.
+With REV fully off and zero feedback, the reverse echo keeps writing input
+history but skips unused reads, including during TIME changes. Pitch Echo
+can skip pitch interpolation. Moving or nonzero feedback still needs the
+repeats for later.
 
 On the master and sampler, the SPACE and DUB ECHO Color FX tails ring out after COLOR
 returns to the centre, even when nothing else keeps the effects running. Master and
