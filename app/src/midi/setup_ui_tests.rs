@@ -123,10 +123,10 @@ impl Exempt {
 }
 
 /// Every visible text shape with its layer, the clip rectangle egui gave it and its bounds.
-fn visible_texts<'a>(
-    painted: &'a [(LayerId, ClippedShape)],
+fn visible_texts(
+    painted: &[(LayerId, ClippedShape)],
     screen: Rect,
-) -> Vec<(LayerId, Rect, &'a egui::epaint::TextShape)> {
+) -> Vec<(LayerId, Rect, &egui::epaint::TextShape)> {
     fn texts<'a>(
         shape: &'a egui::Shape,
         layer: LayerId,
