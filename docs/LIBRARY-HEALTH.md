@@ -95,6 +95,48 @@ Choose classes to show (none selected shows all) and type in the filter to searc
 
 A report is written by a worker to a temporary file beside the chosen name and renamed when complete. Recordbox refuses a location inside the library folder or its analysis folder, and a name ending in `.db`, `-wal`, `-shm` or `-journal`. An existing file is judged by its resolved path as well, so a link or a Windows short name such as `MASTER~1.DB-` cannot reach a database file or the library folders. Reports hold your library's titles and paths. Keep them private.
 
+## Review a local relocation
+
+**Collection Cleanup → Review rekordbox file locations…** opens the same read-only
+review. Choose **Group by artist, title and size** to place possible copies
+together and list available local files first. Grouping and filtering affect
+the display and report order only. They never select changes.
+
+1. Choose the installed AlphaTheta library. Under **Also look under these folders**,
+   enter a recorded folder and choose its current local replacement. Run **Check
+   library health and file locations** after the last change to the folders.
+2. Choose **Review remapped paths in Write back…**. A separate worker reads a
+   fresh private snapshot. The review starts with nothing selected and lists
+   the eligible paths for **all** your explicit folder rules, independent of
+   the audit filter. Automatic drive discovery and import mappings alone cannot
+   authorize a change.
+3. Compare the recorded and found paths and check each file. A matching
+   relative path and byte count cannot establish audio identity. Select only
+   confirmed matches and choose **Review selected paths**. Library Protection
+   permits preview but prevents writing.
+4. Quit rekordbox and its agents. Review any linked-computer warning and
+   confirm the final selection with **Back up and relocate**. A sync hold blocks
+   the write. The [native writer](../app/src/rbimport/writeback/relocate.rs)
+   always keeps a verified encrypted backup with its recovery receipt under
+   `native-recovery`. The result shows its location.
+
+The writer requires a missing source it can verify on this host, an existing
+regular local file of the recorded nonzero size, and explicit ownership by
+the current database and computer. Cloud and original-path associations,
+sampler material, ambiguous or occupied destinations, links, placeholders,
+unsupported storage and entries with missing identity evidence stay out.
+The writer rechecks the library, sync state, entry revisions, paths, destination
+file identity, modification time and size under the native writer lock. A stale
+selection stops the batch. SQLite rolls back the entire transaction on a write
+failure.
+
+Only the selected `djmdContent.FolderPath` values and required change tracking
+fields are updated. The operation never moves or deletes files, rewrites
+analysis, changes cloud entries or redirects existing Recordbox import
+baselines. Review a new desktop import before relying on the new paths in
+Recordbox. Preserve local edits before importing. See
+[desktop sync](LIBRARY-SYNC.md) for the effects of import and recovery.
+
 ## Limits
 
 - The check describes the copy taken at that moment, on this computer. Another computer can find different files present.

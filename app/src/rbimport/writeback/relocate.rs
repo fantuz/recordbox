@@ -46,6 +46,17 @@ pub(crate) struct Plan {
 // Treat volume prefixes and alternate Windows path spellings conservatively
 // for collision detection only. Store the actual new path in native form.
 fn key(path: &str) -> String {
+    #[cfg(target_os = "macos")]
+    let path = match path.strip_prefix("/private") {
+        Some(alias)
+            if ["/var/", "/tmp/", "/etc/"]
+                .iter()
+                .any(|p| alias.starts_with(*p)) =>
+        {
+            alias
+        }
+        _ => path,
+    };
     path_key(
         path.strip_prefix(r"\\?\")
             .or_else(|| path.strip_prefix("//?/"))
@@ -83,7 +94,6 @@ fn candidates(
     c: &Connection,
     remaps: &[Remap],
     mapping: Option<&MediaMapping>,
-    selected: Option<&HashSet<&str>>,
 ) -> Result<Vec<Change>> {
     ensure!(
         !remaps.is_empty(),
@@ -153,8 +163,7 @@ fn candidates(
     let mut files = HashMap::<storage::NativeFileId, usize>::new();
     let mut out = Vec::new();
     for e in &entries {
-        if selected.is_some_and(|s| !s.contains(e.id.as_str()))
-            || e.id.is_empty()
+        if e.id.is_empty()
             || !e.id.bytes().all(|v| v.is_ascii_digit())
             || occupied.get(&key(&e.path)) != Some(&1)
             || !e.original.is_empty()
@@ -229,7 +238,7 @@ pub(crate) fn preview(
     let c = open_checked_snapshot(&snap.path().join("master.db"), true, false, None)?;
     let source = Source::read(&c, desktop)?;
     let counter = read_counter(&c)?;
-    let changes = candidates(&c, &remaps, mapping.as_ref(), None)?;
+    let changes = candidates(&c, &remaps, mapping.as_ref())?;
     let ids: Vec<_> = changes.iter().map(|r| r.id.as_str()).collect();
     let preflight = Preflight::read(&c, &ids);
     Ok(Plan {
@@ -286,11 +295,16 @@ pub(crate) fn apply(
         preflight,
         |c| {
             location::verify(desktop)?;
-            let current = candidates(c, &plan.remaps, plan.mapping.as_ref(), Some(&ids))?;
+            // Another row can start claiming the same destination without
+            // changing a selected row. Rebuild all collision counts.
+            let current = candidates(c, &plan.remaps, plan.mapping.as_ref())?;
             let by_id: HashMap<_, _> = current.iter().map(|r| (r.id.as_str(), r)).collect();
             for row in &rows {
-                ensure!(by_id.get(row.id.as_str())==Some(row),
-                "Entry {} or its target changed or is no longer eligible. Check file locations again.",row.id);
+                ensure!(
+                    by_id.get(row.id.as_str()) == Some(row),
+                    "Entry {} or its target changed or is no longer eligible. Check file locations again.",
+                    row.id
+                );
             }
             let mut usn = plan.counter;
             let stamp = chrono::Utc::now()
@@ -332,6 +346,12 @@ pub(crate) fn apply(
 }
 
 #[cfg(test)]
+pub(crate) fn preview_fixture() -> Result<Plan> {
+    let (f, remap) = tests::fixture()?;
+    preview(&f.local, &f.source, vec![remap], None)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::rbimport::{writeback::integration_tests::Libraries, MASTER_DB_KEY};
@@ -342,7 +362,7 @@ mod tests {
         c.pragma_update(None, "key", MASTER_DB_KEY)?;
         Ok(c)
     }
-    fn fixture() -> Result<(Libraries, Remap)> {
+    pub(super) fn fixture() -> Result<(Libraries, Remap)> {
         let f = Libraries::new()?;
         let root = f.source.parent().unwrap();
         let old = root.join("missing");
@@ -476,27 +496,24 @@ mod tests {
                 &format!("UPDATE djmdContent SET {set}=? WHERE ID='10'"),
                 [value],
             )?;
-            let eligible = candidates(&tx, std::slice::from_ref(&remap), None, None)?;
+            let eligible = candidates(&tx, std::slice::from_ref(&remap), None)?;
             assert!(!eligible.iter().any(|v| v.id == "10"), "{set}");
             tx.rollback()?;
         }
         c.execute("INSERT INTO djmdSongSampler VALUES('10')", [])?;
-        assert_eq!(
-            candidates(&c, std::slice::from_ref(&remap), None, None)?.len(),
-            1
-        );
+        assert_eq!(candidates(&c, std::slice::from_ref(&remap), None)?.len(), 1);
         c.execute("DELETE FROM djmdSongSampler", [])?;
         let target = &plan.changes[0].new;
         c.execute(
             "UPDATE djmdContent SET OrgFolderPath=?1,ServiceID=2 WHERE ID='20'",
             [target],
         )?;
-        assert!(candidates(&c, std::slice::from_ref(&remap), None, None)?.is_empty());
+        assert!(candidates(&c, std::slice::from_ref(&remap), None)?.is_empty());
         c.execute(
             "UPDATE djmdContent SET OrgFolderPath=?1 WHERE ID='20'",
             [&before[0].0],
         )?;
-        assert!(candidates(&c, std::slice::from_ref(&remap), None, None)?.is_empty());
+        assert!(candidates(&c, std::slice::from_ref(&remap), None)?.is_empty());
         c.execute(
             "UPDATE djmdContent SET ServiceID=0, OrgFolderPath=NULL,FolderPath=?1 WHERE ID='20'",
             [target],
@@ -504,6 +521,27 @@ mod tests {
         drop(c);
         assert!(apply(&f.local, &f.source, &plan, &[0], false).is_err());
         assert_eq!(state(&native(&master)?)?[0], before[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_unselected_destination_claim_stops_the_whole_relocation() -> Result<()> {
+        let (f, remap) = fixture()?;
+        let root = f.source.parent().unwrap().join("another-old-folder");
+        let other = Remap::parse(root.to_str().unwrap(), remap.local.clone())?;
+        let plan = preview(&f.local, &f.source, vec![remap.clone(), other], None)?;
+        assert_eq!(plan.changes.len(), 2);
+        let master = f.source.join("master.db");
+        native(&master)?.execute(
+            "UPDATE djmdContent SET FolderPath=?1 WHERE ID='20'",
+            [root.join("a.wav").to_str().unwrap()],
+        )?;
+        let before = state(&native(&master)?)?;
+        assert!(apply(&f.local, &f.source, &plan, &[0], false).is_err());
+        assert_eq!(state(&native(&master)?)?, before);
+        assert_eq!(key(r"\\?\C:\MUSIC\a.wav"), key("/c:/Music/a.wav"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(key("/private/var/a"), key("/var/a"));
         Ok(())
     }
 

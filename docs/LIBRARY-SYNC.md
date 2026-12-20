@@ -38,6 +38,12 @@ The panel shows the database file size, free pages, `quick_check` result and tim
 
 **File locations** puts every active entry in one class: present here, relocatable, missing here, another computer's entry, unverified, cloud twin, cloud with a local copy here, cloud only, or rekordbox demo content. Sampler slots and captures, shared paths and online-only placeholders are flagged. Filter the list by class or text and export the entries shown as CSV or JSON. To find moved files, the audit uses this import's music folder mapping, folders you add under **Also look under these folders** (a whole drive such as `D:` is allowed there) and the other local drives or volumes. A move suggestion rests on the relative path and the recorded size only, so it is advice, not proof; another computer's entry is never suggested as moved. It reads file metadata only and never moves files, deletes entries, rewrites paths or changes rekordbox's cloud entries. [Classes, path rules and export format](LIBRARY-HEALTH.md)
 
+For a missing local file, add an explicit folder rule and run the check again.
+**Review remapped paths in Write back…** opens a separate selection for the
+verified installed library. A confirmed relocation always retains a verified
+backup, even when the backup option for metadata edits is off. See the
+[location review and its limits](LIBRARY-HEALTH.md#review-a-local-relocation).
+
 The [database helper guide](REKORDBOX-DB-HELPER.md) describes maintenance and recovery outside Recordbox.
 
 ### What happens to existing Recordbox work?
