@@ -30,9 +30,11 @@ jobs:
       matrix:
         include:
           - {runner: macos-26, retry_runner: macos-15}
-          - {runner: macos-15-intel}
-    # A rerun of a pull request check may fall back to macOS 15 when the macOS 26 queue is
-    # busy. A tap promotion (called with a revision) always installs on macOS 26 itself.
+          - runner: ${{ inputs.revision && 'macos-15-intel' || 'macos-26-intel' }}
+            retry_runner: macos-15-intel
+    # PR and manual installs cover Tahoe on both architectures without a third job.
+    # Attempt two can use 15 if the Tahoe queue is busy. Tap promotion always
+    # keeps its original Apple Silicon 26 and Intel 15 requirements.
     runs-on: ${{ github.run_attempt == '2' && !inputs.revision && matrix.retry_runner || matrix.runner }}
     timeout-minutes: 60
     env:
