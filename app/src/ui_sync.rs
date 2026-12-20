@@ -45,6 +45,8 @@ enum Outbound {
         page: ReviewPage,
         confirm: bool,
         retain_backup: bool,
+        /// The user confirmed the preflight's linked-computer findings.
+        linked_confirmed: bool,
     },
     Applied(Receipt),
     Recovered(RecoveryFiles),
@@ -315,6 +317,7 @@ impl Review {
                 selected: BTreeSet::new(),
                 confirm: false,
                 retain_backup: true,
+                linked_confirmed: false,
             },
             Ok(ResultView::Applied(receipt)) => Outbound::Applied(receipt),
             Ok(ResultView::Recovered(path)) => Outbound::Recovered(path),
@@ -570,7 +573,11 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
                 ui.label("Beat-grid changes use temporary recovery files until the write-back finishes.");
             }
         }
-        ui.collapsing("Recorded devices and sync progress", |ui| audit::evidence(ui, &plan.sync));
+        ui.collapsing("Write-back preflight, devices and sync progress", |ui| {
+            audit::preflight(ui, &plan.preflight);
+            ui.separator();
+            audit::evidence(ui, &plan.sync);
+        });
     }
 }
 
@@ -711,10 +718,12 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
             selected,
             confirm,
             retain_backup,
+            linked_confirmed,
             ..
         } => {
             if *confirm {
                 let count = selected.len();
+                let held = plan.preflight.hold.is_some();
                 ui.label(format!(
                     "Apply {} to the original desktop library shown above?",
                     changes(count)
@@ -724,13 +733,18 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                         library_path(ui, "Create recovery backup in", Some(&path));
                     }
                 }
-                ui.label("recordbox rechecks the selected fields before writing. Close AlphaTheta Rekordbox and its agents. Use a local library with Cloud Library Sync turned off on every linked computer.");
+                ui.label("recordbox rechecks the selected fields and the preflight before writing. Close AlphaTheta Rekordbox and its agents on this computer.");
+                audit::preflight(ui, &plan.preflight);
+                if !held && plan.preflight.needs_confirmation() {
+                    ui.checkbox(linked_confirmed, writeback::preflight::text::CONFIRM);
+                }
                 audit::selection(ui, plan, selected);
+                let ready = !held && (*linked_confirmed || !plan.preflight.needs_confirmation());
                 ui.horizontal_wrapped(|ui| {
                     let label = if *retain_backup { format!("Back up and apply {}", changes(count)) }
                         else { format!("Apply {} without keeping a backup", changes(count)) };
                     apply = ui
-                        .add_enabled(!library_protected && count > 0, btn(label))
+                        .add_enabled(!library_protected && count > 0 && ready, btn(label))
                         .clicked();
                     if ui.add(btn("Back to selection")).clicked() {
                         *confirm = false;
@@ -763,13 +777,20 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
             }
         }
         Outbound::Ready => {
-            ui.label("Compare imported ratings, cues, BPM, keys and beat grids. Use a local library with Cloud Library Sync turned off on every linked computer.");
+            ui.label("Compare imported ratings, cues, BPM, keys and beat grids. The preview checks sync progress and linked computers before anything can be written.");
         }
         Outbound::Failed(_) | Outbound::Working { .. } => {}
     }
 
     if apply {
-        if let Outbound::Preview { plan, selected, retain_backup, .. } = std::mem::replace(&mut review.outbound, Outbound::Ready) {
+        if let Outbound::Preview {
+            plan,
+            selected,
+            retain_backup,
+            linked_confirmed,
+            ..
+        } = std::mem::replace(&mut review.outbound, Outbound::Ready)
+        {
             let rows = selected.into_iter().collect::<Vec<_>>();
             review.start(
                 ui.ctx(),
@@ -777,7 +798,15 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                 true,
                 move |local, desktop| {
                     verify_standard_source(desktop)?;
-                    writeback::apply_with_backup(local, desktop, &plan, &rows, retain_backup).map(ResultView::Applied)
+                    writeback::apply_with_backup(
+                        local,
+                        desktop,
+                        &plan,
+                        &rows,
+                        retain_backup,
+                        linked_confirmed,
+                    )
+                    .map(ResultView::Applied)
                 },
             );
         }
@@ -928,6 +957,9 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: 
         }
     });
     preview_pager(ui, selected, page);
+    if let Some(status) = audit::preflight_status(&plan.preflight) {
+        ui.colored_label(ui.visuals().warn_fg_color, status);
+    }
     if page.visible_count() == 0 {
         ui.label("All changes are blocked. Turn on Show blocked changes to review the reasons. Your edits stay in recordbox.");
         return;

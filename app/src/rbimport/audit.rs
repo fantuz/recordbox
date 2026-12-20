@@ -1,5 +1,6 @@
 //! Optional observations from a verified desktop snapshot. Never use these
-//! hints to infer a safe write or to resolve a track identity by path.
+//! hints to infer a safe write or to resolve a track identity by path. The
+//! write-back preflight may use them to hold a write, never to allow one.
 use super::{
     media::{self, MediaMapping},
     text,
@@ -23,6 +24,11 @@ pub(crate) struct Evidence {
 }
 
 impl Evidence {
+    /// This library's `djmdProperty.DBID` and `DeviceID`, where recorded.
+    pub(super) fn identity(&self) -> (Option<&str>, Option<&str>) {
+        (self.dbid.as_deref(), self.device.as_deref())
+    }
+
     pub(super) fn read(c: &Connection) -> Self {
         // This table can hold credentials. Project just the specified field
         // of each allowed key. Do not read the whole table into a map.

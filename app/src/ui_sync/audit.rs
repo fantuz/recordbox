@@ -37,3 +37,36 @@ pub(super) fn selection(ui: &mut Ui, plan: &Plan, selected: &BTreeSet<usize>) {
         });
     }
 }
+
+/// One line above the change table, only when the preflight holds the write
+/// or asks for a confirmation.
+pub(super) fn preflight_status(data: &writeback::preflight::Preflight) -> Option<&'static str> {
+    if data.hold.is_some() {
+        Some("Write-back preflight: held. Open Write-back preflight above for the reason.")
+    } else if data.needs_confirmation() {
+        Some("Write-back preflight: other computers may use this library. You confirm before applying.")
+    } else {
+        None
+    }
+}
+
+/// The write-back preflight (#212): a hold stops every write, linked-computer
+/// findings need the user's confirmation before applying.
+pub(super) fn preflight(ui: &mut Ui, data: &writeback::preflight::Preflight) {
+    ui.label(RichText::new("Write-back preflight").strong());
+    if let Some(hold) = &data.hold {
+        ui.colored_label(ui.visuals().error_fg_color, RichText::new("Held").strong());
+        ui.add(egui::Label::new(hold.as_str()).selectable(true).wrap());
+    } else if data.needs_confirmation() {
+        ui.colored_label(ui.visuals().warn_fg_color, "Confirm before applying");
+    } else {
+        ui.label("No other computer or unfinished sync recorded in this library.");
+    }
+    for line in &data.linked {
+        ui.add(
+            egui::Label::new(format!("• {line}"))
+                .selectable(true)
+                .wrap(),
+        );
+    }
+}

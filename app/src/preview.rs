@@ -166,7 +166,7 @@ impl Preview {
         let errors = signals.clone();
         let stream = crate::audio::build_output_stream(&dev, &config, cfg.sample_format(), cfg.buffer_size(),
             move |out| render_output(&state, &signals, out, channels, rate, first),
-            crate::audio::OutputFaults::preview(&PREVIEW_PANICS), |_, _| {},
+            crate::audio::OutputFaults::preview(&PREVIEW_PANICS), |_, _, _| {},
             move |error: cpal::Error| report_output_error(&errors, error.kind()))?;
         stream.play().map_err(crate::audio::output_failure)?;
         Ok(stream)
