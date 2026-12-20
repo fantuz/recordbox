@@ -7,21 +7,34 @@
 //! 18 kHz at full level.
 //!
 //! `read` uses a Kaiser-windowed sinc (β = 10, 32 zero crossings each side, about 100 dB of
-//! stopband) from polyphase tables (512 phases, interpolated linearly). Its cutoff
-//! follows the read rate: the source's Nyquist frequency when the deck reads at most one
-//! source frame per output frame, and the output's (in source terms, the source's Nyquist
-//! divided by the rate) when it reads faster. The transition band spans 10 % either side of
-//! the cutoff, so images and aliases are at least 90 dB down except where they land in the
-//! top tenth of the band below the lower Nyquist frequency (above 19.8 kHz for a 44.1 kHz
-//! file, above 21.6 kHz on a 48 kHz output for a faster read). The kernel widens as the cutoff
-//! falls, up to `MIN_CUT`; faster reads (fast search, scratching) keep that width and alias
-//! more rather than costing more. Cutoffs below the source's Nyquist are tabulated in steps
-//! of 1/32 of it, and a read takes the step at or below its own.
+//! stopband) from polyphase tables. Its cutoff follows the read rate: the source's Nyquist
+//! frequency when the deck reads at most one source frame per output frame, and the output's
+//! (in source terms, the source's Nyquist divided by the rate) when it reads faster, down to
+//! an eighth of it (192 kHz files on 44.1 kHz up to +60 %). The transition band spans 10 %
+//! either side of the cutoff, so images and aliases are at least 90 dB down except where they
+//! land in the top tenth of the band below the lower Nyquist frequency (above 19.8 kHz for a
+//! 44.1 kHz file, above 21.6 kHz on a 48 kHz output for a faster read).
+//!
+//! - **Cutoff steps:** the tables hold 32 cutoffs per octave. A read uses the nearest step
+//!   (within 1.1 % of its own cutoff), and across the middle eighth between two steps it
+//!   blends their weights, so sweeping the rate never switches the filter abruptly and the
+//!   treble is not cut by rounding down.
+//! - **Short kernel:** reading at most half a source frame per output frame while the file's
+//!   frames still arrive at 42 kHz or more in output time (an output at least twice the
+//!   file's rate, at about the file's own speed), every image lies above 22 kHz. A 34-tap
+//!   kernel (β = 8, flat to 0.95 of the file's Nyquist, 75 dB down from 1.27 of it: the
+//!   images of everything up to 16 kHz in a 44.1 kHz file) is enough, and costs about half.
+//!   It blends into the full kernel between 0.47 and 0.5 source frames per output frame (a
+//!   44.1 kHz file on 96 kHz reads 0.459, a 48 kHz one 0.5).
+//! - **Exact path:** a whole frame read at exactly one source frame per output frame is the
+//!   sample itself, with no kernel; the decks keep their positions on whole frames when they
+//!   play at the file's own rate (`audio::render_signal`). A constant reads back exactly
+//!   anywhere: the kernel filters the differences from the nearest frame.
 //!
 //! The whole track is in memory, so the kernel is centred on the read position: no latency.
-//! Reading whole frames at exactly one source frame per output frame returns the samples
-//! unchanged. `read` uses no heap and no locks; `warm` builds the tables, and the audio side
-//! calls it before any output stream starts (until then `read` uses the cubic).
+//! `read` uses no heap and no locks. `warm` builds the tables (about 12 MB, 50 to 80 ms); the
+//! player calls it when it starts, the decoder after each track and the output before each
+//! stream. A read before then uses the cubic, as a safety net.
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -29,27 +42,65 @@ use std::sync::OnceLock;
 /// Zero crossings on each side at full cutoff.
 pub const HALF: usize = 32;
 const BETA: f64 = 10.0;
-/// Cutoff steps: the kernel is tabulated for cutoffs of `LEVEL / STEPS` of the source's
-/// Nyquist frequency, and a read uses the step at or below its own cutoff.
-const STEPS: usize = 32;
-/// The lowest cutoff step (a quarter of the source's Nyquist): reads up to four source frames
+/// Cutoff steps per octave, and octaves below the source's Nyquist frequency.
+const PER_OCTAVE: usize = 32;
+const OCTAVES: usize = 3;
+const LEVELS: usize = PER_OCTAVE * OCTAVES + 1;
+/// The lowest cutoff, as a fraction of the source's Nyquist: reads up to eight source frames
 /// per output frame are filtered fully.
-const MIN_LEVEL: usize = 8;
-pub const MIN_CUT: f64 = MIN_LEVEL as f64 / STEPS as f64;
-/// Kernel phases per source frame; the weights are interpolated linearly between them.
-const PHASES: usize = 512;
-/// Points per zero crossing of the prototype the tables are built from.
+pub const MIN_CUT: f64 = 0.125;
+/// Phases per source frame at full cutoff; narrower kernels are smoother and need fewer, in
+/// proportion, down to `MIN_PHASES`. The weights are interpolated linearly between phases.
+const MAX_PHASES: usize = 512;
+const MIN_PHASES: usize = 64;
+/// The share of each cutoff step, centred on its middle, over which a read blends the two
+/// neighbouring steps' weights.
+const BLEND: f64 = 0.125;
+/// The short kernel: zero crossings, Kaiser β and cutoff (a fraction of the source's Nyquist):
+/// flat to 0.95 of the file's Nyquist, 75 dB down from 1.27 of it.
+const SHORT_HALF: usize = 18;
+const SHORT_BETA: f64 = 8.0;
+const SHORT_CUT: f64 = 1.11;
+/// Read rates at or below which the short kernel is used, and where blending into it begins.
+pub const SHORT_RATE: f64 = 0.47;
+const SHORT_BLEND_TO: f64 = 0.5;
+/// The short kernel also needs the file's frames to arrive at least this often in output time
+/// (read rate x output rate, Hz), so that every image lies above 22 kHz: a slowed-down or
+/// low-rate file keeps the full kernel.
+pub const SHORT_MIN_INPUT_HZ: f64 = 42_000.0;
+/// Points per zero crossing of the prototypes the tables are built from.
 const PROTO_RES: usize = 4096;
+/// The most taps one read can use (the widest level).
+const MAX_TAPS: usize = 2 * (HALF * 8 + 1);
 
-/// Polyphase tables, one per cutoff step: `PHASES + 1` rows of `2 * reach` weights for the
-/// frames `i - reach + 1 ..= i + reach` around a read between frames `i` and `i + 1`.
-struct Tables {
-    levels: Vec<Level>,
-}
-
+/// Polyphase rows: `phases + 1` rows of `2 * reach` weights for the frames
+/// `i - reach + 1 ..= i + reach` around a read between frames `i` and `i + 1`.
 struct Level {
     reach: usize,
+    phases: usize,
     weights: Vec<f32>,
+}
+
+impl Level {
+    /// The two rows around fraction `fr` and the position between them.
+    #[inline]
+    fn rows(&self, fr: f64) -> (&[f32], &[f32], f32) {
+        let taps = 2 * self.reach;
+        let x = fr * self.phases as f64;
+        let phase = (x as usize).min(self.phases - 1);
+        let f = (x - phase as f64) as f32;
+        (
+            &self.weights[phase * taps..(phase + 1) * taps],
+            &self.weights[(phase + 1) * taps..(phase + 2) * taps],
+            f,
+        )
+    }
+}
+
+struct Tables {
+    /// Level k has the cutoff 2^(-k / PER_OCTAVE) of the source's Nyquist.
+    levels: Vec<Level>,
+    short: Level,
 }
 
 fn bessel_i0(x: f64) -> f64 {
@@ -62,13 +113,13 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
-fn build() -> Tables {
-    // One side of the Kaiser-windowed sinc, finely sampled.
-    let norm = bessel_i0(BETA);
-    let proto: Vec<f64> = (0..=HALF * PROTO_RES + 1)
+/// One side of a Kaiser-windowed sinc with `half` zero crossings, finely sampled.
+fn prototype(half: usize, beta: f64) -> impl Fn(f64) -> f64 {
+    let norm = bessel_i0(beta);
+    let proto: Vec<f64> = (0..=half * PROTO_RES + 1)
         .map(|i| {
             let x = i as f64 / PROTO_RES as f64;
-            if x >= HALF as f64 {
+            if x >= half as f64 {
                 return 0.0;
             }
             let sinc = if i == 0 {
@@ -76,52 +127,69 @@ fn build() -> Tables {
             } else {
                 (PI * x).sin() / (PI * x)
             };
-            let r = x / HALF as f64;
-            sinc * bessel_i0(BETA * (1.0 - r * r).max(0.0).sqrt()) / norm
+            let r = x / half as f64;
+            sinc * bessel_i0(beta * (1.0 - r * r).max(0.0).sqrt()) / norm
         })
         .collect();
-    let h = |x: f64| {
+    move |x: f64| {
         let u = x.abs() * PROTO_RES as f64;
         let at = u as usize;
-        if at >= HALF * PROTO_RES {
+        if at >= half * PROTO_RES {
             return 0.0;
         }
         proto[at] + (u - at as f64) * (proto[at + 1] - proto[at])
-    };
-    let levels = (0..=STEPS)
-        .map(|level| {
-            if level < MIN_LEVEL {
-                return Level {
-                    reach: 0,
-                    weights: Vec::new(),
-                };
-            }
-            let c = level as f64 / STEPS as f64;
-            let reach = (HALF as f64 / c).ceil() as usize;
-            let mut weights = Vec::with_capacity((PHASES + 1) * 2 * reach);
-            for phase in 0..=PHASES {
-                let fr = phase as f64 / PHASES as f64;
-                let row: Vec<f64> = (0..2 * reach)
-                    .map(|j| c * h(c * (j as f64 + 1.0 - reach as f64 - fr)))
-                    .collect();
-                // Unity gain at DC for every phase (the windowed sinc's own is off by up to
-                // a few parts per million).
-                let sum: f64 = row.iter().sum();
-                weights.extend(row.iter().map(|w| (w / sum) as f32));
-            }
-            Level { reach, weights }
+    }
+}
+
+fn level(h: &dyn Fn(f64) -> f64, half: usize, c: f64, phases: usize) -> Level {
+    let reach = (half as f64 / c).ceil() as usize;
+    let mut weights = Vec::with_capacity((phases + 1) * 2 * reach);
+    for phase in 0..=phases {
+        let fr = phase as f64 / phases as f64;
+        let row: Vec<f64> = (0..2 * reach)
+            .map(|j| c * h(c * (j as f64 + 1.0 - reach as f64 - fr)))
+            .collect();
+        // Unity gain at DC for every phase (the windowed sinc's own is off by up to a few
+        // parts per million).
+        let sum: f64 = row.iter().sum();
+        weights.extend(row.iter().map(|w| (w / sum) as f32));
+    }
+    Level {
+        reach,
+        phases,
+        weights,
+    }
+}
+
+fn build() -> Tables {
+    let full = prototype(HALF, BETA);
+    let levels = (0..LEVELS)
+        .map(|k| {
+            let c = (-(k as f64) / PER_OCTAVE as f64).exp2();
+            let phases = ((MAX_PHASES as f64 * c).round() as usize).max(MIN_PHASES);
+            level(&full, HALF, c, phases)
         })
         .collect();
-    Tables { levels }
+    let short = level(
+        &prototype(SHORT_HALF, SHORT_BETA),
+        SHORT_HALF,
+        SHORT_CUT,
+        MAX_PHASES,
+    );
+    Tables { levels, short }
 }
 
 static TABLES: OnceLock<Tables> = OnceLock::new();
 
-/// Build the kernel tables (about 6 MB, some 20 ms) now, off the audio thread.
-/// `audio::build_output_stream` calls this before any stream starts. `read` never builds
-/// them: before this has run it reads with the 4-point cubic.
+/// Build the kernel tables now, off the audio thread. `read` never builds them.
 pub fn warm() {
     TABLES.get_or_init(build);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Reads that went through a kernel on this thread (the exact path and the cubic don't).
+    pub static KERNEL_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The 4-point cubic (Catmull-Rom) the decks used before, for reads before `warm`.
@@ -146,64 +214,152 @@ pub fn cutoff(rate: f64) -> f64 {
 }
 
 /// Left and right at fractional frame `p` of interleaved stereo `samples` (`frames` frames),
-/// read at `rate` source frames per output frame. Positions outside the audio
-/// read its first or last frame, as the cubic did.
+/// read at `rate` source frames per output frame for an output at `out_rate` Hz. Positions
+/// outside the audio read as at its first or last frame.
 #[inline]
-pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64) -> (f32, f32) {
-    let p = if p.is_finite() { p.max(0.0) } else { 0.0 };
-    let i = p as usize;
-    let fr = p - i as f64;
-    let c = cutoff(rate);
+pub fn read(samples: &[f32], frames: usize, p: f64, rate: f64, out_rate: u32) -> (f32, f32) {
     if frames == 0 {
         return (0.0, 0.0);
     }
-    let last = frames as isize - 1;
-    if fr == 0.0 && c == 1.0 {
-        let k = (i as isize).min(last) as usize * 2;
-        return (samples[k], samples[k + 1]);
+    let last = frames - 1;
+    let p = if p.is_finite() {
+        p.clamp(0.0, last as f64)
+    } else if p == f64::INFINITY {
+        last as f64
+    } else {
+        0.0
+    };
+    let i = p as usize;
+    let fr = p - i as f64;
+    let r = if rate.is_finite() { rate.abs() } else { 1.0 };
+    let short = r <= SHORT_BLEND_TO && r * f64::from(out_rate) >= SHORT_MIN_INPUT_HZ;
+    if fr == 0.0 && r <= 1.0 && !short {
+        // A whole frame at full cutoff: the kernel is a unit impulse there.
+        return (samples[i * 2], samples[i * 2 + 1]);
     }
-    // The audio thread never builds the tables: until `warm` has run, read as the cubic did.
     let Some(tables) = TABLES.get() else {
-        let at = |k: isize, ch: usize| samples[k.clamp(0, last) as usize * 2 + ch];
+        let at = |k: isize, ch: usize| samples[k.clamp(0, last as isize) as usize * 2 + ch];
         let (ii, t) = (i as isize, fr as f32);
         return (
             cubic(at(ii - 1, 0), at(ii, 0), at(ii + 1, 0), at(ii + 2, 0), t),
             cubic(at(ii - 1, 1), at(ii, 1), at(ii + 1, 1), at(ii + 2, 1), t),
         );
     };
-    let level = &tables.levels[((c * STEPS as f64) as usize).clamp(MIN_LEVEL, STEPS)];
-    let taps = 2 * level.reach;
-    let x = fr * PHASES as f64;
-    let phase = (x as usize).min(PHASES - 1);
-    let f = (x - phase as f64) as f32;
-    let row0 = &level.weights[phase * taps..(phase + 1) * taps];
-    let row1 = &level.weights[(phase + 1) * taps..(phase + 2) * taps];
-    let first = i as isize + 1 - level.reach as isize;
+    #[cfg(test)]
+    KERNEL_READS.with(|n| n.set(n.get() + 1));
+    // Which tables, and how far into the next one.
+    let (a, b, t) = if short {
+        let t = ((r - SHORT_RATE) / (SHORT_BLEND_TO - SHORT_RATE)).max(0.0);
+        (&tables.short, &tables.levels[0], t as f32)
+    } else {
+        // The nearest step, blending into the next across the middle of each step.
+        let k = (-cutoff(r).log2() * PER_OCTAVE as f64).clamp(0.0, (LEVELS - 1) as f64);
+        let k0 = (k as usize).min(LEVELS - 1);
+        let next = (k0 + 1).min(LEVELS - 1);
+        let t = ((k - k0 as f64 - (0.5 - BLEND / 2.0)) / BLEND).clamp(0.0, 1.0);
+        (&tables.levels[k0], &tables.levels[next], t as f32)
+    };
     // Filter the differences from frame i and add it back: the rows sum to one, and a
     // constant (or DC) reads back exactly instead of within the weights' rounding.
-    let centre = (i as isize).min(last) as usize * 2;
-    let (cl, cr) = (samples[centre], samples[centre + 1]);
+    let (cl, cr) = (samples[i * 2], samples[i * 2 + 1]);
+    let (dl, dr) = if t <= 0.0 {
+        mac(samples, last, i, a, fr, cl, cr)
+    } else if t >= 1.0 {
+        mac(samples, last, i, b, fr, cl, cr)
+    } else {
+        blend(samples, last, i, a, b, t, fr, cl, cr)
+    };
+    (cl + dl, cr + dr)
+}
+
+/// One level's weighted sum of the differences from (cl, cr).
+#[inline]
+fn mac(
+    samples: &[f32],
+    last: usize,
+    i: usize,
+    lv: &Level,
+    fr: f64,
+    cl: f32,
+    cr: f32,
+) -> (f32, f32) {
+    let (row0, row1, f) = lv.rows(fr);
+    let taps = 2 * lv.reach;
+    let first = i as isize + 1 - lv.reach as isize;
     let (mut l, mut r) = (0.0f32, 0.0f32);
-    if first >= 0 && first + taps as isize <= frames as isize {
+    if first >= 0 && first as usize + taps <= last + 1 {
         let s = &samples[first as usize * 2..(first as usize + taps) * 2];
-        for ((frame, &a), &b) in s.as_chunks::<2>().0.iter().zip(row0).zip(row1) {
-            let w = a + f * (b - a);
+        for ((frame, &w0), &w1) in s.as_chunks::<2>().0.iter().zip(row0).zip(row1) {
+            let w = w0 + f * (w1 - w0);
             l += (frame[0] - cl) * w;
             r += (frame[1] - cr) * w;
         }
     } else {
-        for (k, (&a, &b)) in row0.iter().zip(row1).enumerate() {
-            let w = a + f * (b - a);
-            let at = (first + k as isize).clamp(0, last) as usize * 2;
+        for (k, (&w0, &w1)) in row0.iter().zip(row1).enumerate() {
+            let w = w0 + f * (w1 - w0);
+            let at = (first + k as isize).clamp(0, last as isize) as usize * 2;
             l += (samples[at] - cl) * w;
             r += (samples[at + 1] - cr) * w;
         }
     }
-    (cl + l, cr + r)
+    (l, r)
+}
+
+/// Two levels' weights blended (`t` of `b`), over the wider one's taps.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn blend(
+    samples: &[f32],
+    last: usize,
+    i: usize,
+    a: &Level,
+    b: &Level,
+    t: f32,
+    fr: f64,
+    cl: f32,
+    cr: f32,
+) -> (f32, f32) {
+    let (wide, narrow, g) = if a.reach >= b.reach {
+        (a, b, t)
+    } else {
+        (b, a, 1.0 - t)
+    };
+    let reach = wide.reach;
+    let taps = 2 * reach;
+    let mut w = [0.0f32; MAX_TAPS];
+    let (w0, w1, f) = wide.rows(fr);
+    for (slot, (&x0, &x1)) in w[..taps].iter_mut().zip(w0.iter().zip(w1)) {
+        *slot = (1.0 - g) * (x0 + f * (x1 - x0));
+    }
+    let (n0, n1, f) = narrow.rows(fr);
+    let offset = reach - narrow.reach;
+    for (slot, (&x0, &x1)) in w[offset..offset + 2 * narrow.reach]
+        .iter_mut()
+        .zip(n0.iter().zip(n1))
+    {
+        *slot += g * (x0 + f * (x1 - x0));
+    }
+    let first = i as isize + 1 - reach as isize;
+    let (mut l, mut r) = (0.0f32, 0.0f32);
+    if first >= 0 && first as usize + taps <= last + 1 {
+        let s = &samples[first as usize * 2..(first as usize + taps) * 2];
+        for (frame, &wk) in s.as_chunks::<2>().0.iter().zip(&w[..taps]) {
+            l += (frame[0] - cl) * wk;
+            r += (frame[1] - cr) * wk;
+        }
+    } else {
+        for (k, &wk) in w[..taps].iter().enumerate() {
+            let at = (first + k as isize).clamp(0, last as isize) as usize * 2;
+            l += (samples[at] - cl) * wk;
+            r += (samples[at + 1] - cr) * wk;
+        }
+    }
+    (l, r)
 }
 
 /// Tone measurements for this module's tests and the deck and recorder tests that use it as
-/// their oracle (the same as the sound report's, #182).
+/// their oracle. Test builds only. They repeat the sound report's `sound_measure` (#261, not on
+/// main yet); merge the two once both have landed.
 #[cfg(test)]
 pub(crate) mod measure {
     use std::f64::consts::TAU;
@@ -309,11 +465,16 @@ mod tests {
         let skip = (out_rate * 0.05) as usize;
         (skip..skip + out_rate as usize)
             .map(|k| {
-                let (l, r) = read(&samples, n, k as f64 * rate, rate);
+                let (l, r) = read(&samples, n, k as f64 * rate, rate, out_rate as u32);
                 assert!((r + 0.5 * l).abs() < 1e-6, "channels are read alike");
                 f64::from(l)
             })
             .collect()
+    }
+
+    /// The level of whatever `hz` played at `tempo` folds to on the output, against the tone.
+    fn spur(file: f64, out: f64, tempo: f64, hz: f64, at: f64) -> f64 {
+        db(tone_level(&resample(file, out, tempo, hz), out, at) / 0.5)
     }
 
     #[test]
@@ -322,31 +483,48 @@ mod tests {
         let samples: Vec<f32> = (0..200).map(|i| (i as f32 * 0.37).sin()).collect();
         for i in 0..100 {
             assert_eq!(
-                read(&samples, 100, i as f64, 1.0),
+                read(&samples, 100, i as f64, 1.0, 48_000),
                 (samples[i * 2], samples[i * 2 + 1])
             );
         }
         // Past the ends: the first or last frame.
         assert_eq!(
-            read(&samples, 100, 500.0, 1.0),
+            read(&samples, 100, 500.0, 1.0, 48_000),
             (samples[198], samples[199])
         );
-        let near_end = read(&samples, 100, 98.5, 1.03);
+        let near_end = read(&samples, 100, 98.5, 1.03, 48_000);
         assert!(near_end.0.is_finite() && near_end.1.is_finite());
+    }
+
+    #[test]
+    fn absurd_positions_read_an_end_without_panicking() {
+        // Review of #265: a position past 2^63 wrapped and panicked.
+        warm();
+        let samples: Vec<f32> = (0..200).map(|i| (i as f32 * 0.37).sin()).collect();
+        for rate in [1.0, 0.7, 3.0, 0.3] {
+            let end = read(&samples, 100, 99.0, rate, 48_000);
+            let start = read(&samples, 100, 0.0, rate, 48_000);
+            for p in [9.3e18, 2f64.powi(63), 1e300, f64::MAX, f64::INFINITY] {
+                assert_eq!(read(&samples, 100, p, rate, 48_000), end, "{p} at {rate}");
+            }
+            for p in [f64::NAN, f64::NEG_INFINITY, -5.0] {
+                assert_eq!(read(&samples, 100, p, rate, 48_000), start, "{p} at {rate}");
+            }
+        }
+        assert_eq!(read(&[], 0, 3.0, 1.0, 48_000), (0.0, 0.0));
     }
 
     #[test]
     fn a_44k1_file_on_48k_keeps_16khz_and_leaves_no_image() {
         for tempo in [0.84, 0.94, 1.0, 1.06, 1.16] {
             let x = resample(44_100.0, 48_000.0, tempo, 16_000.0);
-            let played = 16_000.0 * tempo;
             let image = fold((44_100.0 - 16_000.0) * tempo, 48_000.0);
-            let gain = db(fit(&x, 48_000.0, played).0 / 0.5);
-            let spur = db(tone_level(&x, 48_000.0, image) / 0.5);
+            let gain = db(fit(&x, 48_000.0, 16_000.0 * tempo).0 / 0.5);
+            let level = db(tone_level(&x, 48_000.0, image) / 0.5);
             assert!(gain.abs() < 0.1, "tempo {tempo}: 16 kHz at {gain:.2} dB");
             assert!(
-                spur < -90.0,
-                "tempo {tempo}: image at {image} Hz is {spur:.1} dB"
+                level < -90.0,
+                "tempo {tempo}: image at {image} Hz is {level:.1} dB"
             );
         }
     }
@@ -354,25 +532,67 @@ mod tests {
     #[test]
     fn a_96k_file_on_48k_does_not_fold_30khz_back() {
         for tempo in [0.94, 1.0, 1.06, 1.16, 1.5] {
-            let x = resample(96_000.0, 48_000.0, tempo, 30_000.0);
             let alias = fold(30_000.0 * tempo, 48_000.0);
-            let spur = db(tone_level(&x, 48_000.0, alias) / 0.5);
+            let level = spur(96_000.0, 48_000.0, tempo, 30_000.0, alias);
             assert!(
-                spur < -90.0,
-                "tempo {tempo}: alias at {alias} Hz is {spur:.1} dB"
+                level < -90.0,
+                "tempo {tempo}: alias at {alias} Hz is {level:.1} dB"
             );
         }
         // The transition band is the top tenth of the output's band: at -16 % the tone plays
         // at 25.2 kHz, just above 24 kHz, and folds to 22.8 kHz, inside it, partly filtered.
-        let x = resample(96_000.0, 48_000.0, 0.84, 30_000.0);
-        let spur = db(tone_level(&x, 48_000.0, 22_800.0) / 0.5);
+        let level = spur(96_000.0, 48_000.0, 0.84, 30_000.0, 22_800.0);
         assert!(
-            spur < -20.0,
-            "a fold into the transition band: {spur:.1} dB"
+            level < -20.0,
+            "a fold into the transition band: {level:.1} dB"
         );
-        // And a 1 kHz tone in the same file passes untouched.
         let x = resample(96_000.0, 48_000.0, 1.06, 997.0);
         assert!(thdn_db(&x, 48_000.0, 997.0 * 1.06) < -100.0);
+    }
+
+    #[test]
+    fn files_of_176k_and_above_fold_nothing_back_in_normal_playback() {
+        // Review of #265: past a read rate of 4 the cutoff stopped falling. A 192 kHz file
+        // on 44.1 kHz at +16 % folded 22 kHz to 18.6 kHz at 0 dB.
+        for (file, out, tempo, hz) in [
+            (192_000.0, 44_100.0, 1.16, 22_000.0),
+            (176_400.0, 44_100.0, 1.16, 30_000.0),
+            (192_000.0, 48_000.0, 1.5, 30_000.0),
+            (192_000.0, 44_100.0, 1.0, 30_000.0),
+        ] {
+            let alias = fold(hz * tempo, out);
+            let level = spur(file, out, tempo, hz, alias);
+            assert!(
+                level < -90.0,
+                "{file} on {out} at {tempo}: {hz} Hz folds to {alias:.0} Hz at {level:.1} dB"
+            );
+        }
+        // At 0 %, 23 kHz plays 0.95 kHz above the 22.05 kHz Nyquist and folds to 21.1 kHz,
+        // into the transition band, partly filtered (it was -0.8 dB).
+        let level = spur(192_000.0, 44_100.0, 1.0, 23_000.0, 21_100.0);
+        assert!(
+            level < -20.0,
+            "a fold into the transition band: {level:.1} dB"
+        );
+    }
+
+    #[test]
+    fn the_treble_stays_flat_to_20khz_when_the_file_is_faster_than_the_output() {
+        // Review of #265: rounding the cutoff down cost 20 kHz 0.55 dB for a 96 kHz file on
+        // 44.1 kHz.
+        for (file, out, tempo) in [
+            (96_000.0, 44_100.0, 1.0),
+            (88_200.0, 44_100.0, 1.03),
+            (192_000.0, 48_000.0, 1.0),
+            (48_000.0, 44_100.0, 1.0),
+        ] {
+            let x = resample(file, out, tempo, 20_000.0 / tempo);
+            let gain = db(fit(&x, out, 20_000.0).0 / 0.5);
+            assert!(
+                gain > -0.2,
+                "{file} on {out} at {tempo}: 20 kHz at {gain:.2} dB"
+            );
+        }
     }
 
     #[test]
@@ -380,7 +600,8 @@ mod tests {
         for (file, out) in [
             (44_100.0, 48_000.0),
             (48_000.0, 48_000.0),
-            (44_100.0, 192_000.0),
+            (96_000.0, 44_100.0),
+            (192_000.0, 48_000.0),
         ] {
             for tempo in [0.5, 0.94, 1.06, 1.5] {
                 let x = resample(file, out, tempo, 997.0);
@@ -395,6 +616,76 @@ mod tests {
     }
 
     #[test]
+    fn high_output_rates_use_a_short_kernel_whose_images_are_all_ultrasonic() {
+        // Reading at most half a source frame per output frame, with the file's frames arriving
+        // at 42 kHz or more in output time, every image is above 22 kHz: a 34-tap kernel
+        // keeps those of everything up to 16 kHz 75 dB down.
+        for (out, tempo) in [
+            (96_000.0, 1.0),
+            (192_000.0, 0.94),
+            (192_000.0, 1.5),
+            (88_200.0, 1.0),
+        ] {
+            for hz in [997.0, 16_000.0] {
+                let x = resample(44_100.0, out, tempo, hz);
+                let gain = db(fit(&x, out, hz * tempo).0 / 0.5);
+                let image = fold((44_100.0 - hz) * tempo, out);
+                let level = db(tone_level(&x, out, image) / 0.5);
+                assert!(
+                    gain.abs() < 0.05,
+                    "{out} at {tempo}: {hz} Hz at {gain:.3} dB"
+                );
+                assert!(
+                    image > 22_050.0 && level < -75.0,
+                    "{out} at {tempo}: image of {hz} Hz at {image:.0} Hz is {level:.1} dB"
+                );
+            }
+        }
+        // A file below 44.1 kHz has audible images: it keeps the full kernel.
+        let image = fold(22_050.0 - 8_000.0, 48_000.0);
+        let level = spur(22_050.0, 48_000.0, 1.0, 8_000.0, image);
+        assert!(
+            level < -90.0,
+            "22.05 kHz file: image at {image} Hz is {level:.1} dB"
+        );
+    }
+
+    #[test]
+    fn the_output_changes_smoothly_as_the_rate_sweeps() {
+        // ENGINEERING.md: switches cross-fade. Read one position of noise at rates a hair
+        // apart across the whole range: the kernel moves between its cutoff steps and the
+        // short kernel without a jump.
+        warm();
+        let mut seed = 0x1234_5678u32;
+        let samples: Vec<f32> = (0..2 * 8000)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed >> 8) as f32 / 16_777_216.0 - 0.5
+            })
+            .collect();
+        let mut worst = (0.0f32, 0.0);
+        let mut rate = 0.3;
+        while rate < 9.0 {
+            let next = rate * (1.0 + 2e-5);
+            let a = read(&samples, 8000, 4000.37, rate, 48_000);
+            let b = read(&samples, 8000, 4000.37, next, 48_000);
+            let d = (a.0 - b.0).abs().max((a.1 - b.1).abs());
+            if d > worst.0 {
+                worst = (d, rate);
+            }
+            rate = next;
+        }
+        assert!(
+            worst.0 < 2e-3,
+            "a step of {} at rate {:.5}",
+            worst.0,
+            worst.1
+        );
+    }
+
+    #[test]
     fn a_constant_reads_back_exactly_at_any_position_and_rate() {
         // The decks', sampler's and fades' tests (and DC offsets) rely on this.
         warm();
@@ -406,9 +697,12 @@ mod tests {
                 (2000.5, 2.0),
                 (2.3, 3.0),
                 (3998.9, 0.5),
+                (2000.1, 0.23),
+                (1999.9, 5.3),
+                (2000.2, 0.47),
             ] {
                 assert_eq!(
-                    read(&samples, 4000, p, rate),
+                    read(&samples, 4000, p, rate, 48_000),
                     (value, value),
                     "{value} at {p}, rate {rate}"
                 );
@@ -423,5 +717,7 @@ mod tests {
         assert_eq!(cutoff(-2.0), 0.5);
         assert_eq!(cutoff(16.0), MIN_CUT);
         assert_eq!(cutoff(f64::NAN), 1.0);
+        // Files at 192 kHz on 44.1 kHz at +16 % read 5 frames per output frame.
+        assert_eq!(cutoff(5.05), 1.0 / 5.05);
     }
 }
