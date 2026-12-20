@@ -652,6 +652,8 @@ pub struct RevFx {
     tmp: [Vec<f32>; 2],
     pos: [usize; 2],
     len: [usize; 2],
+    #[cfg(test)]
+    skipped_reads: usize,
 }
 
 impl RevFx {
@@ -678,6 +680,8 @@ impl RevFx {
             tmp: [vec![0.0; BLOCK_CAP], vec![0.0; BLOCK_CAP]],
             pos: [0; 2],
             len: [0; 2],
+            #[cfg(test)]
+            skipped_reads: 0,
         });
         f.setup(RevMode::Plain, 48000.0);
         Some(f)
@@ -899,7 +903,7 @@ impl RevFx {
     }
 
     /// The next block of side `c` (both for PITCH).
-    fn next_block<const SILENT: bool>(&mut self, c: usize) {
+    fn next_block<const SILENT: bool>(&mut self, c: usize, muted: bool) {
         let started = self.rev[c].start_retime();
         if self.mode == RevMode::Pitch {
             self.rev[1].start_retime();
@@ -931,25 +935,40 @@ impl RevFx {
         }
         let n = (n.max(1) as usize).min(BLOCK_CAP);
         let block = self.block;
+        // REV gates the output only. Nonzero or moving feedback can
+        // reappear later, even when the fader is currently closed.
+        let skip = muted && !self.fb[c].on && self.fb[c].cur == 0.0;
+        #[cfg(test)]
+        if skip && c == 0 { self.skipped_reads += n; }
         match self.mode {
             RevMode::Plain => {
                 self.rev[c].read(&mut self.out[c][..n], block);
             }
-            RevMode::Echo if SILENT => {
+            RevMode::Echo if SILENT || skip => {
                 self.rev[c].read_block::<true>(&mut self.out[c][..n], block);
                 self.echo[c].advance_silent(&mut self.tmp[c][..n]);
                 advance_ramp(&mut self.fb[c], n);
-                let line = &mut self.rev[c];
-                write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                if SILENT {
+                    // A muted single echo instead writes the real input in frame().
+                    let line = &mut self.rev[c];
+                    write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                }
             }
             RevMode::Echo => {
                 // `ReverseEchoCore::processEffectInternal` 0x1029bbe24.
                 self.rev[c].read(&mut self.out[c][..n], block);
                 self.echo[c].read(&mut self.tmp[c][..n]);
-                for i in 0..n {
-                    let y = self.out[c][i] + self.tmp[c][i];
-                    self.out[c][i] = y;
-                    self.tmp[c][i] = y * self.fb[c].take();
+                if muted && !self.fb[c].on {
+                    let gain = self.fb[c].cur;
+                    for (a, b) in self.out[c][..n].iter().zip(&mut self.tmp[c][..n]) {
+                        *b = (*a + *b) * gain;
+                    }
+                } else {
+                    for i in 0..n {
+                        let y = self.out[c][i] + self.tmp[c][i];
+                        self.out[c][i] = y;
+                        self.tmp[c][i] = y * self.fb[c].take();
+                    }
                 }
                 self.echo[c].write(&self.tmp[c][..n]);
             }
@@ -972,21 +991,33 @@ impl RevFx {
                     let e = (s + crate::fx_core::PitchShifter::BLOCK).min(n);
                     let (a, b) = (&self.out[0], &self.out[1]);
                     self.ps.begin_block((s..e).map(|i| (a[i], b[i])));
-                    for i in s..e {
-                        let (l, r) = self.ps.process(self.out[0][i], self.out[1][i]);
-                        self.out[0][i] = l;
-                        self.out[1][i] = r;
+                    if skip {
+                        for i in s..e {
+                            self.ps.process_mode::<false>(self.out[0][i], self.out[1][i]);
+                        }
+                    } else {
+                        for i in s..e {
+                            let (l, r) = self.ps.process(self.out[0][i], self.out[1][i]);
+                            self.out[0][i] = l;
+                            self.out[1][i] = r;
+                        }
                     }
                     s = e;
                 }
-                for i in 0..n {
-                    let g = self.fb[0].take();
-                    self.tmp[0][i] = self.out[0][i] * g;
-                    self.tmp[1][i] = self.out[1][i] * g;
+                if skip {
+                    for line in &mut self.echo {
+                        write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                    }
+                } else {
+                    for i in 0..n {
+                        let g = self.fb[0].take();
+                        self.tmp[0][i] = self.out[0][i] * g;
+                        self.tmp[1][i] = self.out[1][i] * g;
+                    }
+                    let (t0, t1) = self.tmp.split_at_mut(1);
+                    self.echo[0].write(&t0[0][..n]);
+                    self.echo[1].write(&t1[0][..n]);
                 }
-                let (t0, t1) = self.tmp.split_at_mut(1);
-                self.echo[0].write(&t0[0][..n]);
-                self.echo[1].write(&t1[0][..n]);
                 self.pos[1] = 0;
                 self.len[1] = n;
             }
@@ -1013,7 +1044,7 @@ impl RevFx {
         for c in 0..2 {
             let mut left = frames;
             while left > 0 {
-                self.next_block::<true>(c);
+                self.next_block::<true>(c, false);
                 self.pos[c] = self.len[c];
                 left -= self.len[c];
             }
@@ -1026,7 +1057,7 @@ impl RevFx {
         self.frame::<true>(l, r)
     }
 
-    /// The REV fader gates the output, not the input. Feedback and pitch
+    /// Only when REV stays muted through the rest of this call. Feedback and pitch
     /// history must still evolve while muted or the next REV press differs.
     #[inline]
     pub(crate) fn write_muted(&mut self, l: f32, r: f32) {
@@ -1038,7 +1069,7 @@ impl RevFx {
         let mut y = [0.0f32; 2];
         if self.mode == RevMode::Pitch {
             if self.pos[0] >= self.len[0] {
-                self.next_block::<false>(0);
+                self.next_block::<false>(0, !AUDIBLE);
             }
             if AUDIBLE {
                 y = [self.out[0][self.pos[0]], self.out[1][self.pos[0]]];
@@ -1048,7 +1079,7 @@ impl RevFx {
         } else {
             for (c, yc) in y.iter_mut().enumerate() {
                 if self.pos[c] >= self.len[c] {
-                    self.next_block::<false>(c);
+                    self.next_block::<false>(c, !AUDIBLE);
                 }
                 if AUDIBLE {
                     *yc = self.out[c][self.pos[c]];
@@ -1196,7 +1227,101 @@ mod tests {
                 }
             }
             assert!(heard, "{mode:?}");
+            assert_eq!(muted.skipped_reads, 0, "must keep the feedback loop running");
         }
+    }
+
+    #[test]
+    fn muted_reverse_skips_reads_but_keeps_retiming_and_wakes_bit_exactly() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            for mode in [RevMode::Echo, RevMode::Pitch] {
+                let make = || {
+                    let mut core = RevFx::try_new_at(rate).unwrap();
+                    core.setup(mode, rate as f32);
+                    core
+                };
+                let (mut muted, mut full) = (make(), make());
+                let mut heard = false;
+                let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                    for block in 0..160 {
+                        let n = [64, 257, 512][block % 3];
+                        // Start with a tail, take feedback to zero while
+                        // muted, retime, then bring feedback and REV back.
+                        let feedback = if (35..110).contains(&block) { 0.0 } else { 0.61 };
+                        let ms = if (49..98).contains(&block) { 31.0 } else { 22.0 };
+                        for core in [&mut muted, &mut full] {
+                            if block % 13 == 0 { core.play_head_both(); }
+                            core.begin_call_mode(n, n, [ms, ms + 6.0], [feedback; 2], [false; 2], 0.08, true);
+                        }
+                        for i in 0..n {
+                            let x = ((i + block) % 97) as f32 / 128.0 - 0.4;
+                            let b = full.next(x, -x);
+                            if (24..86).contains(&block) || (101..128).contains(&block) {
+                                muted.write_muted(x, -x);
+                            } else {
+                                let a = muted.next(x, -x);
+                                heard |= (86..101).contains(&block) && a != (0.0, 0.0);
+                                assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()],
+                                    "{mode:?} at {rate}, block {block}, frame {i}");
+                            }
+                        }
+                    }
+                });
+                assert_eq!(allocations, 0);
+                assert!(heard, "{mode:?} at {rate}: silent on wake");
+                assert!(muted.skipped_reads > 10_000);
+                assert_eq!(full.skipped_reads, 0);
+            }
+        }
+    }
+
+    // Alternate full and muted calls to limit shared-runner bias. A noisy
+    // wall-clock comparison is evidence, never a sound or timing gate.
+    #[test]
+    fn muted_reverse_latency_report() {
+        let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") else { return };
+        let mut rows = Vec::new();
+        for mode in [RevMode::Echo, RevMode::Pitch] {
+            for feedback in [0.0, 0.7] {
+                let mut cores = [RevFx::new(), RevFx::new()];
+                for core in &mut cores { core.setup(mode, 48_000.0); }
+                let mut ns = [[0.0_f64; 7]; 2];
+                for pass in 0..8 {
+                    for lane in [pass % 2, 1 - pass % 2] {
+                        let core = &mut cores[lane];
+                        let start = std::time::Instant::now();
+                        for block in 0..128 {
+                            if block % 13 == 0 { core.play_head_both(); }
+                            core.begin_call_mode(256, 256, [22.0, 36.0], [feedback; 2], [false; 2], 0.08, true);
+                            for i in 0..256 {
+                                let x = ((i + block) % 97) as f32 / 128.0 - 0.4;
+                                if lane == 0 {
+                                    core.next(x, -x);
+                                } else {
+                                    core.write_muted(x, -x);
+                                }
+                            }
+                        }
+                        std::hint::black_box(&*core);
+                        if pass > 0 { ns[lane][pass - 1] = start.elapsed().as_nanos() as f64 / (128 * 256) as f64; }
+                    }
+                }
+                for sample in &mut ns { sample.sort_by(f64::total_cmp); }
+                let (full, muted) = (ns[0][3], ns[1][3]);
+                rows.push(serde_json::json!({
+                    "mode": format!("{mode:?}"), "feedback": feedback,
+                    "full_ns_per_frame": full, "muted_ns_per_frame": muted,
+                    "saved_percent": (1.0 - muted / full) * 100.0,
+                }));
+            }
+        }
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = serde_json::json!({
+            "rate": 48000, "frames_per_call": 256, "median_of": 7,
+            "debug_assertions": cfg!(debug_assertions), "cases": rows,
+        });
+        std::fs::write(dir.join("fx-reverse.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
     }
 
     const R: f32 = 48000.0;

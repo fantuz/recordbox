@@ -3049,7 +3049,9 @@ impl Slot {
                         }
                         if kind == RevDelay {
                             (el, er) = f.next(il, ir);
-                        } else if gr == 0.0 {
+                        } else if gr == 0.0 && self.bg[2].target == 0.0 {
+                            // REV pre-reads a stretch. The first sample of an
+                            // opening ramp also has zero gain, but the rest need audio.
                             f.write_muted(il, ir);
                             el *= gf;
                             er *= gf;
