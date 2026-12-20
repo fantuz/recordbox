@@ -212,11 +212,10 @@ rekordbox-db-helper locations [MASTER_DB] [--remap FROM=TO]... [--out FILE.csv]
 **Read-only commands:** `status`, `check` and `locations` work on a private snapshot in the temp folder, so they never lock or touch the library. Recordbox's own [library health panel](LIBRARY-HEALTH.md) shows the same kind of facts and a location audit, also from a snapshot. `bench`, `plans` and `pagemap` open the files you give them immutable; pass copies, not the live library while rekordbox runs.
 
 - **`status`:**
-  - size and track count;
-  - tables and indexes;
-  - free pages and journal mode;
-  - encryption settings;
-  - whether statistics exist, and how many flag indexes they describe;
+  - database and WAL bytes from the verified copy before SQLite folds committed WAL frames into it. A missing WAL differs from an empty file.
+  - active track count, tables, indexes, free pages, journal mode and encryption settings.
+  - the read-only result of `PRAGMA default_cache_size`. Unsupported builds return no row. Zero indicates no hint reported. A nonzero result can reflect the SQLite build default. This does not establish which cache size AlphaTheta uses. The helper never sets this pragma.
+  - separate row counts for `sqlite_stat1` and `sqlite_stat4`, distinguishing absent and empty tables, and how many flag indexes have statistics.
   - whether the `targeted` rows are in place.
 - **`check`:** runs `quick_check`. Add `--full` for `integrity_check` plus `cipher_integrity_check`.
 - **`bench` / `plans`:** time or explain a file of `-- name` + SQL statements on one or more copies.

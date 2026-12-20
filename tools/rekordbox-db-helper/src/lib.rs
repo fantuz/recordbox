@@ -6,7 +6,7 @@
 //! Every command that only reads works on a private copy or opens the file immutable,
 //! so the live library is never locked or written while inspecting it.
 
-use rusqlite::{types::ValueRef, Connection, OpenFlags};
+use rusqlite::{types::ValueRef, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -94,6 +94,18 @@ pub fn sidecars(path: &Path) -> Vec<PathBuf> {
 /// Copies a stable database/WAL pair to an empty, private directory. Reject a
 /// changing source instead of interpreting pages from two different revisions.
 pub fn snapshot(src: &Path, dir: &Path) -> Result<PathBuf> {
+    Ok(snapshot_with_sizes(src, dir)?.path)
+}
+
+/// File sizes from the same verified revision, before SQLite can fold the
+/// private WAL into its database. A missing WAL differs from a zero-byte WAL.
+pub struct Snapshot {
+    pub path: PathBuf,
+    pub main_bytes: u64,
+    pub wal_bytes: Option<u64>,
+}
+
+pub fn snapshot_with_sizes(src: &Path, dir: &Path) -> Result<Snapshot> {
     fs::create_dir_all(dir)?;
     let dst = dir.join("master.db");
     if dst.try_exists()? || !sidecars(&dst).is_empty() {
@@ -111,10 +123,12 @@ pub fn snapshot(src: &Path, dir: &Path) -> Result<PathBuf> {
         ))
     };
     let before = fingerprint()?;
-    fs::copy(src, &dst)?;
-    if before.1.is_some() {
-        fs::copy(&wal, &copy_wal)?;
-    }
+    let main_bytes = fs::copy(src, &dst)?;
+    let wal_bytes = before
+        .1
+        .is_some()
+        .then(|| fs::copy(&wal, &copy_wal))
+        .transpose()?;
     if fingerprint()? != before
         || sha256_file(&dst)? != before.0
         || (before.1.is_some() && Some(sha256_file(&copy_wal)?) != before.1)
@@ -125,7 +139,11 @@ pub fn snapshot(src: &Path, dir: &Path) -> Result<PathBuf> {
         let c = open_rw(&dst)?;
         checkpoint(&c)?;
     }
-    Ok(dst)
+    Ok(Snapshot {
+        path: dst,
+        main_bytes,
+        wal_bytes,
+    })
 }
 
 /// The usual location of `master.db` for the current user, when there is one.
@@ -231,30 +249,47 @@ pub struct Inventory {
     pub page_count: i64,
     pub freelist: i64,
     pub journal_mode: String,
+    /// The build's reported default. Unsupported pragmas return no row.
+    pub default_cache_size: Option<i64>,
     pub tables: i64,
     pub indexes: i64,
     pub stats_tables: Vec<String>,
     pub stat1_rows: i64,
+    pub stat4_rows: i64,
     pub tracks: i64,
     pub cipher: CipherSettings,
 }
 
 pub fn inventory(c: &Connection) -> Result<Inventory> {
+    let stats_tables = strings(
+        c,
+        "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'sqlite_stat[0-9]*' ORDER BY name",
+    )?;
+    // -1 means absent, as for stat1 in earlier reports. A real empty table
+    // has zero rows. Propagate errors when a present table cannot be read.
+    let count = |table: &str, sql: &str| -> rusqlite::Result<i64> {
+        if stats_tables.iter().any(|name| name == table) {
+            c.query_row(sql, [], |r| r.get(0))
+        } else {
+            Ok(-1)
+        }
+    };
     Ok(Inventory {
         page_size: int(c, "PRAGMA page_size"),
         page_count: int(c, "PRAGMA page_count"),
         freelist: int(c, "PRAGMA freelist_count"),
         journal_mode: text(c, "PRAGMA journal_mode"),
+        default_cache_size: c
+            .query_row("PRAGMA default_cache_size", [], |r| r.get(0))
+            .optional()?,
         tables: int(
             c,
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
         ),
         indexes: int(c, "SELECT count(*) FROM sqlite_master WHERE type='index'"),
-        stats_tables: strings(
-            c,
-            "SELECT name FROM sqlite_master WHERE name LIKE 'sqlite_stat%' ORDER BY name",
-        )?,
-        stat1_rows: int(c, "SELECT count(*) FROM sqlite_stat1"),
+        stat1_rows: count("sqlite_stat1", "SELECT count(*) FROM sqlite_stat1")?,
+        stat4_rows: count("sqlite_stat4", "SELECT count(*) FROM sqlite_stat4")?,
+        stats_tables,
         tracks: int(
             c,
             "SELECT count(*) FROM djmdContent WHERE rb_local_deleted = 0",
