@@ -396,8 +396,8 @@ def playback_sections(pb):
     out.append(table(["Tempo", "Key shift (semitones)", "THD+N over 1 s (dB)",
                       "100 ms windows: median (dB)", "worst (dB)", "Level spread (dB)"], rows))
     out.append("#### Recorder conversion (997 Hz at 44.1 kHz)\n"
-               "`recorder_to_i16` is what the recorder writes; the others are reference conversions "
-               "it does not offer, for comparison.\n")
+               "Rows marked shipped measure the conversion used by the WAV writer in this build. "
+               "The other rows are reference conversions.\n")
     rows = [[f"`{r['quantizer']}`" + (" (shipped)" if r["shipped"] else ""), str(r["bits"]),
              "silence" if r["level_dbfs"] is None else cell(r["level_dbfs"], 0),
              cell(r["dc_lsb"], 3), cell(r["error_dbfs"]), cell(r["harmonics_db"]),

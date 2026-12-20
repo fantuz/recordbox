@@ -147,6 +147,7 @@ mod prefs_selftest;
 mod prefs_shell;
 mod rbimport;
 mod recorder;
+mod sinc;
 mod shutdown;
 mod stems;
 mod stem_export;

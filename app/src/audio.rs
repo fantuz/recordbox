@@ -308,6 +308,9 @@ impl DecodeLimit {
 }
 
 fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() -> bool, limit: DecodeLimit) -> Result<Decoded> {
+    // The decks' interpolation tables (a no-op once built), on the decoding worker: deck
+    // loads, sampler pads and analysis all come through here, never the audio thread.
+    crate::sinc::warm();
     if cancelled() { anyhow::bail!("stopped"); }
     let mut file = std::fs::File::open(path)?;
     let aiff = aiff::frame_bounds(&mut file)?;
@@ -821,6 +824,10 @@ impl PlayState {
 
 impl Default for PlayState {
     fn default() -> Self {
+        // Tests render decks without a player: build the decks' tables here (off the test's
+        // real-time section) so their reads don't depend on which test ran first.
+        #[cfg(test)]
+        crate::sinc::warm();
         PlayState {
             audio: None,
             pos: 0.0,
@@ -1390,6 +1397,8 @@ impl Player {
 
     /// Open the system default, or send the named device through asynchronous recovery.
     pub fn with_device(device: Option<&str>, output_enabled: bool) -> Player {
+        // The decks' interpolation tables, before anything can play.
+        crate::sinc::warm();
         let decks: [Arc<Mutex<PlayState>>; 4] = std::array::from_fn(|index| {
             Arc::new(Mutex::new(PlayState { deck_no: index as u8, ..PlayState::default() }))
         });
@@ -1975,6 +1984,8 @@ pub(crate) fn build_output_stream(
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     use cpal::traits::DeviceTrait;
+    // The decks' interpolation tables, built here rather than on the first callback.
+    crate::sinc::warm();
     #[cfg(windows)]
     let mut mmcss = MmcssRegistration::default();
     let scratch_samples = conversion_capacity(config, supported_buffer);
@@ -2133,6 +2144,10 @@ fn cubic(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
     let c = -0.5 * y0 + 0.5 * y2;
     ((a * t + b) * t + c) * t + y1
 }
+
+/// How much faster or slower (frames per frame) a deck at the file's own rate and speed may
+/// run to settle on a whole frame (see `render_signal`).
+const UNIT_GLIDE: f64 = 0.002;
 
 // ---------------------------------------------------------------------- deck DSP
 
@@ -2336,30 +2351,29 @@ struct Src<'a> {
     /// Gains for this frame: the original, then drums, bass, other, vocals.
     g: std::cell::Cell<[f32; 5]>,
     stem_ratio: f64,
+    /// The output's rate (the band-limited read picks a shorter kernel when every image is
+    /// ultrasonic, `sinc::read`).
+    out_rate: u32,
 }
 
 impl Src<'_> {
-    /// Left and right at source frame `p` (fractional).
+    /// Left and right at source frame `p` (fractional), read at `rate` source frames per
+    /// output frame (which sets the band-limiting filter's cutoff, `sinc::read`).
     #[inline]
-    fn at(&self, p: f64) -> (f32, f32) {
-        self.read::<false>(p, [0.0; 4]).0
+    fn at(&self, p: f64, rate: f64) -> (f32, f32) {
+        self.read::<false>(p, rate, [0.0; 4]).0
     }
 
     /// Full deck and its dry contribution, interpolated at the same position.
     /// The normal player and sampler never request the second signal.
     // Inline so non-split readers can discard the additional return value.
     #[inline(always)]
-    fn read<const SPLIT: bool>(&self, p: f64, bypass: [f32; 4]) -> ((f32, f32), [f32; 2]) {
+    fn read<const SPLIT: bool>(&self, p: f64, rate: f64, bypass: [f32; 4]) -> ((f32, f32), [f32; 2]) {
         let p = p.max(0.0);
-        // 4-point cubic (Catmull-Rom) between frames: exact at whole positions, far less
-        // high-frequency loss than linear interpolation when the file's rate differs from
-        // the device's (e.g. 44.1 kHz files on a 48 kHz output).
-        let i = p as usize;
-        let fr = (p - i as f64) as f32;
-        let frames = self.frames as isize;
-        let at = |k: isize, c: usize| self.audio.samples[(k.clamp(0, frames - 1) as usize) * 2 + c];
-        let ii = i as isize;
-        let (ol, or) = (cubic(at(ii - 1, 0), at(ii, 0), at(ii + 1, 0), at(ii + 2, 0), fr), cubic(at(ii - 1, 1), at(ii, 1), at(ii + 1, 1), at(ii + 2, 1), fr));
+        // Band-limited (windowed-sinc) interpolation whose cutoff follows the read rate, so a
+        // file at another rate, a tempo or a key change leaves no images or aliases (#123).
+        // Whole frames at the file's own rate are the samples themselves.
+        let (ol, or) = crate::sinc::read(&self.audio.samples, self.frames, p, rate, self.out_rate);
         let g = self.g.get();
         let original = g == [1.0, 0.0, 0.0, 0.0, 0.0];
         if !SPLIT && original {
@@ -2438,6 +2452,10 @@ pub struct ClipReader {
 
 impl ClipReader {
     pub fn new() -> ClipReader {
+        // Tests read clips without a player or an output stream: build the decks' tables
+        // here so their reads don't depend on which test ran first.
+        #[cfg(test)]
+        crate::sinc::warm();
         ClipReader { st: Stretch::new() }
     }
     pub fn reset(&mut self) {
@@ -2446,8 +2464,8 @@ impl ClipReader {
     /// Left and right at source frame `pos`. `step`: source frames the position moves per
     /// output frame; `pitch_step`: source frames per output frame the sound is read at.
     #[inline]
-    pub fn frame(&mut self, audio: &Decoded, pos: f64, step: f64, pitch_step: f64, hop: usize) -> (f32, f32) {
-        let src = Src { audio, frames: audio.frames(), stems: None, preview: None, g: std::cell::Cell::new([1.0, 0.0, 0.0, 0.0, 0.0]), stem_ratio: 1.0 };
+    pub fn frame(&mut self, audio: &Decoded, pos: f64, step: f64, pitch_step: f64, hop: usize, out_rate: u32) -> (f32, f32) {
+        let src = Src { audio, frames: audio.frames(), stems: None, preview: None, g: std::cell::Cell::new([1.0, 0.0, 0.0, 0.0, 0.0]), stem_ratio: 1.0, out_rate };
         if (step - pitch_step).abs() > 1e-9 {
             // A grain reads on at the pitch's rate while the position moves at `step`, so its
             // sound falls behind (or runs ahead) by up to hop x (step - pitch) frames before
@@ -2466,7 +2484,7 @@ impl ClipReader {
             out
         } else {
             self.st.active = false;
-            src.at(pos)
+            src.at(pos, step)
         }
     }
 }
@@ -2644,11 +2662,11 @@ impl Stretch {
         }
         let n = self.n as f64;
         self.n += 1;
-        let (i, dry_in) = src.read::<SPLIT>(self.cur + n * self.ps, bypass);
+        let (i, dry_in) = src.read::<SPLIT>(self.cur + n * self.ps, self.ps, bypass);
         if self.same {
             return (i, dry_in);
         }
-        let (o, dry_out) = src.read::<SPLIT>(self.prev + (h + n) * self.ps, bypass);
+        let (o, dry_out) = src.read::<SPLIT>(self.prev + (h + n) * self.ps, self.ps, bypass);
         let w = 0.5 - 0.5 * (std::f32::consts::PI * ((n as f32 + 0.5) / h as f32)).cos();
         ((o.0 + (i.0 - o.0) * w, o.1 + (i.1 - o.1) * w),
          std::array::from_fn(|ch| dry_out[ch] + (dry_in[ch] - dry_out[ch]) * w))
@@ -3688,6 +3706,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
     let fade_curve = |i| recovery_gain(i, usize::from(top) + 1);
     // Nothing sounds and nothing moves: the deck rests where it is.
     if deck_at_rest(route.index, s) {
+        // (It keeps a fractional position, so rim and jog moves keep their fractions; at the
+        // file's own rate it glides onto a whole frame once it plays, see "move on".)
         if s.dsp.live_pitch_selected { s.reset_live_pitch(); }
         s.search_count = 0;
         s.dsp.track_level = None;
@@ -3744,7 +3764,7 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
     // A full on/off change takes 3.3 ms (rekordbox's `udsp::GainController`: 145.53 frames
     // at 44.1 kHz), at a constant slope, so smaller moves are proportionally quicker.
     let stem_k = 1.0 / (STEM_RAMP_SECS * rate as f32);
-    let src = Src { audio: &audio, frames, stems: stems.as_deref(), preview, g: std::cell::Cell::new(s.dsp.stem_g), stem_ratio };
+    let src = Src { audio: &audio, frames, stems: stems.as_deref(), preview, g: std::cell::Cell::new(s.dsp.stem_g), stem_ratio, out_rate: rate };
     let metro = if DIRECT || searching { None } else { s.metronome.clone() };
     // Search grains: 60 ms, or the length the deck asks for (rekordbox's scan: 133 ms).
     let grain = if s.dk.scan_grain > 0.0 { ((s.dk.scan_grain * rate as f64) as usize).max(1) } else { search_grain(rate) };
@@ -3892,6 +3912,10 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
         if smooth && s.dsp.att > 0 {
             s.dsp.pending = true;
         } else {
+            // (A move with no fade lands on a whole frame at the file's own rate too.)
+            if step == 1.0 {
+                s.pos = s.pos.round();
+            }
             s.dsp.snd = s.pos;
             s.dsp.pending = false;
         }
@@ -3967,8 +3991,12 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
             d.att -= 1;
         }
         if d.att == 0 && d.pending {
-            // Faded out: now the deck moves.
+            // Faded out: now the deck moves. At the file's own rate it lands on a whole frame,
+            // so unit-speed playback reads samples directly (`sinc::read`'s exact path).
             d.pending = false;
+            if step == 1.0 {
+                s.pos = s.pos.round();
+            }
             d.snd = s.pos;
             d.st.active = false;
         }
@@ -4089,7 +4117,7 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 // Holding a nonzero PCM sample would produce a DC offset.
                 ((0.0, 0.0), [0.0; 2])
             } else {
-                src.read::<SPLIT>(p, bypass)
+                src.read::<SPLIT>(p, step * d.vel, bypass)
             }
         } else {
             d.st.read::<SPLIT>(&src, p, pitch * step * dir, hop, bypass)
@@ -4257,6 +4285,16 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
         }
         // ---- move on
         let mut advance = step * d.vel;
+        if step == 1.0 && d.vel.abs() == 1.0 && d.ramp == 0 && jog == Jog::None && !searching && !counted {
+            // At the file's own rate and speed, glide onto a whole frame (at most 0.2 % fast
+            // or slow, at most 250 frames) after a paused move, a start ramp, a bend or a loop
+            // wrap left the position between frames: from then on the deck reads samples directly
+            // (`sinc::read`'s exact path) instead of through the kernel.
+            let off = d.snd - d.snd.round();
+            if off != 0.0 {
+                advance -= off.clamp(-UNIT_GLIDE, UNIT_GLIDE);
+            }
+        }
         if counted {
             // The final output frame may cover a fraction of a source frame.
             let left = s.dk.jog_left.as_mut().unwrap();
@@ -4382,6 +4420,10 @@ mod interp_tests {
         assert!(e_cub < e_lin * 0.6, "cubic {e_cub} vs linear {e_lin}");
     }
 }
+
+#[cfg(test)]
+#[path = "audio/resample_tests.rs"]
+mod resample_tests;
 
 #[cfg(test)]
 #[path = "audio/fx_latency_bench.rs"]
@@ -5165,13 +5207,14 @@ mod stem_mix_tests {
             preview: Some((&preview, preview.ready_frames())),
             g: std::cell::Cell::new([0.0, 1.0, 0.0, 0.0, 0.0]),
             stem_ratio: 1.0,
+            out_rate: 44_100,
         };
         for frame in [1000, 8191, 8192, 12000] {
-            assert_eq!(src.at(frame as f64), (parts[0][frame], parts[0][frame]));
+            assert_eq!(src.at(frame as f64, 1.0), (parts[0][frame], parts[0][frame]));
         }
         // Forward seek past the completed prefix and a cubic read straddling its end.
         for frame in [16383, 20000] {
-            assert_eq!(src.at(frame as f64), (original[frame], original[frame]));
+            assert_eq!(src.at(frame as f64, 1.0), (original[frame], original[frame]));
         }
         player.stem_preview = None;
         assert!(!player.has_playable_stems());
@@ -5835,7 +5878,7 @@ mod beat_pos_tests {
         let mut r = super::ClipReader::new();
         let (mut pos, mut last, mut crossings) = (1000.0f64, 0.0f32, 0);
         for _ in 0..sr {
-            let (l, _) = r.frame(&audio, pos, 0.8, 1.0, 882);
+            let (l, _) = r.frame(&audio, pos, 0.8, 1.0, 882, 44_100);
             if (l >= 0.0) != (last >= 0.0) {
                 crossings += 1;
             }

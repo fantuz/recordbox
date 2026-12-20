@@ -42,6 +42,72 @@ In a Linux dev build, a replay of four 1,440-pixel deck waveforms measured the C
 A two-deck callback replay also compared an FX rack switched off after use with an unopened rack. At 48 kHz the processed audio was bit-identical and the bypassed rack skipped the FX processor across all 728 warm-up and timed callbacks at 128 and 512 frames. Physical MIDI and audio-interface latency depend on the controller, driver and buffer size.
 
 
+## Deck resampling and recordings
+
+The decks read decoded audio at fractional positions whenever the file's rate differs from
+the device's or the tempo, key or a bend moves it. `sinc::read` interpolates with a
+Kaiser-windowed sinc (32 zero crossings each side, about 100 dB of stopband) whose cutoff
+follows the read rate: the file's Nyquist frequency when the deck reads at most one source
+frame per output frame, the output's when it reads faster, down to an eighth of the file's
+(a 192 kHz file on 44.1 kHz up to +60 %) ([#123](https://github.com/fantuz/recordbox/issues/123)).
+The kernel's transition band is the top tenth below the lower Nyquist frequency, so images
+and aliases are at least 90 dB down unless they land there (above 19.8 kHz for a 44.1 kHz
+file, above 21.6 kHz on a 48 kHz output). The time stretcher and the sampler and Groove
+Circuit clips read through it too; stem parts keep 4-point cubic reads.
+
+- The tables hold 32 cutoffs per octave (about 12 MB, built in 50–80 ms). The player builds
+  them when it starts and before each output stream, and every decode (deck loads, sampler
+  pads, analysis) builds them first on its own worker thread; the audio thread never does.
+  A read takes the nearest step and blends two steps' weights across the middle of each, so
+  sweeping the tempo or bending never switches the filter abruptly.
+- When the output is at least twice the file's rate and the file plays at about its own speed
+  (its frames arrive at 42 kHz or more in output time), every image is ultrasonic and a 34-tap
+  kernel is used instead of 64 (images of everything up to 16 kHz in a 44.1 kHz file stay
+  75 dB down). Its weights blend into the full kernel's between read rates of 0.47 and 0.5
+  and as the frames slow from 42 to 40 kHz, so neither switches abruptly either.
+- A deck at the file's own rate and speed reads samples directly, with no kernel. A move
+  while playing lands on a whole frame. A paused deck keeps the position it is moved to (rim
+  and jog moves keep their fractions); once it plays, and after a start ramp, a bend or a loop
+  wrap, it glides onto a whole frame, at most 0.2 % fast or slow (3.5 cents) for at most 250
+  frames. A whole frame at exactly half rate (44.1 kHz on 88.2 kHz) is read directly too. A
+  constant reads back exactly anywhere.
+- The kernel adds no latency: the track is in memory, so it is centred on the position.
+
+| Measured (#123, the sound report's measures) | 4-point cubic | Band-limited |
+|---|---|---|
+| 44.1 kHz file on 48 kHz: 16 kHz gain / its image | -2.07 dB / -13.8 dB | 0.00 dB / -110 dB |
+| 96 kHz file on 48 kHz: 30 kHz folded to 18 kHz | -0.0 dB | -113 dB |
+| 192 kHz file on 44.1 kHz at +16 %: 22 kHz folded to 18.6 kHz | 0 dB | -103 dB |
+| 20 kHz from a 96 kHz file on 44.1 kHz | | -0.003 dB |
+| 997 Hz THD+N, 44.1 kHz file on 48 kHz | -89.6 dB | below -100 dB |
+
+Cost per stereo read on a shared 2-core VM (release; figures move by up to half with the
+machine's load): cubic 10–15 ns; band-limited 88–142 ns at up to one source frame per output
+frame, 94–118 ns at 1.06, 150–200 ns at 2.1, 314–430 ns at 5 (192 kHz files on 44.1 kHz),
+62–86 ns with the short kernel. A read that blends two kernels costs about 1.3 times a full
+one near unit rate (114–136 ns between the short and full kernels, 130–134 ns between two
+cutoff steps at 1.06) and 1.45 times at 2.3 (239–253 ns), because across the narrower kernel
+it interpolates both. A deck playing at the file's own rate and speed costs what the cubic
+did.
+
+| Worst case: four key-locked decks (two reads a frame while grains cross-fade) and four sampler pads | Cubic | Band-limited |
+|---|---|---|
+| 48 kHz, 44.1 kHz files | 0.6–0.8 % of a core | 5.2–5.7 % |
+| 48 kHz, 48 kHz files, key up about 0.9 semitone (blending two cutoff steps) | 0.8 % | 6.7 % |
+| 44.1 kHz, 96 kHz files on the decks | 0.6–0.8 % | 7.5–10.7 % |
+| 44.1 kHz, 96 kHz files, key up (blending two cutoff steps at 2.3) | 0.7 % | 10.7 % |
+| 96 kHz, 44.1 kHz files | 1.2–1.7 % | 7.4–7.6 % |
+| 96 kHz, 44.1 kHz files at +2.4 to +8.9 % or the key up 0.4 to 1.5 semitones (short and full kernels blending) | 1.6 % | 11.2 % |
+| 192 kHz, 44.1 kHz files | 2.4–3.3 % | 14.7–16 % |
+
+Recordings are converted to 16 bits by rounding to nearest with TPDF dither of ±1 LSB
+(`recorder::Pcm16`): no offset (JUCE's conversion, which rekordbox uses, sat half an LSB
+low), a noise floor of -96.3 dBFS, and tones below one LSB kept (a -100 dBFS tone came out
+5.8 dB louder as a square wave). Samples already on the 16-bit grid, such as digital silence,
+are written unchanged. The recorder's resampler passes 20 kHz flat and stops at the file's
+Nyquist frequency, so from a 48 kHz device a 23 kHz tone no longer folds to 21.1 kHz
+(-32.5 dB before, below -110 dB now).
+
 ## Auditioning Rekordbox MP3 timing
 
 A cue stores a time into a track. MP3 encoders can put a short lead-in before
