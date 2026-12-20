@@ -32,7 +32,9 @@ the current unscaled preset path. The live measurement uses the default
 
 Peak and RMS use linear sample units. Delta measures output minus dry,
 including intentional cuts and phase cancellation. The test checks the
-settled depth at each position and limits the blend change to 0.0064 per
+settled depth at each position. At half depth the RMS difference from dry
+may reach at most 25.1% of the unscaled difference for each effect on this
+tone. The test also limits the blend change to 0.0064 per
 sample during rapid 7-bit turns. The feedback field is the rack's common
 loop target. Some cores have their own feedback. A quarter blend at centre
 does not establish a quarter of the perceived loudness or prove that every

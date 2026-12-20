@@ -123,6 +123,7 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
     for info in &INFO {
         for level in [0.25f32, 0.5, 1.0] {
             let mut pair = Vec::new();
+            let mut reference_delta = 0.0;
             for live in [false, true] {
                 let mut rack = rack_for(info.kind, level);
                 if !live {
@@ -134,9 +135,19 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
                 assert_eq!(out.len(), dry.len());
                 assert!(out.iter().all(|v| v.is_finite()), "{} at {level}", info.name);
                 let delta: Vec<_> = out.iter().zip(&dry).map(|(x, d)| x - d).collect();
+                let delta_rms = rms(&delta);
+                if !live {
+                    reference_delta = delta_rms;
+                } else if level == 0.5 {
+                    // Independent sound check on this fixture, including the
+                    // core's response. Leave headroom for floating-point drift.
+                    assert!(reference_delta > 1e-6, "{} needs a stronger reference", info.name);
+                    assert!(delta_rms <= 0.251 * reference_delta,
+                            "{} half-depth RMS {delta_rms} vs {reference_delta}", info.name);
+                }
                 let mut metrics = serde_json::json!({
                     "peak": peak(&out), "rms": rms(&out),
-                    "delta_peak": peak(&delta), "delta_rms": rms(&delta),
+                    "delta_peak": peak(&delta), "delta_rms": delta_rms,
                 });
                 if live {
                     let index = if rack.units[0].params.single { 3 } else { 0 };
