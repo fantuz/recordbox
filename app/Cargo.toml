@@ -38,7 +38,7 @@ eframe = "0.31.1"
 winit = "0.30"
 # AppKit remains enabled; this macOS app does not attach a GTK3 menu backend.
 muda = { version = "0.21", default-features = false }
-rusqlite = { version = "0.42", features = ["bundled-sqlcipher", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "backup"] }
 symphonia = { version = "0.5.5", features = ["all"] }
 lofty = "0.22"
 # `custom` lets WASAPI exclusive output (#61) reuse the regular stream path as a CPAL device.
