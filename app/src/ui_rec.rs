@@ -63,6 +63,8 @@ pub struct RecPrefs {
     pub silence_db: f32,
     /// Recording starts when audio is detected [RecordTrigger 2] or at the REC press [1].
     pub start_on_audio: bool,
+    /// Capture the limited software master, including the volume and mute.
+    pub post_master: bool,
     /// Recording also ends after 20 seconds of silence [RecStopTrigger 2].
     pub stop_on_silence: bool,
     /// Automatically separate files when silence continues [RecAutoTrackSplit_PerformanceMode,
@@ -94,6 +96,7 @@ impl Default for RecPrefs {
             dirs: vec![],
             silence_db: -38.0,
             start_on_audio: true,
+            post_master: false,
             stop_on_silence: true,
             auto_split: false,
             auto_split_export: true,
@@ -359,6 +362,7 @@ impl App {
         let settings = rec::RecSettings { silence_db: p.silence_db as f64, silence_ms: p.silence_secs.clamp(1, 10) as f64 * 1000.0, auto_split: self.rec_auto_split(), auto_stop: p.stop_on_silence };
         let e = rec::engine();
         e.set_gain(rec::knob_gain(self.rec_level(), self.rec_base_db()));
+        e.set_post_master(p.post_master);
         e.set_preroll(p.start_on_audio);
         match rec::Session::start_on(e, wav, settings) {
             Ok(s) => {
@@ -452,6 +456,7 @@ impl App {
                     let _ = std::fs::create_dir_all(&dir);
                 }
                 if dir.is_dir() {
+                    rec::engine().set_post_master(self.prefs.rec.post_master);
                     self.rec.armed = true;
                     self.rec.blink = true;
                     // (The trigger looks at what comes from now on.)
@@ -514,6 +519,9 @@ impl App {
             }
         }
         e.set_gain(rec::knob_gain(self.rec_level(), self.rec_base_db()));
+        if self.rec.session.is_none() && !self.rec.armed {
+            e.set_post_master(self.prefs.rec.post_master);
+        }
         e.set_preroll(self.prefs.rec.start_on_audio);
         // The writer ended the recording itself: silence, a full disk or a write error.
         if self.rec.session.as_ref().map(|s| s.finished()).unwrap_or(false) {
@@ -1552,6 +1560,16 @@ pub fn prefs_page(app: &mut App, ui: &mut Ui) {
         ui.add_space(2.5);
         separator(ui);
         ui.add_space(0.5);
+        sub_t(ui, "Recording source", 0.07);
+        ui.add_enabled_ui(app.rec.session.is_none() && !app.rec.armed, |ui| {
+            changed |= toggle(ui, &mut app.prefs.rec.post_master, "Record after master volume, mute and limiter.");
+        });
+        ui.label(if app.prefs.rec.post_master {
+            "Master output selected. REC level still applies."
+        } else {
+            "REC OUT ignores master volume and mute."
+        });
+        separator(ui);
         // ---- start and end
         sub_t(ui, "Recording starts when:", 0.07);
         ui.add_space(-0.5);
@@ -1964,6 +1982,7 @@ mod tests {
     #[test]
     fn settings_have_rekordboxs_defaults_and_survive_a_round_trip() {
         let p = RecPrefs::default();
+        assert!(!p.post_master);
         assert_eq!((p.silence_db, p.start_on_audio, p.stop_on_silence, p.auto_split, p.auto_split_export, p.silence_secs), (-38.0, true, true, false, true, 3));
         assert_eq!((p.normalize, p.auto_import, p.tag_window), (false, false, true));
         let mut q = p.clone();

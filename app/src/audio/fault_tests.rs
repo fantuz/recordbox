@@ -789,3 +789,65 @@ fn a_new_link_after_a_cancelled_fault_never_inherits_the_old_silent_mask() {
         );
     }
 }
+
+#[test]
+fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
+    // The recorder and headphone mixer are process-wide.
+    const CHILD: &str = "RECORDBOX_SQUARE_OUTPUT_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["square_decks_limit_both_outputs_and_record_the_selected_master_stage", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "output fixture failed\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let mut audio = sine(100.0, 1.0);
+    for v in &mut Arc::get_mut(&mut audio).unwrap().samples {
+        *v = v.signum();
+    }
+    HP_MASTER_GAIN.store(0.0f32.to_bits(), SeqCst);
+    for strip in [0, 1] {
+        let decks = vec![deck(0, audio.clone(), 1.0), deck(1, audio.clone(), 1.0)];
+        let mut streams = StreamDecks::new();
+        let mut gain = MasterGain::default();
+        let (mut out, mut cue) = ([0.0f32; FRAMES * 2], [0.0f32; FRAMES * 2]);
+        for (post, volume) in [(false, 1.0), (false, 0.0), (true, 0.25), (true, 0.0), (true, 1.0)] {
+            crate::recorder::arm_test_source(post);
+            take_master_peak();
+            for deck in &decks {
+                let mut deck = deck.lock();
+                deck.strip = strip;
+                deck.volume = volume;
+                deck.muted = volume == 0.0;
+            }
+            let mut saved = [0.0f32; FRAMES * 2];
+            for _ in 0..12 {
+                render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut streams, None, &mut gain, None);
+                assert_eq!(crate::recorder::engine().ring.pop(&mut saved), saved.len());
+                for bus in [&out, &cue] {
+                    let mut float = [0.0f32; FRAMES * 2];
+                    let mut signed = [0i16; FRAMES * 2];
+                    convert_output(&mut float, bus);
+                    convert_output(&mut signed, bus);
+                    for ((&v, &f), &s) in bus.iter().zip(&float).zip(&signed) {
+                        assert!(v.is_finite() && v.abs() <= 1.000_001 && f.abs() <= 1.0);
+                        assert!((f - f32::from(s) / 32768.0).abs() < 0.000_05);
+                    }
+                }
+            }
+            let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+            assert!(peak(&cue) > 0.5);
+            if volume == 1.0 {
+                assert!(take_master_peak()[0] > 1.8);
+            }
+            if post {
+                assert!(saved.iter().zip(&out).all(|(s, o)| (s - o).abs() < 1e-5));
+                if volume == 0.25 { assert!(peak(&saved) > 0.1 && peak(&saved) < 0.7); }
+            } else if volume == 0.0 {
+                assert_eq!(peak(&out), 0.0);
+                assert!(peak(&saved) > 0.5, "REC OUT must remain independent of master mute");
+            }
+        }
+    }
+}

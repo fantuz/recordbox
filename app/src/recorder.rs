@@ -3,8 +3,8 @@
 //! plus what was traced for this file: the cue sheet text, the silence judge, the normaliser,
 //! the tag window's file naming and JUCE's WAV header).
 //!
-//! The audio callback hands the mix (after the master's effects, before master volume and the
-//! limiter: rekordbox's REC OUT) to `Engine::tap`. The tap applies the recording level, keeps
+//! The default REC OUT tap precedes master volume. The optional master tap
+//! follows volume, mute and limiting. Each applies the recording level, keeps
 //! the level meters, and writes into a single-producer single-consumer ring without locking,
 //! allocating or touching a file. A writer thread takes the samples out of the ring, converts
 //! them to 44.1 kHz 16-bit and writes the WAV file.
@@ -99,6 +99,7 @@ struct AudioSide {
     pre_pos: usize,
     pre_len: usize,
     was_recording: bool,
+    source_epoch: usize,
     gain: f32,
     rate: u32,
     /// Turns overs down before the file's 16-bit conversion would clip them (#120).
@@ -119,6 +120,8 @@ pub struct Engine {
     /// The tap is inside its block (the writer waits for it before its last read).
     busy: AtomicBool,
     gain_bits: AtomicU32,
+    // Low bit selects post-master. Changing back also invalidates stale pre-roll.
+    source_epoch: AtomicUsize,
     /// Frames given to the ring since the recording started, at the device's rate.
     frames: AtomicU64,
     /// Frames that found the ring full.
@@ -138,6 +141,22 @@ pub fn engine() -> &'static Engine {
     ENGINE.get_or_init(Engine::new)
 }
 
+#[cfg(test)]
+pub(crate) fn arm_level_test() {
+    arm_test_source(false);
+}
+
+#[cfg(test)]
+pub(crate) fn arm_test_source(post: bool) {
+    let e = engine();
+    e.recording.store(false, SeqCst);
+    e.set_post_master(post);
+    e.set_preroll(false);
+    e.set_gain(1.0);
+    e.ring.clear();
+    e.recording.store(true, SeqCst);
+}
+
 /// The master volume and mute, taken off the decks for the length of one audio callback so
 /// that the mix reaches the REC tap before them, as in rekordbox's master section
 /// (`sum -> master FX -> [REC OUT] -> MasterVolume -> Limitter`).
@@ -145,9 +164,14 @@ pub fn engine() -> &'static Engine {
 pub struct MasterLift {
     saved: [(f32, bool); 4],
     pub gain: f32,
+    source_epoch: usize,
 }
 
 impl MasterLift {
+    pub fn post_master(&self) -> bool {
+        self.source_epoch & 1 != 0
+    }
+
     /// Restore one deck's controls immediately before the callback releases its lock.
     pub(crate) fn restore_deck(&self, index: usize, state: &mut crate::audio::PlayState) {
         (state.volume, state.muted) = self.saved[index];
@@ -155,7 +179,8 @@ impl MasterLift {
 }
 
 pub fn lift_master(decks: &mut [Option<parking_lot::MutexGuard<'_, crate::audio::PlayState>>; 4]) -> MasterLift {
-    let mut lift = MasterLift { saved: [(1.0, false); 4], gain: f32::NAN };
+    let mut lift = MasterLift { saved: [(1.0, false); 4], gain: f32::NAN,
+        source_epoch: ENGINE.get().map_or(0, |e| e.source_epoch.load(SeqCst)) };
     for (i, g) in decks.iter_mut().enumerate() {
         if let Some(s) = g.as_deref_mut() {
             lift.saved[i] = (s.volume, s.muted);
@@ -175,7 +200,7 @@ pub fn lift_master(decks: &mut [Option<parking_lot::MutexGuard<'_, crate::audio:
 /// The audio callback's REC tap, then the master volume.
 pub fn tap(out: &mut [f32], channels: usize, rate: u32, lift: MasterLift) {
     if let Some(e) = ENGINE.get() {
-        e.tap(out, channels, rate);
+        e.tap_at(out, channels, rate, lift.source_epoch);
     }
     if lift.gain != 1.0 {
         for v in out.iter_mut() {
@@ -198,18 +223,32 @@ impl Engine {
             preroll: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            source_epoch: AtomicUsize::new(0),
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             rate: AtomicU32::new(REC_RATE),
             peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             // One second at up to 192 kHz.
-            audio: UnsafeCell::new(AudioSide { pre, pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
+            audio: UnsafeCell::new(AudioSide { pre, pre_pos: 0, pre_len: 0, was_recording: false, source_epoch: 0, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
         }
     }
 
-    /// Called from the audio callback with the mix before master volume. No locks, no
-    /// allocation, no file access.
+    /// Only the UI changes routing, before standby or a recording starts.
+    pub fn set_post_master(&self, post: bool) {
+        if self.is_recording() || (self.source_epoch.load(SeqCst) & 1 != 0) == post {
+            return;
+        }
+        self.source_epoch.fetch_add(1, SeqCst);
+        for meter in &self.peaks {
+            for channel in meter { channel.store(0, Relaxed); }
+        }
+    }
+
     pub fn tap(&self, mix: &[f32], channels: usize, rate: u32) {
+        self.tap_at(mix, channels, rate, self.source_epoch.load(SeqCst));
+    }
+
+    fn tap_at(&self, mix: &[f32], channels: usize, rate: u32, source_epoch: usize) {
         let ch = channels.max(1);
         let frames = mix.len() / ch;
         if frames == 0 {
@@ -224,12 +263,20 @@ impl Engine {
             return;
         }
         let recording = self.recording.load(SeqCst);
+        // The UI may have switched sources and armed after lift_master.
+        // Do not submit an in-flight block from the old signal path.
+        if self.source_epoch.load(SeqCst) != source_epoch {
+            self.busy.store(false, SeqCst);
+            return;
+        }
         let preroll = self.preroll.load(Relaxed);
         self.rate.store(rate, Relaxed);
         let a = unsafe { &mut *self.audio.get() };
         let target = f32::from_bits(self.gain_bits.load(Relaxed));
         let step = (target - a.gain) / frames as f32;
-        if a.rate != rate {
+        if a.rate != rate || a.source_epoch != source_epoch {
+            a.source_epoch = source_epoch;
+            a.was_recording = false;
             (a.rate, a.pre_len, a.pre_pos) = (rate, 0, 0);
             a.limiter = crate::mixer::Limiter::new();
         }
@@ -267,7 +314,7 @@ impl Engine {
                 chunk[k * 2] = l;
                 chunk[k * 2 + 1] = r;
             }
-            // The tap is before the master limiter, and `to_i16` clamps: limit the recorder's
+            // Either tap can overload after applying REC gain. Limit the recorder's
             // own copy so an over is turned down instead of clipped in the file (#120). Below
             // full scale this leaves every sample exactly as it was. The meter above still
             // shows the over, so the DJ can lower the recording level.
@@ -2001,6 +2048,27 @@ mod tests {
         e.tap(&[0.1, 0.2, 0.9, 0.9], 4, 44100);
         assert_eq!(e.ring.pop(&mut out), 2);
         assert_eq!(&out[..2], &[0.1, 0.2]);
+    }
+
+    #[test]
+    fn recorder_source_change_discards_old_preroll_and_locks_during_a_take() {
+        let e = Engine::new();
+        e.set_preroll(true);
+        e.tap(&[0.8; 16], 2, 48_000);
+        e.set_post_master(true);
+        e.tap(&[0.25; 8], 2, 48_000);
+        e.recording.store(true, SeqCst);
+        e.set_post_master(false);
+        assert_eq!(e.source_epoch.load(SeqCst), 1);
+        e.tap_at(&[0.8; 16], 2, 48_000, 0);
+        e.tap(&[0.125; 8], 2, 48_000);
+        let mut samples = [0.0; 64];
+        assert_eq!(e.ring.pop(&mut samples), 16);
+        assert_eq!(&samples[..8], &[0.25; 8]);
+        assert_eq!(&samples[8..16], &[0.125; 8]);
+        e.recording.store(false, SeqCst);
+        e.set_post_master(false);
+        assert_eq!(e.source_epoch.load(SeqCst), 2);
     }
 
     #[test]

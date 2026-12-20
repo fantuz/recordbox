@@ -344,3 +344,18 @@ first use, do it during preparation, not lazily in `process`.
   I/O or a large drop.
 - **Test DSP offline at more than one rate.** Render at 44.1, 48, 96 and 192 kHz and compare
   with reference output, and add a regression test for each fixed click, dropout or stall.
+
+### Recording source and output ceiling
+
+In Preferences → Recordings, **Record after master volume, mute and limiter**
+takes the limited software master before the device format conversion and
+final soft knee. Leave it off for REC OUT, which remains independent of
+master volume and mute. Recording level, recording overload protection,
+resampling and optional normalization apply to either source. The setting
+locks during standby and recording. Switching inputs clears old pre-roll
+and does not reroute headphones or an external mixer.
+
+The offline output test drives both software strips with two full-scale
+square waves, compares float and integer output, and checks the recording
+against the same master before device conversion. The ceiling applies to
+samples. It does not guarantee intersample peak control.

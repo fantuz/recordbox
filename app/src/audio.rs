@@ -3533,11 +3533,13 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     }
     // The master section (Performance mixer): measure the pre-limiter level so overload is visible.
     use std::sync::atomic::Ordering::Relaxed;
-    // The recorder still gets the unmodified mix. Its old final multiply is
-    // disabled here, because the stream applies the smoothed master gain next.
+    // Sample the REC source once per block. The stream owns the master
+    // gain ramp, so the recorder must never multiply the bus again.
     rec_lift.gain = 1.0;
     tap_before_master(out, channels, rate, master_target, master_gain, |mix| {
-        crate::recorder::tap(mix, channels, rate, rec_lift);
+        if !rec_lift.post_master() {
+            crate::recorder::tap(mix, channels, rate, rec_lift);
+        }
     });
     for (c, m) in MASTER_PEAK.iter().enumerate().take(channels.min(2)) {
         let p = out.iter().skip(c).step_by(channels.max(1)).fold(0.0f32, |a, v| a.max(v.abs()));
@@ -3549,6 +3551,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // untouched; an over is turned down instead of reaching the device knee, which would
     // square it off.
     master_gain.master_limiter.process(out, channels, rate, true);
+    if rec_lift.post_master() {
+        crate::recorder::tap(out, channels, rate, rec_lift);
+    }
     // Headphones: the master mix joins the cued decks, and the sum has its own limiter.
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
     master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
