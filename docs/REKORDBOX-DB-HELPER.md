@@ -209,7 +209,7 @@ rekordbox-db-helper locations [MASTER_DB] [--remap FROM=TO]... [--out FILE.csv]
 
 `MASTER_DB` defaults to `%APPDATA%\Pioneer\rekordbox\master.db` on Windows and `~/Library/Pioneer/rekordbox/master.db` on macOS.
 
-**Read-only commands:** `status`, `check` and `locations` work on a private snapshot in the temp folder, so they never lock or touch the library. `bench`, `plans` and `pagemap` open the files you give them immutable; pass copies, not the live library while rekordbox runs.
+**Read-only commands:** `status`, `check` and `locations` work on a private snapshot in the temp folder, so they never lock or touch the library. Recordbox's own [library health panel](LIBRARY-HEALTH.md) shows the same kind of facts and a location audit, also from a snapshot. `bench`, `plans` and `pagemap` open the files you give them immutable; pass copies, not the live library while rekordbox runs.
 
 - **`status`:**
   - size and track count;

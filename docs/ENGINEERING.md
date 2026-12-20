@@ -127,7 +127,7 @@ The rules below are a review checklist for changes that touch the audio callback
 
 | Thread | Priority | May block? | Exchanges data through |
 |---|---|---|---|
-| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows and the CoreAudio I/O thread on macOS. On Linux the ALSA worker still runs at normal priority until cpal's realtime promotion is enabled ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
+| Audio callback (cpal) | Real-time: MMCSS "Pro Audio" on Windows (also for WASAPI exclusive output) and the CoreAudio I/O thread on macOS. On Linux the ALSA worker asks for `SCHED_FIFO` on its first callback, then RealtimeKit, and otherwise stays at normal priority ([#131](https://github.com/fantuz/recordbox/issues/131)) | **Never** | Commands in through lock-free queues or atomics; state out through atomics and seqlocks |
 | MIDI and HID input/output | Above normal, below audio | Never on anything the UI or a worker holds | Engine commands; published snapshots |
 | Interface (egui) | Normal | Never on file, network or database I/O; locks shared with audio only with a time limit | Commands to the engine and workers; reads published state |
 | Workers (decode, analysis, STEMS, artwork, database writes, backups) | Below normal while playing | Yes | Channels whose results the interface polls within a time budget |
@@ -220,6 +220,11 @@ rules.
   Beat FX and fails if a click grows, a tail is cut, the wet level moves or the output
   starts to depend on the buffer size. A separate test fails if the output callback stops
   flushing denormals. See [FX-QUALITY-BASELINE.md](FX-QUALITY-BASELINE.md).
+- **FX and playback sound report.** A Linux CI step renders every Beat FX from an impulse,
+  a sweep, noise and a click track, measures clicks at switch-on, switch-off, bypass and
+  parameter changes, overs, decay and tail times, high rates and CPU per buffer, plus deck
+  resampling, key lock and the recorder's conversion, and fails on new clicks or overs. See
+  [FX-SOUND-REPORT.md](FX-SOUND-REPORT.md).
 
 When adding a path to the callback, add it to these tests. If something must allocate on
 first use, do it during preparation, not lazily in `process`.

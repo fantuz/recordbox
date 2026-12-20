@@ -504,6 +504,8 @@ struct StreamOptions {
     master: u16,
     phones: Option<u16>,
     external: Option<(String, [u16; 2])>,
+    /// Preferences > Audio > Exclusive mode (Windows WASAPI outputs only, #61).
+    exclusive: bool,
 }
 
 static STREAM_OPTS: std::sync::LazyLock<parking_lot::Mutex<StreamOptions>> = std::sync::LazyLock::new(Default::default);
@@ -516,8 +518,50 @@ pub fn set_stream_opts(p: &Prefs) {
             let id = if p.audio_device.is_some() { p.rb.mixer_device_id.clone() } else { String::new() };
             (id, p.rb.mixer_pairs)
         }),
+        exclusive: p.audio_exclusive,
     };
     CLICK_SOUND.store(p.metronome_sound.min(2), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The output settings Preferences > Audio applies together (#61).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AudioSettings {
+    pub(crate) rate: u32,
+    pub(crate) buffer: u32,
+    pub(crate) channel: u16,
+    pub(crate) phones: Option<u16>,
+    pub(crate) exclusive: bool,
+}
+
+impl AudioSettings {
+    pub(crate) fn of(p: &Prefs) -> Self {
+        Self { rate: p.audio_rate, buffer: p.audio_buffer, channel: p.audio_channel, phones: p.hp_channel, exclusive: p.audio_exclusive }
+    }
+
+    pub(crate) fn apply_to(self, p: &mut Prefs) {
+        (p.audio_rate, p.audio_buffer, p.audio_channel, p.hp_channel, p.audio_exclusive) =
+            (self.rate, self.buffer, self.channel, self.phones, self.exclusive);
+    }
+}
+
+/// The settings of the last output that opened, whichever way it was opened (startup,
+/// recovery, Preferences). Preferences goes back to them when the device refuses new ones.
+static WORKING_AUDIO: parking_lot::Mutex<Option<AudioSettings>> = parking_lot::Mutex::new(None);
+
+/// Called after an output opened with the current stream options.
+pub(crate) fn stream_opts_worked() {
+    let o = STREAM_OPTS.lock().clone();
+    *WORKING_AUDIO.lock() = Some(AudioSettings { rate: o.rate, buffer: o.buffer, channel: o.master, phones: o.phones, exclusive: o.exclusive });
+}
+
+pub(crate) fn working_audio_settings() -> Option<AudioSettings> {
+    *WORKING_AUDIO.lock()
+}
+
+/// Whether the next output opens in WASAPI exclusive mode where the output allows it (#61).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn exclusive_requested() -> bool {
+    STREAM_OPTS.lock().exclusive
 }
 
 /// Preferences > Audio > Metronome: which of the three click sounds the metronome plays
@@ -621,7 +665,7 @@ pub fn stems_entering_solo(on: [bool; 4], three: bool) -> [bool; 4] {
 pub(crate) fn stream_config(dev: &cpal::Device) -> anyhow::Result<(cpal::SupportedStreamConfig, cpal::StreamConfig, crate::audio::mixer_route::OutputRoute)> {
     use cpal::traits::DeviceTrait;
     use crate::audio::mixer_route::OutputRoute;
-    let StreamOptions { rate, buffer, master, phones, external } = STREAM_OPTS.lock().clone();
+    let StreamOptions { rate, buffer, master, phones, external, .. } = STREAM_OPTS.lock().clone();
     let mut cfg = dev.default_output_config().map_err(crate::audio::output_failure)?;
     let route = if let Some((saved, pairs)) = external {
         let id = dev.id().map_err(crate::audio::output_failure)?.to_string();

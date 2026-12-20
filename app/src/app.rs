@@ -480,6 +480,9 @@ pub struct Prefs {
     pub audio_buffer: u32,
     pub audio_rate: u32,
     pub audio_channel: u16,
+    /// Audio: open a WASAPI output in exclusive mode, bypassing the Windows audio engine's
+    /// mixing and buffering, with shared mode as the fallback (#61). Windows only; off by default.
+    pub audio_exclusive: bool,
     /// First channel of the headphones output pair on the same device (None: no headphones
     /// output).
     pub hp_channel: Option<u16>,
@@ -1230,6 +1233,7 @@ impl Default for Prefs {
             audio_buffer: 0,
             audio_rate: 0,
             audio_channel: 0,
+            audio_exclusive: false,
             hp_channel: None,
             device_bg_color: 0,
             delete_history_after_import: false,

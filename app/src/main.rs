@@ -66,6 +66,8 @@ mod win_pointer;
 mod fx7b_tests;
 #[cfg(test)]
 mod fx9_tests;
+#[cfg(test)]
+mod sound_measure;
 mod mfx;
 mod mfx_att;
 mod icons;
