@@ -78,14 +78,17 @@ fn capture_at(
             output: vec![0.0; count * 2],
             cue: vec![0.0; count * 2],
         };
-        for (out, cue) in t
+        // Drain like a writer. Three seconds of 96 kHz stereo exceeds
+        // the handoff ring even though each callback fits comfortably.
+        for ((out, cue), rec) in t
             .output
             .chunks_mut(2 * frames)
             .zip(t.cue.chunks_mut(2 * frames))
+            .zip(t.rec.chunks_mut(2 * frames))
         {
             render_cue(&states, out, cue, 2, sr, &mut stream, None, &mut gain, None);
+            assert_eq!(recorder::engine().ring.pop(rec), rec.len());
         }
-        assert_eq!(recorder::engine().ring.pop(&mut t.rec), count * 2);
         assert_eq!(recorder::engine().ring.len(), 0);
         t
     };

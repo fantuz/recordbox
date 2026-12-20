@@ -20,6 +20,10 @@ Use the first windows to inspect engagement and the later windows for
 steady-state behavior. Trans and Filter can deliberately attenuate; a level
 difference is not by itself evidence of a defect. See [#148](https://github.com/fantuz/recordbox/issues/148).
 
+The [Windows recorded music comparison](FX-MUSIC.md) repeats the test
+against the tagged 0.11.2 mixer on two credited recordings and checks the
+aligned WAVs from each build.
+
 ## Reproduce the live level matrix
 
 The device-free `beat_fx_live_level_matrix` test renders the first bar of the
