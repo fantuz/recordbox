@@ -1,6 +1,55 @@
 use super::{hot_cue_persistence_tests::isolated, App, NodeKind, Track};
 
 #[test]
+fn removed_tracks_reuse_the_snapshot_until_a_library_change() -> anyhow::Result<()> {
+    isolated(
+        concat!(
+            module_path!(),
+            "::removed_tracks_reuse_the_snapshot_until_a_library_change"
+        ),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            let first = app.db.insert_track(&Track {
+                path: dir.join("one.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            let second = app.db.insert_track(&Track {
+                path: dir.join("two.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            assert!(app.reload_all());
+            app.remove_from_collection(&[first]);
+            app.dialogs.trash = Some(Default::default());
+            let initial = app.removed_tracks_snapshot().unwrap();
+            assert_eq!(initial.len(), 1);
+            app.dialogs.trash.as_mut().unwrap().insert(initial[0].0);
+            app.dialogs.forget_armed = true;
+            // A later read would fail. Repainting must use the same rows.
+            app.db.conn.execute_batch("CREATE TEMP TABLE trash(unrelated INTEGER)")?;
+            assert!(app.db.trash_list().is_err());
+            for _ in 0..120 {
+                let rows = app.removed_tracks_snapshot().unwrap();
+                assert!(std::sync::Arc::ptr_eq(&initial, &rows));
+            }
+            app.db.conn.execute_batch("DROP TABLE temp.trash")?;
+            app.remove_from_collection(&[second]);
+            assert!(!app.dialogs.forget_armed);
+            assert!(app.dialogs.trash.as_ref().unwrap().is_empty());
+            assert_eq!(app.removed_tracks_snapshot().unwrap().len(), 2);
+            app.restore_removed(&[initial[0].0]);
+            let after = app.removed_tracks_snapshot().unwrap();
+            assert_eq!(after.len(), 1);
+            assert_ne!(after[0].0, initial[0].0);
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn save_as_playlist_reports_failures_without_leaving_an_empty_node() -> anyhow::Result<()> {
     isolated(
         concat!(

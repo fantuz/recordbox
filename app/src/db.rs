@@ -198,6 +198,9 @@ pub struct Db {
     pub conn: Connection,
 }
 
+/// Removed track ID, title, artist, path and removal time in Unix seconds.
+pub(crate) type TrashRow = (i64, String, String, String, i64);
+
 /// Write failures that call sites used to drop (`let _ = app.db.…`). Each kind is logged every
 /// time and offered to the interface once per session, so a failed save is visible without a
 /// stream of repeated messages (#65).
@@ -261,29 +264,63 @@ impl WalCheckpointer {
         Self::start_every(db, CHECKPOINT_EVERY)
     }
 
+    fn connection(path: &Path) -> rusqlite::Result<Connection> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // Never wait for a writer or reader to release the WAL. A later tick can retry.
+        conn.busy_timeout(std::time::Duration::ZERO)?;
+        conn.execute_batch(&format!("PRAGMA journal_size_limit={WAL_SIZE_LIMIT};"))?;
+        Ok(conn)
+    }
+
+    fn tick(
+        conn: &Connection,
+        wal: &Path,
+        previous_version: &mut Option<i64>,
+        limit: u64,
+    ) -> rusqlite::Result<()> {
+        let (busy, logged, copied): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        let version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        // journal_size_limit normally applies on the next write. If writes
+        // stop after a large import, reclaim the excess on this worker only
+        // after a quiet interval and a full checkpoint. A new reader or
+        // writer racing the truncate gets priority (zero busy timeout).
+        if previous_version.replace(version) == Some(version)
+            && busy == 0
+            && logged > 0
+            && logged == copied
+            && wal.metadata().is_ok_and(|info| info.len() > limit)
+        {
+            // SQLite reports a competing lock in column zero. Either result
+            // ends this attempt, without spinning or escalating the lock.
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
     fn start_every(db: &Db, every: std::time::Duration) -> Option<WalCheckpointer> {
         let path = db.conn.path().filter(|path| !path.is_empty())?.to_owned();
         let mode: String = db.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
         if !mode.eq_ignore_ascii_case("wal") {
             return None;
         }
-        let conn = Connection::open(&path).ok()?;
-        conn.busy_timeout(std::time::Duration::from_millis(100)).ok()?;
-        conn.execute_batch(&format!("PRAGMA journal_size_limit={WAL_SIZE_LIMIT};")).ok()?;
+        let conn = Self::connection(Path::new(&path)).ok()?;
+        let wal = PathBuf::from(format!("{path}-wal"));
         let (stop, wake) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("library-checkpoint".into())
             .spawn(move || {
-                // A passive checkpoint never waits for the library connection's readers or writer.
-                let checkpoint = |conn: &Connection| {
-                    if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);") {
+                let mut version = None;
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wake.recv_timeout(every) {
+                    if let Err(error) = Self::tick(&conn, &wal, &mut version, WAL_SIZE_LIMIT as u64) {
                         eprintln!("library checkpoint failed: {error}");
                     }
-                };
-                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wake.recv_timeout(every) {
-                    checkpoint(&conn);
                 }
-                checkpoint(&conn);
+                if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);") {
+                    eprintln!("final library checkpoint failed: {error}");
+                }
             })
             .ok()?;
         let checkpointer = WalCheckpointer { stop: Some(stop), thread: Some(thread) };
@@ -889,10 +926,34 @@ impl Db {
     }
 
     /// Trashed tracks, newest first: (trash id, title, artist, path, removed at, unix seconds).
-    pub fn trash_list(&self) -> Result<Vec<(i64, String, String, String, i64)>> {
+    pub fn trash_list(&self) -> Result<Vec<TrashRow>> {
         let mut st = self.conn.prepare("SELECT id, title, artist, path, removed_at FROM trash ORDER BY removed_at DESC, id DESC")?;
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
+    }
+
+    /// Forget only the rows the user actually reviewed. A stale selection or
+    /// a failed deletion must roll the entire destructive operation back.
+    pub(crate) fn forget_removed(
+        &self,
+        reviewed: &[TrashRow],
+        selected: &std::collections::HashSet<i64>,
+    ) -> Result<()> {
+        try_ui_write(&self.conn, || {
+            atomic_edit(&self.conn, || {
+                let mut delete = self.conn.prepare_cached(
+                    "DELETE FROM trash WHERE id=?1 AND path=?2 AND removed_at=?3",
+                )?;
+                let mut deleted = 0;
+                for (id, _, _, path, at) in reviewed {
+                    if selected.contains(id) {
+                        deleted += delete.execute(params![id, path, at])?;
+                    }
+                }
+                anyhow::ensure!(deleted == selected.len(), "The removed tracks changed. Review them again.");
+                Ok(())
+            })
+        })
     }
 
     /// Put a trashed track back with everything it had (same id when still free). Returns the
@@ -1755,6 +1816,32 @@ mod schema_tests {
     }
 
     #[test]
+    fn forgetting_tracks_requires_the_reviewed_rows_and_undoes_partial_deletes() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        for path in ["one.wav", "two.wav"] {
+            let id = db.insert_track(&Track { path: path.into(), ..Default::default() })?;
+            db.trash_track(id)?;
+        }
+        let rows = db.trash_list()?;
+        let selected = rows.iter().map(|row| row.0).collect();
+        db.conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER reject_second BEFORE DELETE ON trash
+             WHEN OLD.id={} BEGIN SELECT RAISE(ABORT, 'delete refused'); END;",
+            rows[1].0
+        ))?;
+        assert!(db.forget_removed(&rows, &selected).is_err());
+        assert_eq!(db.trash_list()?, rows);
+        db.conn.execute_batch("DROP TRIGGER reject_second")?;
+        let mut stale = rows.clone();
+        stale[1].3.push_str(".old");
+        assert!(db.forget_removed(&stale, &selected).is_err());
+        assert_eq!(db.trash_list()?, rows);
+        db.forget_removed(&rows, &selected)?;
+        assert!(db.trash_list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn restoring_repeats_writes_each_playlist_once_and_rolls_back_a_late_failure() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("library.db");
@@ -2411,6 +2498,53 @@ mod write_safety_tests {
         assert_eq!(db.setting("checkpoint_probe").as_deref(), Some("1"));
         // An in-memory library has no log to checkpoint.
         assert!(WalCheckpointer::start(&Db::open(Path::new(":memory:"))?).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_idle_wal_shrinks_only_after_the_reader_and_writer_release() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let wal = dir.path().join("library.db-wal");
+        let db = Db::open(&path)?;
+        db.conn.execute_batch(
+            "PRAGMA wal_autocheckpoint=0; CREATE TABLE big(b BLOB);
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )?;
+        let reader = Connection::open(&path)?;
+        reader.execute_batch("BEGIN; SELECT count(*) FROM big;")?;
+        let worker = WalCheckpointer::connection(&path)?;
+        let timeout: i64 = worker.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        assert_eq!(timeout, 0);
+
+        const LIMIT: u64 = 65_536;
+        let mut version = None;
+        let mut tick = || WalCheckpointer::tick(&worker, &wal, &mut version, LIMIT);
+        db.conn.execute("INSERT INTO big VALUES(zeroblob(262144))", [])?;
+        tick()?;
+        tick()?;
+        assert!(wal.metadata()?.len() > LIMIT);
+        let visible: i64 = reader.query_row("SELECT count(*) FROM big", [], |row| row.get(0))?;
+        assert_eq!(visible, 0, "the reader keeps its earlier snapshot");
+        reader.execute_batch("COMMIT")?;
+        db.conn.execute_batch("BEGIN IMMEDIATE")?;
+        tick()?;
+        assert!(wal.metadata()?.len() > LIMIT);
+        db.conn.execute_batch("ROLLBACK")?;
+        tick()?;
+        assert_eq!(wal.metadata()?.len(), 0, "no extra write required");
+
+        db.conn.execute("INSERT INTO big VALUES(zeroblob(262144))", [])?;
+        tick()?;
+        assert!(wal.metadata()?.len() > LIMIT, "wait for a quiet interval");
+        tick()?;
+        assert_eq!(wal.metadata()?.len(), 0);
+        db.conn.execute("INSERT INTO big VALUES(zeroblob(16))", [])?;
+        tick()?;
+        tick()?;
+        assert!(wal.metadata()?.len() > 0, "keep a small log for reuse");
+        let bytes: i64 = reader.query_row("SELECT sum(length(b)) FROM big", [], |row| row.get(0))?;
+        assert_eq!(bytes, 2 * 262_144 + 16);
         Ok(())
     }
 

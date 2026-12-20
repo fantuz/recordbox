@@ -1711,10 +1711,22 @@ pub struct Dialogs {
     pub device_remove: Option<(String, u32, String)>,
     /// Restore Removed Tracks window: the ticked trash entries.
     pub trash: Option<HashSet<i64>>,
+    pub(crate) trash_rows: Option<Arc<Vec<crate::db::TrashRow>>>,
+    pub(crate) forget_armed: bool,
     /// Cue edits found on a connected drive, waiting for review.
     pub player_edits: Option<PlayerEdits>,
     /// Unused files on a drive, waiting for confirmation: (root, device name, files with sizes).
     pub device_cleanup: Option<(String, String, Vec<(std::path::PathBuf, u64)>)>,
+}
+
+impl Dialogs {
+    pub(crate) fn clear_trash_snapshot(&mut self) {
+        self.trash_rows = None;
+        self.forget_armed = false;
+        if let Some(picked) = &mut self.trash {
+            picked.clear();
+        }
+    }
 }
 
 pub struct PlayerEdits {
@@ -2859,6 +2871,9 @@ impl App {
 
     // ------------------------------------------------------------------ loading
     pub fn reload_all(&mut self) -> bool {
+        // Cleanup, track removal and backup restore can all change the trash
+        // while the dialog is open. A restored library can even reuse IDs.
+        self.dialogs.clear_trash_snapshot();
         let previews = self.db.previews();
         // On a read failure retain previews only for the same track and path. A restored
         // database may reuse IDs for different audio. Clone paths only for the fallback.
@@ -5984,6 +5999,26 @@ impl App {
         self.selected.clear();
         self.reload_all();
         self.toast(format!("Removed {} track(s) from the collection. The files were not deleted; Track > Restore Removed Tracks brings them back.", ids.len()));
+    }
+
+    pub(crate) fn removed_tracks_snapshot(&mut self) -> Option<Arc<Vec<crate::db::TrashRow>>> {
+        self.dialogs.trash.as_ref()?;
+        if let Some(rows) = &self.dialogs.trash_rows {
+            return Some(rows.clone());
+        }
+        match self.db.trash_list() {
+            Ok(rows) => {
+                let rows = Arc::new(rows);
+                self.dialogs.trash_rows = Some(rows.clone());
+                Some(rows)
+            }
+            Err(error) => {
+                self.dialogs.trash = None;
+                self.dialogs.clear_trash_snapshot();
+                self.toast_err(format!("Could not read the removed tracks. {error:#}"));
+                None
+            }
+        }
     }
 
     /// Put trashed tracks back, with their cues, grids, tags and playlist positions.
