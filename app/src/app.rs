@@ -1336,7 +1336,6 @@ pub enum StemMsg {
     Done(i64, anyhow::Result<std::sync::Arc<crate::stems::Stems>>),
 }
 
-// Keep recoverable Rust panics on the job's normal error/completion path.
 /// What follows a failed read of saved STEMS (#110).
 #[derive(Debug, PartialEq)]
 pub(crate) enum CacheFailure {
@@ -1367,6 +1366,7 @@ pub(crate) fn cache_read_error(saved: &std::path::Path, error: anyhow::Error) ->
     anyhow::anyhow!("{}: {error:#}", saved.display())
 }
 
+// Keep recoverable Rust panics on the job's normal error/completion path.
 pub(crate) fn guard_stem_work<T>(name: &str, run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|payload| {
         let reason = payload.downcast_ref::<String>().map(String::as_str)
@@ -2247,6 +2247,7 @@ impl App {
         egui_extras::install_image_loaders(ctx);
         let db_path = crate::db::data_dir().join("library.db");
         let db = Db::open(&db_path).expect("open library database");
+        crate::exit_request::set_library(db_path.clone());
         let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -2847,6 +2848,8 @@ impl App {
 
     fn write_preferences(&self) -> anyhow::Result<()> {
         let json = serde_json::to_string(&self.prefs)?;
+        // What a session ended by Windows or a signal saves (exit_request.rs).
+        crate::exit_request::prefs_written(&json);
         self.db.set_setting_checked("prefs", &json)?;
         Ok(())
     }

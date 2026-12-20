@@ -122,6 +122,11 @@ impl Live {
         live
     }
 
+    /// The most the preview holds once every block is published, for the memory budget.
+    pub(crate) fn bytes(&self) -> u64 {
+        (self.limit * PLANES * size_of::<f32>()) as u64
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

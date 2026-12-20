@@ -414,7 +414,7 @@ That does not settle #97: the standalone WGL program above kept nothing, and the
 | Debug output, unfiltered | `unfiltered`, `on`, `1`, `true` | `glEnable(GL_DEBUG_OUTPUT)` with no filter and no callback: what the forum reports |
 | Debug output, notifications muted | `muted` | Debug output with notifications disabled and a callback that counts errors and warnings; the app log reports new counts once a minute |
 
-The startup log names the choice (`renderer: NVIDIA OpenGL memory workaround on: …`). When the private-memory growth warning fires while NVIDIA's OpenGL driver draws the window and the workaround is off, the warning points to this setting and to Direct3D 12. Its cost on NVIDIA has not been measured.
+Either mode applies only when GL_VENDOR or GL_RENDERER names NVIDIA; on another driver the log says it was not applied. When the environment variable sets the mode, Preferences shows the choice disabled with "Set by RECORDBOX_GL_DEBUG_OUTPUT for this session". CI runs the muted mode once on Mesa with `RECORDBOX_GL_WORKAROUND_ANY_DRIVER=1`, a switch for that check only, so the callback setup stays covered. The startup log names the choice (`renderer: NVIDIA OpenGL memory workaround on: …`). When the private-memory growth warning fires while NVIDIA's OpenGL driver draws the window and the workaround is off, the warning points to this setting and to Direct3D 12. Its cost on NVIDIA has not been measured.
 
 **Measuring it on the A2000 laptop** (same extracted build, same frame cap, pagefile on, nothing else running):
 

@@ -86,7 +86,7 @@ struct Log {
     dirty: bool,
     sync_failure: Option<SyncFailure>,
     dropped: u64,
-    /// `close_session` has run (it is reached from `on_exit` and from the end of `main`).
+    /// `close_session` has run (several orderly exit paths can reach it).
     closed: bool,
 }
 
@@ -308,10 +308,11 @@ fn last_entry_time(dir: &Path) -> Option<String> {
 }
 
 /// The window is about to open: mark the session, so that a crash from here on is reported
-/// by the next start. `session_closed` clears it from eframe's `on_exit` (also reached by
-/// macOS's Quit, which then ends the process without returning to `main`) and at the end of
-/// `main`. Not from `atexit`: by then the main thread's thread-locals are gone, and the log's
-/// timestamp needs one.
+/// by the next start. `session_closed` clears it on every orderly exit: the end of `main`
+/// (after the app is dropped), eframe's `on_exit` on macOS (whose Quit ends the process
+/// without returning to `main`), the screenshot and idle-probe exits, the end of a Windows
+/// session and a SIGTERM or SIGHUP (exit_request.rs). Not from `atexit`: by then the main
+/// thread's thread-locals are gone, and the log's timestamp needs one.
 pub fn session_started() {
     let Some(log) = LOG.get() else { return };
     let dir = log.lock().dir.clone();

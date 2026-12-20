@@ -179,6 +179,17 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// What a load has taken from the figure `available_now` reports, given what it has reserved
+/// and what it has written: Windows charges commit when memory is reserved; Linux and macOS
+/// count a page as used once it is written.
+pub(crate) const fn counted(reserved: u64, written: u64, windows: bool) -> u64 {
+    if windows {
+        reserved
+    } else {
+        written
+    }
+}
+
 /// A promise: the estimate for one load, and how much of it the load has allocated so far.
 struct Promise {
     needed: u64,
@@ -268,11 +279,12 @@ pub(crate) struct Admission<'a> {
 }
 
 impl Admission<'_> {
-    /// The load has allocated `bytes` so far.
-    pub(crate) fn allocated(&self, bytes: u64) {
-        self.promise
-            .allocated
-            .store(bytes, std::sync::atomic::Ordering::Relaxed);
+    /// The load has reserved `reserved` bytes so far and written `written` of them.
+    pub(crate) fn allocated(&self, reserved: u64, written: u64) {
+        self.promise.allocated.store(
+            counted(reserved, written, cfg!(windows)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// Report allocations made by `note_allocated` on this thread to this admission until the
@@ -304,19 +316,22 @@ thread_local! {
     static CURRENT: std::cell::RefCell<Option<std::sync::Arc<Promise>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// A load on this thread has allocated `bytes` in all (see `Admission::on_this_thread`).
-pub(crate) fn note_allocated(bytes: u64) {
+/// A load on this thread has reserved `reserved` bytes and written `written` of them in all
+/// (see `Admission::on_this_thread`).
+pub(crate) fn note_allocated(reserved: u64, written: u64) {
     CURRENT.with(|current| {
         if let Some(promise) = &*current.borrow() {
-            promise
-                .allocated
-                .store(bytes, std::sync::atomic::Ordering::Relaxed);
+            promise.allocated.store(
+                counted(reserved, written, cfg!(windows)),
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }
     });
 }
 
 /// What decoding a deck track of `seconds` at `rate` will hold: the PCM plus 5 % and 8 MiB for
-/// decoder scratch. Unknown or implausible metadata uses `DECK_UNKNOWN`.
+/// decoder scratch, at most the deck's ceiling (a longer track stops there with the "split it"
+/// message). Unknown or implausible metadata uses `DECK_UNKNOWN`.
 pub(crate) fn deck_estimate(seconds: f64, rate: u32) -> u64 {
     if !(seconds.is_finite() && seconds > 0.0 && seconds <= 24.0 * 3600.0)
         || !(8_000..=768_000).contains(&rate)
@@ -324,7 +339,7 @@ pub(crate) fn deck_estimate(seconds: f64, rate: u32) -> u64 {
         return DECK_UNKNOWN;
     }
     let pcm = (seconds * f64::from(rate)).ceil() as u64 * 2 * std::mem::size_of::<f32>() as u64;
-    pcm + pcm / 20 + 8 * MIB
+    (pcm + pcm / 20 + 8 * MIB).min(DECK_CEILING)
 }
 
 /// The estimate when a track's duration or rate is unknown: ten minutes at 96 kHz.
@@ -495,12 +510,12 @@ mod tests {
         // the 200 MiB it has not allocated yet is still promised.
         let ledger = Ledger::new();
         let deck = ledger.admit(Load::Deck, 700 * MIB, Some(3 * GIB)).unwrap();
-        deck.allocated(500 * MIB);
+        deck.allocated(500 * MIB, 500 * MIB);
         assert_eq!(ledger.outstanding(), 200 * MIB);
         let stems = ledger
             .admit(Load::StemsCache, 700 * MIB, Some(3 * GIB / 2))
             .unwrap();
-        deck.allocated(900 * MIB);
+        deck.allocated(900 * MIB, 900 * MIB);
         assert_eq!(
             ledger.outstanding(),
             700 * MIB,
@@ -598,10 +613,69 @@ mod tests {
     }
 
     #[test]
+    fn windows_counts_what_is_reserved_and_the_others_what_is_written() {
+        // Windows charges commit at the reservation; Linux and macOS when a page is written.
+        assert_eq!(counted(300 * MIB, 100 * MIB, true), 300 * MIB);
+        assert_eq!(counted(300 * MIB, 100 * MIB, false), 100 * MIB);
+        let ledger = Ledger::new();
+        let stems = ledger.admit(Load::StemsCache, 400 * MIB, None).unwrap();
+        stems.allocated(400 * MIB, 50 * MIB);
+        let expected = if cfg!(windows) { 0 } else { 350 * MIB };
+        assert_eq!(ledger.outstanding(), expected);
+    }
+
+    #[test]
+    fn a_track_longer_than_the_deck_limit_is_estimated_at_the_limit() {
+        // Three hours at 96 kHz would be 8 GiB: the decode stops at the ceiling with the
+        // "split it" message, so the estimate must not refuse it as "not enough memory" or
+        // hold several GiB off other decks.
+        assert_eq!(deck_estimate(3.0 * 3600.0, 96_000), DECK_CEILING);
+        let ledger = Ledger::new();
+        let long = ledger
+            .admit(
+                Load::Deck,
+                deck_estimate(3.0 * 3600.0, 96_000),
+                Some(3 * GIB),
+            )
+            .unwrap();
+        assert!(ledger
+            .admit(Load::Deck, deck_estimate(420.0, 44_100), Some(3 * GIB))
+            .is_ok());
+        drop(long);
+        assert!(deck_estimate(420.0, 44_100) < DECK_CEILING);
+    }
+
+    #[test]
+    fn decoding_a_deck_shrinks_its_promise_as_it_writes() {
+        // Fails if the decoder stops noting what it has written (audio.rs, DecodeLimit::packet).
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("three seconds.wav");
+        crate::demo::write_wav(&wav, 48_000, &vec![0.1; 3 * 48_000 * 2]).unwrap();
+        let ledger = Ledger::new();
+        let estimate = deck_estimate(3.0, 48_000);
+        let deck = ledger.admit(Load::Deck, estimate, None).unwrap();
+        let decoded = {
+            let _noted = deck.on_this_thread();
+            crate::audio::decode_for_deck(
+                wav.to_str().unwrap(),
+                crate::audio::WHOLE_PCM_BYTES,
+                || false,
+            )
+            .unwrap()
+        };
+        let pcm = (decoded.samples.len() * 4) as u64;
+        assert!(
+            ledger.outstanding() <= estimate - pcm,
+            "the promise still holds {} of {estimate} after {pcm} bytes were written",
+            ledger.outstanding()
+        );
+    }
+
+    #[test]
     fn allocations_are_noted_for_the_admission_on_this_thread_only() {
         let ledger = Ledger::new();
         let deck = ledger.admit(Load::Deck, 100 * MIB, None).unwrap();
-        note_allocated(10 * MIB);
+        note_allocated(10 * MIB, 10 * MIB);
         assert_eq!(
             ledger.outstanding(),
             100 * MIB,
@@ -609,13 +683,13 @@ mod tests {
         );
         {
             let _guard = deck.on_this_thread();
-            note_allocated(40 * MIB);
+            note_allocated(40 * MIB, 40 * MIB);
             std::thread::scope(|scope| {
-                scope.spawn(|| note_allocated(90 * MIB));
+                scope.spawn(|| note_allocated(90 * MIB, 90 * MIB));
             });
             assert_eq!(ledger.outstanding(), 60 * MIB);
         }
-        note_allocated(100 * MIB);
+        note_allocated(100 * MIB, 100 * MIB);
         assert_eq!(ledger.outstanding(), 60 * MIB, "the guard has ended");
     }
 

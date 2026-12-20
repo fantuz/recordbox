@@ -37,26 +37,49 @@ this table. Leave headroom for them and for other applications.
 ### Loads are admitted with their size
 
 A deck's audio, STEMS from the cache and a separation are admitted before they allocate,
-against the memory the operating system reports as available now, less a safety margin of
+against the memory the operating system says is available now, less a safety margin of
 512 MiB for the system and other applications, less what loads in progress still need.
-"Available" is the figure the system's own monitor shows: `MemAvailable` on Linux (as `free`
-shows it, within cgroup limits), the smaller of Task Manager's Available and the remaining
-commit on Windows, and installed memory times the kernel's available level on macOS. (Batch
-analysis keeps its stricter half-of-available rule.)
+(Batch analysis keeps its stricter half-of-available rule.) "Available" is, by system:
 
-Each load promises an estimate: a deck its duration × rate × 2 channels × 4 bytes, plus 5 % and
-8 MiB for the decoder; STEMS their exact size from the cache header; a separation its result
-and planar input, ten f32 planes at 44.1 kHz. As a load writes its memory it counts in the
-system's figure instead, so its promise shrinks by what it has written and nothing counts
-twice. A deck decode may grow to the memory that was free for it when it was admitted, at
-most 1 GiB. On an 8 GB Mac with 4 GiB available, two 7-minute decks decoding at once promise
-about 315 MiB, which leaves room for 7-minute STEMS (565 MiB).
+- **Linux:** `MemAvailable`, as `free` shows it. Under a cgroup v2 `memory.max` (a systemd
+  service, a container), the group's headroom if smaller: the limit less `memory.current`,
+  not counting the group's `inactive_file` page cache, which the kernel reclaims under the
+  limit (as Kubernetes' working set). cgroup v1 and hybrid hierarchies are not read; the host
+  figure applies there.
+- **Windows:** the smaller of Task Manager's Available and the remaining commit.
+- **macOS:** macOS keeps little memory free: it caches files, and compresses and swaps idle
+  memory before it refuses any. The figure is the pages it can hand out without that (free,
+  inactive, speculative, purgeable and file-backed, from `host_statistics64`), at most the
+  installed memory. While `kern.memorystatus_vm_pressure_level` reports normal pressure, at
+  least a quarter of installed memory counts as available, since the compressor absorbs that
+  much unnoticed; under warning or critical pressure only the page figure counts. On an 8 GB
+  Mac under normal pressure that is at least 2 GiB, so a 7-minute track (160 MiB) and its
+  STEMS (565 MiB) load even with a busy browser.
+
+Each load promises an estimate:
+
+- a deck its duration × rate × 2 channels × 4 bytes, plus 5 % and 8 MiB for the decoder, at
+  most the 1 GiB deck limit (a longer track stops there and asks to be split, rather than
+  being refused for memory);
+- STEMS their exact size from the cache header;
+- a separation its peak: with one f32 plane at 44.1 kHz as the unit, the planar input (2),
+  the result (8), one source's channel pair (2) and the overlap-add sums (1), 13 planes, plus
+  the live preview's blocks. The model's own working set is not counted here.
+
+As a load takes its memory, the system's figure counts it instead, so the promise shrinks by
+what the load has taken, and nothing counts twice. Windows charges commit when memory is
+reserved, so there the promise shrinks by what is reserved; Linux and macOS count a page once
+it is written, so there by what is written. The deck decoder and the STEMS reader note their
+progress as they go; a separation notes its input, then its progress through the result and
+the preview. A deck decode may grow to the memory that was free for it when it was admitted,
+at most 1 GiB. On an 8 GB Mac with 4 GiB available, two 7-minute decks decoding at once
+promise about 315 MiB, which leaves room for 7-minute STEMS.
 
 A refusal names the sizes, for example *Not enough memory to load STEMS for this track: they
 need 808 MiB, 1024 MiB is available now and Recordbox keeps 512 MiB free for the system.* It
 stops there: saved STEMS that do not fit are not separated again instead, and a separation is
-admitted the same way. This replaces Linux overcommit, where a reservation could succeed and
-the process be stopped later.
+admitted the same way before it loads a model. This replaces Linux overcommit, where a
+reservation could succeed and the process be stopped later.
 
 ### The callback faults on no page
 

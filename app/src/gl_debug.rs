@@ -91,6 +91,24 @@ pub(crate) fn env_setting() -> Option<String> {
     std::env::var(ENV).ok()
 }
 
+/// The Preferences note when the environment chooses the mode for this session.
+pub(crate) fn env_note(env: Option<&str>) -> Option<String> {
+    let mode = env.and_then(Mode::parse)?;
+    Some(format!("Set by {ENV} for this session: {}", mode.label()))
+}
+
+/// CI only: apply a chosen mode on any driver, so the debug-output setup runs on Mesa.
+const ANY_DRIVER_ENV: &str = "RECORDBOX_GL_WORKAROUND_ANY_DRIVER";
+
+/// Whether a driver gets the workaround: NVIDIA's (by GL_VENDOR or GL_RENDERER), unless
+/// `any_driver` is set for a CI check.
+pub(crate) fn applies(vendor: &str, renderer: &str, any_driver: bool) -> bool {
+    any_driver
+        || [vendor, renderer]
+            .iter()
+            .any(|name| name.to_ascii_lowercase().contains("nvidia"))
+}
+
 /// NVIDIA's driver draws the window with OpenGL in this session.
 static NVIDIA_OPENGL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The workaround is on in this session.
@@ -175,10 +193,26 @@ pub(crate) fn install(cc: &eframe::CreationContext<'_>, mode: Mode) -> Option<St
     use eframe::glow::HasContext;
     let gl = cc.gl.as_ref()?;
     // SAFETY: the context is current (see above); GL_VENDOR is an OpenGL 1.1 string query.
-    let vendor = unsafe { gl.get_parameter_string(eframe::glow::VENDOR) };
-    NVIDIA_OPENGL.store(vendor.to_ascii_lowercase().contains("nvidia"), Relaxed);
+    let (vendor, renderer) = unsafe {
+        (
+            gl.get_parameter_string(eframe::glow::VENDOR),
+            gl.get_parameter_string(eframe::glow::RENDERER),
+        )
+    };
+    let nvidia = applies(&vendor, &renderer, false);
+    NVIDIA_OPENGL.store(nvidia, Relaxed);
     if mode == Mode::Off {
         return None;
+    }
+    if !applies(
+        &vendor,
+        &renderer,
+        std::env::var_os(ANY_DRIVER_ENV).is_some(),
+    ) {
+        return Some(format!(
+            "renderer: the NVIDIA OpenGL memory workaround ({}) is not applied: this driver is not NVIDIA's",
+            mode.key()
+        ));
     }
     let version = gl.version();
     let extension = gl.supported_extensions().contains("GL_KHR_debug");
@@ -291,6 +325,47 @@ mod tests {
             "an unknown value keeps the saved one"
         );
         assert_eq!(for_this_start(Mode::Muted, Some("")), Mode::Muted);
+    }
+
+    #[test]
+    fn the_workaround_applies_only_to_nvidia_unless_a_ci_check_asks() {
+        assert!(applies(
+            "NVIDIA Corporation",
+            "NVIDIA RTX A2000 Laptop GPU/PCIe/SSE2",
+            false
+        ));
+        assert!(
+            applies(
+                "Microsoft Corporation",
+                "NVIDIA GeForce RTX 4060 (via GDI)",
+                false
+            ),
+            "renderer names it"
+        );
+        assert!(!applies("Intel", "Intel(R) UHD Graphics", false));
+        assert!(!applies("Mesa", "llvmpipe (LLVM 20.1.2, 256 bits)", false));
+        assert!(!applies("ATI Technologies Inc.", "AMD Radeon", false));
+        assert!(
+            applies("Mesa", "llvmpipe", true),
+            "CI exercises the setup on Mesa"
+        );
+    }
+
+    #[test]
+    fn preferences_show_when_the_environment_sets_the_mode() {
+        let note = env_note(Some("MUTED")).expect("a recognised value overrides");
+        assert!(
+            note.contains("Set by RECORDBOX_GL_DEBUG_OUTPUT for this session"),
+            "{note}"
+        );
+        assert!(note.contains("notifications muted"), "{note}");
+        assert!(env_note(Some("off")).unwrap().contains("Off"));
+        assert_eq!(
+            env_note(Some("maybe")),
+            None,
+            "an unknown value does not override"
+        );
+        assert_eq!(env_note(None), None);
     }
 
     #[test]

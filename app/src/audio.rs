@@ -290,17 +290,18 @@ impl DecodeLimit {
             }
         }
         let frames = frames.min(room);
-        if matches!(self, Self::Deck(_)) {
-            // The deck's admission promised its estimate; what is written now counts in the
-            // OS figure instead (memory_budget.rs).
-            crate::memory_budget::note_allocated(((used + frames) * 2 * std::mem::size_of::<f32>()) as u64);
-        }
         if (used + frames) * 2 > out.capacity() {
             // Grow fallibly in moderate chunks. A bad duration tag must never
             // cause a whole album's PCM to be committed before the first packet.
             let additional = (used / 2).max(65_536);
             let capacity = (used + frames).max(used.saturating_add(additional)).min(limit);
             out.try_reserve_exact(capacity * 2 - out.len())?;
+        }
+        if matches!(self, Self::Deck(_)) {
+            // The deck's admission promised its estimate; what is reserved and written now
+            // counts in the OS figure instead (memory_budget.rs).
+            let sample = std::mem::size_of::<f32>();
+            crate::memory_budget::note_allocated((out.capacity() * sample) as u64, ((used + frames) * 2 * sample) as u64);
         }
         Ok(frames)
     }

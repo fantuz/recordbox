@@ -69,6 +69,7 @@ mod fx9_tests;
 mod mfx;
 mod mfx_att;
 mod gl_debug;
+mod exit_request;
 mod memory_budget;
 mod session_log;
 mod icons;
@@ -449,6 +450,7 @@ impl eframe::App for Gui {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        exit_request::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let bench_t0 = std::time::Instant::now();
         if self.renderer_frames < 3 {
             self.renderer_frames += 1;
@@ -811,8 +813,6 @@ impl eframe::App for Gui {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // macOS's Quit ends the process after this, without returning to main (#94).
-        applog::session_closed();
         self.frame_stats.finish_at_exit();
         if self.shutdown.needs_exit_fallback() {
             midi::trace::finish();
@@ -821,6 +821,10 @@ impl eframe::App for Gui {
             crate::db::logged(self.app.write_preferences_on_exit(), "save preferences on exit");
             let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         }
+        // macOS's Quit ends the process after this, without returning to main (#94). Elsewhere
+        // main closes the session once the app has been dropped, so a crash there is reported.
+        #[cfg(target_os = "macos")]
+        applog::session_closed();
     }
 }
 
@@ -1532,6 +1536,9 @@ fn main() -> eframe::Result<()> {
         }
         #[cfg(all(windows, target_pointer_width = "64"))]
         win_close::install(cc);
+        // SIGTERM and SIGHUP close the window as an orderly exit (#94).
+        #[cfg(unix)]
+        exit_request::install_signal_handlers(cc.egui_ctx.clone());
         Ok(Box::new(Gui {
             app,
             pending_docked_size: None,
