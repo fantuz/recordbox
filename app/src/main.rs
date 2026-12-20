@@ -205,6 +205,37 @@ struct Gui {
     /// The graphics API of this session, and frames drawn until a Direct3D 12 trial is kept.
     renderer_start: renderer::Start,
     renderer_frames: u8,
+    ui_panics: UiPanics,
+}
+
+/// Interface frames that panicked (#130). The frame is skipped and the next one runs; audio,
+/// controllers and the library keep their own threads. The DJ is told once.
+#[derive(Default)]
+struct UiPanics {
+    total: u64,
+    consecutive: u32,
+    told: bool,
+    told_render_fault: bool,
+}
+
+impl UiPanics {
+    fn frame(&mut self, failed: bool, app: &mut App) {
+        if !failed {
+            self.consecutive = 0;
+            return;
+        }
+        self.total += 1;
+        self.consecutive = self.consecutive.saturating_add(1);
+        // The panic hook has already logged the message and backtrace (UI thread, not real time).
+        if self.consecutive == 1 || self.consecutive.is_power_of_two() {
+            applog::try_info(format!("interface: frame panicked ({} in a row, {} this session); playback continues", self.consecutive, self.total));
+        }
+        if !self.told {
+            self.told = true;
+            app.toast_err("The interface hit an internal error and skipped a frame. Playback and controllers continue; save your work and restart when you can.");
+        }
+        app.ctx.request_repaint();
+    }
 }
 
 const MAIN_MIN_SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
@@ -329,6 +360,21 @@ fn log_wgpu_adapter(cc: &eframe::CreationContext<'_>) {
         let line = format!("renderer: Direct3D 12 | {:?} | {} | driver {} {}", info.backend, info.name, info.driver, info.driver_info);
         eprintln!("{line}");
         crate::applog::info(line);
+        // wgpu's default handlers panic, which ends the process and the music (#130). Log
+        // instead, keep drawing if the device still can, and start with OpenGL next time.
+        state.device.on_uncaptured_error(Box::new(|error: eframe::wgpu::Error| {
+            let fault = match &error {
+                eframe::wgpu::Error::OutOfMemory { .. } => renderer::WindowFault::OutOfMemory,
+                eframe::wgpu::Error::Validation { .. } => renderer::WindowFault::Validation,
+                eframe::wgpu::Error::Internal { .. } => renderer::WindowFault::Internal,
+            };
+            renderer::note_window_fault(fault);
+            crate::applog::error(format!("renderer: Direct3D 12 {fault:?} error; playback continues: {error}"));
+        }));
+        state.device.set_device_lost_callback(|reason: eframe::wgpu::DeviceLostReason, message: String| {
+            renderer::note_window_fault(renderer::WindowFault::DeviceLost);
+            crate::applog::error(format!("renderer: Direct3D 12 device lost ({reason:?}); playback continues: {message}"));
+        });
     }
     #[cfg(not(windows))]
     let _ = cc;
@@ -448,6 +494,30 @@ impl eframe::App for Gui {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // A panic in interface code must not end the process: the audio engine and the
+        // controllers run on their own threads and keep the set going (#130).
+        let failed = applog::catch_ui_panic(|| self.update_frame(ctx, frame));
+        self.ui_panics.frame(failed, &mut self.app);
+        if renderer::WINDOW_RENDER_FAULT.load(std::sync::atomic::Ordering::Relaxed) && !self.ui_panics.told_render_fault {
+            self.ui_panics.told_render_fault = true;
+            self.app.toast_err("The graphics driver reported an error. Playback continues; Recordbox will start with OpenGL next time.");
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.frame_stats.finish_at_exit();
+        if self.shutdown.needs_exit_fallback() {
+            midi::trace::finish();
+            prefs_bridge::on_exit(&mut self.app);
+            // No more frames will be drawn to service a deferred write.
+            crate::db::logged(self.app.write_preferences_on_exit(), "save preferences on exit");
+            let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
+    }
+}
+
+impl Gui {
+    fn update_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let bench_t0 = std::time::Instant::now();
         if self.renderer_frames < 3 {
             self.renderer_frames += 1;
@@ -758,7 +828,7 @@ impl eframe::App for Gui {
                     eprintln!("bench: {} frames, update avg {:.2} ms, median {:.2}, p95 {:.2}, max {:.2}", v.len(), avg, v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1]);
                     use std::sync::atomic::Ordering::Relaxed;
                     eprintln!("bench: stems ready {}, separating {:?}, stem error {:?}", app.player.state.lock().stems.is_some(), app.stem.separating, app.stem.error_for(app.deck.track));
-                    eprintln!("bench: mixer meters deck 1 {:.1} dB, master {:.1} dB, limiter on {}", app.px.mix[0].shown_db[0], app.px.master_db[0], audio::LIMITER_ON.load(Relaxed));
+                    eprintln!("bench: mixer meters deck 1 {:.1} dB, master {:.1} dB", app.px.mix[0].shown_db[0], app.px.master_db[0]);
                     if app.player.buffer_load_percent().is_some() {
                         let (peak, over) = app.player.buffer_load_history();
                         eprintln!("bench: audio callback peak {peak:.1}% of buffer period, {over} over-budget callbacks since output opened");
@@ -804,17 +874,6 @@ impl eframe::App for Gui {
             }
             app.screenshot = Some((path, frames + 1));
             if !feel_selftest::idle_probe() { ctx.request_repaint(); }
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.frame_stats.finish_at_exit();
-        if self.shutdown.needs_exit_fallback() {
-            midi::trace::finish();
-            prefs_bridge::on_exit(&mut self.app);
-            // No more frames will be drawn to service a deferred write.
-            crate::db::logged(self.app.write_preferences_on_exit(), "save preferences on exit");
-            let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         }
     }
 }
@@ -1544,9 +1603,10 @@ fn main() -> eframe::Result<()> {
             frame_stats: Default::default(),
             renderer_start,
             renderer_frames: 0,
+            ui_panics: UiPanics::default(),
         }))
     }));
-    renderer_start.finish(&data, result.is_err());
+    renderer_start.finish(&data, result.is_err() || renderer::WINDOW_RENDER_FAULT.load(std::sync::atomic::Ordering::Relaxed));
     if let Err(error) = &result {
         applog::error(format!("renderer: {} window returned an error: {error}", graphics.label()));
     }

@@ -35,6 +35,7 @@
 //! sections at rekordbox's cutoffs), the reverse echoes, the ROLL / TRANS / PAN bodies, and the
 //! CrushCore inside the FX+ CRUSH buttons.
 
+use std::sync::atomic::AtomicU32;
 use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 
 /// Every Beat FX: rekordbox's 35 multi-mode effects and PITCH ECHO (single mode only, where
@@ -301,12 +302,28 @@ pub struct UnitParams {
     pub bpm: [f32; CHANNELS],
     /// Beat FX quantize per channel (the deck's Q): effects and their LFOs start on the grid.
     pub quantize: [bool; CHANNELS],
+    /// Sound choices for the live path, from Preferences → Controller → Effect (#180).
+    pub live_sound: LiveSound,
+}
+
+/// How the live Beat FX path sounds where recordbox and rekordbox differ (#180). Both
+/// default to off: rekordbox's echo decay, and recordbox's improved transitions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LiveSound {
+    /// Off (rekordbox): ECHO-family LEVEL is the dry/wet amount only. On: LEVEL also scales
+    /// their feedback (LEVEL squared), recordbox's earlier response. SPIRAL's LEVEL drives
+    /// its mix and feedback either way, as in rekordbox.
+    pub echo_decay_follows_level: bool,
+    /// On: reproduce rekordbox's numbers where recordbox has improved on them (see
+    /// docs/FX-LIVE-CONTROLS.md, "rekordbox parity"). Outright defects stay fixed either way.
+    pub rekordbox_parity: bool,
 }
 
 impl UnitParams {
     pub fn new() -> UnitParams {
         // rekordbox's default slots: DELAY, ECHO, SPIRAL; single mode starts on DELAY.
-        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: None, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS] }
+        UnitParams { assign: [false; CHANNELS], slots: [SlotParams::new(Kind::Delay), SlotParams::new(Kind::Echo), SlotParams::new(Kind::Spiral)], single: false, live_depth: None, one: SlotParams::new(Kind::Delay), release: None, bpm: [120.0; CHANNELS], quantize: [true; CHANNELS], live_sound: LiveSound::default() }
     }
 }
 
@@ -1241,8 +1258,30 @@ pub(crate) struct Slot {
     gate: f32,
     /// Remaining frames before an additive Beat FX tail ramps to bypass.
     drain_frames: usize,
-    /// REVERB sends fade independently of the return during a live tail.
+    /// The live send into the effect (REVERB's from the start, every kind's since #258),
+    /// eased over 3.3 ms, so OFF or a resumed turn puts no step into an echo line or a
+    /// reverb, where it would come back a delay later.
     reverb_send: f32,
+    /// How far the dry share has eased back to whole while a tail rings out after OFF
+    /// (0 .. 1, over 3.3 ms; #258). The echoes and REVERB are additive, so this only moves
+    /// the kinds with a dry share of their own (REVERB DOWN, HELIX).
+    ring_restore: f32,
+    /// This OFF rings out (it set a drain); until the next turn-on or the end of the tail.
+    ring_out: bool,
+    /// The gate's step down when it is not the usual 3.3 ms ramp (0: the usual): 80 ms after
+    /// a ring-out that hit its time cap while still sounding, 50 ms when another effect is
+    /// chosen while this one sounds (#258).
+    fade_k: f32,
+    /// The last settings this slot ran with, to fade the old effect out under them when
+    /// another one is chosen (#258).
+    last_p: SlotParams,
+    /// REVERB's (and REVERB UP / DOWN's) time to -60 dB at its current law, for its ring-out.
+    verb_rt60: f32,
+    /// How long this effect would ring out if it were switched off now (s), and the wall
+    /// time (s of the rack's clock) up to which it has run: a gap longer than the ring-out
+    /// means the tail is stale and the next turn starts clean (#258).
+    tail_window: f32,
+    audio_until: f64,
     lfo: f32,
     f1: [[f32; 2]; 2],
     f2: [[f32; 2]; 2],
@@ -1346,6 +1385,8 @@ pub(crate) struct Slot {
     /// it runs the line above.
     ec: Option<Box<crate::fx_echo::EchoCore>>,
     ec_live: bool,
+    /// The unit's live sound choices, set before each `process_with_depth`.
+    sound: LiveSound,
     /// The band split (`EffectFrequencyModule`) of single DELAY / REV DELAY and LOW CUT ECHO.
     b3: crate::fx_echo::Bands3,
     /// UP ECHO / DOWN ECHO / PITCH ECHO's core (`PitchEchoCore`, with its own pitch shifter),
@@ -1536,7 +1577,7 @@ impl Slot {
             st_len: 0,
             kind: Kind::Delay, delay: Vec::new(), w: 0, time: 0.0, spiral: crate::fx_core::SpiralMotion::new(48000.0, 0), gate: 0.0, lfo: 0.0, f1: [[0.0; 2]; 2], f2: [[0.0; 2]; 2], f3: [[0.0; 2]; 2], lp: [0.0; 2], ap: [[0.0; 60]; 2], fb: [0.0; 2], lf: [[0.0; 13]; 2], lfb: [[0.0; 129]; 2], lfb_made: (0, false), roll: crate::fx_roll::RollFx::new(crate::fx_roll::RollKind::Roll, 48000.0), was_on: false, odd: false, ps: crate::fx_core::PitchShifter::empty(), ps_rate: 48000, ej: crate::fx_core::EnigmaJet::empty(), mob: crate::fx_core::Mobius::empty(), pk: 0.0, aux: Vec::new(), aux_w: 0, taps: [0.0; 8], rob: [1.0, 0.177778, 0.0, 0.0], ga: [0.75, 0.75], vb_state: 0, vb: [0.0; 6], rv: None, fresh: false, bg: [crate::fx_rev::new_gate(48000.0); 3], filled: false, fill_n: 0, flo: [crate::fx_lfo::Lfo::new(48000.0, crate::fx_lfo::Wave::TRI); 2], fgate: crate::fx_rev::new_gate(48000.0), fplay: false, fclose: false, fpend: false, fpend_ms: 10.0, seed: 0x2468_ACE1, hold: [0.0; 2], hold_n: 0.0, lag: 0.0, t: 0.0, speed: 1.0, osc: [0.0; 6], env: 0.0, lfo2: 0.0, dg: [crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0); 2], dpend: 0.0, dfill: 0.0, gv: [1.0; 2], ifl: [crate::cfx::InstFilter::new(crate::cfx::InstKind::Hpf), crate::cfx::InstFilter::new(crate::cfx::InstKind::Lpf)], fl: FL_INIT, tq: crate::fx_lfo::Quant::new(), trans: crate::fx_lfo::TransFx::new(48000.0, crate::fx_lfo::Wave::SQUARE), pan: crate::fx_lfo::PanFx::new(48000.0), bf: crate::fx_sweep::BeatFilter::new(48000.0), bp: crate::fx_sweep::BeatPhaser::new(48000.0), qms: 0.0,
             // fx7a
-            ec: None, ec_live: true,
+            ec: None, ec_live: true, sound: LiveSound::default(),
             b3: crate::fx_echo::Bands3::new(),
             pe: None,
             mt: None,
@@ -1547,14 +1588,26 @@ impl Slot {
             parts_valid: 0,
             raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
-            reverb_send: 1.0,
+            reverb_send: 0.0,
+            ring_restore: 0.0,
+            ring_out: false,
+            fade_k: 0.0,
+            last_p: SlotParams::new(Kind::Delay),
+            verb_rt60: 8.0,
+            tail_window: 0.0,
+            audio_until: 0.0,
             fallback_retime: None,
         }
     }
 
     fn clear(&mut self) {
         self.drain_frames = 0;
-        self.reverb_send = 1.0;
+        // (A fresh turn eases its send in too: a send opening on one sample came back from the
+        // line a delay later, MT DELAY +6 dB at ON, #258.)
+        self.reverb_send = 0.0;
+        self.ring_restore = 0.0;
+        self.ring_out = false;
+        self.fade_k = 0.0;
         // fx7b
         self.spc.selected();
         self.rmx_echo.clear();
@@ -2028,6 +2081,65 @@ impl Slot {
         });
     }
 
+    /// How long `kind` rings out after OFF (s): its own decay taken 60 dB down, at most
+    /// `RING_OUT_CAP_S`. The flag is set when it ends there (or UP ECHO's repeats reach four
+    /// octaves) with the tail still sounding, so the gate fades over 80 ms (#258).
+    #[allow(clippy::too_many_arguments)]
+    fn tail_secs(&self, kind: Kind, fb: f32, rv_ms: [f32; 2], t_ms: f32, echo_secs: f32, beat_secs: f32, ratio: f32, use_fxp: bool, helix_keep: f32) -> (f32, bool) {
+        use Kind::*;
+        // Repeats a delay apart until feedback `g` has taken them 60 dB down (the first too).
+        let repeats = |g: f32| -> f32 {
+            let g = g.abs();
+            if !g.is_finite() || g >= 0.9999 { f32::INFINITY } else if g < 1e-3 { 1.0 } else { (-6.9078 / g.ln()).ceil() + 1.0 }
+        };
+        let echo_t = rv_ms[0].max(rv_ms[1]) * 0.001;
+        let (secs, short) = match kind {
+            Echo | PitchEcho | LowCutEcho | PingPong => (repeats(fb) * echo_t, false),
+            // (DELAY's one repeat, the reverse core's one pass, MT DELAY's last tap at 7/8 of the
+            // time: what the line holds, then the 50 ms its send takes to close.)
+            Delay | RevDelay | MtDelay => ((repeats(if kind == Delay { fb } else { 0.0 }) + 1.0) * echo_t + 0.06, false),
+            Spiral => (repeats(fb) * echo_secs, false),
+            Reverb | ReverbUp | ReverbDown => (self.verb_rt60, false),
+            UpEcho | DownEcho => {
+                let n = repeats(0.85);
+                // (UP ECHO's repeats rise each time: its ring-out ends once they are four octaves
+                // up, before they fold past Nyquist. DOWN ECHO's only fall.)
+                let up = if ratio > 1.0001 { 16f32.ln() / ratio.ln() } else { f32::INFINITY };
+                if up < n { (up.ceil() * t_ms * 0.001, true) } else { (n * t_ms * 0.001, false) }
+            }
+            BpfEcho | HpfEcho | LpfEcho | CrushEcho if use_fxp => (repeats(0.75) * beat_secs, false),
+            Helix => (repeats(helix_keep.min(0.7)) * echo_secs, false),
+            _ => (0.0, false),
+        };
+        if secs.is_nan() || secs > RING_OUT_CAP_S { (RING_OUT_CAP_S, true) } else { (secs.max(0.0), short) }
+    }
+
+    /// Before the slot runs at rack time `clock` (s): if it missed more audio than its tail
+    /// would last (the rack idle, a RELEASE FX held), what it holds is stale; it starts clean
+    /// (#258, as Color FX's missed-period guard).
+    fn drop_stale_tail(&mut self, clock: f64) {
+        if clock <= 0.0 || self.audio_until <= 0.0 {
+            return;
+        }
+        let gap = clock - self.audio_until;
+        if gap <= 0.05 {
+            return;
+        }
+        let left = if self.drain_frames > 0 { self.drain_frames as f64 / f64::from(self.ps_rate.max(1)) } else { f64::from(self.tail_window) };
+        if gap >= left {
+            self.clear();
+            self.gate = 0.0;
+            self.was_on = false;
+        }
+    }
+
+    /// After the slot ran `frames` at `rate` from rack time `clock`.
+    fn ran_until(&mut self, clock: f64, frames: usize, rate: u32) {
+        if clock > 0.0 {
+            self.audio_until = self.audio_until.max(clock) + frames as f64 / f64::from(rate.max(1));
+        }
+    }
+
     pub(crate) fn process(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool) {
         self.process_with_depth(p, bpm, buf, rate, ring, beat, multi, None);
     }
@@ -2035,6 +2147,25 @@ impl Slot {
     #[allow(clippy::too_many_arguments)]
     fn process_with_depth(&mut self, p: &SlotParams, bpm: f32, buf: &mut [f32], rate: u32, ring: &Ring, beat: Option<f64>, multi: bool, depth_limit: Option<LiveDepthLimit>) {
         let live = depth_limit.is_some();
+        // #162: the live path crossfades delay-time changes unless the DJ asked for
+        // rekordbox parity, which closes the read gate, jumps and reopens it (#180 item 3).
+        let retime_live = live && !self.sound.rekordbox_parity;
+        // (#180: SPIRAL's loop limit is a soft knee on the live path unless parity; #258:
+        // ENIGMA JET fades in softly after a turn-on, likewise.)
+        self.spc.soft = retime_live;
+        self.ej.soft_start = retime_live;
+        // Another effect chosen while this one still sounds (on, or ringing out): on the live
+        // path the old one fades out over 50 ms under its last settings first, instead of
+        // being cleared on one sample (#258). The new one starts once it is out.
+        let switching = live && p.kind != self.kind && self.gate > 0.0;
+        let fading_out;
+        let p = if switching {
+            fading_out = SlotParams { on: false, ..self.last_p };
+            &fading_out
+        } else {
+            self.last_p = *p;
+            p
+        };
         if p.kind != self.kind {
             self.kind = p.kind;
             self.clear();
@@ -2098,6 +2229,8 @@ impl Slot {
         let beat = beat.filter(|b| b.is_finite() && p.time_ms.is_none());
         let down = !percent && p.value < 0.0;
         let gate_k = 1.0 / (SMOOTH_SECS * r);
+        let single_pass = matches!(kind, Delay | RevDelay | MtDelay);
+        let single_pass_k = 1.0 / (0.05 * r);
         let level = finite_feedback(p.level).clamp(0.0, 1.0);
         let depth = depth_limit.map_or(1.0, |limit| live_strength(level) * limit.factor());
         let [k1, k2] = p.knob.map(|k| if k.is_finite() { k.clamp(0.0, 1.0) } else { 0.5 });
@@ -2105,9 +2238,13 @@ impl Slot {
         let frames = buf.len() / 2;
         let starting = p.on && !self.was_on;
         let stopping = !p.on && self.was_on;
+        // A turn-on while the last turn still sounds (its OFF tail, or a bypass that kept it
+        // ringing) resumes the effect where it is: starting it again cut that sound (#258).
+        let resuming = starting && self.gate > 0.0;
         self.was_on = p.on;
         if p.on {
             self.drain_frames = 0;
+            self.fade_k = 0.0;
         }
         let lfo_step = 1.0 / (secs * r);
         // Beat FX quantize: the LFO's phase is the deck's place in the beat value.
@@ -2176,7 +2313,7 @@ impl Slot {
         // it (`DelayModule::setDelayTime` 0x10298fc28 / `read` 0x10298ff44).
         // The live fallback crossfades taps until a prepared core is available.
         let dm_kind = matches!(kind, Delay | Echo | LowCutEcho | PingPong | UpEcho | DownEcho | PitchEcho);
-        let live_fallback = live && self.ec_live && if matches!(kind, PitchEcho | UpEcho | DownEcho) {
+        let live_fallback = retime_live && self.ec_live && if matches!(kind, PitchEcho | UpEcho | DownEcho) {
             self.pe.is_none()
         } else {
             self.ec.is_none()
@@ -2259,7 +2396,7 @@ impl Slot {
                 // (`SingleBeatFxPitchEcho::calculateMixRatio` 0x1029c7bb4: FREEZE's curve and
                 // the law only once the line holds the delay, or turning off; before that the dry
                 // sound alone.)
-                let full = p.on && self.filled && !starting;
+                let full = p.on && self.filled && (!starting || resuming);
                 mix = if b2 && full { let (d, w) = roll_mix(level); (d, w * 0.7) } else if full || !p.on { (if level <= 0.75 { 1.0 } else { 4.0 - 4.0 * level }, if level < 0.5 { 1.4 * level } else { 0.7 }) } else { (1.0, 0.0) };
             }
             LowCutEcho => {
@@ -2366,7 +2503,7 @@ impl Slot {
             _ => None,
         };
         let rev_on = kind == RevDelay || rev_mode.is_some() && e.rev;
-        if starting {
+        if starting && !resuming {
             // (`BeatFxEcho::onCalledTurnOn`: the line is counted again.)
             self.filled = false;
             self.fill_n = 0;
@@ -2374,9 +2511,14 @@ impl Slot {
         // Scale ordinary echo and spiral feedback, not an explicit echo FREEZE (which
         // needs unity feedback). Echo cores ramp their feedback internally; the direct
         // loops use the sample ramp below.
-        if live && matches!(kind, Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong |
-            Spiral | SpiralUp | SpiralDown)
-        {
+        // (#180: SPIRAL's LEVEL is its mix and feedback, as in rekordbox; the echoes' LEVEL is
+        // their mix only, unless the DJ chose the earlier response.)
+        let level_scales_feedback = match kind {
+            Spiral | SpiralUp | SpiralDown => true,
+            Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong => self.sound.echo_decay_follows_level,
+            _ => false,
+        };
+        if live && level_scales_feedback {
             e.fb *= depth;
         }
         let freeze_requested = gated && e.freeze;
@@ -2446,13 +2588,13 @@ impl Slot {
         let use_fxp = matches!(kind, BpfEcho | HpfEcho | LpfEcho | CrushEcho) && self.fxp.as_ref().is_some_and(|f| f.single() == !multi);
         if use_fxp {
             let pk = match kind { BpfEcho => crate::fx_echo_plus::PlusKind::Bpf, HpfEcho => crate::fx_echo_plus::PlusKind::Hpf, LpfEcho => crate::fx_echo_plus::PlusKind::Lpf, _ => crate::fx_echo_plus::PlusKind::Crush };
-            let par = crate::fx_echo_plus::PlusPar { live, on: p.on, main: level, echo: if multi { 0.5 } else { k1 }, modu: if multi { 0.0 } else { k2 }, rev: b1 && !multi, freeze: b2 && !multi, beat_ms: beat_secs * 1000.0 };
+            let par = crate::fx_echo_plus::PlusPar { live: retime_live, on: p.on, main: level, echo: if multi { 0.5 } else { k1 }, modu: if multi { 0.0 } else { k2 }, rev: b1 && !multi, freeze: b2 && !multi, beat_ms: beat_secs * 1000.0 };
             if let Some(c) = self.fxp.as_deref_mut() {
                 if made || c.kind() != pk || (c.rate() - r).abs() > 0.5 {
                     c.setup(pk, r);
                     c.make_selected(&par);
                 }
-                if starting {
+                if starting && !resuming {
                     c.turn_on();
                 }
                 c.call(frames, &par);
@@ -2495,7 +2637,7 @@ impl Slot {
                     m.setup(r);
                     m.reset(mt_base, mt_sw, mt_g, 1.0);
                 }
-                m.call_mode(frames, mt_base, mt_sw, mt_g, 1.0, live);
+                m.call_mode(frames, mt_base, mt_sw, mt_g, 1.0, retime_live);
             }
         }
         // (Single MT DELAY passes the cut bands live beside the taps, `SingleMultiTapDelay::
@@ -2592,15 +2734,33 @@ impl Slot {
             // Preserve ordinary tails, not time/pitch modulation or deliberate
             // cuts. Account for the longer stereo tap and bound even unity-
             // feedback settings. Pad FX have no live-depth setting.
-            let seconds = match kind {
-                Delay | RevDelay | MtDelay | Echo | PitchEcho | LowCutEcho | PingPong => {
-                    (8.0 * rv_ms[0].max(rv_ms[1]) * 0.001).clamp(0.0, 32.0)
-                }
-                Spiral => (8.0 * echo_secs).clamp(0.0, 32.0),
-                Reverb => 8.0,
-                _ => 0.0,
-            };
+            // (#258: the tail rings for as long as the effect's own decay takes it 60 dB down,
+            // at most RING_OUT_CAP_S; a tail still sounding there fades over 80 ms.)
+            let (seconds, capped) = self.tail_secs(kind, e.fb, rv_ms, t_ms, echo_secs, beat_secs, e.ratio, use_fxp, helix_law(level).0);
             self.drain_frames = (seconds * r) as usize;
+            self.ring_out = self.drain_frames > 0;
+            self.fade_k = if capped { 1.0 / (0.08 * r) } else { 0.0 };
+        }
+        if live {
+            self.tail_window = self.tail_secs(kind, e.fb, rv_ms, t_ms, echo_secs, beat_secs, e.ratio, use_fxp, helix_law(level).0).0;
+        }
+        if switching {
+            // (Out over 50 ms, not rung out.)
+            self.drain_frames = 0;
+            self.ring_out = false;
+            self.fade_k = 1.0 / (0.05 * r);
+        }
+        if p.on {
+            self.ring_out = false;
+        }
+        // While a tail rings out after OFF (and while its gate then fades), the dry sound is
+        // whole again (the echoes and REVERB are additive anyway); the FX+ echoes give their
+        // dry share back inside the core.
+        let ringing_out = !p.on && self.ring_out;
+        if use_fxp {
+            if let Some(c) = self.fxp.as_deref_mut() {
+                c.set_ring_out(ringing_out);
+            }
         }
         let rv_fb = if kind == RevDelay { [0.0; 2] } else { [e.fb; 2] };
         let rs = !p.on;
@@ -2655,7 +2815,8 @@ impl Slot {
             let dry = live_additive_dry(kind, freeze_requested, mix.0);
             for (smoother, value) in self.live_gains.iter_mut().zip([dry, mix.1, depth, e.fb]) {
                 smoother.set_rate(r);
-                if starting || made {
+                // (A resumed turn keeps its ramps where they are, #258.)
+                if (starting && !resuming) || made {
                     // The existing on/off gate handles startup; don't start the wet/dry
                     // ramps from the previous effect's state or a different knob position.
                     smoother.reset(value);
@@ -2690,6 +2851,12 @@ impl Slot {
                 _ => None,
             };
             if let Some((pct, law)) = law {
+                // (#258: its ring-out after OFF lasts its slowest comb's time to -60 dB.)
+                if live {
+                    self.verb_rt60 = crate::fx_verb::rt60_secs(law, pct);
+                }
+                // (#180: interpolated reads on the live path unless rekordbox parity.)
+                self.verb.set_interpolated(live && !self.sound.rekordbox_parity);
                 self.verb.begin(pct, law, kind != Reverb, starting, r, frames);
             }
         }
@@ -2827,17 +2994,24 @@ impl Slot {
         // fx7b: HELIX's core for this block (`BeatFxHelix::processEffectConcrete`: turned on with
         // the effect, off once faded out; `HelixCore::updateParameter` first).
         if kind == Helix {
+            let ms = (echo_secs * 1000.0).clamp(10.0, 4000.0);
             if (self.hxc.rate() - r).abs() > 0.5 {
                 self.hxc.set_rate(r);
+                // (A new rate stops the core; while on it records again at the new rate, #258.)
+                if p.on {
+                    self.hxc.turn_on(ms, helix_keep, helix_in, delay_frames / 2);
+                }
             }
-            let ms = (echo_secs * 1000.0).clamp(10.0, 4000.0);
             if !p.on && self.gate <= 0.0 {
                 self.hxc.turn_off();
             }
             if starting {
                 self.hxc.turn_on(ms, helix_keep, helix_in, delay_frames / 2);
             }
-            self.hxc.begin(ms, helix_keep, helix_in, helix_v, delay_frames / 2);
+            // Ringing out after OFF (#258): nothing new goes into the loop, which falls
+            // 0.7 a pass like an echo's repeats instead of being held.
+            let keep = if ringing_out { helix_keep.min(0.7) } else { helix_keep };
+            self.hxc.begin(ms, keep, helix_in, helix_v, delay_frames / 2);
         }
         for n in 0..frames {
             if use_dpan && n % 64 == 0 {
@@ -2869,7 +3043,8 @@ impl Slot {
             if self.drain_frames > 0 {
                 self.drain_frames -= 1;
             } else {
-                self.gate += (target - self.gate).clamp(-gate_k, gate_k);
+                let k = if self.fade_k > 0.0 && target < self.gate { self.fade_k } else { gate_k };
+                self.gate += (target - self.gate).clamp(-k, k);
             }
             // HELIX can be crossing a loop boundary as OFF is pressed.
             // Ease the gate too, so it adds no slope jump of its own.
@@ -2984,7 +3159,30 @@ impl Slot {
             } else {
                 (mix.0, mix.1, 1.0, e.fb)
             };
-            let (il, ir) = (dl * target, dr * target);
+            // Ringing out after OFF, the dry share eases back to whole (smoothstep, as the
+            // send eases out, so the two add up without a slope step).
+            let restore_to = if ringing_out { 1.0 } else { 0.0 };
+            self.ring_restore += (restore_to - self.ring_restore).clamp(-gate_k, gate_k);
+            let dry = if self.ring_restore > 0.0 {
+                let t = self.ring_restore;
+                dry + (1.0 - dry) * (t * t * (3.0 - 2.0 * t))
+            } else {
+                dry
+            };
+            // The send into the effect. On the live path it eases over 3.3 ms, as REVERB's always
+            // did: an abrupt cut or restart of an echo's or a reverb's input comes back a delay
+            // later (#258). The reference path keeps rekordbox's hard send.
+            let send = if live {
+                // (DELAY, REV DELAY and MT DELAY repeat what they hold once, so the end of their
+                // tail is the copy of this send closing: it closes over 50 ms, not 3.3 ms.)
+                let k = if single_pass && target < self.reverb_send { single_pass_k } else { gate_k };
+                self.reverb_send += (target - self.reverb_send).clamp(-k, k);
+                let s = self.reverb_send;
+                s * s * (3.0 - 2.0 * s)
+            } else {
+                target
+            };
+            let (il, ir) = (dl * send, dr * send);
             // The dry sound (whole for the echoes) and the wet sound, mixed by the effect's
             // law; the on/off gate moves both gains over 3.33 ms.
             let (fdl, fdr) = if echo_type || b3_mine || b3_fx9 { (xl, xr) } else { (dl, dr) };
@@ -3010,12 +3208,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 ec_ms = fwd_ms(sync.beat_ms[ei]);
                             }
-                            if self.ec_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
+                            if self.ec_live && retime_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if self.ec_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
+                            if self.ec_live && retime_live { c.set_live(ec_ms, ec_fb); } else { c.set(ec_ms, ec_fb); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3024,12 +3222,12 @@ impl Slot {
                             if sync.beat_ms[ei] > 0.0 {
                                 pe_t = pe_ms(sync.beat_ms[ei]);
                             }
-                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(sync.len[ei] as usize);
                             ei += 1;
                         }
                         if sync.n == 0 && n == 0 {
-                            if live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
+                            if retime_live { c.set_live(pe_t, e.fb, pe_pct); } else { c.set(pe_t, e.fb, pe_pct); }
                             c.call(frames);
                         }
                         c.next(il, ir)
@@ -3044,7 +3242,7 @@ impl Slot {
                                 f.play_head();
                             }
                             let rv_ms = if sync.beat_ms[si] > 0.0 { rv_times(sync.beat_ms[si]) } else { rv_ms };
-                            f.begin_call_mode(sync.len[si] as usize, frames, rv_ms, rv_fb, rv_self, rv_shift, live);
+                            f.begin_call_mode(sync.len[si] as usize, frames, rv_ms, rv_fb, rv_self, rv_shift, retime_live);
                             si += 1;
                         }
                         if kind == RevDelay {
@@ -3143,16 +3341,9 @@ impl Slot {
                 }
                 Reverb => {
                     // An abrupt send cut comes back through the combs ~22 ms
-                    // later. Ease the send over the usual 3.33 ms while keeping
-                    // the return and its feedback state alive for the full tail.
-                    let send = if live {
-                        self.reverb_send += (target - self.reverb_send).clamp(-gate_k, gate_k);
-                        let s = self.reverb_send;
-                        s * s * (3.0 - 2.0 * s)
-                    } else {
-                        target
-                    };
-                    let (rl, rr) = self.verb.frame(dl * send, dr * send);
+                    // later. The send (above) eases over the usual 3.33 ms while
+                    // the return and its feedback state stay alive for the full tail.
+                    let (rl, rr) = self.verb.frame(il, ir);
                     mixed(rl, rr)
                 }
                 ReverbUp | ReverbDown => {
@@ -3358,7 +3549,10 @@ impl Slot {
                     // the input over the loop (IN, KEEP); a new TIME plays the loop faster or
                     // slower in steps and records the new length from it.
                     let mut line = self.raw_history.view(&mut self.delay);
-                    let mut y = self.hxc.frame(&mut line, delay_frames / 2, [dl, dr], n + 1 == frames);
+                    // (On the live path the input it passes or records follows the eased send,
+                    // so a ring-out and a resumed turn neither cut nor restart it with a step.)
+                    let x = if live { [il, ir] } else { [dl, dr] };
+                    let mut y = self.hxc.frame(&mut line, delay_frames / 2, x, n + 1 == frames);
                     // (fx9: single mode, the helix's kept bands beside the live cut bands.)
                     if b3_post {
                         let k = self.b3t.next(y).0;
@@ -3375,9 +3569,13 @@ impl Slot {
                     // brake was back to 1 as the knob returns, and sinks by 0.1 a beat while the
                     // knob rests. REPEAT ON brakes again every REPEAT beats; ECHO adds an echo.
                     let lv = level;
-                    if lv < 0.0097656 || !p.on {
+                    // OFF keeps the brake's sound while the gate fades it out (#258): dropping
+                    // it at once swapped it for the live sound under a full wet gain, a hard
+                    // cut. A new turn starts the brake again.
+                    if lv < 0.0097656 || (starting && n == 0) {
                         self.vb_state = 0;
-                    } else if self.vb_state == 0 {
+                    }
+                    if p.on && lv >= 0.0097656 && self.vb_state == 0 {
                         self.vb_state = 1;
                         self.speed = 1.0;
                         self.lag = 0.0;
@@ -3488,7 +3686,7 @@ impl Slot {
                         wet_g = 1.0;
                     }
                     let (wl, wr) = out;
-                    let (el, er) = if vb_echo { self.echo(wl * target, wr * target, &e, r) } else { (0.0, 0.0) };
+                    let (el, er) = if vb_echo { self.echo(wl * send, wr * send, &e, r) } else { (0.0, 0.0) };
                     self.ga[0] += (wet_g - self.ga[0]).clamp(-gate_k, gate_k);
                     let w = self.ga[0] * g;
                     // (fx9: the dry side is the whole sound, `updateMixRatio` 0x102a5568c: the
@@ -3773,13 +3971,16 @@ pub(crate) struct Channel {
     release: Release,
     /// Last applied routed settings, for fades/tails after a route is removed.
     last_route: Option<UnitParams>,
+    /// The rack's clock at the start of this callback (s; 0: none), for the slots' stale-tail
+    /// guard (#258).
+    clock: f64,
 }
 
 impl Channel {
     fn new() -> Channel { Self::try_new_at(BASE_RATE).expect("FX storage") }
 
     fn try_new_at(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None })
+        Some(Channel { slots: [Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?, Slot::try_new_at(rate)?], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None , clock: 0.0 })
     }
 
     /// A channel that only ever runs its first slot (PAD FX).
@@ -3788,7 +3989,7 @@ impl Channel {
     }
 
     fn try_without_slots(rate: usize) -> Option<Channel> {
-        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None })
+        Some(Channel { slots: [Slot::empty(), Slot::empty(), Slot::empty(), Slot::empty()], ring: Ring::try_new_at(rate)?, release: Release { echo_splice: RepeatSplice::default(), spin: crate::fx_spin::BackSpin::new(48000.0), brake: crate::fx_spin::VinylCore::new(48000.0), kind: 0, t: 0.0, pos: 0.0, speed: 1.0, start: 0, gate: 0.0, held: false, seconds: 0.0 }, last_route: None , clock: 0.0 })
     }
 
     fn has_routed_tail(&self) -> bool {
@@ -3809,7 +4010,10 @@ impl Channel {
                 if (i < 3) == p.single {
                     sp.on = false;
                 }
+                s.sound = p.live_sound;
+                s.drop_stale_tail(self.clock);
                 s.process_with_depth(&sp, p.bpm[ch], buf, rate, &self.ring, beat, i < 3, p.live_depth);
+                s.ran_until(self.clock, frames, rate);
             }
         }
         // RELEASE FX: press and hold. The time is the beat value (rekordbox: VINYL BRAKE
@@ -3830,7 +4034,7 @@ impl Channel {
                     self.release.brake.start(r);
                 }
                 if kind == 2 {
-                    self.release.spin.start(r, seconds * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames);
+                    self.release.spin.start(r, seconds * 1000.0, (2.0 * beat_secs).clamp(0.010, 4.0) * 1000.0, frames, p.live_sound.rekordbox_parity);
                 }
             }
             // ECHO repeats a region anchored at the press. Changing its period
@@ -3922,6 +4126,10 @@ impl Channel {
         self.ring.write(buf);
     }
 }
+
+/// The longest a Beat FX tail rings out after OFF (s); a tail still sounding then fades over
+/// 80 ms (#258).
+const RING_OUT_CAP_S: f32 = 32.0;
 
 /// The master's channel index in `UnitParams::assign`.
 pub const MASTER: usize = 4;
@@ -4122,9 +4330,71 @@ pub struct Rack {
     pub master_release: Option<(u8, f32)>,
     pub master_bpm: f32,
     master_rel: Option<Box<Channel>>,
+    /// The interface drives this rack: the callback takes each channel's tempo from
+    /// `TEMPO`, which the interface publishes every frame without the rack lock (#171).
+    pub tempo_follows: bool,
+    /// Callback periods seen (`begin_period`), and the last one in which the master and
+    /// sampler Color FX ran: a gap means they missed audio while the rack was idle.
+    period: u64,
+    master_cfx_period: u64,
+    sampler_cfx_period: u64,
+    /// Wall time (s of audio the callback asked for) at the start and end of this period: the
+    /// Beat FX slots compare it with what they ran, so a tail older than its ring-out is not
+    /// resumed after the rack sat idle or a RELEASE FX was held (#258).
+    clock_start: f64,
+    clock_end: f64,
+}
+
+/// Tempo published by the interface every frame, without the rack lock (#171): each unit's
+/// per-channel BPM, the master RELEASE FX's and each deck's PAD FX unit's (f32 bits; 0 means
+/// nothing published). A tempo ride therefore never needs a blocking rack update.
+pub(crate) struct PublishedTempo {
+    units: [[AtomicU32; CHANNELS]; 2],
+    master: AtomicU32,
+    pads: [AtomicU32; 4],
+}
+
+pub(crate) static TEMPO: PublishedTempo = PublishedTempo {
+    units: [const { [const { AtomicU32::new(0) }; CHANNELS] }; 2],
+    master: AtomicU32::new(0),
+    pads: [const { AtomicU32::new(0) }; 4],
+};
+
+impl PublishedTempo {
+    pub(crate) fn publish(&self, units: [[f32; CHANNELS]; 2], master: f32, pads: [f32; 4]) {
+        use std::sync::atomic::Ordering::Relaxed;
+        for (cells, bpm) in self.units.iter().zip(units) {
+            for (cell, v) in cells.iter().zip(bpm) { cell.store(v.to_bits(), Relaxed); }
+        }
+        self.master.store(master.to_bits(), Relaxed);
+        for (cell, v) in self.pads.iter().zip(pads) { cell.store(v.to_bits(), Relaxed); }
+    }
+
+    #[inline]
+    fn read(cell: &AtomicU32, into: &mut f32) {
+        let v = f32::from_bits(cell.load(std::sync::atomic::Ordering::Relaxed));
+        if v.is_finite() && v > 0.0 { *into = v; }
+    }
 }
 
 impl Rack {
+    /// The callback starts a period of `frames` at `rate`, whether or not the rack is active.
+    pub(crate) fn begin_period(&mut self, frames: usize, rate: u32) {
+        self.period = self.period.wrapping_add(1);
+        self.clock_start = self.clock_end;
+        self.clock_end += frames as f64 / f64::from(rate.max(1));
+    }
+
+    /// The callback's copy of the published tempo: a few atomic loads, no lock, no allocation.
+    pub(crate) fn follow_published_tempo(&mut self) {
+        if !self.tempo_follows { return; }
+        for (unit, cells) in self.units.iter_mut().zip(&TEMPO.units) {
+            for (bpm, cell) in unit.params.bpm.iter_mut().zip(cells) { PublishedTempo::read(cell, bpm); }
+        }
+        PublishedTempo::read(&TEMPO.master, &mut self.master_bpm);
+        for (bpm, cell) in self.pad_bpm.iter_mut().zip(&TEMPO.pads) { PublishedTempo::read(cell, bpm); }
+    }
+
     pub fn new() -> Rack { Self::new_at(BASE_RATE) }
 
     pub(crate) fn master_release_prepared(&self) -> bool {
@@ -4171,7 +4441,7 @@ impl Rack {
 
     fn with_scratch(rate_capacity: usize, scratch: [Vec<f32>; 4]) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None, tempo_follows: false, period: 0, master_cfx_period: 0, sampler_cfx_period: 0, clock_start: 0.0, clock_end: 0.0 }
     }
 
     #[cfg(test)]
@@ -4202,12 +4472,14 @@ impl Rack {
 
     /// Something is assigned and switched on (or held, or still fading): the effects must run.
     pub fn active(&self) -> bool {
-        self.performance && (self.units.iter().any(|u| u.channels.iter().flatten().any(|c| c.has_routed_tail())) || self.enabled && (self.units.iter().any(|u| u.params.assign.iter().any(|a| *a)) || (self.master_cfx_set.1 - 0.5).abs() > 0.011 || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011) || self.pads_busy() || self.merge.as_ref().is_some_and(|m| m.busy()) || self.master_rel.as_ref().is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
+        self.performance && (self.units.iter().any(|u| u.channels.iter().flatten().any(|c| c.has_routed_tail())) ||
+            self.master_cfx.ringing() || self.sampler_cfx.ringing() || self.enabled && (self.units.iter().any(|u| u.params.assign.iter().any(|a| *a)) || (self.master_cfx_set.1 - 0.5).abs() > 0.011 || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011) || self.pads_busy() || self.merge.as_ref().is_some_and(|m| m.busy()) || self.master_rel.as_ref().is_some_and(|c| self.master_release.is_some() || c.release.gate > 0.0))
     }
 
     /// The sampler's mix has to come through here (a unit is assigned to it, or its CFX is on).
     pub fn sampler_in_use(&self) -> bool {
         self.units.iter().any(|u| u.channels[SAMPLER].as_ref().is_some_and(|c| c.has_routed_tail()))
+            || self.sampler_cfx.ringing()
             || self.enabled && (self.units.iter().any(|u| u.params.assign[SAMPLER]) || (self.sampler_cfx_set.1 - 0.5).abs() > 0.011)
     }
 
@@ -4233,6 +4505,8 @@ impl Rack {
                 c.remember(buf);
                 let mut up = UnitParams::new();
                 up.slots.iter_mut().for_each(|s| s.on = false);
+                // (The Beat FX sound preferences, BACK SPIN's rekordbox parity among them, #258.)
+                up.live_sound = self.units[0].params.live_sound;
                 up.release = self.master_release;
                 up.bpm = [self.master_bpm; CHANNELS];
                 c.process(&up, MASTER, buf, rate, None);
@@ -4243,6 +4517,7 @@ impl Rack {
                 m.deck(ch, buf, rate, self.beat[ch]);
             }
             let set = self.pad_set[ch];
+            let live_sound = self.units[0].params.live_sound;
             if let Some(pc) = self.pads[ch].as_deref_mut() {
                 pc.select_rx3(set, rate);
                 pc.update_history_idle(set, rate, buf.len() / 2);
@@ -4264,6 +4539,8 @@ impl Rack {
                             pc.cfx.process(pc.color.0, 0.5, pc.color.1, chunk, rate);
                         }
                         let mut up = UnitParams::new();
+                        // (BACK SPIN's rekordbox parity for the pad's RELEASE FX, #258.)
+                        up.live_sound = live_sound;
                         match pc.rx3.roll().or(set.beat) {
                             Some(sp) => {
                                 pc.last = sp;
@@ -4291,6 +4568,7 @@ impl Rack {
         }
         for u in self.units.iter_mut() {
             let Some(c) = u.channels[ch].as_deref_mut() else { continue };
+            c.clock = self.clock_start;
             if self.enabled && u.params.assign[ch] {
                 let p = u.params;
                 c.last_route = Some(p);
@@ -4309,19 +4587,37 @@ impl Rack {
                 c.last_route = None;
             }
         }
-        if !self.enabled {
-            return;
-        }
-        // (fx9: CFX after the Beat FX, slot 4.)
+        // (fx9: CFX after the Beat FX, slot 4.) With the knob back at the centre, or the
+        // panel's effects switched off, a SPACE or DUB ECHO tail still rings out at the centre
+        // setting instead of being cut (#122).
         if ch == MASTER {
             let (k, c, p) = self.master_cfx_set;
-            self.master_cfx.process_master(k, c, p, buf, rate);
+            if self.enabled || self.master_cfx.ringing() {
+                if missed_periods(self.master_cfx_period, self.period) {
+                    self.master_cfx.mark_stale();
+                }
+                self.master_cfx_period = self.period;
+                self.master_cfx.process_master(k, if self.enabled { c } else { 0.5 }, p, buf, rate);
+            }
         }
-        if ch == SAMPLER && (self.sampler_cfx_set.1 - 0.5).abs() > 0.011 {
+        if ch == SAMPLER {
             let (k, c, p) = self.sampler_cfx_set;
-            self.sampler_cfx.process(k, c, p, buf, rate);
+            let engaged = self.enabled && (c - 0.5).abs() > 0.011;
+            if engaged || self.sampler_cfx.ringing() {
+                if missed_periods(self.sampler_cfx_period, self.period) {
+                    self.sampler_cfx.mark_stale();
+                }
+                self.sampler_cfx_period = self.period;
+                self.sampler_cfx.process(k, if engaged { c } else { 0.5 }, p, buf, rate);
+            }
         }
     }
+}
+
+/// A Color FX last ran in period `last` and runs again in `now`: did it skip any? Only
+/// periods counted by the callback (`Rack::begin_period`) count; direct test calls do not.
+fn missed_periods(last: u64, now: u64) -> bool {
+    last != 0 && now.wrapping_sub(last) > 1
 }
 
 /// The rack, made when Performance mode first needs it (about 30 MB of delay lines).
@@ -4588,6 +4884,192 @@ impl Tap {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn master_pitch_does_not_replay_audio_from_before_an_idle_spell() {
+        // Review of #258: the shifter keeps running at the centre, but not while the whole
+        // rack is idle. Fading in again replayed what it held from before the idle spell.
+        use super::*;
+        let rate = 48_000u32;
+        let mut rack = Rack::new();
+        rack.enabled = true;
+        rack.master_cfx_set = (4, 0.8, 0.5);
+        let run = |rack: &mut Rack, frames: usize, amp: f32, process: bool| -> f32 {
+            let mut peak = 0.0f32;
+            let mut done = 0;
+            while done < frames {
+                let n = 512.min(frames - done);
+                let mut buf: Vec<f32> = (0..n).flat_map(|i| {
+                    let v = amp * (std::f32::consts::TAU * 440.0 * (done + i) as f32 / rate as f32).sin();
+                    [v, v]
+                }).collect();
+                rack.begin_period(n, rate);
+                if process { rack.process(MASTER, &mut buf, rate); }
+                peak = buf.iter().fold(peak, |a, v| a.max(v.abs()));
+                done += n;
+            }
+            peak
+        };
+        run(&mut rack, rate as usize / 2, 0.5, true); // shifted tone
+        rack.master_cfx_set = (4, 0.5, 0.5);
+        run(&mut rack, rate as usize / 10, 0.5, true); // back to dry at the centre
+        rack.enabled = false;
+        assert!(!rack.active(), "the rack goes idle once PITCH is dry");
+        run(&mut rack, rate as usize, 0.0, false); // idle: the callback skips the rack
+        // The knob turns again over silence: nothing from before the idle spell may sound.
+        rack.enabled = true;
+        rack.master_cfx_set = (4, 0.8, 0.5);
+        let replay = run(&mut rack, rate as usize / 5, 0.0, true);
+        assert!(replay < 1e-4, "the shifter replayed {replay} of audio from before the idle spell");
+    }
+
+    #[test]
+    fn master_and_sampler_color_fx_tails_ring_out_after_the_knob_returns_to_centre() {
+        // #122: DUB ECHO and SPACE are written to ring on at the centre. On the master and
+        // sampler buses they stopped dead instead: the sampler skipped its Color FX at the
+        // centre, and the master's was skipped once nothing else kept the rack enabled.
+        use super::*;
+        let rate = 48_000u32;
+        for (kind, name) in [(6u8, "DUB ECHO"), (5u8, "SPACE")] {
+            for ch in [MASTER, SAMPLER] {
+                let mut rack = Rack::new();
+                rack.enabled = true;
+                let set = |rack: &mut Rack, color: f32| {
+                    if ch == MASTER { rack.master_cfx_set = (kind, color, 0.5) } else { rack.sampler_cfx_set = (kind, color, 0.5) }
+                };
+                set(&mut rack, 0.85);
+                // 200 ms of tone into the effect, then silence.
+                let mut on = vec![0.0f32; rate as usize / 5 * 2];
+                for (i, f) in on.chunks_exact_mut(2).enumerate() {
+                    let v = 0.5 * (std::f32::consts::TAU * 330.0 * i as f32 / rate as f32).sin();
+                    f.copy_from_slice(&[v, v]);
+                }
+                for b in on.chunks_mut(512) { rack.process(ch, b, rate); }
+                let level_on = (on.iter().map(|v| v * v).sum::<f32>() / on.len() as f32).sqrt();
+                // The knob returns to the centre. For the master, nothing else is on, so the
+                // interface's idle sync also disables the rack, exactly as ui_fx::sync does.
+                set(&mut rack, 0.5);
+                if ch == MASTER { rack.enabled = false; }
+                let in_use = |rack: &Rack| if ch == MASTER { rack.active() } else { rack.sampler_in_use() };
+                assert!(in_use(&rack), "{name} on bus {ch}: the rack stopped while the tail was ringing");
+                let mut tail = vec![0.0f32; rate as usize / 5 * 2];
+                for b in tail.chunks_mut(512) {
+                    if in_use(&rack) { rack.process(ch, b, rate); }
+                }
+                let first: f32 = tail[..2400].iter().map(|v| v * v).sum::<f32>() / 2400.0;
+                println!("CFXTAIL {name} bus {ch}: tail RMS {:.1} dB re ON", 20.0 * (first.sqrt() / level_on).max(1e-9).log10());
+                assert!(first.sqrt() > 1e-3 * level_on, "{name} on bus {ch}: the tail was cut at the centre");
+                let step = on[on.len() - 2] - tail[0];
+                assert!(step.abs() < 0.2, "{name} on bus {ch}: a step of {step} at the centre");
+                // The tail ends on its own, and then the bus is idle again.
+                let mut silence = vec![0.0f32; 1024];
+                let mut seconds = 0.0;
+                while in_use(&rack) && seconds < 30.0 {
+                    silence.fill(0.0);
+                    rack.process(ch, &mut silence, rate);
+                    seconds += 512.0 / rate as f32;
+                }
+                assert!(!in_use(&rack), "{name} on bus {ch}: still busy after 30 s of silence");
+            }
+        }
+    }
+
+    #[test]
+    fn a_beat_fx_tail_older_than_its_ring_out_is_not_resumed() {
+        // Third review of #258: slots stop advancing while the rack is idle (Performance mode
+        // off) or a RELEASE FX is held, so ON could resume minutes-old audio. A gap in wall
+        // time longer than the effect's ring-out clears it, as Color FX's missed-period guard.
+        use super::*;
+        for hold in [false, true] {
+            let rate = 48_000usize;
+            let mut rack = Rack::new_at(rate);
+            let mut p = UnitParams::new();
+            p.live_depth = Some(LiveDepthLimit::Full);
+            p.assign[0] = true;
+            p.slots = [SlotParams::new(Kind::Echo); 3];
+            p.slots[0].on = true;
+            p.slots[0].level = 0.6;
+            p.slots[0].time_ms = Some(250.0);
+            rack.units[0].params = p;
+            rack.units[0].channels[0] = Some(Box::new(Channel::try_new_at(rate).unwrap()));
+            rack.enabled = true;
+            let mut tone: Vec<f32> = (0..rate).flat_map(|i| { let v = (i as f32 * 0.0576).sin() * 0.25; [v, v] }).collect();
+            for c in tone.chunks_mut(1024) {
+                rack.begin_period(c.len() / 2, rate as u32);
+                rack.process(0, c, rate as u32);
+            }
+            // A minute without the slot running: Performance mode off, or a RELEASE FX held.
+            let mut quiet = vec![0.0f32; 1024];
+            for _ in 0..60 * rate / 512 {
+                rack.begin_period(512, rate as u32);
+                if hold {
+                    rack.units[0].params.release = Some((1, 1.0));
+                    quiet.fill(0.0);
+                    rack.process(0, &mut quiet, rate as u32);
+                }
+            }
+            rack.units[0].params.release = None;
+            // Back, with silence in: nothing of the minute-old tone.
+            let mut peak = 0.0f32;
+            let mut silence = vec![0.0f32; 1024];
+            for _ in 0..rate / 512 {
+                silence.fill(0.0);
+                rack.begin_period(512, rate as u32);
+                rack.process(0, &mut silence, rate as u32);
+                peak = silence.iter().fold(peak, |a, v| a.max(v.abs()));
+            }
+            assert!(peak < 1e-6, "hold {hold}: a minute-old echo came back at {peak}");
+        }
+    }
+
+    #[test]
+    fn master_back_spin_follows_the_parity_preference() {
+        // Third review of #258: the master's RELEASE FX ran on `UnitParams::new()`, so BACK
+        // SPIN's rekordbox parity never reached it.
+        use super::*;
+        fn render(parity: bool) -> Vec<f32> {
+            let rate = 48_000usize;
+            let mut rack = Rack::new_at(rate);
+            rack.master_rel = Some(Box::new(Channel::try_new_at(rate).unwrap()));
+            for u in rack.units.iter_mut() {
+                u.params.live_sound.rekordbox_parity = parity;
+            }
+            rack.master_bpm = 120.0;
+            const PRESS: usize = 72_192;
+            let mut out = Vec::new();
+            for first in (0..PRESS + 24_064).step_by(256) {
+                if first >= PRESS {
+                    rack.master_release = Some((2, 2.0));
+                }
+                let mut s: Vec<f32> = (first..first + 256).flat_map(|n| { let x = (n as f32 * 0.37).sin() * 0.25; [x, -x] }).collect();
+                rack.process(MASTER, &mut s, rate as u32);
+                out.extend(s);
+            }
+            out
+        }
+        assert_ne!(render(false), render(true), "the master's BACK SPIN ignores rekordbox parity");
+    }
+
+    #[test]
+    fn helix_records_again_after_a_rate_change_while_on() {
+        // Third review of #258: a new device rate stopped HELIX's core (state 0, the sound
+        // passing) until the next turn-on; now it records again at the new rate.
+        use super::*;
+        let mut c = Channel::try_new_at(48_000).unwrap();
+        let mut p = UnitParams::new();
+        p.live_depth = Some(LiveDepthLimit::Full);
+        p.single = true;
+        p.one = SlotParams { on: true, level: 0.6, ..SlotParams::new(Kind::Helix) };
+        p.bpm = [120.0; CHANNELS];
+        for rate in [48_000u32, 44_100] {
+            for _ in 0..rate as usize / 256 {
+                let mut s = vec![0.1f32; 512];
+                c.remember(&s);
+                c.process(&p, 0, &mut s, rate, None);
+            }
+        }
+        assert_ne!(c.slots[3].hxc.state, 0, "HELIX stopped at the rate change");
+    }
+
+    #[test]
     fn live_echo_drains_on_off_unassign_and_rack_disable() {
         use super::*;
         for rate in [48_000, 96_000] {
@@ -4615,7 +5097,7 @@ mod tests {
                     _ => rack.enabled = false,
                 }
                 assert!(rack.active(), "an unassigned effect needs its drain callbacks");
-                let mut tail = vec![0.0f32; 2 * rate * 3 / 10];
+                let mut tail = vec![0.0f32; 2 * rate * 8 / 10];
                 for chunk in tail.chunks_mut(128) {
                     rack.process(0, chunk, rate as u32);
                 }
@@ -4623,7 +5105,9 @@ mod tests {
                 let until = 2 * (rate / 40 + 32);
                 assert!(tail[from..until].iter().any(|sample| sample.abs() > 0.01),
                     "impact after OFF: rate {rate}, exit {end}");
-                assert!(tail[2 * rate / 4..].iter().all(|sample| *sample == 0.0),
+                // (#258: the tail rings until feedback 0.7 has taken it 60 dB down, 21 repeats of
+                // 25 ms, then the gate closes.)
+                assert!(tail[2 * rate * 6 / 10..].iter().all(|sample| *sample == 0.0),
                     "draining is time-bounded: rate {rate}, exit {end}");
                 if end != 0 {
                     assert!(!rack.active(), "a drained route can sleep");
@@ -4743,6 +5227,41 @@ mod tests {
             assert!((audio[after] - 0.35).abs() < 0.00001);
             assert_eq!(audio, render(256), "splice duration doesn't depend on block size");
         }
+    }
+
+    #[test]
+    fn back_spin_keeps_its_parity_setting_for_the_whole_spin() {
+        // Second review of #258: BACK SPIN read the parity setting on every call, so turning
+        // it over mid-spin switched the read mode (and could click). It is latched at the press.
+        // The press comes after 1.5 s of sound, so the spin reads real history (it reads back
+        // up to two beats, 1 s at 120 BPM); the setting turns over 0.1 s into the spin.
+        const PRESS: usize = 72_192;
+        fn render(parity_from: usize) -> Vec<f32> {
+            let rate = 48_000;
+            let mut c = Channel::try_without_slots(rate).unwrap();
+            let mut p = UnitParams::new();
+            p.bpm = [120.0; CHANNELS];
+            let mut result = Vec::new();
+            for first in (0..PRESS + 24_064).step_by(256) {
+                if first >= PRESS {
+                    p.release = Some((2, 2.0));
+                }
+                p.live_sound.rekordbox_parity = first >= parity_from;
+                let mut samples: Vec<f32> = (first..first + 256)
+                    .flat_map(|n| {
+                        let x = (n as f32 * 0.37).sin() * 0.25;
+                        [x, -x]
+                    })
+                    .collect();
+                c.remember(&samples);
+                c.process(&p, 0, &mut samples, rate as u32, None);
+                result.extend(samples);
+            }
+            result
+        }
+        let improved = render(usize::MAX);
+        assert_ne!(improved, render(0), "the setting must change this spin's reads");
+        assert_eq!(improved, render(PRESS + 4_864), "the spin switched its reads mid-spin");
     }
 
     #[test]
@@ -5079,13 +5598,17 @@ mod tests {
     }
 
     #[test]
-    fn live_echo_half_depth_tames_the_feedback_loop() {
-        let decay = |live_depth| {
+    fn live_echo_level_sets_the_mix_and_optionally_the_decay() {
+        // #180 item 1, decided: as in rekordbox and the hardware manuals, ECHO's LEVEL is the
+        // dry/wet amount only, so the repeats decay as the effect's feedback law says. The
+        // earlier response (feedback x LEVEL squared) stays available as a preference.
+        let decay = |live_depth, follows: bool| {
             let mut rack = Rack::new();
             rack.enabled = true;
             let mut p = unit(Kind::Echo, 1.0, 0.5);
             p.slots[0].time_ms = Some(25.0);
             p.live_depth = live_depth;
+            p.live_sound.echo_decay_follows_level = follows;
             rack.units[0].params = p;
             rack.units[0].prepare(&p.assign);
             rack.prepare_rev();
@@ -5102,9 +5625,12 @@ mod tests {
             assert!(repeat(1) > 0.03);
             repeat(2) / repeat(1)
         };
-        assert!((decay(None) - 0.7).abs() < 0.01);
-        assert!((decay(Some(LiveDepthLimit::Full)) - 0.175).abs() < 0.01);
-        assert!((decay(Some(LiveDepthLimit::Quarter)) - 0.04375).abs() < 0.003);
+        assert!((decay(None, false) - 0.7).abs() < 0.01);
+        assert!((decay(Some(LiveDepthLimit::Full), false) - 0.7).abs() < 0.01, "LEVEL must not shorten the decay by default");
+        assert!((decay(Some(LiveDepthLimit::Quarter), false) - 0.7).abs() < 0.01);
+        // The preference restores the earlier law.
+        assert!((decay(Some(LiveDepthLimit::Full), true) - 0.175).abs() < 0.01);
+        assert!((decay(Some(LiveDepthLimit::Quarter), true) - 0.04375).abs() < 0.003);
     }
 
     #[test]
@@ -6337,6 +6863,39 @@ mod tests {
     }
 
     #[test]
+    fn rekordbox_parity_restores_the_read_gate_jump_on_a_live_time_change() {
+        // #180 item 3 / #162. Off (the default): the live path crossfades the old and new
+        // reads and the wet signal never drops. On: it closes the read gate, jumps and
+        // reopens it as rekordbox's DelayModule does, like the reference path.
+        for parity in [false, true] {
+            let mut s = Slot::new();
+            s.sound.rekordbox_parity = parity;
+            let ring = Ring::new();
+            let mut p = SlotParams { on: true, level: 0.85, ..SlotParams::new(Kind::Delay) };
+            let mut lowest = f32::MAX;
+            for (n, (ms, frames)) in [(50.0, 9600), (80.0, 2400)].into_iter().enumerate() {
+                p.time_ms = Some(ms);
+                let mut buf = vec![0.25; frames * 2];
+                for chunk in buf.chunks_mut(128) {
+                    s.process_with_depth(&p, 120.0, chunk, 48_000, &ring, None, true, Some(LiveDepthLimit::Full));
+                }
+                if n == 1 {
+                    lowest = buf.iter().copied().fold(lowest, f32::min);
+                }
+            }
+            // The input is a constant 0.25 and the dry path stays at unity on the live
+            // path, so anything above 0.25 is the wet repeat.
+            assert_eq!(s.time, 3840.0, "parity={parity}: the new time is in use");
+            println!("PARITY {parity}: lowest output after the time change {lowest:.4} (dry 0.25)");
+            if parity {
+                assert!(lowest < 0.2501, "parity: the wet signal did not dip (lowest {lowest})");
+            } else {
+                assert!(lowest > 0.28, "improved: the wet signal dropped to {lowest}");
+            }
+        }
+    }
+
+    #[test]
     fn live_fallback_retimes_without_closing_the_gate_before_preparation() {
         let render = |block: usize| {
             let mut s = Slot::new();
@@ -6937,6 +7496,9 @@ fn ab_shipped_unit(u: &mut UnitParams) { u.live_depth = Some(LiveDepthLimit::Ful
 #[cfg(test)]
 #[path = "fx/fx_quality.rs"]
 mod fx_quality;
+#[cfg(test)]
+#[path = "fx/fx_transition_tests.rs"]
+mod fx_transition_tests;
 #[cfg(test)]
 #[path = "fx/fx_sound_report.rs"]
 mod fx_sound_report;

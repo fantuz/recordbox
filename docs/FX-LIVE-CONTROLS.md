@@ -14,9 +14,37 @@ boundary. The reference path keeps its original timing. Silent FX+ lanes can
 skip sample processing after their feedback has drained. A muted input alone
 is insufficient because a frozen repeat can still be audible.
 
-REVERB fades its input on OFF while the return continues to ring. A separate
-render check guards that tail and the transitions at HELIX LEVEL and OFF.
-See the [quality measurements](FX-QUALITY-BASELINE.md).
+On the master and sampler, the SPACE and DUB ECHO Color FX tails ring out after COLOR
+returns to the centre, even when nothing else keeps the effects running. Master and
+sampler PITCH fade between the dry sound and the shifter over 6 ms as COLOR enters or
+leaves the centre, instead of switching. The shifter keeps running at the centre so the
+fade never brings back old audio. Settled at the centre, the output is exactly dry.
+
+On the live path the echoes and reverbs ring out after OFF: Delay, Echo, Low Cut Echo,
+Ping Pong, Pitch Echo, Multi Tap, SPIRAL, REVERB, UP ECHO, DOWN ECHO, the FX+ echoes (BPF,
+HPF, LPF and CRUSH ECHO), REVERB UP, REVERB DOWN and HELIX. The send into the effect eases
+out over 3.3 ms, the dry sound returns to its full level, and the tail rings for as long
+as the effect's own decay takes it 60 dB down: the echoes by their feedback (UP and DOWN
+ECHO 0.85 a repeat, the FX+ echoes 0.75 a beat), the reverbs by their slowest comb's decay
+time, HELIX by its loop, which falls to 0.7 a pass instead of being held. A ring-out lasts
+at most 32 s; a tail still sounding then (an echo at FEEDBACK 1.0, a long REVERB UP) fades
+out over 80 ms instead of being cut. UP ECHO's repeats rise in pitch each time, so its
+ring-out ends the same way once they are four octaves up, before they fold past Nyquist.
+Turning the effect on again during a tail, or assigning the deck again after a bypass kept
+it ringing, resumes the effect where it is instead of starting it over; a tail the rack
+could not run for longer than it would have rung (Performance mode off, a RELEASE FX held)
+is dropped instead, so no old audio comes back. Choosing another effect while one still
+sounds fades the old one out over 50 ms before the new one starts. VINYL BRAKE keeps its
+braked sound while OFF fades it out. ENIGMA JET's resonant taps bend softly above -2 dBFS,
+so its resonance at a high FEEDBACK no longer builds past full scale on its own; loud input
+can still take the output past full scale. A held tone in step with an ECHO or PING PONG
+delay at a high FEEDBACK can also build past full scale at the effect's output, since the
+decay no longer follows LEVEL (#180): at FEEDBACK 0.8 and LEVEL 0.85, a -12 dBFS tone
+repeating in phase every beat peaks at +3.4 dBFS after 8 s. That build-up is kept, as
+decided for #258; the master, headphone and recorder limiters catch it and the limited
+output stays at full scale (0.0 dBFS, no sample over). A render check holds both figures. These hold with rekordbox parity on or off. Separate render checks guard the tails,
+the transitions at HELIX LEVEL and OFF, at the end of a bypass, at OFF and when another
+effect is chosen. See the [quality measurements](FX-QUALITY-BASELINE.md).
 
 Sampler loop and Groove captures use the slicer's short edge taper and
 triangular dither when saving 16-bit WAVs. Groove plays the saved samples
@@ -25,9 +53,12 @@ immediately, so a reload keeps the same edges and quantization.
 The live Beat FX units use a gentler LEVEL/DEPTH knob, whether it is moved in
 the app or by a mapped controller. At halfway, the difference from the dry
 signal is blended at 25% of the original amplitude for that knob position;
-fully up still gives the original full effect. Echo and Spiral feedback, modulation
+fully up still gives the original full effect. Spiral feedback, modulation
 feedback (Flanger and Phaser), and Beat FX Filter resonance also scale with
-depth. An explicit echo Freeze still keeps its feedback at unity. Effect timing
+depth. Echo-family LEVEL is the dry/wet amount only, as in rekordbox, so the repeats
+keep their decay at any LEVEL; **LEVEL also shortens echo repeats** in Preferences →
+Controller → Effect → Beat FX sound restores the earlier response, where feedback
+also scaled with depth. An explicit echo Freeze still keeps its feedback at unity. Effect timing
 and the intentional chopping or pitch changes inside effects such as Roll and
 Vinyl Brake remain part of the effect.
 
@@ -42,3 +73,51 @@ and compare 25%, 50% and full depth. Turn LEVEL/DEPTH and each deck's DRY/WET
 filter quickly in both directions, with a dry/FX recording if possible. Check
 Echo decay, delay-time changes and the two sides of Filter separately; rhythmic
 cuts from a gated effect aren't knob clicks.
+
+## Sound choices (#180)
+
+Preferences → Controller → Effect → **Beat FX sound** has two switches for the live
+Beat FX units (FX1 and FX2), both off by default:
+
+- **LEVEL also shortens echo repeats** (`LiveSound::echo_decay_follows_level`): off follows
+  rekordbox, where Echo, Ping Pong, Low Cut Echo and the pitch echoes take LEVEL as their
+  dry/wet amount only. On restores the earlier recordbox law (feedback × LEVEL²).
+- **rekordbox parity** (`LiveSound::rekordbox_parity`): off keeps recordbox's improved
+  transitions; on reproduces rekordbox's own numbers where recordbox has improved on
+  them. Clicks, cut tails, clipping and crashes stay fixed either way.
+
+What rekordbox parity switches today:
+
+- Delay-time changes (#162). Off: Delay, Echo, Low Cut Echo, Ping Pong, the pitch echoes,
+  the reverse cores, Multi Tap and the FX+ echoes crossfade the old and new reads. On: they
+  close the read gate, jump and reopen it, as rekordbox's `DelayModule` does (and as the
+  reference path for PAD FX, scene presets and MERGE FX always does).
+
+- BACK SPIN (RELEASE FX). Off: fractional reads, averaged at high speed so the fast
+  spin does not alias. On: whole-frame reads, as rekordbox's BackSpinCore does.
+
+- REVERB, REVERB UP and REVERB DOWN on the live path. Off: the line reads interpolate at
+  every rate. On: whole-frame reads at 44.1 and 48 kHz while the delays glide, as rekordbox
+  does (other rates interpolate either way).
+
+- SPIRAL, SPIRAL UP and SPIRAL DOWN on the live path. Off: the loop limit is a soft knee,
+  the identity up to 80 % of the limit and then a smooth bend towards it, which spares the
+  repeats most of the clip's harmonics. On: rekordbox's hard clip at the limit.
+
+- ENIGMA JET's turn-on on the live path. Off: the jet fades in over about 300 ms (its wet
+  and dry gains move 30 times slower until they are within 0.01 of their targets, at most
+  0.75 s). On: rekordbox's fade of a
+  few milliseconds, which at a high FEEDBACK can swell about 8 dB above the dry sound
+  within 5 ms where the sweep starts on a resonance, then settle.
+
+Prepared behind the same switch but not implemented yet, so both settings currently
+sound alike: an all-pass dry path for GATE COMP.
+
+The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
+rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and
+COLOR's ends reach the whole range. Its reads use four-point (third-order Lagrange)
+interpolation. Its two read heads are crossfaded but not phase-aligned at their splices,
+so the pitch of a steady tone can drift a little: within 1 % up to an octave either way,
+and within 3.5 % beyond (measured: -3.0 % at -24 semitones, +0.7 % at +24). The tests hold
+it to those bounds. Master and sampler PITCH clear their shifter after an idle spell and
+fade in only once it holds fresh audio, so nothing from before the spell is replayed.

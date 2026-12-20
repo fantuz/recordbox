@@ -308,7 +308,9 @@ fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
         assert!(!rack.enabled, "OFF deactivates the hidden rack for new input");
         assert!(rack.active(), "previously recorded Echo still needs drain callbacks");
 
-        let mut tail = vec![0.0; 6 * 48_000 * 2];
+        // (#258: the tail rings until the 0.7 feedback has taken it 60 dB down: 21 repeats of
+        // 510 ms, 10.7 s, then the gate closes.)
+        let mut tail = vec![0.0; 12 * 48_000 * 2];
         // A dry marker immediately after OFF arrives before any old repeat.
         tail[..2].copy_from_slice(&[0.125, -0.0625]);
         for block in tail.chunks_mut(480 * 2) {
@@ -319,7 +321,7 @@ fn four_deck_beat_loop_jump_fx_and_mixer_follow_physical_messages() {
         let repeat = 24_480;
         assert!(tail[2 * (repeat - 36)..2 * (repeat + 4)].iter().any(|v| v.abs() > 0.01),
             "the existing 510 ms repeat must survive a physical OFF");
-        assert!(tail[5 * 48_000 * 2..].iter().all(|&v| v == 0.0), "the tail reaches silence");
+        assert!(tail[11 * 48_000 * 2..].iter().all(|&v| v == 0.0), "the tail reaches silence");
         assert!(!rack.active(), "the hidden rack sleeps once the bounded tail drains");
     }
     assert!(app.px.fx[1].params.slots[0].on, "the visible slot will resume when the GUI panel is reopened");

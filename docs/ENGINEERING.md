@@ -165,6 +165,10 @@ rules.
 **Memory**
 - [ ] **No heap traffic.** That covers allocations, frees and reallocations: `Vec` growth,
   `Box`, `String`, `format!`, `collect()`, and dropping the last `Arc` of a buffer.
+  - The one exception is unwinding a caught panic: the panic payload (and its message) is
+    boxed and freed, up to 8 heap calls per panic (`UNWIND_HEAP_CALLS`). It is bounded by
+    the 8-panic take-out per source, after which that source costs nothing until the DJ
+    restarts it (`audio/fault_tests.rs` measures it under `forbid_alloc`).
   - Size buffers when the stream opens or its rate changes.
   - Prepare large structures (decoded audio, stems, FX cores) on a worker and swap them in.
   - Drop the old ones after unlocking or on another thread (see `load_track_to`,
@@ -209,12 +213,22 @@ rules.
   on/off and wet/dry switches.
 
 **Failures**
-- [ ] **The device never receives an over.** The final stage (`soft_limit` in `audio.rs`)
-  rounds samples above -0.45 dBFS towards full scale for the master and headphones. New
-  output paths go through it.
+- [ ] **The device never receives an over.** In every mode the master and the headphone
+  bus each have a peak limiter (`mixer::Limiter`), so an over is turned down instead of
+  squared off. Below full scale it leaves the signal untouched, and after an over it holds
+  for 50 ms, then returns to unity, where the audio is bit-identical again. The final stage
+  (`soft_limit` in `audio.rs`) then rounds anything above -0.45 dBFS towards full scale as a
+  backstop. New output paths go through both.
 - [ ] **A failure is contained.** A panic silences only what failed, is counted, and is
-  reported to the DJ from the interface thread. The panic hook does no heavy work on the
-  audio thread.
+  reported to the DJ from the interface thread. Each deck, the sampler and MIX POINT LINK
+  render inside their own `catch_unwind` into preallocated isolation buffers (`StreamDecks`),
+  so a panic leaves nothing of that source in the mix. A source that panics in 8 callbacks
+  in a row is taken out of the mix; the interface stops it once, tells the DJ, and keeps it
+  out until the DJ restarts or reloads the deck, presses a sampler pad or starts a new link.
+  A Mix Point Link fault keeps the last SILENT mask until the link is cancelled. A panic in one effect
+  bus quarantines only that bus (`fx_health::process_bus`), and the interface rebuilds faulted
+  effects on its own, at most three times a minute (`fx_health::AutoRecovery`). The panic hook
+  does no heavy work on the audio thread.
 
 #### How this is checked
 
@@ -231,6 +245,12 @@ rules.
   native release test executables on macOS (Intel and Apple Silicon), Linux, and Windows
   (x64 and Arm64). This covers the selected render paths without requiring physical audio
   hardware; it does not replace device testing or a long-running soak.
+
+- **Fault and output tests in `app/src/audio/fault_tests.rs`** inject a panic into one deck
+  or the sampler and require the other deck to stay bit-identical to rendering it alone,
+  with Beat FX still on. They also render two full-scale decks at the centre and require
+  the master and headphones to stay at or below full scale before the device knee, still
+  shaped like a sine.
 
 - **Beat FX quality baseline.** `fx_quality_matches_the_committed_baseline` renders every
   Beat FX and fails if a click grows, a tail is cut, the wet level moves or the output

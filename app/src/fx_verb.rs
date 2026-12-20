@@ -21,7 +21,8 @@
 //! - `reset` (0x102a1ca18, on make-selected and REVERB's first turn-on after it): the filters
 //!   cleared, the combs and all-passes on stand-by for 128.625 ms (`setStandByTime`; the combs
 //!   give nothing, the all-passes read nothing), the percent jumps to its value.
-//! - The line reads interpolate (lerp) except at 44.1 / 48 kHz (`getStaticParameter`).
+//! - The line reads interpolate (lerp) except at 44.1 / 48 kHz (`getStaticParameter`). On the
+//!   live path recordbox interpolates at every rate unless rekordbox parity is on (#180).
 
 use crate::fx::{reverb_in_gain, reverb_rt60_ms, reverb_size, REVERB_AP_MS, REVERB_COMB_MS};
 
@@ -130,6 +131,12 @@ fn first(c: &[f32; 3], z: &mut [f32; 2], x: f32) -> f32 {
 fn wrap(p: f64, frames: usize) -> f64 {
     let n = frames as f64;
     if p < 0.0 { p + n } else if p >= n { p - n } else { p }
+}
+
+/// Whether the line reads interpolate: rekordbox's `getStaticParameter` reads whole frames
+/// at 44.1 and 48 kHz; recordbox's improved reads interpolate at every rate.
+fn reads_interpolate(rate: i32, improved: bool) -> bool {
+    improved || !(rate == 44100 || rate == 48000)
 }
 
 #[inline]
@@ -361,6 +368,16 @@ pub fn dyn_params(law: VerbLaw, p: i32) -> (f32, [f32; 10], [f32; 10]) {
     }
 }
 
+/// The slowest comb's time to -60 dB (s) for `law` at percent `p`: how long a REVERB rings
+/// out after OFF (#258).
+pub fn rt60_secs(law: VerbLaw, p: i32) -> f32 {
+    let (_, d, g) = dyn_params(law, p);
+    d.iter()
+        .zip(g)
+        .map(|(&ms, g)| if g >= 1.0 { f32::INFINITY } else if g <= 0.0 { 0.0 } else { -3.0 * ms * 0.001 / g.log10() })
+        .fold(0.0, f32::max)
+}
+
 /// Multi REVERB's gain of comb line `i` (0 .. 9: comb i / 2, left then right) at percent `p`
 /// without rekordbox's table: 10^(-3 x delay / decay time), the decay time a fit of the tables
 /// (within 0.004 of every entry of 7.2.19's).
@@ -397,6 +414,9 @@ pub struct VerbCore {
     c_hp: [f32; 3],
     c_loop: [f32; 3],
     lerp: bool,
+    /// recordbox's improved reads (#180): interpolate at every rate, also at 44.1 and
+    /// 48 kHz where rekordbox reads whole frames while the delays glide.
+    always_lerp: bool,
     fxplus: bool,
     gin: f32,
     out: f32,
@@ -436,7 +456,7 @@ impl VerbCore {
     }
 
     fn make(rate: f32, alloc: bool) -> Option<VerbCore> {
-        let mut v = VerbCore { rate, combs: (0..5).map(|_| Comb::try_new(rate, alloc)).collect::<Option<_>>()?, aps: [AllPass::try_new(rate, alloc)?, AllPass::try_new(rate, alloc)?], in_lp: [[0.0; 2]; 2], in_hp: [[0.0; 2]; 2], c_lp: [0.0; 3], c_hp: [0.0; 3], c_loop: [0.0; 3], lerp: false, fxplus: false, gin: 0.0, out: 0.70794576, cur: 50, target: 50, t_ms: 40.0, left: 0, done: true, law: VerbLaw::Multi, sb_frames: 0, ap_sb_frames: 0, pct: 50, piece: i32::MAX, buf_left: 0, call_left: 0, sub_left: 0, boundary: false, selected: true, armed: false, made: alloc };
+        let mut v = VerbCore { rate, combs: (0..5).map(|_| Comb::try_new(rate, alloc)).collect::<Option<_>>()?, aps: [AllPass::try_new(rate, alloc)?, AllPass::try_new(rate, alloc)?], in_lp: [[0.0; 2]; 2], in_hp: [[0.0; 2]; 2], c_lp: [0.0; 3], c_hp: [0.0; 3], c_loop: [0.0; 3], lerp: false, always_lerp: false, fxplus: false, gin: 0.0, out: 0.70794576, cur: 50, target: 50, t_ms: 40.0, left: 0, done: true, law: VerbLaw::Multi, sb_frames: 0, ap_sb_frames: 0, pct: 50, piece: i32::MAX, buf_left: 0, call_left: 0, sub_left: 0, boundary: false, selected: true, armed: false, made: alloc };
         v.set_static(rate, false);
         Some(v)
     }
@@ -446,13 +466,21 @@ impl VerbCore {
         self.selected = true;
     }
 
+    /// Interpolate every line read (improved) or follow rekordbox, which reads whole
+    /// frames at 44.1 and 48 kHz (rekordbox parity, #180).
+    pub(crate) fn set_interpolated(&mut self, on: bool) {
+        if self.always_lerp != on {
+            self.always_lerp = on;
+            self.lerp = reads_interpolate(self.rate as i32, on);
+        }
+    }
+
     /// `getStaticParameter` (REVERB and the FX+ reverbs differ only in the loop low-pass at
     /// 44.1 kHz) and `updateAndSetStaticParameter` 0x102a1bd2c.
     fn set_static(&mut self, rate: f32, fxplus: bool) {
         self.rate = rate;
         self.fxplus = fxplus;
-        let ri = rate as i32;
-        self.lerp = !(ri == 44100 || ri == 48000);
+        self.lerp = reads_interpolate(rate as i32, self.always_lerp);
         [self.c_lp, self.c_hp, self.c_loop] = static_filters(rate, fxplus);
         for (k, ap) in self.aps.iter_mut().enumerate() {
             ap.g = 0.7;
@@ -538,7 +566,10 @@ impl VerbCore {
         if self.selected {
             self.selected = false;
             self.reset(p);
-            self.armed = !fxplus;
+            // (A turn-on in the same buffer is the first one, and this was its reset. Armed,
+            // the next turn-on reset the core again and cut a tail that was still ringing
+            // there, as when a bypassed deck came back, #258.)
+            self.armed = !fxplus && !starting;
         } else if starting && self.armed {
             // (`BeatFxReverb::onCalledTurnOn` 0x102a112a4: the first turn-on after it was made
             // selected resets the core again.)
@@ -715,6 +746,18 @@ impl FxRevKnobs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn improved_reads_interpolate_at_every_rate_and_parity_follows_rekordbox() {
+        use super::reads_interpolate;
+        for rate in [44_100, 48_000] {
+            assert!(reads_interpolate(rate, true));
+            assert!(!reads_interpolate(rate, false), "{rate}: rekordbox reads whole frames");
+        }
+        for rate in [88_200, 96_000, 192_000] {
+            assert!(reads_interpolate(rate, true) && reads_interpolate(rate, false));
+        }
+    }
+
     /// The FX+ reverbs' main-knob follower: a jump from 127 to 255 is followed 1, 1/2, 1/3 ...
     /// a piece (the step count rising toward 10), never all at once.
     #[test]

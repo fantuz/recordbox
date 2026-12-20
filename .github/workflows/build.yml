@@ -562,6 +562,11 @@ jobs:
           fx_render_stereo_transition_peaks transition_meter_catches_a_right_only_step fx_render_master_release_echo_seams
           the_quality_guard_flags_clicks_cut_tails_level_and_block_changes
           the_output_callback_runs_with_denormals_flushed
+          audio::fault_tests::
+          master_pitch_crosses_the_centre_without_a_hard_switch
+          master_and_sampler_color_fx_tails_ring_out_after_the_knob_returns_to_centre
+          a_panicking_effect_quarantines_only_its_bus
+          automatic_recovery_waits_rebuilds_and_gives_up_on_a_persistent_fault
       - name: Check oversized stereo callback allocation
         shell: bash
         run: >-

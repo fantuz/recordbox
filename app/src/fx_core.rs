@@ -302,6 +302,15 @@ impl PitchShifter {
     }
 }
 
+/// A ceiling for sound whose own resonance can pass full scale (ENIGMA JET's taps, #258): the
+/// identity up to 0.8, then a tanh bend that never reaches 1. Either parity setting: clipping
+/// is a defect.
+#[inline]
+pub(crate) fn soft_ceiling(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.8 { x } else { (0.8 + 0.2 * ((a - 0.8) * 5.0).tanh()).copysign(x) }
+}
+
 /// ENIGMA JET (`BeatFxEnigmaJet::bfx_flanger_updown`): a flanger that seems to rise or fall
 /// without end. The input is split at 70 Hz (a critically damped second-order pair); the lows
 /// stay dry inside the wet sound, the highs feed four short lines (0.1 ms .. 2.1 ms), two per
@@ -327,6 +336,14 @@ pub struct EnigmaJet {
     hp: [f64; 5],
     z: [[f64; 2]; 2],
     was_on: bool,
+    /// recordbox's soft start (#258; off under rekordbox parity): after a turn-on the wet
+    /// and dry gains move 30 times slower than rekordbox's 300 / rate until they are within
+    /// 0.01 of their targets (about 300 ms) or 0.75 s have passed, so a high FEEDBACK doesn't
+    /// burst at the sweep's first resonance. `slow` is that first fade-in.
+    pub soft_start: bool,
+    slow: bool,
+    /// Frames of the slow fade-in so far (it ends after 0.75 s at the latest).
+    slow_n: u32,
 }
 
 const EJ_LINE: usize = 512;
@@ -339,7 +356,7 @@ impl EnigmaJet {
     }
 
     pub fn empty() -> EnigmaJet {
-        EnigmaJet { lines: Vec::new(), len: 2, min: 1.0, range: 1.0, w: 0, filled: false, phase: 0.0, wobble: 0.0, wet: 0.0, dry: 1.0, step: 0.0, hp: [0.0; 5], z: [[0.0; 2]; 2], was_on: false }
+        EnigmaJet { lines: Vec::new(), len: 2, min: 1.0, range: 1.0, w: 0, filled: false, phase: 0.0, wobble: 0.0, wet: 0.0, dry: 1.0, step: 0.0, hp: [0.0; 5], z: [[0.0; 2]; 2], was_on: false, soft_start: false, slow: false, slow_n: 0 }
     }
 
     pub fn prepare(&mut self, rate: f32) {
@@ -366,6 +383,8 @@ impl EnigmaJet {
         self.z = [[0.0; 2]; 2];
         self.wet = 0.0;
         self.dry = 1.0;
+        self.slow = self.soft_start;
+        self.slow_n = 0;
     }
 
     /// The (feedback low, feedback high) pair and the wet target for LEVEL/DEPTH in 10-bit
@@ -483,8 +502,24 @@ impl EnigmaJet {
                 *g = t;
             }
         };
-        ramp(&mut self.wet, wet_t, self.step);
-        ramp(&mut self.dry, dry_t, self.step);
+        if !on {
+            self.slow = false;
+        }
+        let k = if self.slow { self.step * 0.033 } else { self.step };
+        ramp(&mut self.wet, wet_t, k);
+        ramp(&mut self.dry, dry_t, k);
+        // (It ends once the gains are within 0.01 of their targets after the lines filled, or
+        // after 0.75 s, so riding LEVEL during it can't keep the jet slow.)
+        if self.slow {
+            self.slow_n = self.slow_n.saturating_add(1);
+            let near = wet_t > 0.0 && (self.wet - wet_t).abs() < 0.01 && (self.dry - dry_t).abs() < 0.01;
+            if near || self.slow_n as f32 > 0.75 * rate {
+                self.slow = false;
+            }
+        }
+        // (#258: its resonant sweeps at a high FEEDBACK went over full scale; the taps bend
+        // softly above 0.8, the dry sound and the lows pass untouched.)
+        let taps = taps.map(soft_ceiling);
         (l * self.dry + (lo[0] + taps[0]) * self.wet, r * self.dry + (lo[1] + taps[1]) * self.wet)
     }
 }
@@ -1175,6 +1210,20 @@ impl SpiralMotion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enigma_jet_soft_start_ends_while_level_moves() {
+        // Third review of #258: the slow fade-in ended only when the gains equalled their
+        // targets exactly, so riding LEVEL during it kept the jet 20 times slower.
+        let mut j = EnigmaJet::new();
+        j.soft_start = true;
+        // (A steady ride up: the slow gains never catch their moving target.)
+        for i in 0..48_000 {
+            let main = 0.1 + 0.39 * i as f32 / 48_000.0;
+            j.process(0.1, 0.1, main, 0.5, 0.5, 2000.0, false, true, 48_000.0);
+        }
+        assert!(!j.slow, "the soft start still runs after a second of LEVEL moves");
+    }
 
     #[test]
     fn integer_knob_retarget_to_current_value_cancels_old_glide() {

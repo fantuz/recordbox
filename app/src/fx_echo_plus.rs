@@ -574,6 +574,9 @@ pub struct FxPlusEcho {
     /// f720 / f724 (CRUSH: f728 / f732).
     dry: f32,
     wet: f32,
+    /// recordbox's ring-out after OFF (#258): 0 .. 1, how far the dry share has eased back
+    /// to whole while the echoes ring on (rekordbox cuts them with the effect's gate).
+    restore: Sf,
     pub rmx: Rmx4,
     /// The call: frames left, place in the piece, the piece's length.
     left: usize,
@@ -601,6 +604,7 @@ impl FxPlusEcho {
             piece: 15,
             dry: 1.0,
             wet: 0.0,
+            restore: new_gate(48000.0),
             rmx: Rmx4::try_new_at(single, rate)?,
             left: 0,
             pos: 0,
@@ -630,6 +634,7 @@ impl FxPlusEcho {
         self.rate = ri;
         self.piece = ((ri as f32 * 0.00033333) as i32).max(1) as usize;
         self.gate = new_gate(rate);
+        self.restore = new_gate(rate);
         self.dry = 1.0;
         self.wet = 0.0;
         self.sh = [ShiftInt::new(127, 0.33333, rate); 3];
@@ -681,6 +686,7 @@ impl FxPlusEcho {
     pub fn make_selected(&mut self, p: &PlusPar) {
         self.params(p);
         self.gate.reset(0.0);
+        self.restore.reset(0.0);
         self.bpf.clear();
         self.f21.clear();
         if self.kind == PlusKind::Crush {
@@ -701,6 +707,12 @@ impl FxPlusEcho {
     /// `onCalledTurnOn` (`Rmx4thEcho::onTurnOn`).
     pub fn turn_on(&mut self) {
         self.rmx.turn_on();
+    }
+
+    /// While the echoes ring out after OFF (`on`), ease the dry share back to whole over
+    /// 3.3 ms; with `on` false it eases back to the knob's share (#258).
+    pub fn set_ring_out(&mut self, on: bool) {
+        self.restore.set_target(if on { 1.0 } else { 0.0 });
     }
 
     /// `updateFilterCoef` / `updateCrushCoef` after a piece of `n` frames.
@@ -818,8 +830,10 @@ impl FxPlusEcho {
                 wr = self.f21.run(1, wr);
             }
         }
-        let ol = (l * self.dry) + (wl * self.wet);
-        let or = (r * self.dry) + (wr * self.wet);
+        let t = self.restore.take();
+        let dry = if t > 0.0 { self.dry + (1.0 - self.dry) * (t * t * (3.0 - 2.0 * t)) } else { self.dry };
+        let ol = (l * dry) + (wl * self.wet);
+        let or = (r * dry) + (wr * self.wet);
         wl *= self.wet;
         wr *= self.wet;
         self.pos += 1;

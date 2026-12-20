@@ -38,24 +38,37 @@ knobs, quantize off, single mode where the kind has it, 256-frame blocks.
 
 ## rekordbox parity as a dimension
 
-Every FX render and event carries a `parity` field, and the summary adds a Parity column when
-more than one setting was rendered. The settings come from `PARITY` in
-`fx_sound_report.rs`. A tree without the "rekordbox parity" preference
-([#180](https://github.com/fantuz/recordbox/issues/180)) renders only its default, "off"
-(recordbox's improved transitions), and the report says the switch is absent. Where
-`fx::LiveSound` exists, set:
+The report renders every Beat FX twice with the live `rekordbox_parity` preference
+([#180](https://github.com/fantuz/recordbox/issues/180)) off and on. The first run uses
+Recordbox’s default transitions. The second uses the rekordbox settings implemented
+in `LiveSound`. This comparison measures two Recordbox modes. Comparing either one
+with rekordbox itself requires [a recording from rekordbox](FX-AB-REKORDBOX.md).
 
-```rust
-fn parity_off(u: &mut UnitParams) { u.live_sound.rekordbox_parity = false; }
-fn parity_on(u: &mut UnitParams) { u.live_sound.rekordbox_parity = true; }
-const PARITY: [Parity; 2] = [Parity { label: "off", apply: parity_off }, Parity { label: "on", apply: parity_on }];
-const PARITY_SWITCH: bool = true;
-```
+Each mode has its own signal, event and CPU rows. The gate compares the signal and
+event rows for each mode with the same mode in the committed baseline. When the
+baseline has only the earlier off mode, the first combined run lists the on mode
+as new. Review that run and regenerate the baseline to cover both modes.
 
-then regenerate the baseline. Until the baseline has "on" entries, the gate notes them and
-does not fail on them. This was checked on the `fx/defects` branch (`788b3ec`) with these
-lines, before the event windows were lengthened: 576 signal renders and 504 events in 48 s, a
-Parity column in every table, and the gate comparing "off" with this baseline and noting "on".
+## Reference for the new echo decay and release tails
+
+The [Linux run for #258](https://github.com/fantuz/recordbox/actions/runs/50577673626/job/156063662858)
+established separate references for parity off and on. The previous reference
+covered only parity off. Its [review](https://github.com/fantuz/recordbox/pull/258#issuecomment-7880712148)
+recorded 48 improvements and 35 accepted differences.
+
+- ECHO and PING PONG reached +1.69 dBFS inside the rack. The repeats can build up
+  when LEVEL sets the blend independently of feedback. The output limiters handle
+  those peaks. A separate eight-second test allows up to +3.65 dBFS inside the
+  rack and requires zero samples above full scale after the limiter.
+- Of 33 higher step crests in UP ECHO, DOWN ECHO, CRUSH ECHO and ENIGMA JET,
+  23 occurred during sustained sound. The remaining ten transitions were at
+  most 1.20 dB above the adjacent sound. The new reference keeps these longer
+  tails and changed attacks. Comparing each window against its own history
+  still uses the same 1.5 dB tolerance.
+
+The sample counts are measured before output limiting. The listening checks
+for gain changes on a second deck and for effects downstream of the echo are
+separate from this report.
 
 ## Where it runs and what fails
 
