@@ -46,6 +46,8 @@ enum Outbound {
         retain_backup: bool,
         /// The user confirmed the preflight's linked-computer findings.
         linked_confirmed: bool,
+        /// The user confirmed that Cloud Library Sync is no longer used.
+        sync_retired: bool,
     },
     Applied(Receipt),
     Recovered(RecoveryFiles),
@@ -317,6 +319,7 @@ impl Review {
                 confirm: false,
                 retain_backup: true,
                 linked_confirmed: false,
+                sync_retired: false,
             },
             Ok(ResultView::Applied(receipt)) => Outbound::Applied(receipt),
             Ok(ResultView::Recovered(path)) => Outbound::Recovered(path),
@@ -718,11 +721,17 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
             confirm,
             retain_backup,
             linked_confirmed,
+            sync_retired,
             ..
         } => {
             if *confirm {
                 let count = selected.len();
                 let held = plan.preflight.hold.is_some();
+                let stale = selected
+                    .iter()
+                    .filter_map(|&index| plan.rows.get(index))
+                    .filter(|row| row.stale_since_sync)
+                    .count();
                 ui.label(format!(
                     "Apply {} to the original desktop library shown above?",
                     changes(count)
@@ -737,8 +746,22 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                 if !held && plan.preflight.needs_confirmation() {
                     ui.checkbox(linked_confirmed, writeback::preflight::text::CONFIRM);
                 }
+                if !held && stale > 0 {
+                    // Separate from the linked-computer tick: it lifts only the
+                    // hold on tracks changed after the last recorded sync.
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!(
+                            "{stale} selected {} changed after the last Cloud Library Sync.",
+                            if stale == 1 { "track" } else { "tracks" }
+                        ),
+                    );
+                    ui.checkbox(sync_retired, writeback::preflight::text::SYNC_RETIRED);
+                }
                 audit::selection(ui, plan, selected);
-                let ready = !held && (*linked_confirmed || !plan.preflight.needs_confirmation());
+                let ready = !held
+                    && (*linked_confirmed || !plan.preflight.needs_confirmation())
+                    && (*sync_retired || stale == 0);
                 ui.horizontal_wrapped(|ui| {
                     let label = if *retain_backup { format!("Back up and apply {}", changes(count)) }
                         else { format!("Apply {} without keeping a backup", changes(count)) };
@@ -787,6 +810,7 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
             selected,
             retain_backup,
             linked_confirmed,
+            sync_retired,
             ..
         } = std::mem::replace(&mut review.outbound, Outbound::Ready)
         {
@@ -804,6 +828,7 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                         &rows,
                         retain_backup,
                         linked_confirmed,
+                        sync_retired,
                     )
                     .map(ResultView::Applied)
                 },
@@ -1029,6 +1054,12 @@ fn preview_rows(ui: &mut Ui, plan: &Plan, selected: &mut BTreeSet<usize>, page: 
                             } else {
                                 ui.label(format!("Requires an eligible {} change", field.label()));
                             }
+                        } else if row.stale_since_sync {
+                            ui.add(
+                                egui::Label::new(writeback::preflight::text::STALE_ROW)
+                                    .selectable(true)
+                                    .wrap(),
+                            );
                         } else {
                             ui.label("Eligible");
                         }

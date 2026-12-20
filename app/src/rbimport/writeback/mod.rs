@@ -299,6 +299,9 @@ pub(crate) struct Row {
     local_grid: Option<BeatGrid>,
     /// The cue edit creates or retimes cues.
     timing: bool,
+    /// The track changed after the last recorded Cloud Library Sync. It is
+    /// written only when the user confirms that sync is no longer used.
+    pub stale_since_sync: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -480,6 +483,7 @@ struct Current {
     write: Mutation,
     companion: Option<Field>,
     timing: bool,
+    stale_since_sync: bool,
 }
 
 enum Mutation {
@@ -546,6 +550,7 @@ impl Owners {
                 preflight::SyncState {
                     recorded: true,
                     last_sync: None,
+                    unknown_service: false,
                 },
             ),
         };
@@ -606,12 +611,13 @@ fn checked_current(
         !owners.cloud_originals.contains(&path_key(&path)),
         preflight::text::TWIN
     );
+    // A heuristic, in the safe direction (see SyncState::changed_since_sync):
+    // the caller holds such a track unless the user confirms that the library
+    // no longer syncs on any computer.
+    let mut stale_since_sync = false;
     if owners.sync.recorded {
         let updated = r.get::<_, Option<String>>("updated_at").ok().flatten();
-        ensure!(
-            !owners.sync.changed_since_sync(updated.as_deref()),
-            preflight::text::CHANGED_SINCE_SYNC
-        );
+        stale_since_sync = owners.sync.changed_since_sync(updated.as_deref());
         if matches!(desired, Edit::Cues(_)) {
             let mut st = c.prepare_cached(
                 "SELECT updated_at FROM djmdCue WHERE ContentID=?1 AND rb_local_deleted=0
@@ -619,12 +625,9 @@ fn checked_current(
             )?;
             let stamps = st.query_map([&baseline.id], |r| r.get::<_, Option<String>>(0))?;
             for stamp in stamps {
-                ensure!(
-                    !owners
-                        .sync
-                        .changed_since_sync(stamp.ok().flatten().as_deref()),
-                    preflight::text::CHANGED_SINCE_SYNC
-                );
+                stale_since_sync |= owners
+                    .sync
+                    .changed_since_sync(stamp.ok().flatten().as_deref());
             }
         }
     }
@@ -670,6 +673,7 @@ fn checked_current(
         write: mutation,
         companion: None,
         timing: false,
+        stale_since_sync,
     };
     Ok(match desired {
         Edit::Rating(v) => {
@@ -730,6 +734,7 @@ fn checked_current(
                 write: Mutation::Column("KeyID", Value::Text(new_id)),
                 companion: None,
                 timing: false,
+                stale_since_sync,
             }
         }
         Edit::Cues(cue_view) => {
@@ -747,7 +752,18 @@ fn checked_current(
             if analysis.is_empty() && registered_files(c, &baseline.id)? {
                 bail!("Native file registrations exist without a recorded analysis path");
             }
+            if r.as_ref().column_index("CueUpdated").is_ok() {
+                // Checked here, before the recovery copy, not first at apply.
+                cues::check_cue_revision(r.get("CueUpdated")?)?;
+            }
             let patch = cues::plan(&now, cue_view)?;
+            // How rekordbox numbers the cue rows it creates for other computers
+            // has not been checked on a synced library yet (manual two-PC check,
+            // PR #256), so new rows wait there; moves that keep their row do not.
+            ensure!(
+                !owners.sync.recorded || !patch.creates_rows(),
+                cues::text::SYNCED_NEW_ROWS
+            );
             let mut registered_embedding = registration::check_inventory(c, &baseline.id, &share, &analysis)?;
             if registered_embedding.is_some() && owners.shared_analysis.contains(
                 &analysis.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase()
@@ -766,6 +782,7 @@ fn checked_current(
                 write: Mutation::Cues(now, patch),
                 companion: None,
                 timing,
+                stale_since_sync,
             }
         }
         Edit::Grid(new_grid) => {
@@ -833,6 +850,7 @@ fn checked_current(
                 write: Mutation::Grid(files, revision),
                 companion,
                 timing: false,
+                stale_since_sync,
             }
         }
     })
@@ -959,6 +977,7 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
             desired,
             local_grid,
             timing: false,
+            stale_since_sync: false,
         };
         if let Some(problem) = problem {
             row.reason = Some(problem);
@@ -982,6 +1001,7 @@ fn preview_with_timings(local_db_path: &Path, source_dir: &Path, collect_timings
                 row.guard = now.guard;
                 row.companion = now.companion;
                 row.timing = now.timing;
+                row.stale_since_sync = now.stale_since_sync;
                 if now.value.same_value(&row.desired) {
                     row.reason = Some("Already applied".into());
                 } else if !at_baseline(&now.value, &now.proof, &row.baseline) {
@@ -1058,12 +1078,22 @@ pub(crate) fn apply(
     plan: &Plan,
     selected: &[usize],
 ) -> Result<Receipt> {
-    apply_with_backup(local_db_path, source_dir, plan, selected, true, false)
+    apply_with_backup(
+        local_db_path,
+        source_dir,
+        plan,
+        selected,
+        true,
+        false,
+        false,
+    )
 }
 
 /// `linked_confirmed` records that the user confirmed the preflight's
 /// linked-computer findings. It is required whenever the preflight read under
-/// the writer lock has any.
+/// the writer lock has any. `sync_retired` records the separate confirmation
+/// that Cloud Library Sync is no longer used for this library on any computer;
+/// it lifts only the hold on tracks changed after the last recorded sync.
 pub(crate) fn apply_with_backup(
     local_db_path: &Path,
     source_dir: &Path,
@@ -1071,9 +1101,18 @@ pub(crate) fn apply_with_backup(
     selected: &[usize],
     retain_backup: bool,
     linked_confirmed: bool,
+    sync_retired: bool,
 ) -> Result<Receipt> {
-    apply_with_timings(local_db_path, source_dir, plan, selected, retain_backup, linked_confirmed,
-        crate::db::desktop_timings::enabled())
+    apply_with_timings(
+        local_db_path,
+        source_dir,
+        plan,
+        selected,
+        retain_backup,
+        linked_confirmed,
+        sync_retired,
+        crate::db::desktop_timings::enabled(),
+    )
 }
 
 fn apply_with_timings(
@@ -1083,6 +1122,7 @@ fn apply_with_timings(
     selected: &[usize],
     retain_backup: bool,
     linked_confirmed: bool,
+    sync_retired: bool,
     collect_timings: bool,
 ) -> Result<Receipt> {
     use std::time::{Duration, Instant};
@@ -1160,6 +1200,10 @@ fn apply_with_timings(
                 "Native {} changed since review for {}",
                 row.field.label(),
                 row.track
+            );
+            ensure!(
+                !now.stale_since_sync || sync_retired,
+                preflight::text::CHANGED_SINCE_SYNC
             );
             if let Mutation::Grid(files, _) = &now.write {
                 for file in files {

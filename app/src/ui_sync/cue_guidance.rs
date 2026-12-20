@@ -5,11 +5,17 @@ const XML_CUE_WORKFLOW: &str = "Keep your cue edits in Recordbox. In File → Ex
 pub(super) fn blocked_row_help(field: Field, reason: &str) -> Option<&'static str> {
     // Only the cue timing holds that an XML import can resolve point to it.
     // Conflicts, bad slots, ambiguous identities and a differing beat grid
-    // (which an XML import would overwrite as well) do not.
+    // (which an XML import would overwrite as well) do not. On a synced
+    // library, rekordbox numbers the cue rows an XML import creates itself.
     (field == Field::Cues
-        && [text::SEEK_DATA, text::FILE_TYPE, text::NO_MIRROR]
-            .iter()
-            .any(|message| reason.contains(message)))
+        && [
+            text::SEEK_DATA,
+            text::FILE_TYPE,
+            text::NO_MIRROR,
+            text::SYNCED_NEW_ROWS,
+        ]
+        .iter()
+        .any(|message| reason.contains(message)))
     .then_some(XML_CUE_WORKFLOW)
 }
 
@@ -23,6 +29,7 @@ mod tests {
             text::SEEK_DATA.to_owned(),
             format!("{} (FileType 16)", text::FILE_TYPE),
             text::NO_MIRROR.to_owned(),
+            text::SYNCED_NEW_ROWS.to_owned(),
         ] {
             let guidance = blocked_row_help(Field::Cues, &reason).expect("guide for a timing hold");
             assert!(guidance.contains("File → Export Collection in xml format…"));
