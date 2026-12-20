@@ -48,7 +48,14 @@ unsafe impl Send for Ring {}
 impl Ring {
     pub fn new(min: usize) -> Ring {
         let n = min.max(2).next_power_of_two();
-        Ring { buf: (0..n).map(|_| UnsafeCell::new(0.0)).collect(), mask: n - 1, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+        let mut buf: Box<[_]> = (0..n).map(|_| UnsafeCell::new(0.0)).collect();
+        // Commit lazy zero pages on the constructing thread, including
+        // the partial last page when the allocation is not page-aligned.
+        for slot in buf.iter_mut().step_by(1024) {
+            *slot.get_mut() = std::hint::black_box(0.0);
+        }
+        *buf[n - 1].get_mut() = std::hint::black_box(0.0);
+        Ring { buf, mask: n - 1, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
     }
     pub fn capacity(&self) -> usize {
         self.buf.len()
@@ -179,6 +186,11 @@ pub fn tap(out: &mut [f32], channels: usize, rate: u32, lift: MasterLift) {
 
 impl Engine {
     pub fn new() -> Engine {
+        let mut pre = vec![0.0; 192_000 * 2];
+        for slot in pre.iter_mut().step_by(1024) {
+            *slot = std::hint::black_box(0.0);
+        }
+        *pre.last_mut().unwrap() = std::hint::black_box(0.0);
         Engine {
             // About six seconds at 44.1 kHz, three at 96 kHz.
             ring: Ring::new(1 << 19),
@@ -191,7 +203,7 @@ impl Engine {
             rate: AtomicU32::new(REC_RATE),
             peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             // One second at up to 192 kHz.
-            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
+            audio: UnsafeCell::new(AudioSide { pre, pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
         }
     }
 
@@ -1735,6 +1747,38 @@ mod tests {
             }
             assert_eq!(std::fs::metadata(&r.file).unwrap().len(), WAV_HEADER + total as u64 * 4);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_recording_does_not_fault_in_the_recorder_buffers() {
+        // Exercise the actual write side of both rings at their largest
+        // supported pre-roll, including the handoff on the first live block.
+        let block = [0.125; 512];
+        let warm = Engine::new();
+        warm.set_preroll(true);
+        warm.tap(&block, 2, 192_000);
+        warm.recording.store(true, SeqCst);
+        warm.tap(&block, 2, 192_000);
+        let e = Engine::new();
+        e.set_preroll(true);
+        let before = crate::rt_guard::page_faults();
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+            for _ in 0..750 {
+                e.tap(&block, 2, 192_000);
+            }
+            e.recording.store(true, SeqCst);
+            for _ in 0..274 {
+                e.tap(&block, 2, 192_000);
+            }
+        });
+        let faults = crate::rt_guard::page_faults() - before;
+        eprintln!("Recorder first use, 192 kHz, 256 frames, {faults} thread page faults");
+        // Allow incidental OS activity, far below the 887 lazy pages.
+        assert!(faults < 16, "{faults} page faults on the recording thread");
+        assert_eq!(heap, 0);
+        assert_eq!(e.ring.len(), e.ring.capacity());
+        assert_eq!(e.dropped.load(Relaxed), 0);
     }
 
     #[test]

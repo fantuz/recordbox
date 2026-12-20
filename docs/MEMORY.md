@@ -27,8 +27,15 @@ the code, the allocations and this table in step:
 | Sampler | 94 MiB | 4 banks × 16 pads × 4 s at 48 kHz, stereo f32 |
 | Analysis job | 1543 MiB | One 10-minute track at 48 kHz with the beat and key models resident |
 | Recorder pre-roll | 2 MiB | 192,000 stereo f32 frames |
-| **Total** | **6611 MiB** | Target: 7168 MiB |
+| Recorder handoff | 2 MiB | 524,288 f32 samples queued for the writer |
+| **Total** | **6613 MiB** | Target: 7168 MiB |
 <!-- end budget table -->
+
+The recorder prepares both its pre-roll and writer buffers before playback
+can use them. A heap check measures the whole recorder engine against both
+rows. A Linux regression records the thread page faults while filling the
+buffers at 192 kHz. It permits fewer than 16 incidental faults. This checks
+first use and cannot guarantee that the OS will keep every page resident.
 
 The graphics driver, the STEMS model's own working set (see
 [STEMS benchmarks](STEMS-BENCHMARKS.md)), the library database and the interface are not in

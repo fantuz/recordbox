@@ -36,6 +36,9 @@ pub(crate) const BEAT_FX_HIGH_RATE: u64 = 192 * MIB;
 /// The recorder's pre-roll ring: 192,000 stereo f32 frames (recorder.rs).
 pub(crate) const RECORDER_PREROLL: u64 = 192_000 * 2 * 4;
 
+/// SPSC samples between the recorder tap and the disk writer.
+pub(crate) const RECORDER_HANDOFF: u64 = (1 << 19) * 4;
+
 /// The longest whole-track deck load (audio.rs, `WHOLE_PCM_BYTES`).
 pub(crate) const DECK_CEILING: u64 = crate::audio::WHOLE_PCM_BYTES as u64;
 
@@ -76,6 +79,7 @@ pub(crate) fn expected_set() -> Vec<(&'static str, u64, String)> {
         ("Analysis job", analysis_job_bytes(SET_TRACK_SECONDS, SET_RATE), format!(
             "One {minutes}-minute track at {khz} kHz with the beat and key models resident")),
         ("Recorder pre-roll", RECORDER_PREROLL, "192,000 stereo f32 frames".into()),
+        ("Recorder handoff", RECORDER_HANDOFF, "524,288 f32 samples queued for the writer".into()),
     ]
 }
 
@@ -377,6 +381,7 @@ mod tests {
             "Sampler",
             "Analysis job",
             "Recorder pre-roll",
+            "Recorder handoff",
         ] {
             assert!(
                 names.iter().any(|name| name.starts_with(wanted)),
@@ -399,6 +404,13 @@ mod tests {
         // Four 10-minute decks with STEMS: the audio itself is the bulk of it.
         assert_eq!(deck_bytes(SET_TRACK_SECONDS, SET_RATE), 230_400_000);
         assert_eq!(stems_bytes(SET_TRACK_SECONDS), 846_720_000);
+    }
+
+    #[test]
+    fn recorder_lines_match_the_complete_engine_allocation() {
+        let (engine, retained) = crate::rt_guard::heap_retained(crate::recorder::Engine::new);
+        assert_eq!(engine.ring.capacity() as u64 * 4, RECORDER_HANDOFF);
+        assert_eq!(retained as u64, RECORDER_PREROLL + RECORDER_HANDOFF);
     }
 
     #[test]
@@ -697,7 +709,7 @@ mod tests {
     fn the_startup_line_names_the_set_and_the_target() {
         let line = startup_line();
         assert!(
-            line.starts_with("memory: expected set 6611 MiB (target 7168 MiB"),
+            line.starts_with("memory: expected set 6613 MiB (target 7168 MiB"),
             "{line}"
         );
         assert!(
