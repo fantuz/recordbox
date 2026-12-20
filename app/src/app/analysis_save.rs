@@ -538,7 +538,7 @@ mod tests {
             assert!(!app.analysis_save_waiting());
             assert!(app.analysis_failures.is_none());
             let saved: Vec<i64> = writer.prepare("SELECT id FROM saved")?
-                .query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+                .query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<_>>()?;
             assert_eq!(saved, vec![id]);
             let prefs: crate::app::Prefs = serde_json::from_str(&app.db.setting_checked("prefs")?.unwrap())?;
             assert!(prefs.key_alnum);

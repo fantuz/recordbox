@@ -481,6 +481,7 @@ jobs:
           export::pdb::tests:: export::anlz::tests:: export::usb_target::tests::
           phrase_rb::unit:: midi::routing::tests:: sampler_ext::tests::concurrent_captures_preserve_all_three_files
           rbimport::discovery:: rbimport::media:: rbimport::snapshot_tests:: rbimport::schema_tests:: rbimport::merge::tests:: rbimport::writeback::
+          rbimport::audit:: rbimport::pqtz_tests:: app::analysis_save::tests:: delayed_usb_consumer_receives_every_analysis_result
           export::usb_fix_test::a1_a_row_too_big_for_a_page_is_an_error_not_a_panic
           export::usb_fix_test::a1_aligned_rows_paginate_at_row_group_boundaries_without_overlap
       - name: Check portable MIDI input, feedback and diagnostics
@@ -536,8 +537,8 @@ jobs:
         run: >-
           python packaging/native_checks.py test
           analysis::rb_hp::net::tests:: analysis::rb_hp::focus2::tests:: analysis::rb_hp::class::tests::
-          analysis::rb_hp::model_grid_tests:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
-          edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests::
+          analysis::rb_hp::model_grid_tests:: analysis::rb_hp::reference_benchmark:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
+          edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests:: ui_fx::merge_
           audio::realtime_tests:: rt_guard:: mix_point_ cue_and_track_gain_ramp
           sampler::tests::looped_clip_callback_uses_no_heap_after_setup
           recorder::tests::recorder_callback_rolls_into_capture_without_heap_activity
@@ -557,6 +558,8 @@ jobs:
           spiral_level_does_not_cancel_antiphase_stereo
           subnormal_samples_do_not_enter_feedback_or_quarantine_the_bus
           fx_quality_matches_the_committed_baseline
+          live_time_detents_hold_stereo_level leaving_live_mode_cancels gated_reverse_time_supersedes muted_reverse_
+          fx_render_stereo_transition_peaks transition_meter_catches_a_right_only_step fx_render_master_release_echo_seams
           the_quality_guard_flags_clicks_cut_tails_level_and_block_changes
           the_output_callback_runs_with_denormals_flushed
       - name: Check oversized stereo callback allocation
