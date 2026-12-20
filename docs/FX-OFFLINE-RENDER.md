@@ -50,10 +50,50 @@ The separate `playback_quality` tests measure generated tones through the deck
 resampler and key lock. Run with `--nocapture` to see the measured tone amplitude
 and residual RMS. These checks do not compare the sound with rekordbox.
 
+## Muted reverse echo timing
+
+Run this separately to measure the work saved inside the reverse core.
+
+```sh
+RECORDBOX_FX_RENDER_REPORT_DIR="$PWD/reports/fx-render" \
+  cargo test --release --locked --manifest-path app/Cargo.toml --bin recordbox \
+  muted_reverse_latency_report -- --test-threads=1
+```
+
+`fx-reverse.json` compares the full and muted paths for ECHO and PITCH
+ECHO at 48 kHz in 256-frame calls. Each pair runs with identical input,
+playing through the same sequence of restarts, with feedback at zero
+and at 0.7. The report gives the median nanoseconds per stereo frame
+across seven alternating runs after warmup. Shared-runner numbers are
+diagnostic. A negative saving means the muted run took longer.
+
+The performance shortcut applies only when REV stays closed for the
+rest of the call. At zero feedback ECHO can skip the reads and PITCH ECHO
+can skip interpolation. With feedback, both still compute the repeats
+needed on wake. The related `muted_reverse_` tests compare the samples
+after reactivation with the continuously rendered core.
+
+## Stereo click measurements
+
+`fx_render_stereo_transition_peaks` exports `fx-transitions-v1.json`. At
+48 kHz, a continuous 440 Hz tone plays through the live rack at LEVEL 0.55
+for 2.5 seconds, then 0.85 for 500 ms. Each 30 ms measurement includes
+the two samples preceding the event when computing second differences.
+This catches a discontinuity on the first processed sample in either
+channel. The reference is the peak second difference of the same dry
+channel, measured over the first 100 ms.
+
+For 64-, 257- and 512-frame calls, HELIX must stay within +6 dB of that
+reference at the LEVEL change and at OFF. REVERB has the same limit at
+OFF and must preserve the return. Its wet RMS in the first 300 ms after
+OFF must exceed the wet RMS in the second before the LEVEL change by
+7.2 dB on this fixture. The same stereo click test covers the first two
+Master Release ECHO repeats at 48, 96 and 192 kHz.
+
 ## Master Release Echo
 
 The application test suite also runs `fx_render_master_release_echo_seams`.
-The same command above selects both offline render tests. It exercises the
+The command above selects all three offline render tests. It exercises the
 dedicated held Master Release ECHO path, not the regular deck Beat FX echo.
 A stereo ramp creates a deliberate hard loop edge, and the press and release
 are deliberately not aligned with the tested block sizes. Six cases at 48,
