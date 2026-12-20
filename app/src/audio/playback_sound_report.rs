@@ -10,10 +10,9 @@
 //! - **Key lock**: a 997 Hz tone at tempo -50 % to +50 % with Master Tempo on, and key shifts of
 //!   -12, -1, +1 and +12 semitones at the original tempo: THD+N over one second, and per
 //!   100 ms window the median and worst THD+N and the spread of the tone's level.
-//! - **Recorder conversion**: 997 Hz tones at 16-bit and 24-bit levels through the recorder's
-//!   `to_i16` (JUCE's conversion, which rekordbox also uses) and, for comparison, reference
-//!   conversions the recorder does not offer: round to nearest, and round with TPDF dither,
-//!   at 16 and 24 bits, plus JUCE's 24-bit conversion. Reported: the error's DC offset in
+//! - **Recorder conversion**: 997 Hz tones through the WAV writer’s `Pcm16` quantizer,
+//!   with fresh state per tone. Compare with rounding and TPDF references at both 16 and
+//!   24 bits, plus the JUCE 24-bit conversion. Report the error’s DC offset in
 //!   LSB, the error's RMS (the noise floor, dBFS), the harmonics left in the output and the
 //!   tone's gain (a tone below one LSB can vanish).
 //! - **Recorder resampler at high device rates**: 48, 96 and 192 kHz into the 44.1 kHz file:
@@ -24,7 +23,7 @@
 //! numbers in the same summary as the FX report. See docs/FX-SOUND-REPORT.md.
 
 use super::{render_deck, Arc, Decoded, PlayState};
-use crate::recorder::{to_i16, Resampler, REC_RATE};
+use crate::recorder::{to_i16, Pcm16, Resampler, REC_RATE};
 use crate::sound_measure::{self as m, round_to};
 use serde::Serialize;
 use std::f64::consts::TAU;
@@ -54,6 +53,8 @@ fn frames(ms: f64, rate: u32) -> usize {
 
 /// A deck playing a generated tone (left; right is -0.5 x left).
 fn deck(file_rate: u32, hz: f64, tempo: f64, keylock: bool, key_shift: f32) -> PlayState {
+    // The headless report skips output startup. Prepare the same interpolation tables.
+    crate::sinc::warm();
     // Enough file for the analysed output at the fastest tempo, with room to spare.
     let n = frames((SKIP_MS + MEASURE_MS) * 1.6 + 500.0, file_rate);
     let samples = (0..n)
@@ -211,39 +212,49 @@ struct DitherRow {
     tone_gain_db: Option<f64>,
 }
 
-/// A float-to-PCM conversion under test: returns the decoded value (full scale = 1.0).
-type Quantizer = fn(f32, &mut m::Xorshift) -> f64;
+/// One writer per tone. The reference RNG uses its own seed for comparable results.
+struct QuantizerState {
+    writer: Pcm16,
+    reference: m::Xorshift,
+}
 
-fn q_recorder_16(x: f32, _: &mut m::Xorshift) -> f64 {
+/// A float-to-PCM conversion under test: returns the decoded value (full scale = 1.0).
+type Quantizer = fn(f32, &mut QuantizerState) -> f64;
+
+fn q_recorder_16(x: f32, state: &mut QuantizerState) -> f64 {
+    f64::from(state.writer.convert(x)) / 32_768.0
+}
+fn q_to_i16(x: f32, _: &mut QuantizerState) -> f64 {
     f64::from(to_i16(x)) / 32_768.0
 }
-fn q_round_16(x: f32, _: &mut m::Xorshift) -> f64 {
+fn q_round_16(x: f32, _: &mut QuantizerState) -> f64 {
     (f64::from(x) * 32_768.0).round().clamp(-32_768.0, 32_767.0) / 32_768.0
 }
-fn q_tpdf_16(x: f32, r: &mut m::Xorshift) -> f64 {
-    (f64::from(x) * 32_768.0 + r.uniform() - r.uniform())
+fn q_tpdf_16(x: f32, state: &mut QuantizerState) -> f64 {
+    (f64::from(x) * 32_768.0 + state.reference.uniform() - state.reference.uniform())
         .round()
         .clamp(-32_768.0, 32_767.0)
         / 32_768.0
 }
-fn q_juce_24(x: f32, _: &mut m::Xorshift) -> f64 {
+fn q_juce_24(x: f32, _: &mut QuantizerState) -> f64 {
     f64::from(((f64::from(x.clamp(-1.0, 1.0)) * 2_147_483_647.0).round() as i32) >> 8) / 8_388_608.0
 }
-fn q_round_24(x: f32, _: &mut m::Xorshift) -> f64 {
+fn q_round_24(x: f32, _: &mut QuantizerState) -> f64 {
     (f64::from(x) * 8_388_608.0)
         .round()
         .clamp(-8_388_608.0, 8_388_607.0)
         / 8_388_608.0
 }
-fn q_tpdf_24(x: f32, r: &mut m::Xorshift) -> f64 {
-    (f64::from(x) * 8_388_608.0 + r.uniform() - r.uniform())
+fn q_tpdf_24(x: f32, state: &mut QuantizerState) -> f64 {
+    (f64::from(x) * 8_388_608.0 + state.reference.uniform() - state.reference.uniform())
         .round()
         .clamp(-8_388_608.0, 8_388_607.0)
         / 8_388_608.0
 }
 
-const QUANTIZERS: [(&str, u32, bool, Quantizer); 6] = [
-    ("recorder_to_i16", 16, true, q_recorder_16),
+const QUANTIZERS: [(&str, u32, bool, Quantizer); 7] = [
+    ("recorder_pcm16", 16, true, q_recorder_16),
+    ("recorder_to_i16", 16, false, q_to_i16),
     ("round_16", 16, false, q_round_16),
     ("tpdf_16", 16, false, q_tpdf_16),
     ("juce_24", 24, false, q_juce_24),
@@ -269,13 +280,16 @@ fn dither_row(
 ) -> DitherRow {
     let rate = REC_RATE;
     let amplitude = level_dbfs.map_or(0.0, |l| 10f64.powf(l / 20.0));
-    let mut rng = m::Xorshift(0x92b8_76e1);
+    let mut state = QuantizerState {
+        writer: Pcm16::new(),
+        reference: m::Xorshift(0x92b8_76e1),
+    };
     let lsb = 1.0 / f64::from(1u32 << (bits - 1));
     let (mut input, mut output) = (Vec::new(), Vec::new());
     for i in 0..rate as usize {
         let x = (amplitude * (TAU * TONE_HZ * i as f64 / f64::from(rate)).sin()) as f32;
         input.push(f64::from(x));
-        output.push(quantize(x, &mut rng));
+        output.push(quantize(x, &mut state));
     }
     let error: Vec<f64> = output.iter().zip(&input).map(|(q, x)| q - x).collect();
     let dc = error.iter().sum::<f64>() / error.len() as f64;
@@ -368,6 +382,31 @@ struct Report {
 }
 
 #[test]
+fn the_playback_report_measures_the_band_limited_deck() {
+    let row = resample_row(96_000, 48_000, 0);
+    assert_eq!(row.spur, "alias");
+    assert!(row.spur_db.unwrap() < -90.0, "{row:?}");
+}
+
+#[test]
+fn the_playback_report_measures_the_recorders_dither_and_preserves_silence() {
+    let mut writers = QUANTIZERS.into_iter().filter(|q| q.2);
+    let (name, bits, shipped, quantize) = writers.next().unwrap();
+    assert_eq!(name, "recorder_pcm16");
+    assert!(writers.next().is_none());
+    let plain = QUANTIZERS
+        .into_iter()
+        .find(|q| q.0 == "recorder_to_i16")
+        .unwrap();
+    let reference = dither_row(plain.0, plain.1, plain.2, plain.3, Some(-100.0));
+    assert_eq!(reference.tone_gain_db, Some(-300.0), "{reference:?}");
+    let tone = dither_row(name, bits, shipped, quantize, Some(-100.0));
+    assert!(tone.tone_gain_db.unwrap().abs() < 0.5, "{tone:?}");
+    let quiet = dither_row(name, bits, shipped, quantize, None);
+    assert_eq!(quiet.error_dbfs, -300.0, "{quiet:?}");
+}
+
+#[test]
 fn the_playback_measures_read_a_clean_deck_and_a_flooring_quantizer() {
     // Same rate, no tempo change: the deck passes samples through, so the measures read clean.
     let row = resample_row(48_000, 48_000, 0);
@@ -378,7 +417,7 @@ fn the_playback_measures_read_a_clean_deck_and_a_flooring_quantizer() {
     assert!(row.hf_thdn_db.unwrap() < -120.0, "{row:?}");
     // A quantizer that floors is half an LSB low on average; rounding is not; TPDF dither
     // leaves no harmonics a sub-LSB tone could be heard through.
-    fn floor16(x: f32, _: &mut m::Xorshift) -> f64 {
+    fn floor16(x: f32, _: &mut QuantizerState) -> f64 {
         (f64::from(x) * 32_768.0).floor() / 32_768.0
     }
     let floored = dither_row("floor", 16, false, floor16, Some(-60.0));
