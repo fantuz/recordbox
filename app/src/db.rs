@@ -430,6 +430,24 @@ impl Db {
         Self::open_for_timeline(path, mp3_timeline())
     }
 
+    /// Only reopen the active private catalog. Never create, seed, upgrade or
+    /// switch a database into WAL mode from an import worker.
+    pub(crate) fn open_import_worker(path: &Path) -> Result<Db> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.busy_timeout(std::time::Duration::ZERO)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        anyhow::ensure!(version == SCHEMA_VERSION && !conn.is_readonly("main")?,
+            "The active recordbox library changed or is read-only. Reopen it before importing.");
+        let marker: Option<String> = conn.query_row(
+            "SELECT value FROM settings WHERE key='mp3_timeline'", [], |r| r.get(0)).optional()?;
+        anyhow::ensure!(marker.as_deref().unwrap_or("legacy") == mp3_timeline().name(),
+            "The active library uses a different MP3 timeline. Reopen it before importing.");
+        conn.execute_batch(&format!("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;
+            PRAGMA journal_size_limit={WAL_SIZE_LIMIT};"))?;
+        conn.set_prepared_statement_cache_capacity(LIBRARY_STATEMENT_CAPACITY);
+        Ok(Db { conn })
+    }
+
     fn open_for_timeline(path: &std::path::Path, timeline: Mp3Timeline) -> Result<Db> {
         // Refuse a library from a newer Recordbox; back up an older one before upgrading it.
         let existed = path.metadata().map(|m| m.len() > 0).unwrap_or(false);

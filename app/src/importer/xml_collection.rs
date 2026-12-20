@@ -51,8 +51,7 @@ fn import_with_reader(
     }
     // Validate exactly the database seen during staging. Abort rather than
     // overwrite newly edited cues, resurrect a removed track, or retry blindly.
-    // This command runs on the UI thread. An already-held write lock is a
-    // rejected import, not a reason to stall for the standard connection timeout.
+    // Reject an already-held write lock instead of waiting on a staged snapshot.
     // Leave that timeout in force for all other operations and don't retry a stale scan.
     let old_wait_ms: u32 = db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
     db.conn.busy_timeout(std::time::Duration::ZERO)?;

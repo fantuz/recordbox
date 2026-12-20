@@ -1,0 +1,322 @@
+//! One collection import at a time. The worker owns its connection and drops
+//! the parsed source, artwork and file metadata before notifying the display.
+use super::{media_stamp, App, Db};
+use anyhow::{ensure, Context, Result};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub(super) type Media = HashMap<String, Option<(i64, i64)>>;
+
+pub(super) fn observe(path: &str) -> Option<(i64, i64)> {
+    std::fs::metadata(path).ok()
+        .filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m))
+        .map(|m| media_stamp(&m))
+}
+
+fn scan_media(db: &Db) -> Result<Media> {
+    // Finalize the query before touching removable or network drives. A
+    // missing file is an observation too, not a reason to retry on the UI.
+    let mut snapshot = Media::new();
+    {
+        let mut paths = db.conn.prepare("SELECT path FROM tracks")?;
+        for path in paths.query_map([], |r| r.get::<_, String>(0))? {
+            snapshot.insert(path?, None);
+        }
+    }
+    for (path, stamp) in &mut snapshot {
+        *stamp = observe(path);
+    }
+    Ok(snapshot)
+}
+
+struct Report {
+    message: String,
+    locations: String,
+    // XML retains its existing auto-analysis policy for all unanalysed tracks.
+    // A desktop sync only schedules newly added tracks.
+    desktop_added: Option<Vec<i64>>,
+}
+
+pub struct DesktopImport {
+    desktop_source: Option<String>,
+    result: crossbeam_channel::Receiver<Result<(Report, Media)>>,
+}
+
+impl DesktopImport {
+    pub(crate) fn status(&self) -> &'static str {
+        if self.desktop_source.is_some() {
+            "Importing the AlphaTheta Rekordbox library…"
+        } else {
+            "Importing the XML collection…"
+        }
+    }
+}
+
+fn import_xml(db: &Db, path: &Path) -> Result<Report> {
+    const LIMIT: u64 = 1 << 30;
+    let file = std::fs::File::open(path).context("Could not open the XML file")?;
+    ensure!(file.metadata()?.len() <= LIMIT, "This collection file is larger than 1 GB.");
+    let mut text = String::new();
+    file.take(LIMIT + 1).read_to_string(&mut text).context("Could not read the XML file")?;
+    ensure!((text.len() as u64) <= LIMIT, "This collection file is larger than 1 GB.");
+    let crate::importer::XmlLibrary { tracks, playlists, mut warnings } =
+        crate::importer::parse_rekordbox_xml(&text).context("This is not a readable collection file")?;
+    drop(text);
+    let (added, missing_refs) = crate::importer::xml_collection::import(db, tracks, &playlists)
+        .context("The collection could not be imported. Nothing was changed")?;
+    if missing_refs > 0 {
+        warnings.push(format!("{missing_refs} playlist entr{} referred to tracks not in the collection and were left out", if missing_refs == 1 { "y" } else { "ies" }));
+    }
+    let extra = if warnings.is_empty() { String::new() } else { format!(" Note: {}.", warnings.join("; ")) };
+    Ok(Report {
+        message: format!("Imported {added} new track(s) with their cues, grids and playlists. Original files were not changed.{extra}"),
+        locations: String::new(),
+        desktop_added: None,
+    })
+}
+
+fn merge_desktop(db: &Db, lib: crate::rbimport::RbLibrary) -> Result<Report> {
+    let locations = if lib.missing_examples.is_empty() {
+        String::new()
+    } else {
+        format!("\nUnavailable recorded locations\n{}", lib.missing_examples.join("\n"))
+    };
+    let result = crate::rbimport::merge::apply(db, &lib)
+        .map_err(|e| anyhow::anyhow!("Import into the recordbox collection: {e:#}{locations}"))?;
+    let active = lib.tracks.len() + lib.not_local;
+    let mut message = format!(
+        "{active} active tracks in the source, {} with locally available audio. {} added, {} updated in recordbox.",
+        lib.tracks.len(), result.added, result.updated
+    );
+    if lib.not_local > 0 {
+        message.push_str(&format!(" {} unavailable. Review the recorded music locations in desktop library sync.", lib.not_local));
+    }
+    if result.first && lib.smart_lists > 0 {
+        message.push_str(&format!(" {} intelligent playlists use an unsupported condition and were skipped.", lib.smart_lists));
+    }
+    if lib.remapped > 0 {
+        message.push_str(&format!(" {} matched using the selected music folder.", lib.remapped));
+    }
+    Ok(Report { message, locations, desktop_added: Some(result.added_ids) })
+}
+
+impl App {
+    /// Source files are only copied. All writes target the already-open private library.
+    pub fn start_rekordbox_sync(&mut self, source: crate::rbimport::discovery::Candidate, mapping: Option<crate::rbimport::media::MediaMapping>) {
+        let label = crate::ui_sync::display_library_path(&source.dir.join("master.db"));
+        let dest = crate::db::data_dir().join("rekordbox-copy");
+        self.start_collection_import(Some(label), move |db, path| {
+            let lib = crate::rbimport::load_selected_into(&source, &dest, mapping.as_ref(), Some(path))?;
+            merge_desktop(db, lib)
+        });
+    }
+
+    pub fn import_xml(&mut self, path: &Path) {
+        let path = path.to_owned();
+        self.start_collection_import(None, move |db, _| import_xml(db, &path));
+    }
+
+    fn import_target(&self) -> Result<PathBuf> {
+        ensure!(self.can_review_library_sync() && self.importing.is_none()
+            && self.library_write_pause.is_none() && !self.has_pending_library_edits()
+            && !self.dialogs.library_sync_review.as_ref().is_some_and(|r| r.status().is_some()),
+            "Wait for the current library operation to finish before importing.");
+        let conn = &self.db.conn;
+        let query_only: bool = conn.query_row("PRAGMA query_only", [], |r| r.get(0))?;
+        ensure!(!query_only && !conn.is_readonly("main")? && conn.is_autocommit(),
+            "The active library is read-only or busy. Reopen it before importing.");
+        Ok(PathBuf::from(conn.path().filter(|s| !s.is_empty())
+            .context("A saved recordbox library is required for collection import")?))
+    }
+
+    fn start_collection_import(&mut self, desktop_source: Option<String>,
+            task: impl FnOnce(&Db, &Path) -> Result<Report> + Send + 'static) {
+        if crate::prefs_bridge::import_protected(self) {
+            return;
+        }
+        let path = match self.import_target() {
+            Ok(path) => path,
+            Err(e) => return self.toast_err(format!("Could not start import. {e:#}")),
+        };
+        // Pause analysis and pending edit retry clocks before giving the worker
+        // a chance to acquire a write lock. Never block playback on that lock.
+        if let Err(e) = self.set_library_writer(true, std::time::Instant::now()) {
+            return self.toast_err(format!("Could not prepare the library for import. {e}"));
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = self.ctx.clone();
+        let worker = std::thread::Builder::new().name("rb-library-sync".into()).spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_> {
+                let db = Db::open_import_worker(&path)?;
+                let report = task(&db, &path)?;
+                let media = scan_media(&db).context("Import saved, but the library could not be read. Reopen the library to see the changes")?;
+                Ok((report, media))
+            })).unwrap_or_else(|_| Err(anyhow::anyhow!(
+                "The import worker stopped unexpectedly. Reopen the library to check its contents before retrying."
+            )));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        if let Err(error) = worker {
+            self.refresh_library_writer();
+            return self.toast_err(format!("Could not start collection import. {error}"));
+        }
+        if let Some(label) = &desktop_source {
+            self.rb_import_report = Some(format!("Reading {label} …"));
+        }
+        self.rb_job = Some(DesktopImport { desktop_source, result: rx });
+    }
+
+    pub fn poll_rekordbox_sync(&mut self) {
+        let Some(job) = &self.rb_job else { return };
+        let result = match job.result.try_recv() {
+            Ok(result) => result,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) =>
+                Err(anyhow::anyhow!("The import stopped. Reopen the library to check its contents before retrying.")),
+        };
+        let source = job.desktop_source.clone();
+        self.rb_job = None;
+        self.refresh_library_writer();
+        match result.and_then(|(report, media)| self.finish_import(report, &media)) {
+            Ok(report) => {
+                if let Some(label) = source {
+                    self.rb_import_report = Some(format!("{label}\n{}{}", report.message, report.locations));
+                }
+                self.toast(report.message);
+            }
+            Err(error) => {
+                if let Some(label) = source {
+                    self.rb_import_report = Some(format!("{label}\n{error:#}"));
+                    self.toast_err(format!("Desktop import: {error:#}"));
+                } else {
+                    self.toast_err(format!("XML import: {error:#}"));
+                }
+            }
+        }
+    }
+
+    fn finish_import(&mut self, mut report: Report, media: &Media) -> Result<Report> {
+        ensure!(self.reload_with_media(Some(media)),
+            "The import was saved to recordbox, but the collection view could not be refreshed. Reopen the library to see the saved changes.");
+        if let Some(id) = self.deck.track {
+            // Read both first so a failed query can't clear the loaded deck.
+            let cues = self.db.cues(id).context("Import saved, but the loaded cues could not be refreshed")?;
+            let grid = self.db.grid_checked(id).context("Import saved, but the loaded grid could not be refreshed")?;
+            self.deck.cues = cues;
+            if let Some(grid) = grid {
+                self.set_deck_grid(grid, false);
+            }
+            self.refresh_cue_counts(id);
+        }
+        if self.prefs.auto_analysis {
+            let todo: Vec<_> = match report.desktop_added.take() {
+                Some(ids) => ids.into_iter().filter(|id| self.index.get(id).is_some_and(|&i|
+                    self.tracks[i].analyzed == 0 && !self.tracks[i].missing)).collect(),
+                None => self.tracks.iter().filter(|t| t.analyzed == 0 && !t.missing).map(|t| t.id).collect(),
+            };
+            if !todo.is_empty() {
+                self.analyze(&todo, false);
+            }
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::hot_cue_persistence_tests::isolated;
+    use std::time::{Duration, Instant};
+
+    fn complete(app: &mut App) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(app.rb_job.is_some());
+        while app.rb_job.is_some() {
+            ensure!(Instant::now() < deadline, "import worker timed out");
+            app.poll_rekordbox_sync();
+            std::thread::yield_now();
+        }
+        assert!(app.library_write_pause.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn writer_failure_releases_the_ui_and_the_next_import_can_commit() -> Result<()> {
+        isolated(concat!(module_path!(), "::writer_failure_releases_the_ui_and_the_next_import_can_commit"), |dir| {
+            let mut app = App::open_library(
+                &Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            app.prefs.auto_analysis = false;
+            app.db.conn.busy_timeout(Duration::from_millis(432))?;
+            let worker_name = Some("fixture".to_owned());
+            let ui = std::thread::current().id();
+            let (started, ready) = crossbeam_channel::bounded(1);
+            let (resume, wait) = crossbeam_channel::bounded(1);
+            app.start_collection_import(worker_name.clone(), move |db, _| {
+                assert_ne!(ui, std::thread::current().id());
+                let tx = db.conn.unchecked_transaction()?;
+                tx.execute("INSERT INTO settings(key,value) VALUES('worker_test','uncommitted')", [])?;
+                started.send(())?;
+                wait.recv_timeout(Duration::from_secs(10))?;
+                panic!("injected failure during import");
+            });
+            ready.recv_timeout(Duration::from_secs(10))?;
+            assert!(app.library_write_pause.is_some());
+            assert!(!app.can_review_library_sync());
+            assert_eq!(app.db.setting_checked("worker_test")?, None);
+            app.import_xml(&dir.join("second.xml"));
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("Wait")));
+            app.refresh_library_writer();
+            assert!(app.library_write_pause.is_some());
+            resume.send(())?;
+            complete(&mut app)?;
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("stopped unexpectedly")));
+            assert!(app.rb_import_report.as_deref().is_some_and(|s| s.contains("stopped unexpectedly")));
+            assert_eq!(app.db.setting_checked("worker_test")?, None);
+            assert_eq!(app.db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, u32>(0))?, 432);
+
+            let audio = dir.join("import.wav");
+            std::fs::write(&audio, b"fixture")?;
+            let path = audio.to_string_lossy().into_owned();
+            let imported = path.clone();
+            app.start_collection_import(worker_name, move |db, _| {
+                let id = db.insert_track(&crate::model::Track { path: imported, ..Default::default() })?;
+                Ok(Report { message: "Imported fixture".into(), locations: String::new(), desktop_added: Some(vec![id]) })
+            });
+            complete(&mut app)?;
+            let id = app.db.track_by_path_checked(&path)?.context("missing imported track")?;
+            assert!(app.track(id).is_some_and(|t| !t.missing));
+            assert!(app.toasts.last().is_some_and(|t| !t.error && t.text == "Imported fixture"));
+            assert_eq!(app.rb_import_report.as_deref(), Some("fixture\nImported fixture"));
+
+            app.db.conn.execute_batch("PRAGMA query_only=ON;")?;
+            app.import_xml(&dir.join("read-only.xml"));
+            assert!(app.rb_job.is_none() && app.library_write_pause.is_none());
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("read-only")));
+            app.db.conn.execute_batch("PRAGMA query_only=OFF;")?;
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn worker_never_creates_or_migrates_a_library_and_preserves_connection_guards() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("worker.db");
+        assert!(Db::open_import_worker(&path).is_err());
+        assert!(!path.exists());
+        let app_db = Db::open(&path)?;
+        let worker = Db::open_import_worker(&path)?;
+        assert!(worker.conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, bool>(0))?);
+        assert_eq!(worker.conn.query_row("PRAGMA journal_size_limit", [], |r| r.get::<_, i64>(0))?,
+            crate::db::WAL_SIZE_LIMIT);
+        assert_eq!(worker.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))?, 0);
+        drop(worker);
+        app_db.conn.execute_batch("PRAGMA user_version=2;")?;
+        assert!(Db::open_import_worker(&path).is_err());
+        assert_eq!(app_db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?, 2);
+        Ok(())
+    }
+}

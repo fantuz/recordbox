@@ -28,6 +28,8 @@ mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
 mod analysis_save;
+mod collection_import;
+pub use collection_import::DesktopImport;
 mod library_edits;
 #[cfg(test)]
 mod library_frame_tests;
@@ -2308,11 +2310,6 @@ mod live_display_tests {
     }
 }
 
-pub struct DesktopImport {
-    source: String,
-    result: crossbeam_channel::Receiver<anyhow::Result<crate::rbimport::RbLibrary>>,
-}
-
 impl App {
     /// Native windows have independent pointer positions and releases. Keep the decks' drag
     /// available to the sampler in their window and the browser drag available in the library.
@@ -2997,6 +2994,9 @@ impl App {
 
     // ------------------------------------------------------------------ loading
     pub fn reload_all(&mut self) -> bool {
+        self.reload_with_media(None)
+    }
+    fn reload_with_media(&mut self, media: Option<&collection_import::Media>) -> bool {
         // Cleanup, track removal and backup restore can all change the trash
         // while the dialog is open. A restored library can even reuse IDs.
         self.dialogs.clear_trash_snapshot();
@@ -3009,7 +3009,7 @@ impl App {
         } else {
             HashMap::new()
         };
-        if !self.reload_tracks() {
+        if !self.reload_tracks_with_media(media) {
             return false;
         }
         self.ext.panel_cache = [None, None];
@@ -3032,6 +3032,9 @@ impl App {
         true
     }
     pub fn reload_tracks(&mut self) -> bool {
+        self.reload_tracks_with_media(None)
+    }
+    fn reload_tracks_with_media(&mut self, media: Option<&collection_import::Media>) -> bool {
         let tracks = match self.db.all_tracks() {
             Ok(tracks) => tracks,
             Err(error) => {
@@ -3046,9 +3049,11 @@ impl App {
         let mut replaced: Vec<i64> = vec![];
         let stamps = self.db.media_stamps();
         for t in self.tracks.iter_mut() {
-            let meta = std::fs::metadata(&t.path).ok()
-                .filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m));
-            t.missing = meta.is_none();
+            // The worker already checked these files without a database read lock.
+            // Fall back only for a path added or changed since its scan.
+            let observed = media.and_then(|snapshot| snapshot.get(&t.path)).copied()
+                .unwrap_or_else(|| collection_import::observe(&t.path));
+            t.missing = observed.is_none();
             if queued.contains(&t.id) {
                 t.analyzed = 3;
             } else if t.analyzed == 3 {
@@ -3056,8 +3061,8 @@ impl App {
             }
             // The audio file changed since Recordbox analysed it (size or modification time differ
             // from the stamp taken then): its waveform no longer fits.
-            if let (Some(m), Some(stamp)) = (meta, stamps.get(&t.id)) {
-                if t.analyzed == 1 && !t.grid_locked && media_stamp(&m) != *stamp {
+            if let (Some(actual), Some(stamp)) = (observed, stamps.get(&t.id)) {
+                if t.analyzed == 1 && !t.grid_locked && actual != *stamp {
                     replaced.push(t.id);
                 }
             }
@@ -4452,130 +4457,6 @@ impl App {
     pub fn review_rekordbox_sync(&mut self) {
         if self.can_review_library_sync() && self.dialogs.library_sync_review.is_none() {
             self.dialogs.library_sync_review = Some(crate::ui_sync::Review::new(&self.db, &self.ctx));
-        }
-    }
-
-    /// Copy rekordbox's library into Recordbox's data folder and read the copy, off the UI thread.
-    /// rekordbox's own files are only read (byte copy), never opened by a database or written.
-    pub fn start_rekordbox_sync(&mut self, source: crate::rbimport::discovery::Candidate, mapping: Option<crate::rbimport::media::MediaMapping>) {
-        if crate::prefs_bridge::import_protected(self) {
-            return;
-        }
-        if !self.can_review_library_sync() || self.dialogs.library_sync_review.as_ref().is_some_and(|review| review.status().is_some()) {
-            return;
-        }
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let ctx = self.ctx.clone();
-        let dest = crate::db::data_dir().join("rekordbox-copy");
-        let local = self.db.conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
-        let label = crate::ui_sync::display_library_path(&source.dir.join("master.db"));
-        match std::thread::Builder::new().name("rb-library-sync".into()).spawn(move || {
-            let _ = tx.send(crate::rbimport::load_selected_into(&source, &dest, mapping.as_ref(), local.as_deref()));
-            ctx.request_repaint();
-        }) {
-            Ok(_) => {
-                self.rb_import_report = Some(format!("Reading {label} …"));
-                self.rb_job = Some(DesktopImport { source: label, result: rx });
-            }
-            Err(e) => {
-                let message = format!("Could not start desktop import from {label}: {e}");
-                self.rb_import_report = Some(message.clone());
-                self.toast_err(message);
-            }
-        }
-    }
-
-    pub fn poll_rekordbox_sync(&mut self) {
-        let Some(job) = &self.rb_job else { return };
-        let result = match job.result.try_recv() {
-            Ok(result) => result,
-            Err(crossbeam_channel::TryRecvError::Empty) => return,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => Err(anyhow::anyhow!("The source snapshot worker stopped before returning a result.")),
-        };
-        let source = job.source.clone();
-        self.rb_job = None;
-        let locations = result.as_ref().ok().filter(|lib| !lib.missing_examples.is_empty())
-            .map(|lib| format!("\nUnavailable recorded locations\n{}", lib.missing_examples.join("\n")))
-            .unwrap_or_default();
-        match result.and_then(|lib| self.apply_rekordbox(lib)) {
-            Ok(summary) => {
-                self.rb_import_report = Some(format!("{source}\n{summary}{locations}"));
-                self.toast(summary);
-            }
-            Err(e) => {
-                self.rb_import_report = Some(format!("{source}\n{e:#}{locations}"));
-                self.toast_err(format!("Desktop import: {e:#}"));
-            }
-        }
-    }
-
-    /// Commit a reviewed snapshot, then refresh the collection and any loaded cues.
-    fn apply_rekordbox(&mut self, lib: crate::rbimport::RbLibrary) -> anyhow::Result<String> {
-        use anyhow::Context as _;
-        let result = crate::rbimport::merge::apply(&self.db, &lib).context("Import into the recordbox collection")?;
-        let (added, updated, first) = (result.added, result.updated, result.first);
-        anyhow::ensure!(self.reload_all(), "The import was saved to recordbox, but the collection view could not be refreshed. Reopen the library to see the saved changes.");
-        // The loaded track may have new cues or a new grid now.
-        if let Some(t) = self.deck.track {
-            self.deck.cues = self.db.cues(t).unwrap_or_default();
-            if let Some(g) = self.db.grid(t) {
-                self.set_deck_grid(g, false);
-            }
-            self.refresh_cue_counts(t);
-        }
-        let active = lib.tracks.len() + lib.not_local;
-        let mut msg = format!(
-            "{active} active tracks in the source, {} with locally available audio. {added} added, {updated} updated in recordbox.",
-            lib.tracks.len()
-        );
-        if lib.not_local > 0 {
-            msg.push_str(&format!(" {} unavailable. Review the recorded music locations in desktop library sync.", lib.not_local));
-        }
-        if first && lib.smart_lists > 0 {
-            msg.push_str(&format!(" {} intelligent playlists use an unsupported condition and were skipped.", lib.smart_lists));
-        }
-        if lib.remapped > 0 {
-            msg.push_str(&format!(" {} matched using the selected music folder.", lib.remapped));
-        }
-        if added > 0 && self.prefs.auto_analysis {
-            // Waveforms and loudness are Recordbox's own; grids and keys from rekordbox are kept.
-            let todo: Vec<i64> = result.added_ids.into_iter()
-                .filter(|id| self.index.get(id).is_some_and(|&i| self.tracks[i].analyzed == 0 && !self.tracks[i].missing))
-                .collect();
-            self.analyze(&todo, false);
-        }
-        Ok(msg)
-    }
-
-    pub fn import_xml(&mut self, path: &std::path::Path) {
-        // Bounded size: a 100,000-track collection is a few hundred MB.
-        if std::fs::metadata(path).map(|m| m.len() > 1 << 30).unwrap_or(false) {
-            return self.toast_err("This file is larger than 1 GB, too large to be a collection file.");
-        }
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => return self.toast_err(format!("Could not read the file: {e}")),
-        };
-        let lib = match crate::importer::parse_rekordbox_xml(&text) {
-            Ok(l) => l,
-            Err(e) => return self.toast_err(format!("This is not a readable collection file: {e}")),
-        };
-        let crate::importer::XmlLibrary { tracks, playlists, warnings } = lib;
-        let saved = crate::importer::xml_collection::import(&self.db, tracks, &playlists);
-        let (added, missing_refs) = match saved {
-            Ok(saved) => saved,
-            Err(e) => return self.toast_err(format!("The collection could not be imported ({e}). Nothing was changed.")),
-        };
-        self.reload_all();
-        let mut notes = warnings;
-        if missing_refs > 0 {
-            notes.push(format!("{missing_refs} playlist entr{} referred to tracks not in the collection and were left out", if missing_refs == 1 { "y" } else { "ies" }));
-        }
-        let extra = if notes.is_empty() { String::new() } else { format!(" Note: {}.", notes.join("; ")) };
-        self.toast(format!("Imported {added} new track(s) with their cues, grids and playlists. Original files were not changed.{extra}"));
-        if self.prefs.auto_analysis {
-            let todo: Vec<i64> = self.tracks.iter().filter(|t| t.analyzed == 0 && !t.missing).map(|t| t.id).collect();
-            self.analyze(&todo, false);
         }
     }
 

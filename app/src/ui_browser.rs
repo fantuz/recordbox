@@ -516,8 +516,8 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         message(ui, mid, "Reading cached stems…", TEXT.c());
     } else if let Some(status) = app.dialogs.library_sync_review.as_ref().and_then(|review| review.status()) {
         message(ui, mid, status, TEXT.c());
-    } else if app.rb_job.is_some() {
-        message(ui, mid, "Reading the AlphaTheta Rekordbox library…", TEXT.c());
+    } else if let Some(job) = &app.rb_job {
+        message(ui, mid, job.status(), TEXT.c());
     } else if mid.width() > 0.0 {
         let path = app.db.active_library_path();
         p.with_clip_rect(mid).text(mid.left_center(), Align2::LEFT_CENTER, "Active recordbox library", rb(11.5), DIM.c());
@@ -861,7 +861,7 @@ fn icon_strip(app: &mut App, ui: &mut Ui, r: Rect) {
     // Desktop library sync. USB devices have their own Sync Manager.
     let sr = Rect::from_center_size(pos2(r.min.x + 20.0, r.max.y - 20.0), vec2(18.0, 12.0));
     let status = app.dialogs.library_sync_review.as_ref().and_then(|review| review.status())
-        .or(app.rb_job.as_ref().map(|_| "Importing from the AlphaTheta Rekordbox library…"));
+        .or_else(|| app.rb_job.as_ref().map(|job| job.status()));
     let busy = status.is_some();
     let resp = ui.interact(sr.expand(3.0), ui.id().with("strip_sync"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !busy && app.can_review_library_sync(), "Review desktop library sync"));

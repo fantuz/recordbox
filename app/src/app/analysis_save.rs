@@ -13,6 +13,7 @@ const RETRY_WINDOW: Duration = Duration::from_millis(750);
 impl super::App {
     pub(crate) fn refresh_library_writer(&mut self) {
         let active = crate::collection_cleanup::ui::applying(self)
+            || self.rb_job.is_some()
             || self.dialogs.library_sync_review.as_ref().is_some_and(crate::ui_sync::Review::writing);
         if active != self.library_write_pause.is_some() {
             if let Err(error) = self.set_library_writer(active, Instant::now()) {
