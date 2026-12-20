@@ -70,6 +70,10 @@ mod fx9_tests;
 mod sound_measure;
 mod mfx;
 mod mfx_att;
+mod gl_debug;
+mod exit_request;
+mod memory_budget;
+mod session_log;
 mod icons;
 mod icons_player;
 mod icons_src;
@@ -497,6 +501,11 @@ impl eframe::App for Gui {
         // A panic in interface code must not end the process: the audio engine and the
         // controllers run on their own threads and keep the set going (#130).
         let failed = applog::catch_ui_panic(|| self.update_frame(ctx, frame));
+        // A panicking frame did not handle the close request. Keep the Unix
+        // fallback available until an interface update completes (#94, #130).
+        if !failed {
+            exit_request::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.ui_panics.frame(failed, &mut self.app);
         if renderer::WINDOW_RENDER_FAULT.load(std::sync::atomic::Ordering::Relaxed) && !self.ui_panics.told_render_fault {
             self.ui_panics.told_render_fault = true;
@@ -513,6 +522,10 @@ impl eframe::App for Gui {
             crate::db::logged(self.app.write_preferences_on_exit(), "save preferences on exit");
             let _ = self.app.db.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         }
+        // macOS's Quit ends the process after this, without returning to main (#94). Elsewhere
+        // main closes the session once the app has been dropped, so a crash there is reported.
+        #[cfg(target_os = "macos")]
+        applog::session_closed();
     }
 }
 
@@ -556,7 +569,7 @@ impl Gui {
         app.poll_preferences();
         #[cfg(target_os = "linux")]
         if applog::take_growth_warning() {
-            app.toast_err("Recordbox memory is growing quickly. Pause playback and save your work.");
+            app.toast_err(gl_debug::growth_toast_now());
         }
         #[cfg(windows)]
         {
@@ -565,7 +578,7 @@ impl Gui {
             if commit_warning {
                 app.toast_err("Windows is close to its system commit limit. Save your work and free memory.");
             } else if growth_warning {
-                app.toast_err("Recordbox memory is growing quickly. Pause playback and save your work.");
+                app.toast_err(gl_debug::growth_toast_now());
             }
         }
         if let Some(msg) = self.frame_stats.begin(ctx) {
@@ -858,6 +871,7 @@ impl Gui {
                 }
                 let _ = buf.save(&path);
                 self.frame_stats.finish_at_exit();
+                applog::session_closed();
                 std::process::exit(0);
             }
             // Taken once the launch-time rekordbox sync has finished, so the picture shows the
@@ -870,6 +884,7 @@ impl Gui {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
             if frames > 1500 + bench {
+                applog::session_closed();
                 std::process::exit(1);
             }
             app.screenshot = Some((path, frames + 1));
@@ -1553,10 +1568,18 @@ fn main() -> eframe::Result<()> {
         options.run_and_return = false;
     }
     let t0 = std::time::Instant::now();
+    let gl_workaround = gl_debug::for_this_start(gl_debug::saved(&data), gl_debug::env_setting().as_deref());
+    // From here an exit that does not close the window or return from main is reported by
+    // the next start (#94).
+    applog::session_started();
     let result = eframe::run_native("recordbox", options, Box::new(move |cc| {
         #[cfg(target_os = "linux")]
         x11_fullscreen::install(cc);
         log_gl_driver(cc);
+        if let Some(line) = gl_debug::install(cc, gl_workaround) {
+            eprintln!("{line}");
+            applog::info(line);
+        }
         log_wgpu_adapter(cc);
         #[cfg(windows)]
         win_pointer::configure();
@@ -1578,6 +1601,9 @@ fn main() -> eframe::Result<()> {
         }
         #[cfg(all(windows, target_pointer_width = "64"))]
         win_close::install(cc);
+        // SIGTERM and SIGHUP close the window as an orderly exit (#94).
+        #[cfg(unix)]
+        exit_request::install_signal_handlers(cc.egui_ctx.clone());
         Ok(Box::new(Gui {
             app,
             pending_docked_size: None,
@@ -1592,5 +1618,6 @@ fn main() -> eframe::Result<()> {
     if let Err(error) = &result {
         applog::error(format!("renderer: {} window returned an error: {error}", graphics.label()));
     }
+    applog::session_closed();
     result
 }

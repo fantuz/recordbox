@@ -244,7 +244,12 @@ first use, do it during preparation, not lazily in `process`.
   the device rate, deck buffers before playback) is preferred to allocating on first use.
   Using more RAM for stability is acceptable.
 - **Allocate large, user-driven buffers fallibly** (`try_reserve`), so a load that does not
-  fit fails with a message instead of ending the process.
+  fit fails with a message instead of ending the process. Admit interactive loads (deck audio,
+  STEMS, separation) through `memory_budget::LOADS` first, so a refusal names the sizes.
+- **Keep the tally.** A new buffer on the deck, STEMS or Beat FX paths updates
+  `app/src/memory_budget.rs` and the table in [MEMORY.md](MEMORY.md); tests compare both
+  with what loading and preparing allocate. `audio::prefault_tests` (Linux) requires the
+  steady render path to fault on no new page.
 
 ### 7. Code conventions
 
