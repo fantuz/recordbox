@@ -1395,6 +1395,18 @@ fn parked_output_queues_a_nonblocking_route_reopen() {
 }
 
 impl Player {
+    /// A headless/offline player has no stream to consume UI publications.
+    /// A lost or temporarily parked live device still owns its rack.
+    pub(crate) fn apply_offline_fx(&self) {
+        if self.output_enabled { return; }
+        let mut rack = crate::fx::RACK.lock();
+        crate::fx::live::MAIL.receive(&mut rack);
+        if let Some(r) = rack.as_deref_mut() {
+            if r.tempo_follows { live_fx_controls::CONTROLS.apply(r); }
+            crate::fx::live::MAIL.report(r);
+        }
+    }
+
     #[allow(dead_code)]
     pub fn new() -> Player {
         Self::with_device(None, true)
@@ -3447,8 +3459,12 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // With Beat FX in use each deck is rendered on its own, sent through the FX units
     // assigned to it (after its faders, as in rekordbox), then mixed; the master's effects
     // take the mix. Otherwise the decks go straight into the output.
-    // (Waited for like the decks' state: the interface holds it only to copy the settings.)
+    // Only explicit fault repair can take the running rack from this stream.
+    // A busy UI mailbox delays edits, never a render of the last wet state.
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
+    if let Some(live) = rack.as_deref_mut() {
+        crate::fx::live::MAIL.receive(live);
+    }
     if let Some(r) = rack.as_deref_mut().and_then(|r| r.as_deref_mut()) {
         if r.tempo_follows {
             live_fx_controls::CONTROLS.apply(r);
@@ -3578,6 +3594,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     let master_fx_faults = if let Some(rack) = active_rack {
         rack.process_guarded(crate::fx::MASTER, out, rate)
     } else { 0 };
+    if let Some(r) = rack.as_deref().and_then(|r| r.as_deref()) {
+        crate::fx::live::MAIL.report(r);
+    }
     drop(rack);
     // The independent preview treats the main mix, before REC and master gain/limiter.
     // It never alters cue-only audio, editor audition, or any legacy FX slot.

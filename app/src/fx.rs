@@ -982,6 +982,8 @@ pub fn fxplus_mix(kind: Kind, v: f32) -> (f32, f32) {
 
 #[path = "fx/lazy_stereo.rs"]
 pub(crate) mod lazy_stereo;
+#[path = "fx/quiet_tail.rs"]
+mod quiet_tail;
 
 const BASE_RATE: usize = 48_000;
 pub(crate) const MAX_FX_RATE: usize = 192_000;
@@ -1262,6 +1264,8 @@ pub(crate) struct Slot {
     gate: f32,
     /// Remaining frames before an additive Beat FX tail ramps to bypass.
     drain_frames: usize,
+    /// Only consecutive quiet windows in the current live drain count (#156).
+    quiet_tail: quiet_tail::Meter,
     /// The live send into the effect (REVERB's from the start, every kind's since #258),
     /// eased over 3.3 ms, so OFF or a resumed turn puts no step into an echo line or a
     /// reverb, where it would come back a delay later.
@@ -1596,6 +1600,7 @@ impl Slot {
             parts_valid: 0,
             raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
+            quiet_tail: quiet_tail::Meter::default(),
             reverb_send: 0.0,
             reverb_fed: false,
             ring_restore: 0.0,
@@ -1611,6 +1616,7 @@ impl Slot {
 
     fn clear(&mut self) {
         self.drain_frames = 0;
+        self.quiet_tail = quiet_tail::Meter::default();
         // (A fresh turn eases its send in too: a send opening on one sample came back from the
         // line a delay later, MT DELAY +6 dB at ON, #258.)
         self.reverb_send = 0.0;
@@ -1744,41 +1750,50 @@ impl Slot {
         Some(())
     }
 
-    /// The cores `ensure_rev` would make for this kind and mode, as bits (1 reverse, 2 echo,
-    /// 4 pitch echo, 8 multi tap, 16 FX+, 32 NOISE's echo, 64 VINYL BRAKE's history). Cheap: for the interface to ask under the rack's
-    /// lock, so that the cores themselves (up to 25 MB) can be made without holding it: the
-    /// audio thread waits only a quarter of a millisecond for that lock.
+    /// The producer and installer must agree on the optional cores for every slot.
     pub(crate) fn rev_needs(&self, k: Kind, single: bool) -> u8 {
-        if self.delay.is_empty() {
-            return 0;
-        }
+        if self.delay.is_empty() { return 0; }
+        Self::required_cores(k, single) & !self.resident_cores(single)
+    }
+
+    fn resident_cores(&self, single: bool) -> u8 {
+        u8::from(self.rv.is_some())
+            | (u8::from(self.ec.is_some()) << 1)
+            | (u8::from(self.pe.is_some()) << 2)
+            | (u8::from(self.mt.is_some()) << 3)
+            | (u8::from(self.fxp.as_ref().is_some_and(|f| f.single() == single)) << 4)
+            | (u8::from(self.nzf.ready()) << 5)
+            | (u8::from(self.vbh.is_some()) << 6)
+    }
+
+    fn required_cores(k: Kind, single: bool) -> u8 {
         let want_rv = match k {
             Kind::RevDelay => true,
             Kind::Echo | Kind::LowCutEcho | Kind::PingPong | Kind::PitchEcho => single,
             _ => false,
         };
         let mut m = 0u8;
-        if want_rv && self.rv.is_none() {
+        if want_rv {
             m |= 1;
         }
-        if matches!(k, Kind::Delay | Kind::Echo | Kind::LowCutEcho | Kind::PingPong) && self.ec.is_none() {
+        if matches!(k, Kind::Delay | Kind::Echo | Kind::LowCutEcho | Kind::PingPong) {
             m |= 2;
         }
-        if matches!(k, Kind::PitchEcho | Kind::UpEcho | Kind::DownEcho) && self.pe.is_none() {
+        if matches!(k, Kind::PitchEcho | Kind::UpEcho | Kind::DownEcho) {
             m |= 4;
         }
-        if k == Kind::MtDelay && self.mt.is_none() {
+        if k == Kind::MtDelay {
             m |= 8;
         }
-        if matches!(k, Kind::BpfEcho | Kind::HpfEcho | Kind::LpfEcho | Kind::CrushEcho) && self.fxp.as_ref().is_none_or(|f| f.single() != single) {
+        if matches!(k, Kind::BpfEcho | Kind::HpfEcho | Kind::LpfEcho | Kind::CrushEcho) {
             m |= 16;
         }
         // (FX+ NOISE's echo: `ensure_fx7b`.)
-        if k == Kind::Noise && !self.nzf.ready() {
+        if k == Kind::Noise {
             m |= 32;
         }
         // (fx9: VINYL BRAKE's history.)
-        if k == Kind::VinylBrake && self.vbh.is_none() {
+        if k == Kind::VinylBrake {
             m |= 64;
         }
         m
@@ -2741,6 +2756,7 @@ impl Slot {
         let rv_times = |ms: f32| { let t = ms.clamp(1.0, 4000.0); if kind == RevDelay { [t * e.ml, t * e.mr] } else { [(t * e.ml).max(10.0), (t * e.mr).max(10.0)] } };
         let rv_ms = rv_times(t_ms);
         if stopping && live && !e.freeze {
+            self.quiet_tail = quiet_tail::Meter::default();
             // Preserve ordinary tails, not time/pitch modulation or deliberate
             // cuts. Account for the longer stereo tap and bound even unity-
             // feedback settings. Pad FX have no live-depth setting.
@@ -3023,6 +3039,22 @@ impl Slot {
             let keep = if ringing_out { helix_keep.min(0.7) } else { helix_keep };
             self.hxc.begin(ms, keep, helix_in, helix_v, delay_frames / 2);
         }
+        // Only count quiet once the send has fully closed. A muted or
+        // retiming delay can hide a repeat, so keep its normal drain time.
+        let measuring_tail = if live && ringing_out && self.drain_frames > 0 {
+            use crate::fx_rev::{gate_state, Gs};
+            let horizon = match kind {
+                Reverb | ReverbUp | ReverbDown => self.verb.quiet_horizon(),
+                Echo | LowCutEcho | PingPong if use_ec && !rev_on && !freeze_requested
+                    && (!gated || (gate_state(&self.bg[1]) == Gs::Open && gate_state(&self.bg[2]) == Gs::Closed))
+                    && !(0..sync.n).any(|i| sync.beat_ms[i] > 0.0 && fwd_ms(sync.beat_ms[i]) != ec_ms) =>
+                    self.ec.as_deref().map_or(0, |c| quiet_tail::echo_horizon(c, ec_ms)),
+                _ => 0,
+            };
+            self.quiet_tail.begin(rate, horizon)
+        } else {
+            false
+        };
         for n in 0..frames {
             if use_dpan && n % 64 == 0 {
                 let len = (frames - n).min(64);
@@ -3197,6 +3229,8 @@ impl Slot {
             // law; the on/off gate moves both gains over 3.33 ms.
             let (fdl, fdr) = if echo_type || b3_mine || b3_fx9 { (xl, xr) } else { (dl, dr) };
             let mixed = |wl: f32, wr: f32| (fdl * (1.0 + (dry - 1.0) * g) + wl * wet * g, fdr * (1.0 + (dry - 1.0) * g) + wr * wet * g);
+            let watch = measuring_tail && self.reverb_send == 0.0 && self.drain_frames > 0;
+            let mut quiet = false;
             let (ol, or) = match kind {
                 Delay | RevDelay | Echo | PitchEcho | UpEcho | DownEcho | LowCutEcho | PingPong => {
                     let (mut il, mut ir) = (il, ir);
@@ -3273,6 +3307,7 @@ impl Slot {
                         el *= gf;
                         er *= gf;
                     }
+                    let unfiltered = if watch { el.abs().max(er.abs()) } else { 0.0 };
                     if let Some((ha, la)) = echo_filt {
                         let mut fr = [el, er];
                         // (Both made with their resonance knob at 0.2, 51 as 8 bits:
@@ -3288,6 +3323,9 @@ impl Slot {
                         // the knob's distance from the centre) on the pan share, plus the
                         // unpanned share.
                         (el, er) = self.dpan.next(el, er, dpg.0[n % 64], dpg.1[n % 64]);
+                    }
+                    if watch {
+                        quiet = self.quiet_tail.frame(el, er, unfiltered);
                     }
                     mixed(el, er)
                 }
@@ -3364,6 +3402,9 @@ impl Slot {
                         }
                     }
                     let (rl, rr) = self.verb.frame(il, ir);
+                    if watch {
+                        quiet = self.quiet_tail.frame(rl, rr, self.verb.last_write_peak());
+                    }
                     mixed(rl, rr)
                 }
                 ReverbUp | ReverbDown => {
@@ -3397,6 +3438,9 @@ impl Slot {
                         };
                         self.verb.set_law(law);
                         fxr_f = fxr_fc(kind == ReverbDown, fl);
+                    }
+                    if watch {
+                        quiet = self.quiet_tail.frame(rl, rr, self.verb.last_write_peak());
                     }
                     mixed(rl, rr)
                 }
@@ -3799,6 +3843,12 @@ impl Slot {
                     mixed(y[0], y[1])
                 }
             };
+            if quiet {
+                // Still take the normal bypass ramp and invalidate history
+                // at the same point as a timed drain.
+                self.drain_frames = 0;
+                self.fade_k = 0.0;
+            }
             #[cfg(test)]
             if let Some((energy, samples)) = &mut self.live_delta_energy {
                 *energy += f64::from(ol + tl - xl).powi(2) + f64::from(or + tr - xr).powi(2);
@@ -4654,6 +4704,7 @@ fn missed_periods(last: u64, now: u64) -> bool {
 pub static RACK: Mutex<Option<Box<Rack>>> = Mutex::new(None);
 
 mod bus_recovery;
+pub(crate) mod live;
 pub(crate) use bus_recovery::repair_quarantined;
 
 /// Allocate a missing buffer with the callback's mutex released. If another producer

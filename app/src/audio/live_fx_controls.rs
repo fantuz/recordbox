@@ -1,6 +1,6 @@
 //! Continuous edits for the prepared Beat FX rack (#171). The UI is the sole
 //! producer. One audio period at a time consumes while holding RACK. Changes
-//! that need DSP preparation or represent edges stay on the normal sync path.
+//! requiring DSP preparation or edges use the ordered fx::live mailbox.
 
 use crate::fx::{Rack, SlotParams, UnitParams};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
@@ -87,7 +87,7 @@ impl Controls {
         self.revision.fetch_add(1, SeqCst);
     }
 
-    /// The UI calls this under RACK when replacing the parameters or engines.
+    /// Retire rides authored for a previous route before applying a new one.
     pub(crate) fn discard(&self) {
         self.applied.store(self.revision.load(SeqCst), SeqCst);
     }
