@@ -14,6 +14,9 @@ changing instrumentation, missing hits or a competing subdivision. Require
 either a near half-beat opening error or measurable cumulative drift. When
 the offset is exactly half a beat, both the order of the boundary hits and
 the recurring bar accent must support the chosen interpretation.
+Within each complete bar in a section the downbeat must be more than 15%
+stronger than each other beat. A partial bar at a cut contributes only to
+the section averages.
 
 The fit moves positions only. It preserves the model's beat count, beat
 numbers and BPM metadata, including a small estimation error. Sections

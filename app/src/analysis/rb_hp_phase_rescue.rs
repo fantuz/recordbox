@@ -91,6 +91,7 @@ pub(super) fn positions(
             return None;
         }
     }
+    const ACCENT_MARGIN: f64 = 1.15;
     let mut clocks = Vec::new();
     for section in cuts.windows(2) {
         let (a, b) = (section[0], section[1]);
@@ -102,13 +103,23 @@ pub(super) fn positions(
         }
         for i in a..b {
             let k = (beats[i].1 - 1) as usize;
+            // A strong section average can hide a contradictory bar. Do
+            // not compare a pickup or a partial bar across a clock cut.
+            if k == 0
+                && i + 4 <= b
+                && hits[i + 1..i + 4]
+                    .iter()
+                    .any(|h| f64::from(h.level) * ACCENT_MARGIN >= f64::from(hits[i].level))
+            {
+                return None;
+            }
             levels[k] += f64::from(hits[i].level);
             count[k] += 1;
         }
         for (v, n) in levels.iter_mut().zip(count) {
             *v /= f64::from(n);
         }
-        if levels[1..].iter().any(|v| v * 1.15 >= levels[0]) {
+        if levels[1..].iter().any(|v| v * ACCENT_MARGIN >= levels[0]) {
             return None;
         }
         clocks.push(clock);

@@ -188,6 +188,13 @@ fn issue_251_abstains_on_subdivisions_fills_ties_and_tempo_changes() {
         .collect();
     let fit = |h: &[Attack]| positions(h, &beats, sr, 24000.0, 96 * 24000);
     assert!(fit(&hits).is_some());
+    // Reversing just one accent still leaves a convincing section mean.
+    for first in [4usize, 36, 68] {
+        let mut h = hits.clone();
+        h[first].level = 1.0;
+        h[first + 1].level = 1.4;
+        assert!(fit(&h).is_none(), "contradictory bar at hit {first}");
+    }
     for case in 0..8 {
         let mut h = hits.clone();
         match case {
