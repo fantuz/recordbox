@@ -8,11 +8,13 @@ MIDI deck assignments, so the drop cannot stop a newly selected deck. Decks
 or 4 selected, choose a visible deck before starting another build. The
 saved assignment stays in place until you change it.
 
-On the live path, changing TIME blends between the old and new reads for
-reverse, Multi Tap and FX+ echoes. A reverse read can start on the next piece
-boundary. The reference path keeps its original timing. Silent FX+ lanes can
-skip sample processing after their feedback has drained. A muted input alone
-is insufficient because a frozen repeat can still be audible.
+By default, changing TIME blends between the old and new reads for reverse,
+Multi Tap and FX+ echoes. A reverse read can start on the next piece boundary.
+Turning on **rekordbox parity** cancels queued live taps and restores the
+original read gate. Silent FX+ lanes can skip sample processing after their
+feedback has drained. With REV fully off and zero feedback, the reverse echo
+keeps writing input history but skips unused reads. Pitch Echo can skip pitch
+interpolation. Moving or nonzero feedback still needs the repeats for later.
 
 On the master and sampler, the SPACE and DUB ECHO Color FX tails ring out after COLOR
 returns to the centre, even when nothing else keeps the effects running. Master and

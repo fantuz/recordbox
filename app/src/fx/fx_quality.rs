@@ -167,6 +167,7 @@ fn all_beat_fx_depth_positions_and_rapid_turns() {
                     };
                     let state = gains(&rack);
                     assert_eq!(state[2].cur, level * level, "{}", info.name);
+                    metrics["live_sound"] = serde_json::json!(rack.units[0].params.live_sound);
                     metrics["depth"] = state[2].cur.into();
                     metrics["loop_feedback_target"] = state[3].target.into();
                     // At 48 kHz the 3.33 ms depth ramp spans 159 frames.

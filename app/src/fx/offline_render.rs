@@ -630,6 +630,7 @@ fn fx_render_stereo_transition_peaks() {
             let tail_db = 20.0 * (wet(off, out.len() / 2) / before).max(1e-9).log10();
             let case = serde_json::json!({
                 "effect": format!("{kind:?}"), "sample_rate_hz": rate, "block_frames": block,
+                "live_sound": rack.units[0].params.live_sound,
                 "level_step_db": level_db, "off_db": off_db, "tail_db": tail_db,
             });
             assert!(off_db.iter().all(|&db| db <= 6.0), "{case}");

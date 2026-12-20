@@ -81,7 +81,9 @@ for 2.5 seconds, then 0.85 for 500 ms. Each 30 ms measurement includes
 the two samples preceding the event when computing second differences.
 This catches a discontinuity on the first processed sample in either
 channel. The reference is the peak second difference of the same dry
-channel, measured over the first 100 ms.
+channel, measured over the first 100 ms. Each HELIX and REVERB case records
+the actual `live_sound` preferences. The transition checks use the default
+interpolated REVERB path with rekordbox parity off.
 
 For 64-, 257- and 512-frame calls, HELIX must stay within +6 dB of that
 reference at the LEVEL change and at OFF. REVERB has the same limit at

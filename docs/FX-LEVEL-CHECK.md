@@ -28,7 +28,9 @@ The serial CI test `all_beat_fx_depth_positions_and_rapid_turns` writes
 the 36 effects gets a fresh rack at 25%, 50% and 100% with a 440 Hz stereo
 tone at 48 kHz, 512-frame blocks and 2.5 seconds of audio. The reference is
 the current unscaled preset path. The live measurement uses the default
-100% ceiling. These are two routing modes in one build.
+100% ceiling. Each live row records both Beat FX sound switches in
+`live_sound`. With both off, echo decay is independent of LEVEL and live
+delay changes crossfade. These are two routing modes in one build.
 
 Peak and RMS use linear sample units. Delta measures output minus dry,
 including intentional cuts and phase cancellation. The test checks the
