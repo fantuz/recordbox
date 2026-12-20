@@ -12,11 +12,17 @@ From 0.11.4, the standard Windows x64, macOS and Linux x64 Recordbox archives ca
 
 | Archive | Folder |
 | --- | --- |
-| Windows x64 ZIP | `extras\rekordbox-db-helper` |
+| Windows x64 ZIP and new Windows Arm64 builds | `extras\rekordbox-db-helper` |
 | macOS ZIP | `Recordbox.app/Contents/Resources/extras/rekordbox-db-helper` |
 | Linux x64 archive | `extras/rekordbox-db-helper` |
 
 From 0.11.4 each release also lists the folder on its own, as `rekordbox-db-helper-VERSION-macos-arm64.zip`, `-macos-x86_64.zip`, `-windows-x86_64.zip` and `-linux-x86_64.zip`, covered by the release's `SHA256SUMS`. Copy the folder anywhere; it does not need Recordbox. The [db-helper workflow](../.github/workflows/db-helper.yml) builds the same folder as `rekordbox-db-helper-PLATFORM-ARCH.zip` for every change to the helper, including Apple Silicon and Windows x64 builds from pull requests.
+
+The optional CUDA 12 builds use the standalone Windows or Linux x64 helper ZIP. The helper has no GPU dependency, so these downloads can share the same kit without duplicating the helper and its libraries in each CUDA package.
+
+On hosted macOS runners the helper workflow installs the packaged LaunchAgent under a disposable home. It verifies the first run and a manual start both reject an explicitly missing library, checks status and removes the agent. A host without a GUI login reports a skipped qualification. This checks scheduling and error handling only. A real library and Cloud Library Sync timing still need a separate trial.
+
+The Windows Arm64 package job also builds a native helper with Arm64 OpenSSL. It checks the extracted standalone kit and the copy in the app archive with only system directories on PATH. Development builds numbered 0.11.6 offer the standalone ZIP as a separate CI preview. Release asset verification requires the Windows Arm64 ZIP starting with 0.11.7. Previously published downloads are unchanged.
 
 ## What one library contained
 
@@ -206,11 +212,10 @@ rekordbox-db-helper locations [MASTER_DB] [--remap FROM=TO]... [--out FILE.csv]
 **Read-only commands:** `status`, `check` and `locations` work on a private snapshot in the temp folder, so they never lock or touch the library. Recordbox's own [library health panel](LIBRARY-HEALTH.md) shows the same kind of facts and a location audit, also from a snapshot. `bench`, `plans` and `pagemap` open the files you give them immutable; pass copies, not the live library while rekordbox runs.
 
 - **`status`:**
-  - size and track count;
-  - tables and indexes;
-  - free pages and journal mode;
-  - encryption settings;
-  - whether statistics exist, and how many flag indexes they describe;
+  - database and WAL bytes from the verified copy before SQLite folds committed WAL frames into it. A missing WAL differs from an empty file.
+  - active track count, tables, indexes, free pages, journal mode and encryption settings.
+  - the read-only result of `PRAGMA default_cache_size`. Unsupported builds return no row. Zero indicates no hint reported. A nonzero result can reflect the SQLite build default. This does not establish which cache size AlphaTheta uses. The helper never sets this pragma.
+  - separate row counts for `sqlite_stat1` and `sqlite_stat4`, distinguishing absent and empty tables, and how many flag indexes have statistics.
   - whether the `targeted` rows are in place.
 - **`check`:** runs `quick_check`. Add `--full` for `integrity_check` plus `cipher_integrity_check`.
 - **`bench` / `plans`:** time or explain a file of `-- name` + SQL statements on one or more copies.

@@ -198,6 +198,9 @@ pub struct Db {
     pub conn: Connection,
 }
 
+/// Removed track ID, title, artist, path and removal time in Unix seconds.
+pub(crate) type TrashRow = (i64, String, String, String, i64);
+
 /// Write failures that call sites used to drop (`let _ = app.db.…`). Each kind is logged every
 /// time and offered to the interface once per session, so a failed save is visible without a
 /// stream of repeated messages (#65).
@@ -261,29 +264,63 @@ impl WalCheckpointer {
         Self::start_every(db, CHECKPOINT_EVERY)
     }
 
+    fn connection(path: &Path) -> rusqlite::Result<Connection> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // Never wait for a writer or reader to release the WAL. A later tick can retry.
+        conn.busy_timeout(std::time::Duration::ZERO)?;
+        conn.execute_batch(&format!("PRAGMA journal_size_limit={WAL_SIZE_LIMIT};"))?;
+        Ok(conn)
+    }
+
+    fn tick(
+        conn: &Connection,
+        wal: &Path,
+        previous_version: &mut Option<i64>,
+        limit: u64,
+    ) -> rusqlite::Result<()> {
+        let (busy, logged, copied): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        let version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        // journal_size_limit normally applies on the next write. If writes
+        // stop after a large import, reclaim the excess on this worker only
+        // after a quiet interval and a full checkpoint. A new reader or
+        // writer racing the truncate gets priority (zero busy timeout).
+        if previous_version.replace(version) == Some(version)
+            && busy == 0
+            && logged > 0
+            && logged == copied
+            && wal.metadata().is_ok_and(|info| info.len() > limit)
+        {
+            // SQLite reports a competing lock in column zero. Either result
+            // ends this attempt, without spinning or escalating the lock.
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
     fn start_every(db: &Db, every: std::time::Duration) -> Option<WalCheckpointer> {
         let path = db.conn.path().filter(|path| !path.is_empty())?.to_owned();
         let mode: String = db.conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).ok()?;
         if !mode.eq_ignore_ascii_case("wal") {
             return None;
         }
-        let conn = Connection::open(&path).ok()?;
-        conn.busy_timeout(std::time::Duration::from_millis(100)).ok()?;
-        conn.execute_batch(&format!("PRAGMA journal_size_limit={WAL_SIZE_LIMIT};")).ok()?;
+        let conn = Self::connection(Path::new(&path)).ok()?;
+        let wal = PathBuf::from(format!("{path}-wal"));
         let (stop, wake) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("library-checkpoint".into())
             .spawn(move || {
-                // A passive checkpoint never waits for the library connection's readers or writer.
-                let checkpoint = |conn: &Connection| {
-                    if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);") {
+                let mut version = None;
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wake.recv_timeout(every) {
+                    if let Err(error) = Self::tick(&conn, &wal, &mut version, WAL_SIZE_LIMIT as u64) {
                         eprintln!("library checkpoint failed: {error}");
                     }
-                };
-                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wake.recv_timeout(every) {
-                    checkpoint(&conn);
                 }
-                checkpoint(&conn);
+                if let Err(error) = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);") {
+                    eprintln!("final library checkpoint failed: {error}");
+                }
             })
             .ok()?;
         let checkpointer = WalCheckpointer { stop: Some(stop), thread: Some(thread) };
@@ -302,7 +339,7 @@ impl Drop for WalCheckpointer {
     }
 }
 
-const TRACK_COLS: &str = "id,path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text";
+pub(crate) const TRACK_COLS: &str = "id,path,title,artist,album,album_artist,genre,label,remixer,original_artist,composer,lyricist,mix_name,comment,grouping,message,year,track_no,disc_no,release_date,duration,sample_rate,bitrate,bit_depth,file_size,file_type,bpm,key,rating,color,date_added,date_created,play_count,analyzed,grid_locked,autoload_hotcue,gain_db,artwork,raw_samples,key_manual,key_text";
 
 /// Library schema version (SQLite user_version). Version 0 is a library from before
 /// versioning. Version 5 indexes imported analysis paths by audio path.
@@ -504,6 +541,8 @@ impl Db {
                 b INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, PRIMARY KEY(a, b));
             CREATE INDEX IF NOT EXISTS tm_b ON track_matches(b);",
         )?;
+        #[cfg(any(windows, test))]
+        conn.execute_batch(MIXED_PATH_INDEX)?;
         // Columns added after the first release, and the version stamp, in one transaction:
         // an interrupted upgrade leaves the library as it was (a backup was taken above).
         conn.execute_batch("BEGIN")?;
@@ -693,20 +732,79 @@ impl Db {
     fn track_by_path_for_platform(&self, path: &str, windows: bool) -> rusqlite::Result<Option<i64>> {
         let mut stmt = self.conn.prepare_cached("SELECT id FROM tracks WHERE path=?1")?;
         let exact = stmt.query_row([path], |r| r.get(0)).optional()?;
-        if exact.is_some() || !windows {
+        if exact.is_some() {
             return Ok(exact);
         }
-        // Probe only indexed, byte-exact alternatives. Do not infer case
-        // insensitivity for names, normalize Unicode, or touch existing rows.
+        if !windows {
+            #[cfg(target_os = "macos")]
+            return self.mac_spelling(path);
+            #[cfg(not(target_os = "macos"))]
+            return Ok(None);
+        }
+        let aliases = windows_path_spellings(path);
+        if aliases.is_empty() {
+            return Ok(None);
+        }
+        // A legacy /C:\... row can match both indexes. Count IDs, not hits.
         let mut found = None;
-        for alias in windows_path_spellings(path) {
+        let mut remember = |id: i64| -> rusqlite::Result<()> {
+            if found.is_some_and(|other| other != id) {
+                return Err(rusqlite::Error::InvalidParameterName(format!(
+                    "More than one library track matches Windows path {path:?}; use an exact path to choose a track"
+                )));
+            }
+            found = Some(id);
+            Ok(())
+        };
+        for alias in &aliases {
             if let Some(id) = stmt.query_row([alias], |r| r.get(0)).optional()? {
-                if found.is_some() {
-                    return Err(rusqlite::Error::InvalidParameterName(format!(
-                        "More than one library track matches Windows path {path:?}; use an exact path to choose a track"
-                    )));
+                remember(id)?;
+            }
+        }
+        // Include the input itself when it uses forward slashes. A mixed
+        // stored path can normalize to it even though the exact lookup missed.
+        // There are four drive keys (letter case and optional /) or one UNC key.
+        let mut keys = aliases.iter().map(String::as_str).chain([path]).filter(|p| !p.contains('\\'));
+        let mut mixed = self.conn.prepare_cached(MIXED_PATH_LOOKUP)?;
+        let mut rows = mixed.query([keys.next(), keys.next(), keys.next(), keys.next()])?;
+        while let Some(row) = rows.next()? {
+            // Replacement alone would also accept malformed prefixes (\C:/, /\host).
+            let stored: String = row.get(1)?;
+            if !windows_path_spellings(&stored).is_empty() {
+                remember(row.get(0)?)?;
+            }
+        }
+        Ok(found)
+    }
+
+    // Only resolve a Unicode alias after both names have independently
+    // identified the same regular file. Distinct case-sensitive or remote
+    // catalogue entries must never be collapsed based on spelling alone.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    fn mac_spelling(&self, path: &str) -> rusqlite::Result<Option<i64>> {
+        use std::os::unix::fs::MetadataExt;
+        use unicode_normalization::UnicodeNormalization;
+        if path.is_ascii() || !path.starts_with('/') || path.starts_with("//") {
+            return Ok(None);
+        }
+        let identity = |name: &str| {
+            let m = std::fs::symlink_metadata(name).ok()?;
+            m.is_file().then_some((m.dev(), m.ino()))
+        };
+        let mut stmt = self.conn.prepare_cached("SELECT id FROM tracks WHERE path=?1")?;
+        let mut found = None;
+        for alias in [path.nfc().collect::<String>(), path.nfd().collect()] {
+            if alias == path {
+                continue;
+            }
+            if let Some(id) = stmt.query_row([&alias], |r| r.get::<_, i64>(0)).optional()? {
+                if identity(&alias).is_some_and(|file| Some(file) == identity(path)) {
+                    if found.is_some_and(|other| other != id) {
+                        return Err(rusqlite::Error::InvalidParameterName(
+                            "Several Unicode spellings match this file. Use an exact path.".into()));
+                    }
+                    found = Some(id);
                 }
-                found = Some(id);
             }
         }
         Ok(found)
@@ -715,7 +813,7 @@ impl Db {
     pub fn track_at_path(&self, path: &str) -> rusqlite::Result<Option<Track>> {
         let exact = self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE path=?1"))?
             .query_row([path], Self::row_to_track).optional()?;
-        if exact.is_some() || !cfg!(windows) {
+        if exact.is_some() || !cfg!(any(windows, target_os = "macos")) {
             return Ok(exact);
         }
         let Some(id) = self.track_by_path_checked(path)? else { return Ok(None) };
@@ -725,20 +823,20 @@ impl Db {
 
     // Keep the alias check and write on the same SQLite snapshot. The UNIQUE
     // column alone only catches identical bytes; existing rows remain untouched.
-    fn with_available_windows_path<T>(
+    fn with_available_path<T>(
         &self,
         path: &str,
         owner: Option<i64>,
         windows: bool,
         write: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        if !windows {
+        if !windows && (!cfg!(target_os = "macos") || path.is_ascii()) {
             return write();
         }
         atomic_edit(&self.conn, || {
-            if let Some(existing) = self.track_by_path_for_platform(path, true)? {
+            if let Some(existing) = self.track_by_path_for_platform(path, windows)? {
                 anyhow::ensure!(Some(existing) == owner,
-                    "That Windows file is already in the collection under another path spelling.");
+                    "That file is already in the collection under another path spelling.");
             }
             write()
         })
@@ -749,7 +847,7 @@ impl Db {
     }
 
     fn set_track_path_for_platform(&self, id: i64, path: &str, windows: bool) -> Result<()> {
-        self.with_available_windows_path(path, Some(id), windows, || {
+        self.with_available_path(path, Some(id), windows, || {
             let changed = self.conn.execute("UPDATE tracks SET path=?1 WHERE id=?2", params![path, id])?;
             anyhow::ensure!(changed == 1, "The track is no longer in the collection");
             Ok(())
@@ -762,7 +860,7 @@ impl Db {
     }
 
     fn insert_track_for_platform(&self, t: &Track, windows: bool) -> Result<i64> {
-        self.with_available_windows_path(&t.path, None, windows, || self.insert_track_row(t))
+        self.with_available_path(&t.path, None, windows, || self.insert_track_row(t))
     }
 
     fn insert_track_row(&self, t: &Track) -> Result<i64> {
@@ -806,7 +904,7 @@ impl Db {
     }
 
     pub fn update_track(&self, t: &Track) -> Result<()> {
-        self.with_available_windows_path(&t.path, Some(t.id), cfg!(windows), || self.update_track_row(t))
+        self.with_available_path(&t.path, Some(t.id), cfg!(windows), || self.update_track_row(t))
     }
 
     fn update_track_row(&self, t: &Track) -> Result<()> {
@@ -889,10 +987,34 @@ impl Db {
     }
 
     /// Trashed tracks, newest first: (trash id, title, artist, path, removed at, unix seconds).
-    pub fn trash_list(&self) -> Result<Vec<(i64, String, String, String, i64)>> {
+    pub fn trash_list(&self) -> Result<Vec<TrashRow>> {
         let mut st = self.conn.prepare("SELECT id, title, artist, path, removed_at FROM trash ORDER BY removed_at DESC, id DESC")?;
         let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(v)
+    }
+
+    /// Forget only the rows the user actually reviewed. A stale selection or
+    /// a failed deletion must roll the entire destructive operation back.
+    pub(crate) fn forget_removed(
+        &self,
+        reviewed: &[TrashRow],
+        selected: &std::collections::HashSet<i64>,
+    ) -> Result<()> {
+        try_ui_write(&self.conn, || {
+            atomic_edit(&self.conn, || {
+                let mut delete = self.conn.prepare_cached(
+                    "DELETE FROM trash WHERE id=?1 AND path=?2 AND removed_at=?3",
+                )?;
+                let mut deleted = 0;
+                for (id, _, _, path, at) in reviewed {
+                    if selected.contains(id) {
+                        deleted += delete.execute(params![id, path, at])?;
+                    }
+                }
+                anyhow::ensure!(deleted == selected.len(), "The removed tracks changed. Review them again.");
+                Ok(())
+            })
+        })
     }
 
     /// Put a trashed track back with everything it had (same id when still free). Returns the
@@ -900,7 +1022,7 @@ impl Db {
     pub fn restore_trash(&self, trash_id: i64) -> Result<Option<i64>> {
         atomic_edit(&self.conn, || -> Result<Option<i64>> {
             let json: String = self.conn.query_row("SELECT json FROM trash WHERE id=?1", [trash_id], |r| r.get(0))?;
-            let e: TrashEntry = serde_json::from_str(&json)?;
+            let mut e: TrashEntry = serde_json::from_str(&json)?;
             if self.track_by_path_checked(&e.track.path)?.is_some() {
                 return Ok(None);
             }
@@ -931,13 +1053,29 @@ impl Db {
             for tag in &e.tags {
                 self.conn.execute("INSERT OR IGNORE INTO track_tags(track_id,tag_id) SELECT ?1, id FROM mytags WHERE id=?2", params![id, tag])?;
             }
-            for (pl, seq) in &e.playlists {
-                let exists: bool = self.conn.query_row("SELECT COUNT(*) FROM playlists WHERE id=?1", [pl], |r| r.get::<_, i64>(0))? > 0;
-                if exists {
-                    let mut list = self.playlist_tracks(*pl)?;
-                    list.insert((*seq as usize).min(list.len()), id);
-                    self.set_playlist_tracks(*pl, &list)?;
+            // Older trash entries can list repeats out of order. Positions are
+            // offsets in the *restored* list. Merge once per playlist, even
+            // when the same track occurs hundreds of times.
+            e.playlists.sort_unstable_by_key(|&(pl, seq)| (pl, seq as usize));
+            for group in e.playlists.chunk_by(|a, b| a.0 == b.0) {
+                let pl = group[0].0;
+                let exists: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1)", [pl], |r| r.get(0),
+                )?;
+                if !exists {
+                    continue;
                 }
+                let mut remaining = self.playlist_tracks(pl)?.into_iter();
+                let mut list = Vec::new();
+                list.try_reserve_exact(remaining.len() + group.len())?;
+                for &(_, seq) in group {
+                    // A shorter playlist may have no tracks left at this offset.
+                    let gap = (seq as usize).saturating_sub(list.len());
+                    list.extend(remaining.by_ref().take(gap));
+                    list.push(id);
+                }
+                list.extend(remaining);
+                self.set_playlist_tracks(pl, &list)?;
             }
             // Re-enable desktop sync for the restored path in the same
             // savepoint: a failed or invalid settings write must not report
@@ -1078,20 +1216,20 @@ impl Db {
     /// A hot-cue slot is one pad even when an older library contains duplicate rows.
     /// Capture Undo and replace (or clear) the slot in one transaction.
     pub fn edit_hot_cue(&self, track: i64, slot: i32, replacement: Option<&Cue>) -> Result<(Vec<Cue>, Vec<Cue>)> {
-        let tx = self.conn.unchecked_transaction()?;
-        let before = self.cues(track)?;
-        let count = before.iter().filter(|c| c.kind == CueKind::Hot && c.slot == slot).count();
-        if count > 0 {
-            let removed = tx.execute("DELETE FROM cues WHERE track_id=?1 AND kind=1 AND slot=?2", params![track, slot])?;
-            anyhow::ensure!(removed == count, "The hot cue could not be removed");
-        }
-        if let Some(cue) = replacement {
-            self.save_cue(cue)?;
-        }
-        let after = self.cues(track)?;
-        anyhow::ensure!(after.iter().filter(|c| c.kind == CueKind::Hot && c.slot == slot).count() == usize::from(replacement.is_some()), "The hot cue could not be saved");
-        tx.commit()?;
-        Ok((before, after))
+        atomic_edit(&self.conn, || {
+            let before = self.cues(track)?;
+            let count = before.iter().filter(|c| c.kind == CueKind::Hot && c.slot == slot).count();
+            if count > 0 {
+                let removed = self.conn.execute("DELETE FROM cues WHERE track_id=?1 AND kind=1 AND slot=?2", params![track, slot])?;
+                anyhow::ensure!(removed == count, "The hot cue could not be removed");
+            }
+            if let Some(cue) = replacement {
+                self.save_cue(cue)?;
+            }
+            let after = self.cues(track)?;
+            anyhow::ensure!(after.iter().filter(|c| c.kind == CueKind::Hot && c.slot == slot).count() == usize::from(replacement.is_some()), "The hot cue could not be saved");
+            Ok((before, after))
+        })
     }
     pub fn replace_cues(&self, track: i64, cues: &[Cue]) -> Result<()> {
         atomic_edit(&self.conn, || {
@@ -1485,6 +1623,16 @@ struct TrashEntry {
     stamp: Option<(i64, i64)>,
 }
 
+// Legacy rows may mix separators anywhere in the path. Keep these uncommon
+// rows in a small non-unique index so a miss never requires scanning tracks or
+// generating every combination of separators. The ordinary path index still
+// serves exact hits and uniform aliases. Only the private catalog gets this index.
+#[cfg(any(windows, test))]
+const MIXED_PATH_INDEX: &str = r"CREATE INDEX IF NOT EXISTS tracks_mixed_path
+    ON tracks(replace(path,'\','/')) WHERE instr(path,'/')>0 AND instr(path,'\')>0";
+const MIXED_PATH_LOOKUP: &str = r"SELECT id,path FROM tracks
+    WHERE instr(path,'/')>0 AND instr(path,'\')>0 AND replace(path,'\','/') IN (?1,?2,?3,?4)";
+
 /// Only safe Windows spelling aliases, not filesystem canonicalization. Never
 /// fold directory/file case or Unicode, interpret device namespaces, or
 /// resolve dot segments.
@@ -1735,6 +1883,78 @@ mod schema_tests {
         let trash = db.trash_list()?[0].0;
         assert_eq!(db.restore_trash(trash)?, Some(repeated));
         assert_eq!(db.playlist_tracks(playlist)?, vec![first, repeated, middle, repeated, last]);
+        Ok(())
+    }
+
+    #[test]
+    fn forgetting_tracks_requires_the_reviewed_rows_and_undoes_partial_deletes() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        for path in ["one.wav", "two.wav"] {
+            let id = db.insert_track(&Track { path: path.into(), ..Default::default() })?;
+            db.trash_track(id)?;
+        }
+        let rows = db.trash_list()?;
+        let selected = rows.iter().map(|row| row.0).collect();
+        db.conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER reject_second BEFORE DELETE ON trash
+             WHEN OLD.id={} BEGIN SELECT RAISE(ABORT, 'delete refused'); END;",
+            rows[1].0
+        ))?;
+        assert!(db.forget_removed(&rows, &selected).is_err());
+        assert_eq!(db.trash_list()?, rows);
+        db.conn.execute_batch("DROP TRIGGER reject_second")?;
+        let mut stale = rows.clone();
+        stale[1].3.push_str(".old");
+        assert!(db.forget_removed(&stale, &selected).is_err());
+        assert_eq!(db.trash_list()?, rows);
+        db.forget_removed(&rows, &selected)?;
+        assert!(db.trash_list()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn restoring_repeats_writes_each_playlist_once_and_rolls_back_a_late_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let db = Db::open(&path)?;
+        let add = |path: &str| db.insert_track(&Track { path: path.into(), ..Default::default() });
+        let a = add("/first.wav")?;
+        let b = add("/second.wav")?;
+        let r = add("/repeat.wav")?;
+        let first = db.create_playlist_with_tracks(0, "First", &[r, a, r, r, b, r])?;
+        let second = db.create_playlist_with_tracks(0, "Second", &[b, r, a, r])?;
+        db.trash_track(r)?;
+        let trash = db.trash_list()?[0].0;
+        // The end positions now extend beyond the shortened playlist.
+        db.set_playlist_tracks(first, &[a])?;
+        db.conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER reject_last BEFORE INSERT ON playlist_tracks
+             WHEN NEW.playlist_id={second} AND NEW.seq=3
+             BEGIN SELECT RAISE(ABORT, 'last entry refused'); END;"
+        ))?;
+        assert!(db.restore_trash(trash).is_err());
+        assert!(db.conn.is_autocommit());
+        drop(db);
+
+        let db = Db::open(&path)?;
+        assert_eq!(db.trash_list()?[0].0, trash);
+        assert_eq!(db.playlist_tracks(first)?, [a]);
+        assert_eq!(db.playlist_tracks(second)?, [b, a]);
+        assert!(db.track(r).is_none());
+        db.conn.execute_batch(
+            "CREATE TEMP TABLE restored_rows(playlist INTEGER);
+             CREATE TEMP TRIGGER count_restore AFTER INSERT ON playlist_tracks
+             BEGIN INSERT INTO restored_rows VALUES(NEW.playlist_id); END;"
+        )?;
+        assert_eq!(db.restore_trash(trash)?, Some(r));
+        assert_eq!(db.playlist_tracks(first)?, [r, a, r, r, r]);
+        assert_eq!(db.playlist_tracks(second)?, [b, r, a, r]);
+        for (pl, expected) in [(first, 5), (second, 4)] {
+            let writes: i64 = db.conn.query_row(
+                "SELECT count(*) FROM restored_rows WHERE playlist=?1", [pl], |row| row.get(0),
+            )?;
+            assert_eq!(writes, expected, "each final membership is inserted once");
+        }
         Ok(())
     }
 
@@ -2349,6 +2569,53 @@ mod write_safety_tests {
         assert_eq!(db.setting("checkpoint_probe").as_deref(), Some("1"));
         // An in-memory library has no log to checkpoint.
         assert!(WalCheckpointer::start(&Db::open(Path::new(":memory:"))?).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_idle_wal_shrinks_only_after_the_reader_and_writer_release() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("library.db");
+        let wal = dir.path().join("library.db-wal");
+        let db = Db::open(&path)?;
+        db.conn.execute_batch(
+            "PRAGMA wal_autocheckpoint=0; CREATE TABLE big(b BLOB);
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )?;
+        let reader = Connection::open(&path)?;
+        reader.execute_batch("BEGIN; SELECT count(*) FROM big;")?;
+        let worker = WalCheckpointer::connection(&path)?;
+        let timeout: i64 = worker.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        assert_eq!(timeout, 0);
+
+        const LIMIT: u64 = 65_536;
+        let mut version = None;
+        let mut tick = || WalCheckpointer::tick(&worker, &wal, &mut version, LIMIT);
+        db.conn.execute("INSERT INTO big VALUES(zeroblob(262144))", [])?;
+        tick()?;
+        tick()?;
+        assert!(wal.metadata()?.len() > LIMIT);
+        let visible: i64 = reader.query_row("SELECT count(*) FROM big", [], |row| row.get(0))?;
+        assert_eq!(visible, 0, "the reader keeps its earlier snapshot");
+        reader.execute_batch("COMMIT")?;
+        db.conn.execute_batch("BEGIN IMMEDIATE")?;
+        tick()?;
+        assert!(wal.metadata()?.len() > LIMIT);
+        db.conn.execute_batch("ROLLBACK")?;
+        tick()?;
+        assert_eq!(wal.metadata()?.len(), 0, "no extra write required");
+
+        db.conn.execute("INSERT INTO big VALUES(zeroblob(262144))", [])?;
+        tick()?;
+        assert!(wal.metadata()?.len() > LIMIT, "wait for a quiet interval");
+        tick()?;
+        assert_eq!(wal.metadata()?.len(), 0);
+        db.conn.execute("INSERT INTO big VALUES(zeroblob(16))", [])?;
+        tick()?;
+        tick()?;
+        assert!(wal.metadata()?.len() > 0, "keep a small log for reuse");
+        let bytes: i64 = reader.query_row("SELECT sum(length(b)) FROM big", [], |row| row.get(0))?;
+        assert_eq!(bytes, 2 * 262_144 + 16);
         Ok(())
     }
 

@@ -433,11 +433,19 @@ impl DLine {
         self.rd = (r as i64).rem_euclid(self.size);
     }
 
+    pub(crate) fn has_live_taps(&self) -> bool {
+        self.request.is_some() || self.retime.is_some()
+    }
+
     /// `setDelayTime(ms, smooth)` 0x10298fc28.
     pub fn set_delay(&mut self, ms: f32, smooth: bool) {
         if !(ms > 0.0 && (ms < MAX_MS || (ms - MAX_MS).abs() < EPS)) {
             return;
         }
+        // A legacy gate change supersedes both taps. Otherwise a queued
+        // live time can take over later, even when returning to the old time.
+        self.retime = None;
+        self.request = None;
         let v = ms.max(0.0).min(max_line_ms(self.rate, (self.size as usize).saturating_sub(2500)));
         if smooth {
             let cur = if self.pend { self.p_ms } else { self.ms };
@@ -652,6 +660,8 @@ pub struct RevFx {
     tmp: [Vec<f32>; 2],
     pos: [usize; 2],
     len: [usize; 2],
+    #[cfg(test)]
+    skipped_reads: usize,
 }
 
 impl RevFx {
@@ -678,6 +688,8 @@ impl RevFx {
             tmp: [vec![0.0; BLOCK_CAP], vec![0.0; BLOCK_CAP]],
             pos: [0; 2],
             len: [0; 2],
+            #[cfg(test)]
+            skipped_reads: 0,
         });
         f.setup(RevMode::Plain, 48000.0);
         Some(f)
@@ -774,7 +786,7 @@ impl RevFx {
                         self.echo[c].set_live_delay(ms[0]);
                         self.rev[c].set_live_delay(ms[0]);
                     }
-                } else if (ms[0] - self.echo[0].ms).abs() >= EPS {
+                } else if self.needs_gated_time(0, ms[0]) {
                     for c in 0..2 {
                         self.echo[c].set_delay(ms[0], true);
                         self.rev[c].set_delay(ms[0], true);
@@ -823,7 +835,7 @@ impl RevFx {
                             self.echo[c].set_live_delay(ms[c]);
                         }
                     } else if self.mode == RevMode::Echo {
-                        if (ms[c] - self.echo[c].ms).abs() >= EPS {
+                        if self.needs_gated_time(c, ms[c]) {
                             self.echo[c].set_delay(ms[c], true);
                             self.rev[c].set_delay(ms[c], true);
                         }
@@ -864,6 +876,11 @@ impl RevFx {
         }
     }
 
+    fn needs_gated_time(&self, c: usize, ms: f32) -> bool {
+        (ms - self.echo[c].ms).abs() >= EPS || self.echo[c].has_live_taps()
+            || self.rev[c].requested.is_some() || self.rev[c].retime.is_some()
+    }
+
     /// One `processEffectInternal` call in the plan: it takes the restart asked for so far.
     fn push(&mut self, c: usize, n: &mut usize, at: i32, len: i32) {
         let jump = std::mem::replace(&mut self.play[c], false);
@@ -899,7 +916,7 @@ impl RevFx {
     }
 
     /// The next block of side `c` (both for PITCH).
-    fn next_block<const SILENT: bool>(&mut self, c: usize) {
+    fn next_block<const SILENT: bool>(&mut self, c: usize, muted: bool) {
         let started = self.rev[c].start_retime();
         if self.mode == RevMode::Pitch {
             self.rev[1].start_retime();
@@ -931,25 +948,52 @@ impl RevFx {
         }
         let n = (n.max(1) as usize).min(BLOCK_CAP);
         let block = self.block;
+        // REV gates the output only. Nonzero or moving feedback can
+        // reappear later, even when the fader is currently closed.
+        // Use identical +0 history on both paths. Multiplying an audible
+        // negative sample by zero would leave -0 behind at a later restart.
+        let no_feedback = !self.fb[c].on && self.fb[c].cur == 0.0;
+        let skip = muted && no_feedback;
+        #[cfg(test)]
+        if skip && c == 0 { self.skipped_reads += n; }
         match self.mode {
             RevMode::Plain => {
                 self.rev[c].read(&mut self.out[c][..n], block);
             }
-            RevMode::Echo if SILENT => {
+            RevMode::Echo if SILENT || skip => {
                 self.rev[c].read_block::<true>(&mut self.out[c][..n], block);
                 self.echo[c].advance_silent(&mut self.tmp[c][..n]);
                 advance_ramp(&mut self.fb[c], n);
-                let line = &mut self.rev[c];
+                if SILENT {
+                    // A muted single echo instead writes the real input in frame().
+                    let line = &mut self.rev[c];
+                    write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                }
+            }
+            RevMode::Echo if no_feedback => {
+                self.rev[c].read(&mut self.out[c][..n], block);
+                let line = &mut self.echo[c];
+                line.read(&mut self.tmp[c][..n]);
+                for (a, b) in self.out[c][..n].iter_mut().zip(&self.tmp[c][..n]) {
+                    *a += *b;
+                }
                 write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
             }
             RevMode::Echo => {
                 // `ReverseEchoCore::processEffectInternal` 0x1029bbe24.
                 self.rev[c].read(&mut self.out[c][..n], block);
                 self.echo[c].read(&mut self.tmp[c][..n]);
-                for i in 0..n {
-                    let y = self.out[c][i] + self.tmp[c][i];
-                    self.out[c][i] = y;
-                    self.tmp[c][i] = y * self.fb[c].take();
+                if muted && !self.fb[c].on {
+                    let gain = self.fb[c].cur;
+                    for (a, b) in self.out[c][..n].iter().zip(&mut self.tmp[c][..n]) {
+                        *b = (*a + *b) * gain;
+                    }
+                } else {
+                    for i in 0..n {
+                        let y = self.out[c][i] + self.tmp[c][i];
+                        self.out[c][i] = y;
+                        self.tmp[c][i] = y * self.fb[c].take();
+                    }
                 }
                 self.echo[c].write(&self.tmp[c][..n]);
             }
@@ -972,21 +1016,33 @@ impl RevFx {
                     let e = (s + crate::fx_core::PitchShifter::BLOCK).min(n);
                     let (a, b) = (&self.out[0], &self.out[1]);
                     self.ps.begin_block((s..e).map(|i| (a[i], b[i])));
-                    for i in s..e {
-                        let (l, r) = self.ps.process(self.out[0][i], self.out[1][i]);
-                        self.out[0][i] = l;
-                        self.out[1][i] = r;
+                    if skip {
+                        for i in s..e {
+                            self.ps.process_mode::<false>(self.out[0][i], self.out[1][i]);
+                        }
+                    } else {
+                        for i in s..e {
+                            let (l, r) = self.ps.process(self.out[0][i], self.out[1][i]);
+                            self.out[0][i] = l;
+                            self.out[1][i] = r;
+                        }
                     }
                     s = e;
                 }
-                for i in 0..n {
-                    let g = self.fb[0].take();
-                    self.tmp[0][i] = self.out[0][i] * g;
-                    self.tmp[1][i] = self.out[1][i] * g;
+                if no_feedback {
+                    for line in &mut self.echo {
+                        write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
+                    }
+                } else {
+                    for i in 0..n {
+                        let g = self.fb[0].take();
+                        self.tmp[0][i] = self.out[0][i] * g;
+                        self.tmp[1][i] = self.out[1][i] * g;
+                    }
+                    let (t0, t1) = self.tmp.split_at_mut(1);
+                    self.echo[0].write(&t0[0][..n]);
+                    self.echo[1].write(&t1[0][..n]);
                 }
-                let (t0, t1) = self.tmp.split_at_mut(1);
-                self.echo[0].write(&t0[0][..n]);
-                self.echo[1].write(&t1[0][..n]);
                 self.pos[1] = 0;
                 self.len[1] = n;
             }
@@ -1013,7 +1069,7 @@ impl RevFx {
         for c in 0..2 {
             let mut left = frames;
             while left > 0 {
-                self.next_block::<true>(c);
+                self.next_block::<true>(c, false);
                 self.pos[c] = self.len[c];
                 left -= self.len[c];
             }
@@ -1026,7 +1082,7 @@ impl RevFx {
         self.frame::<true>(l, r)
     }
 
-    /// The REV fader gates the output, not the input. Feedback and pitch
+    /// Only when REV stays muted through the rest of this call. Feedback and pitch
     /// history must still evolve while muted or the next REV press differs.
     #[inline]
     pub(crate) fn write_muted(&mut self, l: f32, r: f32) {
@@ -1038,7 +1094,7 @@ impl RevFx {
         let mut y = [0.0f32; 2];
         if self.mode == RevMode::Pitch {
             if self.pos[0] >= self.len[0] {
-                self.next_block::<false>(0);
+                self.next_block::<false>(0, !AUDIBLE);
             }
             if AUDIBLE {
                 y = [self.out[0][self.pos[0]], self.out[1][self.pos[0]]];
@@ -1048,7 +1104,7 @@ impl RevFx {
         } else {
             for (c, yc) in y.iter_mut().enumerate() {
                 if self.pos[c] >= self.len[c] {
-                    self.next_block::<false>(c);
+                    self.next_block::<false>(c, !AUDIBLE);
                 }
                 if AUDIBLE {
                     *yc = self.out[c][self.pos[c]];
@@ -1125,6 +1181,30 @@ mod tests {
     }
 
     #[test]
+    fn gated_reverse_time_supersedes_an_unready_longer_live_tap() {
+        for mode in [RevMode::Echo, RevMode::Pitch] {
+            let mut f = RevFx::new();
+            f.setup(mode, 48_000.0);
+            for _ in 0..48 {
+                f.begin_call_mode(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0, true);
+                for _ in 0..128 { f.next(0.5, -0.25); }
+            }
+            // A live request for more history than exists must not take
+            // effect after the caller returns to the original gated time.
+            f.begin_call_mode(128, 128, [200.0; 2], [0.0; 2], [false; 2], 0.0, true);
+            for _ in 0..128 { f.next(0.5, -0.25); }
+            assert!(f.echo.iter().all(DLine::has_live_taps));
+            assert!(f.rev.iter().all(|line| line.requested.is_some()));
+            for _ in 0..64 {
+                f.begin_call(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0);
+                for _ in 0..128 { f.next(0.5, -0.25); }
+            }
+            assert!(f.echo.iter().all(|line| !line.has_live_taps() && line.ms == 50.0));
+            assert!(f.rev.iter().all(|line| line.requested.is_none() && line.ms == 50.0));
+        }
+    }
+
+    #[test]
     fn live_reverse_retime_keeps_both_heads_moving_across_blocks_and_rapid_updates() {
         for mode in [RevMode::Plain, RevMode::Echo] {
             let render = |block: usize| {
@@ -1196,6 +1276,51 @@ mod tests {
                 }
             }
             assert!(heard, "{mode:?}");
+            assert_eq!(muted.skipped_reads, 0, "must keep the feedback loop running");
+        }
+    }
+
+    #[test]
+    fn muted_reverse_skips_reads_but_keeps_retiming_and_wakes_bit_exactly() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            for mode in [RevMode::Echo, RevMode::Pitch] {
+                let make = || {
+                    let mut core = RevFx::try_new_at(rate).unwrap();
+                    core.setup(mode, rate as f32);
+                    core
+                };
+                let (mut muted, mut full) = (make(), make());
+                let mut heard = false;
+                let ((), allocations) = crate::rt_guard::forbid_alloc(|| {
+                    for block in 0..160 {
+                        let n = [64, 257, 512][block % 3];
+                        // Start with a tail, take feedback to zero while
+                        // muted, retime, then bring feedback and REV back.
+                        let feedback = if (35..110).contains(&block) { 0.0 } else { 0.61 };
+                        let ms = if (49..98).contains(&block) { 31.0 } else { 22.0 };
+                        for core in [&mut muted, &mut full] {
+                            if block % 13 == 0 { core.play_head_both(); }
+                            core.begin_call_mode(n, n, [ms, ms + 6.0], [feedback; 2], [false; 2], 0.08, true);
+                        }
+                        for i in 0..n {
+                            let x = ((i + block) % 97) as f32 / 128.0 - 0.4;
+                            let b = full.next(x, -x);
+                            if (24..86).contains(&block) || (101..128).contains(&block) {
+                                muted.write_muted(x, -x);
+                            } else {
+                                let a = muted.next(x, -x);
+                                heard |= (86..101).contains(&block) && a != (0.0, 0.0);
+                                assert_eq!([a.0.to_bits(), a.1.to_bits()], [b.0.to_bits(), b.1.to_bits()],
+                                    "{mode:?} at {rate}, block {block}, frame {i}");
+                            }
+                        }
+                    }
+                });
+                assert_eq!(allocations, 0);
+                assert!(heard, "{mode:?} at {rate}: silent on wake");
+                assert!(muted.skipped_reads > 10_000);
+                assert_eq!(full.skipped_reads, 0);
+            }
         }
     }
 

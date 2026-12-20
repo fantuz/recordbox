@@ -758,6 +758,25 @@ mod post {
     }
 
     #[test]
+    fn issue_234_phase_jumps_at_focus_window_boundaries() {
+        // Shift by one half-beat across a quiet stretch, then come back.
+        // Each edge consumes ten samples in the deviation list.
+        for rate in [44_100, 48_000] {
+            let interval = rate / 2;
+            for join in [60, 61, 89, 90, 150, 200] {
+                let at = join * 2;
+                for sign in [-1, 1] {
+                    let mut input = vec![0; at + 80];
+                    input[at..at + 40].fill(sign * interval / 2);
+                    let (signed, absolute) = phase_deviations(input, f64::from(interval));
+                    assert_eq!(signed, vec![0; at + 80 - 1 - 20], "{rate} Hz at {join}s");
+                    assert_eq!(absolute, signed);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn phase_jumps_measure_each_stable_stretch_against_its_own_offset() {
         let mut r = vec![0; 160];
         r[40..80].fill(-250);

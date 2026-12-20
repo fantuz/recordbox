@@ -81,6 +81,8 @@ You can also start `recordbox` from the terminal. A source install downloads the
 
 On some macOS Tahoe versions, Homebrew Python can fail to import `pyexpat` because the system Expat library is missing a symbol. Older recordbox recipes encountered this through `plistlib` after Cargo finished. The current recipe checks the packager and `plutil` up front. It uses the native tool to write the app's property list. [Homebrew Python issue](https://github.com/Homebrew/homebrew-core/issues/277330)
 
+The Homebrew pull-request and manual jobs exercise macOS 26 on both Intel and Apple Silicon. A second attempt can use macOS 15 when runners are scarce. Tap promotion keeps its two original checks on macOS 26 Apple Silicon and macOS 15 Intel. This runs the pinned Homebrew release. The package jobs build the PR's own source.
+
 On Intel Macs, Homebrew no longer publishes prebuilt packages for new versions of its formulae. A source install there can first compile Python and the libraries Python needs. On the Intel CI runner this took about 25 minutes in December 2026. The Intel CI job also removes one link before it installs Python: the runner image points `/usr/local/bin/openssl` at `openssl@1.1` by hand. With that link in place, Homebrew cannot link the `openssl@3` it has just built, and it reports a failure although every package was built. [Native install checks](../.github/workflows/homebrew.yml)
 
 The installed app uses macOS system libraries. The formula signs it ad hoc after Homebrew finishes cleaning the installation and adjusting linkage. CI opens the bundle through Homebrew's `opt` path with a temporary library and verifies both that path and the physical Cellar bundle before and after launch. Developer ID signing and Apple notarization are separate distribution processes.
@@ -258,7 +260,8 @@ can find them near the top of the published description. Historical notes still
 use the renderer's previous fallback when recovering an older release.
 
 From 0.11.4 each release also carries `rekordbox-db-helper-VERSION-PLATFORM-ARCH.zip`
-for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The package job for that
+for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. Starting with 0.11.7,
+release bundles also include a native Windows Arm64 helper ZIP and its embedded copy. The package job for that
 target builds it with `packaging/db_helper_kit.py`, runs the helper from the extracted ZIP
 and adds it beside the Recordbox archive. Before staging, `prepare_release.py` checks each
 ZIP's checksum, single `rekordbox-db-helper` folder, file list and modes, that its guide,
@@ -266,7 +269,9 @@ queries, licence and scheduling script match the tagged source, and the executab
 format and architecture. The verifier compares every standalone file's name, SHA-256 and
 permissions with the copy in the corresponding standard archive under
 `extras/rekordbox-db-helper` (inside `Recordbox.app/Contents/Resources` on macOS).
-Windows on Arm and CUDA 12 variants omit this folder.
+CUDA 12 variants omit this folder. For development builds still numbered 0.11.6,
+CI tests the embedded Windows Arm64 helper and uploads its standalone ZIP as a preview.
+The published 0.11.6 release keeps its original four helper ZIPs.
 
 `packaging/publish_release.py` creates a draft GitHub Release, uploads the
 platform archives, the helper ZIPs, `COMMIT-LOG.txt` and `SHA256SUMS`, and verifies the uploads

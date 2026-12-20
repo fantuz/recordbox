@@ -38,6 +38,12 @@ The panel shows the database file size, free pages, `quick_check` result and tim
 
 **File locations** puts every active entry in one class: present here, relocatable, missing here, another computer's entry, unverified, cloud twin, cloud with a local copy here, cloud only, or rekordbox demo content. Sampler slots and captures, shared paths and online-only placeholders are flagged. Filter the list by class or text and export the entries shown as CSV or JSON. To find moved files, the audit uses this import's music folder mapping, folders you add under **Also look under these folders** (a whole drive such as `D:` is allowed there) and the other local drives or volumes. A move suggestion rests on the relative path and the recorded size only, so it is advice, not proof; another computer's entry is never suggested as moved. It reads file metadata only and never moves files, deletes entries, rewrites paths or changes rekordbox's cloud entries. [Classes, path rules and export format](LIBRARY-HEALTH.md)
 
+For a missing local file, add an explicit folder rule and run the check again.
+**Review remapped paths in Write back…** opens a separate selection for the
+verified installed library. A confirmed relocation always retains a verified
+backup, even when the backup option for metadata edits is off. See the
+[location review and its limits](LIBRARY-HEALTH.md#review-a-local-relocation).
+
 The [database helper guide](REKORDBOX-DB-HELPER.md) describes maintenance and recovery outside Recordbox.
 
 ### What happens to existing Recordbox work?
@@ -100,6 +106,10 @@ Before anything is written, Recordbox reads what `master.db` records about other
 
 Write-back recognizes equivalent Windows paths and cloud entries with provider-relative paths. On volumes that may ignore case, it also holds ambiguous paths differing only by letter case. The location report preserves POSIX case. These checks leave the stored paths intact.
 
+The linked-computer confirmation covers each reviewed track and its recorded owner. A change from one foreign owner to another requires a fresh review. A missing value in a recorded ownership column, or multiple `djmdProperty` identities, also asks for confirmation. Recordbox reads only `lastSyncTime`, `lastUpdateCount` and `localUpdateCount` from `agentRegistry`.
+
+A `CueUpdated` bump alone and empty text becoming NULL do not propose cue edits. Rekordbox can swap key labels when loading a track. If both native rows still identify the imported key (for example Bm and 10A), a local key edit can be reviewed without a false conflict. A different pitch or a change to the reviewed native key IDs before applying still stops that edit.
+
 The "changed after `lastSyncTime`" rule is a heuristic, chosen to fail safe. It assumes that rekordbox writes `updated_at` and `lastSyncTime` as true UTC; both carry `+00:00` in the public catalogs. The public rekordbox 6 catalog shows its limits: its sync counters agree (`lastUpdateCount` 105 is its highest `usn`, last sync 2022-04-09 21:38:32 UTC), yet two `djmdPlaylist` rows have an `updated_at` after that sync, and its `djmdContent` rows have no `usn` at all. A track can therefore be held although it reached the cloud, until rekordbox syncs again. A library that synced once and no longer can, for example after a trial or a subscription ended, would hold every touched track for good. For that case, the review offers a separate tick, *Cloud Library Sync is no longer used for this library on any computer*, when selected tracks changed after the last sync. It lifts only this hold. It never replaces the linked-computer confirmation, and it never lifts the device, counter or cloud-twin holds. Like the other tick, it starts cleared for each review.
 
 `ServiceID` 2 is the Dropbox service of Cloud Library Sync, with both the `/contents_…` and the Dropbox-relative path forms. Other non-zero values, and a `CloudID`, are counted apart: Recordbox has no evidence of how such entries sync, so they ask for confirmation instead of holding every write as unreadable sync state.
@@ -153,7 +163,14 @@ With quantize on, rekordbox's own deck snaps a new hot cue to the nearest beat, 
 
 Native acceptance still needs a manual check in a disposable AlphaTheta profile: reopen it in rekordbox, press each pad and loop, then export to USB and load the track on a player. The automated tests use synthetic encrypted libraries only.
 
-For tracks the write holds, and for more complex tempo maps, **File → Export Collection in xml format** writes cue positions and tempo points to a collection XML file. Review a manual XML import in a disposable AlphaTheta profile and check the resulting cues and downbeats before adopting it in your main collection. [Recordbox XML exporter](../app/src/xmlexport.rs)
+#### Review cue XML for re-import
+
+For tracks imported from the installed desktop library, open **Write back → Preview changes → Review cue XML…**. This clears the write-back selection and reviews all changed cue sets, including held edits. Saving this file leaves both libraries unchanged. The regular **File → Export Collection in xml format** command still exports the Recordbox collection with its local values. [Cue XML checks](../app/src/rbimport/writeback/cue_xml.rs) · [Collection exporter](../app/src/xmlexport.rs)
+
+1. Check each included and skipped path. Recordbox compares each XML `Location` with both `FolderPath` and `OrgFolderPath` of active native entries. It skips shared locations and lists the matching IDs. When one `created_at` is clearly earliest, the warning identifies the likely target, including an older cloud copy. Missing or tied dates leave the target uncertain.
+2. The file carries each included track’s full edited cue set with the **current desktop** rating, BPM, key spelling, play count and beat records from its analysis file. Recordbox skips tracks with conflicting cues, missing or locked grids, cloud or service entries, or cue sets XML cannot represent safely. These include cues beyond the recorded length, hot slots beyond H, active loops, coloured memory cues and empty sets.
+   For a Windows network share, the XML location keeps the server and share name even when you review the library on another operating system. The review skips device paths and verbatim names that cannot be represented safely. Relocation treats equivalent UNC spellings as the same path when checking for conflicts. Write-back destinations still require a supported local disk outside registered cloud folders.
+3. Choose **Save cue XML…** and a new `.xml` file outside the desktop library. Recordbox rechecks the result against a fresh snapshot and refuses to replace an existing file. A later desktop edit can still make the saved XML stale. Regenerate it if anything changes. Back up first, pause sync and verify cues and downbeats in a disposable AlphaTheta profile.
 
 Before you import such a file into your main collection, know what AlphaTheta's import changes. These points were measured with rekordbox 7.3.0 on a library that uses Cloud Library Sync ([measurements](https://github.com/fantuz/recordbox/issues/211)):
 
@@ -161,7 +178,8 @@ Before you import such a file into your main collection, know what AlphaTheta's 
 - **Tracks are matched by file path.** A cloud track also matches the local path it was uploaded from. When several collection entries match one path, the import updates the entry that was **created first**. A cloud copy added before your local track receives the data, and the local track stays unchanged.
 - **Import Playlist** leaves existing tracks unchanged. It adds one matching entry for each path. If two entries share a path, only one of them is added per import.
 - A cue placed after the end of the audio is dropped.
-- About a minute after an import, rekordbox writes to most of the imported tracks again. Check the result after that.
+- An import can change `Analysed` from 105 to 121 and advance analysis, track information and cue revisions. About a minute later, rekordbox can advance `CueUpdated` again and replace empty text with NULL. Check the result after that.
+- Before removing entries, check the IDs in the playlist. The cloud removal dialog remembers whether it should also delete files in Dropbox or Google Drive, including downloaded copies. Check that box’s state each time. Removals can replicate to other computers.
 
 The pilot draws on Library Workbench’s native backup writer for per-row update counters, the library-wide change counter and the relationship between cue rows and the serialized cue list. Workbench performs those edits in an exported backup copy. A Recordbox write-back targets the installed library identified in its own review. [Workbench native writer](https://github.com/fantuz/rekordbox-migration-helper/blob/b10e1a45a7a94c0c531d6064eefb79024618cf5e/native_export.py) · [Recordbox field checks](../app/src/rbimport/writeback/mod.rs) · [Cue edits](../app/src/rbimport/writeback/cues.rs) · [Grid edits](../app/src/rbimport/writeback/grid.rs)
 

@@ -9,12 +9,67 @@ Audio must keep playing when the window is busy. A responsive window, a responsi
 | Window ([frame loop](../app/src/main.rs), [frame timing](../app/src/frame_stats.rs)) | An egui frame handles graphics, some commands, and portions of library work. The UI can run late without the audio thread missing its own deadline. | Don't add synchronous disk or network work to a per-frame path. Cache expensive rendering inputs, keep pointer and keyboard interactions working, and test moving input as well as idle frames. |
 | Library ([database](../app/src/db.rs)) | SQLite uses WAL, with a background connection handling passive checkpoints. Some library reads and writes still use the UI connection. | Use a transaction or nested savepoint for coupled changes, surface failed writes, and verify rollback by reopening a fixture. Keep review, backups and I/O out of the write transaction where consistency allows. |
 
-After startup and migration the UI connection waits up to 200 ms per SQLite
-lock attempt. This is not a frame-time limit. Other connections have their own
-timeouts. An ordinary preferences save tries immediately, then retries the
+After startup and migration the UI connection requests zero wait for SQLite
+locks. Reads and admitted writes can still take time. Other connections have
+their own timeouts. A preferences save tries immediately, then retries the
 latest settings every 100 ms for up to five seconds while the UI is running.
 Restore cancels pending retries. A permanent failure is reported through the
 library write-error queue. Other edits can still fail when the library is busy.
+
+When saving a playlist from a selection, Tag List, history, Automix, Related
+Tracks, a planned mix or a browser list, the UI tries the write immediately.
+Recordbox commits the new playlist and its ordered entries together. A busy
+library or failed insert leaves the source available for another try. Manual
+device history import includes the Histories folder in that transaction. For
+playlist files, the first save covers tracks already in the collection. Files
+that need importing still arrive in a separate background step.
+
+Play counts and their history entries commit together. Importing a browser
+XML tree saves the tracks, folders and ordered playlists in one transaction.
+Active Censor only applies an insert or deletion to the deck after the save
+succeeds. Edit renders use a fresh filename and never replace an existing
+catalog entry. If the library save fails, the audio file remains on disk and
+the track, grid, cues, tags and matching links roll back together.
+
+Restoring a removed track rebuilds each affected playlist once. It preserves
+the order of repeated entries and places entries beyond the current length
+at the end. A failure in any playlist rolls back the whole track restore.
+Removed Tracks reuses a snapshot while open and verifies the identities of
+selected entries before permanently deleting them.
+
+The checkpoint worker normally runs a passive checkpoint. If it has copied
+every frame, the data version has stayed unchanged since the previous tick
+and the WAL still exceeds 64 MiB, it attempts a truncating checkpoint with
+zero lock timeout. A busy reader or writer can defer this until a later tick.
+
+During cleanup, desktop write-back or recovery, the UI defers completed
+analysis, stem keys and the latest preferences. USB export and stem key
+workers can queue four messages each before waiting. Progress labels may
+be skipped while completed results stay ordered. When maintenance ends,
+the UI restores the remaining retry budget and checks the track and its
+protection state again. An expired result remains expired. A different
+process holding a database lock cannot extend a retry.
+
+Up to 128 cue edits and play credits can wait in memory. The UI retries one
+per frame in a fresh transaction, with a five-second busy budget per entry
+once it reaches the front. Known maintenance and active cue drags pause
+that budget. The original track path and targeted cue must still match.
+Repeated edits to a pad can share one Undo step. Plays retain their dates
+and timestamps. Manual cues take priority over automatic analysis cues.
+Only committed changes update the deck and Undo. Errors, stale edits and
+queue overflow are visible. Replacing the library cancels waiting edits.
+
+The 30,000-row poll regression checks 120 polls against a 50 ms ceiling.
+The separate `full_library_frames_keep_edits_and_analysis_through_a_writer`
+test runs the egui update and tessellation with pointer motion and 30,001
+tracks. A second connection holds a WAL write transaction past the usual
+analysis deadline. Each of 122 contended frames must spend less than 50 ms
+in profiled UI SQL. The test then reopens the library to check the waveform,
+cue, play and preferences. Set `RECORDBOX_LIBRARY_REPORT_DIR` to record
+`writer-frames.json` with baseline, held and resumed timings. SQLite profile
+times have millisecond resolution. Total frame time also includes non-SQL
+work and scheduling. The fixture excludes GPU presentation and simulates
+the writer lock without running a native library conversion.
 
 Completed track analysis prepares its waveform preview on a worker. The UI's
 per-track atomic save does not wait on a competing writer: it retains one
@@ -28,6 +83,51 @@ A device-free Beat FX test exercises an audio-owned Echo instance with a
 bounded control handoff. It does not replace the production rack or imply
 that live rack lock misses have been eliminated.
 [Prototype scope and verification](FX-OFFLINE-RENDER.md#audio-owned-echo-handoff-test).
+
+### Continuous Beat FX controls (#171)
+
+For an already prepared mixer, the UI publishes level, beat value, changes
+to a fixed TIME, and both single-mode knobs for all eight slots without
+taking `RACK`. The callback tries one copy per period. An unfinished update
+leaves the last complete settings and their delay lines running. Structural
+updates discard stale controls while holding the rack. Their scope includes
+assignments, on/off edges, effect selection, a switch between beats and
+fixed TIME, and changes to the device rate.
+
+`audio::live_fx_controls::tests` stalls a writer after its first unit for
+64 periods, then exercises 128 periods of edits. The test compares every
+wet period with direct updates and a dry render. It checks for allocation,
+deallocation, partial settings and missed rack locks. It runs without a
+device. Pad, Merge and held Release FX still use the shared rack, as does
+engine preparation. Full audio ownership and hardware confirmation remain
+open in [#171](https://github.com/fantuz/recordbox/issues/171).
+
+## Measuring waveform copies on removal
+
+Schema v5 keeps restorable waveform bytes in `trash`. SQLite copies them
+directly during removal, so the app avoids fetching them into Rust. The
+copy still costs disk writes ([#127](https://github.com/fantuz/recordbox/issues/127)).
+An isolated Windows probe with Python and SQLite 3.45.1 measured the
+following results over three fresh databases per case.
+
+| Ten tracks in one transaction | Median time (range) | WAL bytes after commit |
+|---|---:|---:|
+| No waveform rows | 1.86 ms (1.65–2.00) | 8,272 |
+| 512 KiB waveform and 3 KiB preview per track | 103.6 ms (85.3–115.2) | 5,335,432 |
+
+To reproduce, use a disposable file with WAL, synchronous NORMAL, foreign
+keys enabled and automatic checkpoints disabled. Create only `tracks` with
+an integer primary key, `waves` with a cascading track key and two blobs,
+and the v5 `trash` table. Insert ten tracks and optionally one pair of
+`zeroblob(524288)` and `zeroblob(3072)` per track. Commit and truncate the
+fixture WAL. Time from BEGIN through COMMIT, running the `INSERT … SELECT`
+from `Db::trash_track_in_savepoint` with constant metadata and `{}` JSON
+followed by deletion of each track. Read the WAL size before closing.
+
+These figures isolate the SQL copy and cascading delete. Full library and
+frame timings need a separate test. Skipping the copy would lose data on
+restore. Sharing blob ownership needs a versioned migration with backups,
+rollback, reopen, purge and restore tests, plus safeguards for older clients.
 
 ## Audio and controller review checklist
 
@@ -262,3 +362,18 @@ first use, do it during preparation, not lazily in `process`.
   I/O or a large drop.
 - **Test DSP offline at more than one rate.** Render at 44.1, 48, 96 and 192 kHz and compare
   with reference output, and add a regression test for each fixed click, dropout or stall.
+
+### Recording source and output ceiling
+
+In Preferences → Recordings, **Record after master volume, mute and limiter**
+takes the limited software master before the device format conversion and
+final soft knee. Leave it off for REC OUT, which remains independent of
+master volume and mute. Recording level, recording overload protection,
+resampling and optional normalization apply to either source. The setting
+locks during standby and recording. Switching inputs clears old pre-roll
+and does not reroute headphones or an external mixer.
+
+The offline output test drives both software strips with two full-scale
+square waves, compares float and integer output, and checks the recording
+against the same master before device conversion. The ceiling applies to
+samples. It does not guarantee intersample peak control.

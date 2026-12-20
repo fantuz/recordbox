@@ -1,4 +1,5 @@
 //! Review the active Recordbox collection. Filesystem observations never remove audio.
+mod aliases;
 pub(crate) mod paths;
 pub(crate) mod store;
 pub(crate) mod ui;

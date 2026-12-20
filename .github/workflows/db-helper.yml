@@ -131,8 +131,61 @@ jobs:
           help_text=$("$script" help)
           grep -Fq 'install' <<< "$help_text"
           if "$script" install --keep-backups 0; then exit 1; fi
-          status_text=$("$script" status)
+          status_text=$("$script" status "$RUNNER_TEMP/missing/master.db")
           grep -Fq 'not installed' <<< "$status_text"
+      - name: Exercise the packaged LaunchAgent on a disposable macOS runner
+        if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          domain="gui/$(id -u)"
+          label=org.recordbox.rekordbox-db-helper
+          if ! launchctl print "$domain" >/dev/null; then
+            echo "::warning::No GUI login session. LaunchAgent lifecycle was NOT tested."
+            echo 'LaunchAgent qualification skipped (no GUI domain).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if launchctl print "$domain/$label" >/dev/null 2>&1; then
+            echo 'Refusing to replace an existing LaunchAgent.' >&2
+            exit 1
+          fi
+          script="$PWD/dist/rekordbox-db-helper/schedule-macos.sh"
+          sandbox=$(mktemp -d "$RUNNER_TEMP/launch-agent.XXXXXX")
+          export HOME="$sandbox/DJ & test"
+          missing="$HOME/no library & no defaults/master.db"
+          plist="$HOME/Library/LaunchAgents/$label.plist"
+          log="$HOME/Library/Logs/rekordbox-db-helper.log"
+          trap '"$script" uninstall' EXIT
+          "$script" install --keep-backups 2 --weekday 1 --hour 3 --library "$missing"
+          test "$(plutil -extract ProgramArguments.2 raw "$plist")" = "$missing"
+          test "$(plutil -extract StartCalendarInterval.Hour raw "$plist")" = 3
+          test "$(plutil -extract StartCalendarInterval.Weekday raw "$plist")" = 1
+          # Wait for RunAtLoad to finish before kickstart. Both invocations
+          # must reach the helper and reject the explicitly missing library.
+          for expected in 1 2; do
+            if [ "$expected" = 2 ]; then "$script" run; fi
+            for attempt in {1..45}; do
+              state=$(launchctl print "$domain/$label")
+              if grep -Eq '^[[:space:]]*last exit code = 1$' <<< "$state" &&
+                 ! grep -Eq '^[[:space:]]*pid = ' <<< "$state" &&
+                 [ -s "$log" ] && [ "$(grep -c '^error: .*No such file or directory' "$log")" -ge "$expected" ]; then
+                break
+              fi
+              sleep 1
+            done
+            status_text=$("$script" status "$missing" 2>&1)
+            echo "$status_text"
+            grep -Fq "$label loaded" <<< "$status_text"
+            grep -Eq '^[[:space:]]*last exit code = 1$' <<< "$status_text"
+            test "$(grep -c '^error: .*No such file or directory' "$log")" -eq "$expected"
+            test ! -e "$missing"
+          done
+          "$script" uninstall
+          trap - EXIT
+          if launchctl print "$domain/$label" >/dev/null 2>&1; then exit 1; fi
+          test ! -e "$plist"
+          test ! -e "$HOME/Library/Application Support/rekordbox-db-helper"
+          echo 'LaunchAgent installed, ran twice, reported the missing library and unloaded.' >> "$GITHUB_STEP_SUMMARY"
       - name: Install, run, show and remove the Windows scheduled check
         if: runner.os == 'Windows'
         shell: powershell

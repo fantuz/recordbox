@@ -98,6 +98,28 @@ class Archives(unittest.TestCase):
             self.assertEqual(archive.extractfile(f"{Path(result['bundle']).name}/extras/rekordbox-db-helper/rekordbox-db-helper").read(),
                              b"helper executable fixture")
 
+    def test_windows_arm_helper_requires_arm_dependencies_in_its_own_folder(self):
+        helper = self.add_db_helper_sources().rename(self.root / "helper-build/rekordbox-db-helper.exe")
+        runtime = self.root / "arm runtime"
+        runtime.mkdir()
+        dll = runtime / "libcrypto-3-arm64.dll"
+        dll.write_bytes(b"arm dependency")
+
+        def inspect(path, platform, dll_arch="arm64"):
+            if path.name == helper.name:
+                return package.BinaryInfo("arm64", {dll.name: None, "kernel32.dll": None})
+            return package.BinaryInfo(dll_arch if path.name == dll.name else "arm64")
+
+        args = dict(platform="windows", architecture="arm64", db_helper=helper, runtime_dirs=[runtime])
+        result = self.build(inspector=inspect, **args)
+        paths = {entry["path"] for entry in result["manifest"]["files"]}
+        self.assertIn(f"extras/rekordbox-db-helper/{dll.name}", paths)
+        self.assertIn(f"extras/rekordbox-db-helper/{helper.name}", paths)
+        self.assertNotIn(dll.name, paths)
+        self.output = self.root / "mixed architecture"
+        with self.assertRaisesRegex(package.PackageError, "Architecture mismatch"):
+            self.build(inspector=lambda path, platform: inspect(path, platform, "x86_64"), **args)
+
     def test_windows_db_helper_kit_carries_its_own_libraries_and_script(self):
         helper = self.add_db_helper_sources().rename(self.root / "helper-build/rekordbox-db-helper.exe")
         runtime = self.root / "runtime"; runtime.mkdir()
@@ -867,35 +889,47 @@ build_archive.main()
             if shot.name.startswith("midi-template-"):
                 self.assertEqual(view, "performance")
                 self.assertEqual(env["PREPDECK_SHOT_MIDI"], "template")
-                kwargs["stdout"].write(smoke_app.MIDI_RENDERER + b"\nMIDI gallery: Template menu open\n")
+                renderer = smoke_app.MIDI_RENDERER
+                if "repeat" in shot.name:
+                    renderer = renderer.replace(b"23.2.1", b"24.0.0")
+                kwargs["stdout"].write(renderer + b"\nMIDI gallery: Template menu open\n")
                 view = "midi-template"
             self.assertNotIn("WAYLAND_DISPLAY", env)
             self.assertNotIn("WAYLAND_SOCKET", env)
             calls.append((size, view, scale, profile))
-            shot.write_bytes(png(*(round(dimension * scale) for dimension in size), red=len(calls), marker=True))
+            value = 100 if view == "midi-template" else len(calls)
+            shot.write_bytes(png(*(round(dimension * scale) for dimension in size), red=value, marker=True))
             return subprocess.CompletedProcess(argv, 0)
 
         inherited = {"WINIT_X11_SCALE_FACTOR": "2", "WAYLAND_DISPLAY": "wayland-0", "WAYLAND_SOCKET": "8",
                      "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_EVENT_NAME": "pull_request",
                      "LIBGL_ALWAYS_SOFTWARE": "1"}
         with patch.object(smoke_app.subprocess, "run", side_effect=render), \
-             patch.object(smoke_app, "compare_midi_template") as compare:
+             patch("builtins.print") as warning, \
+             patch.object(smoke_app, "compare_midi_template", return_value="rgba-hash") as compare:
             shots = smoke_app.capture_ui_review(self.binary, self.output, self.root, inherited, 45)
+        self.assertEqual(warning.call_count, 3)
         self.assertEqual([(c.args[0].stem, c.args[3]) for c in compare.call_args_list],
-                         [("midi-template-1280x800", "1"), ("midi-template-1920x1080", "1"),
-                          ("midi-template-1280x800-150pct", "1.5")])
+                         [(f"{view}-{size}", scale)
+                          for size, scale in (("1280x800", "1"), ("1920x1080", "1"), ("1280x800-150pct", "1.5"))
+                          for view in ("midi-template", "midi-template-repeat")])
         self.assertEqual([(size, view, scale) for size, view, scale, _ in calls],
                          [(size, view, scale) for size, scale in (((1280, 800), 1), ((1920, 1080), 1), ((1280, 800), 1.5))
-                          for view in ("", "performance", "prefs", "about", "midi-template")])
-        self.assertEqual(len({profile for _, _, _, profile in calls}), 15)
+                          for view in ("", "performance", "prefs", "about", "midi-template", "midi-template")])
+        self.assertEqual(len({profile for _, _, _, profile in calls}), 18)
         self.assertEqual(shots["preferences-1280x800"]["width"], 1280)
         self.assertEqual(shots["performance-1920x1080"]["height"], 1080)
         self.assertEqual(shots["midi-template-1280x800-150pct"]["reference"], "passed")
+        self.assertTrue(shots["midi-template-1280x800-150pct"]["reviewed_renderer"])
+        repeat = shots["midi-template-repeat-1280x800-150pct"]
+        self.assertFalse(repeat["reviewed_renderer"])
+        self.assertEqual(repeat["reference"], "passed")
+        self.assertEqual(repeat["crop_rgba_sha256"], "rgba-hash")
         hidpi = shots["performance-1280x800-150pct"]
         self.assertEqual((hidpi["width"], hidpi["height"]), (1920, 1200))
         self.assertEqual(hidpi["logical_size"], [1280, 800])
         self.assertEqual(hidpi["x11_scale_factor"], 1.5)
-        self.assertEqual(len(list(self.output.glob("*.log"))), 15)
+        self.assertEqual(len(list(self.output.glob("*.log"))), 18)
         with self.assertRaisesRegex(package.PackageError, "overwrite"):
             smoke_app.capture_ui_review(self.binary, self.output, self.root, {}, 45)
 
@@ -932,6 +966,29 @@ build_archive.main()
         for kind in ("expected", "actual", "diff"):
             self.assertEqual(smoke_app.png_dimensions(shot.with_suffix(f".{kind}.png")), size)
         self.assertEqual(shot.with_suffix(".expected.png").read_bytes(), reference.read_bytes())
+
+    def test_ui_review_keeps_every_diff_even_if_the_renderer_changed(self):
+        self.output.mkdir()
+
+        def render(argv, *, env, stdout, **kwargs):
+            profile = Path(env["PREPDECK_DATA"])
+            profile.mkdir()
+            (profile / "library.db").touch()
+            stdout.write(b"renderer: OpenGL software update\nMIDI gallery: Template menu open\n")
+            Path(argv[-1]).write_bytes(png(1280, 800, red=42, marker=True))
+            return subprocess.CompletedProcess(argv, 0)
+
+        views = (("midi-template", "performance"), ("midi-template-repeat", "performance"))
+        with patch.object(smoke_app, "UI_REVIEW_VIEWS", views), \
+             patch("builtins.print"), \
+             patch.object(smoke_app, "UI_REVIEW_GEOMETRIES", smoke_app.UI_REVIEW_GEOMETRIES[:1]), \
+             patch.object(smoke_app.subprocess, "run", side_effect=render), \
+             self.assertRaisesRegex(package.PackageError, "MIDI Template review differs") as failure:
+            smoke_app.capture_ui_review(self.binary, self.output, self.root, {"GITHUB_EVENT_NAME": "pull_request"}, 45)
+        for view, _ in views:
+            self.assertIn(f"{view}-1280x800.png", str(failure.exception))
+            for kind in ("expected", "actual", "diff"):
+                self.assertTrue((self.output / f"{view}-1280x800.{kind}.png").is_file())
 
     def test_review_region_undoes_each_png_filter_before_cropping(self):
         # Two grayscale pixels per row. Sub, Up, Average and Paeth need

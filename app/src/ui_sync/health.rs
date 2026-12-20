@@ -9,7 +9,7 @@ use super::*;
 use crate::rbimport::audit::locations::{self, Class, Filter, Progress, Remap, Row, Stage};
 use crate::rbimport::audit::{
     self,
-    health::{text as t, Database, Report, SyncFacts},
+    health::{text as t, Database, Report, SyncFacts, Uploads},
 };
 use std::sync::Arc;
 
@@ -39,6 +39,8 @@ enum Format {
 pub(super) struct View {
     report: Arc<Report>,
     search: Vec<String>,
+    song_order: Vec<usize>,
+    group_songs: bool,
     filter: Filter,
     shown: Vec<usize>,
     export: Option<Receiver<Result<PathBuf, String>>>,
@@ -48,7 +50,20 @@ pub(super) struct View {
 impl View {
     pub(super) fn new(report: Report) -> Self {
         let search = report.locations.rows.iter().map(Row::search_text).collect();
+        // Advisory ordering only. Never use song metadata to identify a
+        // write-back row. Build the sort keys on the health worker.
+        use unicode_normalization::UnicodeNormalization;
+        let rows = &report.locations.rows;
+        let mut song_order: Vec<_> = (0..rows.len()).collect();
+        song_order.sort_by_cached_key(|&i| {
+            let row = &rows[i];
+            let e = &row.entry;
+            let fold = |s: &str| s.trim().nfc().collect::<String>().to_lowercase();
+            (fold(&e.artist), fold(&e.title), e.size, row.class != Class::Present || row.online_only)
+        });
         let mut view = Self {
+            song_order,
+            group_songs: false,
             report: Arc::new(report),
             search,
             filter: Filter::default(),
@@ -64,6 +79,7 @@ impl View {
         let rows = &self.report.locations.rows;
         let matches = self.filter.matcher();
         self.shown = (0..rows.len())
+            .map(|i| if self.group_songs { self.song_order[i] } else { i })
             .filter(|&i| matches(&rows[i], &self.search[i]))
             .collect();
     }
@@ -172,7 +188,9 @@ impl View {
             t::SHARED_PATHS,
         ));
         ui.add(egui::Label::new(RichText::new(t::LOCATIONS_NOTE).weak()).wrap());
-        let mut changed = false;
+        let mut changed = ui.checkbox(&mut self.group_songs, "Group by artist, title and size · local files first")
+            .on_hover_text("Similar metadata suggests possible copies. It does not establish that two recordings are identical.")
+            .changed();
         ui.horizontal_wrapped(|ui| {
             let all = format!("{} ({})", t::ALL, grouped(audit.rows.len()));
             if ui
@@ -295,7 +313,7 @@ fn line(row: &Row) -> String {
     let mut line = format!(
         "#{} · {} · {} – {} · {}",
         e.id,
-        row.class.label(),
+        if row.class == Class::Present && !row.online_only { "Present here · available local file" } else { row.class.label() },
         e.artist,
         e.title,
         e.path
@@ -449,16 +467,19 @@ fn database(ui: &mut Ui, db: &Database) {
 fn sync(ui: &mut Ui, s: &SyncFacts) {
     let count = |v: Option<i64>| v.map_or_else(|| t::NOT_RECORDED.to_owned(), |n| n.to_string());
     let e = &s.evidence;
-    if s.recorded() {
+    if e.last_sync.is_some() || e.received.is_some() {
         ui.label(format!(
             "{} · {} {}",
             t::SYNC_RECORDED,
             t::LAST_SYNC,
             e.last_sync.as_deref().unwrap_or(t::NOT_RECORDED)
         ));
-    } else {
-        ui.label(t::SYNC_NONE);
     }
+    match s.uploads {
+        Uploads::NotRecorded => ui.label(t::SYNC_NONE),
+        Uploads::Unknown => ui.add(egui::Label::new(t::SYNC_UNKNOWN).wrap()),
+        Uploads::Pending(n) => ui.label(format!("{} · {n}", t::SYNC_ROWS)),
+    };
     ui.label(format!(
         "{} {} · {} {}",
         t::RECEIVED,
@@ -517,6 +538,11 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn reviewed_remaps(&self) -> Option<&[Remap]> {
+        (!self.stale && !self.remaps.is_empty() && matches!(&self.state, State::Done(view) if view.export.is_none()))
+            .then_some(self.remaps.as_slice())
+    }
+
     pub(super) fn running(&self) -> bool {
         matches!(self.state, State::Working { .. })
     }
@@ -840,6 +866,7 @@ mod tests {
             cloud: None,
             found: None,
             found_entry: None,
+            ambiguous: false,
             twin: None,
             shared_path: false,
             sampler_slot: false,
@@ -896,6 +923,27 @@ mod tests {
                 _ => "not failed",
             }
         );
+    }
+
+    #[test]
+    fn grouping_ranks_a_present_local_copy_first_without_choosing_it_for_write_back() {
+        let mut report = Report::default();
+        for (id, class) in [("1", Class::CloudOnly), ("2",Class::Missing), ("3",Class::Present)] {
+            let mut record = row(id, class);
+            record.entry.title = "Track".into();
+            record.entry.size = 123;
+            report.locations.rows.push(record);
+        }
+        let mut view = View::new(report);
+        view.group_songs = true;
+        view.refilter();
+        assert_eq!(view.shown, [2, 0, 1]);
+        let mut panel = Panel { state: State::Done(Box::new(view)), ..Default::default() };
+        assert!(panel.reviewed_remaps().is_none());
+        panel.remaps.push(Remap::parse("/old", PathBuf::from("new")).unwrap());
+        assert!(panel.reviewed_remaps().is_some());
+        panel.changed();
+        assert!(panel.reviewed_remaps().is_none());
     }
 
     #[test]

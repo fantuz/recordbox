@@ -198,6 +198,158 @@ fn retime(cues: &mut [Cue], slot: i32, start: f64) {
 }
 
 #[test]
+fn cue_xml_preserves_current_native_fields_and_rechecks_before_save() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    let f = &fx.f;
+    fx.edit_cues(|cues, _| {
+        retime(cues, 1, 6.625);
+        cues[0].comment = "Test & <review>".into();
+    })?;
+    let (plan, _) = fx.cue_row()?;
+    // Changes in rekordbox after preview. Its current BPM can differ from
+    // the stored grid. Preserve both independently of the local metadata.
+    native(&fx.master)?.execute_batch(
+        "ALTER TABLE djmdContent ADD COLUMN OrgFolderPath TEXT;
+         UPDATE djmdContent SET BPM=12345, KeyID='2', Rating=4, DJPlayCount=42,
+            OrgFolderPath=FolderPath, CueUpdated=7 WHERE ID='10';
+         INSERT INTO djmdContent(ID,FolderPath,rb_local_deleted)
+            SELECT '99', FolderPath, 1 FROM djmdContent WHERE ID='10';",
+    )?;
+    let before = fx.native_state()?;
+    let review = || cue_xml::review(&f.local, &f.source, plan.clone());
+    let approved = review()?;
+    assert!(approved.output.skipped.is_empty(), "{:?}", approved.output.skipped);
+    assert_eq!(approved.output.included.len(), 1);
+    let path = f.local.with_file_name("cues.xml");
+    cue_xml::save(&f.local, &f.source, approved, &path)?;
+    let xml = std::fs::read_to_string(&path)?;
+    for expected in [
+        "Entries=\"1\"", "TrackID=\"10\"", "AverageBpm=\"123.45\"",
+        "Tonality=\"Gm\"", "PlayCount=\"42\"", "Rating=\"204\"",
+        "Inizio=\"0.250\" Bpm=\"120.00\"", "Start=\"6.625\"", "Test &amp; &lt;review&gt;",
+    ] {
+        assert!(xml.contains(expected), "Missing {expected} in {xml}");
+    }
+    assert_eq!(xml.matches("<TEMPO ").count(), 64);
+    assert_eq!(xml.matches("<POSITION_MARK ").count(), 2);
+    assert!(cue_xml::save(&f.local, &f.source, review()?, &path).is_err());
+    assert_eq!(std::fs::read_to_string(&path)?, xml);
+    assert_eq!(fx.native_state()?, before);
+    let stale = review()?;
+    native(&fx.master)?.execute("UPDATE djmdContent SET DJPlayCount=43 WHERE ID='10'", [])?;
+    let late = path.with_file_name("late.xml");
+    assert!(cue_xml::save(&f.local, &f.source, stale, &late).is_err());
+    assert!(!late.exists());
+    Ok(())
+}
+
+#[test]
+fn cue_xml_rejects_unknown_cue_and_mirror_flags_at_review_and_save() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    let f = &fx.f;
+    fx.edit_cues(|cues, _| retime(cues, 1, 6.5))?;
+    let (plan, _) = fx.cue_row()?;
+    let review = || cue_xml::review(&f.local, &f.source, plan.clone());
+    let path = f.local.with_file_name("unsafe.xml");
+    for table in ["djmdCue", "contentCue"] {
+        // A tombstone is unambiguous, and an unknown flag on a different
+        // track must not block the chosen track.
+        native(&fx.master)?.execute_batch(&format!(
+            "INSERT INTO {table}(ID,ContentID,rb_local_deleted) VALUES
+                ('extra','10',1),('unrelated','11',NULL);"
+        ))?;
+        let approved = review()?;
+        assert_eq!(approved.output.included.len(), 1);
+        for flag in ["NULL", "2", "'unknown'"] {
+            native(&fx.master)?.execute(
+                &format!("UPDATE {table} SET rb_local_deleted={flag} WHERE ID='extra'"),
+                [],
+            )?;
+            let output = review()?.output;
+            assert!(output.included.is_empty());
+            assert!(output.skipped[0].contains("unknown deletion flag"));
+        }
+        native(&fx.master)?.execute(
+            &format!("UPDATE {table} SET rb_local_deleted=NULL WHERE ID='extra'"),
+            [],
+        )?;
+        assert!(cue_xml::save(&f.local, &f.source, approved, &path).is_err());
+        assert!(!path.exists());
+        native(&fx.master)?.execute(
+            &format!("DELETE FROM {table} WHERE ID IN ('extra','unrelated')"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn cue_xml_never_exports_an_unreadable_key_as_unset() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    let f = &fx.f;
+    fx.edit_cues(|cues, _| retime(cues, 1, 6.5))?;
+    let (plan, _) = fx.cue_row()?;
+    let review = || cue_xml::review(&f.local, &f.source, plan.clone());
+    native(&fx.master)?.execute("UPDATE djmdContent SET KeyID=NULL WHERE ID='10'", [])?;
+    let approved = review()?;
+    assert_eq!(approved.output.included.len(), 1);
+    native(&fx.master)?.execute("UPDATE djmdContent SET KeyID=X'80' WHERE ID='10'", [])?;
+    let output = review()?.output;
+    assert!(output.included.is_empty());
+    assert!(output.skipped[0].contains("Unsupported native KeyID"));
+    let path = f.local.with_file_name("bad-key.xml");
+    assert!(cue_xml::save(&f.local, &f.source, approved, &path).is_err());
+    assert!(!path.exists());
+    native(&fx.master)?.execute_batch(
+        "UPDATE djmdContent SET KeyID='1' WHERE ID='10';
+         UPDATE djmdKey SET ScaleName=' ' WHERE ID='1';",
+    )?;
+    let output = review()?.output;
+    assert!(output.included.is_empty());
+    assert!(output.skipped[0].contains("Native key label is empty"));
+    Ok(())
+}
+
+#[test]
+fn cue_xml_names_the_oldest_cloud_or_local_match_and_never_exports_twins() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    fx.edit_cues(|cues, _| retime(cues, 1, 5.0))?;
+    let (plan, _) = fx.cue_row()?;
+    native(&fx.master)?.execute_batch(
+        "ALTER TABLE djmdContent ADD COLUMN OrgFolderPath TEXT;
+         ALTER TABLE djmdContent ADD COLUMN created_at TEXT;
+         UPDATE djmdContent SET created_at='2026-12-13 10:00:00.000 +00:00' WHERE ID='10';
+         INSERT INTO djmdContent(ID,FolderPath,OrgFolderPath,ServiceID)
+            SELECT '30','/contents_42/a.wav',FolderPath,2 FROM djmdContent WHERE ID='10';",
+    )?;
+    for (stamp, prediction) in [
+        ("2026-12-13T10:15:00+01:00", "cloud/service ID 30"),
+        ("2026-12-13T10:15:00+00:00", "local ID 10"),
+        ("2026-12-13T11:00:00+01:00", "oldest entry is uncertain"),
+        ("", "oldest entry is uncertain"),
+    ] {
+        native(&fx.master)?.execute("UPDATE djmdContent SET created_at=? WHERE ID='30'", [stamp])?;
+        let report = cue_xml::review(&fx.f.local, &fx.f.source, plan.clone())?.output;
+        assert!(report.included.is_empty());
+        assert_eq!(report.skipped.len(), 1);
+        assert!(report.skipped[0].contains(prediction), "{:?}", report.skipped);
+    }
+    Ok(())
+}
+
+#[test]
+fn cue_xml_holds_unrepresentable_sets_instead_of_silently_dropping_marks() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    for (slot, start) in [(8, 7.0), (2, 12.001)] {
+        fx.edit_cues(|cues, id| *cues = vec![new_cue(id, slot, start, None, 4, "")])?;
+        let report = cue_xml::review(&fx.f.local, &fx.f.source, fx.cue_row()?.0)?.output;
+        assert!(report.included.is_empty());
+        assert!(report.skipped[0].contains(if slot == 8 { "cue slot" } else { "length" }));
+    }
+    Ok(())
+}
+
+#[test]
 fn new_and_moved_cues_get_seek_fields_from_the_time_and_leave_other_rows_alone() -> Result<()> {
     let x = Fixture::new(true, true, true)?;
     let native_before = native(&x.master)?;

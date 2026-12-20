@@ -373,10 +373,11 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
     helpers = list(db_helper_kit.release_assets(version))
     if helpers:
         helper_labels = {("macos", "arm64"): "macOS Apple Silicon", ("macos", "x86_64"): "macOS Intel",
-                         ("windows", "x86_64"): "Windows x64", ("linux", "x86_64"): "Linux x64 (for library copies)"}
+                         ("windows", "x86_64"): "Windows x64", ("windows", "arm64"): "Windows Arm64",
+                         ("linux", "x86_64"): "Linux x64 (for library copies)"}
         rows.extend(["", "**rekordbox-db-helper.** A standalone tool for AlphaTheta rekordbox's own `master.db`: it checks the library,",
                      "reports missing files and can apply the measured `targeted` statistics, by hand or on a schedule.",
-                     "The same folder is inside the standard macOS, Windows x64 and Linux x64 archives under `extras/rekordbox-db-helper`.",
+                     "Each helper below also ships in the matching standard Recordbox archive under `extras/rekordbox-db-helper`.",
                      f"[Helper guide]({base}/blob/{quote(tag, safe='')}/docs/REKORDBOX-DB-HELPER.md)", "",
                      "| Platform | rekordbox-db-helper |", "| --- | --- |"])
         rows.extend(f"| {helper_labels[platform, architecture]} | {link(name)} |" for platform, architecture, name in helpers)
@@ -448,9 +449,10 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
             unpacked = Path(temporary) / name
             manifest = verify_package(archive, unpacked, source, version, commit, platform, arch, variant,
                                       require_macos_ad_hoc_signature=require_macos_ad_hoc_signature)
+            if not variant:
+                standard_manifests[platform, arch] = manifest
             # Windows on Arm has no screenshot smoke: its own job checks that the extracted ZIP starts.
             if not variant and (platform, arch) in TARGETS:
-                standard_manifests[platform, arch] = manifest
                 executable = unpacked / "Recordbox.app" / build_archive.MACOS_ENTRYPOINT if platform == "macos" else None
                 cdhash = verify_smoke(smoke / f"smoke-{platform}-{arch}-{commit}", archive, manifest, commit, platform,
                                       macos_executable=executable)

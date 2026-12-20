@@ -134,6 +134,8 @@ pub struct Facts {
     /// This download includes Windows ML, whose NVIDIA provider (TensorRT for RTX) serves
     /// Ampere and newer GPUs on Windows 11 24H2 and later.
     pub windows_ml: bool,
+    /// Only the result of the path check belongs in diagnostics, never the personal path.
+    pub translocated: bool,
 }
 
 /// Windows 11 24H2, the first build with the Windows ML execution-provider catalog.
@@ -145,6 +147,7 @@ pub const TENSORRT_RTX_SM_MIN: (i32, i32) = (8, 0);
 pub enum Action {
     /// This download is the right one.
     Keep,
+    CheckMacLocation,
     /// Another download fits better.
     Switch(Package),
     /// This CUDA download needs the CUDA Toolkit 12.9 runtime, or the other download.
@@ -174,6 +177,7 @@ impl Advice {
     pub fn key(&self) -> String {
         let action = match &self.action {
             Action::Keep => "keep".to_owned(),
+            Action::CheckMacLocation => "mac-translocation".to_owned(),
             Action::Switch(to) => format!("switch:{}", to.key()),
             Action::InstallCudaRuntime => "cuda-runtime".to_owned(),
             Action::UpdateNvidiaDriver => "nvidia-driver".to_owned(),
@@ -195,6 +199,7 @@ impl Advice {
         let mut out = format!("Download: Recordbox {VERSION} for {}\n", self.current.label());
         match &self.action {
             Action::Keep => out.push_str("Recommendation: keep this download.\n"),
+            Action::CheckMacLocation => out.push_str("Recommendation: check the running app's location.\n"),
             Action::Switch(to) => out.push_str(&format!("Recommendation: use the {} download ({}).\n", to.label(), to.asset().unwrap_or_default())),
             Action::InstallCudaRuntime => out.push_str("Recommendation: install the CUDA Toolkit 12.9 runtime libraries.\n"),
             Action::UpdateNvidiaDriver => out.push_str("Recommendation: update the NVIDIA driver to one with CUDA 12.9 support (R575 or newer).\n"),
@@ -227,6 +232,20 @@ const SPEED_EXAMPLE: &str = "For comparison, an RTX A2000 Laptop GPU separated a
 
 /// Decide from the facts. Pure, so every case can be tested on any platform.
 pub fn advise(current: Package, facts: &Facts) -> Advice {
+    if matches!(current, Package::MacosArm64 | Package::MacosX64) && facts.translocated {
+        return Advice {
+            current,
+            action: Action::CheckMacLocation,
+            alternative: None,
+            headline: "macOS started Recordbox from a temporary location.".into(),
+            reasons: vec![
+                "The app's path can change between launches. Your library stays in its usual data folder.".into(),
+                "After playback, quit Recordbox and open your verified copy from Applications. If this message returns, include the package report in a support request.".into(),
+            ],
+            findings: vec!["App Translocation detected for the running executable.".into()],
+            urgent: false,
+        };
+    }
     let mut findings = Vec::new();
     if facts.emulated_on_arm64 { findings.push("The processor is Arm64; this x64 executable runs under emulation.".to_owned()); }
     for adapter in &facts.adapters { findings.push(format!("Graphics: {}", adapter.name)); }
@@ -407,6 +426,16 @@ pub fn assess(probe_nvidia: bool) -> Advice {
     advise(Package::current(), &facts(probe_nvidia))
 }
 
+fn is_translocated(exe: &std::path::Path) -> bool {
+    // Match the mount structure, even if the user has renamed the app bundle.
+    exe.ancestors().any(|dir| {
+        dir.file_name().is_some_and(|n| n == "d")
+            && dir.parent().and_then(std::path::Path::parent)
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|n| n == "AppTranslocation")
+    })
+}
+
 fn facts(probe_nvidia: bool) -> Facts {
     let adapters = adapters();
     let current = Package::current();
@@ -417,7 +446,9 @@ fn facts(probe_nvidia: bool) -> Facts {
     let nvidia = if (probe_nvidia || cuda_download) && worth { nvidia() } else { None };
     let check_runtime = nvidia.is_some() && cfg!(windows);
     let cuda_runtime_missing = if check_runtime { missing_runtime() } else { Vec::new() };
-    Facts { emulated_on_arm64: emulated_on_arm64(), adapters, nvidia, cuda_runtime_missing, cuda_runtime_checked: check_runtime,
+    let translocated = cfg!(target_os = "macos")
+        && std::env::current_exe().is_ok_and(|exe| is_translocated(&exe));
+    Facts { emulated_on_arm64: emulated_on_arm64(), adapters, nvidia, cuda_runtime_missing, cuda_runtime_checked: check_runtime, translocated,
         windows_build: windows_build(), windows_ml: cfg!(all(windows, feature = "winml")) }
 }
 
@@ -668,6 +699,25 @@ mod tests {
     fn gpu(name: &str, sm: (i32, i32)) -> CudaDevice { CudaDevice { name: name.into(), sm, mib: 4096 } }
     fn nvidia(driver: i32, devices: Vec<CudaDevice>) -> Option<Nvidia> { Some(Nvidia { driver_cuda: driver, devices, error: None }) }
     fn adapter(vendor: Vendor, name: &str) -> Adapter { Adapter { vendor, name: name.into() } }
+
+    #[test]
+    fn mac_translocation_advises_on_the_live_path_without_disclosing_it() {
+        let path = std::path::Path::new("/private/var/folders/private-id/T/AppTranslocation/abc/d/Recordbox.app/Contents/MacOS/recordbox");
+        let facts = Facts { translocated: is_translocated(path), ..Default::default() };
+        for mac in [Package::MacosArm64, Package::MacosX64] {
+            let warning = advise(mac, &facts);
+            assert!(warning.needs_attention());
+            assert_eq!(warning.target(), None);
+            assert!(warning.report().contains("App Translocation detected"));
+            assert!(!warning.report().contains("private-id"));
+            let normal = advise(mac, &Facts::default());
+            assert!(!normal.needs_attention());
+            assert_ne!(normal.key(), warning.key());
+        }
+        assert!(!is_translocated(std::path::Path::new("/Applications/Recordbox.app/Contents/MacOS/recordbox")));
+        assert!(!is_translocated(std::path::Path::new("/Users/DJ/AppTranslocation/Recordbox.app/Contents/MacOS/recordbox")));
+        assert!(!advise(Package::LinuxX64, &facts).needs_attention());
+    }
 
     #[test]
     fn standard_windows_download_points_capable_nvidia_gpus_to_cuda() {

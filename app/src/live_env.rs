@@ -19,6 +19,11 @@ use parking_lot::Mutex;
 #[cfg(target_os = "linux")]
 pub(crate) mod audio_rt;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod helper;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+mod requests;
+
 /// Raises the calling thread above normal priority, below the audio thread's. Call it at
 /// the start of a controller input or output worker.
 pub(crate) fn raise_control_priority() {
@@ -83,28 +88,21 @@ fn execution_state_status(on: bool, accepted: bool) -> AwakeStatus {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-type Probe = Option<(std::process::Child, Option<std::time::Instant>)>;
-
 #[derive(Default)]
 struct Hold {
     on: bool,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    helper: Probe,
     #[cfg(target_os = "macos")]
     activity: Option<app_nap::Activity>,
 }
 
 static HOLD: Mutex<Hold> = Mutex::new(Hold {
     on: false,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    helper: None,
     #[cfg(target_os = "macos")]
     activity: None,
 });
 
-/// Called on the interface thread, not the audio callback. One request per transition,
-/// plus a single nonblocking startup check for the existing Unix helper.
+/// Called on the interface thread. The Windows state belongs to this thread.
+/// Separate workers own Unix helper processes and desktop bus operations.
 pub(crate) fn keep_awake(on: bool) {
     if cfg!(test) {
         return;
@@ -112,20 +110,14 @@ pub(crate) fn keep_awake(on: bool) {
     let status = {
         let mut hold = HOLD.lock();
         if hold.on == on {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            {
-                if on { poll_helper(&mut hold.helper, std::time::Instant::now()) } else { None }
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            None
-        } else {
-            hold.on = on;
-            #[cfg(target_os = "macos")]
-            app_nap::transition(&mut hold.activity, on);
-            #[cfg(target_os = "linux")]
-            screensaver::request(on);
-            apply(&mut hold, on)
+            return;
         }
+        hold.on = on;
+        #[cfg(target_os = "macos")]
+        app_nap::transition(&mut hold.activity, on);
+        #[cfg(target_os = "linux")]
+        screensaver::request(on);
+        apply(&mut hold, on)
     };
     if let Some(status) = status {
         crate::applog::try_info(status.message().into());
@@ -143,13 +135,9 @@ trait Inhibitor {
 
 /// Applies each requested state that differs from the held one; reports every transition.
 #[cfg(any(target_os = "linux", test))]
-fn serve_inhibit<I: Inhibitor>(inhibitor: &mut I, requests: &crossbeam_channel::Receiver<bool>, mut report: impl FnMut(String)) {
+fn serve_inhibit<I: Inhibitor>(inhibitor: &mut I, requests: &requests::Receiver, mut report: impl FnMut(String)) {
     let mut held: Option<I::Held> = None;
-    while let Ok(mut on) = requests.recv() {
-        // Coalesce a burst of mode changes into the last one.
-        while let Ok(next) = requests.try_recv() {
-            on = next;
-        }
+    while let Ok(Some(on)) = requests.wait(None) {
         match (on, held.take()) {
             (true, Some(kept)) => held = Some(kept),
             (true, None) => match inhibitor.inhibit() {
@@ -200,17 +188,17 @@ mod screensaver {
     }
 
     pub(super) fn request(on: bool) {
-        static WORKER: OnceLock<Option<crossbeam_channel::Sender<bool>>> = OnceLock::new();
+        static WORKER: OnceLock<Option<super::requests::Sender>> = OnceLock::new();
         let worker = WORKER.get_or_init(|| {
-            let (tx, rx) = crossbeam_channel::unbounded();
+            let (tx, rx) = super::requests::channel();
             std::thread::Builder::new()
                 .name("screensaver-inhibit".into())
                 .spawn(move || super::serve_inhibit(&mut SessionBus, &rx, crate::applog::try_info))
                 .ok()
                 .map(|_| tx)
         });
-        if let Some(tx) = worker {
-            let _ = tx.send(on);
+        if !worker.as_ref().is_some_and(|tx| tx.send(on).is_ok()) {
+            crate::applog::try_info("Desktop screen-saver worker unavailable".into());
         }
     }
 }
@@ -289,69 +277,13 @@ fn apply(_: &mut Hold, on: bool) -> Option<AwakeStatus> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn poll_helper(helper: &mut Probe, now: std::time::Instant) -> Option<AwakeStatus> {
-    let (child, due) = helper.as_mut()?;
-    if now < (*due)? {
-        return None;
-    }
-    *due = None;
-    Some(match child.try_wait() {
-        Ok(None) => AwakeStatus::BestEffort,
-        Ok(Some(_)) => {
-            *helper = None;
-            AwakeStatus::Unavailable
-        }
-        // Keep the child handle for cleanup even if its current status is unknown.
-        Err(_) => AwakeStatus::Unavailable,
-    })
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn release_helper(helper: &mut Probe) -> Option<AwakeStatus> {
-    let (child, _) = helper.as_mut()?;
-    if !matches!(child.try_wait(), Ok(Some(_))) {
-        // Preserve the existing kill/reap path on a mode change, but don't wait on a
-        // child we could not signal. Keep its handle to avoid duplicate helpers.
-        if child.kill().is_err() || child.wait().is_err() {
-            return Some(AwakeStatus::ReleaseUnconfirmed);
-        }
-    }
-    *helper = None;
-    Some(AwakeStatus::Released)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn apply(hold: &mut Hold, on: bool) -> Option<AwakeStatus> {
-    if !on {
-        return release_helper(&mut hold.helper);
-    }
-    if let Some((_, due)) = hold.helper.as_mut() {
-        // An earlier release may have failed; never start a duplicate while it is tracked.
-        let now = std::time::Instant::now();
-        *due = Some(now);
-        let status = poll_helper(&mut hold.helper, now);
-        if hold.helper.is_some() {
-            return status;
-        }
-    }
-    let pid = std::process::id().to_string();
-    // Each helper exits by itself when recordbox exits, even after a crash.
-    #[cfg(target_os = "macos")]
-    let command = std::process::Command::new("/usr/bin/caffeinate").args(["-d", "-i", "-w", &pid]).spawn();
-    #[cfg(target_os = "linux")]
-    let command = std::process::Command::new("systemd-inhibit")
-        .args(["--what=idle:sleep", "--who=Recordbox", "--why=Performance mode", "--mode=block", "tail", &format!("--pid={pid}"), "-f", "/dev/null"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    match command {
-        Ok(child) => {
-            // Give the helper time to report an early exit without delaying the caller.
-            hold.helper = Some((child, Some(std::time::Instant::now() + std::time::Duration::from_millis(250))));
-            None
-        }
-        Err(_) => Some(AwakeStatus::Unavailable),
+fn apply(_: &mut Hold, on: bool) -> Option<AwakeStatus> {
+    if helper::request(on) {
+        None
+    } else if on {
+        Some(AwakeStatus::Unavailable)
+    } else {
+        Some(AwakeStatus::ReleaseUnconfirmed)
     }
 }
 
@@ -394,7 +326,7 @@ mod tests {
             }
         }
         // A burst on → off → on is one inhibit, and leaving while held releases it.
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (tx, rx) = super::requests::channel();
         for on in [true, false, true] {
             tx.send(on).unwrap();
         }
@@ -406,7 +338,7 @@ mod tests {
         assert_eq!(reports, ["Performance mode: desktop screen saver inhibited"]);
 
         // On, then off as a separate request: one inhibit and one reported release.
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (tx, rx) = super::requests::channel();
         let (report_tx, reports) = crossbeam_channel::unbounded();
         let worker = std::thread::spawn(move || {
             let mut fake = Fake::default();
@@ -422,7 +354,7 @@ mod tests {
         drop(tx);
         assert_eq!(worker.join().unwrap(), ["inhibit", "release"]);
 
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (tx, rx) = super::requests::channel();
         let mut refusing = Fake { refuse: true, ..Default::default() };
         let mut reports = Vec::new();
         tx.send(true).unwrap();
@@ -446,37 +378,4 @@ mod tests {
         assert_eq!(status(false, false), ReleaseUnconfirmed);
         assert!(!Accepted.message().contains("keeping the display"));
     }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn exited_helper_is_unavailable_after_the_single_scheduled_check() {
-        use super::{poll_helper, AwakeStatus};
-        use std::{process::Command, time::{Duration, Instant}};
-        let mut child = Command::new("/bin/sh").args(["-c", "exit 1"]).spawn().unwrap();
-        child.wait().unwrap();
-        let now = Instant::now();
-        let due = now + Duration::from_millis(250);
-        let mut helper = Some((child, Some(due)));
-        assert_eq!(poll_helper(&mut helper, now), None);
-        assert_eq!(poll_helper(&mut helper, due), Some(AwakeStatus::Unavailable));
-        assert!(helper.is_none());
-        assert_eq!(poll_helper(&mut helper, due), None);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn running_helper_only_reports_best_effort_once_and_is_reaped_on_release() {
-        use super::{poll_helper, release_helper, AwakeStatus};
-        let child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        let now = std::time::Instant::now();
-        let mut helper = Some((child, Some(now)));
-        let startup = poll_helper(&mut helper, now);
-        let repeated = poll_helper(&mut helper, now);
-        let release = release_helper(&mut helper);
-        assert_eq!(startup, Some(AwakeStatus::BestEffort));
-        assert_eq!(repeated, None);
-        assert_eq!(release, Some(AwakeStatus::Released));
-        assert!(helper.is_none());
-    }
-
 }

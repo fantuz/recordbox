@@ -7,6 +7,54 @@ use std::time::{Duration, Instant};
 pub(super) const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 const RETRY_WINDOW: Duration = Duration::from_millis(750);
 
+// A review can spend seconds backing up or committing. Its completion
+// already wakes the UI. Pause retry clocks only for workers we own and can
+// observe, never for an arbitrary SQLite writer or a suspended repaint.
+impl super::App {
+    pub(crate) fn refresh_library_writer(&mut self) {
+        let active = crate::collection_cleanup::ui::applying(self)
+            || self.dialogs.library_sync_review.as_ref().is_some_and(crate::ui_sync::Review::writing);
+        if active != self.library_write_pause.is_some() {
+            if let Err(error) = self.set_library_writer(active, Instant::now()) {
+                self.toast_err(format!("Could not adjust the library lock timeout. {error}"));
+            }
+        }
+    }
+
+    pub(super) fn set_library_writer(&mut self, active: bool, now: Instant) -> rusqlite::Result<()> {
+        match (active, self.library_write_pause) {
+            (true, None) => {
+                let ms: u32 = self.db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+                self.db.conn.busy_timeout(Duration::ZERO)?;
+                if let Some(pending) = self.pending_analysis_save.as_mut() {
+                    pending.wait_for_cues(false, now);
+                }
+                self.library_write_pause = Some((now, Duration::from_millis(ms.into())));
+            }
+            (false, Some((start, timeout))) => {
+                self.library_write_pause = None;
+                let elapsed = now.saturating_duration_since(start);
+                self.resume_library_edits(now, elapsed);
+                if let Some(pending) = self.pending_analysis_save.as_mut() {
+                    pending.next_attempt = now;
+                    // Preserve only the remaining budget. Already expired
+                    // results must still fail even after a maintenance cycle.
+                    if let Some(deadline) = &mut pending.deadline {
+                        *deadline += elapsed;
+                    }
+                }
+                if let Some((_, deadline)) = self.prefs_retry.get() {
+                    self.prefs_retry.set(Some((now, deadline + elapsed)));
+                }
+                self.ctx.request_repaint();
+                self.db.conn.busy_timeout(timeout)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Origin {
     Queued,
@@ -32,11 +80,24 @@ pub(super) struct Pending {
     pub result: Option<Result<PreparedAnalysis, String>>,
     pub next_attempt: Instant,
     deadline: Option<Instant>,
+    waiting_since: Option<Instant>,
 }
 
 impl Pending {
     pub(super) fn new((id, result): AnalysisOutcome) -> Self {
-        Self { id, result: Some(result), next_attempt: Instant::now(), deadline: None }
+        Self { id, result: Some(result), next_attempt: Instant::now(), deadline: None, waiting_since: None }
+    }
+
+    // A manual edit queued before this completion takes precedence over
+    // automatically generated cues. Its wait is not another SQLite attempt.
+    pub(super) fn wait_for_cues(&mut self, waiting: bool, now: Instant) {
+        if waiting {
+            self.waiting_since.get_or_insert(now);
+        } else if let Some(start) = self.waiting_since.take() {
+            if let Some(deadline) = &mut self.deadline {
+                *deadline += now.saturating_duration_since(start);
+            }
+        }
     }
 
     pub(super) fn schedule_retry(&mut self, now: Instant) -> bool {
@@ -78,7 +139,7 @@ impl Drop for ScopedBusy<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::analysis::AnalysisResult;
     use crate::app::{hot_cue_persistence_tests::isolated, App};
@@ -100,7 +161,7 @@ mod tests {
         Ok((app, id, grid))
     }
 
-    fn queue_fixture(app: &mut App, id: i64, grid: &BeatGrid) {
+    pub(in crate::app) fn queue_fixture(app: &mut App, id: i64, grid: &BeatGrid) {
         app.analysis_total = 1;
         app.analysis_previous_status.insert(id, 0);
         let track = app.track_mut(id).unwrap();
@@ -177,7 +238,11 @@ mod tests {
             }
 
             // A tag already visible in both copies survives the first analysis.
+            app.set_library_writer(true, Instant::now())?;
             submit();
+            app.poll_export();
+            assert_eq!(tx.len(), 1, "retain the USB result until maintenance completes");
+            app.set_library_writer(false, Instant::now())?;
             writer.execute("UPDATE tracks SET key=19,key_text='1d',bpm=0 WHERE id=?1", [id])?;
             assert!(app.reload_all());
             app.poll_export();
@@ -334,6 +399,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
             assert!(app.pending_analysis_save.as_ref().unwrap().result.as_ref().unwrap().is_ok());
+            app.set_library_writer(true, Instant::now())?;
             app.pool.stop();
             app.poll_analysis(None);
             assert!(app.pending_analysis_save.is_none());
@@ -342,6 +408,9 @@ mod tests {
             assert!(!app.db.has_wave(id)?);
             assert!(app.toasts.iter().all(|toast| !toast.error || !toast.text.contains("Could not save analysis")));
             writer.execute_batch("ROLLBACK")?;
+            app.set_library_writer(false, Instant::now())?;
+            app.poll_analysis(None);
+            assert!(!app.db.has_wave(id)?);
             Ok(())
         })
     }
@@ -380,7 +449,7 @@ mod tests {
             app.save_prefs();
             assert_eq!(app.prefs_retry.get().unwrap().1, deadline);
             assert_eq!(app.db.setting_checked("prefs")?, original);
-            assert_eq!(timeout(&app.db.conn)?, 200);
+            assert_eq!(timeout(&app.db.conn)?, 0);
             writer.execute_batch("ROLLBACK")?;
             app.retry_preferences(deadline);
             assert!(app.prefs_retry.get().is_none());
@@ -402,12 +471,12 @@ mod tests {
     fn late_repaint_does_not_commit_an_expired_result_after_the_writer_leaves() -> anyhow::Result<()> {
         isolated(concat!(module_path!(), "::late_repaint_does_not_commit_an_expired_result_after_the_writer_leaves"), |dir| {
             let (mut app, id, old_grid) = fixture(dir)?;
-            assert_eq!(timeout(&app.db.conn)?, 200);
+            assert_eq!(timeout(&app.db.conn)?, 0);
             let writer = Connection::open(dir.join("library.db"))?;
             writer.execute_batch("BEGIN IMMEDIATE")?;
             app.poll_analysis(None);
             assert!(app.analysis_save_waiting());
-            assert_eq!(timeout(&app.db.conn)?, 200);
+            assert_eq!(timeout(&app.db.conn)?, 0);
             writer.execute_batch("ROLLBACK")?;
             let pending = app.pending_analysis_save.as_mut().unwrap();
             pending.next_attempt = Instant::now();
@@ -418,6 +487,103 @@ mod tests {
             assert!(!app.db.has_wave(id)?);
             assert_eq!(app.db.grid(id), Some(old_grid));
             assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("deadline")));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn known_library_writer_pauses_retries_and_commits_once_after_release() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::known_library_writer_pauses_retries_and_commits_once_after_release"), |dir| {
+            let (mut app, id, _) = fixture(dir)?;
+            let writer = Connection::open(dir.join("library.db"))?;
+            writer.execute_batch(
+                "WITH RECURSIVE rows(i) AS (
+                    SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<30000
+                 ) INSERT INTO tracks(path) SELECT 'fixture-' || i FROM rows;
+                 CREATE TABLE saved (id INTEGER);
+                 CREATE TRIGGER count_waves AFTER INSERT ON waves
+                     BEGIN INSERT INTO saved VALUES(new.track_id); END;
+                 BEGIN IMMEDIATE; UPDATE tracks SET rating=3 WHERE path LIKE 'fixture-%';",
+            )?;
+            let before = timeout(&app.db.conn)?;
+            // Model eight seconds of backup and write-back without sleeping.
+            let now = Instant::now();
+            let start = now - Duration::from_secs(8);
+            let pending = app.pending_analysis_save.as_mut().unwrap();
+            assert!(pending.schedule_retry(start - Duration::from_millis(100)));
+            let budget = pending.deadline.unwrap() - start;
+            app.set_library_writer(true, start)?;
+            app.set_library_writer(true, now)?;
+            assert_eq!(timeout(&app.db.conn)?, 0);
+            let original = app.db.setting_checked("prefs")?;
+            app.prefs.key_alnum = false;
+            app.save_prefs();
+            app.prefs.key_alnum = true;
+            app.save_prefs();
+            let mut slowest = Duration::ZERO;
+            for _ in 0..120 {
+                let frame = Instant::now();
+                app.poll_analysis(None);
+                app.poll_preferences();
+                slowest = slowest.max(frame.elapsed());
+            }
+            eprintln!("30k tracks, 120 polls with a reserved writer, slowest {slowest:?}");
+            if let Some(dir) = std::env::var_os("RECORDBOX_LIBRARY_REPORT_DIR") {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir)?;
+                let report = serde_json::json!({
+                    "additional_tracks": 30_000, "polls": 120, "longest_poll_us": slowest.as_micros(),
+                    "measured": ["poll_analysis", "poll_preferences"], "includes_ui_render": false,
+                });
+                std::fs::write(dir.join("writer-pause.json"), serde_json::to_vec_pretty(&report)?)?;
+            }
+            assert!(slowest < Duration::from_millis(50));
+            assert_eq!(app.db.setting_checked("prefs")?, original);
+            assert!(app.db.conn.is_autocommit());
+            assert!(app.analysis_save_waiting());
+            assert_eq!(app.analysis_done, 0);
+            assert!(!app.db.has_wave(id)?);
+            writer.execute_batch("COMMIT")?;
+            let resume = Instant::now();
+            app.set_library_writer(false, resume)?;
+            assert_eq!(timeout(&app.db.conn)?, before);
+            assert_eq!(app.pending_analysis_save.as_ref().unwrap().deadline, Some(resume + budget));
+            app.poll_preferences();
+            app.poll_analysis(None);
+            app.poll_analysis(None);
+            assert_eq!(app.analysis_total, 0);
+            assert!(!app.analysis_save_waiting());
+            assert!(app.analysis_failures.is_none());
+            let saved: Vec<i64> = writer.prepare("SELECT id FROM saved")?
+                .query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<_>>()?;
+            assert_eq!(saved, vec![id]);
+            let prefs: crate::app::Prefs = serde_json::from_str(&app.db.setting_checked("prefs")?.unwrap())?;
+            assert!(prefs.key_alnum);
+            assert!(app.db.has_wave(id)?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn library_writer_cannot_revive_expired_analysis_or_replaced_preferences() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::library_writer_cannot_revive_expired_analysis_or_replaced_preferences"), |dir| {
+            let (mut app, id, grid) = fixture(dir)?;
+            let start = Instant::now() - Duration::from_secs(8);
+            app.pending_analysis_save.as_mut().unwrap().deadline = Some(start - RETRY_INTERVAL);
+            app.set_library_writer(true, start)?;
+            app.set_library_writer(false, Instant::now())?;
+            app.poll_analysis(None);
+            assert!(!app.db.has_wave(id)?);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("deadline")));
+            queue_fixture(&mut app, id, &grid);
+            app.set_library_writer(true, Instant::now())?;
+            app.save_prefs();
+            app.invalidate_analysis_after_library_restore();
+            app.set_library_writer(false, Instant::now())?;
+            app.poll_analysis(None);
+            assert!(app.prefs_retry.get().is_none());
+            assert!(!app.analysis_save_waiting());
+            assert!(!app.db.has_wave(id)?);
             Ok(())
         })
     }

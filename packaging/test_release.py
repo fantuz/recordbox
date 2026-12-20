@@ -490,6 +490,24 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(package.PackageError, "package files"): self.stage()
         self.assertFalse(self.output.exists())
 
+    def test_optional_smoke_diagnostics_keep_the_release_file_set(self):
+        for platform, filename, field, detail in (
+            ("linux", "menu.log", "desktop_entry", {"gio": "passed", "profile_preserved": True}),
+            ("macos", "stems-demo.json", "stems_demo", {"backend": "CPU", "forced_cpu": False}),
+        ):
+            directory = self.smoke / f"smoke-{platform}-x86_64-{self.commit}"
+            extra = directory / filename
+            extra.write_text(json.dumps(detail))
+            with self.assertRaisesRegex(package.PackageError, "Unexpected smoke artifact files"):
+                self.stage()
+            self.assertFalse(self.output.exists())
+            extra.unlink()
+            path = directory / "smoke.json"
+            report = json.loads(path.read_text())
+            report[field] = detail
+            path.write_text(json.dumps(report))
+        self.stage()
+
     def test_failed_mixed_or_incomplete_smoke_never_stages(self):
         path = self.report_path(); original = json.loads(path.read_text())
         for key, value in (("status", "failed"), ("source_commit", "b" * 40), ("archive_sha256", "0" * 64),
@@ -769,6 +787,24 @@ class DbHelperReleaseTests(ReleaseTests):
 
 
 class DbHelperReleaseVersionTests(unittest.TestCase):
+    def test_windows_arm_download_table_preserves_historical_inventory(self):
+        for version, count in [("0.11.5", 0), ("0.11.6", 0), ("0.11.7", 1), ("0.12.0", 1)]:
+            tag = "v" + version
+            body = release.render_release_downloads("# Recordbox\n", "fantuz/recordbox", tag)
+            name = f"rekordbox-db-helper-{version}-windows-arm64.zip"
+            self.assertEqual(body.count(f"/download/{tag}/{name})"), count)
+            self.assertEqual(body, release.render_release_downloads(body, "fantuz/recordbox", tag))
+
+    def test_windows_arm_helper_pairs_only_with_new_standard_archives(self):
+        for version in ("0.11.4", "0.11.5", "0.11.5+rebuild", "0.11.6", "0.11.6+rebuild"):
+            targets = {(p, a) for p, a, _ in db_helper_kit.release_assets(version)}
+            self.assertEqual(targets, set(release.TARGETS))
+        for version in ("0.11.7-rc.1", "0.11.7", "0.12.0"):
+            standard = {(p, a) for p, a, variant, _ in package.release_archives(version) if not variant}
+            assets = list(db_helper_kit.release_assets(version))
+            self.assertEqual({(p, a) for p, a, _ in assets}, standard)
+            self.assertIn(("windows", "arm64", f"rekordbox-db-helper-{version}-windows-arm64.zip"), assets)
+
     def test_helper_zips_pair_with_standard_apps_only(self):
         archives = list(package.release_archives("0.11.4"))
         targets = {(p, a) for p, a, _ in db_helper_kit.release_assets("0.11.4")}
@@ -784,7 +820,7 @@ class DbHelperReleaseVersionTests(unittest.TestCase):
         for version in ("0.11.4", "0.11.4-rc.1", "0.12.0", "1.0.0+build.5"):
             self.assertTrue(db_helper_kit.released(version), version)
         self.assertEqual([name for *_, name in db_helper_kit.release_assets("0.12.0")],
-                         [f"rekordbox-db-helper-0.12.0-{p}-{a}.zip" for p, a in release.TARGETS])
+                         [f"rekordbox-db-helper-0.12.0-{p}-{a}.zip" for p, a in db_helper_kit.TARGETS])
         with self.assertRaises(ValueError):
             db_helper_kit.released("v0.12")
 

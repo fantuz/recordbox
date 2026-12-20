@@ -167,15 +167,81 @@ pub(super) fn metal_runtime_available() -> bool {
     objc2::available!(macos = 15.0)
 }
 
+/// Candle 0.11.1's Display omits the driver text from FailedToCreatePipeline.
+/// Keep it when supplied, and name the operation even if the text was lost upstream.
+#[cfg(target_os = "macos")]
+pub(super) fn metal_pipeline_error(name: &str, error: candle_metal_kernels::MetalKernelError) -> candle_core::Error {
+    use candle_metal_kernels::MetalKernelError;
+    let mut inner = &error;
+    while let MetalKernelError::WithBacktrace { inner: nested, .. } = inner {
+        inner = nested;
+    }
+    let detail = match inner {
+        MetalKernelError::FailedToCreatePipeline(text) if !text.trim().is_empty() => text.clone(),
+        _ => error.to_string(),
+    };
+    candle_core::Error::Msg(format!("Metal {name} pipeline failed ({detail})"))
+}
+
 #[cfg(target_os = "macos")]
 fn select() -> Backend {
-    if !metal_runtime_available() {
-        return Backend::cpu(METAL_RUNTIME_REQUIREMENT);
-    }
-    match Device::new_metal(0) {
+    // Inventory and jobs can run in either order. Never open a Candle device
+    // just because macOS exposes a Metal adapter (#263).
+    let result = inventory::metal_adapter().and_then(|(index, _)| {
+        // Candle re-enumerates and indexes the device list. Hot removal can
+        // invalidate our ordinal between the two calls.
+        std::panic::catch_unwind(|| checked_metal(index))
+            .map_err(|_| "Metal initialization panicked".to_owned())?
+    });
+    match result {
         Ok(device) => Backend { device, label: "Apple Metal".into() },
-        Err(error) => Backend::cpu(&format!("Metal initialization failed ({error})")),
+        Err(reason) => {
+            crate::applog::try_info(format!("stems: using CPU for this session · {reason}"));
+            Backend::cpu(&reason)
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn checked_metal(index: usize) -> Result<Device, String> {
+    use objc2_metal::{MTLDevice, MTLGPUFamily};
+    let device = Device::new_metal(index).map_err(|e| format!("Metal initialization failed ({e})"))?;
+    let gpu = device.as_metal_device().map_err(|e| e.to_string())?.metal_device().as_ref();
+    if !gpu.supportsFamily(MTLGPUFamily::Apple7) {
+        return Err(format!("{} lacks Apple7 SIMD matrix operations", gpu.name()));
+    }
+    // Once per session, before loading any weights. Both matrix dimensions
+    // must exceed one so Candle exercises HTDemucs' MLX GEMM, not GEMV.
+    check_matrix_product(&device).map_err(|e| {
+        crate::applog::try_info(format!("stems: Metal GEMM on {} failed ({e:?})", gpu.name()));
+        format!("Metal matrix check failed on {} ({e})", gpu.name())
+    })?;
+    Ok(device)
+}
+
+// Hardware-only tests may skip absent capabilities, but a failed probe on an
+// eligible adapter is a regression. Never substitute CPU in these comparisons.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) fn test_metal_device() -> Option<Device> {
+    match inventory::metal_adapter() {
+        Ok((index, _)) => Some(checked_metal(index).expect("eligible Metal device failed its GEMM check")),
+        Err(reason) => {
+            eprintln!("Metal hardware check skipped · {reason}");
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn check_matrix_product(device: &Device) -> candle_core::Result<()> {
+    use candle_core::Tensor;
+    let a = Tensor::new(&[[1f32, 2.], [3., 4.]], device)?;
+    let b = Tensor::new(&[[2f32, -1.], [4., 3.]], device)?;
+    let product = a.matmul(&b)?.flatten_all()?.to_vec1::<f32>()?;
+    if product != [10., 5., 22., 9.] {
+        candle_core::bail!("incorrect FP32 matrix product");
+    }
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", feature = "cuda12", all(windows, feature = "directml"), all(target_os = "linux", feature = "vulkan"))))]

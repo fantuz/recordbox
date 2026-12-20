@@ -361,7 +361,8 @@ pub fn get_beat_list(beats: &[(f32, i32)], n_samples: i64, sr: i32, beats_per_ba
                 index,
                 bpm: lastb.bpm,
                 pos: p,
-                msec: (p as f64 * 100.0 * (1.0 / sr as f64)).round() as i64,
+                // Extrapolated beats use the same millisecond clock as detections.
+                msec: (p * 1000 + i64::from(sr) / 2) / i64::from(sr),
                 num_bar: num % beats_per_bar + 1,
             });
             index += 1;

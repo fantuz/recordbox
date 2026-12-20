@@ -443,8 +443,7 @@ impl App {
         crate::audio::SAMPLER_MASTER.store(master && self.performance(), std::sync::atomic::Ordering::Relaxed);
         let sp = &self.prefs.sampler;
         let hp_on = crate::audio::HP_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
-        let cue_gain = if sp.cue && hp_on { crate::mixer::cue_master_balance(1.0 - self.px.hp_mix) * crate::mixer::headphones_level(self.px.hp_level) } else { 0.0 };
-        if let Some(e) = sampler::SAMPLER.lock().as_mut() {
+        crate::midi::headphones::with_sampler(self, |e, cue_gain| {
             // GAIN: rekordbox's trim table, unity at the centre; the fader: the channel fader's law.
             e.gain = crate::mixer::trim_gain(sp.gain / 100.0);
             e.volume = crate::mixer::channel_fader_gain(sp.volume / 100.0, self.prefs.ch_fader_curve);
@@ -458,7 +457,7 @@ impl App {
             e.seq.rec_unit = if sp.quantize && sp.seq.quantize_on { crate::sequencer::quantize_unit(sp.seq.quantize) } else { 0.0 };
             e.seq.metronome = sp.seq.metronome;
             e.click_gain = sampler::METRONOME_GAINS[sp.seq.metronome_vol.min(2) as usize];
-        }
+        });
     }
 
     /// The BPM the sampler deck shows: its own, or the master deck's while BPM SYNC is on.

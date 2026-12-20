@@ -1,12 +1,44 @@
 # A safe delay core for Beat FX
 
-The rack guard contains a non-finite result, or a panic, after it leaves an effect. It prevents a bad deck bus from corrupting a sum, and keeps that bus dry. About a second later the interface replaces the faulted rack with a freshly prepared one, so no stale delay history returns. A rebuild that cannot be prepared or published counts as an attempt and waits a second before the next, so it is neither retried nor reported on every frame. After three automatic attempts within a minute it stops and leaves the effects bypassed until **Reset FX rack** (Preferences → Controller → Effect), so a persistent fault cannot keep switching the effects on and off.
+A panic or non-finite effect output quarantines the affected bus. It runs
+dry while the other buses keep playing. After about one second the UI
+prepares fresh Beat, Pad, Color and Release FX state for the affected buses
+outside the audio lock. It replaces only their DSP. Healthy tails and the
+shared callback clock continue. A failed preparation, busy rack or a new
+fault during preparation leaves quarantine in place. Three failed or
+successful rebuilds within one minute exhaust the automatic attempts. A
+persistent fault then requires **Reset FX rack** in Preferences → Controller
+→ Effect. Manual reset and recovery from a callback-wide panic replace the
+whole rack.
+
+Each MERGE unit processes both a deck and the master. A deck fault
+immediately suspends the corresponding MERGE unit, including its master
+half, even if reassigned before repair. A master fault suspends both units.
+Repairs retain the loaded samples, UI commands and drop counters. The old
+histories are discarded after releasing the lock.
 
 ## Feedback checks
 
 SPIRAL, SPACE, DUB ECHO, JET, ENIGMA JET, MOBIUS and the MERGE pitch echoes now check samples inside their delay paths. Invalid inputs or history taps contribute silence. SPACE checks both inputs before the shared mono sum. A new MERGE pitch release invalidates the old delay history at the write cursor and never reads an unwritten frame.
 
-At 48 and 96 kHz the tests compare NaN and both infinities with silence at the same sample. Check the healthy channel and subsequent repeats together. A finite output alone could hide a muted or missing repeat. Automatic recovery and its limit are tested in `fx_health.rs`. The cost of a reverb tail decaying into silence with and without denormal flushing was measured in #154 (REVERB on silence: 98 ns per frame flushed, 769 unflushed, 48 kHz, 512-frame buffers, Linux x86-64); `fx_ab_bench` guards the flushed figure in CI.
+At 48 and 96 kHz the Echo regression compares NaN and both infinities with
+silence on the same feedback frame. The next clean impulse must retain its
+timing and decay. Run the serial application tests with
+`RECORDBOX_FX_RENDER_REPORT_DIR` set to keep the following evidence.
+
+- `fx::bus_recovery::tests` checks an unaffected echo against a separate
+  clean rack, sample for sample, while another deck loses its old tail and
+  accepts a new impulse. It also covers busy and obsolete publications,
+  storage accounting and zero heap calls during publication and rendering.
+- `mfx::tests::damaged_merge_unit_stays_silent` checks reassignment during a
+  fault. `fx_health::tests` covers repeated failure and manual reset.
+- On Linux x86-64 and ARM64, `fx-reverb-tail.json` records CPU model, build
+  mode and raw times for one guarded REVERB bus at 48 kHz and 512 frames.
+  Each run primes 40 buffers of 440 Hz audio, then times 800 silent buffers
+  as the tail decays. Flushing starts off, runs on twice, then ends off.
+  Compare per-frame medians and p99 on the same machine. The measurement
+  excludes the device, other decks and scheduling guarantees. The separate
+  `fx_ab_bench` checks flushed silence against active playback.
 
 ## Independently authored option
 

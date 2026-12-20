@@ -123,7 +123,8 @@ fn mib(bytes: u64) -> String {
 
 fn status(db: &Path) -> h::Result<()> {
     let dir = tempfile::tempdir()?;
-    let copy = h::snapshot(db, dir.path())?;
+    let snapshot = h::snapshot_with_sizes(db, dir.path())?;
+    let copy = snapshot.path;
     // The copy is private, so it can be opened read-write just to ask for the journal mode
     // (an immutable connection always reports "delete").
     let journal: String = h::open_rw(&copy)?.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
@@ -144,10 +145,15 @@ fn status(db: &Path) -> h::Result<()> {
         })
         .count();
     println!(
-        "file            {} ({})",
+        "file            {} ({} bytes, {})",
         db.display(),
-        mib(std::fs::metadata(db)?.len())
+        snapshot.main_bytes,
+        mib(snapshot.main_bytes)
     );
+    match snapshot.wal_bytes {
+        Some(n) => println!("WAL             {n} bytes ({})", mib(n)),
+        None => println!("WAL             absent"),
+    }
     println!("tracks          {}", inv.tracks);
     println!("tables/indexes  {} / {}", inv.tables, inv.indexes);
     println!(
@@ -155,6 +161,11 @@ fn status(db: &Path) -> h::Result<()> {
         inv.page_count, inv.page_size, inv.freelist
     );
     println!("journal         {}", inv.journal_mode);
+    match inv.default_cache_size {
+        None => println!("cache hint      unsupported (default_cache_size)"),
+        Some(0) => println!("cache hint      0 (no hint reported)"),
+        Some(n) => println!("cache hint      {n} (default_cache_size, may reflect build default)"),
+    }
     println!(
         "encryption      page {} / kdf_iter {} / {} / {}",
         inv.cipher.page_size, inv.cipher.kdf_iter, inv.cipher.hmac, inv.cipher.kdf
@@ -164,9 +175,19 @@ fn status(db: &Path) -> h::Result<()> {
         if inv.stats_tables.is_empty() {
             "none".to_string()
         } else {
-            format!("{} ({} rows)", inv.stats_tables.join(", "), inv.stat1_rows)
+            inv.stats_tables.join(", ")
         }
     );
+    for (name, count) in [
+        ("sqlite_stat1", inv.stat1_rows),
+        ("sqlite_stat4", inv.stat4_rows),
+    ] {
+        if count < 0 {
+            println!("{name:<16}absent");
+        } else {
+            println!("{name:<16}{count} rows");
+        }
+    }
     println!(
         "targeted rows   {}",
         if !h::missing_targeted_indexes(&c)?.is_empty() {

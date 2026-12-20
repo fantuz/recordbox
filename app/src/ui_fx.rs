@@ -11,6 +11,7 @@
 //! holding what rekordbox keeps in its FxUnitSettings file.
 
 use crate::app::*;
+use crate::audio::live_fx_controls::{Knobs, CONTROLS};
 use crate::fx::{self, Kind, LiveDepthLimit, UnitParams};
 use crate::theme::*;
 use crate::ui_player::{lighten, tip};
@@ -42,10 +43,6 @@ fn merge_row(panel: Rect) -> Rect {
     Rect::from_min_max(pos2(panel.left(), panel.bottom() - 24.0), panel.max)
 }
 
-fn merge_deck_enabled(on: bool, upper: bool, four: bool) -> bool {
-    !on && (!upper || four)
-}
-
 #[test]
 fn merge_fx_has_an_independent_row_and_locks_its_deck_while_on() {
     for (rows, last_bottom) in [((true, true), 77.0), ((true, false), 50.0), ((false, true), 24.0)] {
@@ -59,11 +56,84 @@ fn merge_fx_has_an_independent_row_and_locks_its_deck_while_on() {
     }
     for four in [true, false] {
         for upper in [true, false] {
-            assert!(!merge_deck_enabled(true, upper, four));
-            assert_eq!(merge_deck_enabled(false, upper, four), !upper || four);
+            let mut unit = crate::mfx::UnitUi::default();
+            assert_eq!(crate::mfx::can_assign(&unit, upper, four), !upper || four);
+            unit.on = true;
+            assert!(!crate::mfx::can_assign(&unit, upper, four));
+            unit.on = false;
+            unit.phase_on = true;
+            assert!(!crate::mfx::can_assign(&unit, upper, four));
         }
     }
 }
+
+#[test]
+fn merge_controls_take_pointer_input_in_every_layout_and_keep_the_drop_on_its_deck() -> anyhow::Result<()> {
+    const TEST: &str = "ui_fx::merge_controls_take_pointer_input_in_every_layout_and_keep_the_drop_on_its_deck";
+    const PROFILE: &str = "RECORDBOX_MERGE_PANEL_TEST";
+    if std::env::var_os(PROFILE).is_none() {
+        let dir = tempfile::tempdir()?;
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--nocapture"])
+            .env(PROFILE, dir.path())
+            .env("PREPDECK_DATA", dir.path())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        anyhow::ensure!(child.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&child.stderr));
+        return Ok(());
+    }
+    assert_eq!(std::env::var_os(PROFILE), std::env::var_os("PREPDECK_DATA"));
+    let ctx = egui::Context::default();
+    let mut app = App::open_library(&ctx, None, crate::DeckOptions { disable_play: true, disable_load: true });
+    app.prefs.app_mode = 1;
+    app.prefs.fx.mfx.enabled = true;
+    app.deck_options.disable_play = false;
+    for (layout, width) in [(1, 960.0), (2, 1110.0), (3, 1512.0)] {
+        app.prefs.rb.fx_panel_layout = layout;
+        let full = Rect::from_min_size(pos2(10.0, 28.0), vec2(width, fx_h(&app) - 1.0));
+        let click = |app: &mut App, x: f32| {
+            let pos = pos2(full.left() + x * width / 1280.0, full.bottom() - 12.0);
+            for press in [None, Some(true), Some(false)] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width + 20.0, 700.0))),
+                    ..Default::default()
+                };
+                input.events.push(egui::Event::PointerMoved(pos));
+                if let Some(pressed) = press {
+                    input.events.push(egui::Event::PointerButton {
+                        pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+                    });
+                }
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| panel(app, ui, full));
+                });
+            }
+        };
+        for u in 0..2 {
+            let x = u as f32 * 400.0;
+            app.prefs.perf_four = true;
+            click(&mut app, x + 93.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u + 2, "layout {layout}");
+            click(&mut app, x + 234.0);
+            assert!(app.px.fxx.mfx.units[u].on);
+            click(&mut app, x + 73.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u + 2);
+            app.px.fxx.mfx.units[u].phase_on = true;
+            app.prefs.perf_four = false;
+            click(&mut app, x + 234.0);
+            assert!(!app.px.fxx.mfx.units[u].on, "OFF remains available");
+            click(&mut app, x + 73.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u + 2, "release still owns the deck");
+            app.px.fxx.mfx.units[u].phase_on = false;
+            click(&mut app, x + 234.0);
+            assert!(!app.px.fxx.mfx.units[u].on, "cannot start on a parked deck");
+            click(&mut app, x + 73.0);
+            assert_eq!(app.prefs.fx.mfx.deck(u), u);
+        }
+    }
+    Ok(())
+}
+
 const BEAT_H: f32 = 52.0;
 
 /// A single-mode snapshot: knob 1, knob 2, button 1, button 2.
@@ -540,8 +610,8 @@ fn fx_bus_names(mask: u8) -> String {
 
 /// Bring faulted effects back without the DJ opening Preferences (#128, #227). A panic is
 /// answered with a freshly prepared rack (the `panic_reset` path in `sync`); a quarantined
-/// bus by dropping the rack so the next sync prepares a fresh one. Either way no stale
-/// effect state returns, and `AutoRecovery` stops after repeated faults.
+/// bus by swapping only its DSP and affected MERGE units. Healthy buses
+/// keep running. `AutoRecovery` stops after repeated faults.
 fn recover_faulted_fx(app: &mut App) {
     use crate::fx_health::Recovery;
     let panic = crate::audio::FX_BYPASSED.pending();
@@ -554,20 +624,20 @@ fn recover_faulted_fx(app: &mut App) {
                     app.px.fxx.panic_reset = Some(epoch);
                     app.px.fxx.auto_rebuild = true;
                 }
-            } else if !reset_faulted_rack() {
-                // The rack was busy: try again after the settle time, counted.
+            } else if !fx::repair_quarantined(&fx::RACK, &crate::fx_health::RACK_HEALTH, quarantined) {
+                // Busy rack, failed preparation or new fault. Retry after settling.
                 app.px.fxx.auto_recovery.failed(now);
             } else {
                 app.px.fxx.auto_recovery.rebuilt(now);
                 app.px.fxx.rack_sync.applied(None);
-                app.px.fxx.limited_fx_capacity = None;
-                crate::applog::try_info(format!("FX reset automatically after a fault on {}", fx_bus_names(quarantined)));
-                app.toast("FX are back. Their tails were cleared after the fault.");
+                let buses = fx_bus_names(quarantined);
+                crate::applog::try_info(format!("FX reset automatically after a fault on {buses}"));
+                app.toast(format!("FX restored on {buses}. The affected tails were cleared."));
             }
         }
         Recovery::GaveUp => {
             crate::applog::try_info("FX stay bypassed after repeated faults; automatic recovery stopped".to_string());
-            app.toast_err("FX stay bypassed after repeated internal errors. Reset them in Preferences → Controller → Effect, or restart Recordbox.");
+            app.toast_err("Affected FX stay bypassed after repeated internal errors. Reset them in Preferences → Controller → Effect, or restart Recordbox.");
         }
         Recovery::Idle | Recovery::Wait | Recovery::Exhausted => {}
     }
@@ -577,6 +647,7 @@ fn recover_faulted_fx(app: &mut App) {
 /// Tails are intentionally lost, but routing and controls still come from the app.
 fn reset_faulted_rack() -> bool {
     let Some(mut rack) = fx::RACK.try_lock() else { return false };
+    CONTROLS.discard();
     let old = rack.take();
     crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
     drop(rack);
@@ -597,6 +668,7 @@ fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fre
     };
     let (recovered, discard) = crate::audio::FX_BYPASSED.publish_rebuilt(epoch, &mut published, fresh);
     if recovered {
+        CONTROLS.discard();
         crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
     }
     drop(published);
@@ -654,6 +726,22 @@ struct RackSyncCache(Option<RackUiState>);
 impl RackSyncCache {
     fn matches(&self, state: Option<RackUiState>) -> bool {
         state.is_some() && self.0 == state
+    }
+
+    /// Only continuous controls may change without preparing the rack. Replay
+    /// exactly what audio would receive against the last prepared state, then
+    /// compare everything, including newly added routing or DSP fields.
+    fn controls_only(&self, state: Option<RackUiState>) -> Option<Knobs> {
+        let mut prior = self.0?;
+        let next = state?;
+        let (RackUiState::Mixer { units: old, .. }, RackUiState::Mixer { units, .. }) = (&mut prior, next) else {
+            return None;
+        };
+        let knobs = Knobs::read(&units);
+        for (i, unit) in old.iter_mut().enumerate() {
+            knobs.update(unit, i);
+        }
+        (prior == next).then_some(knobs)
     }
 
     fn applied(&mut self, state: Option<RackUiState>) {
@@ -716,6 +804,49 @@ mod rack_sync_tests {
         let mut edited = faster;
         edited.one.level = 0.3;
         assert!(!cache.matches(mixer([edited, UnitParams::new()], 121.5, 48_000)), "other edits still apply");
+    }
+
+    #[test]
+    fn only_control_edits_on_prepared_units_can_skip_the_rack_lock() {
+        let mut units = [UnitParams::new(); 2];
+        units[0].assign[0] = true;
+        units[0].slots[2].on = true;
+        units[1].single = true;
+        units[1].assign[1] = true;
+        units[1].one.on = true;
+        units[1].one.time_ms = Some(50.0);
+        let snapshot = |settings| mixer(settings, 120.0, 48_000);
+        let mut cache = RackSyncCache::default();
+        assert!(cache.controls_only(snapshot(units)).is_none());
+        cache.applied(snapshot(units));
+        let mut edited = units;
+        edited[0].slots[2].level = 0.8;
+        edited[0].slots[2].value = 0.75;
+        edited[1].one.time_ms = Some(75.0);
+        edited[1].one.knob = [0.1, 0.9];
+        let knobs = cache.controls_only(snapshot(edited)).unwrap();
+        for (i, unit) in units.iter_mut().enumerate() {
+            knobs.update(unit, i);
+        }
+        assert!(units == edited);
+        assert!(cache.controls_only(mixer(edited, 120.0, 96_000)).is_none());
+        assert!(cache.controls_only(None).is_none());
+        let edges: [fn(&mut UnitParams); 8] = [
+            |p| p.one.time_ms = None,
+            |p| p.one.on = false,
+            |p| p.one.btn[0] = true,
+            |p| p.one.kind = Kind::CrushEcho,
+            |p| p.single = false,
+            |p| p.assign[2] = true,
+            |p| p.quantize[1] = !p.quantize[1],
+            |p| p.release = Some((0, 1.0)),
+        ];
+        for change in edges {
+            let mut next = edited;
+            change(&mut next[1]);
+            assert!(next != edited, "edge case must change the initial settings");
+            assert!(cache.controls_only(snapshot(next)).is_none());
+        }
     }
 
     #[test]
@@ -801,7 +932,7 @@ pub fn sync(app: &mut App) {
         app.px.fxx.rack_sync.applied(None);
         let buses = fx_bus_names(faults);
         crate::applog::try_info(format!("Bypassed FX after an effect fault on {buses}"));
-        app.toast_err(format!("FX bypassed on {buses} after an internal error. They come back on their own in a moment."));
+        app.toast_err(format!("FX bypassed on {buses} after an internal error."));
     }
     recover_faulted_fx(app);
     if !app.px.fxx.loaded {
@@ -911,6 +1042,7 @@ pub fn sync(app: &mut App) {
         let state = Some(RackUiState::Idle { performance: perf, rate, decks });
         if app.px.fxx.rack_sync.matches(state) { return; }
         if let Some(mut g) = fx::RACK.try_lock() {
+            CONTROLS.discard();
             app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.capacity_reduction());
             if let Some(r) = g.as_mut() {
                 r.enabled = false;
@@ -980,10 +1112,16 @@ pub fn sync(app: &mut App) {
         None
     };
     if app.px.fxx.rack_sync.matches(state) { return; }
+    if let Some(knobs) = app.px.fxx.rack_sync.controls_only(state) {
+        CONTROLS.publish(knobs);
+        app.px.fxx.rack_sync.applied(state);
+        return;
+    }
     app.px.fxx.rack_sync.applied(None);
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
         let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate);
+        CONTROLS.discard();
         app.px.fxx.limited_fx_capacity = rack.capacity_reduction();
         rack.performance = perf;
         rack.enabled = on;
@@ -1585,11 +1723,10 @@ fn mfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
         for (i, upper) in [false, true].into_iter().enumerate() {
             let deck = u + if upper { 2 } else { 0 };
             let lit = app.prefs.fx.mfx.upper[u] == upper;
-            let enabled = merge_deck_enabled(app.px.fxx.mfx.units[u].on, upper, four);
+            let enabled = mfx::can_assign(&app.px.fxx.mfx.units[u], upper, four);
             let resp = small(ui, h.r(64.0 + i as f32 * 20.0, 3.0, 18.0, 18.0), ("mfxdeck", u, i), &format!("{}", deck + 1), lit, enabled);
             if enabled && !lit && resp.clicked() {
-                app.prefs.fx.mfx.upper[u] = upper;
-                app.save_prefs();
+                mfx::assign(app, u, upper);
             }
         }
         let sel = app.prefs.fx.mfx.select[u].min(3) as usize;
@@ -1610,11 +1747,17 @@ fn mfx_row(app: &mut App, ui: &mut Ui, r: Rect) {
         });
         let on = app.px.fxx.mfx.units[u].on;
         let or = h.r(212.0, 3.0, 44.0, 18.0);
+        let available = mfx::can_toggle(app, u);
         let oresp = ui.interact(or, ui.id().with(("mfxon", u)), Sense::click());
         let busy = app.px.fxx.mfx.units[u].phase_on && !on;
         p.rect_filled(or, 2.0, if on { BLUE.c() } else if busy { hex(0x1E468C) } else { crate::ui_feel::hl(&oresp, BTN.c(), lighten(BTN.c())) });
-        p.text(or.center(), Align2::CENTER_CENTER, "ON", caps(9.0), WHITE.c());
-        if oresp.on_hover_text("MERGE FX ON/OFF (Shift + click: cancel)").clicked() {
+        p.text(or.center(), Align2::CENTER_CENTER, "ON", caps(9.0), if available { WHITE.c() } else { OFF.c() });
+        let hint = if available {
+            "MERGE FX ON/OFF (Shift + click: cancel)"
+        } else {
+            "Select a visible deck before starting MERGE FX. Shift + click cancels a release."
+        };
+        if oresp.on_hover_text(hint).clicked() {
             let shift = ui.input(|i| i.modifiers.shift);
             mfx::toggle(app, u, shift);
         }
@@ -1863,8 +2006,8 @@ pub fn selftest_steps(app: &App) -> Vec<(&'static str, egui::Pos2, egui::Pos2)> 
     let k = 1512.0 / 1280.0;
     let top = 28.0 + 3.0;
     let (y1, y2, ya, cy) = (top + 11.0, top + 37.0, top + 16.0, 28.0 + 66.0);
-    // (MERGE FX's row sits under the CFX row.)
-    let my = cy + MFX_ROW_H;
+    // This script enables MERGE later. Aim at the new row in every layout.
+    let my = 28.0 + fx_rows_height(app.prefs.rb.fx_rows(), true) - 1.0 - 12.0;
     let p = |x: f32, y: f32| (pos2(x * k, y), pos2(x * k, y));
     let st = |n: &'static str, (a, b): (egui::Pos2, egui::Pos2)| (n, a, b);
     let pad = |i: usize| { let c = app.px.fxx.pad.rects[0][i].center(); (c, c) };

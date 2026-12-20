@@ -140,12 +140,21 @@ fn reads_interpolate(rate: i32, improved: bool) -> bool {
 }
 
 #[inline]
+fn advance(i: usize, len: usize) -> usize {
+    if i + 1 == len { 0 } else { i + 1 }
+}
+
+#[inline]
 fn read(line: &[f32], p: f64, lerp: bool) -> f32 {
     let len = line.len();
-    let i = p as usize % len;
+    // Both delay cores wrap their read heads before calling us. A tiny
+    // negative position plus the line length can round up to exactly len.
+    // Wrap the index, but derive the fraction from the original position.
+    let base = p as usize;
+    let i = if base < len { base } else { base % len };
     if lerp {
-        let j = if i + 1 == len { 0 } else { i + 1 };
-        line[i] + (line[j] - line[i]) * (p - i as f64) as f32
+        let j = advance(i, len);
+        line[i] + (line[j] - line[i]) * (p - base as f64) as f32
     } else {
         line[i]
     }
@@ -227,7 +236,7 @@ impl Comb {
         let f1 = first(loop_c, &mut self.lp[1], fb[1]);
         self.line[self.w] = crate::fx::finite_feedback(x[0] + f1);
         self.line[len + self.w] = crate::fx::finite_feedback(x[1] + f0);
-        self.w = (self.w + 1) % len;
+        self.w = advance(self.w, len);
         self.piece_left -= 1;
         self.call_left -= 1;
         fb
@@ -282,7 +291,7 @@ impl AllPass {
             y[c] = d - self.g * x[c];
             self.line[c * len + self.w] = crate::fx::finite_feedback(x[c] + self.g * y[c]);
         }
-        self.w = (self.w + 1) % len;
+        self.w = advance(self.w, len);
         self.piece_left -= 1;
         self.call_left -= 1;
         y
@@ -768,6 +777,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn reverb_ring_reads_preserve_the_fraction_at_the_wrap() {
+        let line = [0.75, -0.25, 0.0, -0.75];
+        let rounded = wrap(-f64::EPSILON, line.len());
+        assert_eq!(rounded, line.len() as f64);
+        assert_eq!(read(&line, rounded, true), line[0]);
+        assert_eq!(read(&line, 3.5, true), 0.0);
+        assert_eq!(read(&line, 4.25, true), 0.5);
+        for len in [1, 2, 7, 441, 480, 960, 1920] {
+            let samples: Vec<_> = (0..len).map(|i| (i as f32 * 0.25).sin()).collect();
+            let mut head = 0;
+            for step in 0..3 * len {
+                let i = step % len;
+                assert_eq!(head, i);
+                for fraction in [0.0, 0.25, 0.5, 0.875] {
+                    let p = i as f64 + fraction;
+                    let expected = samples[i] + (samples[(i + 1) % len] - samples[i]) * fraction as f32;
+                    assert_eq!(read(&samples, p, false), samples[i]);
+                    assert_eq!(read(&samples, p, true).to_bits(), expected.to_bits());
+                }
+                head = advance(head, len);
+            }
+        }
+    }
 
     fn run(v: &mut VerbCore, p: i32, law: VerbLaw, frames: usize, x: impl Fn(usize) -> f32) -> Vec<f32> {
         let mut out = Vec::new();

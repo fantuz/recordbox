@@ -1,7 +1,7 @@
 //! Contain non-finite audio at effect bus boundaries without modifying any effect algorithm.
 //!
 //! Only the mixer callback processes buses. The interface may clear quarantine
-//! after replacing the rack under its existing mutex. No callback allocation,
+//! after replacing damaged state under the existing rack mutex. No callback allocation,
 //! log output or additional lock is needed.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -80,8 +80,8 @@ pub(crate) enum Recovery {
 /// Bring the effects back on their own after a fault (a callback panic or a quarantined
 /// bus) instead of leaving them bypassed for the rest of the set (#128, #227).
 ///
-/// - Recovery always installs a freshly prepared rack (or drops the faulted one so the next
-///   sync prepares one), so no stale delay line, filter or feedback state can return.
+/// - Recovery installs freshly prepared bus state. A callback-wide panic
+///   requires replacing the entire rack, including its scratch buffers.
 /// - It waits `SETTLE` after a fault, so a burst of faults leads to one rebuild.
 /// - After `LIMIT` rebuilds within `WINDOW` it gives up and stays bypassed until the DJ
 ///   resets the rack by hand: a persistent fault stays contained instead of toggling the
@@ -154,7 +154,7 @@ pub(crate) struct FxHealth {
 }
 
 impl FxHealth {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { quarantined: AtomicU8::new(0), unreported: AtomicU8::new(0) }
     }
 
@@ -192,6 +192,13 @@ impl FxHealth {
 
     pub(crate) fn quarantined(&self) -> u8 {
         self.quarantined.load(Ordering::Acquire)
+    }
+
+    /// The caller holds the rack lock and has replaced precisely these buses.
+    /// Leave any other bus's fault and its pending UI notification untouched.
+    pub(crate) fn clear_repaired(&self, mask: u8) {
+        self.unreported.fetch_and(!mask, Ordering::AcqRel);
+        self.quarantined.fetch_and(!mask, Ordering::AcqRel);
     }
 
     // Caller has detached the old rack while holding the rack mutex. No bus can

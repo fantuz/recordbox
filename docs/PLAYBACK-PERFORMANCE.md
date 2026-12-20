@@ -156,6 +156,23 @@ counts a leading MP3 info frame when its header matches the following audio
 frames. Other formats decode as usual. Both collections live under your
 recordbox data folder, or under `PREPDECK_DATA` if you set it.
 
+## Performance mode and sleep
+
+Recordbox requests protection from idle sleep during Performance mode. Windows
+applies the system and display request on the window thread. macOS combines a
+latency-critical App Nap activity with `caffeinate`. Linux asks the desktop
+screen saver and runs `systemd-inhibit` separately. The requests end on leaving
+Performance mode or quitting. Local policy can still lock the desktop or put
+the computer to sleep. Check power and lock settings before a set.
+
+The Linux and macOS helper runs on a worker. After a 250 ms startup check,
+the worker checks every five seconds even when the window is hidden. A failed
+launch or unexpected exit gets one delayed retry per session. Look for the
+result in `recordbox.log`. A running helper reports best effort. Desktop bus
+errors and the helper's status are separate. Linux closes a pipe to stop the
+inhibitor's child on each mode change, including when the app exits abruptly.
+Neither worker changes saved settings or requires elevated permissions.
+
 ## Linux deck loading and playback
 
 **Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller workers' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
@@ -205,6 +222,27 @@ In **Export → 2 Players** and **Dual Player**, use **STEMS · SEPARATE** on on
 recordbox runs one full deck separation at a time. The deck reports when it is reading audio, checking the device, waiting for another GPU job, loading the model or saving. The first segment can take some time on older hardware. The percentage begins when the model reports measured progress. A queued track can play its original audio. Canceling that request leaves the running track alone. If both decks request the same track and model, they share one job.
 
 Switching layouts, entering Edit or Full Browser, and detaching or closing the library window let an existing job continue while its track stays on a deck. Ejecting or replacing the last copy requests cancellation. Completed parts load from cache on later deck loads and application launches, subject to the storage limits in Preferences. The Linux Vulkan build requires a manual request to start a new separation. [STEMS storage and backups](LIBRARY-SYNC.md#how-much-separation-is-saved)
+
+## MIDI after a window stall
+
+In Performance mode with the internal mixer and a headphone output, mapped
+channel CUE, MASTER CUE, headphone MIX and LEVEL update the monitor signal
+on the MIDI worker. MIX and LEVEL also follow the sampler's cue switch.
+A knob sweep leaves at most one headphone notification for the interface.
+The next frame shows the final settings without playing back the sweep.
+Master volume and mute now update all four decks on each edit, including
+parked decks, so routine redraws skip a separate pass over the deck locks.
+
+Recordbox discards deferred gestures that are at least 500 ms old for search,
+pitch bend, reverse buttons, tempo taps, Pad FX beat changes, slicer adjustments
+and Release FX presses and turns. Button releases still reach the original
+control. Persistent direction switches, faders and controls already handled by
+the engine retain their usual behavior.
+
+An FX unit shared across decks can wait for the window while a mapped Fast
+Beat Jump goes straight to the playing deck. A pending loop or jump-page
+change on that deck still takes precedence. Other controls can still depend
+on a UI update.
 
 ## Hardware setup
 
@@ -429,7 +467,7 @@ Repeat the same actions with and without background analysis. Stop the capture a
 - `playback_redraw_fps` records the rate scheduled by the deck transport in that update, including an automatic cap after an audio overrun. The value is `0` at display rate and empty when the decks are idle or hidden.
 - `slowest_step` identifies the longest timed UI step for that update. Work outside those steps also contributes to `update_ms`.
 - `analysis_save_count` counts analysis results whose SQLite save was attempted in the update. `analysis_save_total_ms` and `analysis_save_max_ms` show the combined and longest save times. For queued analysis, save timing includes the attempt to reserve the write lock, any transaction and any rollback. Worker preview and file-stamp preparation are outside that timer, and deck refresh counts only in the overall UI update. `analysis_commit_max_ms` shows the longest explicit SQLite commit attempt and is empty on updates without one.
-- The lock columns count audio callback contention and timeouts since the previous recorded row. The deck, sampler and rack columns distinguish where a lock was missed. A rack timeout can bypass FX for a buffer, and a missed deck lock can involve an idle deck.
+- The lock columns count audio callback contention and timeouts since the previous recorded row. The totals include Groove Circuit and EDIT alongside the separate deck, sampler and rack counts. All five share the same retry budget. A rack timeout can bypass FX for a buffer, a missed deck lock can involve an idle deck, and an EDIT timeout skips only the editor's contribution.
 - `audio_load_pct` estimates how much of the buffer period the latest callback spent processing. `audio_over_budget` counts callbacks that exceeded their budget. That counter starts over when the output stream changes. Callbacks that arrive late can still finish within budget.
 - `audio_requested_frames` records the fixed buffer size sent to the backend for the active stream. It is empty when the stream uses the device default, including if the selected size fell outside the device's supported range. `audio_callback_frames` records the most recent block delivered to recordbox, in frames per channel. Divide it by `audio_sample_rate_hz` to get the duration in seconds. Callback measurements are empty before the stream delivers its first block, and all three fields are empty when there is no stream.
 - `master_nonfinite_samples` is the number of individual non-finite samples replaced with silence by the master FX and pre-recorder safety checks since the previous saved row. It does not count samples already cleaned in deck, effect-internal or device stages. This column is appended in 0.10.7; older captures do not include it.

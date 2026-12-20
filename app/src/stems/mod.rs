@@ -25,6 +25,8 @@ pub mod provider_downloads;
 #[cfg(all(target_os = "linux", feature = "vulkan"))]
 mod vulkan;
 mod compare;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod demo_check;
 pub use backend::{backend_hold, backend_label, force_cpu, gpu_active, radeon_hold, status as backend_status};
 pub use compare::compare_track;
 

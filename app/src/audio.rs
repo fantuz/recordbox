@@ -4,6 +4,7 @@ pub(crate) mod aiff;
 #[cfg(any(windows, test))]
 pub(crate) mod exclusive;
 mod flac_tail;
+pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
 mod stem_fx;
 #[cfg(test)]
@@ -800,6 +801,10 @@ pub struct PlayState {
 pub const DEFAULT_VOLUME: f32 = 0.9;
 
 impl PlayState {
+    pub(crate) fn set_gate_parity(&mut self, parity: bool) {
+        self.dsp.cfx.set_gate_parity(parity);
+    }
+
     /// Normalize before either the main mix or a drum swap can use a gain.
     pub(crate) fn stem_levels(&self) -> [f32; 4] {
         std::array::from_fn(|i| {
@@ -2433,11 +2438,20 @@ impl Src<'_> {
             (mixed, dry)
         }
     }
-    /// Left + right of whole source frame `i` (for aligning grains).
+    /// Low-pass both channels before subsampling for the alignment search. A triangle
+    /// (two boxcars) has its first null at the search sample rate. Only the similarity
+    /// measure uses this filter, never the signal sent to the mixer.
     #[inline]
-    fn mono(&self, i: isize) -> f32 {
-        let k = i.clamp(0, self.frames as isize - 1) as usize * 2;
-        self.audio.samples[k] + self.audio.samples[k + 1]
+    fn alignment(&self, i: isize, width: isize) -> (f32, f32) {
+        let (mut l, mut r) = (0.0f32, 0.0f32);
+        for q in (1 - width)..width {
+            let k = (i + q).clamp(0, self.frames as isize - 1) as usize * 2;
+            let weight = (width - q.abs()) as f32;
+            l += self.audio.samples[k] * weight;
+            r += self.audio.samples[k + 1] * weight;
+        }
+        let scale = 1.0 / (width * width) as f32;
+        ((l + r) * scale, (l - r) * scale)
     }
 }
 
@@ -2563,6 +2577,9 @@ impl Stretch {
     /// Where the next grain starts: near `nominal`, at the offset (within ±12 ms) whose audio
     /// best matches what follows the current grain (`natural`).
     fn pick(&mut self, src: &Src, nominal: f64, natural: f64) -> f64 {
+        if (nominal - natural).abs() < 1e-6 {
+            return natural;
+        }
         let sr = src.audio.sr as f64;
         let mut dec = 4usize;
         while self.hop / dec > ST_TMPL {
@@ -2578,20 +2595,32 @@ impl Stretch {
         if span > ST_WIN {
             return nominal;
         }
-        let base = nominal.floor() as isize - delta as isize;
-        for (i, w) in self.win[..span].iter_mut().enumerate() {
-            *w = src.mono(base + i as isize);
-        }
-        let mut te = 0.0f32;
+        // Use the stronger of mid and side for one common stereo lag. A mono
+        // sum alone can lose the entire signal. Reuse the candidate scratch
+        // until we know which projection to search.
+        let width = d.round().clamp(1.0, 16.0) as isize;
+        let (mut mid, mut side) = (0.0f32, 0.0f32);
         for j in 0..m {
-            let o = j as f64 * d;
-            self.off[j] = o.round() as u32;
-            let v = src.mono((natural + o).round() as isize);
-            self.tmpl[j] = v;
-            te += v * v;
+            self.off[j] = (j as f64 * d).round() as u32;
+            let (a, b) = src.alignment(natural.floor() as isize + self.off[j] as isize, width);
+            self.tmpl[j] = a;
+            self.win[j] = b;
+            mid += a * a;
+            side += b * b;
         }
-        if te < 1e-9 {
+        if mid.max(side) < 1e-9 {
             return nominal;
+        }
+        if side > mid {
+            self.tmpl[..m].copy_from_slice(&self.win[..m]);
+        }
+        // Match both windows at identical whole-frame offsets, carrying the
+        // outgoing grain's fractional position across the join.
+        let fraction = natural - natural.floor();
+        let base = (nominal - fraction).round() as isize - delta as isize;
+        for (i, w) in self.win[..span].iter_mut().enumerate() {
+            let (a, b) = src.alignment(base + i as isize, width);
+            *w = if side > mid { b } else { a };
         }
         let (tmpl, off, win) = (&self.tmpl[..m], &self.off[..m], &self.win[..span]);
         let score = |k: usize| -> f32 {
@@ -2620,7 +2649,21 @@ impl Stretch {
                 best_k = k;
             }
         }
-        (base + best_k as isize) as f64 + (nominal - nominal.floor())
+        let start = (base + best_k as isize) as f64 + fraction;
+        if start == natural {
+            return natural;
+        }
+        // Refine the correlation peak below one frame. Using the transport's
+        // fractional position here would introduce a fresh phase step every hop.
+        let mut lag = 0.0;
+        if best_k > 0 && best_k < 2 * delta {
+            let (lo, hi) = (score(best_k - 1), score(best_k + 1));
+            let curvature = (best - lo) + (best - hi);
+            if curvature > 0.0 {
+                lag = (0.5 * (hi - lo) / curvature).clamp(-0.5, 0.5) as f64;
+            }
+        }
+        (start + lag).clamp(nominal - delta as f64, nominal + delta as f64)
     }
 
     /// One output frame with the play position at source frame `pos`, read at `ps` source
@@ -2742,6 +2785,7 @@ pub static SAMPLER_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub static DECK_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub static RACK_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GROOVE_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static EDIT_LOCK_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 /// Output callbacks that panicked. Each such buffer was silenced instead of unwinding into
 /// the driver's callback, which aborts the app on macOS and ends the WASAPI thread on Windows.
 pub static AUDIO_PANICS: AtomicU64 = AtomicU64::new(0);
@@ -3406,6 +3450,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // (Waited for like the decks' state: the interface holds it only to copy the settings.)
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
     if let Some(r) = rack.as_deref_mut().and_then(|r| r.as_deref_mut()) {
+        if r.tempo_follows {
+            live_fx_controls::CONTROLS.apply(r);
+        }
         r.begin_period(out.len() / channels.max(1), rate);
     }
     let delay_route = master_delay.as_ref().filter(|d| d.wants_route()).map(|_| crate::live_delay::Route::select(
@@ -3471,9 +3518,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
             rec_lift.restore_deck(index, &mut s);
             if let Some(activity) = activity { activity.publish(index, &s); }
             drop(s);
-            crate::fx_health::RACK_HEALTH.process_bus(i, &mut buf[..out.len()], |samples| {
-                rack.process(i, samples, rate);
-            });
+            rack.process_guarded(i, &mut buf[..out.len()], rate);
             // Recombine after Pad / Beat FX, before the master bus and REC.
             // Neither dry audio nor a decaying effect may escape a silent route.
             if split {
@@ -3531,9 +3576,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
         note_source(sampler_panics, SOURCE_SAMPLER, ok);
     }
     let master_fx_faults = if let Some(rack) = active_rack {
-        crate::fx_health::RACK_HEALTH.process_bus(crate::fx::MASTER, out, |samples| {
-            rack.process(crate::fx::MASTER, samples, rate);
-        })
+        rack.process_guarded(crate::fx::MASTER, out, rate)
     } else { 0 };
     drop(rack);
     // The independent preview treats the main mix, before REC and master gain/limiter.
@@ -3541,7 +3584,8 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     if let Some((effect, route)) = master_delay.zip(delay_route) {
         effect.apply(route, rate, out);
     }
-    crate::edit_audio::mix(out, channels, rate);
+    // EDIT can spend only what the earlier sources left in the shared budget.
+    crate::edit_audio::mix(out, channels, rate, &mut wait);
     // Keep invalid FX or auxiliary results out of the recorder and limiter.
     let master_faults = master_fx_faults + crate::fx_health::sanitize(out);
     if master_faults != 0 {
@@ -3549,11 +3593,13 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     }
     // The master section (Performance mixer): measure the pre-limiter level so overload is visible.
     use std::sync::atomic::Ordering::Relaxed;
-    // The recorder still gets the unmodified mix. Its old final multiply is
-    // disabled here, because the stream applies the smoothed master gain next.
+    // Sample the REC source once per block. The stream owns the master
+    // gain ramp, so the recorder must never multiply the bus again.
     rec_lift.gain = 1.0;
     tap_before_master(out, channels, rate, master_target, master_gain, |mix| {
-        crate::recorder::tap(mix, channels, rate, rec_lift);
+        if !rec_lift.post_master() {
+            crate::recorder::tap(mix, channels, rate, rec_lift);
+        }
     });
     for (c, m) in MASTER_PEAK.iter().enumerate().take(channels.min(2)) {
         let p = out.iter().skip(c).step_by(channels.max(1)).fold(0.0f32, |a, v| a.max(v.abs()));
@@ -3565,6 +3611,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // untouched; an over is turned down instead of reaching the device knee, which would
     // square it off.
     master_gain.master_limiter.process(out, channels, rate, true);
+    if rec_lift.post_master() {
+        crate::recorder::tap(out, channels, rate, rec_lift);
+    }
     // Headphones: the master mix joins the cued decks, and the sum has its own limiter.
     let hp_master = f32::from_bits(HP_MASTER_GAIN.load(Relaxed));
     master_gain.add_headphone_master(out, cue, channels, rate, hp_master);
@@ -3695,6 +3744,7 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
 fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
     use crate::deck::{Jog, BEND_LIMIT};
     s.peak = [0.0; 2];
+    let censor = s.pads.prepare_censor(s.dk.reverse, rate);
     let searching = s.search != 0.0;
     let smooth = s.smooth;
     let jog = s.dk.jog;
@@ -4155,7 +4205,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 dry = [d.parts.eq.run(0, dry[0]), d.parts.eq.run(1, dry[1])];
             }
         }
-        if strip != 0 {
+        let monitor_strip = strip != 0;
+        if monitor_strip {
             d.trim += (trim - d.trim) * fader_k;
             l *= d.trim;
             r *= d.trim;
@@ -4212,6 +4263,11 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 l += dry[0];
                 r += dry[1];
             }
+        }
+        // ACT. CENSR is a whole-deck edit. Monitor the same result in CUE,
+        // the channel meter and direct output, before faders and Beat FX.
+        s.pads.sound(censor, p, &mut l, &mut r, rate);
+        if monitor_strip {
             // The level meter's tap: after the EQ, before the faders (with the track's gain).
             peak[0] = peak[0].max((l * s.gain).abs());
             peak[1] = peak[1].max((r * s.gain).abs());
@@ -4221,8 +4277,6 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 cue[fi * 2 + 1] += r * cue_gain;
             }
         }
-        // ACT. CENSR: the effect inside a censored region (pad_audio.rs).
-        s.pads.sound(p, &mut l, &mut r, rate);
         let level = if DIRECT {
             peak[0] = peak[0].max(l.abs());
             peak[1] = peak[1].max(r.abs());

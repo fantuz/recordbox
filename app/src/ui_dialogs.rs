@@ -1153,19 +1153,10 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
             app.scan_devices();
         }
     }
-    if app.dialogs.trash.is_some() {
+    if let Some(list) = app.removed_tracks_snapshot() {
         let mut open = true;
         let mut act: Option<bool> = None;
-        // Read the removed tracks once while the dialog is open, not every frame (#127).
-        let cache_id = egui::Id::new("trash_list_cache");
-        let list: std::sync::Arc<Vec<(i64, String, String, String, i64)>> = match ctx.data(|d| d.get_temp(cache_id)) {
-            Some(list) => list,
-            None => {
-                let list = std::sync::Arc::new(app.db.trash_list().unwrap_or_default());
-                ctx.data_mut(|d| d.insert_temp(cache_id, list.clone()));
-                list
-            }
-        };
+        let armed = &mut app.dialogs.forget_armed;
         let picked = app.dialogs.trash.as_mut().unwrap();
         kit::dialog(ctx, "Restore Removed Tracks").open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
             kit::apply_style(ui);
@@ -1176,9 +1167,11 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
             ui.label(RichText::new("Tracks removed from the collection in the last 30 days. Restoring brings back their cues, grids, tags and playlist positions.").size(11.0).color(DIM));
             ui.horizontal(|ui| {
                 if ui.add(btn("Select All").small()).clicked() {
+                    *armed = false;
                     picked.extend(list.iter().map(|e| e.0));
                 }
                 if ui.add(btn("Select None").small()).clicked() {
+                    *armed = false;
                     picked.clear();
                 }
             });
@@ -1188,6 +1181,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
                     ui.horizontal(|ui| {
                         let mut on = picked.contains(id);
                         if ui.add(kit::Check(&mut on)).changed() {
+                            *armed = false;
                             if on {
                                 picked.insert(*id);
                             } else {
@@ -1206,28 +1200,24 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
                     act = Some(true);
                 }
                 // Two clicks: the entries cannot be restored afterwards.
-                let confirm_id = egui::Id::new("trash_confirm");
-                let armed: bool = ui.ctx().data(|d| d.get_temp(confirm_id)).unwrap_or(false);
-                let label = if armed { format!("Click again to forget {} permanently", picked.len()) } else { "Delete Permanently".to_string() };
+                let label = if *armed { format!("Click again to forget {} permanently", picked.len()) } else { "Delete Permanently".to_string() };
                 if ui.add_enabled(!picked.is_empty(), btn(label)).on_hover_text("Forget these entries now; they can't be restored afterwards. The music files are not affected.").clicked() {
-                    if armed {
+                    if *armed {
                         act = Some(false);
                     }
-                    ui.ctx().data_mut(|d| d.insert_temp(confirm_id, !armed));
+                    *armed = !*armed;
                 }
             });
         });
-        let ids: Vec<i64> = app.dialogs.trash.as_ref().map(|p| p.iter().copied().collect()).unwrap_or_default();
         match act {
             Some(true) => {
+                let ids: Vec<_> = picked.iter().copied().collect();
                 app.restore_removed(&ids);
-                app.dialogs.trash = Some(Default::default());
             }
             Some(false) => {
-                for id in &ids {
-                    crate::db::logged(app.db.conn.execute("DELETE FROM trash WHERE id=?1", [id]), "delete trash");
+                if let Err(error) = app.db.forget_removed(&list, picked) {
+                    app.toast_err(format!("No removed tracks were forgotten. {error:#}"));
                 }
-                app.dialogs.trash = Some(Default::default());
             }
             None => {}
         }
@@ -1235,7 +1225,7 @@ fn confirm_windows(app: &mut App, ctx: &Context) {
             app.dialogs.trash = None;
         }
         if act.is_some() || !open {
-            ctx.data_mut(|d| d.remove::<std::sync::Arc<Vec<(i64, String, String, String, i64)>>>(cache_id));
+            app.dialogs.clear_trash_snapshot();
         }
     }
     if app.dialogs.player_edits.is_some() {

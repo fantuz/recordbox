@@ -423,10 +423,7 @@ impl Action {
                 }
             }
             MfxAbort(u) => crate::mfx::toggle(app, u as usize, true),
-            MfxAssign(u, upper) => {
-                app.prefs.fx.mfx.upper[u as usize] = upper;
-                app.save_prefs();
-            }
+            MfxAssign(u, upper) => crate::mfx::assign(app, u as usize, upper),
             MfxSelect(u, dir) => {
                 let preset = &mut app.prefs.fx.mfx.select[u as usize];
                 *preset = (i16::from(*preset) + i16::from(dir)).rem_euclid(4) as u8;
@@ -672,6 +669,22 @@ mod tests {
         assert_eq!(app.px.fxx.mfx.units[1].knob, 1.0);
         fire(&mut app, "MFX2Abort", 0, press);
         assert_eq!(app.px.fxx.mfx.units[1].knob, 0.0);
+        // Neither a MIDI mapping nor a panel click can move an active
+        // build or redirect a queued drop and its associated deck stop.
+        fire(&mut app, "MFX2On", 0, press);
+        assert!(app.px.fxx.mfx.units[1].on);
+        fire(&mut app, "MFX2Assign4", 0, press);
+        assert_eq!(app.prefs.fx.mfx.deck(1), 1);
+        app.px.fxx.mfx.units[1].phase_on = true;
+        fire(&mut app, "MFX2On", 0, press);
+        assert!(!app.px.fxx.mfx.units[1].on);
+        fire(&mut app, "MFX2Assign4", 0, press);
+        assert_eq!(app.prefs.fx.mfx.deck(1), 1);
+        app.px.fxx.mfx.units[1].phase_on = false;
+        app.prefs.perf_four = false;
+        fire(&mut app, "MFX2Assign4", 0, press);
+        assert_eq!(app.prefs.fx.mfx.deck(1), 1);
+        app.prefs.perf_four = true;
         fire(&mut app, "MFX2Assign4", 0, press);
         assert_eq!(Action::MfxAssign(1, true).led(&app, &hub, 0, false), Some(true));
         assert_eq!(Action::MfxAssign(1, false).led(&app, &hub, 0, false), Some(false));

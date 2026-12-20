@@ -543,6 +543,143 @@ fn master_release_echo(
     out
 }
 
+/// Peak second difference in each channel. Start two frames before an event
+/// so the first and second samples after it cannot hide a step or a kink.
+fn transition_db(dry: &[f32], out: &[f32], at: usize, rate: u32) -> [f32; 2] {
+    let window = rate as usize * 30 / 1000;
+    [0, 1].map(|c| {
+        let peak = |audio: &[f32]| {
+            audio
+                .windows(6)
+                .step_by(2)
+                .map(|w| (w[c + 4] - 2.0 * w[c + 2] + w[c]).abs())
+                .fold(0.0_f32, f32::max)
+        };
+        let reference = peak(&dry[..2 * (rate as usize / 10)]);
+        let event = peak(&out[2 * (at - 2)..2 * (at + window)]);
+        assert!(reference > 0.0);
+        20.0 * (event / reference).max(1e-9).log10()
+    })
+}
+
+#[test]
+fn transition_meter_catches_a_right_only_step_on_the_first_frame() {
+    let dry: Vec<_> = (0..9600)
+        .flat_map(|i| {
+            let x = (i as f64 * 440.0 * TAU / 48_000.0).sin() as f32;
+            [x, x]
+        })
+        .collect();
+    let mut out = dry.clone();
+    for frame in out[9600..].chunks_exact_mut(2) {
+        frame[1] += 0.1;
+    }
+    let [left, right] = transition_db(&dry, &out, 4800, 48_000);
+    assert!(left.abs() < 0.01 && right > 20.0, "{left}, {right}");
+}
+
+#[test]
+fn fx_render_stereo_transition_peaks() {
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
+    let mut cases = Vec::new();
+    // Reproduce #235 and fx_quality with both channels and the boundary
+    // included, using the same 48 kHz fixture and the shipped live controls.
+    let rate = 48_000;
+    let (on, step, off) = (4800, 124_800, 148_800);
+    let dry: Vec<_> = (0..off + 14_400)
+        .flat_map(|i| {
+            let t = i as f32 / rate as f32;
+            let x = 0.25 * (t * 440.0 * std::f32::consts::TAU).sin();
+            [x, 0.9 * x]
+        })
+        .collect();
+    for kind in [Kind::Reverb, Kind::Helix] {
+        for block in [64, 257, 512] {
+            let slot = SlotParams {
+                on: false,
+                level: 0.55,
+                ..SlotParams::new(kind)
+            };
+            let mut rack = routed_test_rack(slot, rate, 0, true, LiveDepthLimit::Full);
+            rack.units[0].params.quantize[0] = true;
+            let mut out = dry.clone();
+            for (start, end, enabled, level) in [
+                (0, on, false, 0.55),
+                (on, step, true, 0.55),
+                (step, off, true, 0.85),
+                (off, out.len() / 2, false, 0.85),
+            ] {
+                let slot = &mut rack.units[0].params.one;
+                slot.on = enabled;
+                slot.level = level;
+                for chunk in out[2 * start..2 * end].chunks_mut(2 * block) {
+                    rack.process(0, chunk, rate);
+                }
+            }
+            assert!(out.iter().all(|x| x.is_finite()));
+            let level_db = transition_db(&dry, &out, step, rate);
+            let off_db = transition_db(&dry, &out, off, rate);
+            let wet = |start: usize, end: usize| {
+                let energy = (2 * start..2 * end)
+                    .map(|i| f64::from(out[i] - dry[i]).powi(2))
+                    .sum::<f64>();
+                (energy / (2 * (end - start)) as f64).sqrt()
+            };
+            let before = wet(step - rate as usize, step);
+            assert!(before > 1e-4, "{kind:?} inactive");
+            let tail_db = 20.0 * (wet(off, out.len() / 2) / before).max(1e-9).log10();
+            let case = serde_json::json!({
+                "effect": format!("{kind:?}"), "sample_rate_hz": rate, "block_frames": block,
+                "live_sound": rack.units[0].params.live_sound,
+                "level_step_db": level_db, "off_db": off_db, "tail_db": tail_db,
+            });
+            assert!(off_db.iter().all(|&db| db <= 6.0), "{case}");
+            if kind == Kind::Helix {
+                assert!(level_db.iter().all(|&db| db <= 6.0), "{case}");
+            } else {
+                assert!(tail_db > 7.2, "REVERB tail cut short: {case}");
+            }
+            cases.push(case);
+        }
+    }
+    // Release ECHO uses the same seam as HELIX. A tone crossing zero
+    // exposes a lost slope even when the value at the join barely changes.
+    for rate in RATES {
+        let period = rate as usize / 8;
+        let (press, off) = (period, 4 * period);
+        let dry: Vec<_> = (0..off + period)
+            .flat_map(|i| {
+                let x = 0.25 * (i as f64 * TAU * 440.0 / f64::from(rate)).sin() as f32;
+                [x, -0.5 * x]
+            })
+            .collect();
+        for block in BLOCKS {
+            let out = master_release_echo(rate, block, &dry, press, off);
+            assert!(out.iter().all(|x| x.is_finite()));
+            let repeats = [1, 2].map(|i| transition_db(&dry, &out, press + i * period, rate));
+            let case = serde_json::json!({
+                "effect": "Release Echo", "sample_rate_hz": rate, "block_frames": block,
+                "repeat_db": repeats,
+            });
+            assert!(repeats.iter().flatten().all(|&db| db <= 6.0), "{case}");
+            cases.push(case);
+        }
+    }
+    if let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = serde_json::json!({
+            "schema_version": 1, "tone_hz": 440, "window_ms": 30,
+            "channels": ["left", "right"], "cases": cases,
+        });
+        std::fs::write(
+            dir.join("fx-transitions-v1.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn fx_render_master_release_echo_seams() {
     // The audio callback runs flushed (rt_fp); render the same way.
@@ -600,7 +737,7 @@ fn fx_render_master_release_echo_seams() {
                 "{label:?}: capture changed before its first repeat"
             );
             let max_step = |frame: usize| {
-                let n = rate as usize / 250; // 4 ms covers the entire splice
+                let n = super::splice_frames(rate as f32, period) + 2; // include the first unspliced samples
                 let lo = (frame - 1) * 2;
                 let hi = (frame + n) * 2;
                 max_error(&output[lo..hi - 2], &output[lo + 2..hi])

@@ -3,6 +3,14 @@
 //! the output stream runs, after a short warm-up, with the test allocator counting every heap
 //! call made on this thread (`rt_guard`).
 
+#[path = "beat_fx_levels.rs"]
+mod levels;
+
+// The v0.11.2 test adapter supplies its four saved deck fades here.
+fn level_stream() -> StreamDecks {
+    StreamDecks::new()
+}
+
 use super::*;
 use crate::rt_guard::forbid_alloc;
 
@@ -84,6 +92,37 @@ fn the_deck_and_mixer_render_path_never_touches_the_heap() {
     assert_eq!(heap, 0, "the audio callback's render path made {heap} heap calls");
     assert!(out.iter().all(|v| v.is_finite()));
     assert!(out.iter().any(|v| v.abs() > 1e-4), "the decks are audible");
+}
+
+#[test]
+fn edit_mix_shares_the_callback_budget_and_recovers_without_allocating() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let held = crate::edit_audio::EDIT.lock();
+    let mut out = [0.125; 32];
+    let mut wait = audio_wait_budget(16, RATE);
+    let before = EDIT_LOCK_TIMEOUTS.load(Relaxed);
+    let dropped = AUDIO_DROPPED.load(Relaxed);
+    let ((), heap) = forbid_alloc(|| {
+        crate::edit_audio::mix(&mut out, 2, RATE, &mut wait);
+    });
+    assert_eq!(heap, 0);
+    assert!(wait.is_zero(), "a held EDIT lock consumes the short shared budget");
+    assert_eq!(out, [0.125; 32]);
+    let ((), heap) = forbid_alloc(|| {
+        crate::edit_audio::mix(&mut out, 2, RATE, &mut wait);
+    });
+    assert_eq!(heap, 0);
+    assert_eq!(out, [0.125; 32], "a missed editor leaves other audio alone");
+    assert_eq!(EDIT_LOCK_TIMEOUTS.load(Relaxed), before + 2);
+    assert!(AUDIO_DROPPED.load(Relaxed) >= dropped + 2);
+
+    drop(held);
+    let ((), heap) = forbid_alloc(|| {
+        crate::edit_audio::mix(&mut out, 2, RATE, &mut wait);
+    });
+    assert_eq!(heap, 0);
+    assert_eq!(EDIT_LOCK_TIMEOUTS.load(Relaxed), before + 2, "an immediate lock still succeeds");
 }
 
 #[test]

@@ -219,7 +219,8 @@ fn pipeline(dev: &MetalDevice, name: &'static str) -> Result<Arc<ComputePipeline
         }
     };
     let func = lib.get_function(name, None).map_err(msg)?;
-    let pipe = Arc::new(dev.metal_device().new_compute_pipeline_state_with_function(&func).map_err(msg)?);
+    let pipe = Arc::new(dev.metal_device().new_compute_pipeline_state_with_function(&func)
+        .map_err(|e| crate::stems::backend::metal_pipeline_error(name, e))?);
     pipes.push((id, name, pipe.clone()));
     Ok(pipe)
 }
@@ -294,7 +295,7 @@ impl CustomOp2 for Gemm {
         let enc = dev.command_encoder()?;
         enc.set_label("gemm");
         candle_metal_kernels::call_mlx_gemm(dev.metal_device(), &enc, dev.kernels(), candle_metal_kernels::GemmDType::F32, (b, m, n, k), ll.stride(), ll.start_offset() * 4, lhs.buffer(), rl.stride(), rl.start_offset() * 4, rhs.buffer(), &out)
-            .map_err(msg)?;
+            .map_err(|e| crate::stems::backend::metal_pipeline_error("MLX GEMM", e))?;
         drop(enc);
         let mut shape = ld[..rank - 2].to_vec();
         shape.extend([m, n]);

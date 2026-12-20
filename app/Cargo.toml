@@ -115,6 +115,10 @@ candle-metal-kernels = "0.11.1"
 objc2-metal = "0.3"
 objc2 = "0.6"
 
+[dev-dependencies]
+# Profile SQLite statements in the headless UI contention regression.
+rusqlite = { version = "0.44", features = ["trace"] }
+
 [profile.dev]
 opt-level = 2
 

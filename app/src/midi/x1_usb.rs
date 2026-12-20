@@ -605,7 +605,7 @@ fn run(hub: &Weak<Hub>, mut usb: Usb, session: &direct_reader::Session<'_>) -> R
             crate::live_env::raise_control_priority();
             // These are in-memory updates; the USB loop sends the latest changed
             // frame. Wire-MIDI pacing here would delay lamps within that frame.
-            run_lamp_output(&device, &lamps);
+            device.guard_feedback(|| run_lamp_output(&device, &lamps), std::thread::sleep);
             device.output_closed();
         })
     };
@@ -883,6 +883,19 @@ mod tests {
     }
 
     #[test]
+    fn native_x1_turns_drive_the_live_delay_and_filter_sweep() {
+        let device = mapped_device().unwrap();
+        let mut panel = Panel::new(&map());
+        crate::midi::x1_fx_tests::check_sweep(true, |hub, index, raw| {
+            let start = 8 + 2 * index;
+            panel.report[start..start + 2].copy_from_slice(&raw.to_be_bytes());
+            panel.decoder.decode(&panel.report, |packet, native| {
+                hub.mapped_message(&device, packet, 0.0, 0, 0, native);
+            });
+        });
+    }
+
+    #[test]
     fn knobs_send_seven_bits_without_flicker() {
         let map = map();
         let mut panel = Panel::new(&map);
@@ -1007,6 +1020,45 @@ mod tests {
         assert_eq!(frame[1 + lamp(A_PLAY).unwrap()], DIM);
         assert_eq!(frame[1 + lamp(B_PLAY).unwrap()], BRIGHT);
         assert!(cadence.take(&mut lamps, start + LAMP_INTERVAL * 2, false).is_none());
+    }
+
+    #[test]
+    fn lamp_worker_recovers_after_a_fault_and_stops_retrying_persistent_faults() {
+        let device = mapped_device().unwrap();
+        device.seed_output(ports::Endpoint { name: NAME.into(), id: INPUT_ID.into() });
+        let mut lamps = Lamps::default();
+        {
+            let mut out = device.out.lock();
+            out.queue = Default::default();
+            out.queue.push([NORMAL, A_PLAY, 0], 0);
+        }
+        let mut calls = 0;
+        let mut waits = 0;
+        device.guard_feedback(|| {
+            device.run_output_with_pacing(|packet| {
+                calls += 1;
+                if calls == 1 {
+                    // Queue a fresh packet while the output lock is released.
+                    let mut out = device.out.lock();
+                    out.queue = Default::default();
+                    out.queue.push([NORMAL, A_PLAY, 127], 0);
+                    panic!("injected lamp fault");
+                }
+                lamps.apply(*packet);
+                device.alive.store(false, Relaxed);
+                device.out.lock().clear_on_close.clear();
+                Ok(())
+            }, |_| {});
+        }, |_| waits += 1);
+        assert_eq!((calls, waits), (2, 1));
+        assert_eq!(lamps.frame()[1 + lamp(A_PLAY).unwrap()], BRIGHT);
+        device.alive.store(true, Relaxed);
+        waits = 0;
+        device.guard_feedback(|| panic!("persistent lamp fault"), |_| waits += 1);
+        assert_eq!(waits, 7);
+        assert!(super::super::FEEDBACK_STOPPED.swap(false, Relaxed));
+        device.alive.store(false, Relaxed);
+        device.guard_feedback(|| panic!("disconnected"), |_| panic!("retry after unplug"));
     }
 
     #[test]

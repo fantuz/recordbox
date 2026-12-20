@@ -68,6 +68,7 @@ fn pipelines(dev: &MetalDevice) -> Option<Arc<[TensorGemm; 3]>> {
             Ok(ops) => Some(Arc::new(ops)),
             Err(e) => {
                 eprintln!("Metal tensor operations unavailable, using Candle matrix multiplication: {e}");
+                crate::applog::try_info(format!("stems: falling back to Candle matrix multiplication ({e})"));
                 None
             }
         }
@@ -144,7 +145,8 @@ fn compile_and_verify(dev: &MetalDevice) -> Result<[TensorGemm; 3]> {
         .map_err(msg)?;
     let compile = |variant: usize| -> Result<TensorGemm> {
         let function = library.get_function(KERNELS[variant], None).map_err(msg)?;
-        let pipeline = gpu.new_compute_pipeline_state_with_function(&function).map_err(msg)?;
+        let pipeline = gpu.new_compute_pipeline_state_with_function(&function)
+            .map_err(|e| crate::stems::backend::metal_pipeline_error(KERNELS[variant], e))?;
         if pipeline.as_ref().threadExecutionWidth() != 32 || pipeline.max_total_threads_per_threadgroup() < 128 {
             candle_core::bail!("incompatible Metal tensor threadgroup")
         }
@@ -225,18 +227,11 @@ mod tests {
 
     #[test]
     fn tensor_gemm_matches_reference_on_apple10() -> Result<()> {
-        #[cfg(target_os = "macos")]
-        if !crate::stems::backend::metal_runtime_available() {
-            eprintln!("Metal tensor hardware check skipped: macOS 15 or newer is required by this build");
-            return Ok(());
-        }
-        let Ok(Device::Metal(dev)) = Device::new_metal(0) else {
-            eprintln!("Metal tensor hardware check skipped: no Metal device on this runner");
-            return Ok(());
-        };
+        let Some(device) = crate::stems::backend::test_metal_device() else { return Ok(()) };
+        let dev = device.as_metal_device()?;
         let gpu = dev.metal_device().as_ref();
         if gpu.supportsFamily(MTLGPUFamily::Apple10) && gpu.supportsFamily(MTLGPUFamily::Metal4) {
-            compile_and_verify(&dev)?;
+            compile_and_verify(dev)?;
             eprintln!("Metal 4 tensor GEMM verified all three layouts on Apple GPU family 10");
         } else {
             eprintln!("Metal tensor hardware check skipped: the device does not expose Apple10 and Metal 4");

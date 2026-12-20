@@ -1194,6 +1194,10 @@ fn live_additive_dry(kind: Kind, freeze_requested: bool, original: f32) -> f32 {
 pub(crate) struct Slot {
     /// Sample ramps for dry/wet gains, the live delta blend, and direct feedback loops.
     live_gains: [crate::fx_lfo::Sf; 4],
+    // Measure the actual live signal before the final blend. A preset run
+    // can have different sends, delay reads and feedback at the same LEVEL.
+    #[cfg(test)]
+    live_delta_energy: Option<(f64, usize)>,
     // fx7b
     /// SPIRAL / SPIRAL UP / SPIRAL DOWN: rekordbox's `SpiralCore` (`crate::fx_spiral`), and
     /// SPIRAL UP / DOWN's input gain (`RmxSpiral` 656, 0.66667 ms).
@@ -1262,6 +1266,8 @@ pub(crate) struct Slot {
     /// eased over 3.3 ms, so OFF or a resumed turn puts no step into an echo line or a
     /// reverb, where it would come back a delay later.
     reverb_send: f32,
+    /// Exact silence since clear, including the send ramp after OFF (#156).
+    reverb_fed: bool,
     /// How far the dry share has eased back to whole while a tail rings out after OFF
     /// (0 .. 1, over 3.3 ms; #258). The echoes and REVERB are additive, so this only moves
     /// the kinds with a dry share of their own (REVERB DOWN, HELIX).
@@ -1551,6 +1557,8 @@ impl Slot {
     pub(crate) fn empty() -> Slot {
         Slot {
             live_gains: [crate::fx_lfo::Sf::new(48000.0); 4],
+            #[cfg(test)]
+            live_delta_energy: None,
             // fx7b
             spc: crate::fx_spiral::SpiralCore::new(48000.0, 0, false),
             rmx_ig: crate::fx_echo::GainSm::new(0.0),
@@ -1589,6 +1597,7 @@ impl Slot {
             raw_history: lazy_stereo::History::try_new(0).expect("empty history"),
             drain_frames: 0,
             reverb_send: 0.0,
+            reverb_fed: false,
             ring_restore: 0.0,
             ring_out: false,
             fade_k: 0.0,
@@ -1605,6 +1614,7 @@ impl Slot {
         // (A fresh turn eases its send in too: a send opening on one sample came back from the
         // line a delay later, MT DELAY +6 dB at ON, #258.)
         self.reverb_send = 0.0;
+        self.reverb_fed = false;
         self.ring_restore = 0.0;
         self.ring_out = false;
         self.fade_k = 0.0;
@@ -3247,7 +3257,9 @@ impl Slot {
                         }
                         if kind == RevDelay {
                             (el, er) = f.next(il, ir);
-                        } else if gr == 0.0 {
+                        } else if gr == 0.0 && self.bg[2].target == 0.0 {
+                            // REV pre-reads a stretch. The first sample of an
+                            // opening ramp also has zero gain, but the rest need audio.
                             f.write_muted(il, ir);
                             el *= gf;
                             er *= gf;
@@ -3341,6 +3353,16 @@ impl Slot {
                     // An abrupt send cut comes back through the combs ~22 ms
                     // later. The send (above) eases over the usual 3.33 ms while
                     // the return and its feedback state stay alive for the full tail.
+                    // A quiet return alone cannot rule out a delayed reflection.
+                    // Once the send has closed, a never-fed reverb has no such
+                    // history. Finish the usual bypass ramp instead of running
+                    // combs for the whole RT60 on an empty deck.
+                    if !self.reverb_fed {
+                        self.reverb_fed = il != 0.0 || ir != 0.0;
+                        if ringing_out && !self.reverb_fed && self.reverb_send == 0.0 {
+                            self.drain_frames = 0;
+                        }
+                    }
                     let (rl, rr) = self.verb.frame(il, ir);
                     mixed(rl, rr)
                 }
@@ -3777,6 +3799,11 @@ impl Slot {
                     mixed(y[0], y[1])
                 }
             };
+            #[cfg(test)]
+            if let Some((energy, samples)) = &mut self.live_delta_energy {
+                *energy += f64::from(ol + tl - xl).powi(2) + f64::from(or + tr - xr).powi(2);
+                *samples += 2;
+            }
             let blend = |original: f32, processed: f32| match amount {
                 0.0 => original,
                 1.0 => processed,
@@ -4300,6 +4327,9 @@ pub struct Rack {
     rejected_rate: Option<usize>,
     reduced_capacity: Option<CapacityReduction>,
     expanded_bytes: usize,
+    // The rate-dependent charge released when a quarantined bus is replaced.
+    // Shared MERGE units keep their capacity and are charged only to the rack.
+    bus_bytes: [usize; CHANNELS],
     pub units: [Unit; 2],
     pub scratch: [Vec<f32>; 4],
     /// The interface has the FX panel in use (else the audio path skips the units).
@@ -4439,7 +4469,7 @@ impl Rack {
 
     fn with_scratch(rate_capacity: usize, scratch: [Vec<f32>; 4]) -> Rack {
         let unit = || Unit { params: UnitParams::new(), channels: [None, None, None, None, None, None] };
-        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None, tempo_follows: false, period: 0, master_cfx_period: 0, sampler_cfx_period: 0, clock_start: 0.0, clock_end: 0.0 }
+        Rack { rate_capacity, rejected_rate: None, reduced_capacity: None, expanded_bytes: 0, bus_bytes: [0; CHANNELS], units: [unit(), unit()], scratch, enabled: false, performance: true, master_cfx: crate::cfx::Cfx::new(), master_cfx_set: (0, 0.5, 0.5), sampler_cfx: crate::cfx::Cfx::new(), sampler_cfx_set: (0, 0.5, 0.5), beat: [None; CHANNELS], pads: [None, None, None, None], pad_set: [PadSet::NONE; 4], pad_bpm: [120.0; 4], pad_quantize: [false; 4], merge: None, master_release: None, master_bpm: 120.0, master_rel: None, tempo_follows: false, period: 0, master_cfx_period: 0, sampler_cfx_period: 0, clock_start: 0.0, clock_end: 0.0 }
     }
 
     #[cfg(test)]
@@ -4595,6 +4625,7 @@ impl Rack {
                     self.master_cfx.mark_stale();
                 }
                 self.master_cfx_period = self.period;
+                self.master_cfx.set_gate_parity(self.units[0].params.live_sound.rekordbox_parity);
                 self.master_cfx.process_master(k, if self.enabled { c } else { 0.5 }, p, buf, rate);
             }
         }
@@ -4606,6 +4637,7 @@ impl Rack {
                     self.sampler_cfx.mark_stale();
                 }
                 self.sampler_cfx_period = self.period;
+                self.sampler_cfx.set_gate_parity(self.units[0].params.live_sound.rekordbox_parity);
                 self.sampler_cfx.process(k, if engaged { c } else { 0.5 }, p, buf, rate);
             }
         }
@@ -4621,10 +4653,14 @@ fn missed_periods(last: u64, now: u64) -> bool {
 /// The rack, made when Performance mode first needs it (about 30 MB of delay lines).
 pub static RACK: Mutex<Option<Box<Rack>>> = Mutex::new(None);
 
+mod bus_recovery;
+pub(crate) use bus_recovery::repair_quarantined;
+
 /// Allocate a missing buffer with the callback's mutex released. If another producer
 /// filled this slot meanwhile, keep the live state and free the unused buffer unlocked.
 fn prepare_box<T>(
     guard: &mut MutexGuard<'_, Option<Box<Rack>>>,
+    bus: Option<usize>,
     slot: impl Fn(&mut Rack) -> &mut Option<Box<T>>,
     desired_rate: usize,
     linear: usize,
@@ -4645,6 +4681,7 @@ fn prepare_box<T>(
     if slot(live).is_none() && charge <= EXTRA_FX_BYTES.saturating_sub(live.expanded_bytes) {
         *slot(live) = Some(made);
         live.expanded_bytes += charge;
+        if let Some(ch) = bus { live.bus_bytes[ch] += charge; }
         if chosen < desired_rate {
             live.note_capacity(desired_rate, chosen);
             MutexGuard::unlocked(guard, || log_reduced_capacity("channel", desired_rate, chosen));
@@ -4658,6 +4695,7 @@ fn prepare_box<T>(
 /// Build a selected effect's optional DSP cores before making the setting visible to audio.
 fn prepare_slot(
     guard: &mut MutexGuard<'_, Option<Box<Rack>>>,
+    bus: usize,
     slot: impl Fn(&mut Rack) -> &mut Slot,
     kind: Kind,
     single: bool,
@@ -4678,6 +4716,7 @@ fn prepare_slot(
         if charge <= EXTRA_FX_BYTES.saturating_sub(live.expanded_bytes) {
             let old = slot(live).rev_install(kind, single, made);
             live.expanded_bytes += charge;
+            live.bus_bytes[bus] += charge;
             live.note_capacity(rate, chosen);
             MutexGuard::unlocked(guard, || {
                 drop(old);
@@ -4805,12 +4844,12 @@ fn populate_rack(
     for (u, params) in settings.iter().enumerate() {
         for (ch, &wanted) in params.assign.iter().enumerate() {
             if wanted {
-                prepare_box(guard, |rack| &mut rack.units[u].channels[ch], rate, 70, 4, Channel::try_new_at)?;
+                prepare_box(guard, Some(ch), |rack| &mut rack.units[u].channels[ch], rate, 70, 4, Channel::try_new_at)?;
                 let active_slots = if params.single { 3..4 } else { 0..3 };
                 for i in active_slots {
                     let kind = if params.single { params.one.kind } else { params.slots[i].kind };
                     if rack(guard).units[u].channels[ch].is_some() {
-                        prepare_slot(guard, |r| &mut r.units[u].channels[ch].as_mut().unwrap().slots[i], kind, params.single)?;
+                        prepare_slot(guard, ch, |r| &mut r.units[u].channels[ch].as_mut().unwrap().slots[i], kind, params.single)?;
                     }
                 }
             }
@@ -4818,17 +4857,17 @@ fn populate_rack(
     }
     for (ch, wanted) in pads.into_iter().enumerate() {
         if wanted {
-            prepare_box(guard, |rack| &mut rack.pads[ch], rate, 40, 1, PadChan::try_new_at)?;
+            prepare_box(guard, Some(ch), |rack| &mut rack.pads[ch], rate, 40, 1, PadChan::try_new_at)?;
             if let Some(beat) = pad_sets[ch].beat.filter(|_| rack(guard).pads[ch].is_some()) {
-                prepare_slot(guard, |r| &mut r.pads[ch].as_mut().unwrap().ch.slots[0], beat.kind, false)?;
+                prepare_slot(guard, ch, |r| &mut r.pads[ch].as_mut().unwrap().ch.slots[0], beat.kind, false)?;
             }
         }
     }
     if master_release {
-        prepare_box(guard, |rack| &mut rack.master_rel, rate, 30, 0, Channel::try_without_slots)?;
+        prepare_box(guard, Some(MASTER), |rack| &mut rack.master_rel, rate, 30, 0, Channel::try_without_slots)?;
     }
     if merge {
-        prepare_box(guard, |rack| &mut rack.merge, rate, 2 * (3 * (10 + 24 + 8 + 8) + 30 + 8), 6, crate::mfx::Engine::try_new_at)?;
+        prepare_box(guard, None, |rack| &mut rack.merge, rate, 2 * (3 * (10 + 24 + 8 + 8) + 30 + 8), 6, crate::mfx::Engine::try_new_at)?;
     }
     Some(())
 }
@@ -5718,7 +5757,7 @@ mod tests {
         let shared = Mutex::new(Some(Box::new(Rack::new())));
         let mut guard = shared.lock();
         let attempts = std::cell::Cell::new(0);
-        prepare_box(&mut guard, |rack| &mut rack.master_rel, 96_000, 30, 0, |rate| {
+        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, 96_000, 30, 0, |rate| {
             assert!(shared.try_lock().is_some(), "rack locked while preparing {rate}");
             attempts.set(attempts.get() + 1);
             if rate == BASE_RATE { Channel::try_without_slots(rate) } else { None }
@@ -5732,7 +5771,7 @@ mod tests {
     fn first_use_allocation_releases_the_lock_and_preserves_live_state() {
         let shared = Mutex::new(Some(Box::new(Rack::new())));
         let mut guard = shared.lock();
-        prepare_box(&mut guard, |rack| &mut rack.master_rel, BASE_RATE, 30, 0, |_| {
+        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, BASE_RATE, 30, 0, |_| {
             let mut concurrent = shared.try_lock().expect("audio must be able to take the lock");
             let mut live = Channel::try_without_slots(BASE_RATE).unwrap();
             live.ring.w = 27;
@@ -5740,7 +5779,7 @@ mod tests {
             Channel::try_without_slots(BASE_RATE)
         }).unwrap();
         assert_eq!(rack(&mut guard).master_rel.as_ref().unwrap().ring.w, 27);
-        prepare_box(&mut guard, |rack| &mut rack.master_rel, BASE_RATE, 30, 0, |_| panic!("existing buffer was recreated")).unwrap();
+        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, BASE_RATE, 30, 0, |_| panic!("existing buffer was recreated")).unwrap();
     }
 
     #[test]
@@ -7195,7 +7234,7 @@ mod tests {
     fn failure_to_reserve_a_high_rate_path_uses_existing_baseline_policy() {
         let shared = Mutex::new(Some(Box::new(Rack::new())));
         let mut guard = shared.lock();
-        prepare_box(&mut guard, |rack| &mut rack.master_rel, 192_000, 30, 0, |rate| {
+        prepare_box(&mut guard, Some(MASTER), |rack| &mut rack.master_rel, 192_000, 30, 0, |rate| {
             if rate > BASE_RATE { return None; }
             Channel::try_without_slots(rate)
         }).unwrap();
@@ -7494,6 +7533,9 @@ fn ab_shipped_unit(u: &mut UnitParams) { u.live_depth = Some(LiveDepthLimit::Ful
 #[cfg(test)]
 #[path = "fx/fx_quality.rs"]
 mod fx_quality;
+#[cfg(test)]
+#[path = "fx/live_route_tests.rs"]
+mod live_route_tests;
 #[cfg(test)]
 #[path = "fx/fx_transition_tests.rs"]
 mod fx_transition_tests;

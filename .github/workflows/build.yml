@@ -45,6 +45,7 @@ jobs:
       package_ids: ${{ steps.reuse.outputs.package_ids }}
       smoke_ids: ${{ steps.reuse.outputs.smoke_ids }}
       version_changed: ${{ steps.candidate.outputs.version_changed }}
+      stems_changed: ${{ steps.stems.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,6 +81,15 @@ jobs:
         # A release candidate also smoke-tests the Intel package on macOS Tahoe (#80). Pushes never do.
         id: candidate
         run: python packaging/version_change.py >> "$GITHUB_OUTPUT"
+
+      - name: Select real macOS inference for changes to the separation backend
+        id: stems
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          paths=$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA" -- app/src/stems)
+          if [ -n "$paths" ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
 
       - name: Select an exact-source validated main build for tags
         id: reuse
@@ -118,7 +128,10 @@ jobs:
       - name: Application tests
         env:
           RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-render
+          RECORDBOX_LIBRARY_REPORT_DIR: ${{ github.workspace }}/reports/library
         run: python packaging/run_tests.py --output reports
+      - name: Compare live Beat FX takes against the recorder and master controls
+        run: python packaging/check_fx_level_takes.py reports/fx-render
       - name: FX benchmark (per-effect CPU and sound; fails if silence costs 4x playing)
         shell: bash
         run: |
@@ -158,13 +171,30 @@ jobs:
           sparse-checkout: |
             /.testdata/RBv7/demo/rekordbox/
             /.testdata/RBv7/demo/export/PIONEER/
+      - name: Fetch the two public rekordcrate timing pairs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Holzhaus/rekordcrate
+          ref: 68cd702e9c78bde4b9eab477e0a7547a0cb69768
+          path: fixtures/rekordcrate
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P016/0000875E/ANLZ0000.DAT
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P016/0000875E/ANLZ0000.EXT
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P053/0001D21F/ANLZ0000.DAT
+            /data/complete_export/demo_tracks/PIONEER/USBANLZ/P053/0001D21F/ANLZ0000.EXT
       - name: Verify desktop write-back and USB compatibility on disposable v6 and v7 exports
         env:
           RECORDBOX_TEST_PYREKORDBOX: ${{ github.workspace }}/fixtures/pyrekordbox
           RECORDBOX_TEST_RBOX: ${{ github.workspace }}/fixtures/rbox
+          RECORDBOX_TEST_ORACLES: ${{ github.workspace }}/fixtures/rekordcrate
+        shell: bash
         run: |
           cargo test --manifest-path app/Cargo.toml --locked rbimport::writeback:: -- --ignored --test-threads=1
-          cargo test --manifest-path app/Cargo.toml --locked export::public_device_tests:: -- --ignored --test-threads=1
+          cargo test --manifest-path app/Cargo.toml --locked --bin recordbox export::public_device_tests:: \
+            -- --ignored --nocapture --test-threads=1 2>&1 | tee reports/public-device-tests.txt
+          grep -F 'Replayed 2 unique public pairs, 625 rows' reports/public-device-tests.txt
       - name: Formatting report (existing formatting debt is advisory)
         shell: bash
         run: |
@@ -310,7 +340,7 @@ jobs:
         if: runner.os == 'Linux'
         run: >-
           sudo apt-get update && sudo apt-get install -y libasound2-dev libssl-dev
-          pkg-config xvfb xauth libgl1 libgl1-mesa-dri libegl1 libx11-6
+          pkg-config xvfb xauth desktop-file-utils libglib2.0-bin libgl1 libgl1-mesa-dri libegl1 libx11-6
           libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
       - name: Fetch pinned Windows OpenSSL build tooling
         if: runner.os == 'Windows'
@@ -425,6 +455,29 @@ jobs:
         run: cargo clean --locked --release --manifest-path app/Cargo.toml --package asio-sys
       - name: Compile the release application and its native test executable
         run: python packaging/native_checks.py build
+      - name: Exercise live FX controls, keylock and Auto phase recovery
+        shell: bash
+        run: |
+          python packaging/native_checks.py test --nocapture \
+            audio::live_fx_controls:: ui_fx::rack_sync_tests:: fx::live_route_tests:: \
+            audio::resample_tests:: analysis::rb_hp::phase::
+          python packaging/native_checks.py test --ignored --exact --nocapture audio::resample_tests::keylock_alignment_timing
+      - name: Measure encrypted reads on disposable libraries
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        shell: bash
+        env:
+          RECORDBOX_SQL_REPORT_DIR: ${{ github.workspace }}/reports/sql-connection
+          PROBE: ${{ runner.os == 'Windows' && 'windows_overlap_readers' || 'encrypted_size_matrix' }}
+        run: python packaging/native_checks.py test --ignored --exact --nocapture "rbimport::connection_bench::$PROBE"
+      - name: Preserve encrypted read measurements
+        if: always() && hashFiles('reports/sql-connection/*.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sql-connection-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
+          path: reports/sql-connection/*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Fetch the public mixed USB export for OneLibrary verification
         if: runner.os == 'Linux'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -453,6 +506,9 @@ jobs:
           export::pdb::tests:: export::anlz::tests:: export::usb_target::tests::
           phrase_rb::unit:: midi::routing::tests:: sampler_ext::tests::concurrent_captures_preserve_all_three_files
           rbimport::discovery:: rbimport::media:: rbimport::snapshot_tests:: rbimport::schema_tests:: rbimport::merge::tests:: rbimport::writeback::
+          rbimport::audit:: rbimport::pqtz_tests:: app::analysis_save::tests:: delayed_usb_consumer_receives_every_analysis_result
+          app::library_edits::tests:: app::library_frame_tests:: finished_stem_keys_wait_for_writer
+          ui_sync::relocation::tests:: ui_sync::health::tests:: ui_sync::cue_guidance::tests::
           export::usb_fix_test::a1_a_row_too_big_for_a_page_is_an_error_not_a_panic
           export::usb_fix_test::a1_aligned_rows_paginate_at_row_group_boundaries_without_overlap
       - name: Check portable MIDI input, feedback and diagnostics
@@ -480,13 +536,13 @@ jobs:
         run: >-
           python packaging/native_checks.py test
           app::hardware_setup::tests:: ui_prefs_adv::hardware_preferences_tests::
-          stems::backend::inventory::tests:: stems::hardware::tests:: stems::cache_tests:: disk_space::tests:: stems::provider_downloads::tests::
+          stems::backend::inventory::tests:: stems::demo_check::tests:: stems::hardware::tests:: stems::cache_tests:: disk_space::tests:: stems::provider_downloads::tests::
           app::stem_cache_tests:: stems::vocal_summary_tests:: waiting_for_a_shared_gpu
           model_download_reports_progress_across_installed_and_missing_checkpoints
           browser_ext::matching::tests:: app::match_enrichment::tests:: app::lookup_query::tests:: onetagger::tests::
           onetagger::file_inspection::tests:: ui_dialogs::file_inspection::tests:: file_ratings::tests:: reviewed_file_ratings_
           output_health_reports_first_frames_and_coalesces_xruns
-          memory_budget::tests:: gl_debug::tests:: session_log::tests:: exit_request::tests::
+          live_env:: memory_budget::tests:: resampling_tables_fit_one_shared_budget_line gl_debug::tests:: session_log::tests:: exit_request::tests::
           mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state
           recording_writer_counts_actual_pcm_overs_without_changing_quantization
           live_gate_comp_ pitch_echo_live_retime_preserves_stereo_repeat_energy
@@ -504,18 +560,53 @@ jobs:
           ui_browser::collection_render_tests:: fx_echo_plus::tests:: fx::tests::prepared_rack
           fx::tests::first_use_allocation
       - name: Check beat grids, audio export, effect history and output routing on the native package target
+        env:
+          RECORDBOX_FX_RENDER_REPORT_DIR: ${{ github.workspace }}/reports/fx-levels
         shell: bash
         run: >-
           python packaging/native_checks.py test
           analysis::rb_hp::net::tests:: analysis::rb_hp::focus2::tests:: analysis::rb_hp::class::tests::
-          analysis::rb_hp::model_grid_tests:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
-          edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests::
+          analysis::rb_hp::model_grid_tests:: analysis::rb_hp::reference_benchmark:: export::anlz::grid_pair::tests:: b1_a_device_track_is_imported_with_cues_grid_tags_and_analysis
+          edit_render::tests:: stem_export::tests:: audio::deck_mix_tests:: audio::flac_tail::tests:: audio::output_error_tests:: ui_fx::tests:: ui_fx::merge_
           audio::realtime_tests:: rt_guard:: mix_point_ cue_and_track_gain_ramp
+          issue_234_ sampler::wrap_tests:: recorder_source_change_discards_old_preroll
+          censor_never_reads_invalidated_history_even_during_the_out_fade
+          fx::bus_recovery::tests:: mfx::tests::damaged_merge_unit_stays_silent
           sampler::tests::looped_clip_callback_uses_no_heap_after_setup
           recorder::tests::recorder_callback_rolls_into_capture_without_heap_activity
           fx::tests::roll_family_ fx_roll::tests::
           dry_history_matches_stereo_frame_writes idle_slot_changes_preserve
           resetting_jet_and_mobius pitch_reset_clears forward_and_reverse_line_cursors_wrap
+      - name: Check the Windows master and REC OUT comparisons
+        if: runner.os == 'Windows'
+        run: python packaging/check_fx_level_takes.py reports/fx-levels
+      - name: Check the isolated Active Censor monitor and channel meter
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RECORDBOX_CENSOR_PROBE: ${{ github.workspace }}/reports/fx-levels/censor
+        run: |
+          $dir = $env:RECORDBOX_CENSOR_PROBE
+          New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
+          python packaging/compare_censor_monitor.py probe "$dir/probe.wav"
+          if ($LASTEXITCODE) { throw 'Probe generation failed' }
+          python packaging/native_checks.py test --ignored --exact audio::fault_tests::active_censor_monitor_probe
+          if ($LASTEXITCODE) { throw 'Native monitor test failed' }
+          python packaging/compare_censor_monitor.py compare "$dir/master.wav" "$dir/cue.wav" --expect processed |
+            Tee-Object -FilePath "$dir/recordbox.json"
+          if ($LASTEXITCODE) { throw 'Channel CUE capture failed validation' }
+      - name: Preserve Windows level takes and analysis clocks
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audio-checks-windows-x64-${{ github.sha }}
+          path: |
+            reports/fx-levels/beat-fx-levels*
+            reports/fx-levels/issue-234-clocks.json
+            reports/fx-levels/censor/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
       - name: Exercise the FX regression batch on the native package target
         shell: bash
         run: >-
@@ -529,6 +620,9 @@ jobs:
           spiral_level_does_not_cancel_antiphase_stereo
           subnormal_samples_do_not_enter_feedback_or_quarantine_the_bus
           fx_quality_matches_the_committed_baseline
+          live_time_detents_hold_stereo_level leaving_live_mode_cancels gated_reverse_time_supersedes muted_reverse_
+          rekordbox_parity_restores_the_read_gate_jump_on_a_live_time_change
+          fx_render_stereo_transition_peaks transition_meter_catches_a_right_only_step fx_render_master_release_echo_seams
           the_quality_guard_flags_clicks_cut_tails_level_and_block_changes
           the_output_callback_runs_with_denormals_flushed
           audio::fault_tests::
@@ -700,6 +794,32 @@ jobs:
           python packaging/check_prolink_consume.py "$companion/prolink"
           cmp "$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
+          # Use the same pinned research checkpoint as the DirectML tests.
+          # Never bundle it, and never point an inference check at a real library.
+          if [ "${{ needs.version.outputs.stems_changed }}" = true ]; then
+            profile=$(mktemp -d "$RUNNER_TEMP/stems-demo.XXXXXX")
+            mkdir -p "$profile/models"
+            model="$profile/models/955717e8-8726e21a.th"
+            curl --fail --location --silent --show-error --retry 3 --max-time 120 \
+              https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th -o "$model"
+            echo "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4  $model" | shasum -a 256 -c -
+            PREPDECK_DATA="$profile" "$unpacked/Recordbox.app/Contents/MacOS/recordbox" --stems-demo-check | tee "$profile/stems-demo.json"
+            test ! -e "$profile/library.db"
+            python - "$profile/stems-demo.json" <<'PY'
+          import json, platform, sys
+          from pathlib import Path
+          result = json.loads(Path(sys.argv[1]).read_text())
+          assert not result['forced_cpu'] and result['pcm16_round_trip']
+          assert result['segments'] > 0 and result['frames'] > 0
+          if platform.machine() == 'x86_64':
+              assert result['backend'] == 'CPU', result
+          # Preserve the strict smoke artifact file list.
+          path = Path('smoke/smoke.json')
+          report = json.loads(path.read_text())
+          report['stems_demo'] = result
+          path.write_text(json.dumps(report, indent=2) + '\n')
+          PY
+          fi
           # The drag-to-Applications disk image of this exact sealed app. Mounted read-only, its app
           # must pass codesign and equal this ZIP; installer.json records that for the release.
           mkdir -p installers
@@ -761,6 +881,7 @@ jobs:
         shell: bash
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
+          RECORDBOX_TEST_LINUX_MENU: '1'
         run: |
           archives=(dist/*.tar.gz)
           test "${#archives[@]}" -eq 1
@@ -1117,6 +1238,45 @@ jobs:
           overwrite: true
           retention-days: 14
 
+      # Compare after packaging so only the archived current build can ship.
+      # The comparison also runs on demand with the full Windows test option.
+      - name: Fetch the v0.11.2 mixer for the Windows music comparison
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b3e64432bfbf11666a582a750172231986478326
+          path: fixtures/release-0112
+          persist-credentials: false
+      - name: Fetch the two credited recordings
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: librosa/data
+          ref: d151e0470d92f6bd3c8822e0f255e4376bdf6184
+          path: fixtures/music
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /audio/Hungarian_Dance_number_5_-_Allegro_in_F_sharp_minor_(string_orchestra).hq.ogg
+            /audio/Kevin_MacLeod_-_Vibe_Ace.hq.ogg
+      - name: Compare Windows Beat FX on recorded music against v0.11.2
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        run: python packaging/run_music_fx.py
+      - name: Check for unintended Auto rescue clocks in both recorded tracks
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || inputs.windows_full_tests)
+        env:
+          RECORDBOX_PHASE_CONTROLS: ${{ github.workspace }}/fixtures/music/audio
+        run: python packaging/native_checks.py test --ignored --exact --nocapture analysis::rb_hp::phase::rescue::tests::recorded_controls_have_no_rescue_clock
+      - name: Preserve the credited music takes and level changes
+        if: always() && runner.os == 'Windows' && hashFiles('reports/music-fx/README.md') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: music-fx-windows-x64-${{ github.sha }}
+          path: reports/music-fx/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
   macos_intel_tahoe:
     name: Smoke-test the Intel package on macOS Tahoe
     # On request, and on every pull request that changes VERSION (#80).
@@ -1293,10 +1453,30 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build @cargo --bin recordbox
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build and check the native Windows Arm64 database helper
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $target = '${{ matrix.rust_target }}'
+          cargo build --locked --release --target $target --manifest-path tools/rekordbox-db-helper/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $helper = "tools/rekordbox-db-helper/target/$target/release/rekordbox-db-helper.exe"
+          python packaging/db_helper_kit.py --binary $helper --platform windows --arch arm64 --version $version --zip --output arm-helper --runtime-dir "$env:RECORDBOX_OPENSSL/bin" --runtime-dir "$env:RECORDBOX_VC_CRT"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $published = python packaging/db_helper_kit.py --released $version windows arm64
+          if ($LASTEXITCODE -or $published -notin 'yes', 'no') { throw 'Cannot determine helper release targets' }
+          "RECORDBOX_ARM_HELPER=$helper" >> $env:GITHUB_ENV
+          "RECORDBOX_ARM_HELPER_RELEASE=$published" >> $env:GITHUB_ENV
+          $zip = Get-Item -LiteralPath "arm-helper/rekordbox-db-helper-$version-windows-arm64.zip"
+          $check = Join-Path $env:RUNNER_TEMP 'arm-helper-check'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $check
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $help = & (Join-Path $check 'rekordbox-db-helper/rekordbox-db-helper.exe') help 2>&1
+          if ($LASTEXITCODE -or ($help -join ' ') -notlike '*--if-needed*') { throw 'Extracted Arm64 database helper failed' }
       - name: Package the archive
         shell: pwsh
         run: |
-          $options = @('--runtime-notice', "$env:RECORDBOX_OPENSSL/share/openssl/copyright")
+          $options = @('--runtime-notice', "$env:RECORDBOX_OPENSSL/share/openssl/copyright", '--db-helper', $env:RECORDBOX_ARM_HELPER)
           if ($env:RECORDBOX_ASIO) {
             $version = (Get-Content VERSION -Raw).Trim()
             @(
@@ -1341,6 +1521,12 @@ jobs:
           # Only Windows' own folders on PATH, and a throwaway library folder.
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:PREPDECK_DATA = Join-Path $env:RUNNER_TEMP 'recordbox-check-data'
+          $helper = Join-Path $bundle 'extras/rekordbox-db-helper/rekordbox-db-helper.exe'
+          $help = & $helper help 2>&1
+          if ($LASTEXITCODE -or ($help -join ' ') -notlike '*--if-needed*') { throw 'Embedded Arm64 database helper failed' }
+          $standalone = Join-Path $env:RUNNER_TEMP 'arm-helper-check/rekordbox-db-helper'
+          $inventory = { param($dir) Get-ChildItem -LiteralPath $dir -File | ForEach-Object { $_.Name + '=' + (Get-FileHash -LiteralPath $_.FullName).Hash } }
+          if (Compare-Object (& $inventory $standalone) (& $inventory (Split-Path -Parent $helper))) { throw 'Arm64 helper kits differ' }
           $exe = Join-Path $bundle 'recordbox.exe'
           $status = & $exe --stems-status
           Write-Host ($status -join "`n")
@@ -1350,6 +1536,21 @@ jobs:
           # 1 means no output answered in time (hosted runners have no sound card), not a crash.
           if ($LASTEXITCODE -notin 0, 1) { throw "Listing the audio outputs failed with exit code $LASTEXITCODE" }
           exit 0
+      - name: Stage the Arm64 helper after the single-ZIP startup check
+        if: env.RECORDBOX_ARM_HELPER_RELEASE == 'yes'
+        shell: pwsh
+        run: Copy-Item -Path 'arm-helper/*.zip', 'arm-helper/*.zip.sha256' -Destination windows-dist
+      - name: Preserve the Arm64 helper preview for earlier version numbers
+        if: env.RECORDBOX_ARM_HELPER_RELEASE == 'no'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: db-helper-preview-windows-arm64-${{ github.sha }}
+          path: |
+            arm-helper/*.zip
+            arm-helper/*.zip.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Upload the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

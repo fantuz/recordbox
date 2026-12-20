@@ -349,8 +349,8 @@ pub fn run_action(app: &mut App, act: Act) {
         }
         Act::Track(dir) => app.load_adjacent(dir),
         Act::Volume(d) => {
-            let mut s = app.player.state.lock();
-            s.volume = (s.volume + d).clamp(0.0, 1.0);
+            let volume = app.player.state.lock().volume;
+            app.set_master_volume((volume + d).clamp(0.0, 1.0));
         }
         Act::Zoom(d) => {
             app.prefs.zoom = match d {

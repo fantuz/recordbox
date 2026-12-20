@@ -26,9 +26,22 @@ the code, the allocations and this table in step:
 | Beat FX | 352 MiB | Rack at 48 kHz, both units on all six channels with the largest effect in every slot (an upper bound). Above 48 kHz it may add up to 192 MiB |
 | Sampler | 94 MiB | 4 banks × 16 pads × 4 s at 48 kHz, stereo f32 |
 | Analysis job | 1543 MiB | One 10-minute track at 48 kHz with the beat and key models resident |
+| Resampling tables | 13 MiB | One set shared by the decks and sampler, rounded up |
 | Recorder pre-roll | 2 MiB | 192,000 stereo f32 frames |
-| **Total** | **6611 MiB** | Target: 7168 MiB |
+| Recorder handoff | 2 MiB | 524,288 f32 samples queued for the writer |
+| **Total** | **6626 MiB** | Target: 7168 MiB |
 <!-- end budget table -->
+
+The deck and sampler share one resampling table set. The budget rounds up
+its retained heap after construction and excludes the temporary prototypes.
+A fresh build in the memory test checks the line even if the player has
+already prepared its own tables.
+
+The recorder prepares both its pre-roll and writer buffers before playback
+can use them. A heap check measures the whole recorder engine against both
+rows. A Linux regression records the thread page faults while filling the
+buffers at 192 kHz. It permits fewer than 16 incidental faults. This checks
+first use and cannot guarantee that the OS will keep every page resident.
 
 The graphics driver, the STEMS model's own working set (see
 [STEMS benchmarks](STEMS-BENCHMARKS.md)), the library database and the interface are not in

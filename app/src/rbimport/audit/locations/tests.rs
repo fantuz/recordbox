@@ -351,6 +351,74 @@ fn remaps_accept_drive_share_and_folder_roots_but_not_the_whole_file_system() ->
 }
 
 #[test]
+fn a_size_match_under_two_roots_never_selects_the_first_copy() -> Result<()> {
+    let sampler = HashSet::new();
+    let mut probe = Fake::new(Host::Windows)
+        .file(r"E:\Sets\mix.wav", Some(101))
+        .file(r"F:\Sets\mix.wav", Some(101))
+        .file(r"G:\Sets\mix.wav", Some(99));
+    let target = sized(entry("1", r"D:\Sets\mix.wav"), 101);
+    let mut foreign = target.clone();
+    foreign.id = "2".into();
+    foreign.device = "3".into();
+    let remaps = [
+        Remap::parse("D:", r"E:\".into())?,
+        Remap::parse("D:", r"F:\".into())?,
+    ];
+    for choices in [remaps.clone(), [remaps[1].clone(), remaps[0].clone()]] {
+        let cx = Context { remaps: &choices, ..own(&sampler) };
+        let audit = classify(vec![target.clone(), foreign.clone()], &cx, &probe);
+        assert_eq!(row(&audit, "1").class, Class::Unverified);
+        assert_eq!(row(&audit, "2").class, Class::OtherComputer);
+        for r in &audit.rows {
+            assert!(r.ambiguous && r.found.is_none() && r.found_entry.is_none());
+            assert!(r.search_text().contains("multiple matching paths"));
+        }
+        assert!(to_csv(&audit.rows).ends_with(",yes\r\n"));
+        let json: serde_json::Value = serde_json::from_str(&to_json(&audit, &audit.rows)?)?;
+        assert_eq!(json["rows"][0]["ambiguous"], true);
+        assert!(json["rows"][0]["found"].is_null());
+    }
+
+    // Three ways to find E count once. G fails the size check.
+    probe.volumes = vec![r"E:\".into(), r"G:\".into()];
+    probe.mapped.insert(target.path.clone(), r"E:\Sets\mix.wav".into());
+    let cx = Context { remaps: &remaps[..1], ..own(&sampler) };
+    let single = classify(vec![target.clone()], &cx, &probe);
+    assert_eq!(row(&single, "1").class, Class::Relocatable);
+    assert!(!row(&single, "1").ambiguous);
+    probe.volumes.push(r"F:\".into());
+    let many = classify(vec![target.clone()], &cx, &probe);
+    assert!(row(&many, "1").ambiguous);
+    let exact = probe.file(r"D:\Sets\mix.wav", Some(101));
+    let present = classify(vec![target], &cx, &exact);
+    assert_eq!(row(&present, "1").class, Class::Present);
+    assert!(!row(&present, "1").ambiguous);
+    Ok(())
+}
+
+#[test]
+fn cloud_candidates_preserve_service_identity_and_prefer_the_exact_original() {
+    let sampler = HashSet::new();
+    let cx = own(&sampler);
+    let e = cloud("1", "/Sets/a.wav", "/Home/Dropbox/Sets/a.wav");
+    let mut probe = Fake::new(Host::Unix)
+        .file("/One/Sets/a.wav", Some(1))
+        .file("/Two/Sets/a.wav", Some(1));
+    probe.cloud = vec!["/One".into(), "/Two".into()];
+    let audit = classify(vec![e.clone()], &cx, &probe);
+    let r = row(&audit, "1");
+    assert_eq!(r.class, Class::CloudLocalCopy);
+    assert!(r.ambiguous && r.found.is_none());
+    let exact = probe.file(&e.original, Some(1));
+    let audit = classify(vec![e.clone()], &cx, &exact);
+    let r = row(&audit, "1");
+    assert_eq!(r.class, Class::CloudLocalCopy);
+    assert_eq!(r.found.as_deref().map(Path::new), Some(Path::new(&e.original)));
+    assert!(!r.ambiguous);
+}
+
+#[test]
 fn a_windows_library_gets_every_class_and_flag() {
     let (entries, probe, sampler, remaps) = windows_library();
     let cx = Context {
@@ -503,6 +571,9 @@ fn the_import_mapping_relocates_and_finds_cloud_copies() {
 
 #[test]
 fn a_mac_finds_moved_volumes_and_windows_drives_and_keeps_posix_case() {
+    let recorded = RecordedPath::parse("/Volumes/OldDisk/Music/x.mp3").unwrap();
+    let posix = recorded.host_path(Host::Unix).unwrap();
+    assert_eq!(posix.to_str(), Some("/Volumes/OldDisk/Music/x.mp3"));
     let mut probe = Fake::new(Host::Unix)
         .file("/Volumes/USB/Music/x.mp3", Some(9))
         .file("/Volumes/USB/Music/y.mp3", Some(4))
@@ -630,10 +701,10 @@ fn csv_and_json_exports_hold_every_row_and_quote_names() -> Result<()> {
     let mut lines = csv.trim_start_matches('\u{feff}').split("\r\n");
     assert_eq!(lines.next(), Some(CSV_HEADER.join(",").as_str()));
     assert!(csv.contains(
-        "1,present,\"Hello, \"\"World\"\"\nPart 2\",Artist,C:/Music/a.mp3,,,,,11,yes,no,no,no,100,1,100,C:\r\n"
+        "1,present,\"Hello, \"\"World\"\"\nPart 2\",Artist,C:/Music/a.mp3,,,,,11,yes,no,no,no,100,1,100,C:,no\r\n"
     ));
     assert!(csv.contains(
-        "4,relocatable,Title 4,Artist,D:\\Sets\\b.mp3,,E:\\Sets\\b.mp3,,,,no,no,no,no,200,1,100,D:\r\n"
+        "4,relocatable,Title 4,Artist,D:\\Sets\\b.mp3,,E:\\Sets\\b.mp3,,,,no,no,no,no,200,1,100,D:,no\r\n"
     ));
     assert_eq!(csv.matches("\r\n").count(), 22);
 
@@ -726,6 +797,8 @@ fn the_host_probe_reads_metadata_and_refuses_links_and_relative_paths() -> Resul
     assert_eq!(probe.file(Path::new("song.wav")), Lookup::Unchecked);
     assert_eq!(probe.root(&dir), Some(true));
     assert_eq!(probe.root(&dir.join("absent")), Some(false));
+    assert_eq!(probe.root(&song), Some(false), "a file is not a folder");
+    assert_eq!(probe.root(Path::new("relative")), None);
     #[cfg(unix)]
     {
         let link = dir.join("link.wav");

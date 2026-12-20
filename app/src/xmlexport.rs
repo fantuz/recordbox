@@ -4,7 +4,7 @@
 use crate::app::App;
 use crate::model::*;
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     // Newlines and tabs as character references: XML parsers turn literal ones in attribute
     // values into spaces.
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "&#10;").replace('\r', "&#13;").replace('\t', "&#9;")
@@ -46,6 +46,24 @@ fn portable_windows_path(path: &str) -> Option<std::borrow::Cow<'_, str>> {
         }
     }
     Some(ordinary)
+}
+
+/// Cue exchange targets an existing native file by URI. A Windows library
+/// can be reviewed on another platform, so check its namespace on every host.
+pub(crate) fn cue_location(path: &str) -> Option<String> {
+    let portable = portable_windows_path(path)?;
+    if let Some(unc) = portable.strip_prefix(r"\\").or_else(|| portable.strip_prefix("//")) {
+        let (host, tail) = unc.split_once(['/', '\\'])?;
+        let (share, file) = tail.split_once(['/', '\\'])?;
+        if !crate::importer::uri_file_host(host)
+            || host.eq_ignore_ascii_case("localhost")
+            || share.is_empty()
+            || file.is_empty()
+        {
+            return None;
+        }
+    }
+    Some(location(&portable))
 }
 
 fn location(path: &str) -> String {
@@ -458,6 +476,28 @@ mod location_tests {
         assert_eq!(location_for_platform(path, false), "file://localhost/C%3A/Music/A%20B%23%25.mp3");
         assert_eq!(location_for_platform(r"/C:\Music\A.mp3", true), "file://localhost/C:/Music/A.mp3");
         assert_eq!(location_for_platform("/Music/C:/A.mp3", true), "file://localhost/Music/C%3A/A.mp3");
+    }
+
+    #[test]
+    fn cue_locations_keep_the_share_on_every_host_and_skip_unsafe_namespaces() {
+        for path in [
+            r"\\?\UNC\NAS\Music\Set A#1.wav",
+            r"\\NAS\Music\Set A#1.wav",
+            r"//NAS/Music\Set A#1.wav",
+        ] {
+            assert_eq!(cue_location(path).as_deref(), Some("file://NAS/Music/Set%20A%231.wav"));
+        }
+        assert_eq!(cue_location(r"\\?\D:\Music\A.wav").as_deref(), Some("file://localhost/D:/Music/A.wav"));
+        assert_eq!(cue_location(r"/tmp/a\b.wav").as_deref(), Some("file://localhost/tmp/a%5Cb.wav"));
+        for path in [
+            r"\\.\C:\Music\A.wav",
+            r"\\?\UNC\NAS\Music.\A.wav",
+            r"\\?\UNC\NAS\Music\CON.wav",
+            r"\\localhost\Music\A.wav",
+            r"\\NAS\Music",
+        ] {
+            assert!(cue_location(path).is_none(), "{path}");
+        }
     }
 
     #[test]

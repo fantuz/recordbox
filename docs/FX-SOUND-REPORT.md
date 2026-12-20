@@ -36,6 +36,21 @@ knobs, quantize off, single mode where the kind has it, 256-frame blocks.
 | Recorder conversion | 997 Hz at 44.1 kHz through the WAV writer’s seeded `Pcm16::convert`. Each tone starts with a new writer state. The shipped series is `recorder_pcm16`. The older `recorder_to_i16` series tracks the plain rounding helper. The reference conversions are plain rounding and TPDF dither at 16 and 24 bits, plus JUCE’s 24-bit conversion. Tones at -60 dBFS, about one LSB and below one LSB, and silence. | The error's DC offset (LSB), the error's RMS (the noise floor, dBFS), the harmonics in the output and the tone's gain. |
 | Recorder resampler | `recorder::Resampler` from 48, 96 and 192 kHz devices into the 44.1 kHz file. | 997 Hz THD+N, 18 and 20 kHz retention, and the alias of an ultrasonic tone (23 kHz from 48 kHz, 30 kHz from 96 and 192 kHz). |
 
+## Deck regression checks
+
+The tests in `audio::resample_tests` complement the report for #123. The
+48 kHz key lock check uses a 997 Hz tone at ±6, ±16 and ±50% with identical
+channels and again with opposite polarity. Every 100 ms window must keep
+the level within 0.1 dB and the residual below −40 dB relative to the tone.
+A separate 96 to 48 kHz check sweeps 30 to 42 kHz and limits the folded
+signal to −85 dB relative to the input.
+
+WSOLA filters the alignment signal before decimation, selects the stronger
+mid or side signal for both channels, and refines the lag to a fraction of
+a frame. This keeps the two channels together even when the mono sum vanishes.
+The checks measure synthetic signals. They do not assess drum transients by
+ear or establish parity with a recording from rekordbox.
+
 ## rekordbox parity as a dimension
 
 The report renders every Beat FX twice with the live `rekordbox_parity` preference

@@ -65,7 +65,10 @@ mod direct_reader;
 pub(crate) mod rmx_hid;
 #[cfg(feature = "x1-usb")]
 pub(crate) mod x1_usb;
+#[cfg(test)]
+mod x1_fx_tests;
 mod wake;
+pub(crate) mod headphones;
 #[cfg(test)]
 mod grv6_groove_tests;
 #[cfg(test)]
@@ -1076,6 +1079,8 @@ struct PendingParam {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
+    /// One notification for the latest headphone controls, regardless of sweep length.
+    Headphones,
     Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, transport_origin: Option<TransportOrigin>, capture_at: Option<crate::groove::capture::Edge> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
@@ -1083,9 +1088,9 @@ pub enum UiEvent {
     Ports { removed: Vec<String>, paused: Vec<String> },
 }
 
-// Sync, key, jump, loop and effect edits refer to the decks the DJ was hearing when they
-// were made. Don't replay them after a long UI pause. Releases, absolute controls,
-// and controls already applied by the engine must still reach the UI.
+// Time-sensitive presses and relative moves refer to the sound at the time of
+// the gesture. Keep their releases, persistent switch positions and the UI
+// mirrors of actions already applied by the engine, even after a long UI pause.
 const DEFERRED_TRANSPORT_MAX_AGE: Duration = Duration::from_millis(500);
 
 fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: impl FnOnce() -> Instant) -> Option<Instant> {
@@ -1095,15 +1100,18 @@ fn deferred_transport_deadline(act: Act, value: Val, fast_done: bool, clock: imp
             Act::AutoLoop | Act::Loop4 | Act::CdjFourBeatOrCut | Act::LoopIn | Act::LoopOut | Act::Reloop | Act::ReTrigger
             | Act::BeatLoop(_) | Act::BeatLoopPad(_) | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
             | Act::LoopResize(_) | Act::Stub(Stub::LoopMove(_)) | Act::Sync | Act::Master | Act::KeySync
-            | Act::KeyShift(_) | Act::KeyReset
+            | Act::KeyShift(_) | Act::KeyReset | Act::TapBpm | Act::Search(_) | Act::PitchBend(_)
             | Act::FxOn(..) | Act::FxSelect(..) | Act::FxBeat(..) | Act::CfxSelect(_)
+            | Act::FxUnitBeat(..) | Act::FxTap(_) | Act::FxTapLong(_)
+            | Act::FxReleaseBeat(..) | Act::FxReleaseOn(_)
             | Act::NumarkFx(numark_fx::Action::Select(..) | numark_fx::Action::Paddle)
             | Act::Rx3(Rx3::Loop(..) | Rx3::Jump(..) | Rx3::Gate(_) | Rx3::Slip(_) | Rx3::Release(..))
-            | Act::Stub(Stub::PadFx(..) | Stub::SlicerPad(..))
+            | Act::Stub(Stub::PadFx(..) | Stub::PadFxBeat(..) | Stub::Reverse | Stub::SlipReverse
+                | Stub::SlicerPad(..) | Stub::SlicerShift(..) | Stub::SlicerRoll(..) | Stub::SlicerLength(..))
             | Act::Performance(performance::Action::Jump(_) | performance::Action::KeyPad(_))
         ),
         Val::Rel(delta) => delta != 0 && matches!(act,
-            Act::LoopSize | Act::LoopMoveRot | Act::FxSelect(..) | Act::FxUnitBeatRot(_)
+            Act::LoopSize | Act::LoopMoveRot | Act::FxSelect(..) | Act::FxUnitBeatRot(_) | Act::FxReleaseType(_)
             | Act::Opus(opus_controls::Action::FxTime(_))
             | Act::NumarkFx(numark_fx::Action::Beat)),
         // X-PAD is touch-relative to the effect selected at that instant. Unlike
@@ -1607,16 +1615,7 @@ impl Device {
         let thread = std::thread::Builder::new().name(format!("midi-out {}", self.name)).spawn(move || {
             crate::live_env::raise_control_priority();
             let mut send = move |packet: &[u8; 3]| conn.send(packet);
-            // A panic while sending feedback must not end this controller's lights for the
-            // rest of the session (#128). The output lock is released by the unwind; restart
-            // the loop a bounded number of times.
-            let mut restarts = 0;
-            while crate::applog::catch_controller_panic(|| device.run_output(&mut send)) {
-                CONTROLLER_PANICS.fetch_add(1, Relaxed);
-                restarts += 1;
-                if restarts >= 8 || !device.alive.load(Relaxed) { break; }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            device.guard_feedback(|| device.run_output(&mut send), std::thread::sleep);
             drop(send); // Drops the old handle before releasing the lease.
             drop(lease);
             device.output_closed();
@@ -1629,6 +1628,25 @@ impl Device {
         } else {
             scan.output_retries.clear(key);
             trace::record(|| format!("PORT [{}] feedback destination [{}] id {}", self.name, key.name, key.id));
+        }
+    }
+
+    // Keep both the MIDI wire and direct USB lamp workers alive after a bad
+    // packet. A send may already have reached the device. Never replay it.
+    fn guard_feedback(&self, mut run: impl FnMut(), mut wait: impl FnMut(Duration)) {
+        for attempt in 1..=8 {
+            if !crate::applog::catch_controller_panic(&mut run) {
+                return;
+            }
+            CONTROLLER_PANICS.fetch_add(1, Relaxed);
+            if !self.alive.load(Relaxed) {
+                return;
+            }
+            if attempt == 8 {
+                FEEDBACK_STOPPED.store(true, Relaxed);
+                return;
+            }
+            wait(Duration::from_millis(50));
         }
     }
 
@@ -1810,6 +1828,7 @@ pub struct Hub {
     // A worker holds this from its engine write through recording the pending value.
     // The UI holds it through publishing one deck. Both take the deck lock second.
     overlay: Mutex<VecDeque<PendingParam>>,
+    headphones: Mutex<headphones::Monitor>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
     tx: crossbeam_channel::Sender<UiEvent>,
@@ -1905,6 +1924,7 @@ impl Hub {
             decks,
             snap: Mutex::new(Snapshot::default()),
             overlay: Mutex::new(VecDeque::new()),
+            headphones: Default::default(),
             seq: AtomicU64::new(1),
             ui_transport_ack: AtomicU64::new(0),
             tx,
@@ -2389,11 +2409,15 @@ impl Hub {
             }
             return;
         }
-        let done = ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq));
+        // Factory maps do not consistently mark the monitor knobs Fast. They
+        // use the same mixer gate as other controls, ahead of this dispatch.
+        let monitor = func.is_some_and(|f| headphones::handle(self, f.act, ev.deck, ev.val));
+        let done = monitor || (ev.fast && func.is_some_and(|f| self.fast(route, dev, f, ev.deck, ev.val, seq)));
         trace::record(|| {
             let name = registry().get(ev.tag).map(|f| f.name.as_str()).unwrap_or("unknown");
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
         });
+        if monitor { return; }
         // An engine-only jog, touch or master-level update has no UI-side action. Keep
         // a coalesced wake for paused playheads, without allocating and queueing
         // thousands of no-op control messages while a window is hidden.
@@ -2404,17 +2428,14 @@ impl Hub {
         let rx3 = func.filter(|f| matches!(f.act, Act::Rx3(_))).map(|_| rx3_controls::Origin::capture(dev));
         let priority = if done { wake::Priority::Fast } else { wake::Priority::Urgent };
         let expires = func.and_then(|f| deferred_transport_deadline(f.act, ev.val, done, Instant::now));
-        let transport_origin = if expires.is_some() {
-            // A shared control owns the deck selected at the physical press,
-            // not whichever deck has the UI focus when the queue drains.
+        let transport_origin = expires.map(|_| TransportOrigin::capture(dev));
+        let pending_deck = expires.is_some() && func.is_some_and(|f| f.per_deck);
+        // A shared deck button targets the deck selected at the physical press.
+        // A global FX unit has no deck owner and must not delay a fast beat jump.
+        if pending_deck || func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _))) {
             let Some(deck) = self.deck_ix(ev.deck) else { return; };
             ev.deck = deck as u8 + 1;
-            Some(TransportOrigin::capture(dev))
-        } else { None };
-        if expires.is_some() || func.is_some_and(|f| beat_jump_page_action(f.act) && matches!(ev.val, Val::On(true, _))) {
-            if let Some(n) = self.deck_ix(ev.deck) {
-                route.deferred_transport[n] = seq;
-            }
+            route.deferred_transport[deck] = seq;
         }
         let capture_at = if matches!(ev.val, Val::On(true, _)) && func.is_some_and(|f| f.act == Act::DrumCapture) {
             self.deck_ix(ev.deck).and_then(|deck| {
@@ -2703,6 +2724,15 @@ impl Hub {
         applied
     }
 
+    /// Serialize controller and UI edits without ever holding two deck
+    /// locks at once. An interleaved pair could leave decks at different levels.
+    pub(crate) fn set_master_volume(&self, volume: f32) {
+        let _guard = self.overlay.lock();
+        for deck in &self.decks {
+            deck.lock().volume = volume;
+        }
+    }
+
     /// The tempo slider at `raw` (0..16383): through the soft takeover. The tempo change to
     /// set (a fraction), when the slider has the deck.
     pub fn tempo_slider(&self, n: usize, raw: i32) -> Option<f64> {
@@ -2867,9 +2897,7 @@ impl Hub {
             }
             Act::MasterLevel => {
                 let Some(pos) = val.unit() else { return false };
-                for d in &self.decks {
-                    d.lock().volume = pos;
-                }
+                self.set_master_volume(pos);
                 true
             }
             Act::JogTouch => {
@@ -3224,7 +3252,9 @@ impl Default for MidiState {
 impl MidiState {
     pub(crate) fn set_external_mixer(&self, external: bool) {
         if let Some(hub) = &self.hub {
-            hub.routing.lock().external_mixer = external;
+            let mut route = hub.routing.lock();
+            route.external_mixer = external;
+            if external { hub.headphones.lock().cancel(); }
         }
     }
 
@@ -3249,6 +3279,7 @@ fn start(app: &mut App, midi_ready: bool) {
     hub.routing.lock().performance = app.performance();
     hub.routing.lock().external_mixer = app.prefs.rb.mixer_external;
     *hub.snap.lock() = snapshot(app);
+    hub.headphones.lock().refresh(app);
     // The hardware probe (`probe`) has the port to itself: the hub opens nothing.
     if std::env::var("PREPDECK_MIDI_PROBE").is_ok() {
         *hub.only.lock() = Some(vec![]);
@@ -3287,15 +3318,18 @@ fn start(app: &mut App, midi_ready: bool) {
     // While the window draws no frames (hidden, minimised: macOS sends it no redraws), the
     // lights that follow the engine are kept going from here, every 50 ms.
     let w = Arc::downgrade(&hub);
-    let _ = std::thread::Builder::new().name("midi-leds".into()).spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(50));
-        let Some(h) = w.upgrade() else { return };
-        let now = h.born.elapsed().as_millis() as u64;
-        if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) > 150
-            // The lights keep their thread after a panic in one refresh (#128).
-            && crate::applog::catch_controller_panic(|| h.engine_outputs())
-        {
-            CONTROLLER_PANICS.fetch_add(1, Relaxed);
+    let _ = std::thread::Builder::new().name("midi-leds".into()).spawn(move || {
+        crate::live_env::raise_control_priority();
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let Some(h) = w.upgrade() else { return };
+            let now = h.born.elapsed().as_millis() as u64;
+            if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) > 150
+                // The lights keep their thread after a panic in one refresh (#128).
+                && crate::applog::catch_controller_panic(|| h.engine_outputs())
+            {
+                CONTROLLER_PANICS.fetch_add(1, Relaxed);
+            }
         }
     });
     app.midi.hub = Some(hub);
@@ -3418,12 +3452,16 @@ fn allow_controller_panic_log(next: &AtomicU64, now: u64) -> bool {
 /// Controller messages whose handling panicked and was contained (#128), and how many of
 /// them the interface has reported.
 pub(crate) static CONTROLLER_PANICS: AtomicU64 = AtomicU64::new(0);
+static FEEDBACK_STOPPED: AtomicBool = AtomicBool::new(false);
 static CONTROLLER_PANICS_SHOWN: AtomicU64 = AtomicU64::new(0);
 
 pub fn poll(app: &mut App) {
     let panics = CONTROLLER_PANICS.load(Relaxed);
-    if CONTROLLER_PANICS_SHOWN.swap(panics, Relaxed) != panics {
-        app.toast_err("A controller message caused an internal error and was ignored. The controller keeps working; the app log has the details.");
+    let changed = CONTROLLER_PANICS_SHOWN.swap(panics, Relaxed) != panics;
+    if FEEDBACK_STOPPED.swap(false, Relaxed) {
+        app.toast_err("Controller feedback stopped after repeated errors. Reconnect the controller to restart its lights.");
+    } else if changed {
+        app.toast_err("A controller message caused an internal error and was skipped.");
     }
     rx3_controls::refresh_fx(app);
     if !app.midi.started {
@@ -3510,6 +3548,7 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
     trace::observe_ui_backlog(|| queue.len());
     hub.ui_wake.drain(&queue, |ev| {
         match ev {
+            UiEvent::Headphones => hub.headphones.lock().mirror(app),
             UiEvent::Ports { removed, paused } => {
                 if paused.iter().any(|name| !app.midi.paused_inputs.contains(name)) {
                     app.toast_err(format!("MIDI input paused for controllers with conflicting port names ({}). Disconnect one or give their inputs distinct names.", paused.join(", ")));
@@ -3555,6 +3594,7 @@ pub(crate) fn before_push(app: &mut App) {
 /// Latest accepted hardware positions the UI has yet to mirror.
 #[derive(Default)]
 pub(crate) struct PendingDeckControls {
+    pub(crate) cue_gain: Option<f32>,
     pub(crate) channel_fader: Option<f32>,
     pub(crate) trim: Option<f32>,
     pub(crate) eq: [Option<f32>; 3],
@@ -3571,7 +3611,9 @@ impl MidiState {
         };
         // Keep the worker from overtaking the snapshot while the UI waits for the deck.
         let pending = hub.overlay.lock();
+        let headphones = hub.headphones.lock();
         if performance {
+            controls.cue_gain = headphones.deck_gain(usize::from(n));
             for entry in pending.iter().rev() {
                 let target = match entry.param {
                     Param::CrossFader => &mut controls.crossfader,
@@ -3586,6 +3628,7 @@ impl MidiState {
             }
         }
         publish(controls);
+        drop(headphones);
         drop(pending);
     }
 }
@@ -4501,7 +4544,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
         }
         Act::MasterLevel => {
             if let (Some(p), false) = (unit, fast_done) {
-                app.player.state.lock().volume = p;
+                app.set_master_volume(p);
             }
         }
         Act::StemIso => {
@@ -5435,8 +5478,8 @@ mod tests {
         assert!(allow_controller_panic_log(&first, 5_000));
     }
 
-    fn beat_jump_fixture(test: &str) -> Option<(App, Arc<Hub>, f64)> {
-        const CHILD: &str = "RECORDBOX_BEAT_JUMP_REPLAY";
+    pub(super) fn isolated_performance(test: &str) -> Option<(App, Arc<Hub>)> {
+        const CHILD: &str = "RECORDBOX_PERFORMANCE_REPLAY";
         if std::env::var_os(CHILD).is_none() {
             let profile = tempfile::tempdir().unwrap();
             let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -5448,16 +5491,22 @@ mod tests {
         }
         let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
         app.prefs.app_mode = 1;
-        app.prefs.pads.beat_jump_page[0] = 5;
-        let audio = tone(6.0);
-        let sr = f64::from(audio.sr);
-        app.deck.audio = Some(audio.clone());
-        app.deck.duration = audio.duration();
         let (hub, rx) = Hub::new(app.player.decks.clone(), PathBuf::new(), true);
         app.midi.hub = Some(hub.clone());
         app.midi.rx = Some(rx);
         *hub.snap.lock() = snapshot(&app);
         hub.routing.lock().performance = true;
+        Some((app, hub))
+    }
+
+    fn beat_jump_fixture(test: &str) -> Option<(App, Arc<Hub>, f64)> {
+        let (mut app, hub) = isolated_performance(test)?;
+        app.prefs.pads.beat_jump_page[0] = 5;
+        let audio = tone(6.0);
+        let sr = f64::from(audio.sr);
+        app.deck.audio = Some(audio.clone());
+        app.deck.duration = audio.duration();
+        *hub.snap.lock() = snapshot(&app);
         {
             let mut s = hub.decks[0].lock();
             s.audio = Some(audio);
@@ -5466,6 +5515,41 @@ mod tests {
             s.playing = true;
         }
         Some((app, hub, sr))
+    }
+
+    #[test]
+    fn master_edits_reach_active_and_parked_decks_without_polling() {
+        const TEST: &str = "midi::tests::master_edits_reach_active_and_parked_decks_without_polling";
+        let Some((mut app, hub)) = isolated_performance(TEST) else { return };
+        let check = |level, muted| {
+            for deck in &hub.decks {
+                let state = deck.lock();
+                assert_eq!((state.volume, state.muted), (level, muted));
+            }
+        };
+        app.set_master_volume(0.25);
+        app.activate_deck(1);
+        crate::prefs_ext::run_action(&mut app, crate::prefs_ext::Act::Volume(0.25));
+        check(0.5, false);
+        app.toggle_mute();
+        check(0.5, true);
+        let dev = Device::mapped("Test", "port".into(), MidiMap::new("Test"), false, None);
+        let mut event = Event {
+            entry: 0, tag: registry().tag("MasterLevel"), deck: 0, fast: false,
+            val: Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 },
+        };
+        hub.dispatch(&mut hub.routing.lock(), &dev, event);
+        apply_pending(&mut app, &hub);
+        check(1.0, true);
+        event.fast = true;
+        event.val = Val::Abs { v: 0, lo: 0, mid: 64, hi: 127 };
+        hub.dispatch(&mut hub.routing.lock(), &dev, event);
+        check(0.0, true);
+        app.toggle_mute();
+        check(0.0, false);
+        app.midi.hub = None;
+        app.set_master_volume(0.75);
+        check(0.75, false);
     }
 
     // A preference write during a page change can use the entire 2 ms UI
@@ -5566,6 +5650,10 @@ mod tests {
             Act::Rx3(Rx3::Loop(1, 0)), Act::Rx3(Rx3::Jump(0, 1)), Act::Rx3(Rx3::Gate(0)),
             Act::Rx3(Rx3::Slip(1)), Act::Rx3(Rx3::Release(2, false)), Act::Rx3(Rx3::Release(6, true)),
             Act::FxOn(0, 1), Act::FxSelect(0, 0, 1), Act::CfxSelect(-1),
+            Act::TapBpm, Act::Search(-1), Act::PitchBend(1), Act::Stub(Stub::Reverse), Act::Stub(Stub::SlipReverse),
+            Act::FxUnitBeat(0, -1), Act::FxTap(0), Act::FxTapLong(1), Act::FxReleaseBeat(0, 1), Act::FxReleaseOn(1),
+            Act::Stub(Stub::PadFxBeat(1, 1)), Act::Stub(Stub::SlicerShift(true, -1)),
+            Act::Stub(Stub::SlicerRoll(false, 1)), Act::Stub(Stub::SlicerLength(true, -1)),
             Act::Stub(Stub::PadFx(1, 0)), Act::Stub(Stub::SlicerPad(false, 0))] {
             let press = Val::On(true, 127);
             let release = Val::On(false, 0);
@@ -5576,14 +5664,19 @@ mod tests {
             assert_eq!(deferred_transport_deadline(act, press, true, || at), None);
         }
         assert_eq!(deferred_transport_deadline(Act::Cue, Val::On(true, 127), false, || at), None);
-        assert_eq!(deferred_transport_deadline(Act::Tempo, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
+        for act in [Act::Stub(Stub::Direction(true)), Act::FxAssignState(0, 1), Act::FxAssignHold(0, 1)] {
+            assert_eq!(deferred_transport_deadline(act, Val::On(true, 127), false, || at), None);
+        }
+        for act in [Act::Tempo, Act::FxUnitBeatRot(0), Act::CfxColor(0), Act::HpLevel] {
+            assert_eq!(deferred_transport_deadline(act, Val::Abs { v: 127, lo: 0, mid: 64, hi: 127 }, false, || at), None);
+        }
     }
 
     #[test]
     fn stale_loop_and_effect_turns_expire_without_affecting_browser_rotaries() {
         let at = Instant::now();
         for act in [Act::LoopSize, Act::LoopMoveRot, Act::FxSelect(0, 0, 1),
-            Act::FxUnitBeatRot(0), Act::NumarkFx(numark_fx::Action::Beat),
+            Act::FxUnitBeatRot(0), Act::FxReleaseType(1), Act::NumarkFx(numark_fx::Action::Beat),
             Act::Opus(opus_controls::Action::FxTime(0)), Act::Opus(opus_controls::Action::FxTime(1))] {
             for delta in [-1, 1] {
                 let turn = Val::Rel(delta);
@@ -5594,6 +5687,43 @@ mod tests {
             assert_eq!(deferred_transport_deadline(act, Val::Rel(0), false, || at), None);
         }
         assert_eq!(deferred_transport_deadline(Act::Browse, Val::Rel(1), false, || at), None);
+    }
+
+    #[test]
+    fn stale_release_fx_cannot_start_or_block_a_fast_deck_jump() {
+        const TEST: &str = "midi::tests::stale_release_fx_cannot_start_or_block_a_fast_deck_jump";
+        let Some((mut app, hub, sr)) = beat_jump_fixture(TEST) else { return };
+        let mut map = MidiMap::new("Test");
+        for (name, code, column) in [("FX1ReleaseFXOn", 0x9012, 0), ("PAD2_BeatJump", 0x9013, 1)] {
+            let mut input = [None; 5];
+            input[column] = Some(code);
+            let row = crate::midi_csv::Row::new(name, "", Kind::Button, input, [None; 5],
+                crate::midi_csv::Opts { fast: true, ..Default::default() }, "");
+            map.add_row(&row, true, false);
+        }
+        let dev = Device::mapped("Test", "port".into(), map, false, None);
+        let send = |note, velocity| hub.input_message(&dev, [0x90, note, velocity], 1.0, 0, 0);
+        send(0x12, 127);
+        // Age the one queued press without sleeping or changing its originating device.
+        let queue = app.midi.rx.as_ref().unwrap().clone();
+        let mut event = queue.try_recv().unwrap();
+        let UiEvent::Control { deck, expires, .. } = &mut event else { panic!("expected Release FX") };
+        assert_eq!(*deck, 0, "the FX unit is shared");
+        assert!(expires.is_some());
+        *expires = Some(Instant::now());
+        hub.deliver_ui(event, wake::Priority::Urgent);
+        send(0x13, 127);
+        assert!((hub.decks[0].lock().pos / sr - 1.95).abs() < 1e-9, "jump is immediate");
+        drain_jump_replay(&mut app, &hub);
+        assert!(app.px.fx[0].params.release.is_none(), "the old press must not engage the effect");
+        send(0x13, 0);
+        send(0x12, 0);
+        send(0x12, 127);
+        drain_jump_replay(&mut app, &hub);
+        assert!(app.px.fx[0].params.release.is_some(), "a fresh press can engage the effect");
+        send(0x12, 0);
+        drain_jump_replay(&mut app, &hub);
+        assert!(app.px.fx[0].params.release.is_none());
     }
 
     #[test]

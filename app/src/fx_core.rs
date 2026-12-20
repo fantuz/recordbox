@@ -235,6 +235,14 @@ impl PitchShifter {
     /// One frame through the shifter.
     #[inline]
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        self.process_mode::<true>(l, r)
+    }
+
+    /// A muted, feed-forward pitch echo still needs the detector, fade,
+    /// delay and input history. Its interpolated output has no consumer.
+    #[inline]
+    pub(crate) fn process_mode<const OUTPUT: bool>(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let tap = |s: &Self, delay| if OUTPUT { s.read(delay) } else { (0.0, 0.0) };
         if self.buf.is_empty() {
             return (l, r);
         }
@@ -248,7 +256,7 @@ impl PitchShifter {
         if self.starting {
             if self.filled as i32 >= self.start_d {
                 self.delay -= self.cur;
-                let s = self.read(self.delay);
+                let s = tap(self, self.delay);
                 let t = self.inv_xf * (self.filled as i32 - self.start_d) as f32;
                 let k = (3.0 - 2.0 * t) * t * t;
                 out = (l + (s.0 - l) * k, r + (s.1 - r) * k);
@@ -263,8 +271,8 @@ impl PitchShifter {
             self.delay -= self.cur;
             if self.fading {
                 // `crossFadePitchShift`: from the old read point to the new over 3 ms.
-                let a = self.read(self.delay);
-                let b = self.read(self.delay + self.jump);
+                let a = tap(self, self.delay);
+                let b = tap(self, self.delay + self.jump);
                 let t = self.inv_xf * self.fade_n as f32;
                 let k = (3.0 - 2.0 * t) * t * t;
                 out = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
@@ -275,7 +283,7 @@ impl PitchShifter {
                     self.delay += self.jump;
                 }
             } else {
-                out = self.read(self.delay);
+                out = tap(self, self.delay);
             }
         }
         self.delay = self.delay.clamp(0.0, (PS_CAP - 4) as f32);

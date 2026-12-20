@@ -637,15 +637,55 @@ pub struct ExportJob {
     pub last: (usize, usize, String),
 }
 
+// A stale progress label can be superseded. Results and terminal messages
+// must be delivered in order, even after a long library operation.
+fn deliver_export(tx: &Sender<crate::export::usb::Progress>, p: crate::export::usb::Progress) {
+    if matches!(p, crate::export::usb::Progress::Step { .. }) {
+        let _ = tx.try_send(p);
+    } else {
+        let _ = tx.send(p);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn delayed_usb_consumer_receives_every_analysis_result_before_completion() {
+    use crate::export::usb::Progress;
+    let (tx, rx) = bounded(2);
+    let producer = std::thread::spawn(move || {
+        for id in 1..=12 {
+            deliver_export(&tx, Progress::Analyzed(id, String::new(), None, Box::new(Err("fixture".into()))));
+            deliver_export(&tx, Progress::Step { done: id as usize, total: 12, text: String::new() });
+        }
+        deliver_export(&tx, Progress::Finished(Ok(String::new())));
+    });
+    let mut next = 1;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(5)).expect("missing export progress") {
+            Progress::Analyzed(id, ..) => {
+                assert_eq!(id, next);
+                next += 1;
+            }
+            Progress::Step { .. } => {}
+            Progress::Finished(Ok(_)) => break,
+            _ => panic!("unexpected export progress"),
+        }
+    }
+    assert_eq!(next, 13);
+    producer.join().unwrap();
+}
+
 pub fn spawn_export(req: crate::export::usb::ExportRequest, ctx: egui::Context) -> ExportJob {
-    let (tx, rx) = unbounded();
+    // A desktop write may delay the UI's consumption of waveform results.
+    // Bound the queue and apply backpressure only to this export worker.
+    let (tx, rx) = bounded(4);
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
     std::thread::spawn(move || {
         let tx2 = tx.clone();
         let ctx2 = ctx.clone();
         let progress = move |p: crate::export::usb::Progress| {
-            let _ = tx2.send(p);
+            deliver_export(&tx2, p);
             ctx2.request_repaint();
         };
         // A panic anywhere in the export is reported as a failed export, not a hung window.

@@ -122,6 +122,108 @@ fn ms(m: usize) -> usize {
     m * RATE as usize / 1000
 }
 
+/// Retain the preset comparison and independently check the output against
+/// the same live signal before blending. Preset and live now differ in their
+/// send envelopes and, for example, whether REVERB DOWN interpolates reads.
+#[test]
+fn all_beat_fx_depth_positions_and_rapid_turns() {
+    let _fp = ab_shipped_fp();
+    let mut rows = Vec::new();
+    let dry = tone(ms(2500), 0);
+    let peak = |x: &[f32]| x.iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    for info in &INFO {
+        for level in [0.25f32, 0.5, 1.0] {
+            let mut pair = Vec::new();
+            let mut reference_delta = 0.0;
+            for live in [false, true] {
+                let mut rack = rack_for(info.kind, level);
+                let index = if rack.units[0].params.single { 3 } else { 0 };
+                if live {
+                    rack.units[0].channels[0].as_mut().unwrap().slots[index].live_delta_energy = Some((0.0, 0));
+                } else {
+                    rack.units[0].params.live_depth = None;
+                }
+                let mut at = 0;
+                let mut out = Vec::new();
+                run(&mut rack, &mut at, ms(2500), BLOCK, false, &mut out);
+                assert_eq!(out.len(), dry.len());
+                assert!(out.iter().all(|v| v.is_finite()), "{} at {level}", info.name);
+                let delta: Vec<_> = out.iter().zip(&dry).map(|(x, d)| x - d).collect();
+                let delta_rms = rms(&delta);
+                if !live {
+                    reference_delta = delta_rms;
+                    if level == 0.5 {
+                        assert!(reference_delta > 1e-6, "{} needs a stronger reference", info.name);
+                    }
+                }
+                let mut metrics = serde_json::json!({
+                    "peak": peak(&out), "rms": rms(&out),
+                    "delta_peak": peak(&delta), "delta_rms": delta_rms,
+                });
+                if live {
+                    let (energy, count) = rack.units[0].channels[0].as_mut().unwrap().slots[index]
+                        .live_delta_energy.take().unwrap();
+                    assert_eq!(count, delta.len(), "{}", info.name);
+                    let before = (energy / count as f64).sqrt();
+                    assert!(before.is_finite() && before > 1e-6, "{} needs an audible live signal", info.name);
+                    // Measure the output after the whole rack. The input meter
+                    // observes the signal, without changing any gains or samples.
+                    let after = (delta.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / count as f64).sqrt();
+                    let ratio = after / before;
+                    let target = f64::from(level * level);
+                    assert!((target - 0.001..=target + 0.001).contains(&ratio),
+                        "{} at {level} live RMS ratio {ratio} vs {target}", info.name);
+                    metrics["pre_blend_delta_rms"] = before.into();
+                    metrics["blend_rms_ratio"] = ratio.into();
+                    if reference_delta > 1e-6 {
+                        metrics["preset_rms_ratio"] = (delta_rms / reference_delta).into();
+                    }
+                    let gains = |r: &Rack| {
+                        r.units[0].channels[0].as_ref().unwrap().slots[index].live_gains
+                    };
+                    let state = gains(&rack);
+                    assert_eq!(state[2].cur, level * level, "{}", info.name);
+                    metrics["live_sound"] = serde_json::json!(rack.units[0].params.live_sound);
+                    metrics["depth"] = state[2].cur.into();
+                    metrics["loop_feedback_target"] = state[3].target.into();
+                    // At 48 kHz the 3.33 ms depth ramp spans 159 frames.
+                    // Interrupt it every 32 frames. Quantized source positions
+                    // may jump but the blend must remain continuous.
+                    let mut previous = state[2].cur;
+                    let mut max_step = 0.0f32;
+                    for raw in [0, 127, 32, 96, 1, 126, 0] {
+                        slot_mut(&mut rack).level = raw as f32 / 127.0;
+                        for _ in 0..32 {
+                            let mut sample = [0.125f32; 2];
+                            rack.process(0, &mut sample, RATE);
+                            assert!(sample.iter().all(|x| x.is_finite()), "{}", info.name);
+                            let next = gains(&rack)[2].cur;
+                            max_step = max_step.max((next - previous).abs());
+                            previous = next;
+                        }
+                    }
+                    assert!(max_step > 0.0 && max_step < 0.0064, "{} {max_step}", info.name);
+                    metrics["max_depth_step"] = max_step.into();
+                }
+                pair.push(metrics);
+            }
+            rows.push(serde_json::json!({
+                "effect": info.name, "level": level, "reference": pair[0], "live": pair[1],
+            }));
+        }
+    }
+    assert_eq!(rows.len(), 36 * 3);
+    if let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") {
+        let report = serde_json::json!({
+            "rate": RATE, "block": BLOCK, "frames": dry.len() / 2,
+            "dry_peak": peak(&dry), "dry_rms": rms(&dry), "measurements": rows,
+        });
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fx-depth.json"), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    }
+}
+
 /// The sound metrics of one kind (see the module comment).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Quality {

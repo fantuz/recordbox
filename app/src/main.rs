@@ -501,7 +501,7 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // A panic in interface code must not end the process: the audio engine and the
         // controllers run on their own threads and keep the set going (#130).
-        let failed = applog::catch_ui_panic(|| self.update_frame(ctx, frame));
+        let failed = applog::catch_ui_panic(|| self.update_frame(ctx, frame.info().cpu_usage));
         // A panicking frame did not handle the close request. Keep the Unix
         // fallback available until an interface update completes (#94, #130).
         if !failed {
@@ -515,6 +515,7 @@ impl eframe::App for Gui {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        live_env::keep_awake(false);
         self.frame_stats.finish_at_exit();
         // The direct controller readers outlive the window: darken their lamps now, waiting at
         // most 100 ms (#195).
@@ -537,7 +538,7 @@ impl eframe::App for Gui {
 }
 
 impl Gui {
-    fn update_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn update_frame(&mut self, ctx: &egui::Context, prev_cpu_s: Option<f32>) {
         let bench_t0 = std::time::Instant::now();
         if self.renderer_frames < 3 {
             self.renderer_frames += 1;
@@ -573,6 +574,7 @@ impl Gui {
             return;
         }
         let app = &mut self.app;
+        app.poll_library_edits();
         app.poll_preferences();
         #[cfg(target_os = "linux")]
         if applog::take_growth_warning() {
@@ -790,7 +792,7 @@ impl Gui {
             let output = app.player.output_timing();
             self.frame_stats.record(bench_t0, frame_stats::Frame {
                 update_ms: bench_t0.elapsed().as_secs_f32() * 1000.0,
-                prev_cpu_s: frame.info().cpu_usage,
+                prev_cpu_s,
                 slowest: slowest_step,
                 transport_running,
                 performance: app.performance(),
@@ -1385,6 +1387,8 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
         println!("  --link-follow IPv4:SOURCE:DECK  Listen for PRO DJ LINK tempo from player 1-6 or mixer.\n                               Arm the selected local deck in Preferences > DJ System > Others.");
         println!("  --package-check       Say which download suits this computer, and why, then exit.");
+        #[cfg(target_os = "macos")]
+        println!("  --stems-demo-check    Separate Demo Loop 1 offline using installed HTDemucs and a temporary cache.");
         return Ok(());
     }
     if args.iter().skip(1).any(|arg| arg == "--package-check") {
@@ -1479,6 +1483,22 @@ fn main() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "--stems-cpu") {
         stems::force_cpu();
+    }
+    #[cfg(target_os = "macos")]
+    if args.iter().any(|a| a == "--stems-demo-check") {
+        if args.iter().skip(1).any(|a| !matches!(a.as_str(), "--stems-demo-check" | "--stems-cpu")) {
+            eprintln!("Use --stems-demo-check alone or with --stems-cpu.");
+            std::process::exit(2);
+        }
+        let models = db::shared_data_dir_for_inspection().join("models");
+        match stems::demo_check::run(&models) {
+            Ok(report) => println!("{report}"),
+            Err(error) => {
+                eprintln!("STEMS demo check failed ({error})");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
     }
     if args.iter().any(|a| a == "--stems-status") {
         println!("{}", stems::status_report());

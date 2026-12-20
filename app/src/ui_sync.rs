@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 mod audit;
 mod cue_guidance;
+mod cue_xml;
 mod health;
+mod relocation;
 
 const DETAIL_COLUMNS_MIN_WIDTH: f32 = 700.0;
 
@@ -27,12 +29,18 @@ enum Direction {
 }
 
 enum ResultView {
+    CueXml(writeback::cue_xml::Review),
+    SavedXml(PathBuf),
+    Locations(writeback::relocate::Plan),
     Preview { plan: Plan, page: ReviewPage },
     Applied(Receipt),
     Recovered(RecoveryFiles),
 }
 
 enum Outbound {
+    CueXml(writeback::cue_xml::Review),
+    SavedXml(PathBuf),
+    Locations(relocation::Selection),
     Ready,
     Working {
         label: &'static str,
@@ -252,6 +260,10 @@ impl Review {
         }
     }
 
+    pub(crate) fn locations(db: &Db, ctx: &Context) -> Self {
+        Self { direction: Some(Direction::Import), ..Self::new(db, ctx) }
+    }
+
     fn check_recovery(desktop: Option<&Path>) -> Result<bool, String> {
         match desktop {
             Some(dir) => writeback::pending(dir)
@@ -313,6 +325,9 @@ impl Review {
         self.recovery = Self::check_recovery(self.desktop.as_deref());
         self.confirm_recovery = false;
         self.outbound = match result {
+            Ok(ResultView::CueXml(xml)) => Outbound::CueXml(xml),
+            Ok(ResultView::SavedXml(path)) => Outbound::SavedXml(path),
+            Ok(ResultView::Locations(plan)) => Outbound::Locations(relocation::Selection::new(plan)),
             Ok(ResultView::Preview { plan, page }) => Outbound::Preview {
                 page,
                 plan,
@@ -380,6 +395,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     if let Some((source, mapping)) = request {
         app.start_rekordbox_sync(source, mapping);
     }
+    app.refresh_library_writer();
 }
 
 fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, auto_analysis: bool,
@@ -431,13 +447,24 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                 && matches!(&review.outbound, Outbound::Preview { selected, .. } if !selected.is_empty());
             let preview_label = if matches!(review.outbound, Outbound::Ready) { "Preview changes" } else { "Refresh preview" };
             let mut refresh = false;
+            let mut cue_export = false;
             egui::TopBottomPanel::bottom("writeback_actions").frame(egui::Frame::NONE)
                 .default_height(ui.spacing().interact_size.y).show_inside(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    if matches!(review.outbound, Outbound::Locations(_)) {
+                        close = ui.add_enabled(!working, btn("Close")).clicked();
+                        return;
+                    }
                     if ui.add_enabled(can_review_selected, btn("Review selected changes")).clicked() {
                         if let Outbound::Preview { confirm, .. } = &mut review.outbound {
                             *confirm = true;
                         }
+                    }
+                    if can_refresh && matches!(&review.outbound, Outbound::Preview { plan, .. }
+                        if plan.rows.iter().any(|r| r.field == writeback::Field::Cues)) {
+                        cue_export = ui.add(btn("Review cue XML…")).on_hover_text(
+                            "Review all changed cue sets separately. This clears the write-back selection and leaves both libraries untouched."
+                        ).clicked();
                     }
                     refresh = ui.add_enabled(can_refresh, btn(preview_label).min_size(egui::vec2(132.0, 22.0))).clicked();
                     close = ui.add_enabled(!working, btn("Close")).on_hover_text(
@@ -445,7 +472,9 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                     ).clicked();
                 });
             });
-            if refresh {
+            if cue_export {
+                cue_xml::start(review, ctx);
+            } else if refresh {
                 start_preview(review, ctx);
             }
             if let Outbound::Preview { plan, selected, page, confirm: false, .. } = &mut review.outbound {
@@ -470,6 +499,19 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                     && matches!(review.recovery, Ok(false));
                 if let Some(source) = review.sources.source() {
                     review.media.audit.show(ui, can_check, source, review.media.mapping.as_ref());
+                }
+                if review.media.audit.reviewed_remaps().is_some() {
+                    let can_preview = can_check && review.local.is_some() && review.sources.writeback_available();
+                    if ui.add_enabled(can_preview, btn("Review remapped paths in Write back…"))
+                        .on_hover_text("Opens a separate preview for the installed desktop library. No path is selected or changed.")
+                        .clicked()
+                    {
+                        relocation::start(review, ui);
+                        return;
+                    }
+                    if !review.sources.writeback_available() {
+                        ui.label("Path write-back requires the verified installed desktop library and its standard analysis folder.");
+                    }
                 }
                 if auto_analysis {
                     ui.label("Auto Analysis is enabled. Adding tracks can queue analysis in recordbox.");
@@ -539,8 +581,15 @@ fn review_details(review: &mut Review, ui: &mut Ui, library_protected: bool, imp
         }
         Some(Direction::WriteBack) => {
             let standard = review.desktop.as_ref().map(|dir| dir.join("master.db"));
-            library_paths(ui, ("Read from · active recordbox library", local),
-                ("Write to · original AlphaTheta Rekordbox library", standard.as_deref()));
+            if matches!(review.outbound, Outbound::Locations(_)) {
+                library_path(ui, "Review and write · installed AlphaTheta Rekordbox library", standard.as_deref());
+            } else if matches!(review.outbound, Outbound::CueXml(_) | Outbound::SavedXml(_)) {
+                library_paths(ui, ("Read from · active recordbox library", local),
+                    ("Read from · installed AlphaTheta Rekordbox library", standard.as_deref()));
+            } else {
+                library_paths(ui, ("Read from · active recordbox library", local),
+                    ("Write to · original AlphaTheta Rekordbox library", standard.as_deref()));
+            }
             if review.sources.scan.is_some() {
                 ui.label("Checking the installed desktop library…");
             } else if !review.sources.writeback_available() && !matches!(review.recovery, Ok(true)) {
@@ -714,6 +763,12 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
         }
         return;
     }
+    if matches!(review.outbound, Outbound::Locations(_)) {
+        return relocation::show(review, ui, library_protected);
+    }
+    if matches!(review.outbound, Outbound::CueXml(_)) {
+        return cue_xml::show(review, ui);
+    }
     let mut apply = false;
     match &mut review.outbound {
         Outbound::Preview {
@@ -806,7 +861,11 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
         Outbound::Ready => {
             ui.label("Compare imported ratings, cues, BPM, keys and beat grids. The preview checks sync progress and linked computers before anything can be written.");
         }
-        Outbound::Failed(_) | Outbound::Working { .. } => {}
+        Outbound::SavedXml(path) => {
+            library_path(ui, "Saved cue XML", Some(path));
+            ui.label("Both libraries are unchanged. Verify the import in a test library before using this file.");
+        }
+        Outbound::Failed(_) | Outbound::Working { .. } | Outbound::Locations(_) | Outbound::CueXml(_) => {}
     }
 
     if apply {

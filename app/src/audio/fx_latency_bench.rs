@@ -14,6 +14,57 @@ const RATE: u32 = 48_000;
 const WARM: usize = 64;
 const SAMPLES: usize = 300;
 
+// Alternate full and muted calls to limit shared-runner bias. A noisy
+// wall-clock comparison is evidence, never a sound or timing gate.
+#[test]
+fn muted_reverse_latency_report() {
+    let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") else { return };
+    use crate::fx_rev::{RevFx, RevMode};
+    let _fp = crate::rt_fp::DenormalsFlushed::enter();
+    let mut rows = Vec::new();
+    for mode in [RevMode::Echo, RevMode::Pitch] {
+        for feedback in [0.0, 0.7] {
+            let mut cores = [RevFx::new(), RevFx::new()];
+            for core in &mut cores { core.setup(mode, RATE as f32); }
+            let mut ns = [[0.0_f64; 7]; 2];
+            for pass in 0..8 {
+                for lane in [pass % 2, 1 - pass % 2] {
+                    let core = &mut cores[lane];
+                    let start = Instant::now();
+                    for block in 0..128 {
+                        if block % 13 == 0 { core.play_head_both(); }
+                        core.begin_call_mode(256, 256, [22.0, 36.0], [feedback; 2], [false; 2], 0.08, true);
+                        for i in 0..256 {
+                            let x = ((i + block) % 97) as f32 / 128.0 - 0.4;
+                            if lane == 0 {
+                                core.next(x, -x);
+                            } else {
+                                core.write_muted(x, -x);
+                            }
+                        }
+                    }
+                    black_box(&*core);
+                    if pass > 0 { ns[lane][pass - 1] = start.elapsed().as_nanos() as f64 / (128 * 256) as f64; }
+                }
+            }
+            for sample in &mut ns { sample.sort_by(f64::total_cmp); }
+            let (full, muted) = (ns[0][3], ns[1][3]);
+            rows.push(serde_json::json!({
+                "mode": format!("{mode:?}"), "feedback": feedback,
+                "full_ns_per_frame": full, "muted_ns_per_frame": muted,
+                "saved_percent": (1.0 - muted / full) * 100.0,
+            }));
+        }
+    }
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let report = serde_json::json!({
+        "rate": RATE, "frames_per_call": 256, "median_of": 7,
+        "debug_assertions": cfg!(debug_assertions), "cases": rows,
+    });
+    std::fs::write(dir.join("fx-reverse.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
+}
+
 #[test]
 #[ignore = "paced hardware-dependent timing, run alone"]
 fn performance_fx_callback_latency() {

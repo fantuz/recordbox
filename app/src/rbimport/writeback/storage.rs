@@ -143,7 +143,7 @@ fn check_process_list(blocked: impl Fn(&str) -> bool) -> Result<()> {
 
 // Network filesystems and cloud-backed library folders can admit writers outside
 // the local process list. Restrict the pilot to known local filesystems.
-fn local_volume(path: &Path) -> Result<()> {
+pub(super) fn local_volume(path: &Path) -> Result<()> {
     for part in path.components() {
         let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
         ensure!(
@@ -279,13 +279,13 @@ fn grid_target(source: &Path, relative: &Path) -> Result<PathBuf> {
 
 // Also bind the operation to this particular master.db. A backup restored at
 // the same path or an externally replaced library needs a fresh review.
-#[derive(Deserialize, Serialize, PartialEq, Eq, Hash)]
-struct NativeFileId {
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub(crate) struct NativeFileId {
     volume: u64,
     file: [u8; 16],
 }
 
-fn native_id(path: &Path) -> Result<NativeFileId> {
+pub(crate) fn native_id(path: &Path) -> Result<NativeFileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

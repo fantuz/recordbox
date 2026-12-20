@@ -28,6 +28,9 @@ mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
 mod analysis_save;
+mod library_edits;
+#[cfg(test)]
+mod library_frame_tests;
 mod key_analysis;
 
 #[cfg(test)]
@@ -1769,10 +1772,22 @@ pub struct Dialogs {
     pub device_remove: Option<(String, u32, String)>,
     /// Restore Removed Tracks window: the ticked trash entries.
     pub trash: Option<HashSet<i64>>,
+    pub(crate) trash_rows: Option<Arc<Vec<crate::db::TrashRow>>>,
+    pub(crate) forget_armed: bool,
     /// Cue edits found on a connected drive, waiting for review.
     pub player_edits: Option<PlayerEdits>,
     /// Unused files on a drive, waiting for confirmation: (root, device name, files with sizes).
     pub device_cleanup: Option<(String, String, Vec<(std::path::PathBuf, u64)>)>,
+}
+
+impl Dialogs {
+    pub(crate) fn clear_trash_snapshot(&mut self) {
+        self.trash_rows = None;
+        self.forget_armed = false;
+        if let Some(picked) = &mut self.trash {
+            picked.clear();
+        }
+    }
 }
 
 pub struct PlayerEdits {
@@ -2068,6 +2083,8 @@ pub struct App {
     /// First failed track and the number of failures in this batch.
     analysis_failures: Option<(String, usize)>,
     pending_analysis_save: Option<analysis_save::Pending>,
+    library_write_pause: Option<(Instant, std::time::Duration)>,
+    library_edits: library_edits::Queue,
     pub analysis_total: usize,
     pub analysis_done: usize,
     pub importing: Option<Receiver<Option<Track>>>,
@@ -2170,6 +2187,21 @@ fn playback_cap(fps: u8) -> u8 {
     }
 }
 
+/// Linux parks silent streams. Skip the shared engines during playback,
+/// recording and Performance mode. A busy engine leaves the decision pending
+/// so we neither park nor reopen the device on an uncertain reading (#60).
+#[cfg(any(target_os = "linux", test))]
+fn linux_output_needed(
+    active: bool,
+    sampler: &parking_lot::Mutex<Option<Box<crate::sampler::Engine>>>,
+    editor: &parking_lot::Mutex<crate::edit_audio::Engine>,
+) -> Option<bool> {
+    // An initialized sampler keeps its independent sequencer clock running.
+    if active || sampler.try_lock()?.is_some() { return Some(true); }
+    let edit = editor.try_lock()?;
+    Some(edit.main.playing || edit.any_pal_playing())
+}
+
 /// When the next capped playback frame is due, given when this one was due. The schedule is
 /// fixed: a frame's own work and a late wake-up do not push the later frames back, so a 30 fps
 /// cap draws 30 frames a second. Counting each period from the frame before gave 28. A frame
@@ -2189,6 +2221,29 @@ fn next_playback_frame(due: Option<std::time::Instant>, now: std::time::Instant,
 mod playback_pacing_tests {
     use super::next_playback_frame;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn linux_idle_check_skips_live_engines_and_defers_on_contention() {
+        let sampler = parking_lot::Mutex::new(None);
+        let editor = parking_lot::Mutex::new(crate::edit_audio::Engine::new());
+        let needed = |active| super::linux_output_needed(active, &sampler, &editor);
+        let mut edit = editor.lock();
+        let engine = sampler.lock();
+        assert_eq!(needed(true), Some(true));
+        assert_eq!(needed(false), None);
+        drop(engine);
+        assert_eq!(needed(false), None);
+        *sampler.lock() = Some(Box::new(crate::sampler::Engine::new()));
+        assert_eq!(needed(false), Some(true));
+        *sampler.lock() = None;
+        edit.pals[0].playing = true;
+        drop(edit);
+        assert_eq!(needed(false), Some(true));
+        editor.lock().pals[0].playing = false;
+        assert_eq!(needed(false), Some(false));
+        editor.lock().main.playing = true;
+        assert_eq!(needed(false), Some(true));
+    }
 
     #[test]
     fn every_offered_playback_rate_is_applied_and_others_follow_the_display() {
@@ -2308,9 +2363,9 @@ impl App {
         let stem = StemState::new();
         stem.update_cache_limit(&prefs);
         // Schema setup and migrations may wait for another connection. Once
-        // the UI takes ownership, bound each lock wait. Dedicated workers
-        // keep their own policies. Analysis and playlist edits still use zero.
-        if let Err(error) = db.conn.busy_timeout(std::time::Duration::from_millis(200)) {
+        // the UI takes ownership, never sleep behind a writer. Dedicated
+        // workers keep their own policies. Retry time belongs between frames.
+        if let Err(error) = db.conn.busy_timeout(std::time::Duration::ZERO) {
             crate::applog::warn(format!("Could not bound the UI library lock wait: {error}"));
         }
         App {
@@ -2391,6 +2446,8 @@ impl App {
             analysis_previous_status: HashMap::new(),
             analysis_failures: None,
             pending_analysis_save: None,
+            library_write_pause: None,
+            library_edits: Default::default(),
             analysis_total: 0,
             analysis_done: 0,
             importing: None,
@@ -2888,6 +2945,13 @@ impl App {
 
     fn retry_preferences(&self, now: Instant) {
         use std::time::Duration;
+        if let Some((start, _)) = self.library_write_pause {
+            // Serialize the latest settings once the review finishes.
+            if self.prefs_retry.get().is_none() {
+                self.prefs_retry.set(Some((start, start + Duration::from_secs(5))));
+            }
+            return;
+        }
         let deadline = match self.prefs_retry.get() {
             Some((next, _)) if next > now => {
                 self.ctx.request_repaint_after(next - now);
@@ -2933,6 +2997,9 @@ impl App {
 
     // ------------------------------------------------------------------ loading
     pub fn reload_all(&mut self) -> bool {
+        // Cleanup, track removal and backup restore can all change the trash
+        // while the dialog is open. A restored library can even reuse IDs.
+        self.dialogs.clear_trash_snapshot();
         let previews = self.db.previews();
         // On a read failure retain previews only for the same track and path. A restored
         // database may reuse IDs for different audio. Clone paths only for the fallback.
@@ -4554,6 +4621,7 @@ impl App {
     }
 
     pub(crate) fn invalidate_analysis_after_library_restore(&mut self) {
+        self.cancel_library_edits();
         self.prefs_retry.set(None);
         self.pool.reset_for_library_replacement();
         // reload_tracks normally preserves queued UI flags across a refresh;
@@ -4593,6 +4661,18 @@ impl App {
             if pending.result.as_ref().is_some_and(|r| r.as_ref().is_ok_and(PreparedAnalysis::was_stopped)) {
                 pending.result = Some(Err("stopped".into()));
                 pending.next_attempt = now;
+            }
+            if self.library_write_pause.is_some() && matches!(pending.result.as_ref(), Some(Ok(_))) {
+                // One completion here plus the existing bounded handoff.
+                // Stop and worker errors above must still drain immediately.
+                self.pending_analysis_save = Some(pending);
+                break;
+            }
+            let waiting = matches!(pending.result.as_ref(), Some(Ok(_))) && self.has_waiting_cues(pending.id);
+            pending.wait_for_cues(waiting, now);
+            if waiting {
+                self.pending_analysis_save = Some(pending);
+                break;
             }
             if let Some(wait) = pending.next_attempt.checked_duration_since(now).filter(|d| !d.is_zero()) {
                 self.pending_analysis_save = Some(pending);
@@ -5047,14 +5127,16 @@ impl App {
         self.log_session();
         #[cfg(target_os = "linux")]
         {
-            // Performance mode, including an initialized sampler's independent
-            // sequencer/quantization clock, always keeps its low-latency output.
-            let editor_playing = {
-                let edit = crate::edit_audio::EDIT.lock();
-                edit.main.playing || edit.any_pal_playing()
+            let needed = linux_output_needed(
+                running || self.performance() || self.rec.recording(),
+                &crate::sampler::SAMPLER,
+                &crate::edit_audio::EDIT,
+            );
+            let next = match needed {
+                Some(ready) => self.player.service_output(ready, running),
+                None => Some(std::time::Duration::from_millis(25)),
             };
-            let keep_ready = self.performance() || crate::sampler::SAMPLER.lock().is_some() || editor_playing || self.rec.recording();
-            if let Some(delay) = self.player.service_output(keep_ready, running) {
+            if let Some(delay) = next {
                 ctx.request_repaint_after_secs(delay.as_secs_f32() + ctx.input(|i| i.predicted_dt));
             }
         }
@@ -5560,6 +5642,9 @@ impl App {
     }
 
     pub fn undo_edit(&mut self) {
+        if self.library_write_pause.is_some() || self.has_pending_library_edits() {
+            return self.toast("Wait for the library to finish saving before using Undo.");
+        }
         let Some(e) = self.undo.pop() else { return };
         match self.restore(&e) {
             Ok(Some(inverse)) => self.redo.push(inverse),
@@ -5572,6 +5657,9 @@ impl App {
     }
 
     pub fn redo_edit(&mut self) {
+        if self.library_write_pause.is_some() || self.has_pending_library_edits() {
+            return self.toast("Wait for the library to finish saving before using Redo.");
+        }
         let Some(e) = self.redo.pop() else { return };
         match self.restore(&e) {
             Ok(Some(inverse)) => self.undo.push(inverse),
@@ -5590,8 +5678,14 @@ impl App {
     pub(crate) fn edit_hot_cue(&mut self, slot: i32, replacement: Option<&Cue>) {
         if !(0..crate::cue_tools::SLOTS).contains(&slot) { return; }
         let Some(track) = self.deck.track else { return };
-        let (before, after) = match self.db.edit_hot_cue(track, slot, replacement) {
-            Ok(cues) => cues,
+        let (before, after) = match self.edit_or_defer(track, |db| db.edit_hot_cue(track, slot, replacement), |app| {
+            library_edits::Action::Hot {
+                slot, replacement: replacement.cloned(),
+                previous: app.deck.cues.iter().filter(|c| c.kind == CueKind::Hot && c.slot == slot).cloned().collect(),
+            }
+        }) {
+            Ok(Some(cues)) => cues,
+            Ok(None) => return,
             Err(error) => return self.toast_err(format!("Could not change hot cue: {error}")),
         };
         if replacement.is_some() || after.len() != before.len() {
@@ -5611,8 +5705,12 @@ impl App {
         if cue.kind == CueKind::Hot {
             return self.clear_hot_cue(cue.slot);
         }
-        if let Err(error) = self.db.delete_cue(cue_id) {
-            return self.toast_err(format!("Could not remove cue: {error}"));
+        let previous = cue.clone();
+        match self.edit_or_defer(previous.track_id, |db| db.delete_cue(cue_id),
+            |_| library_edits::Action::Change { previous, replacement: None }) {
+            Ok(Some(())) => {}
+            Ok(None) => return,
+            Err(error) => return self.toast_err(format!("Could not remove cue: {error}")),
         }
         self.snapshot_cues();
         self.deck.cues.retain(|c| c.id != cue_id);
@@ -5623,8 +5721,11 @@ impl App {
             return;
         }
         let Some(index) = self.deck.cues.iter().position(|cue| cue.id == c.id) else { return };
-        if let Err(error) = self.db.save_cue(&c) {
-            return self.toast_err(format!("Could not edit cue: {error}"));
+        match self.edit_or_defer(c.track_id, |db| db.save_cue(&c),
+            |app| library_edits::Action::Change { previous: app.deck.cues[index].clone(), replacement: Some(c.clone()) }) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(error) => return self.toast_err(format!("Could not edit cue: {error}")),
         }
         self.snapshot_cues();
         let track = c.track_id;
@@ -5639,9 +5740,14 @@ impl App {
         let orig = before.iter().find(|c| c.id == id).cloned();
         match (moved, orig) {
             (Some(m), Some(o)) if !cancel && (m.start - o.start).abs() > 1e-6 => {
-                if let Err(error) = self.db.save_cue(&m) {
-                    self.set_track_cues(tid, before);
-                    return self.toast_err(format!("Could not move cue: {error}"));
+                match self.edit_or_defer(tid, |db| db.save_cue(&m),
+                    |_| library_edits::Action::Change { previous: o, replacement: Some(m.clone()) }) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return self.set_track_cues(tid, before),
+                    Err(error) => {
+                        self.set_track_cues(tid, before);
+                        return self.toast_err(format!("Could not move cue: {error}"));
+                    }
                 }
                 self.record(Edit::Cues { track: tid, before });
                 self.refresh_cue_counts(tid);
@@ -5685,8 +5791,10 @@ impl App {
 
     /// Commit a new memory cue or loop before updating the shared deck cues and Undo.
     pub(crate) fn add_memory_cue(&mut self, mut cue: Cue) -> bool {
-        cue.id = match self.db.save_cue(&cue) {
-            Ok(id) => id,
+        cue.id = match self.edit_or_defer(cue.track_id, |db| db.save_cue(&cue),
+            |_| library_edits::Action::Memory(cue.clone())) {
+            Ok(Some(id)) => id,
+            Ok(None) => return true,
             Err(error) => {
                 self.toast_err(format!("Could not add memory cue or loop: {error}"));
                 return false;
@@ -5831,6 +5939,10 @@ impl App {
 
     // ------------------------------------------------------------------ grid editing
     fn grid_editable(&mut self) -> bool {
+        if self.library_write_pause.is_some() {
+            self.toast("Wait for the library to finish saving before changing the grid.");
+            return false;
+        }
         let Some(id) = self.deck.track else { return false };
         if self.deck.grid.is_empty() {
             self.toast_err("This track has no beat grid yet. Analyse it first.");
@@ -6017,7 +6129,7 @@ impl App {
         self.list_dirty = true;
     }
 
-    fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
+    pub(crate) fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
         if let Err(error) = crate::db::try_ui_write(&self.db.conn, || self.db.set_playlist_tracks(playlist, tracks)) {
             self.toast_err(format!("Could not save the playlist changes: {error:#}"));
             return false;
@@ -6151,6 +6263,26 @@ impl App {
         self.selected.clear();
         self.reload_all();
         self.toast(format!("Removed {} track(s) from the collection. The files were not deleted; Track > Restore Removed Tracks brings them back.", ids.len()));
+    }
+
+    pub(crate) fn removed_tracks_snapshot(&mut self) -> Option<Arc<Vec<crate::db::TrashRow>>> {
+        self.dialogs.trash.as_ref()?;
+        if let Some(rows) = &self.dialogs.trash_rows {
+            return Some(rows.clone());
+        }
+        match self.db.trash_list() {
+            Ok(rows) => {
+                let rows = Arc::new(rows);
+                self.dialogs.trash_rows = Some(rows.clone());
+                Some(rows)
+            }
+            Err(error) => {
+                self.dialogs.trash = None;
+                self.dialogs.clear_trash_snapshot();
+                self.toast_err(format!("Could not read the removed tracks. {error:#}"));
+                None
+            }
+        }
     }
 
     /// Put trashed tracks back, with their cues, grids, tags and playlist positions.
@@ -6741,6 +6873,9 @@ impl App {
 
     pub fn poll_export(&mut self) {
         let Some(job) = self.export_job.as_mut() else { return };
+        // USB analysis also publishes to library.db. Its bounded worker
+        // channel preserves ordering until we can recheck file identities.
+        if self.library_write_pause.is_some() { return; }
         let mut finished = None;
         let mut report = None;
         let mut analyzed = vec![];

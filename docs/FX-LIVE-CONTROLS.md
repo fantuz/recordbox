@@ -2,14 +2,19 @@
 
 Enabling **MERGE FX** adds its own row in the Beat FX, Color FX and combined
 layouts. Choose the target deck before switching the unit on. Both deck
-buttons are disabled while the unit is active. Decks 3 and 4 require the
-four-deck layout.
+buttons stay disabled through the release and drop. This also applies to
+MIDI deck assignments, so the drop cannot stop a newly selected deck. Decks
+3 and 4 require the four-deck layout. If you switch to two decks with deck 3
+or 4 selected, choose a visible deck before starting another build. The
+saved assignment stays in place until you change it.
 
-On the live path, changing TIME blends between the old and new reads for
-reverse, Multi Tap and FX+ echoes. A reverse read can start on the next piece
-boundary. The reference path keeps its original timing. Silent FX+ lanes can
-skip sample processing after their feedback has drained. A muted input alone
-is insufficient because a frozen repeat can still be audible.
+By default, changing TIME blends between the old and new reads for reverse,
+Multi Tap and FX+ echoes. A reverse read can start on the next piece boundary.
+Turning on **rekordbox parity** cancels queued live taps and restores the
+original read gate. Silent FX+ lanes can skip sample processing after their
+feedback has drained. With REV fully off and zero feedback, the reverse echo
+keeps writing input history but skips unused reads. Pitch Echo can skip pitch
+interpolation. Moving or nonzero feedback still needs the repeats for later.
 
 On the master and sampler, the SPACE and DUB ECHO Color FX tails ring out after COLOR
 returns to the centre, even when nothing else keeps the effects running. Master and
@@ -27,6 +32,10 @@ time, HELIX by its loop, which falls to 0.7 a pass instead of being held. A ring
 at most 32 s; a tail still sounding then (an echo at FEEDBACK 1.0, a long REVERB UP) fades
 out over 80 ms instead of being cut. UP ECHO's repeats rise in pitch each time, so its
 ring-out ends the same way once they are four octaves up, before they fold past Nyquist.
+Plain REVERB on an empty deck can sleep once the send reaches zero and the
+bypass ramp finishes. Even a single nonzero input during the closing ramp
+keeps the full tail. A quiet gap between reflections cannot shorten it.
+
 Turning the effect on again during a tail, or assigning the deck again after a bypass kept
 it ringing, resumes the effect where it is instead of starting it over; a tail the rack
 could not run for longer than it would have rung (Performance mode off, a RELEASE FX held)
@@ -42,6 +51,15 @@ decided for #258; the master, headphone and recorder limiters catch it and the l
 output stays at full scale (0.0 dBFS, no sample over). A render check holds both figures. These hold with rekordbox parity on or off. Separate render checks guard the tails,
 the transitions at HELIX LEVEL and OFF, at the end of a bypass, at OFF and when another
 effect is chosen. See the [quality measurements](FX-QUALITY-BASELINE.md).
+
+Looping sampler pads smooth the join from the last rendered stereo frames
+into the start of the next pass. The overlap lasts about 4.17 ms, capped
+at one quarter of a cycle in output frames. Loops shorter than four output
+frames retain their exact phase without an overlap. SYNC and Master Tempo
+keep their original timing. A retrigger or bank switch starts with fresh
+history. One-shots still taper over their last 3 ms and stop at the original
+cutoff. The master and headphone sends share the same join. The separate
+MIX POINT LINK SILENT gate still takes effect immediately.
 
 Sampler loop and Groove captures use the slicer's short edge taper and
 triangular dither when saving 16-bit WAVs. Groove plays the saved samples
@@ -107,8 +125,10 @@ What rekordbox parity switches today:
   few milliseconds, which at a high FEEDBACK can swell about 8 dB above the dry sound
   within 5 ms where the sweep starts on a resonance, then settle.
 
-Prepared behind the same switch but not implemented yet, so both settings currently
-sound alike: an all-pass dry path for GATE COMP.
+- GATE COMP on decks, master and sampler. The default dry path follows the
+  phase of the 284 Hz band split to reduce cancellation when mixed with the
+  processed bands. Parity selects the original direct dry signal. Switching
+  glides between the two paths, and the resting centre stays dry.
 
 The deck's PITCH Sound Color FX keeps its click-free engage and now covers the
 rekordbox range: PARAM's left half sets 2 to 12 semitones, its right half 12 to 24, and
@@ -118,3 +138,22 @@ so the pitch of a steady tone can drift a little: within 1 % up to an octave eit
 and within 3.5 % beyond (measured: -3.0 % at -24 semitones, +0.7 % at +24). The tests hold
 it to those bounds. Master and sampler PITCH clear their shifter after an idle spell and
 fade in only once it holds fresh audio, so nothing from before the spell is replayed.
+
+### Active Censor monitoring
+
+With ACT. CENSR enabled, the channel meter and pre-fader headphone CUE
+now follow the processed region. This keeps the DJ's monitor consistent
+with direct deck output. To audition the original passage, turn ACT. CENSR
+off before monitoring it. A censor region uses the whole deck even if
+some parts normally bypass Beat FX. Ordinary part routing resumes when
+the censor is disabled. The test uses a vocal entering during REV ROLL
+and checks both suppression and the return to normal playback. This is
+Recordbox's monitoring policy.
+
+During reverse playback, including slip reverse, the censor releases over
+about 3.33 ms and passes the original sound. Reversed audio never enters
+the forward repeat history. If forward playback resumes inside a region
+with no history, REV ROLL and ECHO use silence for the missing repeat.
+The [comparison procedure](CENSOR-COMPARISON.md) distinguishes these
+documented deck behaviors from the separate question of AlphaTheta's
+CUE and meter routing.

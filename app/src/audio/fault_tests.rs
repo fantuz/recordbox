@@ -789,3 +789,263 @@ fn a_new_link_after_a_cancelled_fault_never_inherits_the_old_silent_mask() {
         );
     }
 }
+
+#[test]
+fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
+    // The recorder and headphone mixer are process-wide.
+    const CHILD: &str = "RECORDBOX_SQUARE_OUTPUT_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["square_decks_limit_both_outputs_and_record_the_selected_master_stage", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "output fixture failed\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let mut audio = sine(100.0, 1.0);
+    for v in &mut Arc::get_mut(&mut audio).unwrap().samples {
+        *v = v.signum();
+    }
+    HP_MASTER_GAIN.store(0.0f32.to_bits(), SeqCst);
+    for strip in [0, 1] {
+        let decks = vec![deck(0, audio.clone(), 1.0), deck(1, audio.clone(), 1.0)];
+        let mut streams = StreamDecks::new();
+        let mut gain = MasterGain::default();
+        let (mut out, mut cue) = ([0.0f32; FRAMES * 2], [0.0f32; FRAMES * 2]);
+        for (post, volume) in [(false, 1.0), (false, 0.0), (true, 0.25), (true, 0.0), (true, 1.0)] {
+            crate::recorder::arm_test_source(post);
+            take_master_peak();
+            for deck in &decks {
+                let mut deck = deck.lock();
+                deck.strip = strip;
+                deck.volume = volume;
+                deck.muted = volume == 0.0;
+            }
+            let mut saved = [0.0f32; FRAMES * 2];
+            for _ in 0..12 {
+                render_cue(&decks, &mut out, &mut cue, 2, RATE, &mut streams, None, &mut gain, None);
+                assert_eq!(crate::recorder::engine().ring.pop(&mut saved), saved.len());
+                for bus in [&out, &cue] {
+                    let mut float = [0.0f32; FRAMES * 2];
+                    let mut signed = [0i16; FRAMES * 2];
+                    convert_output(&mut float, bus);
+                    convert_output(&mut signed, bus);
+                    for ((&v, &f), &s) in bus.iter().zip(&float).zip(&signed) {
+                        assert!(v.is_finite() && v.abs() <= 1.000_001 && f.abs() <= 1.0);
+                        assert!((f - f32::from(s) / 32768.0).abs() < 0.000_05);
+                    }
+                }
+            }
+            let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+            if strip == 0 {
+                assert_eq!(peak(&cue), 0.0, "Export has no channel CUE send");
+            } else {
+                assert!(peak(&cue) > 0.5);
+            }
+            if volume == 1.0 {
+                assert!(take_master_peak()[0] > 1.8);
+            }
+            if post {
+                assert!(saved.iter().zip(&out).all(|(s, o)| (s - o).abs() < 1e-5));
+                if volume == 0.25 { assert!(peak(&saved) > 0.1 && peak(&saved) < 0.7); }
+            } else if volume == 0.0 {
+                assert_eq!(peak(&out), 0.0);
+                assert!(peak(&saved) > 0.5, "REC OUT must remain independent of master mute");
+            }
+        }
+    }
+}
+
+#[test]
+fn active_censor_matches_the_meter_cue_direct_and_independent_stem_paths() {
+    use crate::pad_audio::CensorSpan;
+    const SR: u32 = 44_100;
+    const N: usize = 8192;
+    for (direct, split) in [(false, false), (true, false), (false, true)] {
+        // REV ROLL recalls silence while a loud isolated vocal enters.
+        let mut samples = vec![0.0; 2 * N];
+        let mut data = vec![0.0; 8 * N];
+        for i in 2048..N {
+            samples[i * 2] = 0.4;
+            data[6 * N + i] = 0.4;
+        }
+        let mut state = PlayState {
+            audio: Some(Arc::new(Decoded { sr: SR, samples, raw_frames: N, damaged: 0, truncated: false })),
+            stems: split.then(|| Arc::new(crate::stems::Stems { len: N, data })),
+            stem_fx: [true, true, true, false],
+            playing: true, strip: 1, cue_gain: 1.0, cfx_color: 0.5, gain: 1.0, volume: 1.0,
+            trim: 1.0, ch_fader: 1.0, fader: 1.0, tempo: 1.0,
+            ..Default::default()
+        };
+        state.pads.censor.arm();
+        state.pads.censor.on = true;
+        state.pads.censor.regions = Arc::new(vec![CensorSpan { a: 2048.0, b: 4096.0, beat_secs: 1.0 }]);
+        assert_eq!(state.selective_fx(), split);
+        assert!(!state.split_rack(), "censor history must stay on the whole deck");
+        for i in 0..22 {
+            let (mut out, mut cue, mut dry) = ([0.0; 512], [0.0; 512], [0.0; 512]);
+            let mut wait = audio_wait_budget(256, SR);
+            let mut route = DeckRoute { dry: state.split_rack().then_some(&mut dry[..]), silent: false, index: 0, wait: &mut wait };
+            if direct {
+                render_deck_cue_on::<true>(&mut state, &mut out, &mut [], 2, SR, &mut route);
+            } else {
+                render_deck_cue_on::<false>(&mut state, &mut out, &mut cue, 2, SR, &mut route);
+            }
+            let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+            if (10..15).contains(&i) {
+                assert_eq!(state.pads.censor.active, Some(0));
+                for path in [&out[..], &cue, &dry, &state.peak] {
+                    assert!(peak(path) < 1.0e-4, "original escaped, direct={direct}, split={split}, peak={}", peak(path));
+                }
+            }
+            if i == 21 {
+                assert!(peak(&state.peak) > 0.2);
+                assert!(peak(&out) > 0.2);
+                if !direct { assert!(peak(&cue) > 0.2); }
+            }
+        }
+    }
+}
+
+#[test]
+fn active_censor_releases_for_reverse_and_starts_fresh_on_return() {
+    use crate::pad_audio::CensorSpan;
+    const SR: u32 = 48_000;
+    const N: usize = 8192;
+    for direct in [false, true] {
+        for slip in [false, true] {
+            // ECHO replaces the louder passage with the quieter lead-in.
+            // Close the channel fader so master bleed cannot explain CUE.
+            let samples = (0..N)
+                .flat_map(|i| if i < 2048 { [0.2, -0.1] } else { [0.6, -0.4] })
+                .collect();
+            let mut state = PlayState {
+                audio: Some(Arc::new(Decoded {
+                    sr: SR,
+                    samples,
+                    raw_frames: N,
+                    damaged: 0,
+                    truncated: false,
+                })),
+                playing: true,
+                strip: 1,
+                cue_gain: 1.0,
+                volume: 1.0,
+                ch_fader: 0.0,
+                ..Default::default()
+            };
+            state.dsp.ch_fader = 0.0;
+            state.pads.censor.arm();
+            state.pads.censor.on = true;
+            state.pads.censor.kind = 2;
+            state.pads.censor.regions = Arc::new(vec![CensorSpan {
+                a: 2048.0,
+                b: 4096.0,
+                beat_secs: 1.0,
+            }]);
+            for i in 0..24 {
+                state.dk.reverse = (12..14).contains(&i);
+                state.dk.slip_reverse = slip && state.dk.reverse;
+                let (mut out, mut cue) = ([0.0; 512], [0.0; 512]);
+                let mut wait = audio_wait_budget(256, SR);
+                let mut route = DeckRoute {
+                    dry: None,
+                    silent: false,
+                    index: 0,
+                    wait: &mut wait,
+                };
+                let (_, calls) = crate::rt_guard::forbid_alloc(|| {
+                    if direct {
+                        render_deck_cue_on::<true>(&mut state, &mut out, &mut [], 2, SR, &mut route);
+                    } else {
+                        render_deck_cue_on::<false>(&mut state, &mut out, &mut cue, 2, SR, &mut route);
+                    }
+                });
+                assert_eq!(calls, 0);
+                let monitored = if direct {
+                    &out
+                } else {
+                    assert_eq!(out, [0.0; 512]);
+                    &cue
+                };
+                let expected: [f32; 2] = match i {
+                    11 => [0.14, -0.07],
+                    12 => {
+                        assert_eq!(state.pads.censor.active, None);
+                        assert!((monitored[0] - 0.14).abs() < 0.001);
+                        assert!(monitored.windows(3).all(|w| (w[2] - w[0]).abs() < 0.01));
+                        continue;
+                    }
+                    13 | 23 => [0.6, -0.4],
+                    15 => [0.0, 0.0], // No valid forward history inside the region.
+                    _ => continue,
+                };
+                assert_eq!(state.pads.censor.active, matches!(i, 11 | 15).then_some(0));
+                for ch in 0..2 {
+                    assert!((state.peak[ch] - expected[ch].abs()).abs() < 0.001);
+                    for frame in monitored.chunks_exact(2) {
+                        assert!((frame[ch] - expected[ch]).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Same tone, controls and monitoring intervals as the external comparison.
+// Run in isolation so no other test can replace the rack or headphone mix.
+#[test]
+#[ignore = "requires the 20 s probe and a dedicated mixer process"]
+fn active_censor_monitor_probe() {
+    use crate::pad_audio::CensorSpan;
+    let dir = std::path::PathBuf::from(std::env::var_os("RECORDBOX_CENSOR_PROBE").unwrap());
+    let audio = decode_file(dir.join("probe.wav").to_str().unwrap()).unwrap();
+    assert_eq!((audio.sr, audio.frames()), (RATE, 960_000));
+    let mut deck = PlayState {
+        audio: Some(Arc::new(audio)),
+        playing: true,
+        strip: 1,
+        smooth: true,
+        volume: 0.75,
+        ..Default::default()
+    };
+    deck.pads.censor.arm();
+    deck.pads.censor.on = true;
+    deck.pads.censor.kind = 3;
+    deck.pads.censor.regions = Arc::new(vec![CensorSpan {
+        a: 12.0 * f64::from(RATE),
+        b: 16.0 * f64::from(RATE),
+        beat_secs: 0.5 / 16.0,
+    }]);
+    let states = [Arc::new(Mutex::new(deck))];
+    let mut stream = StreamDecks::new();
+    let mut gain = MasterGain::default();
+    let mut master = vec![0.0; 960_000 * 2];
+    let mut cue = vec![0.0; master.len()];
+    let mut meter = String::from("start_ms,peak_l,peak_r\n");
+    for (i, (out, phones)) in master.chunks_exact_mut(960).zip(cue.chunks_exact_mut(960)).enumerate() {
+        {
+            let mut deck = states[0].lock();
+            deck.ch_fader = if (300..600).contains(&i) { 0.0 } else { 1.0 };
+            deck.cue_gain = if (700..1000).contains(&i) { 0.0 } else { 0.5 };
+        }
+        render_cue(&states, out, phones, 2, RATE, &mut stream, None, &mut gain, None);
+        // Observe the actual channel meter independently of both audio captures.
+        let [l, r] = states[0].lock().peak;
+        meter.push_str(&format!("{},{l},{r}\n", i * 10));
+        if matches!(i, 400..=499 | 800..=899 | 1100..=1179 | 1700..=1799) {
+            assert!(l > 0.10 && r > 0.10, "meter dropped at {i} cs");
+        } else if (1300..1580).contains(&i) {
+            assert!(l.max(r) < 0.001, "meter still reads the original at {i} cs");
+        }
+    }
+    std::fs::write(dir.join("channel-meter.csv"), meter).unwrap();
+    for (file, samples) in [("master.wav", master), ("cue.wav", cue)] {
+        let mut wav = crate::recorder::wav_header((samples.len() * 2) as u64, RATE);
+        for sample in samples {
+            assert!(sample.is_finite() && sample.abs() < 1.0);
+            wav.extend(((sample * 32768.0).round() as i16).to_le_bytes());
+        }
+        std::fs::write(dir.join(file), wav).unwrap();
+    }
+}

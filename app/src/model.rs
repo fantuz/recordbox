@@ -312,7 +312,7 @@ pub enum CueKind {
     Hot,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cue {
     pub id: i64,
     pub track_id: i64,

@@ -733,6 +733,98 @@ fn cli_identifies_default_and_warns_before_experimental_profiles() {
 }
 
 #[test]
+fn status_reports_verified_wal_cache_and_independent_statistics_without_source_writes() {
+    let _guard = CLI.lock().unwrap();
+    let (_tmp, db, _) = setup();
+    let status = || {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rekordbox-db-helper"))
+            .arg("status")
+            .arg(&db)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let original = h::sha256_file(&db).unwrap();
+    let report = status();
+    for line in [
+        "WAL             absent",
+        "sqlite_stat1    absent",
+        "sqlite_stat4    absent",
+    ] {
+        assert!(report.contains(line), "{report}");
+    }
+    assert_eq!(h::sha256_file(&db).unwrap(), original);
+    assert!(h::sidecars(&db).is_empty());
+
+    // Generate a committed, uncheckpointed WAL only on the disposable fixture.
+    let src = h::open_rw(&db).unwrap();
+    src.execute_batch("PRAGMA wal_autocheckpoint=0; ANALYZE;")
+        .unwrap();
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    let bytes = fs::metadata(&wal).unwrap().len();
+    assert!(bytes > 0);
+    let hashes = || (h::sha256_file(&db).unwrap(), h::sha256_file(&wal).unwrap());
+    let before = hashes();
+    let report = status();
+    assert!(
+        report.contains(&format!("WAL             {bytes} bytes")),
+        "{report}"
+    );
+    let inv = h::inventory(&src).unwrap();
+    let cache = match inv.default_cache_size {
+        Some(n) => n.to_string(),
+        None => "unsupported".to_owned(),
+    };
+    assert!(
+        report.contains(&format!("cache hint      {cache}")),
+        "{report}"
+    );
+    assert!(inv.stat1_rows > 0);
+    for (table, count) in [
+        ("sqlite_stat1", inv.stat1_rows),
+        ("sqlite_stat4", inv.stat4_rows),
+    ] {
+        let expected = if inv.stats_tables.iter().any(|t| t == table) {
+            let rows: i64 = src
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, rows);
+            format!("{rows} rows")
+        } else {
+            assert_eq!(count, -1);
+            "absent".to_owned()
+        };
+        assert!(
+            report.contains(&format!("{table:<16}{expected}")),
+            "{report}"
+        );
+    }
+    assert_eq!(hashes(), before);
+}
+
+#[test]
+fn empty_wal_and_empty_statistics_are_distinct_from_absence() {
+    let (tmp, db, _) = setup();
+    h::open_rw(&db)
+        .unwrap()
+        .execute_batch("ANALYZE; DELETE FROM sqlite_stat1;")
+        .unwrap();
+    let wal = PathBuf::from(format!("{}-wal", db.display()));
+    fs::write(&wal, []).unwrap();
+    let snap = h::snapshot_with_sizes(&db, &tmp.path().join("copy")).unwrap();
+    assert_eq!(snap.wal_bytes, Some(0));
+    assert_eq!(snap.main_bytes, fs::metadata(&db).unwrap().len());
+    assert_eq!(
+        h::inventory(&h::open_immutable(&snap.path).unwrap())
+            .unwrap()
+            .stat1_rows,
+        0
+    );
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+}
+
+#[test]
 fn snapshot_folds_committed_wal_data_and_refuses_stale_sidecars() {
     let (tmp, db, _) = setup();
     let src = h::open_rw(&db).unwrap();

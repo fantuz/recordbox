@@ -211,6 +211,8 @@ pub struct CensorAudio {
     /// Output frames since the region was entered, and the ring position at that moment.
     k: usize,
     entry: usize,
+    /// Number of valid frames *before* IN, fixed even while OUT fades.
+    entry_filled: usize,
     echo_splice: crate::fx::RepeatSplice,
     /// V.BRAKE: where it reads (frames after `entry`) and its speed; TRANS's gate.
     brake_pos: f64,
@@ -222,7 +224,7 @@ pub struct CensorAudio {
 
 impl Default for CensorAudio {
     fn default() -> CensorAudio {
-        CensorAudio { on: false, kind: 0, regions: Arc::new(Vec::new()), active: None, last: None, ring: None, w: 0, filled: 0, history_rate: 0, k: 0, entry: 0, echo_splice: Default::default(), brake_pos: 0.0, brake_speed: 1.0, gate: 0.0, mix: 0.0 }
+        CensorAudio { on: false, kind: 0, regions: Arc::new(Vec::new()), active: None, last: None, ring: None, w: 0, filled: 0, history_rate: 0, k: 0, entry: 0, entry_filled: 0, echo_splice: Default::default(), brake_pos: 0.0, brake_speed: 1.0, gate: 0.0, mix: 0.0 }
     }
 }
 
@@ -252,6 +254,7 @@ impl CensorAudio {
         self.last = None;
         self.w = 0;
         self.filled = 0;
+        self.entry_filled = 0;
         self.mix = 0.0;
         self.echo_splice = Default::default();
     }
@@ -300,6 +303,7 @@ impl CensorAudio {
                     self.k = 0;
                     self.echo_splice = Default::default();
                     self.entry = self.w;
+                    self.entry_filled = self.filled;
                     self.brake_pos = 0.0;
                     self.brake_speed = 1.0;
                     self.gate = 0.0;
@@ -338,11 +342,15 @@ impl CensorAudio {
         let k = self.k;
         let at = |ring: &[f32], idx: usize| (ring[(idx % n) * 2], ring[(idx % n) * 2 + 1]);
         let (wl, wr) = match self.kind {
+            // Neither the pre-IN roll nor the echo has a valid tap when
+            // playback resumed inside the region. Reusing the allocation
+            // must never expose the old ring, even during the OUT fade.
+            0 | 2 if self.entry_filled == 0 => (0.0, 0.0),
             // REV ROLL (ROLL family, `roll_mix` at 0.5 = the roll alone): the beat value
             // before the region played backwards and over again (32 beats by default, as much
             // as is remembered), with 3.33 ms fades at the splice.
             0 => {
-                let span = beat.min(self.filled.saturating_sub(1)).max(1);
+                let span = beat.min(self.entry_filled.saturating_sub(1)).max(1);
                 let i = k % span;
                 let back = i + 1;
                 let edge = (i.min(span - 1 - i) as f32 / (EDGE_SECS * rate as f32)).min(1.0);
@@ -363,7 +371,7 @@ impl CensorAudio {
             // ECHO (RELEASE FX): the track is cut and the last beat value before the region
             // repeats, each repeat at 0.7 of the one before (at most 4 s long).
             2 => {
-                let d = beat.min((4 * rate) as usize).min(self.filled.saturating_sub(1)).max(1);
+                let d = beat.min((4 * rate) as usize).min(self.entry_filled.saturating_sub(1)).max(1);
                 let rep = (k / d) as i32 + 1;
                 let g = ECHO_FEEDBACK.powi(rep);
                 let (el, er) = at(ring, self.entry + n - d.min(n) + k % d);
@@ -409,6 +417,8 @@ impl CensorAudio {
 pub struct DeckPads {
     pub slicer: SlicerAudio,
     pub censor: CensorAudio,
+    censor_out: [f32; 2],
+    censor_release: f32,
 }
 
 impl DeckPads {
@@ -424,11 +434,41 @@ impl DeckPads {
         *pos != before
     }
 
-    /// The frame that was read at `pos`: the censor's effect.
+    /// Once per block. Reverse and slip reverse both use the deck's
+    /// reverse flag. Neither should trigger a region or supply history
+    /// for a later forward repeat (rekordbox 7.3.0 manual, page 139).
+    pub(crate) fn prepare_censor(&mut self, reverse: bool, rate: u32) -> bool {
+        let c = &mut self.censor;
+        if c.history_rate != rate {
+            self.censor_release = 0.0;
+        }
+        if c.on && !reverse && !c.regions.is_empty() {
+            return true;
+        }
+        if c.filled > 0 || c.mix > 0.0 {
+            if c.mix > 0.0 && c.history_rate == rate && self.censor_release == 0.0 {
+                self.censor_release = 1.0;
+            }
+            c.invalidate_history();
+        }
+        false
+    }
+
+    /// Release the last processed frame over the existing edge time.
+    /// This also covers a short reverse press ending inside the fade.
     #[inline]
-    pub fn sound(&mut self, pos: f64, l: &mut f32, r: &mut f32, rate: u32) {
-        if self.censor.on {
+    pub fn sound(&mut self, enabled: bool, pos: f64, l: &mut f32, r: &mut f32, rate: u32) {
+        if enabled {
             self.censor.sound(pos, l, r, rate);
+        }
+        if self.censor_release > 0.0 {
+            let mix = self.censor_release;
+            *l = self.censor_out[0] * mix + *l * (1.0 - mix);
+            *r = self.censor_out[1] * mix + *r * (1.0 - mix);
+            self.censor_release = (mix - 1.0 / (EDGE_SECS * rate as f32).max(1.0)).max(0.0);
+        }
+        if enabled && self.censor_release == 0.0 {
+            self.censor_out = [*l, *r];
         }
     }
 }
@@ -436,6 +476,39 @@ impl DeckPads {
 #[cfg(test)]
 mod seam_tests {
     use super::*;
+
+    #[test]
+    fn censor_never_reads_invalidated_history_even_during_the_out_fade() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let mut pads = DeckPads::default();
+            let mut ring = CensorAudio::new_ring(rate).unwrap();
+            ring.fill(0.75); // Make every stale read audible.
+            assert!(pads.censor.replace_history(ring).is_none());
+            pads.censor.on = true;
+            for kind in [0, 2] {
+                pads.censor.kind = kind;
+                for lead in [0, 3] {
+                    let end = rate / 100;
+                    pads.censor.regions = Arc::new(vec![CensorSpan {
+                        a: f64::from(lead),
+                        b: f64::from(end),
+                        beat_secs: 1.0,
+                    }]);
+                    assert!(!pads.prepare_censor(true, rate));
+                    assert_eq!(pads.censor.filled, 0);
+                    assert!(pads.prepare_censor(false, rate));
+                    let (_, calls) = crate::rt_guard::forbid_alloc(|| {
+                        for i in 0..end * 2 {
+                            let (mut l, mut r) = (0.0, 0.0);
+                            pads.sound(true, f64::from(i), &mut l, &mut r, rate);
+                            assert_eq!([l, r], [0.0, 0.0], "kind {kind}, {rate} Hz, frame {i}");
+                        }
+                    });
+                    assert_eq!(calls, 0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn censor_history_scales_on_the_control_side_and_recovers_from_a_rate_change() {

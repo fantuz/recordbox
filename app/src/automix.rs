@@ -1345,10 +1345,8 @@ impl App {
             n += 1;
             name = format!("Untitled Automix playlist ({n})");
         }
-        let id = self.db.create_node(0, &name, NodeKind::Playlist, None).ok()?;
-        crate::db::logged(self.db.set_playlist_tracks(id, &self.mixx.automix.list), "set_playlist_tracks");
-        self.reload_playlists();
-        Some(id)
+        let tracks = self.mixx.automix.list.clone();
+        self.save_new_playlist(0, &name, &tracks)
     }
 
     pub fn automix_clear(&mut self) {

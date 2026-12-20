@@ -759,12 +759,6 @@ impl App {
                 });
             }
         }
-        let v = self.player.state.lock().volume;
-        for st in self.player.decks.iter() {
-            let mut o = st.lock();
-            o.volume = v;
-            o.muted = self.px.muted;
-        }
         self.publish_deck_controls(true, |_, _| {});
         crate::ui_fx::sync(self);
     }
@@ -845,10 +839,8 @@ impl App {
         let two = self.two_players();
         let dual = self.dual_player();
         let keys = self.key_controls();
-        let hp_on = crate::audio::HP_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
-        let (hp_mix, hp_level) = (self.px.hp_mix, crate::mixer::headphones_level(self.px.hp_level));
-        let hp_master = if perf && hp_on && self.px.hp_master_cue { crate::mixer::cue_master_balance(hp_mix) * hp_level } else { 0.0 };
-        crate::audio::HP_MASTER_GAIN.store(hp_master.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let gate_parity = self.prefs.fx.effect.live_sound.rekordbox_parity;
+        let hp_cue = crate::midi::headphones::publish(self);
         let (isolator, curve) = (self.prefs.eq_isolator, self.prefs.ch_fader_curve);
         // The sampler deck as the sync master: every deck is a follower of its tempo.
         crate::audio::MASTER_DECK.store(if smp_master { 255 } else { master }, std::sync::atomic::Ordering::Relaxed);
@@ -893,7 +885,7 @@ impl App {
             let (ck, cc, cp) = crate::ui_fx::routed_color(self, index);
             let m = self.px.mix[index];
             // Headphones CUE: the deck's share, by the MIX and LEVEL knobs (rekordbox's law).
-            let cue_gain = if perf && hp_on && m.cue { crate::mixer::cue_master_balance(1.0 - hp_mix) * hp_level } else { 0.0 };
+            let cue_gain = if m.cue { hp_cue } else { 0.0 };
             let eq_gain = if dual { x.eq_kill.map(|kill| f32::from(u8::from(!kill))) } else { [1.0; 3] };
             let (tempo, synced) = engine.sync.map_or((tempo, synced), |(speed, follow, _)| (speed, follow));
             self.midi.with_pending_deck_controls(n, perf, m.stem_iso_on, |pending| {
@@ -944,7 +936,8 @@ impl App {
                 s.cfx_kind = ck;
                 s.cfx_color = cc;
                 s.cfx_param = cp;
-                s.cue_gain = cue_gain;
+                s.set_gate_parity(gate_parity);
+                s.cue_gain = pending.cue_gain.unwrap_or(cue_gain);
                 s.deck_no = n;
                 s.slip = perf && x.slip;
                 s.fader = fader;
@@ -1361,8 +1354,23 @@ impl App {
         self.store_phrases(id, None);
     }
 
+    /// Every deck starts with the same master controls. Update all four only
+    /// on an edit, including parked decks that can be activated later (#60).
+    pub(crate) fn set_master_volume(&self, volume: f32) {
+        if let Some(hub) = &self.midi.hub {
+            hub.set_master_volume(volume);
+        } else {
+            for deck in &self.player.decks {
+                deck.lock().volume = volume;
+            }
+        }
+    }
+
     pub fn toggle_mute(&mut self) {
         self.px.muted = !self.px.muted;
+        for deck in &self.player.decks {
+            deck.lock().muted = self.px.muted;
+        }
         self.poll_decks();
     }
 

@@ -770,14 +770,9 @@ pub fn handle(app: &mut App, id: &str) {
                 let ids = app.list.clone();
                 let name = crate::ui_browser::view_title(app);
                 let name = name.split(" (").next().unwrap_or("Playlist").trim().to_string();
-                match app.db.create_node(0, if name.is_empty() { "Playlist" } else { &name }, NodeKind::Playlist, None) {
-                    Ok(pl) => {
-                        crate::db::logged(app.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
-                        app.reload_playlists();
-                        app.side = SideMode::Playlists;
-                        app.set_view(View::Playlist(pl));
-                    }
-                    Err(e) => app.toast_err(format!("The playlist could not be created: {e}")),
+                if let Some(pl) = app.save_new_playlist(0, if name.is_empty() { "Playlist" } else { &name }, &ids) {
+                    app.side = SideMode::Playlists;
+                    app.set_view(View::Playlist(pl));
                 }
             }
         }
@@ -1065,20 +1060,8 @@ pub fn handle(app: &mut App, id: &str) {
         "renumber" => {
             // The order shown (after sorting by a column) becomes the playlist's own order.
             if let Some(pl) = app.is_manual_playlist() {
-                if app.list_dirty {
-                    app.rebuild_list();
-                }
-                let order = app.list.clone();
-                let all = app.db.playlist_tracks(pl).unwrap_or_default();
-                if order.len() == all.len() {
-                    crate::db::logged(app.db.set_playlist_tracks(pl, &order), "set_playlist_tracks");
-                    app.prefs.sort_col = Col::Num;
-                    app.prefs.sort_asc = true;
-                    app.save_prefs();
-                    app.list_dirty = true;
+                if app.renumber_track_order(pl) {
                     app.toast("Track order renumbered.");
-                } else {
-                    app.toast_err("Clear the search and filter first: Renumber Track Order needs the whole playlist.");
                 }
             }
         }

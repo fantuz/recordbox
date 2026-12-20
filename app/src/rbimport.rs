@@ -6,6 +6,8 @@
 //! its own collection.
 
 #[cfg(test)]
+mod connection_bench;
+#[cfg(test)]
 mod grid_oracle;
 pub(crate) mod audit;
 pub(crate) mod discovery;
@@ -740,7 +742,9 @@ fn pqtz_section_beats(section: &[u8]) -> Option<impl Iterator<Item = Option<Beat
         let beat = u16::from_be_bytes([entry[0], entry[1]]);
         let tempo = u16::from_be_bytes([entry[2], entry[3]]);
         let ms = i64::from(u32::from_be_bytes(entry[4..8].try_into().ok()?)) + shift;
-        if ms < 0 || tempo == 0 || !(1..=4).contains(&beat) || previous.map(|last| ms <= last).unwrap_or(false) {
+        // A fresh export must be able to materialize every edited row in
+        // PQTZ's unsigned millisecond field without clamping either endpoint.
+        if u32::try_from(ms).is_err() || tempo == 0 || !(1..=4).contains(&beat) || previous.map(|last| ms <= last).unwrap_or(false) {
             return None;
         }
         previous = Some(ms);
@@ -942,6 +946,16 @@ mod pqtz_tests {
         assert_eq!(parse_pqtz_grid(&preserved.dat).unwrap().anchors[0].time, 0.3);
         let emitted = crate::export::anlz::section_list(&preserved.ext).into_iter().find(|(tag, _)| tag == "PQT2").unwrap().1;
         assert_eq!(emitted, raw_pqt2, "PQT2 anchors and fractions stay in their original section");
+    }
+
+    #[test]
+    fn positive_edits_cannot_saturate_the_last_millisecond_on_reexport() {
+        let records = [(1, 12000, u32::MAX - 501), (2, 12000, u32::MAX - 1)];
+        let exact = fixture(1, &records);
+        let overflow = fixture(2, &records);
+        assert!(valid_pqtz_section(&exact[28..]));
+        assert!(!valid_pqtz_section(&overflow[28..]));
+        assert!(parse_pqtz_grid(&overflow).is_none());
     }
 
     #[test]

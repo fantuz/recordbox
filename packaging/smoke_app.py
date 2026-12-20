@@ -21,6 +21,7 @@ import zlib
 if __name__ == "__main__" and sys.flags.safe_path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from linux_desktop import desktop_arg
 from build_archive import (MACOS_ENTRYPOINT, PackageError, distribution_signature_files, library_candidates, runtime_closure, sha256,
                            verify_macos_ad_hoc_signature)
 
@@ -138,6 +139,7 @@ MIDI_RENDERER = (b"renderer: OpenGL 4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22
 
 
 def midi_reference_runner(env, log):
+    """Identify the reviewed renderer. A version change must never disable the PR check."""
     return (env.get("RUNNER_OS") == "Linux" and env.get("RUNNER_ARCH") == "X64"
             and env.get("GITHUB_EVENT_NAME") == "pull_request"
             and env.get("LIBGL_ALWAYS_SOFTWARE") == "1" and MIDI_RENDERER in log.splitlines())
@@ -200,8 +202,9 @@ def compare_midi_template(shot, compressed, size, scale):
         raise PackageError(f"Wrong MIDI review reference dimensions in {reference.name}")
     expected = review_region(encoded, crop_size, (0, 0, *crop_size))
     actual = review_region(compressed, size, box)
+    digest = hashlib.sha256(actual).hexdigest()
     if expected == actual:
-        return
+        return digest
     diff = bytearray(b"\0\0\0\xff") * (len(expected) // 4)
     changed = 0
     for i in range(0, len(diff), 4):
@@ -213,6 +216,7 @@ def compare_midi_template(shot, compressed, size, scale):
         shot.with_suffix(".actual.png").write_bytes(review_png(crop_size, actual))
         shot.with_suffix(".diff.png").write_bytes(review_png(crop_size, diff))
         raise PackageError(f"MIDI Template review differs in {changed} pixels for {shot.name}")
+    return digest
 
 
 def windows_dll_preflight(bundle: Path, names: list[str], environment: dict, output: Path) -> None:
@@ -262,6 +266,7 @@ UI_REVIEW_VIEWS = (
     ("preferences", "prefs"),
     ("notice", "about"),
     ("midi-template", "performance"),
+    ("midi-template-repeat", "performance"),
 )
 
 
@@ -271,8 +276,9 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
     for logical, scale, expected in UI_REVIEW_GEOMETRIES:
         size = f"{logical[0]}x{logical[1]}"
         suffix = "-150pct" if scale == "1.5" else ""
-        hashes = set()
+        hashes = {}
         for name, view in UI_REVIEW_VIEWS:
+            template = name in ("midi-template", "midi-template-repeat")
             stem = f"{name}-{size}{suffix}"
             shot = output / f"{stem}.png"
             if shot.exists():
@@ -280,7 +286,7 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
             profile = root / f"profile-{stem}"
             variables = dict(env, PREPDECK_DATA=str(profile), PREPDECK_SHOT_SIZE=size,
                              PREPDECK_SHOT_VIEW=view, WINIT_X11_SCALE_FACTOR=scale, PREPDECK_MIDI="off")
-            if name == "midi-template":
+            if template:
                 variables["PREPDECK_SHOT_MIDI"] = "template"
             for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
                 variables.pop(key, None)
@@ -293,7 +299,7 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
                     raise PackageError(f"UI review capture {stem} exceeded {timeout} seconds") from exc
             if result.returncode != 0 or not (profile / "library.db").is_file():
                 raise PackageError(f"UI review capture {stem} did not finish with a synthetic profile")
-            if name == "midi-template":
+            if template:
                 log_data = (output / f"{stem}.log").read_bytes()
                 if b"MIDI gallery: Template menu open" not in log_data:
                     raise PackageError(f"UI review capture {stem} did not open the Template menu")
@@ -302,29 +308,86 @@ def capture_ui_review(executable: Path, output: Path, root: Path, env: dict, tim
             if actual != expected:
                 raise PackageError(f"UI review capture {stem} has size {actual}; expected {expected}")
             fingerprint = review_fingerprint(compressed, expected)
-            if fingerprint in hashes:
+            # Only the second independent capture of the same menu may repeat a view.
+            if fingerprint in hashes and not (name == "midi-template-repeat" and hashes[fingerprint] == "midi-template"):
                 raise PackageError(f"UI review capture {stem} duplicates an earlier view")
-            hashes.add(fingerprint)
+            hashes[fingerprint] = name
             shots[stem] = {"width": actual[0], "height": actual[1], "sha256": sha256(shot),
                            "logical_size": list(logical), "x11_scale_factor": float(scale)}
-            if name == "midi-template":
-                if midi_reference_runner(variables, log_data):
+            if template:
+                if variables.get("GITHUB_EVENT_NAME") == "pull_request":
+                    reviewed = midi_reference_runner(variables, log_data)
+                    shots[stem]["reviewed_renderer"] = reviewed
+                    if not reviewed:
+                        print(f"::warning::{stem} renderer changed. Checking the original reference and tolerance.")
                     try:
-                        compare_midi_template(shot, compressed, actual, scale)
+                        shots[stem]["crop_rgba_sha256"] = compare_midi_template(shot, compressed, actual, scale)
                         shots[stem]["reference"] = "passed"
                     except PackageError as error:
                         # Keep collecting every scale for the same review artifact.
                         differences.append(str(error))
                 else:
-                    shots[stem]["reference"] = "skipped: different runner or renderer"
-                    print(f"::warning::{stem} captured on a different runner or renderer. Review the gallery manually.")
+                    shots[stem]["reference"] = "skipped outside pull request"
+                    print(f"::warning::{stem} captured outside PR CI. Review the gallery manually.")
     if differences:
         raise PackageError("\n".join(differences))
     return shots
 
 
+def smoke_linux_menu(executable, root, output, env, timeout):
+    """Run the archive's launcher through the desktop parser with synthetic data."""
+    home = root / "menu home"
+    data = home / ".local/share"
+    profile = home / "profile"
+    shot = home / "menu screenshot.png"
+    home.mkdir()
+    env = dict(env, HOME=str(home), XDG_DATA_HOME=str(data), PREPDECK_DATA=str(profile),
+               XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"))
+    entry = data / "applications/com.github.fantuz.recordbox.desktop"
+    # Keep the strict smoke file set shared by packaging and release verification.
+    with (output / "application.log").open("ab") as log:
+        log.write(b"\n--- Linux menu launch ---\n")
+        log.flush()
+        def run(*args):
+            try:
+                subprocess.run(args, env=env, cwd=home, stdout=log, stderr=subprocess.STDOUT,
+                               check=True, timeout=timeout)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                raise PackageError("Linux menu command failed; inspect application.log") from error
+
+        run(executable, "--install-desktop-entry")
+        run("desktop-file-validate", entry)
+        contents = entry.read_text(encoding="utf-8")
+        # Preserve the installed Exec token verbatim. Only the disposable copy
+        # receives screenshot arguments so the GUI exits without user input.
+        lines = contents.splitlines()
+        command, = [line for line in lines if line.startswith("Exec=")]
+        launch = home / "review.desktop"
+        launch.write_text(contents.replace(command, command + " --screenshot " + desktop_arg(str(shot))),
+                          encoding="utf-8")
+        run("gio", "launch", launch)
+        # GIO returns when the application starts. Wait for the PNG end chunk.
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if shot.exists() and shot.stat().st_size >= 12:
+                with shot.open("rb") as stream:
+                    stream.seek(-12, 2)
+                    if stream.read() == b"\0\0\0\0IEND\xaeB\x60\x82":
+                        break
+            time.sleep(0.1)
+        else:
+            raise PackageError("Linux menu launch produced no complete screenshot; inspect application.log")
+        width, height = png_dimensions(shot)
+        if not (profile / "library.db").is_file():
+            raise PackageError("Linux menu launch did not create the synthetic library")
+        run(executable, "--remove-desktop-entry")
+        if entry.exists() or not (profile / "library.db").is_file():
+            raise PackageError("Removing the launcher must preserve the synthetic library")
+        return {"gio": "passed", "width": width, "height": height, "profile_preserved": True}
+
+
 def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | None = None,
-          *, ui_review: bool = False) -> dict:
+          *, ui_review: bool = False, linux_menu: bool = False) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     report = {"archive": archive.name, "archive_sha256": sha256(archive), "status": "failed", "synthetic_data_only": True}
     started = time.monotonic()
@@ -373,6 +436,8 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                     environment.update(GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="1")
                 windows_dll_preflight(bundle, sorted(set(dlls)), environment, output)
                 report["bundled_dll_load_preflight"] = "passed"
+            if linux_menu and (expected_platform != "linux" or ui_review):
+                raise PackageError("Menu verification requires a regular Linux smoke test")
             if ui_review:
                 if expected_platform != "linux":
                     raise PackageError("UI review captures require the fixed-scale Linux Xvfb runner")
@@ -397,6 +462,8 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                               macos_executable_sha256=executable_sha256)
             width, height = png_dimensions(screenshot)
             shutil.copyfile(screenshot, output / "synthetic-window.png")
+            if linux_menu:
+                report["desktop_entry"] = smoke_linux_menu(executable, root, output, environment, timeout)
             report.update(status="passed", source_commit=manifest["source"]["commit"], target=manifest["target"], screenshot={"width": width, "height": height})
     except Exception as error:
         report["error"] = str(error)
@@ -411,10 +478,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True); parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--windows-opengl-dir", type=Path, help="Pinned x64 Mesa driver directory; temporary smoke copy only")
+    parser.add_argument("--linux-menu", action="store_true", default=os.getenv("RECORDBOX_TEST_LINUX_MENU") == "1",
+                        help="Install, launch via GIO and remove a temporary menu entry")
     parser.add_argument("--ui-review", action="store_true", help="Collect fixed Linux Xvfb views for pull-request review")
     parser.add_argument("--timeout", type=int, default=180); args = parser.parse_args()
     if args.timeout < 1: parser.error("--timeout must be positive")
-    try: result = smoke(args.archive.resolve(), args.output.resolve(), args.timeout, args.windows_opengl_dir, ui_review=args.ui_review)
+    try: result = smoke(args.archive.resolve(), args.output.resolve(), args.timeout, args.windows_opengl_dir, ui_review=args.ui_review, linux_menu=args.linux_menu)
     except (PackageError, OSError, KeyError, ValueError) as error: parser.exit(1, f"Smoke failed: {error}\n")
     print(json.dumps(result, indent=2))
 

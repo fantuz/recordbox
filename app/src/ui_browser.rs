@@ -159,7 +159,7 @@ fn header_output(app: &mut App, ui: &mut Ui, r: Rect) -> Option<f32> {
 
     let volume = app.player.state.lock().volume;
     if let Some(volume) = master_volume_control(ui, pos2(rx - 223.0, ty + 14.0), volume, app.prefs.tooltips) {
-        for deck in &app.player.decks { deck.lock().volume = volume; }
+        app.set_master_volume(volume);
     }
     for (channel, &db) in app.px.master_db.iter().enumerate() {
         let bar = Rect::from_min_size(pos2(rx - 204.0, ty + 9.0 + 6.0 * channel as f32), vec2(80.0, 3.0));
@@ -486,12 +486,15 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         // The toast animation schedules its own frames. Wake only when the
         // visible notice expires, rather than polling static notices twice a second.
         ui.ctx().request_repaint_after(footer_layout::toast_repaint(now, t.until));
+    } else if app.library_retrying() && app.analysis_progress().is_none() {
+        message(ui, mid, "Library busy · waiting to save changes", TEXT.c());
     } else if crate::ui_stem_export::footer(app, ui, mid) {
     } else if let Some(job) = &app.export_job {
         let (d, t, txt) = &job.last;
         message(ui, mid, &format!("Exporting {d}/{t} · {txt}"), TEXT.c());
     } else if let Some((done, total)) = app.analysis_progress() {
-        let operation = if app.analysis_save_waiting() { "Waiting to save analysis" } else { "Analyzing…" };
+        let operation = if app.library_retrying() { "Library busy · waiting to save changes" }
+            else if app.analysis_save_waiting() { "Waiting to save analysis" } else { "Analyzing…" };
         if footer_operation(ui, mid, &format!("{operation} {done} of {total}"),
                             "Stop Analyzing", "stopan", tooltips) {
             app.pool.stop();

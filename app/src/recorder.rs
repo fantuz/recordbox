@@ -3,8 +3,8 @@
 //! plus what was traced for this file: the cue sheet text, the silence judge, the normaliser,
 //! the tag window's file naming and JUCE's WAV header).
 //!
-//! The audio callback hands the mix (after the master's effects, before master volume and the
-//! limiter: rekordbox's REC OUT) to `Engine::tap`. The tap applies the recording level, keeps
+//! The default REC OUT tap precedes master volume. The optional master tap
+//! follows volume, mute and limiting. Each applies the recording level, keeps
 //! the level meters, and writes into a single-producer single-consumer ring without locking,
 //! allocating or touching a file. A writer thread takes the samples out of the ring, converts
 //! them to 44.1 kHz (`Resampler`: flat to 20 kHz, nothing folded back) and 16 bits (`Pcm16`:
@@ -49,7 +49,14 @@ unsafe impl Send for Ring {}
 impl Ring {
     pub fn new(min: usize) -> Ring {
         let n = min.max(2).next_power_of_two();
-        Ring { buf: (0..n).map(|_| UnsafeCell::new(0.0)).collect(), mask: n - 1, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+        let mut buf: Box<[_]> = (0..n).map(|_| UnsafeCell::new(0.0)).collect();
+        // Commit lazy zero pages on the constructing thread, including
+        // the partial last page when the allocation is not page-aligned.
+        for slot in buf.iter_mut().step_by(1024) {
+            *slot.get_mut() = std::hint::black_box(0.0);
+        }
+        *buf[n - 1].get_mut() = std::hint::black_box(0.0);
+        Ring { buf, mask: n - 1, head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
     }
     pub fn capacity(&self) -> usize {
         self.buf.len()
@@ -93,6 +100,7 @@ struct AudioSide {
     pre_pos: usize,
     pre_len: usize,
     was_recording: bool,
+    source_epoch: usize,
     gain: f32,
     rate: u32,
     /// Turns overs down before the file's 16-bit conversion would clip them (#120).
@@ -113,12 +121,16 @@ pub struct Engine {
     /// The tap is inside its block (the writer waits for it before its last read).
     busy: AtomicBool,
     gain_bits: AtomicU32,
+    // Low bit selects post-master. Changing back also invalidates stale pre-roll.
+    source_epoch: AtomicUsize,
     /// Frames given to the ring since the recording started, at the device's rate.
     frames: AtomicU64,
     /// Frames that found the ring full.
     pub dropped: AtomicU64,
     rate: AtomicU32,
-    peaks: [[AtomicU32; 2]; 3],
+    // Tag each peak with the source. A prior callback may finish just
+    // after standby was armed for the other tap.
+    peaks: [[AtomicU64; 2]; 3],
     audio: UnsafeCell<AudioSide>,
 }
 
@@ -132,6 +144,22 @@ pub fn engine() -> &'static Engine {
     ENGINE.get_or_init(Engine::new)
 }
 
+#[cfg(test)]
+pub(crate) fn arm_level_test() {
+    arm_test_source(false);
+}
+
+#[cfg(test)]
+pub(crate) fn arm_test_source(post: bool) {
+    let e = engine();
+    e.recording.store(false, SeqCst);
+    e.set_post_master(post);
+    e.set_preroll(false);
+    e.set_gain(1.0);
+    e.ring.clear();
+    e.recording.store(true, SeqCst);
+}
+
 /// The master volume and mute, taken off the decks for the length of one audio callback so
 /// that the mix reaches the REC tap before them, as in rekordbox's master section
 /// (`sum -> master FX -> [REC OUT] -> MasterVolume -> Limitter`).
@@ -139,9 +167,14 @@ pub fn engine() -> &'static Engine {
 pub struct MasterLift {
     saved: [(f32, bool); 4],
     pub gain: f32,
+    source_epoch: usize,
 }
 
 impl MasterLift {
+    pub fn post_master(&self) -> bool {
+        self.source_epoch & 1 != 0
+    }
+
     /// Restore one deck's controls immediately before the callback releases its lock.
     pub(crate) fn restore_deck(&self, index: usize, state: &mut crate::audio::PlayState) {
         (state.volume, state.muted) = self.saved[index];
@@ -149,7 +182,8 @@ impl MasterLift {
 }
 
 pub fn lift_master(decks: &mut [Option<parking_lot::MutexGuard<'_, crate::audio::PlayState>>; 4]) -> MasterLift {
-    let mut lift = MasterLift { saved: [(1.0, false); 4], gain: f32::NAN };
+    let mut lift = MasterLift { saved: [(1.0, false); 4], gain: f32::NAN,
+        source_epoch: ENGINE.get().map_or(0, |e| e.source_epoch.load(SeqCst)) };
     for (i, g) in decks.iter_mut().enumerate() {
         if let Some(s) = g.as_deref_mut() {
             lift.saved[i] = (s.volume, s.muted);
@@ -169,7 +203,7 @@ pub fn lift_master(decks: &mut [Option<parking_lot::MutexGuard<'_, crate::audio:
 /// The audio callback's REC tap, then the master volume.
 pub fn tap(out: &mut [f32], channels: usize, rate: u32, lift: MasterLift) {
     if let Some(e) = ENGINE.get() {
-        e.tap(out, channels, rate);
+        e.tap_at(out, channels, rate, lift.source_epoch);
     }
     if lift.gain != 1.0 {
         for v in out.iter_mut() {
@@ -180,6 +214,11 @@ pub fn tap(out: &mut [f32], channels: usize, rate: u32, lift: MasterLift) {
 
 impl Engine {
     pub fn new() -> Engine {
+        let mut pre = vec![0.0; 192_000 * 2];
+        for slot in pre.iter_mut().step_by(1024) {
+            *slot = std::hint::black_box(0.0);
+        }
+        *pre.last_mut().unwrap() = std::hint::black_box(0.0);
         Engine {
             // About six seconds at 44.1 kHz, three at 96 kHz.
             ring: Ring::new(1 << 19),
@@ -187,18 +226,32 @@ impl Engine {
             preroll: AtomicBool::new(false),
             busy: AtomicBool::new(false),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            source_epoch: AtomicUsize::new(0),
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             rate: AtomicU32::new(REC_RATE),
-            peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
+            peaks: std::array::from_fn(|_| [AtomicU64::new(0), AtomicU64::new(0)]),
             // One second at up to 192 kHz.
-            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
+            audio: UnsafeCell::new(AudioSide { pre, pre_pos: 0, pre_len: 0, was_recording: false, source_epoch: 0, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
         }
     }
 
-    /// Called from the audio callback with the mix before master volume. No locks, no
-    /// allocation, no file access.
+    /// Only the UI changes routing, before standby or a recording starts.
+    pub fn set_post_master(&self, post: bool) {
+        if self.is_recording() || (self.source_epoch.load(SeqCst) & 1 != 0) == post {
+            return;
+        }
+        self.source_epoch.fetch_add(1, SeqCst);
+        for meter in &self.peaks {
+            for channel in meter { channel.store(0, Relaxed); }
+        }
+    }
+
     pub fn tap(&self, mix: &[f32], channels: usize, rate: u32) {
+        self.tap_at(mix, channels, rate, self.source_epoch.load(SeqCst));
+    }
+
+    fn tap_at(&self, mix: &[f32], channels: usize, rate: u32, source_epoch: usize) {
         let ch = channels.max(1);
         let frames = mix.len() / ch;
         if frames == 0 {
@@ -213,12 +266,20 @@ impl Engine {
             return;
         }
         let recording = self.recording.load(SeqCst);
+        // The UI may have switched sources and armed after lift_master.
+        // Do not submit an in-flight block from the old signal path.
+        if self.source_epoch.load(SeqCst) != source_epoch {
+            self.busy.store(false, SeqCst);
+            return;
+        }
         let preroll = self.preroll.load(Relaxed);
         self.rate.store(rate, Relaxed);
         let a = unsafe { &mut *self.audio.get() };
         let target = f32::from_bits(self.gain_bits.load(Relaxed));
         let step = (target - a.gain) / frames as f32;
-        if a.rate != rate {
+        if a.rate != rate || a.source_epoch != source_epoch {
+            a.source_epoch = source_epoch;
+            a.was_recording = false;
             (a.rate, a.pre_len, a.pre_pos) = (rate, 0, 0);
             a.limiter = crate::mixer::Limiter::new();
         }
@@ -256,7 +317,7 @@ impl Engine {
                 chunk[k * 2] = l;
                 chunk[k * 2 + 1] = r;
             }
-            // The tap is before the master limiter, and `to_i16` clamps: limit the recorder's
+            // Either tap can overload after applying REC gain. Limit the recorder's
             // own copy so an over is turned down instead of clipped in the file (#120). Below
             // full scale this leaves every sample exactly as it was. The meter above still
             // shows the over, so the DJ can lower the recording level.
@@ -280,14 +341,20 @@ impl Engine {
         if !preroll && !recording {
             a.pre_len = 0;
         }
+        self.publish_peak(source_epoch, peak);
+        self.busy.store(false, SeqCst);
+    }
+
+    fn publish_peak(&self, source_epoch: usize, peak: [f32; 2]) {
+        let tag = (source_epoch as u64) << 32;
         for set in &self.peaks {
-            for c in 0..2 {
-                if peak[c] > f32::from_bits(set[c].load(Relaxed)) {
-                    set[c].store(peak[c].to_bits(), Relaxed);
+            for (cell, value) in set.iter().zip(peak) {
+                let last = cell.load(Relaxed);
+                if last >> 32 != tag >> 32 || value > f32::from_bits(last as u32) {
+                    cell.store(tag | u64::from(value.to_bits()), Relaxed);
                 }
             }
         }
-        self.busy.store(false, SeqCst);
     }
 
     /// Recording level as a gain (the knob: base ±15 dB).
@@ -303,7 +370,11 @@ impl Engine {
     /// Highest level since this reader last asked (L, R), after the recording level.
     pub fn take_peak(&self, reader: usize) -> [f32; 2] {
         let p = &self.peaks[reader.min(2)];
-        [f32::from_bits(p[0].swap(0, Relaxed)), f32::from_bits(p[1].swap(0, Relaxed))]
+        let epoch = self.source_epoch.load(SeqCst) as u32;
+        std::array::from_fn(|i| {
+            let sample = p[i].swap(0, Relaxed);
+            if (sample >> 32) as u32 == epoch { f32::from_bits(sample as u32) } else { 0.0 }
+        })
     }
     /// Seconds recorded so far.
     pub fn elapsed(&self) -> f64 {
@@ -1799,6 +1870,38 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_recording_does_not_fault_in_the_recorder_buffers() {
+        // Exercise the actual write side of both rings at their largest
+        // supported pre-roll, including the handoff on the first live block.
+        let block = [0.125; 512];
+        let warm = Engine::new();
+        warm.set_preroll(true);
+        warm.tap(&block, 2, 192_000);
+        warm.recording.store(true, SeqCst);
+        warm.tap(&block, 2, 192_000);
+        let e = Engine::new();
+        e.set_preroll(true);
+        let before = crate::rt_guard::page_faults();
+        let ((), heap) = crate::rt_guard::forbid_alloc(|| {
+            for _ in 0..750 {
+                e.tap(&block, 2, 192_000);
+            }
+            e.recording.store(true, SeqCst);
+            for _ in 0..274 {
+                e.tap(&block, 2, 192_000);
+            }
+        });
+        let faults = crate::rt_guard::page_faults() - before;
+        eprintln!("Recorder first use, 192 kHz, 256 frames, {faults} thread page faults");
+        // Allow incidental OS activity, far below the 887 lazy pages.
+        assert!(faults < 16, "{faults} page faults on the recording thread");
+        assert_eq!(heap, 0);
+        assert_eq!(e.ring.len(), e.ring.capacity());
+        assert_eq!(e.dropped.load(Relaxed), 0);
+    }
+
     #[test]
     fn recorder_callback_rolls_into_capture_without_heap_activity() {
         let engine = Engine::new();
@@ -2019,6 +2122,30 @@ mod tests {
         e.tap(&[0.1, 0.2, 0.9, 0.9], 4, 44100);
         assert_eq!(e.ring.pop(&mut out), 2);
         assert_eq!(&out[..2], &[0.1, 0.2]);
+    }
+
+    #[test]
+    fn recorder_source_change_discards_old_preroll_and_locks_during_a_take() {
+        let e = Engine::new();
+        e.set_preroll(true);
+        e.tap(&[0.8; 16], 2, 48_000);
+        e.set_post_master(true);
+        e.publish_peak(0, [0.9; 2]);
+        assert_eq!(e.take_peak(METER_TRIGGER), [0.0; 2]);
+        e.tap(&[0.25; 8], 2, 48_000);
+        assert_eq!(e.take_peak(METER_PANEL), [0.25; 2]);
+        e.recording.store(true, SeqCst);
+        e.set_post_master(false);
+        assert_eq!(e.source_epoch.load(SeqCst), 1);
+        e.tap_at(&[0.8; 16], 2, 48_000, 0);
+        e.tap(&[0.125; 8], 2, 48_000);
+        let mut samples = [0.0; 64];
+        assert_eq!(e.ring.pop(&mut samples), 16);
+        assert_eq!(&samples[..8], &[0.25; 8]);
+        assert_eq!(&samples[8..16], &[0.125; 8]);
+        e.recording.store(false, SeqCst);
+        e.set_post_master(false);
+        assert_eq!(e.source_epoch.load(SeqCst), 2);
     }
 
     #[test]

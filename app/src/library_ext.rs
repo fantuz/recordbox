@@ -9,7 +9,7 @@ use crate::model::*;
 use crate::playlist_files as plf;
 use anyhow::Result;
 use crossbeam_channel::Receiver;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -460,7 +460,7 @@ impl Db {
     }
     /// The history of `date` (yyyy-mm-dd), created when it does not exist yet.
     pub fn history_for_date(&self, date: &str) -> Result<i64> {
-        if let Ok(id) = self.conn.query_row("SELECT id FROM histories WHERE date=?1 ORDER BY id LIMIT 1", [date], |r| r.get::<_, i64>(0)) {
+        if let Some(id) = self.conn.query_row("SELECT id FROM histories WHERE date=?1 ORDER BY id LIMIT 1", [date], |r| r.get::<_, i64>(0)).optional()? {
             return Ok(id);
         }
         self.conn.execute("INSERT INTO histories(name, date) VALUES(?1, ?2)", params![format!("HISTORY {date}"), date])?;
@@ -469,6 +469,23 @@ impl Db {
     pub fn history_add(&self, history: i64, track: i64, played_at: i64) -> Result<()> {
         self.conn.execute("INSERT INTO history_entries(history_id, track_id, played_at) VALUES(?1, ?2, ?3)", params![history, track, played_at])?;
         Ok(())
+    }
+    /// Save the history entry and the count as one credit. Update only the
+    /// count so unrelated fields edited after the last UI refresh survive.
+    pub(crate) fn credit_history_play(&self, date: &str, track: i64, played_at: i64) -> Result<u32> {
+        crate::db::try_ui_write(&self.conn, || {
+            crate::db::atomic_edit(&self.conn, || {
+                let history = self.history_for_date(date)?;
+                self.history_add(history, track, played_at)?;
+                let count = self.conn.query_row(
+                    "UPDATE tracks SET play_count=MIN(play_count+1,4294967295)
+                     WHERE id=?1 RETURNING play_count",
+                    [track],
+                    |row| row.get(0),
+                )?;
+                Ok(count)
+            })
+        })
     }
     pub fn history_tracks(&self, history: i64) -> Result<Vec<i64>> {
         let mut st = self.conn.prepare("SELECT track_id FROM history_entries WHERE history_id=?1 ORDER BY id")?;
@@ -712,6 +729,50 @@ impl App {
     }
 
     // ---------------------------------------------------------------- playlists
+    /// Refresh the browser only after the playlist and its membership commit.
+    fn save_playlist_from(&mut self, save: impl FnOnce(&Db) -> Result<i64>) -> Option<i64> {
+        if crate::prefs_bridge::library_protected(self) {
+            return None;
+        }
+        match crate::db::try_ui_write(&self.db.conn, || save(&self.db)) {
+            Ok(id) => {
+                self.reload_playlists();
+                Some(id)
+            }
+            Err(error) => {
+                self.toast_err(format!("Could not save the playlist. {error:#}"));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn save_new_playlist(&mut self, parent: i64, name: &str, tracks: &[i64]) -> Option<i64> {
+        self.save_playlist_from(|db| db.create_playlist_with_tracks(parent, name, tracks))
+    }
+
+    /// Add To Playlist → Create New Playlist uses the same selection limit
+    /// as an append. The new node must also roll back if the append fails.
+    pub(crate) fn create_playlist_for_selection(&mut self, parent: i64, tracks: &[i64]) -> Option<i64> {
+        if tracks.is_empty() {
+            return None;
+        }
+        let name = "Untitled Playlist";
+        let id = self.save_playlist_from(|db| {
+            crate::db::atomic_edit(&db.conn, || {
+                let id = db.create_node(parent, name, NodeKind::Playlist, None)?;
+                db.append_playlist_selection(id, tracks, false)?;
+                Ok(id)
+            })
+        })?;
+        if parent > 0 {
+            self.expanded.insert(parent);
+        }
+        self.dialogs.rename = Some((id, name.into()));
+        self.side = SideMode::Playlists;
+        self.toast(format!("Added {} track(s) to \"{name}\"", tracks.len()));
+        Some(id)
+    }
+
     /// "Renumber Track Order": the playlist's stored order becomes the order now displayed.
     /// Only when it is sorted by something other than # and nothing is filtered out.
     pub fn renumber_track_order(&mut self, pl: i64) -> bool {
@@ -725,8 +786,7 @@ impl App {
         if self.list_dirty {
             self.rebuild_list();
         }
-        let stored = self.db.playlist_tracks(pl).unwrap_or_default();
-        let stored: Vec<i64> = stored.into_iter().filter(|t| self.index.contains_key(t)).collect();
+        let Some(stored) = self.playlist_tracks_for_edit(pl) else { return false };
         let Some(next) = renumbered(&stored, &self.list) else {
             if self.prefs.sort_col == Col::Num {
                 self.toast("The track order is already in the order shown.");
@@ -735,11 +795,12 @@ impl App {
             }
             return false;
         };
-        crate::db::logged(self.db.set_playlist_tracks(pl, &next), "set_playlist_tracks");
+        if !self.save_playlist_edit(pl, &next) {
+            return false;
+        }
         self.prefs.sort_col = Col::Num;
         self.prefs.sort_asc = true;
         self.save_prefs();
-        self.reload_playlists();
         true
     }
     pub fn can_renumber(&self) -> bool {
@@ -852,10 +913,17 @@ impl App {
         let mut to_import: Vec<PathBuf> = vec![];
         for e in &entries {
             if !e.path.is_empty() {
-                if let Some(id) = self.db.track_by_path(&e.path) {
-                    have.insert(e.path.clone(), id);
-                    order.push(e.path.clone());
-                    continue;
+                match self.db.track_by_path_checked(&e.path) {
+                    Ok(Some(id)) => {
+                        have.insert(e.path.clone(), id);
+                        order.push(e.path.clone());
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.toast_err(format!("Could not look up the playlist tracks. {error:#}"));
+                        return None;
+                    }
                 }
                 if Path::new(&e.path).is_file() {
                     if !to_import.iter().any(|p| p.to_string_lossy() == e.path.as_str()) {
@@ -878,10 +946,8 @@ impl App {
         let parent = if self.node(parent).map(|n| n.kind == NodeKind::Folder).unwrap_or(false) { parent } else { 0 };
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == parent).map(|n| n.name.clone()).collect();
         let name = unique_name(&path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled Playlist".into()), &taken);
-        let id = self.db.create_node(parent, &name, NodeKind::Playlist, None).ok()?;
         let now: Vec<i64> = order.iter().filter_map(|k| have.get(k).copied()).collect();
-        crate::db::logged(self.db.set_playlist_tracks(id, &now), "set_playlist_tracks");
-        self.reload_playlists();
+        let id = self.save_new_playlist(parent, &name, &now)?;
         if parent > 0 {
             self.expanded.insert(parent);
         }
@@ -910,13 +976,23 @@ impl App {
             if self.node(pl).is_none() {
                 continue;
             }
-            let ids: Vec<i64> = order.iter().filter_map(|k| match k.strip_prefix('\u{1}') {
-                Some(id) => id.parse::<i64>().ok().filter(|id| self.index.contains_key(id)),
-                None => self.db.track_by_path(k),
-            }).collect();
-            crate::db::logged(self.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
+            let mut ids = Vec::new();
+            let resolved = order.iter().try_for_each(|key| -> Result<()> {
+                let id = match key.strip_prefix('\u{1}') {
+                    Some(id) => Some(id.parse::<i64>()?).filter(|id| self.index.contains_key(id)),
+                    None => self.db.track_by_path_checked(key)?,
+                };
+                if let Some(id) = id {
+                    ids.push(id);
+                }
+                Ok(())
+            });
+            if let Err(error) = resolved {
+                self.toast_err(format!("Playlist left unchanged. Could not resolve its tracks. {error:#}"));
+                continue;
+            }
+            self.save_playlist_edit(pl, &ids);
         }
-        self.reload_playlists();
     }
 
     /// Would adding `ids` to `pl` add tracks it already has? Then the question is put to the
@@ -992,29 +1068,35 @@ impl App {
         if self.track(track).is_none() {
             return;
         }
-        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let now = chrono::Local::now().timestamp();
-        if let Ok(h) = self.db.history_for_date(&date) {
-            crate::db::logged(self.db.history_add(h, track, now), "history_add");
-            if self.view == View::History(h) {
-                self.list_dirty = true;
-            }
-        }
-        if let Some(t) = self.track_mut(track) {
-            t.play_count = t.play_count.saturating_add(1);
-        }
-        self.save_track_quiet(track);
-        self.ext.histories = self.db.histories().unwrap_or_default();
+        let now = chrono::Local::now();
+        let date = now.format("%Y-%m-%d").to_string();
+        self.save_play_credit(track, &date, now.timestamp());
     }
 
-    /// "Save as Playlist": a playlist with the history's tracks, in the "Histories" folder.
+    pub(crate) fn play_credit_saved(&mut self, track: i64, count: u32) {
+        if let Some(t) = self.track_mut(track) {
+            t.play_count = count;
+        }
+        self.list_dirty = true;
+        match self.db.histories() {
+            Ok(histories) => self.ext.histories = histories,
+            Err(error) => self.toast_err(format!("Play saved. Could not refresh history. {error:#}")),
+        }
+    }
+
+    /// "Save as Playlist": a root playlist in the history's play order.
     pub fn history_save_as_playlist(&mut self, history: i64) -> Option<i64> {
         let name = self.ext.histories.iter().find(|h| h.id == history)?.name.clone();
-        let tracks = self.db.history_tracks(history).unwrap_or_default();
+        let tracks = match self.db.history_tracks(history) {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                self.toast_err(format!("Could not read the play history. {error:#}"));
+                return None;
+            }
+        };
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
-        let id = self.db.create_node(0, &unique_name(&name, &taken), NodeKind::Playlist, None).ok()?;
-        crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
-        self.reload_playlists();
+        let name = unique_name(&name, &taken);
+        let id = self.save_new_playlist(0, &name, &tracks)?;
         self.toast(format!("Saved \"{name}\" as a playlist."));
         Some(id)
     }
@@ -1051,23 +1133,45 @@ impl App {
     /// "import History": one device history as a playlist in the "Histories" folder.
     pub fn import_device_history(&mut self, root: &str, id: u32) -> Option<i64> {
         let dev = self.devices.iter().find(|d| d.root == root)?;
-        let lib = dev.lib.clone()?;
-        let dev_name = dev.name.clone();
+        let lib = dev.lib.as_ref()?;
         let h = lib.histories.iter().find(|h| h.id == id)?;
-        let ids: Vec<i64> = h.entries.iter().filter_map(|e| lib.tracks.get(e)).filter_map(|dt| self.match_device_track(&dt.source, &dt.title, &dt.artist)).collect();
-        let folder = match self.nodes.iter().find(|n| n.parent == 0 && n.name == "Histories" && n.kind == NodeKind::Folder) {
-            Some(n) => n.id,
-            None => self.db.create_node(0, "Histories", NodeKind::Folder, None).ok()?,
-        };
-        let name = format!("{} ({dev_name})", h.name);
-        let existing = self.db.playlists().unwrap_or_default().into_iter().find(|n| n.parent == folder && n.name == name && n.kind == NodeKind::Playlist).map(|n| n.id);
-        let pl = match existing {
-            Some(p) => p,
-            None => self.db.create_node(folder, &name, NodeKind::Playlist, None).ok()?,
-        };
-        crate::db::logged(self.db.set_playlist_tracks(pl, &ids), "set_playlist_tracks");
-        self.reload_playlists();
-        self.toast(format!("Imported \"{}\" ({} of {} tracks are in the collection).", h.name, ids.len(), h.entries.len()));
+        let mut ids = Vec::new();
+        for track in h.entries.iter().filter_map(|key| lib.tracks.get(key)) {
+            if !track.source.is_empty() {
+                match self.db.track_by_path_checked(&track.source) {
+                    Ok(Some(id)) => {
+                        ids.push(id);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.toast_err(format!("Could not look up the history tracks. {error:#}"));
+                        return None;
+                    }
+                }
+            }
+            if let Some(id) = self.match_device_track("", &track.title, &track.artist) {
+                ids.push(id);
+            }
+        }
+        let name = format!("{} ({})", h.name, dev.name);
+        let message = format!("Imported \"{}\" ({} of {} tracks are in the collection).", h.name, ids.len(), h.entries.len());
+        let pl = self.save_playlist_from(|db| {
+            crate::db::atomic_edit(&db.conn, || {
+                let nodes = db.playlists()?;
+                let folder = match nodes.iter().find(|n| n.parent == 0 && n.name == "Histories" && n.kind == NodeKind::Folder) {
+                    Some(n) => n.id,
+                    None => db.create_node(0, "Histories", NodeKind::Folder, None)?,
+                };
+                let pl = match nodes.iter().find(|n| n.parent == folder && n.name == name && n.kind == NodeKind::Playlist) {
+                    Some(n) => n.id,
+                    None => db.create_node(folder, &name, NodeKind::Playlist, None)?,
+                };
+                db.set_playlist_tracks(pl, &ids)?;
+                Ok(pl)
+            })
+        })?;
+        self.toast(message);
         Some(pl)
     }
 
@@ -1115,11 +1219,10 @@ impl App {
             return None;
         }
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
-        let id = self.db.create_node(0, &unique_name("Tag List", &taken), NodeKind::Playlist, None).ok()?;
         let list = self.ext.tag_list.clone();
-        crate::db::logged(self.db.set_playlist_tracks(id, &list), "set_playlist_tracks");
-        self.reload_playlists();
-        self.dialogs.rename = Some((id, self.node(id).map(|n| n.name.clone()).unwrap_or_default()));
+        let name = unique_name("Tag List", &taken);
+        let id = self.save_new_playlist(0, &name, &list)?;
+        self.dialogs.rename = Some((id, name));
         self.side = SideMode::Playlists;
         Some(id)
     }
@@ -1277,18 +1380,18 @@ impl App {
     }
     /// Paste the copied tracks into the playlist shown (after the selected row, else at the end).
     pub fn paste_tracks(&mut self) {
+        if crate::prefs_bridge::library_protected(self) {
+            return;
+        }
         let Some(pl) = self.is_manual_playlist() else { return };
         let ids: Vec<i64> = self.ext.clipboard.iter().copied().filter(|t| self.index.contains_key(t)).collect();
         if ids.is_empty() {
             return;
         }
-        let mut cur = self.db.playlist_tracks(pl).unwrap_or_default();
+        let Some(mut cur) = self.playlist_tracks_for_edit(pl) else { return };
         let at = self.anchor_id.filter(|a| self.selected.contains(a)).and_then(|a| cur.iter().position(|t| *t == a)).map(|i| i + 1).unwrap_or(cur.len());
-        for (k, t) in ids.iter().enumerate() {
-            cur.insert(at + k, *t);
-        }
-        crate::db::logged(self.db.set_playlist_tracks(pl, &cur), "set_playlist_tracks");
-        self.reload_playlists();
+        cur.splice(at..at, ids);
+        self.save_playlist_edit(pl, &cur);
     }
     pub fn can_paste(&self) -> bool {
         !self.ext.clipboard.is_empty() && self.is_manual_playlist().is_some()
@@ -1351,10 +1454,7 @@ impl App {
         let tracks = self.related_tracks();
         let name = self.prefs.related_lists.get(self.prefs.related_sel).map(|l| l.name.clone()).unwrap_or_else(|| "Related Tracks".into());
         let taken: Vec<String> = self.nodes.iter().filter(|n| n.parent == 0).map(|n| n.name.clone()).collect();
-        let id = self.db.create_node(0, &unique_name(&name, &taken), NodeKind::Playlist, None).ok()?;
-        crate::db::logged(self.db.set_playlist_tracks(id, &tracks), "set_playlist_tracks");
-        self.reload_playlists();
-        Some(id)
+        self.save_new_playlist(0, &unique_name(&name, &taken), &tracks)
     }
 
     // ---------------------------------------------------------------- iTunes / rekordbox xml
@@ -1461,65 +1561,66 @@ impl App {
     /// into the Playlists root, with its tracks.
     pub fn source_import_node(&mut self, kind: u8, key: &str) -> Option<i64> {
         let lib = self.ext.sources[kind as usize % 2].lib.clone()?;
-        let node = lib.node(key)?.clone();
-        // rekordbox xml: tracks first (synchronously), so playlists can refer to them.
-        let mut xml_ids: HashMap<usize, i64> = HashMap::new();
+        if crate::prefs_bridge::import_protected(self) {
+            return None;
+        }
+        let node = lib.node(key)?;
         let all = lib.tracks_of(key);
-        let mut to_import: Vec<PathBuf> = vec![];
-        if let Some(xml) = &lib.xml {
-            let indexed: Vec<_> = all.iter().filter_map(|&i| xml.tracks.get(i).map(|track| (i, track))).collect();
-            let picked: Vec<_> = indexed.iter().map(|(_, track)| *track).collect();
-            let (ids, _) = match self.import_xml_tracks(&picked) {
-                Ok(result) => result,
-                Err(error) => {
-                    self.toast_err(format!("No XML tracks were imported: {error}"));
+        let mut to_import = Vec::new();
+        let mut picked = Vec::new();
+        let mut seen = HashSet::new();
+        for &index in &all {
+            if let Some(xml) = &lib.xml {
+                let Some(track) = xml.tracks.get(index) else {
+                    self.toast_err("The XML playlist references a missing entry.");
                     return None;
-                }
-            };
-            for ((index, _), id) in indexed.into_iter().zip(ids) {
-                xml_ids.insert(index, id);
-            }
-        } else {
-            for i in &all {
-                let p = &lib.tracks[*i].path;
-                if self.db.track_by_path(p).is_none() && Path::new(p).is_file() && !to_import.iter().any(|x| x.to_string_lossy() == p.as_str()) {
-                    to_import.push(PathBuf::from(p));
-                }
-            }
-        }
-        fn add(app: &mut App, lib: &SourceLib, n: &SrcNode, parent: i64, xml_ids: &HashMap<usize, i64>, pending: &mut Vec<(i64, Vec<String>)>) -> Option<i64> {
-            let taken: Vec<String> = app.db.playlists().unwrap_or_default().into_iter().filter(|x| x.parent == parent).map(|x| x.name).collect();
-            let name = unique_name(if n.name.trim().is_empty() { "Untitled Playlist" } else { &n.name }, &taken);
-            if n.folder {
-                let id = app.db.create_node(parent, &name, NodeKind::Folder, None).ok()?;
-                for c in &n.children {
-                    add(app, lib, c, id, xml_ids, pending);
-                }
-                Some(id)
+                };
+                picked.push(track);
             } else {
-                let id = app.db.create_node(parent, &name, NodeKind::Playlist, None).ok()?;
-                if lib.xml.is_some() {
-                    let ids: Vec<i64> = n.tracks.iter().filter_map(|i| xml_ids.get(i).copied()).collect();
-                    crate::db::logged(app.db.set_playlist_tracks(id, &ids), "set_playlist_tracks");
-                } else {
-                    let order: Vec<String> = n.tracks.iter().map(|i| lib.tracks[*i].path.clone()).collect();
-                    let now: Vec<i64> = order.iter().filter_map(|p| app.db.track_by_path(p)).collect();
-                    crate::db::logged(app.db.set_playlist_tracks(id, &now), "set_playlist_tracks");
-                    pending.push((id, order));
+                let Some(track) = lib.tracks.get(index) else {
+                    self.toast_err("The playlist references a missing entry.");
+                    return None;
+                };
+                if seen.insert(&track.path) {
+                    match self.db.track_by_path_checked(&track.path) {
+                        Ok(None) if Path::new(&track.path).is_file() => to_import.push(PathBuf::from(&track.path)),
+                        Ok(_) => {}
+                        Err(error) => {
+                            self.toast_err(format!("Could not look up the playlist tracks. {error:#}"));
+                            return None;
+                        }
+                    }
                 }
-                Some(id)
             }
         }
-        let mut pending = vec![];
-        let id = add(self, &lib, &node, 0, &xml_ids, &mut pending);
-        self.reload_playlists();
+
+        // Keep the complete tree and any new XML tracks in one transaction.
+        // Never queue asynchronous imports for a tree that did not commit.
+        let mut pending = Vec::new();
+        let result = import_xml_tracks_then(&self.db, &picked, |db, ids| {
+            let xml_ids = all.iter().copied().zip(ids.iter().copied()).collect();
+            let mut taken = db.playlists()?.into_iter().filter(|n| n.parent == 0).map(|n| n.name).collect();
+            add_source_node(db, &lib, node, 0, &mut taken, &xml_ids, &mut pending)
+        });
+        let (ids, added, id) = match result {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.toast_err(format!("Could not import the playlist. {error:#}"));
+                return None;
+            }
+        };
+        if added > 0 {
+            self.finish_xml_tracks(&ids);
+        } else {
+            self.reload_playlists();
+        }
         if to_import.is_empty() {
             self.toast(format!("Imported \"{}\" as a playlist.", node.name));
         } else {
             self.ext.sources[kind as usize % 2].pending_playlist.extend(pending);
             self.import_paths(to_import, None);
         }
-        id
+        Some(id)
     }
 
     /// Add rekordbox xml tracks to the collection with their grids and cues (existing tracks
@@ -1527,13 +1628,16 @@ impl App {
     fn import_xml_tracks(&mut self, tracks: &[&crate::importer::XmlTrack]) -> Result<(Vec<i64>, usize)> {
         let (ids, added) = import_xml_tracks_db(&self.db, tracks)?;
         if added > 0 {
-            self.reload_all();
-            if self.prefs.auto_analysis {
-                let todo: Vec<i64> = ids.iter().copied().filter(|id| self.track(*id).map(|t| t.analyzed == 0 && !t.missing).unwrap_or(false)).collect();
-                self.analyze(&todo, false);
-            }
+            self.finish_xml_tracks(&ids);
         }
         Ok((ids, added))
+    }
+
+    fn finish_xml_tracks(&mut self, ids: &[i64]) {
+        if self.reload_all() && self.prefs.auto_analysis {
+            let todo: Vec<i64> = ids.iter().copied().filter(|id| self.track(*id).is_some_and(|t| t.analyzed == 0 && !t.missing)).collect();
+            self.analyze(&todo, false);
+        }
     }
 
     /// "Get Info from iTunes": copy the iTunes library's title, artist, album, genre, composer,
@@ -2006,9 +2110,60 @@ pub fn shot_view(app: &mut App, name: &str) {
     }
 }
 
+/// Called inside the source import transaction. A new folder starts with
+/// no children, so only the root needs the existing names from SQLite.
+fn add_source_node(
+    db: &Db,
+    lib: &SourceLib,
+    node: &SrcNode,
+    parent: i64,
+    taken: &mut Vec<String>,
+    xml_ids: &HashMap<usize, i64>,
+    pending: &mut Vec<(i64, Vec<String>)>,
+) -> Result<i64> {
+    let name = unique_name(if node.name.trim().is_empty() { "Untitled Playlist" } else { &node.name }, taken);
+    let kind = if node.folder { NodeKind::Folder } else { NodeKind::Playlist };
+    let id = db.create_node(parent, &name, kind, None)?;
+    taken.push(name);
+    if node.folder {
+        let mut children = Vec::new();
+        for child in &node.children {
+            add_source_node(db, lib, child, id, &mut children, xml_ids, pending)?;
+        }
+    } else {
+        let mut now = Vec::new();
+        let mut order = Vec::new();
+        for index in &node.tracks {
+            if lib.xml.is_some() {
+                now.push(*xml_ids.get(index).ok_or_else(|| anyhow::anyhow!("Missing XML track"))?);
+            } else {
+                let track = lib.tracks.get(*index).ok_or_else(|| anyhow::anyhow!("Missing playlist track"))?;
+                if let Some(track_id) = db.track_by_path_checked(&track.path)? {
+                    now.push(track_id);
+                }
+                order.push(track.path.clone());
+            }
+        }
+        db.set_playlist_tracks(id, &now)?;
+        if now.len() < order.len() {
+            pending.push((id, order));
+        }
+    }
+    Ok(id)
+}
+
+fn import_xml_tracks_db(db: &Db, tracks: &[&crate::importer::XmlTrack]) -> Result<(Vec<i64>, usize)> {
+    let (ids, added, ()) = import_xml_tracks_then(db, tracks, |_, _| Ok(()))?;
+    Ok((ids, added))
+}
+
 /// Prepare disk-backed metadata before entering the write transaction. The
 /// second lookup inside it preserves existing tracks if another writer added one.
-fn import_xml_tracks_db(db: &Db, tracks: &[&crate::importer::XmlTrack]) -> Result<(Vec<i64>, usize)> {
+fn import_xml_tracks_then<T>(
+    db: &Db,
+    tracks: &[&crate::importer::XmlTrack],
+    finish: impl FnOnce(&Db, &[i64]) -> Result<T>,
+) -> Result<(Vec<i64>, usize, T)> {
     let mut prepared = Vec::with_capacity(tracks.len());
     for xt in tracks {
         let track = if db.track_by_path_checked(&xt.track.path)?.is_some() {
@@ -2055,8 +2210,9 @@ fn import_xml_tracks_db(db: &Db, tracks: &[&crate::importer::XmlTrack]) -> Resul
         ids.push(id);
         added += 1;
     }
+    let result = finish(db, &ids)?;
     tx.commit()?;
-    Ok((ids, added))
+    Ok((ids, added, result))
 }
 
 #[cfg(test)]
@@ -2082,6 +2238,33 @@ mod tests {
         assert_eq!(db.tag_list()?, [b, a]);
         db.set_tag_list(&[a])?;
         assert_eq!(db.tag_list()?, [a]);
+        Ok(())
+    }
+
+    #[test]
+    fn play_credit_keeps_count_and_history_together_and_preserves_newer_edits() -> Result<()> {
+        let db = Db::open(Path::new(":memory:"))?;
+        let id = db.insert_track(&Track { path: "song.wav".into(), ..Default::default() })?;
+        db.conn.execute_batch(
+            "UPDATE tracks SET title='New title',play_count=8;
+             CREATE TEMP TRIGGER reject_count BEFORE UPDATE OF play_count ON tracks
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )?;
+        assert!(db.credit_history_play("2026-01-01", id, 1).is_err());
+        assert!(db.histories()?.is_empty());
+        assert_eq!(db.track(id).unwrap().play_count, 8);
+        db.conn.execute_batch("DROP TRIGGER reject_count")?;
+        assert_eq!(db.credit_history_play("2026-01-01", id, 1)?, 9);
+        assert_eq!(db.track(id).unwrap().title, "New title");
+        let history = db.histories()?[0].id;
+        assert_eq!(db.history_tracks(history)?, [id]);
+        db.conn.execute_batch(
+            "CREATE TEMP TRIGGER reject_play BEFORE INSERT ON history_entries
+             BEGIN SELECT RAISE(ABORT,'entry failed'); END;",
+        )?;
+        assert!(db.credit_history_play("2026-01-01", id, 2).is_err());
+        assert_eq!(db.track(id).unwrap().play_count, 9);
+        assert_eq!(db.history_tracks(history)?, [id]);
         Ok(())
     }
 
