@@ -191,6 +191,10 @@ jobs:
           RECORDBOX_TEST_ORACLES: ${{ github.workspace }}/fixtures/rekordcrate
         shell: bash
         run: |
+          RECORDBOX_SQL_REPORT_DIR="$GITHUB_WORKSPACE/reports/library" \
+            cargo test --manifest-path app/Cargo.toml --locked --bin recordbox \
+              rbimport::connection_bench::public::public_catalogue_reads -- --ignored --exact --test-threads=1
+          test -s reports/library/public-catalogues.json
           cargo test --manifest-path app/Cargo.toml --locked rbimport::writeback:: -- --ignored --test-threads=1
           cargo test --manifest-path app/Cargo.toml --locked --bin recordbox export::public_device_tests:: \
             -- --ignored --nocapture --test-threads=1 2>&1 | tee reports/public-device-tests.txt

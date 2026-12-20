@@ -75,6 +75,19 @@ AlphaTheta's app, its agent or the speed of a particular disk.
   plans and VM work. The forced plans are test controls. None of these
   cases applies the helper's targeted statistics profile.
 
+### Published catalogue checks
+
+The Linux test job also reads six disposable copies each of the pinned
+[public v6](https://github.com/dylanljones/pyrekordbox/tree/50b4604d98dfd52740aa9e76d80c3a32dfa451ba/.testdata)
+and [public v7](https://github.com/dylanljones/rbox/tree/9677e21448fe3a8462111b7df099b5608efcba90/.testdata)
+catalogues. It verifies the bytes before and after, compares collection
+accounting, track fingerprints, cue counts, ordered playlists and histories
+across fresh and warm reads, and authenticates each copy. The report in
+`library/public-catalogues.json` lists missing media separately. The
+recorded paths usually do not exist on the runner. This is a debug-build
+compatibility check on small published databases. Use the generated release
+workloads for scale and an offline test profile for representative timings.
+
 ## Linux size and planner comparisons
 
 `encrypted-size-matrix.json` records SQLite source ID, SQLCipher version,

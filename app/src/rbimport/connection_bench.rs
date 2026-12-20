@@ -15,6 +15,7 @@ use std::{
 };
 
 mod maintenance;
+mod public;
 mod skewed;
 mod trials;
 
