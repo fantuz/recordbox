@@ -127,7 +127,9 @@ pub struct Engine {
     /// Frames that found the ring full.
     pub dropped: AtomicU64,
     rate: AtomicU32,
-    peaks: [[AtomicU32; 2]; 3],
+    // Tag each peak with the source. A prior callback may finish just
+    // after standby was armed for the other tap.
+    peaks: [[AtomicU64; 2]; 3],
     audio: UnsafeCell<AudioSide>,
 }
 
@@ -227,7 +229,7 @@ impl Engine {
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             rate: AtomicU32::new(REC_RATE),
-            peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
+            peaks: std::array::from_fn(|_| [AtomicU64::new(0), AtomicU64::new(0)]),
             // One second at up to 192 kHz.
             audio: UnsafeCell::new(AudioSide { pre, pre_pos: 0, pre_len: 0, was_recording: false, source_epoch: 0, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
         }
@@ -338,14 +340,20 @@ impl Engine {
         if !preroll && !recording {
             a.pre_len = 0;
         }
+        self.publish_peak(source_epoch, peak);
+        self.busy.store(false, SeqCst);
+    }
+
+    fn publish_peak(&self, source_epoch: usize, peak: [f32; 2]) {
+        let tag = (source_epoch as u64) << 32;
         for set in &self.peaks {
-            for c in 0..2 {
-                if peak[c] > f32::from_bits(set[c].load(Relaxed)) {
-                    set[c].store(peak[c].to_bits(), Relaxed);
+            for (cell, value) in set.iter().zip(peak) {
+                let last = cell.load(Relaxed);
+                if last >> 32 != tag >> 32 || value > f32::from_bits(last as u32) {
+                    cell.store(tag | u64::from(value.to_bits()), Relaxed);
                 }
             }
         }
-        self.busy.store(false, SeqCst);
     }
 
     /// Recording level as a gain (the knob: base ±15 dB).
@@ -361,7 +369,11 @@ impl Engine {
     /// Highest level since this reader last asked (L, R), after the recording level.
     pub fn take_peak(&self, reader: usize) -> [f32; 2] {
         let p = &self.peaks[reader.min(2)];
-        [f32::from_bits(p[0].swap(0, Relaxed)), f32::from_bits(p[1].swap(0, Relaxed))]
+        let epoch = self.source_epoch.load(SeqCst) as u32;
+        std::array::from_fn(|i| {
+            let sample = p[i].swap(0, Relaxed);
+            if (sample >> 32) as u32 == epoch { f32::from_bits(sample as u32) } else { 0.0 }
+        })
     }
     /// Seconds recorded so far.
     pub fn elapsed(&self) -> f64 {
@@ -2056,7 +2068,10 @@ mod tests {
         e.set_preroll(true);
         e.tap(&[0.8; 16], 2, 48_000);
         e.set_post_master(true);
+        e.publish_peak(0, [0.9; 2]);
+        assert_eq!(e.take_peak(METER_TRIGGER), [0.0; 2]);
         e.tap(&[0.25; 8], 2, 48_000);
+        assert_eq!(e.take_peak(METER_PANEL), [0.25; 2]);
         e.recording.store(true, SeqCst);
         e.set_post_master(false);
         assert_eq!(e.source_epoch.load(SeqCst), 1);
