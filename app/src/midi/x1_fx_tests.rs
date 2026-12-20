@@ -127,7 +127,6 @@ fn check_delay(rate: u32, block: usize, levels: &[f32]) {
 fn check_filter(rate: u32, block: usize, colors: &[f32]) {
     let mut filter = crate::cfx::Cfx::new();
     let mut last = [0.0; 2];
-    let mut changed = false;
     // Five complete cycles keep the test carrier continuous between turns.
     let dry: Vec<_> = (0..rate / 100).flat_map(|i| {
         let phase = std::f32::consts::TAU * 500.0 * i as f32 / rate as f32;
@@ -138,7 +137,6 @@ fn check_filter(rate: u32, block: usize, colors: &[f32]) {
         for chunk in wet.chunks_mut(2 * block) {
             filter.process_live(0, color, 0.5, chunk, rate);
         }
-        changed |= wet.iter().zip(&dry).any(|(w, d)| (w - d).abs() > 0.03);
         for pair in wet.chunks_exact(2) {
             for ch in 0..2 {
                 assert!(pair[ch].abs() < 0.45 && (pair[ch] - last[ch]).abs() < 0.09,
@@ -147,7 +145,20 @@ fn check_filter(rate: u32, block: usize, colors: &[f32]) {
             last.copy_from_slice(pair);
         }
     }
-    assert!(changed, "the DRY/WET sweep must actually filter the carrier");
+    // The 10 ms reversals above check continuity. The filter slews one
+    // position per 0.333 ms, so a full 255-step traversal takes about 85 ms.
+    // Hold both actual X1 endpoints through the glide and measure the last
+    // 10 ms of a continuous 160 ms carrier, well beyond the gain ramp.
+    let [reference, _] = rms_peak(&dry);
+    for &endpoint in &colors[1..=2] {
+        let mut held = dry.repeat(16);
+        for chunk in held.chunks_mut(2 * block) {
+            filter.process_live(0, endpoint, 0.5, chunk, rate);
+        }
+        let [settled, _] = rms_peak(&held[held.len() - dry.len()..]);
+        assert!(settled < reference * 0.1,
+            "{rate} Hz COLOR {endpoint} did not attenuate the carrier: {settled} vs {reference}");
+    }
     let mut settle = vec![0.1; rate as usize / 2];
     filter.process_live(0, *colors.last().unwrap(), 0.5, &mut settle, rate);
     assert_eq!(&settle[settle.len() - 16..], &[0.1; 16], "center must restore dry audio");
