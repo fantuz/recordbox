@@ -235,7 +235,7 @@ fn native_open_and_recovery_copy_costs_on_a_30k_track_library() -> Result<()> {
     let mut writes = vec![];
     for rating in 1..=5 {
         writes.push(timed(|| {
-            storage::apply_with_policy(&source, &backups, RecoveryCopy::Keep, |db| {
+            storage::apply_with_policy(&source, &backups, RecoveryCopy::Keep, |_| Ok(()), |db| {
                 db.execute("UPDATE djmdContent SET Rating=?1 WHERE ID=15000", [rating])?;
                 Ok(((), vec![]))
             })?;
