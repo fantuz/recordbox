@@ -732,7 +732,9 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                     .iter()
                     .filter_map(|&index| plan.rows.get(index))
                     .filter(|row| row.stale_since_sync)
-                    .count();
+                    .map(|row| row.local_id)
+                    .collect::<BTreeSet<_>>()
+                    .len();
                 ui.label(format!(
                     "Apply {} to the original desktop library shown above?",
                     changes(count)
@@ -771,6 +773,8 @@ fn writeback_view(review: &mut Review, ui: &mut Ui, library_protected: bool) {
                         .clicked();
                     if ui.add(btn("Back to selection")).clicked() {
                         *confirm = false;
+                        *linked_confirmed = false;
+                        *sync_retired = false;
                     }
                 });
                 if !apply {

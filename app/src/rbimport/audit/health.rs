@@ -11,9 +11,7 @@
 //! measured test, statistics for every flag index made rekordbox slower
 //! (#197). The panel does not suggest optimizing.
 //!
-//! TODO(#256): once the write-back preflight is merged, add its sync hold
-//! (rows not yet uploaded) to [`SyncFacts`] by calling `writeback::preflight`,
-//! rather than counting `usn` here a second time.
+//! The write-back preflight supplies the sync hold on this same snapshot.
 use super::{
     locations::{self, Audit, Progress, Remap, Stage},
     Evidence,
@@ -55,6 +53,7 @@ pub(crate) mod text {
     pub const SYNC: &str = "Cloud Library Sync and computers";
     pub const SYNC_RECORDED: &str = "Cloud Library Sync bookkeeping is recorded";
     pub const SYNC_NONE: &str = "This library records no Cloud Library Sync.";
+    pub const SYNC_UNKNOWN: &str = "Could not determine Cloud Library Sync status.";
     pub const SYNC_LIMIT: &str = "A snapshot cannot show whether sync is running now. A computer set up as a clone of another shares its identifiers.";
     pub const NOT_RECORDED: &str = "not recorded";
     pub const THIS_DEVICE: &str = "this library's device";
@@ -196,6 +195,10 @@ pub(crate) struct Owner {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SyncFacts {
     pub evidence: Evidence,
+    /// None when a sync query failed.
+    recorded: Option<bool>,
+    /// A library-wide hold, including the number of rows above lastUpdateCount.
+    pub writeback_hold: Option<String>,
     /// `ServiceID` and its number of active entries. `0` is local, `2` Dropbox.
     pub services: Vec<(String, usize)>,
     pub owners: Vec<Owner>,
@@ -204,8 +207,8 @@ pub(crate) struct SyncFacts {
 }
 
 impl SyncFacts {
-    pub(crate) fn recorded(&self) -> bool {
-        self.evidence.last_sync.is_some() || self.evidence.received.is_some()
+    pub(crate) fn recorded(&self) -> Option<bool> {
+        self.recorded
     }
 
     pub(crate) fn service_label(id: &str) -> Option<&'static str> {
@@ -427,8 +430,12 @@ fn sync(c: &Connection, evidence: Evidence) -> Result<SyncFacts> {
         [],
         |r| r.get(0),
     )?;
+    let (recorded, writeback_hold) =
+        crate::rbimport::writeback::preflight::sync_status(c, &evidence);
     Ok(SyncFacts {
         evidence,
+        recorded,
+        writeback_hold,
         services,
         owners,
         removed: removed.max(0) as usize,
@@ -517,7 +524,9 @@ pub(super) fn inspect(
         integrity_time: timings.integrity,
         ..database(&c, encrypted)?
     };
+    stop()?;
     let sync = sync(&c, Evidence::read(&c))?;
+    stop()?;
     let analysis_rows = analysis_rows(&c)?;
     let entries = locations::read_entries(&c)?;
     let sampler_slots = locations::read_sampler_slots(&c);

@@ -156,13 +156,40 @@ fn service_entries(c: &Connection) -> Result<(bool, bool)> {
         ""
     };
     drop(probe);
-    let cloud = format!("(FolderPath LIKE '/contents\\_%' ESCAPE '\\' OR {service}='2')");
+    // A NULL path must not hide an unknown service from the NOT clause.
+    let cloud =
+        format!("(coalesce(FolderPath,'') LIKE '/contents\\_%' ESCAPE '\\' OR {service}='2')");
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM djmdContent WHERE {active}{cloud}),
                 EXISTS(SELECT 1 FROM djmdContent WHERE {active}NOT {cloud}
                        AND ({service} NOT IN ('','0') OR {cloud_id} NOT IN ('','0')))"
     );
     Ok(c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+}
+
+fn sync_findings(c: &Connection, evidence: &Evidence) -> (Findings, Result<Option<String>>) {
+    let mut findings = Findings::default();
+    let hold = SyncState::read(c, evidence).and_then(|sync| {
+        findings.synced = sync.recorded;
+        findings.unknown_service = sync.unknown_service;
+        sync_hold(c, evidence, &sync)
+    });
+    (findings, hold)
+}
+
+fn sync_message(hold: Result<Option<String>>) -> Option<String> {
+    hold.unwrap_or_else(|error| Some(format!("{} ({error:#})", text::SYNC_UNREADABLE)))
+}
+
+/// The read-only report uses its snapshot. A write checks again under the lock.
+pub(in crate::rbimport) fn sync_status(
+    c: &Connection,
+    evidence: &Evidence,
+) -> (Option<bool>, Option<String>) {
+    let (findings, hold) = sync_findings(c, evidence);
+    // Missing counters can hold a known synced library. A failed query leaves
+    // the status unknown even though it also prevents writes.
+    (hold.is_ok().then_some(findings.synced), sync_message(hold))
 }
 
 /// Library-wide findings, shown in the review and checked again under the
@@ -181,18 +208,12 @@ impl Preflight {
     /// `ids` are the native `djmdContent.ID` values that could be written.
     pub(super) fn read(c: &Connection, ids: &[&str]) -> Self {
         let evidence = Evidence::read(c);
-        let mut findings = Findings::default();
-        let hold = match SyncState::read(c, &evidence).and_then(|sync| {
-            findings.synced = sync.recorded;
-            findings.unknown_service = sync.unknown_service;
-            sync_hold(c, &evidence, &sync)
-        }) {
-            Ok(hold) => hold,
-            Err(error) => {
-                findings.synced = true;
-                Some(format!("{} ({error:#})", text::SYNC_UNREADABLE))
-            }
-        };
+        let (mut findings, hold) = sync_findings(c, &evidence);
+        // Keep the conservative writer policy even when the status is unknown.
+        if hold.is_err() {
+            findings.synced = true;
+        }
+        let hold = sync_message(hold);
         if evidence.devices.len() > 1 {
             findings.devices = evidence.devices.iter().cloned().collect();
         }
@@ -429,6 +450,30 @@ mod tests {
     }
 
     #[test]
+    fn failed_sync_query_and_missing_counter_have_distinct_statuses_and_both_hold() -> Result<()> {
+        let c = library();
+        let check = |expected| {
+            let (recorded, hold) = sync_status(&c, &Evidence::read(&c));
+            assert_eq!(recorded, expected);
+            assert!(hold.as_deref().is_some_and(|s| s.starts_with(text::SYNC_UNREADABLE)));
+            let p = Preflight::read(&c, &["1"]);
+            assert!(p.findings.synced);
+            assert_eq!(p.hold, hold);
+            assert!(p.enforce(&p, true).is_err());
+        };
+        // Break the service query, then restore it with a known Dropbox row
+        // and no lastUpdateCount. Neither hold can be confirmed away.
+        c.execute_batch("ALTER TABLE djmdContent RENAME COLUMN FolderPath TO old_path")?;
+        check(None);
+        c.execute_batch(
+            "ALTER TABLE djmdContent RENAME COLUMN old_path TO FolderPath;
+             UPDATE djmdContent SET ServiceID=2;",
+        )?;
+        check(Some(true));
+        Ok(())
+    }
+
+    #[test]
     fn a_sync_time_without_a_readable_update_count_holds() {
         let c = library();
         c.execute(
@@ -485,6 +530,9 @@ mod tests {
         // write as unreadable sync state nor pass unremarked.
         for other in [
             "INSERT INTO djmdContent VALUES ('2', 'stream:track:9', 5, 1, 42, NULL, 12, 0)",
+            "INSERT INTO djmdContent VALUES ('2', NULL, 5, 1, 42, NULL, 12, 0)",
+            "ALTER TABLE djmdContent ADD COLUMN CloudID;
+             INSERT INTO djmdContent VALUES ('2', NULL, 0, 1, 42, NULL, 12, 0, 'cloud-7')",
             "ALTER TABLE djmdContent ADD COLUMN CloudID;
              INSERT INTO djmdContent VALUES ('2', 'C:/Music/two.wav', 0, 1, 42, NULL, 12, 0, 'cloud-7')",
         ] {

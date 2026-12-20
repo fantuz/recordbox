@@ -345,6 +345,47 @@ fn preflight_holds_or_asks_for_linked_computer_confirmation_before_apply() {
 }
 
 #[test]
+fn linked_edits_count_as_one_track_and_back_clears_both_confirmations() {
+    let mut ui = Reviewer::new();
+    let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {
+        unreachable!()
+    };
+    // The linked BPM and grid changes belong to a single track across two pages.
+    plan.rows[19].stale_since_sync = true;
+    plan.rows[20].stale_since_sync = true;
+    plan.preflight = writeback::preflight::Preflight::synced_for_test(
+        None,
+        "This library uses Cloud Library Sync (last sync 2026-12-13).",
+    );
+    ui.settle();
+    ui.click("Select eligible on this page");
+    assert!(ui.selection().0.contains(&19) && ui.selection().0.contains(&20));
+    ui.click("Review selected changes");
+    ui.label("1 selected track changed after the last Cloud Library Sync.");
+    ui.click(writeback::preflight::text::CONFIRM);
+    ui.click(writeback::preflight::text::SYNC_RETIRED);
+    assert!(matches!(
+        &ui.review.outbound,
+        Outbound::Preview {
+            linked_confirmed: true,
+            sync_retired: true,
+            ..
+        }
+    ));
+    ui.click("Back to selection");
+    ui.click("Review selected changes");
+    assert!(matches!(
+        &ui.review.outbound,
+        Outbound::Preview {
+            confirm: true,
+            linked_confirmed: false,
+            sync_retired: false,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn tracks_changed_after_the_last_sync_need_their_own_confirmation_before_apply() {
     let mut ui = Reviewer::new();
     let Outbound::Preview { plan, .. } = &mut ui.review.outbound else {

@@ -161,7 +161,7 @@ fn a_wal_library_reports_health_and_locations_without_changing_a_byte() -> Resul
         assert_eq!(stats.described_flags, 0);
 
         let sync = &report.sync;
-        assert!(sync.recorded());
+        assert_eq!(sync.recorded(), Some(true));
         assert_eq!(
             sync.evidence.last_sync.as_deref(),
             Some("2026-12-13 10:00:00")
@@ -236,6 +236,65 @@ fn a_wal_library_reports_health_and_locations_without_changing_a_byte() -> Resul
             assert!(!text.contains("secret-never-read"));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn sync_findings_match_the_write_back_preflight() -> Result<()> {
+    use crate::rbimport::writeback::preflight::text;
+
+    let c = Connection::open_in_memory()?;
+    c.execute_batch(
+        "CREATE TABLE agentRegistry(registry_id TEXT, int_1 INTEGER, date_1 TEXT);
+         CREATE TABLE djmdContent(ID TEXT, FolderPath TEXT, ServiceID, usn, rb_local_deleted);
+         CREATE TABLE djmdCue(ID TEXT, usn, rb_local_usn);
+         INSERT INTO djmdContent VALUES ('1','/song.wav',0,NULL,0);",
+    )?;
+    let check = || sync(&c, Evidence::read(&c));
+    let plain = check()?;
+    assert_eq!(plain.recorded(), Some(false));
+    assert!(plain.writeback_hold.is_none());
+    // An unknown service needs confirmation at write-back, but is not evidence of sync.
+    c.execute("UPDATE djmdContent SET ServiceID=5", [])?;
+    let service = check()?;
+    assert_eq!(service.recorded(), Some(false));
+    assert!(service.writeback_hold.is_none());
+    c.execute("UPDATE djmdContent SET ServiceID=2", [])?;
+    let cloud = check()?;
+    assert_eq!(cloud.recorded(), Some(true));
+    assert_eq!(cloud.writeback_hold.as_deref(), Some(text::SYNC_UNREADABLE));
+
+    c.execute_batch(
+        "UPDATE djmdContent SET ServiceID=0;
+         INSERT INTO djmdContent VALUES ('gone','/gone.wav',0,11,1);
+         INSERT INTO djmdCue VALUES ('cue',12,21);",
+    )?;
+    let rows = check()?;
+    assert_eq!(rows.recorded(), Some(true));
+    assert_eq!(rows.writeback_hold.as_deref(), Some(text::SYNC_UNREADABLE));
+    c.execute_batch(
+        "INSERT INTO agentRegistry VALUES ('lastUpdateCount',10,NULL),('localUpdateCount',20,NULL);
+         PRAGMA query_only=ON;",
+    )?;
+    assert_eq!(
+        check()?.writeback_hold,
+        Some(format!("2 {}", text::SYNC_PENDING))
+    );
+    c.execute_batch(
+        "PRAGMA query_only=OFF;
+         UPDATE agentRegistry SET int_1=12 WHERE registry_id='lastUpdateCount';",
+    )?;
+    assert_eq!(
+        check()?.writeback_hold.as_deref(),
+        Some(text::COUNTER_BEHIND)
+    );
+    c.execute(
+        "UPDATE agentRegistry SET int_1=21 WHERE registry_id='localUpdateCount'",
+        [],
+    )?;
+    let current = check()?;
+    assert_eq!(current.recorded(), Some(true));
+    assert!(current.writeback_hold.is_none());
     Ok(())
 }
 

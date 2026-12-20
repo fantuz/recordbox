@@ -1018,7 +1018,7 @@ fn mirror_entry(
     Ok(format!("{{{}}}", parts.join(",")))
 }
 
-/// Checked at review and again under the lock, before the recovery copy.
+/// Checked during review before any recovery copy, then under the writer lock before mutation.
 pub(crate) fn check_cue_revision(current: rusqlite::types::Value) -> Result<()> {
     next_cue_revision(current).map(|_| ())
 }

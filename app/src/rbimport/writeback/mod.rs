@@ -501,12 +501,22 @@ enum Mutation {
 /// stored paths stay exact, and nothing is merged or rewritten with this key.
 pub(crate) fn path_key(path: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
-    let slashed = path.replace('\\', "/");
+    // Start with the health report's Windows aliases, including verbatim paths.
+    // Also hold case-only variants on POSIX, where a volume may ignore case.
+    let recorded = super::audit::locations::RecordedPath::parse(path).map(|p| p.key());
+    let slashed = recorded.as_deref().unwrap_or(path).replace('\\', "/");
     let drive = match slashed.as_bytes() {
         [b'/', letter, b':', b'/', ..] if letter.is_ascii_alphabetic() => &slashed[1..],
         _ => slashed.as_str(),
     };
     drive.nfc().collect::<String>().to_lowercase()
+}
+
+/// The same uploaded and provider-relative forms as the location audit, even
+/// when a library has no service ID for the provider.
+fn cloud_path(path: &str, original: Option<&str>) -> bool {
+    path.starts_with("/contents_")
+        || original.is_some_and(|old| super::media::corroborates(path, old))
 }
 
 fn analysis_key(path: &str) -> String {
@@ -532,7 +542,7 @@ impl Owners {
         let column = |name: &'static str| probe.column_index(name).map(|_| name).unwrap_or("NULL");
         let sql = format!(
             "SELECT UUID, FolderPath, AnalysisDataPath, {}, CAST({} AS TEXT), CAST({} AS TEXT)
-             FROM djmdContent WHERE rb_local_deleted=0",
+             FROM djmdContent WHERE rb_local_deleted=0 OR rb_local_deleted IS NULL",
             column("OrgFolderPath"),
             column("ServiceID"),
             column("CloudID")
@@ -577,8 +587,10 @@ impl Owners {
             }
             let path = text(1)?.unwrap_or_default();
             let unset = |v: Option<String>| v.as_deref().is_none_or(|s| matches!(s, "" | "0"));
-            let cloud = path.starts_with("/contents_") || !unset(text(4)?) || !unset(text(5)?);
-            if let Some(original) = text(3)?.filter(|o| cloud && !o.is_empty()) {
+            let original = text(3)?;
+            let cloud =
+                cloud_path(&path, original.as_deref()) || !unset(text(4)?) || !unset(text(5)?);
+            if let Some(original) = original.filter(|o| cloud && !o.is_empty()) {
                 owners.cloud_originals.insert(path_key(&original));
             }
         }
@@ -639,6 +651,15 @@ fn checked_current(
             "Unsupported native update schema: missing {name}"
         );
     }
+    let original = if r.as_ref().column_index("OrgFolderPath").is_ok() {
+        r.get::<_, Option<String>>("OrgFolderPath")?
+    } else {
+        None
+    };
+    ensure!(
+        !cloud_path(&path, original.as_deref()),
+        "Cloud-associated track; local write-back unavailable"
+    );
     // rb_file_id also exists on ordinary local media in native v6 and v7 catalogs.
     for col in ["ServiceID", "CloudID"] {
         if r.as_ref().column_index(col).is_err() {
@@ -1456,6 +1477,37 @@ mod provenance_tests {
             .shared_analysis
             .contains("pioneer/usbanlz/a/anlz0000.dat"));
         assert!(!owners.duplicate_ids.contains("b"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_paths_hold_verbatim_aliases_without_relaxing_the_posix_guard() {
+        assert_eq!(path_key(r"\\?\D:\Sets\a.wav"), path_key("d:/sets/a.wav"));
+        assert_eq!(
+            path_key(r"\\?\UNC\NAS\Music\a.wav"),
+            path_key("//nas/music/a.wav")
+        );
+        assert_eq!(path_key("/Music/A.wav"), path_key("/Music/a.wav"));
+    }
+
+    #[test]
+    fn provider_relative_twins_are_held_without_a_service_id() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE djmdContent(UUID,FolderPath,AnalysisDataPath,OrgFolderPath,ServiceID,rb_local_deleted);
+             INSERT INTO djmdContent VALUES
+             ('local','C:/Me/Dropbox/Sets/a.wav','',NULL,0,0),
+             ('relative','/Sets/a.wav','','C:/Me/Dropbox/Sets/a.wav',0,0),
+             ('nullflag','/contents_1/b.wav','','C:/Sets/b.wav',2,NULL),
+             ('gone','/contents_1/c.wav','','C:/Sets/c.wav',2,1),
+             ('moved','/Sets/d.wav','','C:/Other/Sets/d.wav',0,0);",
+        )?;
+        let owners = Owners::read(&db)?;
+        let held = |path: &str| owners.cloud_originals.contains(&path_key(path));
+        assert!(held("C:/Me/Dropbox/Sets/a.wav"));
+        assert!(held("C:/Sets/b.wav"));
+        assert!(!held("C:/Sets/c.wav"));
+        assert!(!held("C:/Other/Sets/d.wav"));
         Ok(())
     }
 
