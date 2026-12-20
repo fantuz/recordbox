@@ -906,3 +906,88 @@ fn active_censor_matches_the_meter_cue_direct_and_independent_stem_paths() {
         }
     }
 }
+
+#[test]
+fn active_censor_releases_for_reverse_and_starts_fresh_on_return() {
+    use crate::pad_audio::CensorSpan;
+    const SR: u32 = 48_000;
+    const N: usize = 8192;
+    for direct in [false, true] {
+        for slip in [false, true] {
+            // ECHO replaces the louder passage with the quieter lead-in.
+            // Close the channel fader so master bleed cannot explain CUE.
+            let samples = (0..N)
+                .flat_map(|i| if i < 2048 { [0.2, -0.1] } else { [0.6, -0.4] })
+                .collect();
+            let mut state = PlayState {
+                audio: Some(Arc::new(Decoded {
+                    sr: SR,
+                    samples,
+                    raw_frames: N,
+                    damaged: 0,
+                    truncated: false,
+                })),
+                playing: true,
+                strip: 1,
+                cue_gain: 1.0,
+                volume: 1.0,
+                ch_fader: 0.0,
+                ..Default::default()
+            };
+            state.dsp.ch_fader = 0.0;
+            state.pads.censor.arm();
+            state.pads.censor.on = true;
+            state.pads.censor.kind = 2;
+            state.pads.censor.regions = Arc::new(vec![CensorSpan {
+                a: 2048.0,
+                b: 4096.0,
+                beat_secs: 1.0,
+            }]);
+            for i in 0..24 {
+                state.dk.reverse = (12..14).contains(&i);
+                state.dk.slip_reverse = slip && state.dk.reverse;
+                let (mut out, mut cue) = ([0.0; 512], [0.0; 512]);
+                let mut wait = audio_wait_budget(256, SR);
+                let mut route = DeckRoute {
+                    dry: None,
+                    silent: false,
+                    index: 0,
+                    wait: &mut wait,
+                };
+                let (_, calls) = crate::rt_guard::forbid_alloc(|| {
+                    if direct {
+                        render_deck_cue_on::<true>(&mut state, &mut out, &mut [], 2, SR, &mut route);
+                    } else {
+                        render_deck_cue_on::<false>(&mut state, &mut out, &mut cue, 2, SR, &mut route);
+                    }
+                });
+                assert_eq!(calls, 0);
+                let monitored = if direct {
+                    &out
+                } else {
+                    assert_eq!(out, [0.0; 512]);
+                    &cue
+                };
+                let expected: [f32; 2] = match i {
+                    11 => [0.14, -0.07],
+                    12 => {
+                        assert_eq!(state.pads.censor.active, None);
+                        assert!((monitored[0] - 0.14).abs() < 0.001);
+                        assert!(monitored.windows(3).all(|w| (w[2] - w[0]).abs() < 0.01));
+                        continue;
+                    }
+                    13 | 23 => [0.6, -0.4],
+                    15 => [0.0, 0.0], // No valid forward history inside the region.
+                    _ => continue,
+                };
+                assert_eq!(state.pads.censor.active, matches!(i, 11 | 15).then_some(0));
+                for ch in 0..2 {
+                    assert!((state.peak[ch] - expected[ch].abs()).abs() < 0.001);
+                    for frame in monitored.chunks_exact(2) {
+                        assert!((frame[ch] - expected[ch]).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+}

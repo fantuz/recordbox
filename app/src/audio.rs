@@ -3698,6 +3698,7 @@ fn render_deck_cue_on<const DIRECT: bool>(s: &mut PlayState, out: &mut [f32], cu
 fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: &mut [f32], cue: &mut [f32], channels: usize, rate: u32, route: &mut DeckRoute<'_>) {
     use crate::deck::{Jog, BEND_LIMIT};
     s.peak = [0.0; 2];
+    let censor = s.pads.prepare_censor(s.dk.reverse, rate);
     let searching = s.search != 0.0;
     let smooth = s.smooth;
     let jog = s.dk.jog;
@@ -4219,7 +4220,7 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
         }
         // ACT. CENSR is a whole-deck edit. Monitor the same result in CUE,
         // the channel meter and direct output, before faders and Beat FX.
-        s.pads.sound(p, &mut l, &mut r, rate);
+        s.pads.sound(censor, p, &mut l, &mut r, rate);
         if monitor_strip {
             // The level meter's tap: after the EQ, before the faders (with the track's gain).
             peak[0] = peak[0].max((l * s.gain).abs());
