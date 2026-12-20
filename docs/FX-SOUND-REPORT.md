@@ -38,24 +38,16 @@ knobs, quantize off, single mode where the kind has it, 256-frame blocks.
 
 ## rekordbox parity as a dimension
 
-Every FX render and event carries a `parity` field, and the summary adds a Parity column when
-more than one setting was rendered. The settings come from `PARITY` in
-`fx_sound_report.rs`. A tree without the "rekordbox parity" preference
-([#180](https://github.com/fantuz/recordbox/issues/180)) renders only its default, "off"
-(recordbox's improved transitions), and the report says the switch is absent. Where
-`fx::LiveSound` exists, set:
+The report renders every Beat FX twice with the live `rekordbox_parity` preference
+([#180](https://github.com/fantuz/recordbox/issues/180)) off and on. The first run uses
+Recordbox’s default transitions. The second uses the rekordbox settings implemented
+in `LiveSound`. This comparison measures two Recordbox modes. Comparing either one
+with rekordbox itself requires [a recording from rekordbox](FX-AB-REKORDBOX.md).
 
-```rust
-fn parity_off(u: &mut UnitParams) { u.live_sound.rekordbox_parity = false; }
-fn parity_on(u: &mut UnitParams) { u.live_sound.rekordbox_parity = true; }
-const PARITY: [Parity; 2] = [Parity { label: "off", apply: parity_off }, Parity { label: "on", apply: parity_on }];
-const PARITY_SWITCH: bool = true;
-```
-
-then regenerate the baseline. Until the baseline has "on" entries, the gate notes them and
-does not fail on them. This was checked on the `fx/defects` branch (`788b3ec`) with these
-lines, before the event windows were lengthened: 576 signal renders and 504 events in 48 s, a
-Parity column in every table, and the gate comparing "off" with this baseline and noting "on".
+Each mode has its own signal, event and CPU rows. The gate compares the signal and
+event rows for each mode with the same mode in the committed baseline. When the
+baseline has only the earlier off mode, the first combined run lists the on mode
+as new. Review that run and regenerate the baseline to cover both modes.
 
 ## Where it runs and what fails
 
