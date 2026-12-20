@@ -1363,6 +1363,36 @@ pub enum StemMsg {
     Done(i64, anyhow::Result<std::sync::Arc<crate::stems::Stems>>),
 }
 
+/// What follows a failed read of saved STEMS (#110).
+#[derive(Debug, PartialEq)]
+pub(crate) enum CacheFailure {
+    /// Not enough memory: show why and stop. A separation would need more.
+    Refused(String),
+    /// The file is unusable and a separation was asked for: rebuild the STEMS.
+    Separate(crate::stems::SeparationDevice),
+    /// The file is unusable: say so.
+    Report(String),
+}
+
+pub(crate) fn after_cache_failure(error: &anyhow::Error, request: Option<crate::stems::SeparationDevice>) -> CacheFailure {
+    if let Some(refused) = error.downcast_ref::<crate::memory_budget::Refused>() {
+        return CacheFailure::Refused(refused.to_string());
+    }
+    match request {
+        Some(execution) => CacheFailure::Separate(execution),
+        None => CacheFailure::Report(format!("Could not load saved stems from {error:#}. Choose Separate to rebuild them.")),
+    }
+}
+
+/// The cache reader's error, with the file named, except a memory refusal, which keeps its
+/// type so `after_cache_failure` can tell it apart.
+pub(crate) fn cache_read_error(saved: &std::path::Path, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<crate::memory_budget::Refused>() {
+        return error;
+    }
+    anyhow::anyhow!("{}: {error:#}", saved.display())
+}
+
 // Keep recoverable Rust panics on the job's normal error/completion path.
 pub(crate) fn guard_stem_work<T>(name: &str, run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|payload| {
@@ -2004,6 +2034,9 @@ pub struct App {
     pub filter_tags_all: bool,
     pub player: Player,
     live_display: LiveDisplay,
+    /// Deck starts and stops and a periodic state line for the app log (#94).
+    session_log: crate::session_log::Breadcrumbs,
+    session_log_due: Instant,
     #[cfg(windows)]
     capped_redraw_timer: CappedRedrawTimer,
     /// The active deck (deck A, or in the 2 Players layout the one last operated). The other
@@ -2298,6 +2331,7 @@ impl App {
         egui_extras::install_image_loaders(ctx);
         let db_path = crate::db::data_dir().join("library.db");
         let db = Db::open(&db_path).expect("open library database");
+        crate::exit_request::set_library(db_path.clone());
         let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -2389,6 +2423,8 @@ impl App {
             filter_tags: HashSet::new(),
             filter_tags_all: false,
             live_display: LiveDisplay::default(),
+            session_log: Default::default(),
+            session_log_due: Instant::now(),
             #[cfg(windows)]
             capped_redraw_timer: CappedRedrawTimer::default(),
             player: Player::with_device(audio_device.as_deref(), !deck_options.disable_play),
@@ -2901,6 +2937,8 @@ impl App {
 
     fn write_preferences(&self) -> anyhow::Result<()> {
         let json = serde_json::to_string(&self.prefs)?;
+        // What a session ended by Windows or a signal saves (exit_request.rs).
+        crate::exit_request::prefs_written(&json);
         self.db.set_setting_checked("prefs", &json)?;
         Ok(())
     }
@@ -4116,7 +4154,7 @@ impl App {
                 let parts = Arc::new(crate::stems::load(&saved)?);
                 if needs_vocal { key.send_vocal_levels(&tx, &parts); }
                 Ok(parts)
-            }).map_err(|error| anyhow::anyhow!("{}: {error:#}", saved.display()));
+            }).map_err(|error| cache_read_error(&saved, error));
             let _ = tx.send(StemMsg::Cached(key, r));
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
@@ -4362,15 +4400,16 @@ impl App {
                 StemMsg::Cached(key, result) => {
                     let request = self.stem.loading.remove(&key).flatten();
                     let Some(deck) = (0..4).find(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key)) else { continue };
-                    match (result, request) {
-                        (Ok(st), _) => self.apply_stems(&key, Ok(st)),
-                        (Err(_), Some(execution)) => {
-                            self.with_deck(deck, |app| app.start_stem_separation(key, execution));
-                        }
-                        (Err(e), None) => {
-                            self.stem.errors.insert(Some(key.track), StemError { retry_model: None,
-                                detail: format!("Could not load saved stems from {e:#}. Choose Separate to rebuild them.") });
-                        }
+                    match result {
+                        Ok(st) => self.apply_stems(&key, Ok(st)),
+                        Err(error) => match after_cache_failure(&error, request) {
+                            CacheFailure::Separate(execution) => {
+                                self.with_deck(deck, |app| app.start_stem_separation(key, execution));
+                            }
+                            CacheFailure::Refused(detail) | CacheFailure::Report(detail) => {
+                                self.stem.errors.insert(Some(key.track), StemError { retry_model: None, detail });
+                            }
+                        },
                     }
                 }
                 StemMsg::Done(id, result) => {
@@ -5085,6 +5124,7 @@ impl App {
     /// Return transport activity and the scheduled redraw rate for visible decks.
     pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> (bool, Option<u8>) {
         let running = self.player.transport_running();
+        self.log_session();
         #[cfg(target_os = "linux")]
         {
             let needed = linux_output_needed(
@@ -5118,6 +5158,28 @@ impl App {
         #[cfg(windows)]
         self.capped_redraw_timer.update(matches!(redraw_fps, Some(fps) if fps > 0));
         (running, redraw_fps)
+    }
+
+    /// A few times a second: hand deck starts and stops, and every 30 s while playing the
+    /// output's state, to the app log's worker. Never waits on a deck lock.
+    fn log_session(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = Instant::now();
+        if now < self.session_log_due {
+            return;
+        }
+        self.session_log_due = now + std::time::Duration::from_millis(250);
+        let snapshot = crate::session_log::Snapshot {
+            playing: self.player.decks_running(),
+            output: self.player.output_timing().map(|o| (o.sample_rate_hz, o.requested_frames, o.callback_frames)),
+            counters: crate::session_log::Counters {
+                over_budget: self.player.buffer_load_history().1,
+                lock_timeouts: crate::audio::AUDIO_DROPPED.load(Relaxed),
+            },
+        };
+        for line in self.session_log.observe(now, &snapshot) {
+            crate::applog::try_info(line);
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -5235,7 +5297,8 @@ impl App {
         let first_mem = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).map(|c| c.start).fold(f64::NAN, f64::min);
         self.deck.cue_point = if first_mem.is_nan() { self.deck.beats.first().map(|b| b.time).unwrap_or(0.0) } else { first_mem };
         crate::prefs_bridge::on_load(self);
-        self.deck.loading = Some(spawn_load(id, t.path, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
+        let estimate = crate::memory_budget::deck_estimate(t.duration, t.sample_rate);
+        self.deck.loading = Some(spawn_load(id, t.path, estimate, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
         let previous_stems = {
             let mut st = self.player.state.lock();
             // Preferences > STEMS: "Reset the MUTE/SOLO state while loading".

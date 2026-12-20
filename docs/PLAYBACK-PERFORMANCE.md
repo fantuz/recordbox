@@ -426,7 +426,32 @@ For jog timing, launch with `RECORDBOX_MIDI_LOG=1`. Each input row's `backend_ms
 
 On Windows, NVIDIA's OpenGL driver can keep memory for every frame recordbox draws (#97). On one laptop with driver 621.47 (RTX A2000 Laptop GPU), private memory grew by about 0.11 MB per frame with an empty library, and by about 0.6 MB per frame with a deck playing in PERFORMANCE: 35 MB/s at 60 frames/s. A run left playing crashed with an access violation (`0xC0000005`) when its private memory reached about 36 GB, the commit limit on that laptop. On the same laptop, Intel's OpenGL driver kept nothing per frame for the same builds.
 
-The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. The OpenGL call that keeps the memory is not known. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
+The growth is process memory, not GPU memory. It follows the number of frames drawn, not playback: a paused deck grows too while the pointer moves over the window. CUDA is not involved: the standard and CUDA12 builds grew by the same amount per frame on the NVIDIA GPU, and the CUDA12 build kept nothing while Intel graphics drew its window and CUDA still loaded. A standalone WGL program using egui's pattern of buffer uploads, textures, scissoring and context switches kept nothing on the same driver.
+
+What recordbox asks of the driver each frame was counted on Linux (0.11.4, Mesa, 1280 × 960, a demo track playing): about 300 `glBufferData` calls carrying 0.9–1.0 MiB of vertices and indices, about 150 draws, and no texture uploads or new textures. egui re-specifies one vertex buffer and one index buffer for every mesh. The memory kept per frame on the NVIDIA laptop (0.11 MB with an empty library, 0.6 MB playing in PERFORMANCE) is of the same order as these uploads. NVIDIA's forum has reports of the same leak in `nvoglv64.dll` under per-frame buffer uploads on workstation GPUs, the RTX A2000 Laptop among them, from driver 572.83 on, still present on 595.97; creating a debug context or enabling debug output stops it there ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/quadro-card-memory-leak-under-per-frame-vbo-churn/349313)).
+
+That does not settle #97: the standalone WGL program above kept nothing, and the A2000 laptop still grew by 24 MB/s while minimised at about 4 frames a second, which per-frame uploads cannot explain.
+
+**The NVIDIA OpenGL memory workaround** is therefore off by default. On Windows, **Preferences → View → Graphics → NVIDIA OpenGL memory workaround** chooses it from the next start; `RECORDBOX_GL_DEBUG_OUTPUT` (any case) overrides the saved choice for one session:
+
+| Choice | `RECORDBOX_GL_DEBUG_OUTPUT` | What it does |
+|---|---|---|
+| Off (default) | `off`, `0`, `false` | Nothing |
+| Debug output, unfiltered | `unfiltered`, `on`, `1`, `true` | `glEnable(GL_DEBUG_OUTPUT)` with no filter and no callback: what the forum reports |
+| Debug output, notifications muted | `muted` | Debug output with notifications disabled and a callback that counts errors and warnings; the app log reports new counts once a minute |
+
+Either mode applies only when GL_VENDOR or GL_RENDERER names NVIDIA; on another driver the log says it was not applied. When the environment variable sets the mode, Preferences shows the choice disabled with "Set by RECORDBOX_GL_DEBUG_OUTPUT for this session". CI runs the muted mode once on Mesa with `RECORDBOX_GL_WORKAROUND_ANY_DRIVER=1`, a switch for that check only, so the callback setup stays covered. The startup log names the choice (`renderer: NVIDIA OpenGL memory workaround on: …`). When the private-memory growth warning fires while NVIDIA's OpenGL driver draws the window and the workaround is off, the warning points to this setting and to Direct3D 12. Its cost on NVIDIA has not been measured.
+
+**Measuring it on the A2000 laptop** (same extracted build, same frame cap, pagefile on, nothing else running):
+
+```bat
+set exe=<folder>\recordbox.exe
+python packaging\memory_growth.py --executable %exe% --output off        --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=off
+python packaging\memory_growth.py --executable %exe% --output unfiltered --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=unfiltered
+python packaging\memory_growth.py --executable %exe% --output muted      --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1 --env RECORDBOX_GL_DEBUG_OUTPUT=muted
+```
+
+Then run the three again with the window minimised: start the command, wait for the deck to play (the report's `playback_started_s`), minimise the window, and leave it minimised until the command ends. Use `--output off-min` and so on. For each run keep `memory-growth.json` (MB/s, KB per frame, frames per second) and the two `renderer:` lines from `application.log`. If a mode stops the growth with the window shown but not when minimised, the minimised growth has another cause.
 
 | Setup | Result |
 |---|---|
@@ -434,6 +459,8 @@ The growth is process memory, not GPU memory. It follows the number of frames dr
 | Windows Optimus laptop, CUDA12 build | Draws on the NVIDIA GPU by default, so it grows |
 | Windows Optimus laptop, standard build | Drew on Intel graphics by default |
 | Windows, Intel OpenGL driver | Measured: no growth |
+| Windows, NVIDIA OpenGL with the workaround on (either mode) | Not measured yet (see above) |
+| Linux, Mesa llvmpipe, a deck playing | Measured: no growth (0.9.20 and 0.11.4, 120 s; CI checks each build) |
 | Windows AMD, Windows on Arm, Linux NVIDIA | Not measured |
 | macOS | No NVIDIA OpenGL driver |
 
@@ -451,7 +478,20 @@ To measure a build, run the check with the recordbox executable:
 python packaging/memory_growth.py --executable <folder>/recordbox.exe --output memory-report
 ```
 
-The check starts the screenshot benchmark on a new, empty data folder, waits 15 seconds, samples memory for 30 seconds, and divides the growth by the frame rate from the app's frame statistics. It fails above 32 KB per frame, and writes `memory-growth.json` and the application log to the output folder. Windows measures private bytes (the commit charge), Linux anonymous resident plus swapped memory, and macOS resident memory. Add `--env SHIM_MCCOMPAT=0x800000001` to draw on an Optimus laptop's NVIDIA GPU. The benchmark draws as fast as the driver allows, so compare KB per frame between drivers rather than MB per second. CI tests the check against a stand-in process; CI runners have no NVIDIA GPU, so the driver measurement is manual.
+The check starts the screenshot benchmark on a new data folder, waits 15 seconds, samples memory for 30 seconds, and divides the growth by the frame rate from the app's frame statistics. It fails above 32 KB per frame, and writes `memory-growth.json` and the application log to the output folder. Windows measures private bytes (the commit charge), Linux anonymous resident plus swapped memory, and macOS resident memory. Add `--env SHIM_MCCOMPAT=0x800000001` to draw on an Optimus laptop's NVIDIA GPU. The benchmark draws as fast as the driver allows, so compare KB per frame between drivers rather than MB per second. CI tests the check against a stand-in process; CI runners have no NVIDIA GPU, so the driver measurement is manual.
+
+### Measure while a deck plays
+
+The leak in #97 showed while the transport ran. `--playback-seconds` writes a synthetic demo track of that length (a 124 BPM kick and chord) into the new data folder, waits until the benchmark's deck is playing, starts the warm-up from there, and fails if the transport stops before the measurement ends. `--max-mb-per-s` adds a limit in MB per second beside the one per frame. The report lists every sample in `series_mb`.
+
+```sh
+python packaging/memory_growth.py --executable <folder>/recordbox.exe --output playing \
+  --warmup 20 --measure 120 --playback-seconds 400 --max-mb-per-s 1
+```
+
+A machine without a sound card cannot run the output callback, and ALSA's `null` device takes audio millions of times faster than real time. On Linux, `--paced-alsa` builds `packaging/alsa_paced_output.c` (needs `cc` and the ALSA headers) and selects it through `ALSA_CONFIG_PATH` for recordbox only: a test output that takes 48 kHz audio at the wall-clock rate in periods of up to 1024 frames. CI runs this on every Linux archive under Xvfb and Mesa (`--warmup 20 --measure 90 --playback-seconds 240 --max-mb-per-s 1`) and keeps the report as an artifact. It covers recordbox's own memory and Mesa, not NVIDIA's driver.
+
+On a 2-core Linux VM with Mesa llvmpipe, 0.11.4 and 0.9.20 both played the synthetic track for 120 s at 48 kHz with 1024-frame callbacks and kept their anonymous memory flat (+0.02 MB, 0.02 KB per frame at about 9 drawn frames per second).
 
 ### Compare renderers during the Windows crash investigation
 

@@ -493,7 +493,7 @@ jobs:
           midi::universal_tests:: midi::browser_transport_tests:: midi::tempo_tests:: midi::ports::
           midi_map::tests:: midi_csv:: midi_cover::tests:: ui_midi::tests:: midi::trace::tests:: midi::diagnostics::tests:: midi::wake::tests::
           midi::setup::tests:: midi::setup_ui_tests:: midi::ddj_mixer::tests:: midi::flx_controls::tests:: midi::xdj_rr_rx2_tests:: midi::hercules::tests:: midi::controller_controls::tests:: midi::rx3_tests:: midi::opus_tests:: midi::feedback::tests:: midi::keyboard::tests::
-          midi::rmx_hid::tests:: midi::x1_usb::tests:: midi::direct_reader::tests:: midi::numark
+          midi::rmx_hid:: midi::x1_usb::tests:: midi::direct_reader::tests:: midi::numark
           pads::tests::pad_templates_are_read_beside_the_installed_mappings
           pads::tests::pad_editor_assigns_saved_without_a_mode_list_get_the_defaults
           midi::performance::tests:: groove::drum_beat_tests:: preview::tests:: pro_link_follow::tests::
@@ -517,7 +517,7 @@ jobs:
           browser_ext::matching::tests:: app::match_enrichment::tests:: app::lookup_query::tests:: onetagger::tests::
           onetagger::file_inspection::tests:: ui_dialogs::file_inspection::tests:: file_ratings::tests:: reviewed_file_ratings_
           output_health_reports_first_frames_and_coalesces_xruns
-          concurrent_deck_loads_share_only_the_remaining_pcm_headroom
+          memory_budget::tests:: gl_debug::tests:: session_log::tests:: exit_request::tests::
           mixer_eq_ignores_a_nonfinite_knob_and_recovers_from_invalid_previous_state
           recording_writer_counts_actual_pcm_overs_without_changing_quantization
           live_gate_comp_ pitch_echo_live_retime_preserves_stereo_repeat_energy
@@ -834,6 +834,45 @@ jobs:
           cmp "$extracted/$companion/COPYING" "$RUNNER_TEMP/prolink-companion/COPYING"
           cmp "$extracted/$companion/prolink-source.tar.gz" "$RUNNER_TEMP/prolink-companion/prolink-source.tar.gz"
           xvfb-run -a -s '-screen 0 1280x960x24' python packaging/smoke_app.py --archive "${archives[0]}" --output smoke --timeout 240
+      - name: Measure playback memory on the extracted Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          # #97: play a synthetic track through a test output paced like a sound card (the
+          # runner has none) and fail if memory grows while the transport runs. This guards
+          # Recordbox's own memory on the default path; NVIDIA's Windows driver is not covered
+          # (docs/PLAYBACK-PERFORMANCE.md). 110 s of the job; measured growth was 0.002 MB/s.
+          archives=(dist/*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          name="${archives[0]##*/}"
+          extracted="$(mktemp -d)"
+          tar -xf "${archives[0]}" -C "$extracted"
+          xvfb-run -a -s '-screen 0 1280x960x24' python packaging/memory_growth.py \
+            --executable "$extracted/${name%.tar.gz}/recordbox" --output reports/playback-memory \
+            --warmup 20 --measure 90 --playback-seconds 240 --paced-alsa --max-mb-per-s 0.1
+          # The NVIDIA OpenGL workaround's muted mode installs a callback through the driver's
+          # KHR_debug entry points. Run it once on Mesa (the NVIDIA check bypassed for CI) so
+          # that path stays covered, and check the screenshot exit closes the session (#94).
+          workaround="$(mktemp -d)"
+          if ! PREPDECK_DATA="$workaround/data" PREPDECK_MIDI=off RECORDBOX_GL_DEBUG_OUTPUT=muted \
+              RECORDBOX_GL_WORKAROUND_ANY_DRIVER=1 xvfb-run -a -s '-screen 0 1280x960x24' \
+              "$extracted/${name%.tar.gz}/recordbox" --screenshot "$workaround/window.png" > "$workaround/stderr.log" 2>&1; then
+            cat "$workaround/stderr.log"
+            exit 1
+          fi
+          grep -F 'notifications muted, errors and warnings counted' "$workaround/stderr.log"
+          grep -F 'recordbox closed normally' "$workaround/data/logs/recordbox.log"
+      - name: Preserve the playback memory report
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playback-memory-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
+          path: reports/playback-memory/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
       - name: Capture pull-request UI review gallery
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         shell: bash

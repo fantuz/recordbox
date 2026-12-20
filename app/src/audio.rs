@@ -219,6 +219,24 @@ fn oversized_track_packet_is_rejected_before_reserving_pcm() {
     assert_eq!(samples.capacity(), 0);
 }
 
+#[test]
+fn a_deck_load_over_the_memory_left_names_the_sizes() {
+    let reserved = 300 * 1024 * 1024;
+    let limit = DecodeLimit::Deck(reserved);
+    let mut samples = Vec::new();
+    let error = limit.packet(&mut samples, 48_000, 0, limit.frames(48_000, 0) + 1).unwrap_err().to_string();
+    assert!(error.contains("needs more than 300 MiB of decoded audio"), "{error}");
+    assert!(error.contains("300 MiB is available for loading a deck now"), "{error}");
+    // A WAV header gives the exact size before decoding.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.wav");
+    crate::demo::write_wav(&path, 48_000, &vec![0.1; 48_000 * 2 * 3]).unwrap();
+    let error = decode_with_budget(path.to_str().unwrap(), Mp3Timeline::Legacy, || false, DecodeLimit::Deck(48_000 * 8))
+        .err().unwrap().to_string();
+    assert!(error.contains("needs 2 MiB of decoded audio"), "{error}");
+    assert!(error.contains("1 MiB is available"), "{error}");
+}
+
 #[derive(Clone, Copy)]
 enum DecodeLimit {
     Whole,
@@ -232,7 +250,14 @@ enum DecodeLimit {
 pub(crate) const WHOLE_PCM_BYTES: usize = 1024 * 1024 * 1024;
 const WHOLE_PCM_FRAMES: usize = WHOLE_PCM_BYTES / (2 * std::mem::size_of::<f32>());
 const WHOLE_PCM_LIMIT_ERROR: &str = "Track exceeds the 1 GiB decoded PCM limit; split it into shorter files before loading";
-const DECK_PCM_LIMIT_ERROR: &str = "This track exceeds the PCM memory currently available for deck loading. Free memory or finish another deck load, then try again.";
+/// A deck load that does not fit the memory promised to it (`memory_budget::Admission`),
+/// with the sizes: exact when a fixed-width header gives the length, else a lower bound.
+fn deck_limit_error(reserved: usize, needed: Option<u64>) -> anyhow::Error {
+    use crate::memory_budget::size;
+    let have = size(reserved as u64);
+    let needs = needed.map_or_else(|| format!("more than {have}"), size);
+    anyhow!("This track needs {needs} of decoded audio, and {have} is available for loading a deck now. Free memory or finish another deck load, then try again.")
+}
 
 impl DecodeLimit {
     fn frames(self, sr: u32, trim: usize) -> usize {
@@ -260,7 +285,7 @@ impl DecodeLimit {
                 Self::Prefix(_) => {}
                 Self::Whole => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
                 Self::Deck(bytes) if bytes >= WHOLE_PCM_BYTES => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
-                Self::Deck(_) => anyhow::bail!(DECK_PCM_LIMIT_ERROR),
+                Self::Deck(bytes) => return Err(deck_limit_error(bytes, None)),
                 Self::Optional(_) => anyhow::bail!("audio exceeds the optional decode limit"),
             }
         }
@@ -271,6 +296,12 @@ impl DecodeLimit {
             let additional = (used / 2).max(65_536);
             let capacity = (used + frames).max(used.saturating_add(additional)).min(limit);
             out.try_reserve_exact(capacity * 2 - out.len())?;
+        }
+        if matches!(self, Self::Deck(_)) {
+            // The deck's admission promised its estimate; what is reserved and written now
+            // counts in the OS figure instead (memory_budget.rs).
+            let sample = std::mem::size_of::<f32>();
+            crate::memory_budget::note_allocated((out.capacity() * sample) as u64, ((used + frames) * 2 * sample) as u64);
         }
         Ok(frames)
     }
@@ -289,8 +320,13 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
             None => wav_bounds::frame_count(&mut file)?,
         };
         let allowed = limit.frames(0, 0);
-        if exact_frames.is_some_and(|frames| frames > allowed as u64) {
-            anyhow::bail!(if allowed == WHOLE_PCM_FRAMES { WHOLE_PCM_LIMIT_ERROR } else { DECK_PCM_LIMIT_ERROR });
+        if let Some(frames) = exact_frames.filter(|&frames| frames > allowed as u64) {
+            match limit {
+                DecodeLimit::Deck(bytes) if allowed != WHOLE_PCM_FRAMES => {
+                    return Err(deck_limit_error(bytes, Some(frames.saturating_mul(2 * std::mem::size_of::<f32>() as u64))));
+                }
+                _ => anyhow::bail!(WHOLE_PCM_LIMIT_ERROR),
+            }
         }
     }
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -317,8 +353,10 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
         .clone();
     let track_id = track.id;
     let mut sr = track.codec_params.sample_rate.unwrap_or(44100);
-    if matches!(limit, DecodeLimit::Deck(_)) && lead > limit.frames(sr, 0) {
-        anyhow::bail!(DECK_PCM_LIMIT_ERROR);
+    if let DecodeLimit::Deck(bytes) = limit {
+        if lead > limit.frames(sr, 0) {
+            return Err(deck_limit_error(bytes, None));
+        }
     }
     let mut out = vec![0.0; lead * 2];
     let declared_frames = aiff.map(|b| b.frames as u64).or(track.codec_params.n_frames);
@@ -405,6 +443,11 @@ fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() ->
     }
     if decoded_frames == 0 || out.is_empty() {
         return Err(anyhow!("no audio decoded"));
+    }
+    // A deck keeps its audio for the whole set. The decode grows in steps of up to half the
+    // audio so far; give that slack back rather than keep it committed (#110).
+    if matches!(limit, DecodeLimit::Whole | DecodeLimit::Deck(_)) {
+        out.shrink_to_fit();
     }
     Ok(Decoded { sr, samples: out, raw_frames, damaged, truncated })
 }
@@ -1602,6 +1645,16 @@ impl Player {
             return true;
         }
         self.decks.iter().enumerate().any(|(index, deck)| deck_running(index, &deck.lock()))
+    }
+
+    /// Which decks are running, for the app log (#94): from the callback's published flags
+    /// while it renders, otherwise from each deck without waiting for its lock.
+    pub(crate) fn decks_running(&self) -> [bool; 4] {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.stream.is_some() && self.buffer_load.decks.running_recently(std::time::Duration::from_millis(250)).is_some() {
+            return std::array::from_fn(|index| self.buffer_load.decks.running[index].load(Relaxed));
+        }
+        std::array::from_fn(|index| self.decks[index].try_lock().is_some_and(|deck| deck_running(index, &deck)))
     }
 
     /// Linux ALSA plugins can keep servicing a silent stream after the decks stop.
@@ -6076,3 +6129,8 @@ mod output_error_tests {
         assert_eq!(bare, "The output could not be opened: An error occurred.");
     }
 }
+
+/// The render path touches no new memory pages once playback runs (#110).
+#[cfg(all(test, target_os = "linux"))]
+#[path = "audio/prefault_tests.rs"]
+mod prefault_tests;

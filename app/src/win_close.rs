@@ -6,6 +6,9 @@
 //! to hang. This subclasses the main window so that a close arriving while it is
 //! minimized restores it first; the request then reaches winit and eframe as
 //! before, and the usual shutdown path runs.
+//!
+//! It also sees WM_ENDSESSION, which winit ignores: a sign-out, restart or shutdown
+//! ends the process after that message, so the final save runs there (exit_request.rs).
 
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 
@@ -25,10 +28,15 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
     if PREVIOUS.load(Relaxed) != 0 {
         return;
     }
-    let Ok(handle) = cc.window_handle() else { return };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
     let hwnd = handle.hwnd.get() as HWND;
-    let ours: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = restore_before_close;
+    let ours: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+        restore_before_close;
     // SAFETY: hwnd is this process's live main window and this is its thread.
     // PREVIOUS is stored before ours goes in, so ours always has a procedure to
     // pass every message on to.
@@ -53,6 +61,12 @@ unsafe extern "system" fn restore_before_close(
     unsafe {
         if msg == WM_CLOSE && IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
+        }
+        // winit ignores the end of the Windows session, and the process is ended after
+        // WM_ENDSESSION returns: save and close the session here (#94).
+        if crate::exit_request::classify(msg, wparam) == crate::exit_request::SessionMessage::Ending
+        {
+            crate::exit_request::end_session();
         }
         let previous = std::mem::transmute::<isize, WNDPROC>(PREVIOUS.load(Relaxed));
         if previous.is_some() {

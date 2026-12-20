@@ -10,7 +10,7 @@ use std::sync::{
 const BLOCK: usize = 8192;
 const PLANES: usize = 8;
 const GIB: u64 = 1 << 30;
-const MAX_BYTES: usize = 512 << 20;
+pub(super) const MAX_BYTES: usize = 512 << 20;
 
 #[derive(Debug)]
 pub struct Live {
@@ -120,6 +120,11 @@ impl Live {
         }
         .advance(planes, &vec![1.0; len], until);
         live
+    }
+
+    /// The most the preview holds once every block is published, for the memory budget.
+    pub(crate) fn bytes(&self) -> u64 {
+        (self.limit * PLANES * size_of::<f32>()) as u64
     }
 
     pub fn len(&self) -> usize {
