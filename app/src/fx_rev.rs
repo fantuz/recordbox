@@ -950,7 +950,10 @@ impl RevFx {
         let block = self.block;
         // REV gates the output only. Nonzero or moving feedback can
         // reappear later, even when the fader is currently closed.
-        let skip = muted && !self.fb[c].on && self.fb[c].cur == 0.0;
+        // Use identical +0 history on both paths. Multiplying an audible
+        // negative sample by zero would leave -0 behind at a later restart.
+        let no_feedback = !self.fb[c].on && self.fb[c].cur == 0.0;
+        let skip = muted && no_feedback;
         #[cfg(test)]
         if skip && c == 0 { self.skipped_reads += n; }
         match self.mode {
@@ -966,6 +969,15 @@ impl RevFx {
                     let line = &mut self.rev[c];
                     write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
                 }
+            }
+            RevMode::Echo if no_feedback => {
+                self.rev[c].read(&mut self.out[c][..n], block);
+                let line = &mut self.echo[c];
+                line.read(&mut self.tmp[c][..n]);
+                for (a, b) in self.out[c][..n].iter_mut().zip(&self.tmp[c][..n]) {
+                    *a += *b;
+                }
+                write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
             }
             RevMode::Echo => {
                 // `ReverseEchoCore::processEffectInternal` 0x1029bbe24.
@@ -1017,7 +1029,7 @@ impl RevFx {
                     }
                     s = e;
                 }
-                if skip {
+                if no_feedback {
                     for line in &mut self.echo {
                         write_silence(&mut line.buf[..line.size as usize], &mut line.w, &mut line.valid, n);
                     }
