@@ -4,6 +4,7 @@ pub(crate) mod aiff;
 #[cfg(any(windows, test))]
 pub(crate) mod exclusive;
 mod flac_tail;
+pub(crate) mod live_fx_controls;
 pub(crate) mod mixer_route;
 mod stem_fx;
 #[cfg(test)]
@@ -3449,6 +3450,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // (Waited for like the decks' state: the interface holds it only to copy the settings.)
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
     if let Some(r) = rack.as_deref_mut().and_then(|r| r.as_deref_mut()) {
+        if r.tempo_follows {
+            live_fx_controls::CONTROLS.apply(r);
+        }
         r.begin_period(out.len() / channels.max(1), rate);
     }
     let delay_route = master_delay.as_ref().filter(|d| d.wants_route()).map(|_| crate::live_delay::Route::select(

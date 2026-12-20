@@ -84,6 +84,24 @@ bounded control handoff. It does not replace the production rack or imply
 that live rack lock misses have been eliminated.
 [Prototype scope and verification](FX-OFFLINE-RENDER.md#audio-owned-echo-handoff-test).
 
+### Continuous Beat FX controls (#171)
+
+For an already prepared mixer, the UI publishes level, beat value, changes
+to a fixed TIME, and both single-mode knobs for all eight slots without
+taking `RACK`. The callback tries one copy per period. An unfinished update
+leaves the last complete settings and their delay lines running. Structural
+updates discard stale controls while holding the rack. Their scope includes
+assignments, on/off edges, effect selection, a switch between beats and
+fixed TIME, and changes to the device rate.
+
+`audio::live_fx_controls::tests` stalls a writer after its first unit for
+64 periods, then exercises 128 periods of edits. The test compares every
+wet period with direct updates and a dry render. It checks for allocation,
+deallocation, partial settings and missed rack locks. It runs without a
+device. Pad, Merge and held Release FX still use the shared rack, as does
+engine preparation. Full audio ownership and hardware confirmation remain
+open in [#171](https://github.com/fantuz/recordbox/issues/171).
+
 ## Measuring waveform copies on removal
 
 Schema v5 keeps restorable waveform bytes in `trash`. SQLite copies them

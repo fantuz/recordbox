@@ -11,6 +11,7 @@
 //! holding what rekordbox keeps in its FxUnitSettings file.
 
 use crate::app::*;
+use crate::audio::live_fx_controls::{Knobs, CONTROLS};
 use crate::fx::{self, Kind, LiveDepthLimit, UnitParams};
 use crate::theme::*;
 use crate::ui_player::{lighten, tip};
@@ -646,6 +647,7 @@ fn recover_faulted_fx(app: &mut App) {
 /// Tails are intentionally lost, but routing and controls still come from the app.
 fn reset_faulted_rack() -> bool {
     let Some(mut rack) = fx::RACK.try_lock() else { return false };
+    CONTROLS.discard();
     let old = rack.take();
     crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
     drop(rack);
@@ -666,6 +668,7 @@ fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fre
     };
     let (recovered, discard) = crate::audio::FX_BYPASSED.publish_rebuilt(epoch, &mut published, fresh);
     if recovered {
+        CONTROLS.discard();
         crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
     }
     drop(published);
@@ -723,6 +726,22 @@ struct RackSyncCache(Option<RackUiState>);
 impl RackSyncCache {
     fn matches(&self, state: Option<RackUiState>) -> bool {
         state.is_some() && self.0 == state
+    }
+
+    /// Only continuous controls may change without preparing the rack. Replay
+    /// exactly what audio would receive against the last prepared state, then
+    /// compare everything, including newly added routing or DSP fields.
+    fn controls_only(&self, state: Option<RackUiState>) -> Option<Knobs> {
+        let mut prior = self.0?;
+        let next = state?;
+        let (RackUiState::Mixer { units: old, .. }, RackUiState::Mixer { units, .. }) = (&mut prior, next) else {
+            return None;
+        };
+        let knobs = Knobs::read(&units);
+        for (i, unit) in old.iter_mut().enumerate() {
+            knobs.update(unit, i);
+        }
+        (prior == next).then_some(knobs)
     }
 
     fn applied(&mut self, state: Option<RackUiState>) {
@@ -785,6 +804,48 @@ mod rack_sync_tests {
         let mut edited = faster;
         edited.one.level = 0.3;
         assert!(!cache.matches(mixer([edited, UnitParams::new()], 121.5, 48_000)), "other edits still apply");
+    }
+
+    #[test]
+    fn only_control_edits_on_prepared_units_can_skip_the_rack_lock() {
+        let mut units = [UnitParams::new(); 2];
+        units[0].assign[0] = true;
+        units[0].slots[2].on = true;
+        units[1].single = true;
+        units[1].assign[1] = true;
+        units[1].one.on = true;
+        units[1].one.time_ms = Some(50.0);
+        let snapshot = |settings| mixer(settings, 120.0, 48_000);
+        let mut cache = RackSyncCache::default();
+        assert!(cache.controls_only(snapshot(units)).is_none());
+        cache.applied(snapshot(units));
+        let mut edited = units;
+        edited[0].slots[2].level = 0.8;
+        edited[0].slots[2].value = 0.75;
+        edited[1].one.time_ms = Some(75.0);
+        edited[1].one.knob = [0.1, 0.9];
+        let knobs = cache.controls_only(snapshot(edited)).unwrap();
+        for (i, unit) in units.iter_mut().enumerate() {
+            knobs.update(unit, i);
+        }
+        assert!(units == edited);
+        assert!(cache.controls_only(mixer(edited, 120.0, 96_000)).is_none());
+        assert!(cache.controls_only(None).is_none());
+        let edges: [fn(&mut UnitParams); 8] = [
+            |p| p.one.time_ms = None,
+            |p| p.one.on = false,
+            |p| p.one.btn[0] = true,
+            |p| p.one.kind = Kind::CrushEcho,
+            |p| p.single = false,
+            |p| p.assign[2] = true,
+            |p| p.quantize[1] = true,
+            |p| p.release = Some((0, 1.0)),
+        ];
+        for change in edges {
+            let mut next = edited;
+            change(&mut next[1]);
+            assert!(cache.controls_only(snapshot(next)).is_none());
+        }
     }
 
     #[test]
@@ -980,6 +1041,7 @@ pub fn sync(app: &mut App) {
         let state = Some(RackUiState::Idle { performance: perf, rate, decks });
         if app.px.fxx.rack_sync.matches(state) { return; }
         if let Some(mut g) = fx::RACK.try_lock() {
+            CONTROLS.discard();
             app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.capacity_reduction());
             if let Some(r) = g.as_mut() {
                 r.enabled = false;
@@ -1049,10 +1111,16 @@ pub fn sync(app: &mut App) {
         None
     };
     if app.px.fxx.rack_sync.matches(state) { return; }
+    if let Some(knobs) = app.px.fxx.rack_sync.controls_only(state) {
+        CONTROLS.publish(knobs);
+        app.px.fxx.rack_sync.applied(state);
+        return;
+    }
     app.px.fxx.rack_sync.applied(None);
     let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
     let stop = {
         let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate);
+        CONTROLS.discard();
         app.px.fxx.limited_fx_capacity = rack.capacity_reduction();
         rack.performance = perf;
         rack.enabled = on;

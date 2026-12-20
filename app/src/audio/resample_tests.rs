@@ -179,6 +179,44 @@ fn alignment_filter_rejects_the_tone_that_folds_to_dc_at_fourfold_decimation() {
     }
 }
 
+/// Advisory only. Shared runner load cannot turn a correct search into a test failure.
+#[test]
+#[ignore = "per-grain WSOLA search timing, run in release mode with --nocapture"]
+fn keylock_alignment_timing() {
+    for rate in [48_000, 192_000] {
+        let s = deck(rate, 997.0, 1.16, true, 0.0);
+        let audio = s.audio.as_deref().unwrap();
+        let src = super::Src {
+            audio,
+            frames: audio.frames(),
+            stems: None,
+            preview: None,
+            g: std::cell::Cell::new([1.0, 0.0, 0.0, 0.0, 0.0]),
+            stem_ratio: 1.0,
+            out_rate: rate,
+        };
+        let mut st = super::Stretch::new();
+        st.hop = rate as usize / 50;
+        let mut elapsed = [0_u128; 100];
+        let mut natural = f64::from(rate) * 0.25;
+        for i in 0..105 {
+            let nominal = natural + st.hop as f64 * 0.16;
+            let start = std::time::Instant::now();
+            let next = std::hint::black_box(st.pick(&src, nominal, natural));
+            let ns = start.elapsed().as_nanos();
+            if i >= 5 {
+                elapsed[i - 5] = ns;
+            }
+            natural = next + st.hop as f64;
+        }
+        elapsed.sort_unstable();
+        eprintln!(
+            "WSOLA search {rate} Hz, 20 ms hop, +16%, 100 grains: median {:.1} us, p95 {:.1} us, max {:.1} us",
+            elapsed[49] as f64 / 1e3, elapsed[94] as f64 / 1e3, elapsed[99] as f64 / 1e3
+        );
+    }
+}
+
 #[test]
 fn a_96k_ultrasonic_sweep_stays_out_of_the_audible_band() {
     let mut s = deck(96_000, 0.0, 1.0, false, 0.0);
