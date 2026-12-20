@@ -851,3 +851,54 @@ fn square_decks_limit_both_outputs_and_record_the_selected_master_stage() {
         }
     }
 }
+
+#[test]
+fn active_censor_matches_the_meter_cue_direct_and_independent_stem_paths() {
+    use crate::pad_audio::CensorSpan;
+    const SR: u32 = 44_100;
+    const N: usize = 8192;
+    for (direct, split) in [(false, false), (true, false), (false, true)] {
+        // REV ROLL recalls silence while a loud isolated vocal enters.
+        let mut samples = vec![0.0; 2 * N];
+        let mut data = vec![0.0; 8 * N];
+        for i in 2048..N {
+            samples[i * 2] = 0.4;
+            data[6 * N + i] = 0.4;
+        }
+        let mut state = PlayState {
+            audio: Some(Arc::new(Decoded { sr: SR, samples, raw_frames: N, damaged: 0, truncated: false })),
+            stems: split.then(|| Arc::new(crate::stems::Stems { len: N, data })),
+            stem_fx: [true, true, true, false],
+            playing: true, strip: 1, cue_gain: 1.0, cfx_color: 0.5, gain: 1.0, volume: 1.0,
+            trim: 1.0, ch_fader: 1.0, fader: 1.0, tempo: 1.0,
+            ..Default::default()
+        };
+        state.pads.censor.arm();
+        state.pads.censor.on = true;
+        state.pads.censor.regions = Arc::new(vec![CensorSpan { a: 2048.0, b: 4096.0, beat_secs: 1.0 }]);
+        assert_eq!(state.selective_fx(), split);
+        assert!(!state.split_rack(), "censor history must stay on the whole deck");
+        for i in 0..22 {
+            let (mut out, mut cue, mut dry) = ([0.0; 512], [0.0; 512], [0.0; 512]);
+            let mut wait = audio_wait_budget(256, SR);
+            let mut route = DeckRoute { dry: state.split_rack().then_some(&mut dry[..]), silent: false, index: 0, wait: &mut wait };
+            if direct {
+                render_deck_cue_on::<true>(&mut state, &mut out, &mut [], 2, SR, &mut route);
+            } else {
+                render_deck_cue_on::<false>(&mut state, &mut out, &mut cue, 2, SR, &mut route);
+            }
+            let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+            if (10..15).contains(&i) {
+                assert_eq!(state.pads.censor.active, Some(0));
+                for path in [&out[..], &cue, &dry, &state.peak] {
+                    assert!(peak(path) < 1.0e-4, "original escaped, direct={direct}, split={split}, peak={}", peak(path));
+                }
+            }
+            if i == 21 {
+                assert!(peak(&state.peak) > 0.2);
+                assert!(peak(&out) > 0.2);
+                if !direct { assert!(peak(&cue) > 0.2); }
+            }
+        }
+    }
+}

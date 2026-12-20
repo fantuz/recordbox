@@ -4130,7 +4130,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 dry = [d.parts.eq.run(0, dry[0]), d.parts.eq.run(1, dry[1])];
             }
         }
-        if strip != 0 {
+        let monitor_strip = strip != 0;
+        if monitor_strip {
             d.trim += (trim - d.trim) * fader_k;
             l *= d.trim;
             r *= d.trim;
@@ -4187,6 +4188,11 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 l += dry[0];
                 r += dry[1];
             }
+        }
+        // ACT. CENSR is a whole-deck edit. Monitor the same result in CUE,
+        // the channel meter and direct output, before faders and Beat FX.
+        s.pads.sound(p, &mut l, &mut r, rate);
+        if monitor_strip {
             // The level meter's tap: after the EQ, before the faders (with the track's gain).
             peak[0] = peak[0].max((l * s.gain).abs());
             peak[1] = peak[1].max((r * s.gain).abs());
@@ -4196,8 +4202,6 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
                 cue[fi * 2 + 1] += r * cue_gain;
             }
         }
-        // ACT. CENSR: the effect inside a censored region (pad_audio.rs).
-        s.pads.sound(p, &mut l, &mut r, rate);
         let level = if DIRECT {
             peak[0] = peak[0].max(l.abs());
             peak[1] = peak[1].max(r.abs());

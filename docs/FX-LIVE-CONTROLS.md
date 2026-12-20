@@ -48,6 +48,15 @@ output stays at full scale (0.0 dBFS, no sample over). A render check holds both
 the transitions at HELIX LEVEL and OFF, at the end of a bypass, at OFF and when another
 effect is chosen. See the [quality measurements](FX-QUALITY-BASELINE.md).
 
+Looping sampler pads smooth the join from the last rendered stereo frames
+into the start of the next pass. The overlap lasts about 4.17 ms, capped
+at one quarter of a cycle in output frames. Loops shorter than four output
+frames retain their exact phase without an overlap. SYNC and Master Tempo
+keep their original timing. A retrigger or bank switch starts with fresh
+history. One-shots still taper over their last 3 ms and stop at the original
+cutoff. The master and headphone sends share the same join. The separate
+MIX POINT LINK SILENT gate still takes effect immediately.
+
 Sampler loop and Groove captures use the slicer's short edge taper and
 triangular dither when saving 16-bit WAVs. Groove plays the saved samples
 immediately, so a reload keeps the same edges and quantization.
@@ -123,3 +132,14 @@ so the pitch of a steady tone can drift a little: within 1 % up to an octave eit
 and within 3.5 % beyond (measured: -3.0 % at -24 semitones, +0.7 % at +24). The tests hold
 it to those bounds. Master and sampler PITCH clear their shifter after an idle spell and
 fade in only once it holds fresh audio, so nothing from before the spell is replayed.
+
+### Active Censor monitoring
+
+With ACT. CENSR enabled, the channel meter and pre-fader headphone CUE
+now follow the processed region. This keeps the DJ's monitor consistent
+with direct deck output. To audition the original passage, turn ACT. CENSR
+off before monitoring it. A censor region uses the whole deck even if
+some parts normally bypass Beat FX. Ordinary part routing resumes when
+the censor is disabled. The test uses a vocal entering during REV ROLL
+and checks both suppression and the return to normal playback. This is
+Recordbox's monitoring policy. No AlphaTheta listening comparison was run.

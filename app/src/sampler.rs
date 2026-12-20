@@ -73,12 +73,16 @@ struct Voice {
     sched: [Sched; SCHED_MAX],
     nsched: usize,
     reader: ClipReader,
+    // The reader and the output splice run on different clocks. The join
+    // spans callbacks, but a retrigger or bank change starts with neither.
+    join: Option<crate::fx::RepeatSplice>,
+    wrapped: bool,
     peak: f32,
 }
 
 impl Voice {
     fn new() -> Voice {
-        Voice { clips: [None, None, None, None], bank: 0, pos: 0.0, playing: false, level: 0.0, target: 0.0, clip_gain: crate::deck::Ramp::at(0.0), velocity: 1.0, pending: None, restart: None, sched: [Sched { frame: 0, bank: 0, on: false, vel: 0.0 }; SCHED_MAX], nsched: 0, reader: ClipReader::new(), peak: 0.0 }
+        Voice { clips: [None, None, None, None], bank: 0, pos: 0.0, playing: false, level: 0.0, target: 0.0, clip_gain: crate::deck::Ramp::at(0.0), velocity: 1.0, pending: None, restart: None, sched: [Sched { frame: 0, bank: 0, on: false, vel: 0.0 }; SCHED_MAX], nsched: 0, reader: ClipReader::new(), join: None, wrapped: false, peak: 0.0 }
     }
 
     fn start(&mut self, bank: usize, velocity: f32) {
@@ -92,6 +96,8 @@ impl Voice {
         self.velocity = velocity.clamp(0.0, 1.0);
         self.restart = None;
         self.reader.reset();
+        self.join = None;
+        self.wrapped = false;
     }
 
     /// Start now; what is playing on this voice fades out first.
@@ -535,11 +541,28 @@ impl Engine {
                 let step = ratio * speed;
                 let pitch_step = if c.mt { ratio } else { step };
                 let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop);
+                // Splice in output frames so SYNC, MT and a different device
+                // rate keep the same duration. Never shorten a cycle or read
+                // past its end to get outgoing samples. Preserve the gain,
+                // gate and note-off envelopes on both sides of the seam.
+                let [l, r] = if looped {
+                    let fade = if std::mem::take(&mut v.wrapped) {
+                        let period = ((frames - 1) as f64 / step) as usize;
+                        crate::fx::splice_frames(rate as f32, period)
+                    } else {
+                        0
+                    };
+                    v.join.get_or_insert_with(Default::default).frame([l, r], fade)
+                } else {
+                    v.join = None;
+                    v.wrapped = false;
+                    [l, r]
+                };
                 let target = if !c.mute && c.gain.is_finite() { c.gain } else { 0.0 };
                 v.clip_gain.set(target, fade_frames);
                 // The ordinary one-shot stops at the same source position. Approach
                 // that cutoff over the last 3 ms of output, even when rates differ.
-                // Leave loop wraps and scheduled/gate stops to their existing logic.
+                // The loop join above does not taper the entire pad to zero.
                 let tail = if looped {
                     1.0
                 } else {
@@ -553,7 +576,11 @@ impl Engine {
                 v.pos += step;
                 if v.pos >= (frames - 1) as f64 {
                     if looped {
-                        v.pos -= (frames - 1) as f64;
+                        // A very short synced clip can turn more than once
+                        // in one output frame. Keep its fractional remainder.
+                        v.pos %= (frames - 1) as f64;
+                        v.reader.reset();
+                        v.wrapped = true;
                     } else {
                         // One-shot end: back to the start and stop.
                         v.playing = false;
@@ -634,6 +661,9 @@ impl Engine {
         self.nclick = 0;
     }
 }
+
+#[cfg(test)]
+mod wrap_tests;
 
 #[cfg(test)]
 mod tests {
