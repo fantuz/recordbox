@@ -4,9 +4,11 @@ import argparse
 from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
+import re
 import sys
 
 
@@ -440,11 +442,72 @@ def print_gap_breakdown(label, report, output):
                   f"preceding updates (max {phase['max_ms']:.2f} ms).", file=output)
 
 
+def display_report(stream, long_gap_ms):
+    """Measure successive externally observed displays on one independent clock."""
+    rows = csv.reader(stream, strict=True)
+    header = next(rows, [])
+    identified = header == ["display_time_ms", "process_id", "swap_chain"]
+    if not identified and header != ["display_time_ms"]:
+        raise ValueError("expected display_time_ms alone or display_time_ms,process_id,swap_chain")
+    previous = identity = last_gap = None
+    intervals, spacings = [], []
+    threshold = Decimal(str(long_gap_ms))
+    gaps = 0
+    for index, row in enumerate(rows, 1):
+        if index > MAX_ROWS:
+            raise ValueError(f"display capture exceeds {MAX_ROWS:,} rows")
+        line = f"display CSV line {rows.line_num}"
+        if len(row) != len(header) or not re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,6})?", row[0]):
+            raise ValueError(f"{line} requires one non-negative decimal display timestamp in ms")
+        if identified:
+            pid, chain = row[1:]
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or not chain.strip() or chain != chain.strip():
+                raise ValueError(f"{line} requires a process ID and swap chain")
+            if identity is None:
+                identity = (pid, chain)
+            elif identity != (pid, chain):
+                raise ValueError(f"{line} changed process or swap chain")
+        # Subtract before converting to float so large clock origins preserve
+        # sub-millisecond differences and the strict long-gap threshold.
+        current = Decimal(row[0])
+        if previous is not None:
+            interval = current - previous
+            if interval <= 0:
+                raise ValueError(f"{line} display_time_ms must increase strictly")
+            intervals.append(float(interval))
+            if interval > threshold:
+                gaps += 1
+                if last_gap is not None:
+                    spacings.append(float(current - last_gap))
+                last_gap = current
+        previous = current
+    if not intervals:
+        raise ValueError("need at least two display timestamps")
+    median, p95, p99, largest = percentiles(intervals)
+    return {
+        "stream_ids_checked": identified, "intervals": len(intervals),
+        "p50_ms": median, "p95_ms": p95, "p99_ms": p99, "max_ms": largest,
+        "long_gaps": gaps, "gap_spacings": len(spacings),
+        "gap_spacing_p50_ms": percentiles(spacings)[0] if spacings else None,
+    }
+
+
+def print_display_report(label, row, threshold, output):
+    print(f"{label} external display intervals, n={row['intervals']}, p50/p95/p99/max "
+          f"{row['p50_ms']:.2f}/{row['p95_ms']:.2f}/{row['p99_ms']:.2f}/{row['max_ms']:.2f} ms, "
+          f"{row['long_gaps']} gaps over {threshold:g} ms.", file=output)
+    if row["gap_spacings"]:
+        print(f"Median spacing between display gaps {row['gap_spacing_p50_ms']:.2f} ms "
+              f"(n={row['gap_spacings']}).", file=output)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("--long-gap-ms", type=float, default=40.0, help="report intervals over this threshold")
     parser.add_argument("--baseline", type=Path, help="compare against a second capture without pooling different conditions")
+    parser.add_argument("--display-times", type=Path, help="independent CSV of displayed timestamps in milliseconds")
+    parser.add_argument("--baseline-display-times", type=Path, help="separate display timestamps for the baseline")
     parser.add_argument("--min-group-rows", type=int, default=120, help="minimum intervals per comparison group in both captures")
     parser.add_argument("--gap-spacing", action="store_true", help="report recurrence of long gaps in the candidate capture")
     parser.add_argument("--gap-breakdown", action="store_true",
@@ -457,12 +520,15 @@ def main(argv=None):
         parser.error("--long-gap-ms must be finite and positive")
     if not 1 <= args.min_group_rows <= MAX_ROWS:
         parser.error(f"--min-group-rows must be in 1..{MAX_ROWS}")
+    if args.baseline_display_times and not (args.baseline and args.display_times):
+        parser.error("--baseline-display-times requires both --baseline and --display-times")
     spacing = defaultdict(list) if args.gap_spacing else None
     baseline = None
     saves = AnalysisSaves() if args.analysis_saves else None
     baseline_saves = AnalysisSaves() if args.analysis_saves and args.baseline else None
     gaps = GapBreakdown() if args.gap_breakdown else None
     baseline_gaps = GapBreakdown() if args.gap_breakdown and args.baseline else None
+    displays = {}
     try:
         with args.capture.open(encoding="utf-8-sig", newline="") as stream:
             groups, excluded = collect(stream, gap_spacing=spacing, long_gap_ms=args.long_gap_ms,
@@ -471,10 +537,17 @@ def main(argv=None):
             with args.baseline.open(encoding="utf-8-sig", newline="") as stream:
                 baseline = collect(stream, long_gap_ms=args.long_gap_ms, analysis_saves=baseline_saves,
                                    gap_breakdown=baseline_gaps)
+        for label, source in (("baseline", args.baseline_display_times), ("candidate", args.display_times)):
+            if source:
+                with source.open(encoding="utf-8-sig", newline="") as stream:
+                    displays[label] = display_report(stream, args.long_gap_ms)
     except (OSError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
     if args.json:
         report = json_report((groups, excluded), baseline, spacing, args.long_gap_ms, args.min_group_rows)
+        if displays:
+            report["external_display"] = {"measurement": "display_interval_ms",
+                                          "aligned_to_app_clock": False, **displays}
         if saves is not None:
             report["candidate"]["analysis_saves"] = saves.report(args.long_gap_ms)
         if baseline_saves is not None:
@@ -499,6 +572,10 @@ def main(argv=None):
         print_analysis_saves("Baseline", baseline_saves.report(args.long_gap_ms), sys.stdout)
     if saves is not None:
         print_analysis_saves("Candidate", saves.report(args.long_gap_ms), sys.stdout)
+    if displays:
+        print("Display timestamps use an independent clock. No frame alignment or cause is inferred.")
+        for label, row in displays.items():
+            print_display_report(label.capitalize(), row, args.long_gap_ms, sys.stdout)
 
 
 if __name__ == "__main__":

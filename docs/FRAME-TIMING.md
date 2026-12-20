@@ -61,12 +61,53 @@ and over-budget counts are the ending rows' counter deltas. The counters
 are sampled during updates and cannot establish exact callback timing.
 `--gap-spacing` shows whether the roughly 167 ms recurrence in #134 returns
 under steady conditions in the candidate. Use a separate presentation trace
-to measure when frames reach the screen or identify a redraw trigger.
+to measure when frames reach the screen. Identifying a redraw trigger needs
+additional event-loop instrumentation.
 
 With `--json`, each capture's `gap_breakdown` contains aggregate statistics
 for groups with long gaps. Unrecognized step labels appear as `other`.
 Older captures missing these timing columns still work with the ordinary
 interval report.
+
+## Measure display intervals independently
+
+For #134, use a tracing tool that records when new frames reached the display.
+Choose a continuous stretch of steady playback in the external trace. Filter
+to **one Recordbox process and one main-window swap chain**. Exclude submissions
+that never reached the screen. Keep idle or resumed playback, pointer sweeps,
+other windows and changes of refresh setting in separate captures. An app
+update, a render duration or a request to present cannot supply this timestamp.
+
+Export a UTF-8 CSV with the single header `display_time_ms`. Use one absolute
+or elapsed timestamp in milliseconds per displayed frame from the same clock.
+To let the analyzer check the process and swap chain, retain both identifiers
+as in this synthetic example.
+
+```csv
+display_time_ms,process_id,swap_chain
+8000.000,42,main
+8016.667,42,main
+8066.667,42,main
+```
+
+Use non-negative decimal milliseconds with up to six fractional digits.
+At least two timestamps must increase strictly, in capture order. Extra columns,
+duplicate times, changing identifiers and captures over one million rows
+are rejected. With a single column, the operator must verify stream identity.
+
+```sh
+python packaging/analyze_frame_stats.py app.csv --display-times display.csv
+python packaging/analyze_frame_stats.py app.csv --baseline old-app.csv --display-times display.csv --baseline-display-times old-display.csv --json
+```
+
+The example yields two display intervals of 16.667 and 50 ms, with one over
+the default 40 ms threshold. The separate `external_display` report gives
+percentiles, maximum interval, gap count and median spacing between successive
+long gaps when at least two occur. It omits identifiers and raw timestamps.
+The app and display clocks are independent. No rows are paired across traces,
+and the app's transport and pointer filters apply only to the app CSV.
+Differences between these distributions cannot identify a renderer fault
+or a redraw cause.
 
 ## Check frame gaps after analysis saves
 

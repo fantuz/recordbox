@@ -313,6 +313,76 @@ class FrameStatsReportTests(unittest.TestCase):
             self.assertIn("Outside update p50/p95/max 47.00/47.00/47.00 ms", text)
             self.assertNotIn("private", text)
 
+    def test_external_display_uses_adjacent_times_and_counts_only_gaps_above_threshold(self):
+        report = analyzer.display_report(io.StringIO(
+            "display_time_ms\n"
+            "1760000000000.000001\n1760000000040.000001\n1760000000090.000001\n"
+            "1760000000129.000001\n1760000000168.000001\n1760000000207.000001\n1760000000257.000001\n"
+        ), 40)
+        self.assertFalse(report["stream_ids_checked"])
+        self.assertEqual((report["intervals"], report["long_gaps"]), (6, 2))
+        self.assertEqual((report["p50_ms"], report["p95_ms"]), (39, 50))
+        self.assertEqual(report["gap_spacing_p50_ms"], 167)
+        # A one-nanosecond change at a large clock origin must survive subtraction.
+        fine = analyzer.display_report(io.StringIO(
+            "display_time_ms\n1760000000000.000001\n1760000000040.000002\n"
+        ), 40)
+        self.assertEqual(fine["long_gaps"], 1)
+        self.assertEqual(fine["max_ms"], 40.000001)
+        self.assertIsNone(fine["gap_spacing_p50_ms"])
+
+    def test_external_display_rejects_ambiguous_or_incomplete_streams(self):
+        for rows in ("", "1", "1\n1", "1\n0", "0\n-5", "0\nNaN", "0\ninf", "0\n1e9",
+                     "0\n1.0000001", "0\n\n1", "0\n1,2"):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                analyzer.display_report(io.StringIO("display_time_ms\n" + rows), 40)
+        for header in ("interval_ms", "display_time_ms,display_time_ms", "display_time_ms,process_id"):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, "expected display_time_ms"):
+                analyzer.display_report(io.StringIO(header + "\n0\n41"), 40)
+        header = "display_time_ms,process_id,swap_chain\n0,42,primary\n"
+        for row in ("17,43,primary", "17,42,secondary", "17,42,", "17,,primary"):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "display CSV line 3"):
+                analyzer.display_report(io.StringIO(header + row), 40)
+        with patch.object(analyzer, "MAX_ROWS", 2), self.assertRaisesRegex(ValueError, "exceeds"):
+            analyzer.display_report(io.StringIO("display_time_ms\n0\n1\n2\n"), 40)
+
+    def test_external_display_cli_keeps_clocks_distinct_and_outputs_aggregates_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "private-app.csv"
+            app.write_text(capture("0,,1,1,0,30,0,0", ".050,50,1,1,0,30,1,0").getvalue(), encoding="utf-8")
+            before = Path(directory) / "private-before.csv"
+            after = Path(directory) / "private-after.csv"
+            before.write_text("display_time_ms\n0\n51\n", encoding="utf-8")
+            after.write_text("display_time_ms,process_id,swap_chain\n"
+                             "930000,654321,private-chain\n930016,654321,private-chain\n"
+                             "930060,654321,private-chain\n", encoding="utf-8-sig")
+            command = [sys.executable, analyzer.__file__, str(app), "--long-gap-ms", "45"]
+            options = {"capture_output": True, "encoding": "utf-8"}
+            legacy = json.loads(subprocess.run([*command, "--json"], check=True, **options).stdout)
+            self.assertNotIn("external_display", legacy)
+            invalid = subprocess.run([*command, "--baseline-display-times", str(before)], **options)
+            self.assertEqual(invalid.returncode, 2)
+            command.extend(["--baseline", str(app), "--display-times", str(after),
+                            "--baseline-display-times", str(before)])
+            raw = subprocess.run([*command, "--json"], check=True, **options).stdout
+            for sensitive in ("private", "654321", "930000"):
+                self.assertNotIn(sensitive, raw)
+            report = json.loads(raw)
+            self.assertEqual(report["candidate"], legacy["candidate"])
+            display = report["external_display"]
+            self.assertFalse(display["aligned_to_app_clock"])
+            self.assertEqual(display["measurement"], "display_interval_ms")
+            self.assertTrue(display["candidate"]["stream_ids_checked"])
+            self.assertEqual(display["candidate"]["intervals"], 2)
+            self.assertEqual(display["candidate"]["long_gaps"], 0)
+            self.assertEqual(display["baseline"]["long_gaps"], 1)
+            summary = subprocess.run(command, check=True, **options).stdout
+            self.assertIn("independent clock", summary)
+            self.assertIn("Candidate external display intervals, n=2", summary)
+            after.write_text("display_time_ms\n2\n1", encoding="utf-8")
+            invalid = subprocess.run([*command, "--json"], **options)
+            self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
+
     def test_comparison_never_claims_result_without_minimum(self):
         stream = capture("0,,1,1,0,30,0,0", ".030,30,1,1,0,30,0,0")
         pair = analyzer.collect(stream)
