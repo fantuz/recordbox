@@ -295,7 +295,9 @@ fn parity_reproduces(figures: &[(&str, Kind, Quality)]) {
                 failures.push(format!("{name} with parity: {what} {n:.2} dB, before the change {b:.2} dB"));
             }
         }
-        if (q.block_diff - before.block_diff).abs() > 1e-4 {
+        // (Block-size dependence may only have fallen: since #258's eased send a fresh turn no
+        // longer depends on where the block starts.)
+        if q.block_diff > before.block_diff + 1e-4 {
             failures.push(format!("{name} with parity: block difference {:.2e}, before the change {:.2e}", q.block_diff, before.block_diff));
         }
         let render = |choose: fn(&mut UnitParams)| {
@@ -329,7 +331,7 @@ fn the_earlier_echo_law_reproduces_the_figures_from_before_the_decision() {
                 failures.push(format!("{name}: {what} {n:.2} dB, before the decision {b:.2} dB"));
             }
         }
-        if (q.block_diff - before.block_diff).abs() > 1e-4 {
+        if q.block_diff > before.block_diff + 1e-4 {
             failures.push(format!("{name}: block difference {:.2e}, before {:.2e}", q.block_diff, before.block_diff));
         }
     }

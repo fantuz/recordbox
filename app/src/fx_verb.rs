@@ -359,6 +359,16 @@ pub fn dyn_params(law: VerbLaw, p: i32) -> (f32, [f32; 10], [f32; 10]) {
     }
 }
 
+/// The slowest comb's time to -60 dB (s) for `law` at percent `p`: how long a REVERB rings
+/// out after OFF (#258).
+pub fn rt60_secs(law: VerbLaw, p: i32) -> f32 {
+    let (_, d, g) = dyn_params(law, p);
+    d.iter()
+        .zip(g)
+        .map(|(&ms, g)| if g >= 1.0 { f32::INFINITY } else if g <= 0.0 { 0.0 } else { -3.0 * ms * 0.001 / g.log10() })
+        .fold(0.0, f32::max)
+}
+
 /// Multi REVERB's gain of comb line `i` (0 .. 9: comb i / 2, left then right) at percent `p`
 /// without rekordbox's table: 10^(-3 x delay / decay time), the decay time a fit of the tables
 /// (within 0.004 of every entry of 7.2.19's).
