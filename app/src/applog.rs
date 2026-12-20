@@ -86,7 +86,7 @@ struct Log {
     dirty: bool,
     sync_failure: Option<SyncFailure>,
     dropped: u64,
-    /// `close_session` has run (it can be reached from main and from atexit).
+    /// `close_session` has run (it is reached from `on_exit` and from the end of `main`).
     closed: bool,
 }
 
@@ -287,11 +287,6 @@ fn sync_folder(dir: &Path) {
     let _ = dir;
 }
 
-#[cfg(unix)]
-extern "C" fn close_session_at_exit() {
-    session_closed();
-}
-
 /// The timestamp of the last complete entry in DIR/recordbox.log, read from its tail.
 fn last_entry_time(dir: &Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
@@ -313,22 +308,15 @@ fn last_entry_time(dir: &Path) -> Option<String> {
 }
 
 /// The window is about to open: mark the session, so that a crash from here on is reported
-/// by the next start. Unix also closes the session from `atexit`, which an orderly quit runs
-/// (macOS's Quit ends the process through `exit`); a crash, a kill or power loss does not.
+/// by the next start. `session_closed` clears it from eframe's `on_exit` (also reached by
+/// macOS's Quit, which then ends the process without returning to `main`) and at the end of
+/// `main`. Not from `atexit`: by then the main thread's thread-locals are gone, and the log's
+/// timestamp needs one.
 pub fn session_started() {
     let Some(log) = LOG.get() else { return };
     let dir = log.lock().dir.clone();
     if let Err(error) = mark_session_started(&dir) {
         eprintln!("Could not mark the session in the app log folder: {error}");
-    }
-    #[cfg(unix)]
-    {
-        static REGISTERED: std::sync::Once = std::sync::Once::new();
-        // SAFETY: atexit stores a plain function pointer; the handler only locks the log with
-        // a time limit and writes one line.
-        REGISTERED.call_once(|| unsafe {
-            libc::atexit(close_session_at_exit);
-        });
     }
 }
 

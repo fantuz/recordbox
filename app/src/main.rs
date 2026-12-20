@@ -789,6 +789,7 @@ impl eframe::App for Gui {
                 }
                 let _ = buf.save(&path);
                 self.frame_stats.finish_at_exit();
+                applog::session_closed();
                 std::process::exit(0);
             }
             // Taken once the launch-time rekordbox sync has finished, so the picture shows the
@@ -801,6 +802,7 @@ impl eframe::App for Gui {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
             if frames > 1500 + bench {
+                applog::session_closed();
                 std::process::exit(1);
             }
             app.screenshot = Some((path, frames + 1));
@@ -809,6 +811,8 @@ impl eframe::App for Gui {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // macOS's Quit ends the process after this, without returning to main (#94).
+        applog::session_closed();
         self.frame_stats.finish_at_exit();
         if self.shutdown.needs_exit_fallback() {
             midi::trace::finish();

@@ -202,6 +202,7 @@ impl Ledger {
     }
 
     /// Estimates of loads in progress, less what they have allocated.
+    #[cfg(test)]
     pub(crate) fn outstanding(&self) -> u64 {
         Self::still_needed(&self.promises.lock())
     }
