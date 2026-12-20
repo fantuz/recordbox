@@ -68,6 +68,7 @@ fn pipelines(dev: &MetalDevice) -> Option<Arc<[TensorGemm; 3]>> {
             Ok(ops) => Some(Arc::new(ops)),
             Err(e) => {
                 eprintln!("Metal tensor operations unavailable, using Candle matrix multiplication: {e}");
+                crate::applog::try_info(format!("stems: falling back to Candle matrix multiplication ({e})"));
                 None
             }
         }
@@ -144,7 +145,8 @@ fn compile_and_verify(dev: &MetalDevice) -> Result<[TensorGemm; 3]> {
         .map_err(msg)?;
     let compile = |variant: usize| -> Result<TensorGemm> {
         let function = library.get_function(KERNELS[variant], None).map_err(msg)?;
-        let pipeline = gpu.new_compute_pipeline_state_with_function(&function).map_err(msg)?;
+        let pipeline = gpu.new_compute_pipeline_state_with_function(&function)
+            .map_err(|e| crate::stems::backend::metal_pipeline_error(KERNELS[variant], e))?;
         if pipeline.as_ref().threadExecutionWidth() != 32 || pipeline.max_total_threads_per_threadgroup() < 128 {
             candle_core::bail!("incompatible Metal tensor threadgroup")
         }

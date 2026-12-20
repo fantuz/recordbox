@@ -1302,6 +1302,8 @@ fn main() -> eframe::Result<()> {
         println!("  --midi-virtual NAME [SECONDS]  Create a temporary virtual controller that sends a test note.");
         println!("  --link-follow IPv4:SOURCE:DECK  Listen for PRO DJ LINK tempo from player 1-6 or mixer.\n                               Arm the selected local deck in Preferences > DJ System > Others.");
         println!("  --package-check       Say which download suits this computer, and why, then exit.");
+        #[cfg(target_os = "macos")]
+        println!("  --stems-demo-check    Separate Demo Loop 1 offline using installed HTDemucs and a temporary cache.");
         return Ok(());
     }
     if args.iter().skip(1).any(|arg| arg == "--package-check") {
@@ -1396,6 +1398,22 @@ fn main() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "--stems-cpu") {
         stems::force_cpu();
+    }
+    #[cfg(target_os = "macos")]
+    if args.iter().any(|a| a == "--stems-demo-check") {
+        if args.iter().skip(1).any(|a| !matches!(a.as_str(), "--stems-demo-check" | "--stems-cpu")) {
+            eprintln!("Use --stems-demo-check alone or with --stems-cpu.");
+            std::process::exit(2);
+        }
+        let models = db::shared_data_dir_for_inspection().join("models");
+        match stems::demo_check::run(&models) {
+            Ok(report) => println!("{report}"),
+            Err(error) => {
+                eprintln!("STEMS demo check failed ({error})");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
     }
     if args.iter().any(|a| a == "--stems-status") {
         println!("{}", stems::status_report());

@@ -167,6 +167,22 @@ pub(super) fn metal_runtime_available() -> bool {
     objc2::available!(macos = 15.0)
 }
 
+/// Candle 0.11.1's Display omits the driver text from FailedToCreatePipeline.
+/// Keep it when supplied, and name the operation even if the text was lost upstream.
+#[cfg(target_os = "macos")]
+pub(super) fn metal_pipeline_error(name: &str, error: candle_metal_kernels::MetalKernelError) -> candle_core::Error {
+    use candle_metal_kernels::MetalKernelError;
+    let mut inner = &error;
+    while let MetalKernelError::WithBacktrace { inner: nested, .. } = inner {
+        inner = nested;
+    }
+    let detail = match inner {
+        MetalKernelError::FailedToCreatePipeline(text) if !text.trim().is_empty() => text.clone(),
+        _ => error.to_string(),
+    };
+    candle_core::Error::Msg(format!("Metal {name} pipeline failed ({detail})"))
+}
+
 #[cfg(target_os = "macos")]
 fn select() -> Backend {
     // Inventory and jobs can run in either order. Never open a Candle device

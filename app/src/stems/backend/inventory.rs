@@ -263,6 +263,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn metal_pipeline_errors_retain_the_operation_and_driver_detail() {
+        use candle_metal_kernels::MetalKernelError;
+        let error = MetalKernelError::FailedToCreatePipeline("MTLLibraryErrorDomain code 3".into());
+        let wrapped = MetalKernelError::WithBacktrace {
+            inner: Box::new(error),
+            backtrace: Box::new(std::backtrace::Backtrace::disabled()),
+        };
+        let report = super::super::metal_pipeline_error("conv1d", wrapped).to_string();
+        assert!(report.contains("conv1d") && report.contains("MTLLibraryErrorDomain code 3"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn unsupported_metal_reuses_cached_parts_and_selects_cpu_for_new_work() {
         use crate::stems::{self, SeparationDevice};
         const TEST: &str = "stems::backend::inventory::tests::unsupported_metal_reuses_cached_parts_and_selects_cpu_for_new_work";

@@ -35,11 +35,38 @@ device, the first explicit device check or new separation in a process verifies
 a small matrix product before loading model weights. A failed check selects CPU
 for the session. Record the device label and the failure reason in the app log.
 
-On a test profile, use an uncached demo track and **Prioritize speed**. Confirm
-the job completes, then relaunch normally and toggle VOCAL on the same track.
-Check that the saved parts load without another separation. Compare the first run
-with a fresh `--stems-cpu` control. On eligible hardware, also run
-`--compare-stems` on the same audio before reporting GPU accuracy or speed.
+#### Physical Intel and Apple silicon check
+
+In a Mac build containing this change, install the **Prioritize speed** model
+in STEMS preferences first. Quit the app and allow several minutes per run,
+especially on Intel. Run the automatic selection and forced CPU control in
+separate processes.
+
+```sh
+/Applications/Recordbox.app/Contents/MacOS/recordbox --stems-demo-check
+/Applications/Recordbox.app/Contents/MacOS/recordbox --stems-cpu --stems-demo-check
+```
+
+Both check the existing HTDemucs file against its full pinned SHA-256,
+generate and decode **Demo Loop 1 – Night Drive**, separate all four stereo
+parts and reopen a temporary PCM16 cache. They make no downloads and leave
+the real library and cached tracks alone. The JSON includes the model hash,
+backend, elapsed setup and inference times, and reconstruction error. Expect
+2,092,616 frames at 44.1 kHz, 33,481,872 temporary cache bytes and
+`pcm16_round_trip: true`. Invalid output, relative RMS reconstruction error
+of 10% or more, and a failed cache round trip cause a nonzero exit.
+
+On the reported Iris Plus 645, expect CPU twice with `forced_cpu` false
+then true. On a supported Mac, expect Apple Metal first and CPU second.
+Share both reports with the OS, GPU and device-check result. Comparing
+the recombined mix with the source cannot establish per-stem GPU accuracy.
+Run `--compare-stems` on the same audio for that comparison.
+
+For the UI follow-up, separate a fresh demo track in a disposable profile,
+relaunch normally and toggle VOCAL on the same track. Check that the saved
+parts load without another separation. A Metal pipeline failure now names
+the operation and retains the driver detail supplied by Candle. Some nested
+errors only expose a generic message.
 
 ### Linux: Vulkan
 
@@ -137,3 +164,10 @@ Playback:       clean / clicks / dropouts / UI stalls (what and when)
 - **AMD RDNA 3 / 3.5** (Radeon 7000 series, Ryzen AI 300 laptops): Windows ML (MIGraphX), the Radeon DirectML ZIP, and Vulkan.
 - **Intel Arc and Core Ultra graphics:** Windows ML (OpenVINO or DirectML) and Vulkan.
 - **NVIDIA RTX:** Windows ML (TensorRT for RTX or DirectML), and the [CUDA 12 build](CUDA12.md) for comparison.
+
+For PRs changing `app/src/stems`, the macOS package jobs use this command
+on both extracted apps with a temporary profile and a SHA-256 checked copy
+of the public validation checkpoint. The model stays outside the package.
+Inspect `stems-demo.json` in the smoke evidence for the actual backend.
+Intel must return CPU without an override. A virtual GPU exercising fallback
+cannot establish hardware Metal performance or the result on Iris Plus 645.
