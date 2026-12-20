@@ -788,7 +788,7 @@ class DbHelperReleaseTests(ReleaseTests):
 
 class DbHelperReleaseVersionTests(unittest.TestCase):
     def test_windows_arm_download_table_preserves_historical_inventory(self):
-        for version, count in [("0.11.5", 0), ("0.11.6", 1), ("0.12.0", 1)]:
+        for version, count in [("0.11.5", 0), ("0.11.6", 0), ("0.11.7", 1), ("0.12.0", 1)]:
             tag = "v" + version
             body = release.render_release_downloads("# Recordbox\n", "fantuz/recordbox", tag)
             name = f"rekordbox-db-helper-{version}-windows-arm64.zip"
@@ -796,10 +796,10 @@ class DbHelperReleaseVersionTests(unittest.TestCase):
             self.assertEqual(body, release.render_release_downloads(body, "fantuz/recordbox", tag))
 
     def test_windows_arm_helper_pairs_only_with_new_standard_archives(self):
-        for version in ("0.11.4", "0.11.5", "0.11.5+rebuild"):
+        for version in ("0.11.4", "0.11.5", "0.11.5+rebuild", "0.11.6", "0.11.6+rebuild"):
             targets = {(p, a) for p, a, _ in db_helper_kit.release_assets(version)}
             self.assertEqual(targets, set(release.TARGETS))
-        for version in ("0.11.6-rc.1", "0.11.6", "0.12.0"):
+        for version in ("0.11.7-rc.1", "0.11.7", "0.12.0"):
             standard = {(p, a) for p, a, variant, _ in package.release_archives(version) if not variant}
             assets = list(db_helper_kit.release_assets(version))
             self.assertEqual({(p, a) for p, a, _ in assets}, standard)

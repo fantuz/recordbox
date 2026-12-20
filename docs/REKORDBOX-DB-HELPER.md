@@ -22,7 +22,7 @@ The optional CUDA 12 builds use the standalone Windows or Linux x64 helper ZIP. 
 
 On hosted macOS runners the helper workflow installs the packaged LaunchAgent under a disposable home. It verifies the first run and a manual start both reject an explicitly missing library, checks status and removes the agent. A host without a GUI login reports a skipped qualification. This checks scheduling and error handling only. A real library and Cloud Library Sync timing still need a separate trial.
 
-The Windows Arm64 package job also builds a native helper with Arm64 OpenSSL. It checks the extracted standalone kit and the copy in the app archive with only system directories on PATH. For 0.11.5 development builds the standalone ZIP is a separate CI preview. Release asset verification requires the Arm64 ZIP for versions after 0.11.5. Previously published downloads are unchanged.
+The Windows Arm64 package job also builds a native helper with Arm64 OpenSSL. It checks the extracted standalone kit and the copy in the app archive with only system directories on PATH. Development builds numbered 0.11.6 offer the standalone ZIP as a separate CI preview. Release asset verification requires the Windows Arm64 ZIP starting with 0.11.7. Previously published downloads are unchanged.
 
 ## What one library contained
 

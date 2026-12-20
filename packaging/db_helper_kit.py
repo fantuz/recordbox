@@ -21,7 +21,8 @@ WINDOWS_ARM = ("windows", "arm64")
 TARGETS = (("macos", "arm64"), ("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86_64"), WINDOWS_ARM)
 # Releases before this version were published without helper ZIPs; keep them reproducible.
 FIRST_RELEASE = (0, 11, 4)
-FIRST_WINDOWS_ARM_RELEASE = (0, 11, 6)
+# v0.11.6 shipped four helper ZIPs. Its Windows Arm64 app had no standalone helper.
+FIRST_WINDOWS_ARM_RELEASE = (0, 11, 7)
 
 
 def released(version: str, target: tuple[str, str] | None = None) -> bool:
