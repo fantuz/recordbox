@@ -7,9 +7,17 @@
 //!   operating system's idle timer, so a DJ working only from the controller could otherwise
 //!   see the screen lock or the computer sleep mid-set.
 //!
-//! Both are best effort: a refused request leaves the default behaviour.
+//! - **Desktop screen locks and App Nap.** On Linux the request also asks the desktop's
+//!   `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen; on
+//!   macOS it also begins a latency-critical `NSProcessInfo` activity so App Nap cannot slow
+//!   controller handling while the window is hidden.
+//!
+//! All of it is best effort: a refused request leaves the default behaviour.
 
 use parking_lot::Mutex;
+
+#[cfg(target_os = "linux")]
+pub(crate) mod audio_rt;
 
 /// Raises the calling thread above normal priority, below the audio thread's. Call it at
 /// the start of a controller input or output worker.
@@ -29,9 +37,9 @@ pub(crate) fn raise_control_priority() {
     #[cfg(target_os = "linux")]
     {
         // A negative niceness needs CAP_SYS_NICE or an RLIMIT_NICE allowance (common for
-        // audio users); without either the call fails and the thread keeps its priority.
-        // SAFETY: `nice` changes only the calling thread's scheduling niceness on Linux.
-        unsafe { libc::nice(-5) };
+        // audio users); without either, RealtimeKit is asked from a helper thread, and if it
+        // also refuses the thread keeps its priority (#131).
+        audio_rt::raise_control_thread();
     }
 }
 
@@ -83,12 +91,16 @@ struct Hold {
     on: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     helper: Probe,
+    #[cfg(target_os = "macos")]
+    activity: Option<app_nap::Activity>,
 }
 
 static HOLD: Mutex<Hold> = Mutex::new(Hold {
     on: false,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     helper: None,
+    #[cfg(target_os = "macos")]
+    activity: None,
 });
 
 /// Called on the interface thread, not the audio callback. One request per transition,
@@ -108,11 +120,161 @@ pub(crate) fn keep_awake(on: bool) {
             None
         } else {
             hold.on = on;
+            #[cfg(target_os = "macos")]
+            app_nap::transition(&mut hold.activity, on);
+            #[cfg(target_os = "linux")]
+            screensaver::request(on);
             apply(&mut hold, on)
         }
     };
     if let Some(status) = status {
         crate::applog::try_info(status.message().into());
+    }
+}
+
+/// Desktop screen-saver inhibition requests are applied in order on one worker, latest wins,
+/// so the interface never waits on the session bus.
+#[cfg(any(target_os = "linux", test))]
+trait Inhibitor {
+    type Held;
+    fn inhibit(&mut self) -> Result<Self::Held, String>;
+    fn release(&mut self, held: Self::Held) -> Result<(), String>;
+}
+
+/// Applies each requested state that differs from the held one; reports every transition.
+#[cfg(any(target_os = "linux", test))]
+fn serve_inhibit<I: Inhibitor>(inhibitor: &mut I, requests: &crossbeam_channel::Receiver<bool>, mut report: impl FnMut(String)) {
+    let mut held: Option<I::Held> = None;
+    while let Ok(mut on) = requests.recv() {
+        // Coalesce a burst of mode changes into the last one.
+        while let Ok(next) = requests.try_recv() {
+            on = next;
+        }
+        match (on, held.take()) {
+            (true, Some(kept)) => held = Some(kept),
+            (true, None) => match inhibitor.inhibit() {
+                Ok(kept) => {
+                    held = Some(kept);
+                    report("Performance mode: desktop screen saver inhibited".into());
+                }
+                Err(why) => report(format!("Performance mode: desktop screen-saver inhibit unavailable ({why})")),
+            },
+            (false, Some(kept)) => match inhibitor.release(kept) {
+                Ok(()) => report("Performance mode ended: desktop screen-saver inhibit released".into()),
+                Err(why) => report(format!("Performance mode ended: desktop screen-saver release unconfirmed ({why})")),
+            },
+            (false, None) => {}
+        }
+    }
+    if let Some(kept) = held {
+        let _ = inhibitor.release(kept);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod screensaver {
+    //! `org.freedesktop.ScreenSaver.Inhibit` on the session bus. GNOME and KDE keep the
+    //! inhibition while the asking connection lives, so the worker holds it.
+    use std::sync::OnceLock;
+
+    const NAME: &str = "org.freedesktop.ScreenSaver";
+    const PATH: &str = "/org/freedesktop/ScreenSaver";
+
+    struct SessionBus;
+
+    impl super::Inhibitor for SessionBus {
+        type Held = (zbus::blocking::Connection, u32);
+
+        fn inhibit(&mut self) -> Result<Self::Held, String> {
+            let connection = zbus::blocking::Connection::session().map_err(|e| format!("no session D-Bus: {e}"))?;
+            let reply = connection
+                .call_method(Some(NAME), PATH, Some(NAME), "Inhibit", &("Recordbox", "Performance mode"))
+                .map_err(|e| e.to_string())?;
+            let cookie: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
+            Ok((connection, cookie))
+        }
+
+        fn release(&mut self, (connection, cookie): Self::Held) -> Result<(), String> {
+            connection.call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &(cookie,)).map(drop).map_err(|e| e.to_string())
+        }
+    }
+
+    pub(super) fn request(on: bool) {
+        static WORKER: OnceLock<Option<crossbeam_channel::Sender<bool>>> = OnceLock::new();
+        let worker = WORKER.get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            std::thread::Builder::new()
+                .name("screensaver-inhibit".into())
+                .spawn(move || super::serve_inhibit(&mut SessionBus, &rx, crate::applog::try_info))
+                .ok()
+                .map(|_| tx)
+        });
+        if let Some(tx) = worker {
+            let _ = tx.send(on);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod app_nap {
+    //! A latency-critical, user-initiated `NSProcessInfo` activity for Performance mode, so App
+    //! Nap and timer coalescing cannot delay controller handling while the window is hidden.
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    // NSProcessInfo.h: NSActivityUserInitiated | NSActivityLatencyCritical |
+    // NSActivityIdleDisplaySleepDisabled.
+    const USER_INITIATED: u64 = 0x00FF_FFFF | (1 << 20);
+    const LATENCY_CRITICAL: u64 = 0xFF_0000_0000;
+    const IDLE_DISPLAY_SLEEP_DISABLED: u64 = 1 << 40;
+
+    pub(super) struct Activity(Retained<AnyObject>);
+
+    // SAFETY: NSProcessInfo's activity API is thread-safe; the token is only handed back to
+    // endActivity: under the HOLD lock.
+    unsafe impl Send for Activity {}
+
+    fn process_info() -> Option<Retained<AnyObject>> {
+        // SAFETY: +[NSProcessInfo processInfo] returns the shared instance.
+        unsafe { msg_send![class!(NSProcessInfo), processInfo] }
+    }
+
+    fn begin() -> Option<Activity> {
+        let info = process_info()?;
+        // SAFETY: a NUL-terminated UTF-8 literal; the activity methods take an NSString reason
+        // and NSActivityOptions (uint64_t).
+        unsafe {
+            let reason: Option<Retained<AnyObject>> = msg_send![class!(NSString), stringWithUTF8String: c"Recordbox Performance mode".as_ptr()];
+            let reason = reason?;
+            let token: Option<Retained<AnyObject>> = msg_send![&*info, beginActivityWithOptions: USER_INITIATED | LATENCY_CRITICAL | IDLE_DISPLAY_SLEEP_DISABLED, reason: &*reason];
+            token.map(Activity)
+        }
+    }
+
+    fn end(activity: Activity) {
+        if let Some(info) = process_info() {
+            // SAFETY: ends the activity this process began.
+            unsafe {
+                let _: () = msg_send![&*info, endActivity: &*activity.0];
+            }
+        }
+    }
+
+    pub(super) fn transition(held: &mut Option<Activity>, on: bool) {
+        match (on, held.take()) {
+            (true, None) => {
+                *held = begin();
+                crate::applog::try_info(if held.is_some() {
+                    "Performance mode: App Nap disabled (latency-critical activity)".into()
+                } else {
+                    "Performance mode: App Nap activity unavailable".into()
+                });
+            }
+            (true, Some(activity)) => *held = Some(activity),
+            (false, Some(activity)) => end(activity),
+            (false, None) => {}
+        }
     }
 }
 
@@ -204,6 +366,70 @@ mod tests {
     fn raising_a_worker_priority_never_fails_the_thread() {
         // Best effort: without permission the call is refused and the thread carries on.
         std::thread::spawn(super::raise_control_priority).join().unwrap();
+    }
+
+    #[test]
+    fn screen_saver_requests_apply_in_order_coalesce_and_release_on_exit() {
+        use super::{serve_inhibit, Inhibitor};
+        #[derive(Default)]
+        struct Fake {
+            calls: Vec<&'static str>,
+            refuse: bool,
+            next: u32,
+        }
+        impl Inhibitor for Fake {
+            type Held = u32;
+            fn inhibit(&mut self) -> Result<u32, String> {
+                self.calls.push("inhibit");
+                if self.refuse {
+                    return Err("no screen saver service".into());
+                }
+                self.next += 1;
+                Ok(self.next)
+            }
+            fn release(&mut self, cookie: u32) -> Result<(), String> {
+                assert_eq!(cookie, self.next);
+                self.calls.push("release");
+                Ok(())
+            }
+        }
+        // A burst on → off → on is one inhibit, and leaving while held releases it.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        for on in [true, false, true] {
+            tx.send(on).unwrap();
+        }
+        drop(tx);
+        let mut fake = Fake::default();
+        let mut reports = Vec::new();
+        serve_inhibit(&mut fake, &rx, |m| reports.push(m));
+        assert_eq!(fake.calls, ["inhibit", "release"], "coalesced to one hold, released at exit");
+        assert_eq!(reports, ["Performance mode: desktop screen saver inhibited"]);
+
+        // On, then off as a separate request: one inhibit and one reported release.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (report_tx, reports) = crossbeam_channel::unbounded();
+        let worker = std::thread::spawn(move || {
+            let mut fake = Fake::default();
+            serve_inhibit(&mut fake, &rx, |m| report_tx.send(m).unwrap());
+            fake.calls
+        });
+        let wait = || reports.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        tx.send(true).unwrap();
+        assert_eq!(wait(), "Performance mode: desktop screen saver inhibited");
+        tx.send(true).unwrap();
+        tx.send(false).unwrap();
+        assert_eq!(wait(), "Performance mode ended: desktop screen-saver inhibit released");
+        drop(tx);
+        assert_eq!(worker.join().unwrap(), ["inhibit", "release"]);
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut refusing = Fake { refuse: true, ..Default::default() };
+        let mut reports = Vec::new();
+        tx.send(true).unwrap();
+        drop(tx);
+        serve_inhibit(&mut refusing, &rx, |m| reports.push(m));
+        assert_eq!(refusing.calls, ["inhibit"]);
+        assert_eq!(reports, ["Performance mode: desktop screen-saver inhibit unavailable (no screen saver service)"]);
     }
 
     #[test]
