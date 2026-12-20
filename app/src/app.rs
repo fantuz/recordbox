@@ -5865,7 +5865,7 @@ impl App {
         self.list_dirty = true;
     }
 
-    fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
+    pub(crate) fn save_playlist_edit(&mut self, playlist: i64, tracks: &[i64]) -> bool {
         if let Err(error) = crate::db::try_ui_write(&self.db.conn, || self.db.set_playlist_tracks(playlist, tracks)) {
             self.toast_err(format!("Could not save the playlist changes: {error:#}"));
             return false;

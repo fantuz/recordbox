@@ -1060,20 +1060,8 @@ pub fn handle(app: &mut App, id: &str) {
         "renumber" => {
             // The order shown (after sorting by a column) becomes the playlist's own order.
             if let Some(pl) = app.is_manual_playlist() {
-                if app.list_dirty {
-                    app.rebuild_list();
-                }
-                let order = app.list.clone();
-                let all = app.db.playlist_tracks(pl).unwrap_or_default();
-                if order.len() == all.len() {
-                    crate::db::logged(app.db.set_playlist_tracks(pl, &order), "set_playlist_tracks");
-                    app.prefs.sort_col = Col::Num;
-                    app.prefs.sort_asc = true;
-                    app.save_prefs();
-                    app.list_dirty = true;
+                if app.renumber_track_order(pl) {
                     app.toast("Track order renumbered.");
-                } else {
-                    app.toast_err("Clear the search and filter first: Renumber Track Order needs the whole playlist.");
                 }
             }
         }

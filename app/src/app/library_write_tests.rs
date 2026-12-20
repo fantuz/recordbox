@@ -1,6 +1,115 @@
 use super::{hot_cue_persistence_tests::isolated, App, NodeKind, Track};
 
 #[test]
+fn playlist_reorder_and_paste_do_not_publish_a_failed_edit() -> anyhow::Result<()> {
+    isolated(
+        concat!(module_path!(), "::playlist_reorder_and_paste_do_not_publish_a_failed_edit"),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            let a = app.db.insert_track(&Track {
+                path: dir.join("one.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            let b = app.db.insert_track(&Track {
+                path: dir.join("two.wav").to_string_lossy().into_owned(),
+                ..Default::default()
+            })?;
+            let pl = app.db.create_playlist_with_tracks(0, "Set", &[a, b])?;
+            assert!(app.reload_all());
+            app.view = super::View::Playlist(pl);
+            app.prefs.sort_col = super::Col::Title;
+            app.list = vec![b, a];
+            app.list_dirty = false;
+            app.ext.clipboard = vec![a, b];
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_edit BEFORE INSERT ON playlist_tracks
+                 WHEN NEW.seq=1 BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+            )?;
+            assert!(!app.renumber_track_order(pl));
+            assert_eq!(app.prefs.sort_col, super::Col::Title);
+            app.paste_tracks();
+            assert_eq!(app.node_counts[&pl], 2);
+            assert_eq!(app.db.playlist_tracks(pl)?, [a, b]);
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("write refused")));
+            app.db.conn.execute_batch("DROP TRIGGER reject_edit")?;
+            assert!(app.renumber_track_order(pl));
+            assert_eq!(app.prefs.sort_col, super::Col::Num);
+            app.paste_tracks();
+            assert_eq!(app.db.playlist_tracks(pl)?, [b, a, a, b]);
+            assert_eq!(app.node_counts[&pl], 4);
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn browser_import_rolls_back_the_whole_tree_and_new_xml_tracks() -> anyhow::Result<()> {
+    use crate::importer::{XmlLibrary, XmlTrack};
+    use crate::itunes::{SourceLib, SrcNode};
+    use crate::library_ext::SRC_RBXML;
+
+    isolated(
+        concat!(module_path!(), "::browser_import_rolls_back_the_whole_tree_and_new_xml_tracks"),
+        |dir| {
+            let mut app = App::open_library(
+                &Default::default(),
+                None,
+                crate::DeckOptions { disable_play: true, disable_load: true },
+            );
+            app.prefs.auto_analysis = false;
+            let path = dir.join("track.wav").to_string_lossy().into_owned();
+            let track = XmlTrack {
+                xml_id: "1".into(),
+                track: Track { path: path.clone(), ..Default::default() },
+                grid: None,
+                cues: vec![],
+                extra: Default::default(),
+            };
+            let set = SrcNode { name: "Set".into(), tracks: vec![0], ..Default::default() };
+            let source = SourceLib {
+                nodes: vec![SrcNode {
+                    name: "From XML".into(),
+                    folder: true,
+                    children: vec![set, SrcNode {
+                        name: "Set".into(),
+                        tracks: vec![0, 0],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                xml: Some(XmlLibrary { tracks: vec![track], playlists: vec![], warnings: vec![] }),
+                ..Default::default()
+            };
+            app.ext.sources[usize::from(SRC_RBXML)].lib = Some(std::sync::Arc::new(source));
+            let before = app.db.playlists()?.len();
+            app.db.conn.execute_batch(
+                "CREATE TEMP TRIGGER reject_second BEFORE INSERT ON playlist_tracks
+                 WHEN NEW.seq=1 BEGIN SELECT RAISE(ABORT, 'playlist refused'); END;",
+            )?;
+            assert!(app.source_import_node(SRC_RBXML, "0").is_none());
+            assert_eq!(app.db.track_by_path_checked(&path)?, None);
+            assert_eq!(app.db.playlists()?.len(), before);
+            assert!(app.db.conn.is_autocommit());
+            assert!(app.toasts.last().is_some_and(|t| t.error && t.text.contains("playlist refused")));
+            app.db.conn.execute_batch("DROP TRIGGER reject_second")?;
+            let folder = app.source_import_node(SRC_RBXML, "0").expect("retry import");
+            let song = app.db.track_by_path_checked(&path)?.unwrap();
+            let sets: Vec<_> = app.nodes.iter().filter(|node| node.parent == folder).collect();
+            assert_eq!(sets.len(), 2);
+            assert_eq!(sets[0].name, "Set");
+            assert_eq!(sets[1].name, "Set (2)");
+            assert_eq!(app.db.playlist_tracks(sets[0].id)?, [song]);
+            assert_eq!(app.db.playlist_tracks(sets[1].id)?, [song, song]);
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn removed_tracks_reuse_the_snapshot_until_a_library_change() -> anyhow::Result<()> {
     isolated(
         concat!(
