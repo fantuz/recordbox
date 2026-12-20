@@ -15,6 +15,8 @@ use std::{
 };
 
 mod maintenance;
+mod skewed;
+mod trials;
 
 const TRACKS: usize = 10_000;
 
@@ -47,9 +49,8 @@ fn publish(name: &str, report: Value) -> Result<()> {
     Ok(())
 }
 
-// Keep the creator alive, idle, with one committed playlist rename only in WAL.
-// Every copy must see that rename. The source is never opened by a measured reader.
-fn fixture(source: &Path, target_mb: i64) -> Result<Connection> {
+// Both generators finish populating this transaction before sealing the reference.
+fn generated_collection(source: &Path, tracks: usize) -> Result<Connection> {
     fs::create_dir_all(source.join("share"))?;
     let audio = source.join("song.wav");
     fs::write(&audio, b"fixture")?;
@@ -73,8 +74,15 @@ fn fixture(source: &Path, target_mb: i64) -> Result<Connection> {
         "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?1)
          INSERT INTO djmdContent(ID,FolderPath,Title,rb_local_deleted)
          SELECT n,?2,printf('Track %d',n),0 FROM ids",
-        rusqlite::params![TRACKS as i64, audio.to_string_lossy().as_ref()],
+        rusqlite::params![tracks as i64, audio.to_string_lossy().as_ref()],
     )?;
+    Ok(db)
+}
+
+// Keep the creator alive, idle, with one committed playlist rename only in WAL.
+// Every copy must see that rename. The source is never opened by a measured reader.
+fn fixture(source: &Path, target_mb: i64) -> Result<Connection> {
+    let db = generated_collection(source, TRACKS)?;
     db.execute_batch(
         "INSERT INTO djmdCue(ContentID,InMsec,OutMsec,Kind,rb_local_deleted)
              SELECT ID,1000,-1,1,0 FROM djmdContent;
@@ -114,9 +122,13 @@ fn fixture(source: &Path, target_mb: i64) -> Result<Connection> {
 }
 
 fn fingerprints(source: &Path) -> Result<Vec<[u8; 32]>> {
+    file_digests(source, &["master.db", "master.db-wal", "master.db-shm"])
+}
+
+fn file_digests(source: &Path, files: &[&str]) -> Result<Vec<[u8; 32]>> {
     let mut hashes = Vec::new();
     let mut buf = vec![0; 64 * 1024];
-    for file in ["master.db", "master.db-wal", "master.db-shm"] {
+    for file in files {
         let mut reader = fs::File::open(source.join(file))?;
         let mut digest = Sha256::new();
         loop {
@@ -142,7 +154,9 @@ fn metadata(source: &Path, c: &Connection) -> Result<Value> {
         "free_pages":number(c,"PRAGMA freelist_count")?,
         "db_bytes":source.join("master.db").metadata()?.len(),
         "wal_bytes":source.join("master.db-wal").metadata()?.len(),
-        "tracks":TRACKS, "cues":2*TRACKS, "members":TRACKS,
+        "tracks":number(c,"SELECT count(*) FROM djmdContent")?,
+        "cues":number(c,"SELECT count(*) FROM djmdCue")?,
+        "members":number(c,"SELECT count(*) FROM djmdSongPlaylist")?,
     }))
 }
 
@@ -404,7 +418,8 @@ fn measure_size(mb: i64) -> Result<Value> {
             ensure!(number(&c, "PRAGMA cache_size")? == default);
             validation.push(phases);
         }
-        report["maintenance"] = maintenance::compare(&source, &copies)?;
+        report["maintenance"] =
+            maintenance::compare(&source, &copies, maintenance::Workload::Uniform)?;
     }
     report["validation"] = json!(validation);
     report["imports"] = imports(&dir.path().join("master.db"), &source, default)?;
@@ -419,6 +434,13 @@ fn measure_size(mb: i64) -> Result<Value> {
             .and_then(|s| s.parse::<u64>().ok()));
     }
     Ok(report)
+}
+
+#[test]
+#[ignore = "full encrypted A-B-A and B-A-B on the second generated collection"]
+fn cross_platform_snapshot_trials() -> Result<()> {
+    let report = trials::run()?;
+    publish("snapshot-trials", report)
 }
 
 #[test]
