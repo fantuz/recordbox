@@ -98,6 +98,28 @@ class Archives(unittest.TestCase):
             self.assertEqual(archive.extractfile(f"{Path(result['bundle']).name}/extras/rekordbox-db-helper/rekordbox-db-helper").read(),
                              b"helper executable fixture")
 
+    def test_windows_arm_helper_requires_arm_dependencies_in_its_own_folder(self):
+        helper = self.add_db_helper_sources().rename(self.root / "helper-build/rekordbox-db-helper.exe")
+        runtime = self.root / "arm runtime"
+        runtime.mkdir()
+        dll = runtime / "libcrypto-3-arm64.dll"
+        dll.write_bytes(b"arm dependency")
+
+        def inspect(path, platform, dll_arch="arm64"):
+            if path.name == helper.name:
+                return package.BinaryInfo("arm64", {dll.name: None, "kernel32.dll": None})
+            return package.BinaryInfo(dll_arch if path.name == dll.name else "arm64")
+
+        args = dict(platform="windows", architecture="arm64", db_helper=helper, runtime_dirs=[runtime])
+        result = self.build(inspector=inspect, **args)
+        paths = {entry["path"] for entry in result["manifest"]["files"]}
+        self.assertIn(f"extras/rekordbox-db-helper/{dll.name}", paths)
+        self.assertIn(f"extras/rekordbox-db-helper/{helper.name}", paths)
+        self.assertNotIn(dll.name, paths)
+        self.output = self.root / "mixed architecture"
+        with self.assertRaisesRegex(package.PackageError, "Architecture mismatch"):
+            self.build(inspector=lambda path, platform: inspect(path, platform, "x86_64"), **args)
+
     def test_windows_db_helper_kit_carries_its_own_libraries_and_script(self):
         helper = self.add_db_helper_sources().rename(self.root / "helper-build/rekordbox-db-helper.exe")
         runtime = self.root / "runtime"; runtime.mkdir()
