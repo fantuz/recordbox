@@ -5,6 +5,9 @@
 
 use super::uba::Uba;
 
+#[path = "rb_hp_phase_rescue.rs"]
+mod rescue;
+
 type Beat = (i32, i32, i32);
 const SUPPORT: usize = 12; // three full bars on each side
 
@@ -204,6 +207,7 @@ pub(super) fn recover(
     sr: u32,
     beats: &mut Vec<Beat>,
     frames: usize,
+    auto: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> bool {
     if !matches!(sr, 44100 | 48000)
@@ -237,7 +241,21 @@ pub(super) fn recover(
     };
     let Some(change) = find_repair(&hits, beats, sr as i32, step.round() as i32, frames as i32)
     else {
-        return false;
+        // The original correction needs an already aligned prefix. Do not
+        // broaden its tolerance for an entire track to rescue a drifting one.
+        if !auto {
+            return false;
+        }
+        let Some(positions) = rescue::positions(&hits, beats, sr, step, frames) else {
+            return false;
+        };
+        if cancelled() {
+            return false;
+        }
+        for (beat, frame) in beats.iter_mut().zip(positions) {
+            beat.0 = frame;
+        }
+        return true;
     };
     // The attack detector needs 40 ms of context. If there is any signal
     // above -60 dBFS at the cut we cannot rule out a partial final attack.
@@ -308,6 +326,7 @@ mod tests {
                     sr as u32,
                     &mut beats,
                     env.total as usize,
+                    true,
                     &|| false
                 ));
                 assert_eq!(beats.len(), if shift == period / 2 { 47 } else { 48 });
@@ -387,6 +406,7 @@ mod tests {
             sr as u32,
             &mut beats,
             env.total as usize,
+            true,
             &|| {
                 calls.set(calls.get() + 1);
                 calls.get() > 1
@@ -401,6 +421,7 @@ mod tests {
             sr as u32,
             &mut beats,
             env.total as usize,
+            true,
             &|| false
         ));
         assert_eq!(beats, varied);
@@ -411,6 +432,7 @@ mod tests {
             sr as u32,
             &mut beats,
             env.total as usize,
+            true,
             &|| false
         ));
         assert_eq!(beats, original);

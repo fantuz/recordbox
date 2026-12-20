@@ -367,7 +367,7 @@ fn analyze_model(dec: &crate::audio::Decoded, mode: u8, shared: Option<super::rb
     // Only new Auto and Dynamic estimates are eligible. A phase change
     // moves markers without changing the tempo or the selected BPM range.
     let repaired = matches!(mode, MODE_AUTO | MODE_DYNAMIC)
-        && phase::recover(&env, sr, &mut beats, analysed, cancelled);
+        && phase::recover(&env, sr, &mut beats, analysed, mode == MODE_AUTO, cancelled);
     if cancelled() { return Err(NO_GRID); }
     if repaired && !valid_model_beats(&beats, out.bpm100, analysed) { return Err(failed); }
     let bpm = f64::from(out.bpm100) / 100.0;

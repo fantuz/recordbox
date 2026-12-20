@@ -1,0 +1,159 @@
+//! Secondary clock fit for an offbeat start or small cumulative model error.
+//! Keep the first pass authoritative. Only one-to-one, bar-accented pulse
+//! trains qualify here. Never invent or remove a marker or choose a new bar.
+use super::{Attack, Beat, SUPPORT};
+
+struct Clock {
+    start: usize,
+    origin: f64,
+    step: f64,
+}
+
+impl Clock {
+    fn at(&self, i: usize) -> f64 {
+        self.origin + (i as f64 - self.start as f64) * self.step
+    }
+
+    // Fit each section independently so a tempo change cannot be hidden by
+    // forcing both sides to share a period. Center the fit on the section.
+    fn fit(hits: &[Attack], start: usize, tolerance: f64) -> Option<Self> {
+        if hits.len() < SUPPORT {
+            return None;
+        }
+        let n = hits.len() as f64;
+        let mid = (n - 1.0) * 0.5;
+        let mean = hits.iter().map(|h| f64::from(h.frame)).sum::<f64>() / n;
+        let covariance = hits
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (i as f64 - mid) * (f64::from(h.frame) - mean))
+            .sum::<f64>();
+        let step = covariance * 12.0 / (n * (n * n - 1.0));
+        let clock = Self {
+            start,
+            origin: mean - mid * step,
+            step,
+        };
+        if hits
+            .iter()
+            .enumerate()
+            .any(|(i, h)| (clock.at(start + i) - f64::from(h.frame)).abs() > tolerance)
+        {
+            return None;
+        }
+        Some(clock)
+    }
+}
+
+fn sections(hits: &[Attack], step: f64, tolerance: f64) -> Option<Vec<usize>> {
+    let mut cuts = vec![0];
+    for (i, pair) in hits.windows(2).enumerate() {
+        let error = (f64::from(pair[1].frame - pair[0].frame) - step).abs();
+        if error <= 2.0 * tolerance + 0.0015 * step {
+            continue;
+        }
+        if error < step / 8.0 - tolerance || error > step / 2.0 + 2.0 * tolerance || cuts.len() >= 3
+        {
+            return None;
+        }
+        cuts.push(i + 1);
+    }
+    if cuts.len() == 1 {
+        return None;
+    }
+    cuts.push(hits.len());
+    Some(cuts)
+}
+
+pub(super) fn positions(
+    hits: &[Attack],
+    beats: &[Beat],
+    sr: u32,
+    step: f64,
+    frames: usize,
+) -> Option<Vec<i32>> {
+    // An extra subdivision, missing kick or incomplete opening/closing bar
+    // can change the indexing. Never guess which end should lose a beat.
+    if hits.len() != beats.len()
+        || hits.len() < 2 * SUPPORT
+        || f64::from(hits[0].frame) >= step
+        || frames as f64 - f64::from(hits.last()?.frame) >= step
+    {
+        return None;
+    }
+    let tolerance = f64::from(sr) * 0.006;
+    let cuts = sections(hits, step, tolerance)?;
+    // On a half-beat edit a continuing subdivision and the new pulse can
+    // otherwise tie. Require the same clear downbeat on every complete bar
+    // on BOTH sides and consistent spectrum at each position in the bar.
+    for (i, h) in hits.iter().enumerate().skip(4) {
+        if !h.resembles(hits[i % 4]) {
+            return None;
+        }
+    }
+    let mut clocks = Vec::new();
+    for section in cuts.windows(2) {
+        let (a, b) = (section[0], section[1]);
+        let mut levels = [0.0_f64; 4];
+        let mut count = [0_u32; 4];
+        let clock = Clock::fit(&hits[a..b], a, tolerance)?;
+        if (clock.step - step).abs() > 0.0015 * step {
+            return None;
+        }
+        for i in a..b {
+            let k = (beats[i].1 - 1) as usize;
+            levels[k] += f64::from(hits[i].level);
+            count[k] += 1;
+        }
+        for (v, n) in levels.iter_mut().zip(count) {
+            *v /= f64::from(n);
+        }
+        if levels[1..].iter().any(|v| v * 1.15 >= levels[0]) {
+            return None;
+        }
+        clocks.push(clock);
+    }
+    let first = &clocks[0];
+    let initial = (first.origin - f64::from(beats[0].0)).abs();
+    let offbeat = (initial - step * 0.5).abs() <= step * 0.08;
+    let drifts = (first.step - step).abs() * hits.len() as f64 > tolerance * 2.0;
+    if !offbeat && (!drifts || initial > tolerance * 2.0) {
+        return None;
+    }
+    for pair in clocks.windows(2) {
+        let (prev, next) = (&pair[0], &pair[1]);
+        let shift = (next.origin - prev.at(next.start)).abs();
+        // Reject a continuing pulse and a sustained change of slope.
+        if (next.step - first.step).abs() > step * 0.0007
+            || shift < step / 8.0
+            || shift > step / 2.0 + tolerance
+        {
+            return None;
+        }
+    }
+    if clocks.len() == 3 && (clocks[2].origin - first.at(clocks[2].start)).abs() > 2.0 * tolerance {
+        return None;
+    }
+    let mut positions: Vec<_> = beats.iter().map(|b| b.0).collect();
+    for (clock, &end) in clocks.iter().zip(&cuts[1..]) {
+        // Preserve every already aligned section sample-for-sample. Fit a
+        // straight clock elsewhere instead of copying the drummer's jitter.
+        if (clock.start..end).all(|i| (clock.at(i) - f64::from(beats[i].0)).abs() <= tolerance) {
+            continue;
+        }
+        for (i, frame) in positions.iter_mut().enumerate().take(end).skip(clock.start) {
+            *frame = clock.at(i).round() as i32;
+        }
+    }
+    if positions[0] < 0
+        || *positions.last()? as usize > frames
+        || positions.windows(2).any(|p| p[0] >= p[1])
+    {
+        return None;
+    }
+    Some(positions)
+}
+
+#[cfg(test)]
+#[path = "rb_hp_phase_rescue_tests.rs"]
+mod tests;
