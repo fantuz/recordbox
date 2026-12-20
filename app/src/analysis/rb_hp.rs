@@ -852,14 +852,17 @@ mod reference_benchmark {
 
     fn reference(line: &str) -> Option<(&str, Vec<Row>)> {
         let (path, list) = line.split_once('\t')?;
-        if path.is_empty() {
+        if path.trim().is_empty() {
             return None;
         }
-        let mut beats = Vec::new();
+        let mut beats: Vec<Row> = Vec::new();
         for entry in list.strip_suffix(';').unwrap_or(list).split(';') {
             let mut fields = entry.split(',');
             let row: Row = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
-            if fields.next().is_some() || !(1..=4).contains(&row.0) || row.1 <= 0 || row.2 < 0 {
+            if fields.next().is_some() || !(1..=4).contains(&row.0)
+                || !(1..=i32::from(u16::MAX)).contains(&row.1)
+                || !(0..=i64::MAX / 1000).contains(&row.2)
+                || beats.last().is_some_and(|previous| previous.2 >= row.2) {
                 return None;
             }
             beats.push(row);
@@ -875,9 +878,43 @@ mod reference_benchmark {
         bars: usize,
         tempos: usize,
         times: usize,
+        invalid_times: usize,
         first_us: i64,
         last_us: i64,
         max_abs_us: i64,
+    }
+
+    impl Errors {
+        fn drift_us(&self) -> Option<i64> {
+            // The final aligned position in a truncated pair is not its endpoint.
+            (self.missing == 0 && self.extra == 0 && self.invalid_times == 0)
+                .then(|| self.last_us.saturating_sub(self.first_us))
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct Summary {
+        analyzed: usize,
+        skipped: usize,
+        mismatched: usize,
+        max_abs_us: i64,
+        max_abs_drift_us: Option<i64>,
+    }
+
+    impl Summary {
+        fn complete_match(&self) -> bool {
+            self.analyzed > 0 && self.skipped == 0 && self.mismatched == 0
+        }
+    }
+
+    fn summarize(requested: usize, results: &[(Errors, f64, f64)]) -> Summary {
+        Summary {
+            analyzed: results.len(),
+            skipped: requested - results.len(),
+            mismatched: results.iter().filter(|(e, _, _)| *e != Errors::default()).count(),
+            max_abs_us: results.iter().map(|(e, _, _)| e.max_abs_us).max().unwrap_or_default(),
+            max_abs_drift_us: results.iter().filter_map(|(e, _, _)| e.drift_us()).map(i64::saturating_abs).max(),
+        }
     }
 
     /// Compare the playable output, after the model's sample positions
@@ -890,11 +927,17 @@ mod reference_benchmark {
             ..Default::default()
         };
         for (i, (&(bar, bpm, time), b)) in expected.iter().zip(beats).enumerate() {
-            let actual = (b.time * 1e6).round() as i64 / tick_us;
-            let error = (actual - time).saturating_mul(tick_us);
             errors.indices += usize::from(b.index != i);
             errors.bars += usize::from(b.beat != bar);
             errors.tempos += usize::from((b.bpm * 100.0).round() as i32 != bpm);
+            // NaN casts to zero, as does a sub-millisecond negative offset
+            // after integer division. Neither can match a reference at zero.
+            let us = (b.time * 1e6).round();
+            if !b.time.is_finite() || b.time < 0.0 || us >= i64::MAX as f64 {
+                errors.invalid_times += 1;
+                continue;
+            }
+            let error = (us as i64 / tick_us - time).saturating_mul(tick_us);
             errors.times += usize::from(error != 0);
             if i == 0 {
                 errors.first_us = error;
@@ -927,6 +970,86 @@ mod reference_benchmark {
         });
         assert_eq!(compare(&rows, &beats[..3], 1000).missing, 1);
         assert_eq!(compare(&rows[..3], &beats, 1000).extra, 1);
+    }
+
+    #[test]
+    fn a_requested_comparison_requires_every_pair_and_valid_timestamps() {
+        for line in [
+            "a.wav\t1,12000,1;2,12000,1", "a.wav\t1,12000,2;2,12000,1",
+            "a.wav\t1,65536,1", "a.wav\t1,12000,9223372036854775807",
+        ] {
+            assert!(reference(line).is_none());
+        }
+        let expected = [(1, 12000, 0), (2, 12000, 500)];
+        let mut beats = super::grid_from_list(&[(0, 1, 12000), (24000, 2, 12000)], 48000, 36000).beats(0.75);
+        let valid = [(compare(&expected, &beats, 1000), 0., 0.)];
+        assert!(!summarize(0, &[]).complete_match());
+        assert!(!summarize(2, &valid).complete_match());
+        assert!(summarize(1, &valid).complete_match());
+        assert_eq!(compare(&expected, &beats[..1], 1000).drift_us(), None);
+        assert_eq!(compare(&expected[..1], &beats, 1000).drift_us(), None);
+        for invalid in [f64::NAN, f64::INFINITY, -0.000001] {
+            beats[0].time = invalid;
+            let errors = compare(&expected, &beats, 1000);
+            assert_eq!(errors.invalid_times, 1);
+            assert_eq!(errors.drift_us(), None);
+            assert!(!summarize(1, &[(errors, 0., 0.)]).complete_match());
+        }
+        beats[0].time = 0.003;
+        beats[1].time = 0.499;
+        let summary = summarize(1, &[(compare(&expected, &beats, 1000), 0., 0.)]);
+        assert_eq!(summary.max_abs_us, 3000);
+        assert_eq!(summary.max_abs_drift_us, Some(4000));
+        assert!(!summary.complete_match());
+    }
+
+    /// Program sample positions directly. This exercises the model output
+    /// conversion and scorer without depending on a model or a recording.
+    #[test]
+    fn full_lists_keep_pickups_tempo_steps_ramps_and_rests_at_joins() {
+        for rate in [44100u32, 48000] {
+            let sr = i64::from(rate);
+            let replay = |program: &[Row]| {
+                let mut positions = Vec::new();
+                let mut precise = Vec::new();
+                let mut millis = Vec::new();
+                for &(bar, bpm, time) in program {
+                    let frame = (time * sr + 500_000) / 1_000_000;
+                    positions.push((frame as i32, i32::from(bar), bpm));
+                    precise.push((bar, bpm, frame * 1_000_000 / sr));
+                    millis.push((bar, bpm, frame * 1000 / sr));
+                }
+                let total = positions.last().unwrap().0 as usize + rate as usize / 4;
+                let grid = super::grid_from_list(&positions, rate, total);
+                let beats = grid.beats(total as f64 / f64::from(rate));
+                assert_eq!(compare(&precise, &beats, 1), Errors::default(), "{rate} Hz");
+                assert_eq!(compare(&millis, &beats, 1000), Errors::default(), "{rate} Hz");
+            };
+
+            for (first, pickup) in [(0, 1), (250_000, 1), (250_000, 3), (500_000, 4)] {
+                let rows: Vec<_> = (0..40).map(|i| {
+                    (((i + pickup - 1) % 4 + 1) as u8, 12000, first + i * 500_000)
+                }).collect();
+                replay(&rows);
+            }
+            for join in [60, 61, 89, 90, 150, 200] {
+                let boundary = join * 1_000_000i64;
+                let count = (boundary - 250_000) / 468_750;
+                let before: Vec<Row> = (0..count).map(|i| {
+                    ((i % 4 + 1) as u8, 12800, boundary - (count - i) * 468_750)
+                }).collect();
+                for (ramp, rest) in [(false, 0), (true, 0), (false, 4_000_000)] {
+                    let mut rows = before.clone();
+                    let mut time = boundary + rest;
+                    for i in 0..40 {
+                        let tempo = if ramp { 12800 - 140 * i.min(30) } else { 8600 };
+                        rows.push(((i % 4 + 1) as u8, tempo, time));
+                        time += 6_000_000_000 / i64::from(tempo);
+                    }
+                    replay(&rows);
+                }
+            }
+        }
     }
 
     #[test]
@@ -964,6 +1087,7 @@ mod reference_benchmark {
     fn hp_reference_grids() {
         let file = std::env::var("PREPDECK_GT").expect("set PREPDECK_GT to a full reference TSV");
         let mode = std::env::var("PREPDECK_HP_MODE").map_or(2, |v| v.parse::<u8>().expect("invalid mode"));
+        assert!(matches!(mode, super::MODE_AUTO | super::MODE_NORMAL | super::MODE_DYNAMIC), "invalid mode");
         let tick_us = match std::env::var("PREPDECK_GT_UNIT").as_deref() {
             Ok("ms") | Err(_) => 1000,
             Ok("us") => 1,
@@ -992,6 +1116,10 @@ mod reference_benchmark {
                             eprintln!("skipped row {}, decode failed", i + 1);
                             continue;
                         };
+                        if dec.truncated || dec.damaged != 0 {
+                            eprintln!("skipped row {}, incomplete audio (truncated={} damaged={})", i + 1, dec.truncated, dec.damaged);
+                            continue;
+                        }
                         let mono = dec.mono();
                         let start = std::time::Instant::now();
                         let _ = super::super::tempo_and_grid(&mono, dec.sr as f64, 70.0, 180.0);
@@ -1008,7 +1136,7 @@ mod reference_benchmark {
                         let beats = out.grid.beats(dec.duration());
                         let errors = compare(&expected, &beats, tick_us);
                         let analysis_rate = super::super::rb_beat1::analysis_rate(dec.sr);
-                        let drift = errors.last_us.saturating_sub(errors.first_us);
+                        let drift = errors.drift_us().map_or_else(|| "n/a".to_owned(), |v| v.to_string());
                         eprintln!("row {} source={} analysis={analysis_rate} skip_frames={skip} lead_frames={lead} \
                             expected={} actual={} {errors:?} drift_us={drift}", i + 1, dec.sr, expected.len(), beats.len());
                         results.lock().unwrap().push((errors, standard, high));
@@ -1017,14 +1145,14 @@ mod reference_benchmark {
             }
         });
         let results = results.into_inner().unwrap();
-        let analyzed = results.len();
-        let skipped = rows.len() - analyzed;
-        let failed = results.iter().filter(|(e, _, _)| *e != Errors::default()).count();
+        let summary = summarize(rows.len(), &results);
         let standard: f64 = results.iter().map(|r| r.1).sum();
         let high: f64 = results.iter().map(|r| r.2).sum();
-        let n = analyzed.max(1) as f64;
-        eprintln!("mode {mode} {timeline:?} analyzed={analyzed} skipped={skipped} mismatched={failed}");
+        let n = summary.analyzed.max(1) as f64;
+        let drift = summary.max_abs_drift_us.map_or_else(|| "n/a".to_owned(), |v| v.to_string());
+        eprintln!("mode {mode} {timeline:?} tick_us={tick_us} analyzed={} skipped={} mismatched={} max_abs_us={} max_abs_drift_us={drift}",
+            summary.analyzed, summary.skipped, summary.mismatched, summary.max_abs_us);
         eprintln!("time per track: standard {:.2} s, high precision {:.2} s", standard / n, high / n);
-        assert!(analyzed > 0 && skipped == 0 && failed == 0, "reference comparison incomplete or different");
+        assert!(summary.complete_match(), "reference comparison incomplete or different");
     }
 }
