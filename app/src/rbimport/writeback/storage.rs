@@ -351,10 +351,14 @@ fn check_native_files(source: &Path, transaction_open: bool) -> Result<()> {
     Ok(())
 }
 
-fn native(source: &Path, mode: OpenFlags) -> Result<Connection> {
+pub(super) fn native(source: &Path, mode: OpenFlags) -> Result<Connection> {
+    native_keyed(source, mode, MASTER_DB_KEY)
+}
+
+fn native_keyed(source: &Path, mode: OpenFlags, key: &str) -> Result<Connection> {
     let conn = Connection::open_with_flags(source, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     conn.busy_timeout(Duration::ZERO)?;
-    conn.pragma_update(None, "key", MASTER_DB_KEY)?;
+    conn.pragma_update(None, "key", key)?;
     conn.pragma_update(None, "trusted_schema", false)?;
     Ok(conn)
 }
@@ -453,13 +457,28 @@ fn save_new(path: &Path, bytes: &[u8]) -> Result<()> {
     publish(temp, path, false)
 }
 
-fn backup_database(source: &Path, directory: &Path) -> Result<()> {
+/// Copy the locked library into `directory`. The copy gets its own random salt,
+/// so a stale `-wal` left beside a restored copy fails loudly instead of being
+/// replayed, and it is verified by an independent open with rekordbox's
+/// passphrase, never with the key that wrote it.
+///
+/// The copy needs its own reader: SQLite refuses a backup from the connection
+/// that holds the writer transaction (see
+/// `a_backup_cannot_be_taken_through_the_writer_connection`).
+pub(super) fn backup_database(source: &Path, directory: &Path) -> Result<()> {
+    backup_database_keyed(source, directory, MASTER_DB_KEY)
+}
+
+/// `copy_key` is rekordbox's passphrase except in tests that prove the check
+/// below catches a copy written with any other key.
+fn backup_database_keyed(source: &Path, directory: &Path, copy_key: &str) -> Result<()> {
     let reader = native(&source.join("master.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let path = directory.join("master.db");
     {
-        let mut copy = native(
+        let mut copy = native_keyed(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            copy_key,
         )?;
         {
             let backup = Backup::new(&reader, &mut copy)?;
@@ -1272,6 +1291,79 @@ mod tests {
         assert_eq!(fs::read(backup.join("0.original"))?, b"original beats");
         assert_eq!(fixture.bytes()?, b"reviewed beats");
         assert!(!pending(&fixture.source));
+        Ok(())
+    }
+
+    fn plain(path: &Path) -> Result<Connection> {
+        let c = Connection::open(path)?;
+        c.pragma_update(None, "key", MASTER_DB_KEY)?;
+        Ok(c)
+    }
+
+    #[test]
+    fn recovery_copy_has_its_own_salt_and_opens_with_the_plain_passphrase() -> Result<()> {
+        let f = Fixture::new()?;
+        let directory = f.backups.join("copy");
+        fs::create_dir_all(&directory)?;
+        let mut db = f.db()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        backup_database(&f.source, &directory)?;
+        drop(tx);
+        // Only the passphrase, as AlphaTheta's tools and a manual restore would use it.
+        let copy = plain(&directory.join("master.db"))?;
+        let salt =
+            |c: &Connection| c.query_row("PRAGMA cipher_salt", [], |r| r.get::<_, String>(0));
+        assert_ne!(
+            salt(&copy)?,
+            salt(&plain(&f.source.join("master.db"))?)?,
+            "a stale -wal beside a restored copy must fail loudly"
+        );
+        assert_eq!(
+            copy.query_row("SELECT Rating FROM djmdContent", [], |r| r.get::<_, i64>(0))?,
+            1
+        );
+        assert_eq!(
+            copy.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?,
+            "ok"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_written_with_the_wrong_key_fails_verification() -> Result<()> {
+        let f = Fixture::new()?;
+        let directory = f.backups.join("copy");
+        fs::create_dir_all(&directory)?;
+        let error = backup_database_keyed(&f.source, &directory, "not the rekordbox passphrase")
+            .err()
+            .context("a copy that the passphrase cannot open must not pass as verified")?;
+        assert!(
+            format!("{error:#}")
+                .to_lowercase()
+                .contains("not a database"),
+            "{error:#}"
+        );
+        assert!(plain(&directory.join("master.db"))?
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r
+                .get::<_, i64>(0))
+            .is_err());
+        Ok(())
+    }
+
+    /// Why the recovery copy opens a second connection (and SQLCipher derives the
+    /// key again, #198): a backup from the writer's own connection is refused.
+    #[test]
+    fn a_backup_cannot_be_taken_through_the_writer_connection() -> Result<()> {
+        let f = Fixture::new()?;
+        let mut db = f.db()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        fs::create_dir_all(&f.backups)?;
+        let mut copy = native(
+            &f.backups.join("copy.db"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )?;
+        let backup = Backup::new(&tx, &mut copy)?;
+        assert!(!matches!(backup.step(-1), Ok(StepResult::Done)));
         Ok(())
     }
 

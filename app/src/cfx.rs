@@ -1065,6 +1065,12 @@ pub fn noise_filter(c: i32) -> (f32, f32, f32) {
     (fc, q, g.min(1.0))
 }
 
+/// How long PITCH takes to fade between the dry sound and the shifter at the knob's centre.
+const PITCH_FADE_SECS: f32 = 0.006;
+/// After an idle spell the cleared shifter needs its start delay (30 ms) and one block of
+/// fresh audio before PITCH may fade in.
+const PITCH_PRIME_SECS: f32 = 0.045;
+
 /// CFX PITCH's law for COLOR `c` and PARAM `p` in 8-bit steps: the shifter's setting (ratio -
 /// 1), or `None` in the centre where the sound stays dry.
 pub fn pitch_law(c: i32, p: i32) -> Option<f32> {
@@ -1114,6 +1120,13 @@ pub struct Cfx {
     /// DUB ECHO's low and high cores, the peak of the last buffer's echoes.
     dub: [DubCore; 2],
     dub_peak: f32,
+    /// PITCH's blend between the dry sound (0) and the shifter (1). It ramps over
+    /// `PITCH_FADE_SECS` when COLOR enters or leaves the centre, instead of switching (#122).
+    pitch_mix: f32,
+    /// PITCH missed audio while its bus was idle: prime the cleared shifter first.
+    pitch_stale: bool,
+    /// Frames left before PITCH may fade in after `mark_stale`.
+    pitch_prime: u32,
     /// JET's echo (`TapeEchoCore`) and its dry and wet gains.
     jet: TapeEcho,
     jet_g: [crate::fx_core::SmoothF; 2],
@@ -1129,7 +1142,7 @@ fn live_filter_color(color: f32) -> f32 {
 impl Cfx {
     pub fn new() -> Cfx {
         warm_tables();
-        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
+        Cfx { kind: 0, selection_splice: Default::default(), was_audible: false, color: 0.5, lp: Bq::default(), hp: Bq::default(), band: Bq::default(), noise_coefficients: None, seed: 0x1234_5678, hold: [0.0; 2], hold_n: 0.0, delay: Vec::new(), w: 0, fb_lp: [0.0; 2], made: (-1.0, -1.0, 0), ps: crate::fx_core::PitchShifter::new(48000.0), ps_rate: 48000, space: crate::cfx_space::Space::new(), gc: crate::cfx_space::GateComp::new(), flt: NxsFilter::new(), inst: InstFilter::new(InstKind::Lpf), sc: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), sp: crate::fx_core::ShiftInt::new(128, 0.33333, 48000.0), dub: [DubCore::new(), DubCore::new()], dub_peak: 0.0, pitch_mix: 0.0, pitch_stale: false, pitch_prime: 0, jet: TapeEcho::new(4096), jet_g: [crate::fx_core::SmoothF::new(1.0, 3.3333, 48000.0), crate::fx_core::SmoothF::new(0.0, 3.3333, 48000.0)], sweep: Sweep::new() }
     }
 
     fn reset(&mut self) {
@@ -1141,6 +1154,7 @@ impl Cfx {
         self.hold = [0.0; 2];
         self.made = (-1.0, -1.0, 0);
         self.ps.reset();
+        self.pitch_mix = 0.0;
     }
 
     #[inline]
@@ -1287,6 +1301,30 @@ impl Cfx {
             n += len;
         }
         self.dub_peak = peak;
+    }
+
+    /// This Color FX missed audio (its bus was idle): history it holds is stale.
+    pub(crate) fn mark_stale(&mut self) {
+        if self.kind == 4 {
+            // Clear the shifter and keep PITCH dry until it holds fresh audio again
+            // (its 30 ms start delay plus a block), then fade in as usual.
+            self.ps.reset();
+            self.pitch_mix = 0.0;
+            self.pitch_stale = true;
+        }
+    }
+
+    /// The selected effect still sounds with COLOR at the centre: a SPACE or DUB ECHO tail
+    /// ringing out, or PITCH still fading back to dry. The rack keeps such a bus running
+    /// after the knob returns, instead of cutting the tail (#122).
+    pub(crate) fn ringing(&self) -> bool {
+        match self.kind {
+            4 => self.pitch_mix > 0.0,
+            5 => self.space.ringing() || !(124..=131).contains(&self.space.color()),
+            6 => self.sc.moving() || !(116..=138).contains(&self.sc.cur) || self.dub_peak >= 1e-7
+                || self.dub.iter().any(|d| d.vol.cur != 0.0 || d.vol.left != 0),
+            _ => false,
+        }
     }
 
     /// The separate live PITCH engine bypasses this renderer. Force the next
@@ -1452,8 +1490,10 @@ impl Cfx {
             return;
         }
         // The effect is out of the path while the knob rests in the centre and nothing rings.
+        // PITCH keeps its shifter fed there (its output stays exactly dry), so leaving the
+        // centre fades into current audio rather than whatever the shifter held before.
         let centred = (color - 0.5).abs() < 0.012;
-        if centred && (self.color - 0.5).abs() < 0.012 {
+        if centred && (self.color - 0.5).abs() < 0.012 && self.kind != 4 {
             self.color = 0.5;
             return;
         }
@@ -1510,7 +1550,11 @@ impl Cfx {
                     if let Some(sh) = shift {
                         self.ps.set_shift(sh);
                     }
-                    let wet = shift.is_some();
+                    if std::mem::take(&mut self.pitch_stale) {
+                        self.pitch_prime = (PITCH_PRIME_SECS * r) as u32;
+                    }
+                    let shifted = if shift.is_some() { 1.0 } else { 0.0 };
+                    let fade_step = 1.0 / (PITCH_FADE_SECS * r).max(1.0);
                     for i in n..end {
                         if self.ps.block_left() == 0 {
                             // (A block of up to 512 frames, as rekordbox's buffer: the
@@ -1520,9 +1564,28 @@ impl Cfx {
                             self.ps.begin_block((i..i + len).map(|k| (bb[k * 2], bb[k * 2 + 1])));
                         }
                         let (l, rr) = self.ps.process(buf[i * 2], buf[i * 2 + 1]);
-                        if wet {
+                        let target = if self.pitch_prime > 0 {
+                            self.pitch_prime -= 1;
+                            0.0
+                        } else {
+                            shifted
+                        };
+                        if self.pitch_mix != target {
+                            self.pitch_mix = if target > self.pitch_mix {
+                                (self.pitch_mix + fade_step).min(1.0)
+                            } else {
+                                (self.pitch_mix - fade_step).max(0.0)
+                            };
+                        }
+                        let m = self.pitch_mix;
+                        if m >= 1.0 {
                             buf[i * 2] = l;
                             buf[i * 2 + 1] = rr;
+                        } else if m > 0.0 {
+                            // Complementary smoothstep: exact dry at 0, exact shifter at 1.
+                            let g = m * m * (3.0 - 2.0 * m);
+                            buf[i * 2] += (l - buf[i * 2]) * g;
+                            buf[i * 2 + 1] += (rr - buf[i * 2 + 1]) * g;
                         }
                     }
                 }
@@ -1922,6 +1985,60 @@ mod tests {
                 block.fill(0.0);
                 c.process_master(0, 0.0, 0.5, &mut block, rate);
                 assert_eq!(block, [0.0; 512]);
+            }
+        }
+    }
+
+    /// The largest sample-to-sample step of the left channel.
+    fn left_step(buf: &[f32]) -> f32 {
+        buf.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn master_pitch_crosses_the_centre_without_a_hard_switch() {
+        // #122: master and sampler PITCH switched straight between the dry sound and the
+        // shifted (delayed, re-phased) one at the knob's centre. Crossing must fade, while
+        // settled positions keep their exact dry and shifted output.
+        for rate in [48_000u32, 96_000, 192_000] {
+            for block in [64usize, 512] {
+                let frames = rate as usize * 3 / 2;
+                let input: Vec<f32> = (0..frames).flat_map(|i| {
+                    let v = 0.25 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin();
+                    [v, v]
+                }).collect();
+                let switch_at = [rate as usize / 2, rate as usize];
+                // COLOR: shifted, then centred, then shifted again.
+                let color = |frame: usize| if frame < switch_at[0] || frame >= switch_at[1] { 0.7 } else { 0.5 };
+                let mut moving = Cfx::new();
+                let mut steady = Cfx::new();
+                let (mut out, mut reference) = (input.clone(), input.clone());
+                let mut at = 0;
+                for (o, r) in out.chunks_mut(block * 2).zip(reference.chunks_mut(block * 2)) {
+                    moving.process_master(4, color(at), 0.5, o, rate);
+                    steady.process_master(4, 0.7, 0.5, r, rate);
+                    at += block;
+                }
+                // Steady steps: the dry sine and the settled shifted signal.
+                let window = rate as usize / 100;
+                let settled_wet = left_step(&reference[(switch_at[0] - 4 * window) * 2..switch_at[0] * 2]);
+                let dry = left_step(&input[..window * 2]);
+                let limit = 2.0 * settled_wet.max(dry);
+                for (n, &frame) in switch_at.iter().enumerate() {
+                    // Blocks may end after the nominal frame; look from the block start.
+                    let start = frame / block * block;
+                    let step = left_step(&out[start.saturating_sub(4) * 2..(start + window * 2) * 2]);
+                    println!("PITCHX {rate} Hz {block} frames switch {n}: step {step:.4}, dry {dry:.4}, shifted {settled_wet:.4}");
+                    assert!(step <= limit, "{rate} Hz, {block}-frame blocks, switch {n}: step {step} > {limit} (dry {dry}, shifted {settled_wet})");
+                }
+                // Settled centre is exactly dry; settled shifted is exactly the steady shifter.
+                let centre = (switch_at[0] + 3 * window)..(switch_at[1] - window);
+                assert_eq!(&out[centre.start * 2..centre.end * 2], &input[centre.start * 2..centre.end * 2], "{rate} Hz: centre is not dry");
+                // Settled shifted output has the steady shifter's level, and is not dry.
+                let wet = (switch_at[1] + 10 * window)..frames;
+                let rms = |b: &[f32]| (b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).sqrt();
+                let (got, want) = (rms(&out[wet.start * 2..wet.end * 2]), rms(&reference[wet.start * 2..wet.end * 2]));
+                assert!((20.0 * (got / want).log10()).abs() < 1.0, "{rate} Hz: shifted level {got} vs steady {want}");
+                assert_ne!(&out[wet.start * 2..wet.end * 2], &input[wet.start * 2..wet.end * 2], "{rate} Hz: still dry");
             }
         }
     }

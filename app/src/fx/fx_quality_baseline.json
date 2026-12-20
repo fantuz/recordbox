@@ -5,16 +5,16 @@
       "wet_db": -5.888519,
       "on_click_db": 4.3889365,
       "level_step_db": -0.62071335,
-      "off_click_db": 1.292242,
-      "tail_db": -19.665747,
+      "off_click_db": -1.5736752,
+      "tail_db": 4.070631,
       "block_diff": 0.09279924
     },
     "CRUSH_ECHO": {
       "wet_db": -5.686617,
       "on_click_db": 35.860744,
       "level_step_db": 48.5429,
-      "off_click_db": 45.25122,
-      "tail_db": -16.64873,
+      "off_click_db": 47.237495,
+      "tail_db": -0.14425316,
       "block_diff": 0.11581369
     },
     "DELAY": {
@@ -26,24 +26,24 @@
       "block_diff": 0.0
     },
     "DOWN_ECHO": {
-      "wet_db": -13.054955,
+      "wet_db": -9.443411,
       "on_click_db": 0.0020281875,
-      "level_step_db": 4.569686,
-      "off_click_db": 3.3932865,
-      "tail_db": -17.379608,
+      "level_step_db": 6.6316633,
+      "off_click_db": 7.73258,
+      "tail_db": 10.546512,
       "block_diff": 0.10562978
     },
     "ECHO": {
-      "wet_db": -11.06391,
+      "wet_db": -5.5980463,
       "on_click_db": 0.0020281875,
-      "level_step_db": 6.230879,
-      "off_click_db": 7.68427,
-      "tail_db": 12.534381,
+      "level_step_db": 9.897856,
+      "off_click_db": 10.431726,
+      "tail_db": 12.142363,
       "block_diff": 0.0
     },
     "ENIGMA_JET": {
       "wet_db": -8.640793,
-      "on_click_db": 2.176732,
+      "on_click_db": 0.3148936,
       "level_step_db": 9.037201,
       "off_click_db": 1.292242,
       "tail_db": -21.248167,
@@ -68,33 +68,33 @@
     "HELIX": {
       "wet_db": -3.4886122,
       "on_click_db": 0.24068715,
-      "level_step_db": 5.3948565,
-      "off_click_db": 4.960566,
-      "tail_db": -17.1923,
+      "level_step_db": 5.3950253,
+      "off_click_db": 5.2020574,
+      "tail_db": 3.2388597,
       "block_diff": 0.0
     },
     "HPF_ECHO": {
       "wet_db": -6.0312743,
       "on_click_db": 16.156132,
       "level_step_db": 2.9945774,
-      "off_click_db": 4.1440325,
-      "tail_db": -19.50842,
+      "off_click_db": 5.3692446,
+      "tail_db": -3.0751553,
       "block_diff": 0.06879786
     },
     "LOW_CUT_ECHO": {
-      "wet_db": -12.453575,
+      "wet_db": -6.9879055,
       "on_click_db": 0.0020281875,
-      "level_step_db": 5.3586,
-      "off_click_db": 6.8518143,
-      "tail_db": 12.5345335,
+      "level_step_db": 13.41422,
+      "off_click_db": 9.424228,
+      "tail_db": 12.142377,
       "block_diff": 0.0
     },
     "LPF_ECHO": {
       "wet_db": -4.04177,
       "on_click_db": 17.3457,
       "level_step_db": 11.089181,
-      "off_click_db": 10.714563,
-      "tail_db": -16.673687,
+      "off_click_db": 7.6014147,
+      "tail_db": 5.657733,
       "block_diff": 0.071307644
     },
     "MOBIUS_SAW": {
@@ -118,7 +118,7 @@
       "on_click_db": 0.0020281875,
       "level_step_db": 9.662422,
       "off_click_db": 9.862534,
-      "tail_db": 5.6694646,
+      "tail_db": 5.6980944,
       "block_diff": 0.0
     },
     "NOISE": {
@@ -146,11 +146,11 @@
       "block_diff": 0.046514824
     },
     "PING_PONG": {
-      "wet_db": -11.045079,
+      "wet_db": -5.0109386,
       "on_click_db": 0.0020281875,
-      "level_step_db": 6.230879,
-      "off_click_db": 7.68427,
-      "tail_db": 12.596215,
+      "level_step_db": 9.897856,
+      "off_click_db": 10.431726,
+      "tail_db": 11.817799,
       "block_diff": 0.04991126
     },
     "PITCH": {
@@ -162,35 +162,35 @@
       "block_diff": 0.15009749
     },
     "PITCH_ECHO": {
-      "wet_db": -12.958231,
+      "wet_db": -11.565704,
       "on_click_db": 0.0020281875,
-      "level_step_db": 3.5949097,
-      "off_click_db": 3.4704394,
-      "tail_db": 8.622702,
+      "level_step_db": 0.092970744,
+      "off_click_db": 2.3186393,
+      "tail_db": 2.2314618,
       "block_diff": 0.0
     },
     "REVERB": {
-      "wet_db": -19.887407,
-      "on_click_db": 0.0020281877,
-      "level_step_db": -0.08231218,
-      "off_click_db": 0.6364069,
-      "tail_db": 10.184382,
-      "block_diff": 0.026362732
+      "wet_db": -20.06989,
+      "on_click_db": 0.0020281875,
+      "level_step_db": -0.372552,
+      "off_click_db": -0.6428654,
+      "tail_db": 10.343742,
+      "block_diff": 0.026079813
     },
     "REVERB_DOWN": {
-      "wet_db": -18.219341,
+      "wet_db": -18.527777,
       "on_click_db": 0.003744375,
-      "level_step_db": 3.312779,
-      "off_click_db": 1.5311134,
-      "tail_db": -9.71859,
+      "level_step_db": 0.70106214,
+      "off_click_db": 5.250106,
+      "tail_db": 11.539111,
       "block_diff": 0.005887702
     },
     "REVERB_UP": {
-      "wet_db": -26.69013,
+      "wet_db": -27.561031,
       "on_click_db": 0.0020281875,
-      "level_step_db": 18.9063,
-      "off_click_db": 21.303236,
-      "tail_db": -13.115328,
+      "level_step_db": 18.3832,
+      "off_click_db": 24.862318,
+      "tail_db": 14.544413,
       "block_diff": 0.0
     },
     "REV_DELAY": {
@@ -234,28 +234,28 @@
       "block_diff": 0.0
     },
     "SPIRAL": {
-      "wet_db": -32.896393,
+      "wet_db": -32.954838,
       "on_click_db": 0.0020281875,
-      "level_step_db": 4.3690495,
-      "off_click_db": 4.4100943,
-      "tail_db": 16.597393,
-      "block_diff": 0.0015284866
+      "level_step_db": 3.4485407,
+      "off_click_db": 3.6029525,
+      "tail_db": 16.596285,
+      "block_diff": 0.0015271455
     },
     "SPIRAL_DOWN": {
-      "wet_db": -31.29094,
+      "wet_db": -31.292326,
       "on_click_db": -0.048979484,
-      "level_step_db": 0.34418923,
+      "level_step_db": 0.34538838,
       "off_click_db": 1.292242,
-      "tail_db": -2.0320175,
-      "block_diff": 0.03037709
+      "tail_db": -2.0432832,
+      "block_diff": 0.030140981
     },
     "SPIRAL_UP": {
-      "wet_db": -26.918224,
+      "wet_db": -27.03815,
       "on_click_db": 0.0020281875,
-      "level_step_db": 9.478578,
-      "off_click_db": 17.348158,
-      "tail_db": -6.0182614,
-      "block_diff": 0.0132186115
+      "level_step_db": 7.35289,
+      "off_click_db": 16.538061,
+      "tail_db": -5.9447556,
+      "block_diff": 0.013096292
     },
     "STRETCH": {
       "wet_db": -7.558016,
@@ -274,11 +274,11 @@
       "block_diff": 0.0
     },
     "UP_ECHO": {
-      "wet_db": -13.036052,
+      "wet_db": -9.463311,
       "on_click_db": 0.0020281875,
-      "level_step_db": 5.4753156,
-      "off_click_db": 4.1927986,
-      "tail_db": -15.200938,
+      "level_step_db": 9.271673,
+      "off_click_db": 9.828478,
+      "tail_db": 9.411181,
       "block_diff": 0.0
     },
     "VINYL_BRAKE": {
@@ -286,7 +286,7 @@
       "on_click_db": 0.15358645,
       "level_step_db": -2.6412616,
       "off_click_db": 1.292242,
-      "tail_db": -16.60512,
+      "tail_db": -16.913307,
       "block_diff": 0.0
     }
   }

@@ -41,7 +41,8 @@ muda = { version = "0.21", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "backup"] }
 symphonia = { version = "0.5.5", features = ["all"] }
 lofty = "0.22"
-cpal = "0.18"
+# `custom` lets WASAPI exclusive output (#61) reuse the regular stream path as a CPAL device.
+cpal = { version = "0.18", features = ["custom"] }
 # Native MIDI controller ports.
 midir = "0.11.2"
 mp3lame-encoder = "0.3"
@@ -87,6 +88,9 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alsa = "0.11"
+# RealtimeKit for the audio callback and the screen-saver inhibit in Performance mode (#131).
+# Already in the tree through rfd's desktop portal; `blocking-api` adds no crate.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 x11rb = "0.13"
 wgpu = { version = "30.0", default-features = false, features = ["wgsl", "vulkan"], optional = true }
 pollster = { version = "0.4", optional = true }
@@ -97,6 +101,9 @@ bytemuck = { version = "1", optional = true }
 eframe = { version = "0.31.1", features = ["wgpu"] }
 wgpu-dx12 = { package = "wgpu", version = "24.0.5", default-features = false, features = ["dx12", "wgsl"] }
 windows = { version = "0.58", features = ["Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_AI_MachineLearning_DirectML"], optional = true }
+# WASAPI exclusive output (#61). The same windows-rs release and features CPAL's WASAPI host
+# already builds, so no new crate or feature is compiled.
+windows-audio = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Variant"] }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Media", "Win32_Security_Authorization", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

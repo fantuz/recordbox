@@ -56,6 +56,30 @@ fn desktop_library_reload_preserves_the_last_readable_track_list() -> anyhow::Re
 
 #[cfg(test)]
 #[test]
+fn a_mix_point_link_fault_shows_one_toast() -> anyhow::Result<()> {
+    // Second review of #258: with a link live, finish_for's note and the fault's own error
+    // toast both appeared. (The child process owns the audio statics this sets.)
+    hot_cue_persistence_tests::isolated(concat!(module_path!(), "::a_mix_point_link_fault_shows_one_toast"), |_| {
+        use std::sync::atomic::Ordering::SeqCst;
+        for linked in [true, false] {
+            let mut app = App::open_library(&Default::default(), None, crate::DeckOptions { disable_play: true, disable_load: true });
+            if linked {
+                app.mixx.mpl.pair[0][1] = crate::mpl::PAIR_LINKED;
+            }
+            crate::audio::SOURCE_FAULTS.store(1 << crate::audio::SOURCE_MPL, SeqCst);
+            app.poll_source_faults();
+            let notes = app.toasts.iter().filter(|t| t.text.contains("Mix Point Link stopped")).count();
+            assert_eq!(notes, 1, "linked: {linked}");
+            assert!(!app.mixx.mpl.any_linked());
+            crate::audio::SOURCE_FAULTS.store(0, SeqCst);
+            crate::audio::MPL_CANCELLED_AFTER_FAULT.store(false, SeqCst);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+#[test]
 fn automatic_master_handover_respects_live_deck_transport() -> anyhow::Result<()> {
     hot_cue_persistence_tests::isolated(concat!(module_path!(), "::automatic_master_handover_respects_live_deck_transport"), |_| {
         use crate::deck::Jog;
@@ -480,6 +504,9 @@ pub struct Prefs {
     pub audio_buffer: u32,
     pub audio_rate: u32,
     pub audio_channel: u16,
+    /// Audio: open a WASAPI output in exclusive mode, bypassing the Windows audio engine's
+    /// mixing and buffering, with shared mode as the fallback (#61). Windows only; off by default.
+    pub audio_exclusive: bool,
     /// First channel of the headphones output pair on the same device (None: no headphones
     /// output).
     pub hp_channel: Option<u16>,
@@ -1230,6 +1257,7 @@ impl Default for Prefs {
             audio_buffer: 0,
             audio_rate: 0,
             audio_channel: 0,
+            audio_exclusive: false,
             hp_channel: None,
             device_bg_color: 0,
             delete_history_after_import: false,
@@ -1330,6 +1358,36 @@ pub enum StemMsg {
     VocalLevels(StemCacheKey, Vec<u8>),
     Cached(StemCacheKey, anyhow::Result<Arc<crate::stems::Stems>>),
     Done(i64, anyhow::Result<std::sync::Arc<crate::stems::Stems>>),
+}
+
+/// What follows a failed read of saved STEMS (#110).
+#[derive(Debug, PartialEq)]
+pub(crate) enum CacheFailure {
+    /// Not enough memory: show why and stop. A separation would need more.
+    Refused(String),
+    /// The file is unusable and a separation was asked for: rebuild the STEMS.
+    Separate(crate::stems::SeparationDevice),
+    /// The file is unusable: say so.
+    Report(String),
+}
+
+pub(crate) fn after_cache_failure(error: &anyhow::Error, request: Option<crate::stems::SeparationDevice>) -> CacheFailure {
+    if let Some(refused) = error.downcast_ref::<crate::memory_budget::Refused>() {
+        return CacheFailure::Refused(refused.to_string());
+    }
+    match request {
+        Some(execution) => CacheFailure::Separate(execution),
+        None => CacheFailure::Report(format!("Could not load saved stems from {error:#}. Choose Separate to rebuild them.")),
+    }
+}
+
+/// The cache reader's error, with the file named, except a memory refusal, which keeps its
+/// type so `after_cache_failure` can tell it apart.
+pub(crate) fn cache_read_error(saved: &std::path::Path, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<crate::memory_budget::Refused>() {
+        return error;
+    }
+    anyhow::anyhow!("{}: {error:#}", saved.display())
 }
 
 // Keep recoverable Rust panics on the job's normal error/completion path.
@@ -1961,6 +2019,9 @@ pub struct App {
     pub filter_tags_all: bool,
     pub player: Player,
     live_display: LiveDisplay,
+    /// Deck starts and stops and a periodic state line for the app log (#94).
+    session_log: crate::session_log::Breadcrumbs,
+    session_log_due: Instant,
     #[cfg(windows)]
     capped_redraw_timer: CappedRedrawTimer,
     /// The active deck (deck A, or in the 2 Players layout the one last operated). The other
@@ -2033,6 +2094,11 @@ pub struct App {
     audio_probes: audio_output_probe::OutputProbes<cpal::Device>,
     audio_recovery_generation: u64,
     audio_panics_seen: u64,
+    source_panics_seen: u64,
+    /// Sources taken out of the mix after repeated panics, and what each deck held when it
+    /// was stopped (its track's audio), so only a real change brings it back (#128).
+    source_faults: crate::audio::SourceFaultPolicy,
+    source_fault_marks: [usize; 4],
     /// Folder scan for Relocate Missing Files: file names (folded) to paths.
     pub relocate_rx: Option<RelocationSearch>,
     /// Explicit key-only jobs own a snapshot until their result is consumed.
@@ -2210,6 +2276,7 @@ impl App {
         egui_extras::install_image_loaders(ctx);
         let db_path = crate::db::data_dir().join("library.db");
         let db = Db::open(&db_path).expect("open library database");
+        crate::exit_request::set_library(db_path.clone());
         let db_checkpoint = crate::db::WalCheckpointer::start(&db);
         // Removed tracks stay restorable for 30 days.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -2301,6 +2368,8 @@ impl App {
             filter_tags: HashSet::new(),
             filter_tags_all: false,
             live_display: LiveDisplay::default(),
+            session_log: Default::default(),
+            session_log_due: Instant::now(),
             #[cfg(windows)]
             capped_redraw_timer: CappedRedrawTimer::default(),
             player: Player::with_device(audio_device.as_deref(), !deck_options.disable_play),
@@ -2345,6 +2414,9 @@ impl App {
             audio_probes: Default::default(),
             audio_recovery_generation: 0,
             audio_panics_seen: crate::audio::AUDIO_PANICS.load(std::sync::atomic::Ordering::Relaxed),
+            source_panics_seen: crate::audio::SOURCE_PANICS.load(std::sync::atomic::Ordering::Relaxed),
+            source_faults: Default::default(),
+            source_fault_marks: [0; 4],
             dialogs: Dialogs::default(),
             toasts: vec![],
             drag: None,
@@ -2808,6 +2880,8 @@ impl App {
 
     fn write_preferences(&self) -> anyhow::Result<()> {
         let json = serde_json::to_string(&self.prefs)?;
+        // What a session ended by Windows or a signal saves (exit_request.rs).
+        crate::exit_request::prefs_written(&json);
         self.db.set_setting_checked("prefs", &json)?;
         Ok(())
     }
@@ -3489,6 +3563,73 @@ impl App {
         if worker.is_ok() { self.deck.vocal_rx = Some(rx); }
     }
 
+    /// A deck, the sampler or MIX POINT LINK panicked inside the output callback (#128).
+    /// Each panic cost only that source's buffer; one that kept panicking was taken out of
+    /// the mix. Stop it here, tell the DJ, and let the next start try again.
+    fn poll_source_faults(&mut self) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let contained = crate::audio::SOURCE_PANICS.load(Relaxed);
+        if contained != self.source_panics_seen {
+            crate::applog::try_info(format!(
+                "Audio: {} panic(s) contained in a deck, the sampler or Mix Point Link; the rest of the mix kept playing.",
+                contained.wrapping_sub(self.source_panics_seen),
+            ));
+            self.source_panics_seen = contained;
+        }
+        use crate::audio::{SOURCE_MPL, SOURCE_SAMPLER};
+        let faults = crate::audio::SOURCE_FAULTS.load(Acquire);
+        // What the DJ has done since each faulted source was stopped: a deck restarted or
+        // given another track, a sampler pad pressed, a new link made.
+        let mut fresh = 0u8;
+        for deck in 0..4u8 {
+            if faults & (1 << deck) != 0 {
+                let (playing, audio) = self.player.fault_mark(usize::from(deck));
+                if playing || audio != self.source_fault_marks[usize::from(deck)] { fresh |= 1 << deck; }
+            }
+        }
+        if faults & (1 << SOURCE_SAMPLER) != 0
+            && crate::sampler::SAMPLER.lock().as_ref().is_some_and(|sampler| sampler.wants_to_play())
+        {
+            fresh |= 1 << SOURCE_SAMPLER;
+        }
+        if faults & (1 << SOURCE_MPL) != 0 && self.mixx.mpl.any_linked() { fresh |= 1 << SOURCE_MPL; }
+        let step = self.source_faults.step(faults, |source| fresh & (1 << source) != 0);
+        for deck in 0..4u8 {
+            if step.stop & (1 << deck) != 0 {
+                self.player.stop_deck_after_fault(usize::from(deck));
+                self.source_fault_marks[usize::from(deck)] = self.player.fault_mark(usize::from(deck)).1;
+                self.toast_err(format!("Deck {} stopped after repeated internal audio errors. Press play or load the track again to retry.", deck + 1));
+            }
+        }
+        if step.stop & (1 << SOURCE_SAMPLER) != 0 {
+            if let Some(sampler) = crate::sampler::SAMPLER.lock().as_mut() { sampler.stop_for_output_loss(); }
+            self.toast_err("The sampler stopped after repeated internal audio errors. Press a pad to retry.");
+        }
+        if step.stop & (1 << SOURCE_MPL) != 0 {
+            // Cancel every link, linked or still being prepared, then let the callback
+            // release the SILENT gates it held since the fault.
+            const NOTE: &str = "Mix Point Link stopped after repeated internal audio errors. Start a new link to retry.";
+            // finish_for shows the note when a link was live; otherwise show it here, once.
+            let linked = self.mixx.mpl.any_linked();
+            crate::mpl::finish_for(self, NOTE);
+            crate::audio::MPL_CANCELLED_AFTER_FAULT.store(true, Release);
+            if !linked {
+                self.toast_err(NOTE);
+            }
+        }
+        if step.stop != 0 {
+            crate::applog::warn(format!("Audio: sources {:#08b} were taken out of the mix after repeated panics and stopped.", step.stop));
+        }
+        if step.clear != 0 {
+            crate::applog::try_info(format!("Audio: sources {:#08b} were restarted by the DJ and are back in the mix.", step.clear));
+            // The fault bit first: no buffer may see Mix Point Link faulted but uncancelled.
+            crate::audio::SOURCE_FAULTS.fetch_and(!step.clear, Release);
+            if step.clear & (1 << SOURCE_MPL) != 0 {
+                crate::audio::MPL_CANCELLED_AFTER_FAULT.store(false, Release);
+            }
+        }
+    }
+
     /// On real loss pause the whole set and reconnect only to the configured route.
     /// Format invalidations also reopen that route, preserving transport if available.
     pub fn poll_audio_device(&mut self) {
@@ -3497,11 +3638,12 @@ impl App {
         let panics = crate::audio::AUDIO_PANICS.load(Relaxed);
         if panics != self.audio_panics_seen {
             if self.audio_panics_seen == 0 {
-                self.toast_err("Audio briefly stopped after an internal error. FX are bypassed. You can rebuild the rack in Preferences → Controller → Effect; if it happens again, save your work and restart.");
+                self.toast_err("Audio briefly stopped after an internal error. FX are bypassed and come back on their own; if it happens again, save your work and restart.");
                 crate::applog::warn("Output callback panicked; the failed buffer was silenced and FX bypassed.");
             }
             self.audio_panics_seen = panics;
         }
+        self.poll_source_faults();
         use audio_output_probe::Outcome;
         let now = Instant::now();
         self.player.report_output_diagnostics(now);
@@ -3945,7 +4087,7 @@ impl App {
                 let parts = Arc::new(crate::stems::load(&saved)?);
                 if needs_vocal { key.send_vocal_levels(&tx, &parts); }
                 Ok(parts)
-            }).map_err(|error| anyhow::anyhow!("{}: {error:#}", saved.display()));
+            }).map_err(|error| cache_read_error(&saved, error));
             let _ = tx.send(StemMsg::Cached(key, r));
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
@@ -4191,15 +4333,16 @@ impl App {
                 StemMsg::Cached(key, result) => {
                     let request = self.stem.loading.remove(&key).flatten();
                     let Some(deck) = (0..4).find(|&n| self.deck_of(n).stem_cache_key.as_ref() == Some(&key)) else { continue };
-                    match (result, request) {
-                        (Ok(st), _) => self.apply_stems(&key, Ok(st)),
-                        (Err(_), Some(execution)) => {
-                            self.with_deck(deck, |app| app.start_stem_separation(key, execution));
-                        }
-                        (Err(e), None) => {
-                            self.stem.errors.insert(Some(key.track), StemError { retry_model: None,
-                                detail: format!("Could not load saved stems from {e:#}. Choose Separate to rebuild them.") });
-                        }
+                    match result {
+                        Ok(st) => self.apply_stems(&key, Ok(st)),
+                        Err(error) => match after_cache_failure(&error, request) {
+                            CacheFailure::Separate(execution) => {
+                                self.with_deck(deck, |app| app.start_stem_separation(key, execution));
+                            }
+                            CacheFailure::Refused(detail) | CacheFailure::Report(detail) => {
+                                self.stem.errors.insert(Some(key.track), StemError { retry_model: None, detail });
+                            }
+                        },
                     }
                 }
                 StemMsg::Done(id, result) => {
@@ -4901,6 +5044,7 @@ impl App {
     /// Return transport activity and the scheduled redraw rate for visible decks.
     pub fn update_transport(&mut self, ctx: &egui::Context, decks_visible: bool) -> (bool, Option<u8>) {
         let running = self.player.transport_running();
+        self.log_session();
         #[cfg(target_os = "linux")]
         {
             // Performance mode, including an initialized sampler's independent
@@ -4932,6 +5076,28 @@ impl App {
         #[cfg(windows)]
         self.capped_redraw_timer.update(matches!(redraw_fps, Some(fps) if fps > 0));
         (running, redraw_fps)
+    }
+
+    /// A few times a second: hand deck starts and stops, and every 30 s while playing the
+    /// output's state, to the app log's worker. Never waits on a deck lock.
+    fn log_session(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = Instant::now();
+        if now < self.session_log_due {
+            return;
+        }
+        self.session_log_due = now + std::time::Duration::from_millis(250);
+        let snapshot = crate::session_log::Snapshot {
+            playing: self.player.decks_running(),
+            output: self.player.output_timing().map(|o| (o.sample_rate_hz, o.requested_frames, o.callback_frames)),
+            counters: crate::session_log::Counters {
+                over_budget: self.player.buffer_load_history().1,
+                lock_timeouts: crate::audio::AUDIO_DROPPED.load(Relaxed),
+            },
+        };
+        for line in self.session_log.observe(now, &snapshot) {
+            crate::applog::try_info(line);
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -5049,7 +5215,8 @@ impl App {
         let first_mem = self.deck.cues.iter().filter(|c| c.kind == CueKind::Memory).map(|c| c.start).fold(f64::NAN, f64::min);
         self.deck.cue_point = if first_mem.is_nan() { self.deck.beats.first().map(|b| b.time).unwrap_or(0.0) } else { first_mem };
         crate::prefs_bridge::on_load(self);
-        self.deck.loading = Some(spawn_load(id, t.path, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
+        let estimate = crate::memory_budget::deck_estimate(t.duration, t.sample_rate);
+        self.deck.loading = Some(spawn_load(id, t.path, estimate, native_base, self.ctx.clone(), self.deck.cancel_work.clone()));
         let previous_stems = {
             let mut st = self.player.state.lock();
             // Preferences > STEMS: "Reset the MUTE/SOLO state while loading".

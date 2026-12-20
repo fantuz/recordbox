@@ -316,6 +316,11 @@ impl Engine {
         }
     }
 
+    /// A pad was pressed (a voice plays or waits for its quantize point).
+    pub(crate) fn wants_to_play(&self) -> bool {
+        self.voices.iter().any(|v| v.playing || v.pending.is_some())
+    }
+
     /// Abort sound and pending launches after a device loss without discarding any clips.
     pub(crate) fn stop_for_output_loss(&mut self) {
         self.seq.stop();
@@ -529,7 +534,7 @@ impl Engine {
                 let speed = if looped && c.sync && c.bpm > 0.0 { (bpm / c.bpm).clamp(0.25, 4.0) as f64 } else { 1.0 };
                 let step = ratio * speed;
                 let pitch_step = if c.mt { ratio } else { step };
-                let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop);
+                let (l, r) = v.reader.frame(&c.audio, v.pos, step, pitch_step, hop, rate);
                 let target = if !c.mute && c.gain.is_finite() { c.gain } else { 0.0 };
                 v.clip_gain.set(target, fade_frames);
                 // The ordinary one-shot stops at the same source position. Approach

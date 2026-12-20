@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 mod audit;
 mod cue_guidance;
+mod health;
 
 const DETAIL_COLUMNS_MIN_WIDTH: f32 = 700.0;
 
@@ -148,7 +149,7 @@ impl ImportSources {
 /// The alias belongs to this review and is passed to the inbound worker only.
 #[derive(Default)]
 struct MediaFolders {
-    audit: audit::Panel,
+    audit: health::Panel,
     enabled: bool,
     recorded: String,
     local: Option<PathBuf>,
@@ -158,7 +159,7 @@ struct MediaFolders {
 
 impl MediaFolders {
     fn validate(&mut self) {
-        self.audit = audit::Panel::default();
+        self.audit.invalidate();
         self.mapping = None;
         self.error = None;
         if self.enabled {
@@ -468,7 +469,7 @@ fn review_window(ctx: &Context, review: &mut Review, library_protected: bool, au
                 let can_check = !working && review.sources.scan.is_none() && review.media.ready()
                     && matches!(review.recovery, Ok(false));
                 if let Some(source) = review.sources.source() {
-                    review.media.audit.show(ui, can_check, &source.dir, review.media.mapping.as_ref());
+                    review.media.audit.show(ui, can_check, source, review.media.mapping.as_ref());
                 }
                 if auto_analysis {
                     ui.label("Auto Analysis is enabled. Adding tracks can queue analysis in recordbox.");
@@ -1209,10 +1210,11 @@ mod tests {
         folders.recorded = r"D:\Music".into();
         folders.validate();
         assert!(folders.ready() && folders.mapping.is_some());
-        folders.audit = audit::Panel::Done(Box::default());
+        let done = health::View::new(Default::default());
+        folders.audit.state = health::State::Done(Box::new(done));
         folders.recorded.clear();
         folders.validate();
-        assert!(matches!(folders.audit, audit::Panel::Idle));
+        assert!(matches!(folders.audit.state, health::State::Idle));
         assert!(!folders.ready());
         folders.enabled = false;
         folders.validate();

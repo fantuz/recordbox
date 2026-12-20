@@ -7,7 +7,8 @@
 //! limiter: rekordbox's REC OUT) to `Engine::tap`. The tap applies the recording level, keeps
 //! the level meters, and writes into a single-producer single-consumer ring without locking,
 //! allocating or touching a file. A writer thread takes the samples out of the ring, converts
-//! them to 44.1 kHz 16-bit and writes the WAV file.
+//! them to 44.1 kHz (`Resampler`: flat to 20 kHz, nothing folded back) and 16 bits (`Pcm16`:
+//! rounded, TPDF dither) and writes the WAV file.
 
 use std::cell::UnsafeCell;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -94,6 +95,8 @@ struct AudioSide {
     was_recording: bool,
     gain: f32,
     rate: u32,
+    /// Turns overs down before the file's 16-bit conversion would clip them (#120).
+    limiter: crate::mixer::Limiter,
 }
 
 /// Three readers take the level meters: the panel, the standby trigger and Preferences.
@@ -189,7 +192,7 @@ impl Engine {
             rate: AtomicU32::new(REC_RATE),
             peaks: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             // One second at up to 192 kHz.
-            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0 }),
+            audio: UnsafeCell::new(AudioSide { pre: vec![0.0; 192_000 * 2], pre_pos: 0, pre_len: 0, was_recording: false, gain: 1.0, rate: 0, limiter: crate::mixer::Limiter::new() }),
         }
     }
 
@@ -217,9 +220,12 @@ impl Engine {
         let step = (target - a.gain) / frames as f32;
         if a.rate != rate {
             (a.rate, a.pre_len, a.pre_pos) = (rate, 0, 0);
+            a.limiter = crate::mixer::Limiter::new();
         }
         let pre_cap = ((rate as u64 * PREROLL_MS / 1000) as usize * 2).min(a.pre.len());
         if recording && !a.was_recording {
+            // (One limiter runs through standby, pre-roll and take, so the pre-roll joins the
+            // take without a gain step; after a quiet standby it is back at unity.)
             // The first block of a recording: the kept second goes in ahead of it.
             let mut sent = 0u64;
             if preroll && a.pre_len > 0 && pre_cap > 0 {
@@ -250,6 +256,11 @@ impl Engine {
                 chunk[k * 2] = l;
                 chunk[k * 2 + 1] = r;
             }
+            // The tap is before the master limiter, and `to_i16` clamps: limit the recorder's
+            // own copy so an over is turned down instead of clipped in the file (#120). Below
+            // full scale this leaves every sample exactly as it was. The meter above still
+            // shows the over, so the DJ can lower the recording level.
+            a.limiter.process(&mut chunk[..n * 2], 2, rate, true);
             if recording {
                 if self.ring.push(&chunk[..n * 2]) {
                     self.frames.fetch_add(n as u64, Relaxed);
@@ -453,8 +464,12 @@ impl SilenceJudge {
 
 // ----------------------------------------------------------------------------- resampling
 
-/// Writer-thread polyphase SRC. The kernel spans an approximately fixed number of
-/// output samples, so higher device rates do not widen the transition band in Hz.
+/// Writer-thread polyphase SRC: a Kaiser-windowed sinc (β = 10, about 100 dB of stopband)
+/// whose passband ends at 20 kHz (0.907 of the lower Nyquist frequency) and whose stopband
+/// starts at the lower Nyquist frequency (22.05 kHz for the 44.1 kHz file), so nothing above
+/// it folds back (#123). The kernel is as long as that 2.05 kHz transition needs at the
+/// device's rate: 75 input frames each side at 48 kHz, 300 at 192 kHz, 600 at 384 kHz (up
+/// to `RS_MAX_HALF`; a device above 650 kHz would get a shorter kernel and a weaker stopband).
 pub struct Resampler {
     advance: u64,
     phases: u64,
@@ -468,8 +483,12 @@ pub struct Resampler {
     bypass: bool,
 }
 
-const RS_HALF: usize = 24;
-const RS_MAX_HALF: usize = 128;
+/// Passband edge as a fraction of the lower Nyquist frequency (20 kHz of 22.05 kHz).
+const RS_PASS: f64 = 0.907;
+/// Stopband attenuation the kernel is sized for (dB), and its Kaiser β.
+const RS_STOP_DB: f64 = 100.0;
+const RS_BETA: f64 = 10.06;
+const RS_MAX_HALF: usize = 1024;
 const RS_MAX_PHASES: usize = 256;
 
 impl Resampler {
@@ -481,14 +500,19 @@ impl Resampler {
         }
         let (advance, phases) = (from / a, to / a);
         let bypass = advance == phases;
+        // Kaiser's estimate of the taps for the transition (RS_PASS .. 1) x the lower
+        // Nyquist frequency, counted in input frames.
+        let ratio = (phases as f64 / advance as f64).min(1.0);
+        let transition = 0.5 * ratio * (1.0 - RS_PASS);
         let half = if bypass { 0 } else {
-            ((RS_HALF as u64 * advance.max(phases)).div_ceil(phases) as usize).min(RS_MAX_HALF)
+            (((RS_STOP_DB - 7.95) / (2.285 * 2.0 * std::f64::consts::PI * transition) / 2.0).ceil() as usize).clamp(8, RS_MAX_HALF)
         };
         // Exact phase tables for common clock ratios; keep exotic ratios bounded.
         let table_phases = (phases as usize).min(RS_MAX_PHASES);
         let mut table = Vec::with_capacity(table_phases * 2 * half);
         if !bypass {
-            let cut = (phases as f64 / advance as f64).min(1.0) * 0.97;
+            // Centre of the transition band, as a fraction of the input's Nyquist frequency.
+            let cut = ratio * (1.0 + RS_PASS) / 2.0;
             let bessel = |x: f64| {
                 let (mut s, mut t, mut k) = (1.0, 1.0, 1.0);
                 while t > 1e-12 * s {
@@ -498,7 +522,7 @@ impl Resampler {
                 }
                 s
             };
-            let beta = 9.0;
+            let beta = RS_BETA;
             let norm = bessel(beta);
             for phase in 0..table_phases {
                 let frac = phase as f64 / table_phases as f64;
@@ -581,9 +605,51 @@ impl Resampler {
 
 // ------------------------------------------------------------------------------- the file
 
-/// JUCE's float to 16-bit conversion (to 32 bits, rounded, then the top 16 bits).
+/// Float to the nearest 16-bit value, without dither (full scale is 32768; overs clip).
+/// JUCE's conversion, which rekordbox uses and the recorder copied before #123, floored:
+/// half an LSB low on average.
 pub fn to_i16(x: f32) -> i16 {
-    (((x.clamp(-1.0, 1.0) as f64 * 2147483647.0).round() as i32) >> 16) as i16
+    (f64::from(x) * 32768.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+/// Float to 16-bit PCM for the recorder's files (#123): round to nearest with TPDF dither of
+/// ±1 LSB (two uniform draws), so the quantisation error is noise with no offset, and a tone
+/// below one LSB is kept rather than lost or turned into a square wave. The floor is
+/// -96.3 dBFS. A sample already on the 16-bit grid (digital silence, full scale, 16-bit
+/// material played at unity) is written unchanged. Seeded, so the same input always writes
+/// the same file.
+pub struct Pcm16 {
+    seed: u32,
+}
+
+impl Default for Pcm16 {
+    fn default() -> Pcm16 {
+        Pcm16::new()
+    }
+}
+
+impl Pcm16 {
+    pub fn new() -> Pcm16 {
+        Pcm16 { seed: 0x9e37_79b9 }
+    }
+
+    fn uniform(&mut self) -> f64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        f64::from(self.seed >> 8) / 16_777_216.0
+    }
+
+    pub fn convert(&mut self, x: f32) -> i16 {
+        let v = (f64::from(x) * 32768.0).clamp(-32768.0, 32767.0);
+        if v.is_nan() {
+            return 0;
+        }
+        if v == v.round() {
+            return to_i16(x);
+        }
+        (v + self.uniform() - self.uniform()).round().clamp(-32768.0, 32767.0) as i16
+    }
 }
 
 /// The 104 bytes rekordbox's (JUCE's) WAV files start with: RIFF, a 52-byte JUNK chunk kept
@@ -610,12 +676,15 @@ pub fn wav_header(data_bytes: u64, rate: u32) -> Vec<u8> {
     h
 }
 
-/// 16-bit stereo WAV writer; the sizes in the header are filled in by `finish`.
+/// 16-bit stereo WAV writer (dithered, `Pcm16`); the sizes in the header are filled in by
+/// `finish`. Any limiting happens on the tap, before the ring; the resampler after it can still
+/// make inter-sample overs, which `Pcm16` clamps to full scale and `clipped_samples` counts.
 pub struct WavWriter {
     file: std::io::BufWriter<std::fs::File>,
     pub frames: u64,
     clipped_samples: u64,
     rate: u32,
+    pcm: Pcm16,
 }
 
 impl WavWriter {
@@ -625,7 +694,7 @@ impl WavWriter {
     fn from_file(file: std::fs::File, rate: u32) -> std::io::Result<Self> {
         let mut file = std::io::BufWriter::with_capacity(1 << 16, file);
         file.write_all(&wav_header(0, rate))?;
-        Ok(WavWriter { file, frames: 0, clipped_samples: 0, rate })
+        Ok(WavWriter { file, frames: 0, clipped_samples: 0, rate, pcm: Pcm16::new() })
     }
     pub fn write(&mut self, interleaved: &[f32]) -> std::io::Result<()> {
         let mut bytes = [0u8; 4096];
@@ -633,7 +702,7 @@ impl WavWriter {
             let mut clipped = 0;
             for (i, s) in part.iter().enumerate() {
                 clipped += u64::from(s.abs() > 1.0);
-                bytes[i * 2..i * 2 + 2].copy_from_slice(&to_i16(*s).to_le_bytes());
+                bytes[i * 2..i * 2 + 2].copy_from_slice(&self.pcm.convert(*s).to_le_bytes());
             }
             self.file.write_all(&bytes[..part.len() * 2])?;
             self.clipped_samples = self.clipped_samples.saturating_add(clipped);
@@ -1549,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn samples_are_written_as_juce_converts_them() {
+    fn samples_are_rounded_to_the_nearest_16_bit_value() {
         assert_eq!(to_i16(1.0), 32767);
         assert_eq!(to_i16(2.0), 32767);
         assert_eq!(to_i16(-1.0), -32768);
@@ -1557,7 +1626,10 @@ mod tests {
         assert_eq!(to_i16(0.5), 16384);
         assert_eq!(to_i16(-0.5), -16384);
         assert_eq!(to_i16(100.0 / 32768.0), 100);
-        assert_eq!(to_i16(20000.0 / 32768.0), 19999, "the top 16 of 32 bits: large values land one below");
+        assert_eq!(to_i16(20000.0 / 32768.0), 20000, "JUCE's conversion floored this to 19999");
+        assert_eq!(to_i16(-0.6 / 32768.0), -1);
+        assert_eq!(to_i16(-0.4 / 32768.0), 0, "JUCE's conversion floored this to -1");
+        assert_eq!(to_i16(f32::NAN), 0);
         let d = tmp("wav");
         let p = d.join("a.wav");
         let mut w = WavWriter::create(&p, 44100).unwrap();
@@ -1751,6 +1823,111 @@ mod tests {
         assert_eq!(engine.ring.pop(&mut samples), samples.len());
         assert!(samples[..4 * 512].iter().all(|sample| *sample == 0.5));
         assert!(samples[4 * 512..].iter().all(|sample| *sample == 0.25));
+    }
+
+    #[test]
+    fn a_recording_turns_an_over_down_instead_of_clipping_it() {
+        // #120: the recorder taps the mix before the master limiter, and to_i16 clamps, so
+        // two loud decks used to be hard-clipped in the file. Below full scale the recording
+        // must stay exactly the mix (rekordbox's conversion); above it, it is limited.
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        engine.recording.store(true, SeqCst);
+        let sine = |amp: f32, i: usize| amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin();
+        let block = 256usize;
+        let blocks = rate as usize / 2 / block;
+        // Half a second at -6 dBFS: recorded unchanged.
+        for b in 0..blocks {
+            let mix: Vec<f32> = (0..block).flat_map(|k| { let v = sine(0.5, b * block + k); [v, v] }).collect();
+            engine.tap(&mix, 2, rate);
+        }
+        let mut quiet = vec![0.0f32; blocks * block * 2];
+        assert_eq!(engine.ring.pop(&mut quiet), quiet.len());
+        for (i, f) in quiet.chunks_exact(2).enumerate() {
+            assert_eq!(f[0], sine(0.5, i), "frame {i}: a mix below full scale was changed");
+        }
+        // Half a second at +6 dBFS: limited, still a sine.
+        for b in 0..blocks {
+            let mix: Vec<f32> = (0..block).flat_map(|k| { let v = sine(2.0, b * block + k); [v, v] }).collect();
+            engine.tap(&mix, 2, rate);
+        }
+        let mut loud = vec![0.0f32; blocks * block * 2];
+        assert_eq!(engine.ring.pop(&mut loud), loud.len());
+        let left: Vec<f32> = loud.chunks_exact(2).map(|f| f[0]).collect();
+        let peak = left.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak <= 1.0 + 1e-6, "the recording reached {peak}: it would be clipped by to_i16");
+        let settled = &left[rate as usize / 20..];
+        let rms = (settled.iter().map(|v| v * v).sum::<f32>() / settled.len() as f32).sqrt();
+        let crest = settled.iter().fold(0.0f32, |a, v| a.max(v.abs())) / rms;
+        assert!(crest > 1.35, "crest factor {crest:.3}: the over was squared off");
+    }
+
+    #[test]
+    fn the_pre_roll_joins_the_take_without_a_gain_step() {
+        // Second review of #258: a fresh limiter per recording made a step where the pre-roll
+        // (limited at the old gain after an over) joins the take (+4.1 dB, about 1.4 ms of
+        // clipping while the mix is still over).
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        engine.set_preroll(true);
+        let x = |i: usize| {
+            let amp = if i < rate as usize * 3 / 2 { 0.5 } else { 2.0 };
+            amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin()
+        };
+        let block = 256usize;
+        let standby = rate as usize * 2; // the last half second of it is over full scale
+        let mut i = 0;
+        while i < standby + rate as usize / 10 {
+            if i == standby {
+                engine.recording.store(true, SeqCst);
+            }
+            let mix: Vec<f32> = (i..i + block).flat_map(|k| [x(k), x(k)]).collect();
+            engine.tap(&mix, 2, rate);
+            i += block;
+        }
+        let pre = (rate as u64 * PREROLL_MS / 1000) as usize;
+        let mut file = vec![0.0f32; (pre + rate as usize / 10) * 2];
+        assert_eq!(engine.ring.pop(&mut file), file.len());
+        assert!(file.iter().all(|v| v.abs() <= 1.0));
+        // The gain the limiter applied, frame by frame, where the input is far from zero.
+        let gain: Vec<(usize, f32)> = (0..file.len() / 2)
+            .map(|f| (f, standby - pre + f))
+            .filter(|&(_, k)| x(k).abs() > 0.5)
+            .map(|(f, k)| (f, file[f * 2] / x(k)))
+            .collect();
+        let around: Vec<f32> = gain.iter().filter(|(f, _)| f.abs_diff(pre) < rate as usize / 200).map(|(_, g)| *g).collect();
+        let (lo, hi) = around.iter().fold((f32::MAX, 0.0f32), |(lo, hi), g| (lo.min(*g), hi.max(*g)));
+        assert!(!around.is_empty());
+        assert!(20.0 * (hi / lo).log10() < 0.5, "the gain jumps {:.1} dB where the pre-roll joins the take", 20.0 * (hi / lo).log10());
+    }
+
+    #[test]
+    fn each_recording_starts_with_a_fresh_limiter() {
+        // Review of #258: the recorder's limiter state carried over from one recording to
+        // the next, so a quiet take could start turned down after a loud one. It is one
+        // continuous limiter, so after a quiet standby a new take starts at unity.
+        let rate = 48_000u32;
+        let engine = Engine::new();
+        let tone = |amp: f32, frames: usize| -> Vec<f32> {
+            (0..frames).flat_map(|i| { let v = amp * (std::f32::consts::TAU * 100.0 * i as f32 / rate as f32).sin(); [v, v] }).collect()
+        };
+        engine.recording.store(true, SeqCst);
+        engine.tap(&tone(2.0, 4800), 2, rate);
+        engine.recording.store(false, SeqCst);
+        let mut drain = vec![0.0f32; 9600];
+        engine.ring.pop(&mut drain);
+        // A second of standby between the takes, as the output stream keeps tapping: the
+        // limiter has held and released by then (50 ms, then a 600 ms time constant).
+        for _ in 0..(rate as usize / 256) {
+            engine.tap(&tone(0.5, 256), 2, rate);
+        }
+        // The very next recording, at once: its first block is the mix, untouched.
+        engine.recording.store(true, SeqCst);
+        let quiet = tone(0.5, 256);
+        engine.tap(&quiet, 2, rate);
+        let mut got = vec![0.0f32; 512];
+        assert_eq!(engine.ring.pop(&mut got), 512);
+        assert_eq!(got, quiet, "the new recording started limited");
     }
 
     #[test]
@@ -2087,6 +2264,78 @@ mod tests {
         let mut out = vec![];
         rs.process(&[0.1, 0.2, 0.3, 0.4], &mut out);
         assert_eq!(out, vec![0.1, 0.2, 0.3, 0.4]);
+    }
+
+    /// A tone (left only) through the recorder's resampler from `device` Hz; the analysed part
+    /// of the left channel (100 to 600 ms).
+    fn through_src(device: u32, hz: f64) -> Vec<f64> {
+        let input: Vec<f32> = (0..device as usize)
+            .flat_map(|i| [(0.5 * (std::f64::consts::TAU * hz * i as f64 / f64::from(device)).sin()) as f32, 0.0])
+            .collect();
+        let mut converter = Resampler::new(device, REC_RATE);
+        let mut out = Vec::new();
+        for part in input.chunks(512 * 2) {
+            converter.process(part, &mut out);
+        }
+        out.iter().step_by(2).skip(REC_RATE as usize / 10).take(REC_RATE as usize / 2).map(|&v| f64::from(v)).collect()
+    }
+
+    #[test]
+    fn recorder_src_keeps_20khz_and_folds_nothing_back_from_any_device_rate() {
+        // #123: from a 48 kHz device a 23 kHz tone folded to 21.1 kHz at -32.5 dB, and 20 kHz
+        // lost 0.41 dB. Above the file's Nyquist (22.05 kHz) nothing may come back; up to
+        // 20 kHz the response is flat.
+        use crate::sinc::measure::{db, fold, tone_level};
+        let file = f64::from(REC_RATE);
+        for (device, ultrasonic) in [(48_000u32, 23_000.0), (88_200, 30_000.0), (96_000, 30_000.0), (192_000, 30_000.0), (192_000, 60_000.0), (384_000, 22_500.0)] {
+            for hz in [1_000.0, 18_000.0, 20_000.0] {
+                let gain = db(tone_level(&through_src(device, hz), file, hz) / 0.5);
+                assert!(gain.abs() < 0.1, "{device} Hz: {hz} Hz at {gain:.3} dB");
+            }
+            let alias = fold(ultrasonic, file);
+            let level = db(tone_level(&through_src(device, ultrasonic), file, alias) / 0.5);
+            assert!(level < -90.0, "{device} Hz: {ultrasonic} Hz folds to {alias} Hz at {level:.1} dB");
+        }
+    }
+
+    #[test]
+    fn recordings_are_rounded_with_tpdf_dither_and_keep_tones_below_one_lsb() {
+        // #123: to_i16 floored (JUCE's conversion), half an LSB low on average, and a
+        // -100 dBFS tone came out 5.8 dB louder, turned into a square wave.
+        use crate::sinc::measure::{db, fit, tone_level};
+        let rate = f64::from(REC_RATE);
+        let lsb = 1.0 / 32_768.0;
+        let tone = |dbfs: f64| -> Vec<f32> {
+            let a = 10f64.powf(dbfs / 20.0);
+            (0..REC_RATE as usize).map(|i| (a * (std::f64::consts::TAU * 997.0 * i as f64 / rate).sin()) as f32).collect()
+        };
+        let convert = |x: &[f32]| -> Vec<f64> {
+            let mut pcm = Pcm16::new();
+            x.iter().map(|&v| f64::from(pcm.convert(v)) * lsb).collect()
+        };
+        for dbfs in [-60.0, -90.0, -100.0] {
+            let x = tone(dbfs);
+            let y = convert(&x);
+            let dc = y.iter().zip(&x).map(|(q, &v)| q - f64::from(v)).sum::<f64>() / y.len() as f64;
+            assert!((dc / lsb).abs() < 0.02, "{dbfs} dBFS: DC {:.3} LSB", dc / lsb);
+            let gain = db(fit(&y, rate, 997.0).0 / 10f64.powf(dbfs / 20.0));
+            assert!(gain.abs() < 1.0, "{dbfs} dBFS: the tone comes out at {gain:+.2} dB");
+        }
+        // About one LSB: plain rounding leaves harmonics about 12 dB down; dithered, the
+        // error is noise.
+        let y = convert(&tone(-90.0));
+        let fundamental = tone_level(&y, rate, 997.0);
+        let harmonics = (2..=9).map(|k| tone_level(&y, rate, 997.0 * k as f64).powi(2)).sum::<f64>().sqrt();
+        assert!(db(harmonics / fundamental) < -25.0, "harmonics at {:.1} dB", db(harmonics / fundamental));
+        // The noise floor of TPDF dither: half an LSB RMS, -96.3 dBFS.
+        let tiny = vec![1e-9f32; REC_RATE as usize];
+        let floor = (convert(&tiny).iter().map(|v| v * v).sum::<f64>() / tiny.len() as f64).sqrt();
+        assert!((db(floor) + 96.3).abs() < 0.5, "floor {:.1} dBFS", db(floor));
+        // Digital silence, full scale and samples on the 16-bit grid stay exactly as they are;
+        // the same input always writes the same file.
+        let mut pcm = Pcm16::new();
+        assert_eq!([0.0, 1.0, -1.0, 2.0, 0.25, 100.0 / 32_768.0].map(|v| pcm.convert(v)), [0, 32767, -32768, 32767, 8192, 100]);
+        assert_eq!(convert(&tone(-90.0)), y);
     }
 
     #[test]
