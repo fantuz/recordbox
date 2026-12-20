@@ -3,7 +3,8 @@
 The importer materializes effective PQTZ beat times by adding the signed
 big-endian 16-bit header shift at section offset `0x12` to each raw millisecond
 timestamp exactly once. Negative shifts are supported when the resulting beat
-times stay nonnegative. A grid with any effective timestamp before zero is
+times fit the unsigned 32-bit millisecond field. Reject the entire grid on
+overflow. A grid with any effective timestamp before zero is
 left unimported: the audible grid model drops preroll beats, which would change
 native PSSI's positional beat indices. It is not clamped or wrapped into an
 incorrect imported grid. Supporting that case requires explicit preservation
@@ -20,13 +21,32 @@ count and checksum supplies no fractions. Bytes 48–51 store the one-based beat
 index of an explicit bar origin, or zero for automatic numbering. Reject an
 out-of-range origin. Desktop write-back preserves this field for whole-grid
 nudges and blocks rebuilding a grid with an explicit origin or a cleared
-mirror. USB export can retain a valid, unchanged pair. A newly generated
-USB grid uses automatic bar numbering.
+mirror. USB export rechecks the cached DAT and EXT that will supply the
+actual sections, including when a legacy segment grid matches DAT alone.
+A conflicting path or stale mirror disqualifies the native grid and its
+phrases. A legacy EXT can omit the mirror. Only DAT supplies PQTZ and
+only EXT supplies PQT2 and PSSI. A newly generated USB grid uses automatic
+bar numbering.
 
-The public P016 and P053 tests replay 368 and 257 beats through import,
-catalogue reload and export. These are unshifted examples. Signed edits,
-negative preroll and cleared mirrors have separate constructed controls.
-They test the representation and do not qualify a physical player.
+The [pinned public P016 and P053 pairs](https://github.com/Holzhaus/rekordcrate/tree/68cd702e9c78bde4b9eab477e0a7547a0cb69768/data/complete_export/demo_tracks/PIONEER/USBANLZ)
+provide 368 and 257 unshifted beats. The originals and the reconstructed
+sections cover the same two lists. The container test imports copies,
+reopens the catalogue and checks every beat in a fresh export. It then
+changes only the signed header in the copies. A +414 ms edit retains the
+validated fractions. A -166 ms edit would put the first beat of each
+track before zero, so neither list is imported and the raw cache survives.
+Restoring zero must reproduce both timing sections byte for byte.
+Other generated controls cover negative edits that stay in range and
+the cleared desktop mirror. No physical player or music is required.
+
+To reproduce the container check, set `RECORDBOX_TEST_ORACLES` to the
+pinned checkout root containing the two DAT and EXT pairs under
+`data/complete_export/demo_tracks/PIONEER/USBANLZ`. Run the following
+command from the Recordbox repository root.
+
+```sh
+cargo test --locked --manifest-path app/Cargo.toml --bin recordbox export::public_device_tests::public_dat_ext_pairs_survive_header_edits_and_catalogue_reload -- --exact --ignored --nocapture --test-threads=1
+```
 
 A synthetic 12-beat test takes a variable-tempo grid through the same
 import, catalogue reload and fresh export. It starts on beat three,
@@ -98,8 +118,20 @@ the local models available.
 cargo test --locked --manifest-path app/Cargo.toml --bin recordbox hp_reference_grids -- --ignored --nocapture
 ```
 
-Compare every row and report missing or skipped tracks as failures. Keep
-private audio, local library paths and captures out of published logs.
+A comparison requires at least one pair and fails if any pair is skipped
+or disagrees. Supply strictly increasing nonnegative timestamps. The report
+gives source and analysis rates, decoder skip and lead in frames, per-track
+residuals at the chosen resolution, and maximum absolute error and drift
+across the run. End-to-end drift is the last residual minus the first.
+Missing or extra beats and invalid times make that drift unavailable for
+the affected pair. Keep private audio, local library paths and captures
+out of published logs.
+
+The regular tests replay programmed sample positions at 44.1 and 48 kHz.
+They check all 40 beats in each pickup variant and include a 128 to 86 BPM
+step, a ramp and a four-second rest at 60, 61, 89, 90, 150 and 200 seconds.
+These tests cover conversion and scoring. Measuring onset and downbeat
+accuracy from audio still requires the separate detector comparison.
 
 AlphaTheta exposes BPM/Grid and Phrase as separate analysis choices. Its Normal
 mode targets tracks with relatively consistent tempo, Dynamic targets significant
