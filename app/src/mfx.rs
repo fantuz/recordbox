@@ -495,7 +495,8 @@ pub struct Engine {
     user: [[Option<Arc<Sample>>; 2]; 2],
     /// Counted up each time a unit's drop starts (the interface then stops the deck).
     pub dropped: [u32; 2],
-    drop_deck: [u8; 2],
+    // Deck and cancellation count at the time of each drop.
+    drop_source: [(u8, u32); 2],
     off: SlotParams,
 }
 
@@ -505,7 +506,7 @@ impl Engine {
 
     pub fn try_new_at(rate: usize) -> Option<Engine> {
         let cmd = Cmd { on: false, cancel: 0, knob: 0.0, comps: [NONE; 4], deck: 0, bpm: 120.0, gain: 1.0, playing: false };
-        Some(Engine { suspended: [false; 2], capacity_rate: rate, cmd: [cmd, Cmd { deck: 1, ..cmd }], units: [UnitEng::try_new_at(rate)?, UnitEng::try_new_at(rate)?], samples: Default::default(), user: Default::default(), dropped: [0; 2], drop_deck: [0, 1], off: SlotParams::new(Kind::Delay) })
+        Some(Engine { suspended: [false; 2], capacity_rate: rate, cmd: [cmd, Cmd { deck: 1, ..cmd }], units: [UnitEng::try_new_at(rate)?, UnitEng::try_new_at(rate)?], samples: Default::default(), user: Default::default(), dropped: [0; 2], drop_source: [(0, 0), (1, 0)], off: SlotParams::new(Kind::Delay) })
     }
 
     /// Called before the next bus runs. A fault in the master mix can
@@ -532,7 +533,7 @@ impl Engine {
     }
 
     /// Hand over (or take back) the file of a unit's column (0 BUILD SAMPLE, 1 DROP SAMPLE).
-    /// The interface receives the old sample and releases it after unlocking the rack.
+    /// The old sample returns in the mailbox for release on the UI thread.
     pub fn set_user(&mut self, u: usize, col: usize, s: Option<Arc<Sample>>) -> Option<Arc<Sample>> {
         std::mem::replace(&mut self.user[u][col], s)
     }
@@ -586,7 +587,7 @@ impl Engine {
             phase: [self.phase(0), self.phase(1)],
             knob: self.cmd[0].knob,
             dropped: self.dropped,
-            deck: self.drop_deck,
+            source: self.drop_source,
         }
     }
 
@@ -596,7 +597,7 @@ impl Engine {
         std::mem::swap(&mut self.samples, &mut old.samples);
         std::mem::swap(&mut self.user, &mut old.user);
         self.dropped = old.dropped;
-        self.drop_deck = old.drop_deck;
+        self.drop_source = old.drop_source;
     }
 
     pub fn busy(&self) -> bool {
@@ -792,7 +793,7 @@ impl Engine {
                 let wait = e.rel_len.saturating_sub(e.t) as usize;
                 e.phase = Phase::Drop;
                 self.dropped[u] = self.dropped[u].wrapping_add(1);
-                self.drop_deck[u] = cmd.deck;
+                self.drop_source[u] = (cmd.deck, cmd.cancel);
                 if let Some(no) = voice_no(e.comps[3]) {
                     e.hit[1] = Voice { no, pos: Some(0.0), speed: 1.0, wait: wait.min(frames) };
                 }
@@ -976,6 +977,7 @@ const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Default)]
 pub struct MfxState {
     pub units: [UnitUi; 2],
+    armed: bool,
     /// The samples are being (or have been) read.
     loading: Option<std::sync::mpsc::Receiver<SampleTable>>,
     loaded: bool,
@@ -1171,17 +1173,30 @@ pub(crate) struct Feedback {
     pub phase: [Phase; 2],
     pub knob: f32,
     pub dropped: [u32; 2],
-    deck: [u8; 2],
+    source: [(u8, u32); 2],
+}
+
+impl UnitUi {
+    fn observe_drop(&mut self, feedback: Feedback, u: usize) -> Option<usize> {
+        if feedback.dropped[u] == self.seen { return None; }
+        self.seen = feedback.dropped[u];
+        let (deck, cancel) = feedback.source[u];
+        (cancel == self.cancel).then_some(usize::from(deck))
+    }
 }
 
 impl MfxState {
     pub(crate) fn stop(&mut self, last: Option<Feedback>) -> [u32; 2] {
         for (u, ui) in self.units.iter_mut().enumerate() {
+            // A drop can occur between reading feedback and audio consuming
+            // this stop. Invalidate it even when the UI re-enables immediately.
+            if self.armed { ui.cancel = ui.cancel.wrapping_add(1); }
             ui.on = false;
             ui.phase_on = false;
             ui.knob = 0.0;
             if let Some(status) = last { ui.seen = status.dropped[u]; }
         }
+        self.armed = false;
         self.units.map(|u| u.cancel)
     }
 
@@ -1202,14 +1217,14 @@ pub(crate) fn commands(app: &mut crate::app::App, last: Option<Feedback>, bpm: &
     let mut stop = Vec::new();
     let p = &app.prefs.fx.mfx;
     let st = &mut app.px.fxx.mfx;
+    st.armed = true;
     let commands = std::array::from_fn(|u| {
         let deck = p.deck(u);
         let sel = p.select[u].min(3) as usize;
         let s = &mut st.units[u];
         s.phase_on = s.on || last.is_some_and(|f| f.phase[u] != Phase::Idle);
-        if let Some(status) = last.filter(|f| f.dropped[u] != s.seen) {
-            s.seen = status.dropped[u];
-            if p.stop_deck { stop.push(status.deck[u] as usize); }
+        if let Some(source) = last.and_then(|status| s.observe_drop(status, u)) {
+            if p.stop_deck { stop.push(source); }
         }
         Cmd { on: s.on, cancel: s.cancel, knob: s.knob, comps: p.comps[sel], deck: deck as u8, bpm: bpm[deck], gain: 10f32.powf(p.volume.clamp(-12.0, 12.0) / 20.0), playing: st.playing[deck] }
     });
@@ -1260,6 +1275,47 @@ mod tests {
         assert_eq!(engine.suspended_rates(), [None, None]);
         engine.suspend_bus(crate::fx::MASTER);
         assert_eq!(engine.suspended_rates(), [Some(48_000); 2]);
+    }
+
+    #[test]
+    fn queued_samples_coalesce_and_last_ownership_returns_to_the_ui() {
+        let mut engine = Engine::new();
+        let sample = || Arc::new(Sample { data: vec![0.5; 32], rate: 48_000.0 });
+        let old = sample();
+        let retired = Arc::downgrade(&old);
+        engine.set_user(0, 0, Some(old));
+        let mut first = SampleUpdates::default();
+        first.user[0][0] = Some(Some(sample()));
+        first.user[1][0] = Some(Some(sample()));
+        let mut newer = SampleUpdates::default();
+        newer.user[0][0] = Some(None);
+        first.collect(newer);
+        assert_eq!(crate::rt_guard::forbid_alloc(|| first.install(&mut engine)).1, 0);
+        assert!(engine.user[0][0].is_none() && engine.user[1][0].is_some());
+        assert_eq!(retired.strong_count(), 1);
+        drop(first);
+        assert_eq!(retired.strong_count(), 0);
+    }
+
+    #[test]
+    fn a_drop_between_feedback_and_stop_never_stops_the_next_deck() {
+        let mut engine = Engine::new();
+        let mut ui = MfxState { armed: true, ..Default::default() };
+        let before = engine.feedback();
+        let drop_now = |m: &mut Engine| {
+            m.units[0].phase = Phase::Release;
+            m.units[0].rel_len = 1;
+            m.master(&mut [0.0; 64], 48_000);
+        };
+        drop_now(&mut engine);
+        assert_eq!(engine.dropped[0], 1);
+        engine.stop_audio(ui.stop(Some(before)));
+        assert_eq!(ui.units[0].observe_drop(engine.feedback(), 0), None);
+        engine.cmd[0].deck = 2;
+        drop_now(&mut engine);
+        engine.cmd[0].deck = 0;
+        assert_eq!(ui.units[0].observe_drop(engine.feedback(), 0), Some(2));
+        assert_eq!(ui.units[0].observe_drop(engine.feedback(), 0), None);
     }
 
     #[test]

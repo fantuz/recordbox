@@ -79,28 +79,40 @@ still requires a successful local commit, and the admitted save is
 synchronous. See [the frame timing guide](FRAME-TIMING.md#check-frame-gaps-after-analysis-saves)
 and [the remaining writer work](https://github.com/fantuz/recordbox/issues/189).
 
-A device-free Beat FX test exercises an audio-owned Echo instance with a
-bounded control handoff. It does not replace the production rack or imply
-that live rack lock misses have been eliminated.
-[Prototype scope and verification](FX-OFFLINE-RENDER.md#audio-owned-echo-handoff-test).
+### Live FX handoff ([#171](https://github.com/fantuz/recordbox/issues/171))
 
-### Continuous Beat FX controls (#171)
+The output callback owns the running DSP during playback. Ordinary UI edits
+and diagnostics never borrow the live rack. Continuous level, beat value,
+fixed TIME and single-mode knob changes use an atomic snapshot. The UI
+prepares missing channels, optional cores, Pad FX, Release FX and Merge FX
+outside the transfer guard. A route change queues the full settings and
+any new storage together. A subsequent knob edit follows the queued route.
 
-For an already prepared mixer, the UI publishes level, beat value, changes
-to a fixed TIME, and both single-mode knobs for all eight slots without
-taking `RACK`. The callback tries one copy per period. An unfinished update
-leaves the last complete settings and their delay lines running. Structural
-updates discard stale controls while holding the rack. Their scope includes
-assignments, on/off edges, effect selection, a switch between beats and
-fixed TIME, and changes to the device rate.
+At the start of a period the callback makes one nonblocking attempt to
+receive a pending edit. If the UI is busy the previous wet route continues
+to render. Existing channels keep their delay history. A device-rate
+change replaces the whole rack only after preparation succeeds. Allocation
+failures back off for five seconds at that rate. Replaced buffers and
+sample tables return to the UI for destruction. The callback publishes
+diagnostic and Merge FX feedback separately, without waiting for readers.
 
-`audio::live_fx_controls::tests` stalls a writer after its first unit for
-64 periods, then exercises 128 periods of edits. The test compares every
-wet period with direct updates and a dry render. It checks for allocation,
-deallocation, partial settings and missed rack locks. It runs without a
-device. Pad, Merge and held Release FX still use the shared rack, as does
-engine preparation. Full audio ownership and hardware confirmation remain
-open in [#171](https://github.com/fantuz/recordbox/issues/171).
+Eight distinct changes can wait for audio. Continuous rides during a hold
+update the last pending state. On overflow the latest complete state
+supersedes all pending changes. This can skip short gestures but prevents
+an old press replaying after a release. Leaving Performance cancels queued
+gestures. Offline players without output consume their own publications.
+Panic recovery and repair of quarantined buses still require exceptional
+exclusive access to the rack.
+
+The [Echo prototype](FX-OFFLINE-RENDER.md#audio-owned-echo-handoff-test)
+is separate from the production tests. Run `audio::live_fx_controls::tests`
+to stall a snapshot writer or both transfer guards for 64 callback periods
+and then drive 128 control or assignment changes. Each wet period must match
+a direct render, differ from the dry render and incur zero heap traffic or
+missed rack locks. `fx::live::tests` covers ordered presses, saturation,
+retirement, rate failures and audible color tails. `mfx::tests` checks
+sample ownership and cancellation across delayed feedback. These are
+device-free regression tests. They do not measure driver latency.
 
 ## Measuring waveform copies on removal
 

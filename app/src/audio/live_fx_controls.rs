@@ -120,6 +120,7 @@ mod tests {
     use crate::audio::{
         render_cue, Decoded, MasterGain, PlayState, StreamDecks, RACK_LOCK_TIMEOUTS,
     };
+    use crate::fx::live::{Route as LiveRoute, MAIL};
     use crate::fx::{lock_prepared_at, Kind, PadSet, RACK};
     use parking_lot::Mutex;
     use std::sync::{mpsc, Arc};
@@ -161,6 +162,30 @@ mod tests {
         Dry,
         Direct,
         Published,
+        Structural,
+    }
+
+    fn submit(settings: [UnitParams; 2]) {
+        let ready = MAIL.submit(
+            LiveRoute {
+                settings,
+                enabled: true,
+                performance: true,
+                color: [(0, 0.5, 0.5); 2],
+                release: None,
+                master_bpm: 120.0,
+                pads: [PadSet::NONE; 4],
+                pad_bpm: [120.0; 4],
+                pad_quantize: [false; 4],
+                merge: None,
+                cancel: [0; 2],
+            },
+            [false; 4],
+            false,
+            RATE,
+            Default::default(),
+        );
+        assert!(ready.complete);
     }
 
     fn capture(route: Route) -> Vec<f32> {
@@ -186,7 +211,9 @@ mod tests {
         *RACK.lock() = None;
         CONTROLS.discard();
         let initial = settings(0.55);
-        if route != Route::Dry {
+        if route == Route::Structural {
+            submit(initial);
+        } else if route != Route::Dry {
             let mut rack = lock_prepared_at(
                 &RACK,
                 initial,
@@ -232,22 +259,34 @@ mod tests {
                 let shared = RACK.lock();
                 let rack = shared.as_ref().unwrap();
                 for (unit, params) in rack.units.iter().zip(expected) {
+                    assert_eq!(unit.params.assign, params.assign);
                     assert_eq!(unit.params.one.level, params.one.level);
                     assert_eq!(unit.params.slots[2].level, params.slots[2].level);
                 }
             }
         };
-        if route == Route::Published {
+        if route == Route::Structural {
+            // Adding a second channel must not reset the live Echo on deck 1.
+            let mut next = settings(0.8);
+            next[1].assign[3] = true;
+            submit(next);
+        }
+        if matches!(route, Route::Published | Route::Structural) {
             std::thread::scope(|scope| {
                 let (held, paused) = mpsc::sync_channel(0);
                 let (resume, waiting) = mpsc::sync_channel(0);
                 let ui = scope.spawn(move || {
-                    CONTROLS.write(Knobs::read(&settings(0.8)), || {
+                    let pause = || {
                         held.send(()).unwrap();
                         waiting
                             .recv_timeout(std::time::Duration::from_secs(30))
                             .unwrap();
-                    });
+                    };
+                    if route == Route::Structural {
+                        MAIL.stall_producer(pause);
+                    } else {
+                        CONTROLS.write(Knobs::read(&settings(0.8)), pause);
+                    }
                 });
                 paused.recv().unwrap();
                 for _ in 0..STALL {
@@ -262,7 +301,7 @@ mod tests {
             }
         }
         for i in 0..RIDES {
-            let edited = settings(if i % 2 == 0 { 0.8 } else { 0.6 });
+            let mut edited = settings(if i % 2 == 0 { 0.8 } else { 0.6 });
             match route {
                 Route::Direct => {
                     let mut shared = RACK.lock();
@@ -270,6 +309,14 @@ mod tests {
                     for (unit, params) in rack.units.iter_mut().zip(edited) {
                         unit.params = params;
                     }
+                }
+                Route::Structural => {
+                    edited[1].assign[3] = i % 2 == 0;
+                    if i != 0 {
+                        submit(edited);
+                    }
+                    MAIL.knobs(Knobs::read(&settings(0.1)));
+                    MAIL.knobs(Knobs::read(&edited));
                 }
                 Route::Published if i != 0 => {
                     // Multiple UI edits in one period. Only the newest is audible.
@@ -306,10 +353,15 @@ mod tests {
         let dry = capture(Route::Dry);
         let reference = capture(Route::Direct);
         let wet = capture(Route::Published);
+        let structural = capture(Route::Structural);
         assert_eq!(RACK_LOCK_TIMEOUTS.load(SeqCst), before);
         for block in WARM..(WARM + STALL + RIDES) {
             let span = block * BLOCK..(block + 1) * BLOCK;
             let out = &wet[span.clone()];
+            assert!(
+                structural[span.clone()] == reference[span.clone()],
+                "structural handoff mismatch in period {block}"
+            );
             assert!(
                 out == &reference[span.clone()],
                 "wet frame mismatch in period {block}"
