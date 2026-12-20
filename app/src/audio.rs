@@ -154,8 +154,6 @@ pub fn decode_file(path: &str) -> Result<Decoded> {
 }
 
 pub fn decode_until(path: &str, cancelled: impl Fn() -> bool) -> Result<Decoded> {
-    // The decks' interpolation tables (a no-op once built), on the decoding worker.
-    crate::sinc::warm();
     decode_with_timeline(path, mp3_timeline(), cancelled)
 }
 
@@ -277,6 +275,9 @@ impl DecodeLimit {
 }
 
 fn decode_with_budget(path: &str, timeline: Mp3Timeline, cancelled: impl Fn() -> bool, limit: DecodeLimit) -> Result<Decoded> {
+    // The decks' interpolation tables (a no-op once built), on the decoding worker: deck
+    // loads, sampler pads and analysis all come through here, never the audio thread.
+    crate::sinc::warm();
     if cancelled() { anyhow::bail!("stopped"); }
     let mut file = std::fs::File::open(path)?;
     let aiff = aiff::frame_bounds(&mut file)?;
@@ -3194,11 +3195,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
     let fade_curve = |i| recovery_gain(i, usize::from(top) + 1);
     // Nothing sounds and nothing moves: the deck rests where it is.
     if deck_at_rest(route.index, s) {
-        // A deck at rest at the file's own rate waits on a whole frame (a seek or cue sets
-        // fractional positions), so unit-speed playback starts on `sinc::read`'s exact path.
-        if s.audio.as_ref().is_some_and(|a| a.sr == rate) {
-            s.pos = s.pos.round();
-        }
+        // (It keeps a fractional position, so rim and jog moves keep their fractions; at the
+        // file's own rate it glides onto a whole frame once it plays, see "move on".)
         if s.dsp.live_pitch_selected { s.reset_live_pitch(); }
         s.search_count = 0;
         s.dsp.track_level = None;
@@ -3774,8 +3772,8 @@ fn render_signal<const DIRECT: bool, const SPLIT: bool>(s: &mut PlayState, out: 
         let mut advance = step * d.vel;
         if step == 1.0 && d.vel.abs() == 1.0 && d.ramp == 0 && jog == Jog::None && !searching && !counted {
             // At the file's own rate and speed, glide onto a whole frame (at most 0.2 % fast
-            // or slow, a few milliseconds) after a start ramp, a bend or a loop wrap left the
-            // position between frames: from then on the deck reads samples directly
+            // or slow, at most 250 frames) after a paused move, a start ramp, a bend or a loop
+            // wrap left the position between frames: from then on the deck reads samples directly
             // (`sinc::read`'s exact path) instead of through the kernel.
             let off = d.snd - d.snd.round();
             if off != 0.0 {

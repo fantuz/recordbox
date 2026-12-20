@@ -37,8 +37,9 @@
 //!
 //! The whole track is in memory, so the kernel is centred on the read position: no latency.
 //! `read` uses no heap and no locks. `warm` builds the tables (about 12 MB, 50 to 80 ms); the
-//! player calls it when it starts, the decoder after each track and the output before each
-//! stream. A read before then uses the cubic, as a safety net.
+//! player calls it when it starts, the output before each stream, and every decode (deck
+//! loads, sampler pads, analysis) first, on its worker thread. A read before then uses the
+//! cubic, as a safety net.
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
