@@ -1773,12 +1773,9 @@ pub fn run_export(mut req: ExportRequest, progress: &dyn Fn(Progress), cancel: &
             g.beats(limit)
         }).unwrap_or_default();
         let wave = et.wave.clone().unwrap_or_default();
-        let mut sections = std::collections::HashMap::new();
-        if let Some(b) = &et.rb_anlz {
-            for e in ["2EX", "EXT", "DAT"] {
-                sections.extend(anlz::read_sections(&b.with_extension(e)));
-            }
-        }
+        let mut sections = et.rb_anlz.as_ref().map(|base| {
+            anlz::grid_pair::cached_sections(base, et.grid.as_ref().filter(|_| et.grid_same))
+        }).unwrap_or_default();
         // The user's own phrases (PHRASE EDIT) are written, not rekordbox's for this file.
         if et.phrases.is_some() {
             sections.remove("PSSI");
