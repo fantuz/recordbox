@@ -486,12 +486,15 @@ pub fn footer(app: &mut App, ui: &mut Ui) {
         // The toast animation schedules its own frames. Wake only when the
         // visible notice expires, rather than polling static notices twice a second.
         ui.ctx().request_repaint_after(footer_layout::toast_repaint(now, t.until));
+    } else if app.library_retrying() && app.analysis_progress().is_none() {
+        message(ui, mid, "Library busy · waiting to save changes", TEXT.c());
     } else if crate::ui_stem_export::footer(app, ui, mid) {
     } else if let Some(job) = &app.export_job {
         let (d, t, txt) = &job.last;
         message(ui, mid, &format!("Exporting {d}/{t} · {txt}"), TEXT.c());
     } else if let Some((done, total)) = app.analysis_progress() {
-        let operation = if app.analysis_save_waiting() { "Waiting to save analysis" } else { "Analyzing…" };
+        let operation = if app.library_retrying() { "Library busy · waiting to save changes" }
+            else if app.analysis_save_waiting() { "Waiting to save analysis" } else { "Analyzing…" };
         if footer_operation(ui, mid, &format!("{operation} {done} of {total}"),
                             "Stop Analyzing", "stopan", tooltips) {
             app.pool.stop();

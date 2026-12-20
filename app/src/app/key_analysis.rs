@@ -87,7 +87,7 @@ impl App {
             self.key_requested.insert(id, request);
         }
         if jobs.is_empty() { return; }
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (tx, rx) = crossbeam_channel::bounded(4);
         let ctx = self.ctx.clone();
         let cancel = self.pool.cancellation();
         let n = jobs.len();
@@ -147,6 +147,9 @@ impl App {
     }
 
     pub fn poll_key_job(&mut self) {
+        // The writer's completion wakes the UI. Keep the original request
+        // for the same file, timing and manual-key checks on resumption.
+        if self.library_write_pause.is_some() { return; }
         let Some((rx, n, done)) = &mut self.key_job else { return };
         let mut results = vec![];
         let disconnected = loop {

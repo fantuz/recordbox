@@ -496,7 +496,7 @@ impl eframe::App for Gui {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // A panic in interface code must not end the process: the audio engine and the
         // controllers run on their own threads and keep the set going (#130).
-        let failed = applog::catch_ui_panic(|| self.update_frame(ctx, frame));
+        let failed = applog::catch_ui_panic(|| self.update_frame(ctx, frame.info().cpu_usage));
         self.ui_panics.frame(failed, &mut self.app);
         if renderer::WINDOW_RENDER_FAULT.load(std::sync::atomic::Ordering::Relaxed) && !self.ui_panics.told_render_fault {
             self.ui_panics.told_render_fault = true;
@@ -517,7 +517,7 @@ impl eframe::App for Gui {
 }
 
 impl Gui {
-    fn update_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn update_frame(&mut self, ctx: &egui::Context, prev_cpu_s: Option<f32>) {
         let bench_t0 = std::time::Instant::now();
         if self.renderer_frames < 3 {
             self.renderer_frames += 1;
@@ -553,6 +553,7 @@ impl Gui {
             return;
         }
         let app = &mut self.app;
+        app.poll_library_edits();
         app.poll_preferences();
         #[cfg(target_os = "linux")]
         if applog::take_growth_warning() {
@@ -770,7 +771,7 @@ impl Gui {
             let output = app.player.output_timing();
             self.frame_stats.record(bench_t0, frame_stats::Frame {
                 update_ms: bench_t0.elapsed().as_secs_f32() * 1000.0,
-                prev_cpu_s: frame.info().cpu_usage,
+                prev_cpu_s,
                 slowest: slowest_step,
                 transport_running,
                 performance: app.performance(),

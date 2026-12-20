@@ -28,6 +28,9 @@ mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
 mod analysis_save;
+mod library_edits;
+#[cfg(test)]
+mod library_frame_tests;
 mod key_analysis;
 
 #[cfg(test)]
@@ -2048,6 +2051,7 @@ pub struct App {
     analysis_failures: Option<(String, usize)>,
     pending_analysis_save: Option<analysis_save::Pending>,
     library_write_pause: Option<(Instant, std::time::Duration)>,
+    library_edits: library_edits::Queue,
     pub analysis_total: usize,
     pub analysis_done: usize,
     pub importing: Option<Receiver<Option<Track>>>,
@@ -2325,9 +2329,9 @@ impl App {
         let stem = StemState::new();
         stem.update_cache_limit(&prefs);
         // Schema setup and migrations may wait for another connection. Once
-        // the UI takes ownership, bound each lock wait. Dedicated workers
-        // keep their own policies. Analysis and playlist edits still use zero.
-        if let Err(error) = db.conn.busy_timeout(std::time::Duration::from_millis(200)) {
+        // the UI takes ownership, never sleep behind a writer. Dedicated
+        // workers keep their own policies. Retry time belongs between frames.
+        if let Err(error) = db.conn.busy_timeout(std::time::Duration::ZERO) {
             crate::applog::warn(format!("Could not bound the UI library lock wait: {error}"));
         }
         App {
@@ -2407,6 +2411,7 @@ impl App {
             analysis_failures: None,
             pending_analysis_save: None,
             library_write_pause: None,
+            library_edits: Default::default(),
             analysis_total: 0,
             analysis_done: 0,
             importing: None,
@@ -4577,6 +4582,7 @@ impl App {
     }
 
     pub(crate) fn invalidate_analysis_after_library_restore(&mut self) {
+        self.cancel_library_edits();
         self.prefs_retry.set(None);
         self.pool.reset_for_library_replacement();
         // reload_tracks normally preserves queued UI flags across a refresh;
@@ -4620,6 +4626,12 @@ impl App {
             if self.library_write_pause.is_some() && matches!(pending.result.as_ref(), Some(Ok(_))) {
                 // One completion here plus the existing bounded handoff.
                 // Stop and worker errors above must still drain immediately.
+                self.pending_analysis_save = Some(pending);
+                break;
+            }
+            let waiting = matches!(pending.result.as_ref(), Some(Ok(_))) && self.has_waiting_cues(pending.id);
+            pending.wait_for_cues(waiting, now);
+            if waiting {
                 self.pending_analysis_save = Some(pending);
                 break;
             }
@@ -5567,6 +5579,9 @@ impl App {
     }
 
     pub fn undo_edit(&mut self) {
+        if self.library_write_pause.is_some() || self.has_pending_library_edits() {
+            return self.toast("Wait for the library to finish saving before using Undo.");
+        }
         let Some(e) = self.undo.pop() else { return };
         match self.restore(&e) {
             Ok(Some(inverse)) => self.redo.push(inverse),
@@ -5579,6 +5594,9 @@ impl App {
     }
 
     pub fn redo_edit(&mut self) {
+        if self.library_write_pause.is_some() || self.has_pending_library_edits() {
+            return self.toast("Wait for the library to finish saving before using Redo.");
+        }
         let Some(e) = self.redo.pop() else { return };
         match self.restore(&e) {
             Ok(Some(inverse)) => self.undo.push(inverse),
@@ -5597,8 +5615,14 @@ impl App {
     pub(crate) fn edit_hot_cue(&mut self, slot: i32, replacement: Option<&Cue>) {
         if !(0..crate::cue_tools::SLOTS).contains(&slot) { return; }
         let Some(track) = self.deck.track else { return };
-        let (before, after) = match self.db.edit_hot_cue(track, slot, replacement) {
-            Ok(cues) => cues,
+        let (before, after) = match self.edit_or_defer(track, |db| db.edit_hot_cue(track, slot, replacement), |app| {
+            library_edits::Action::Hot {
+                slot, replacement: replacement.cloned(),
+                previous: app.deck.cues.iter().filter(|c| c.kind == CueKind::Hot && c.slot == slot).cloned().collect(),
+            }
+        }) {
+            Ok(Some(cues)) => cues,
+            Ok(None) => return,
             Err(error) => return self.toast_err(format!("Could not change hot cue: {error}")),
         };
         if replacement.is_some() || after.len() != before.len() {
@@ -5618,8 +5642,12 @@ impl App {
         if cue.kind == CueKind::Hot {
             return self.clear_hot_cue(cue.slot);
         }
-        if let Err(error) = self.db.delete_cue(cue_id) {
-            return self.toast_err(format!("Could not remove cue: {error}"));
+        let previous = cue.clone();
+        match self.edit_or_defer(previous.track_id, |db| db.delete_cue(cue_id),
+            |_| library_edits::Action::Change { previous, replacement: None }) {
+            Ok(Some(())) => {}
+            Ok(None) => return,
+            Err(error) => return self.toast_err(format!("Could not remove cue: {error}")),
         }
         self.snapshot_cues();
         self.deck.cues.retain(|c| c.id != cue_id);
@@ -5630,8 +5658,11 @@ impl App {
             return;
         }
         let Some(index) = self.deck.cues.iter().position(|cue| cue.id == c.id) else { return };
-        if let Err(error) = self.db.save_cue(&c) {
-            return self.toast_err(format!("Could not edit cue: {error}"));
+        match self.edit_or_defer(c.track_id, |db| db.save_cue(&c),
+            |app| library_edits::Action::Change { previous: app.deck.cues[index].clone(), replacement: Some(c.clone()) }) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(error) => return self.toast_err(format!("Could not edit cue: {error}")),
         }
         self.snapshot_cues();
         let track = c.track_id;
@@ -5646,9 +5677,14 @@ impl App {
         let orig = before.iter().find(|c| c.id == id).cloned();
         match (moved, orig) {
             (Some(m), Some(o)) if !cancel && (m.start - o.start).abs() > 1e-6 => {
-                if let Err(error) = self.db.save_cue(&m) {
-                    self.set_track_cues(tid, before);
-                    return self.toast_err(format!("Could not move cue: {error}"));
+                match self.edit_or_defer(tid, |db| db.save_cue(&m),
+                    |_| library_edits::Action::Change { previous: o, replacement: Some(m.clone()) }) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return self.set_track_cues(tid, before),
+                    Err(error) => {
+                        self.set_track_cues(tid, before);
+                        return self.toast_err(format!("Could not move cue: {error}"));
+                    }
                 }
                 self.record(Edit::Cues { track: tid, before });
                 self.refresh_cue_counts(tid);
@@ -5692,8 +5728,10 @@ impl App {
 
     /// Commit a new memory cue or loop before updating the shared deck cues and Undo.
     pub(crate) fn add_memory_cue(&mut self, mut cue: Cue) -> bool {
-        cue.id = match self.db.save_cue(&cue) {
-            Ok(id) => id,
+        cue.id = match self.edit_or_defer(cue.track_id, |db| db.save_cue(&cue),
+            |_| library_edits::Action::Memory(cue.clone())) {
+            Ok(Some(id)) => id,
+            Ok(None) => return true,
             Err(error) => {
                 self.toast_err(format!("Could not add memory cue or loop: {error}"));
                 return false;
@@ -5838,6 +5876,10 @@ impl App {
 
     // ------------------------------------------------------------------ grid editing
     fn grid_editable(&mut self) -> bool {
+        if self.library_write_pause.is_some() {
+            self.toast("Wait for the library to finish saving before changing the grid.");
+            return false;
+        }
         let Some(id) = self.deck.track else { return false };
         if self.deck.grid.is_empty() {
             self.toast_err("This track has no beat grid yet. Analyse it first.");

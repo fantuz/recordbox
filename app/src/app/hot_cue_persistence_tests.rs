@@ -19,6 +19,8 @@ pub(super) fn isolated(test: &str, run: impl FnOnce(&Path) -> Result<()>) -> Res
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, name)
         .env("PREPDECK_DATA", profile.path())
+        .env("PREPDECK_MIDI", "off")
+        .env_remove("RECORDBOX_FRAME_STATS")
         .output()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     ensure!(

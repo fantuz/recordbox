@@ -21,16 +21,20 @@ impl super::App {
         }
     }
 
-    fn set_library_writer(&mut self, active: bool, now: Instant) -> rusqlite::Result<()> {
+    pub(super) fn set_library_writer(&mut self, active: bool, now: Instant) -> rusqlite::Result<()> {
         match (active, self.library_write_pause) {
             (true, None) => {
                 let ms: u32 = self.db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
                 self.db.conn.busy_timeout(Duration::ZERO)?;
+                if let Some(pending) = self.pending_analysis_save.as_mut() {
+                    pending.wait_for_cues(false, now);
+                }
                 self.library_write_pause = Some((now, Duration::from_millis(ms.into())));
             }
             (false, Some((start, timeout))) => {
                 self.library_write_pause = None;
                 let elapsed = now.saturating_duration_since(start);
+                self.resume_library_edits(now, elapsed);
                 if let Some(pending) = self.pending_analysis_save.as_mut() {
                     pending.next_attempt = now;
                     // Preserve only the remaining budget. Already expired
@@ -76,11 +80,24 @@ pub(super) struct Pending {
     pub result: Option<Result<PreparedAnalysis, String>>,
     pub next_attempt: Instant,
     deadline: Option<Instant>,
+    waiting_since: Option<Instant>,
 }
 
 impl Pending {
     pub(super) fn new((id, result): AnalysisOutcome) -> Self {
-        Self { id, result: Some(result), next_attempt: Instant::now(), deadline: None }
+        Self { id, result: Some(result), next_attempt: Instant::now(), deadline: None, waiting_since: None }
+    }
+
+    // A manual edit queued before this completion takes precedence over
+    // automatically generated cues. Its wait is not another SQLite attempt.
+    pub(super) fn wait_for_cues(&mut self, waiting: bool, now: Instant) {
+        if waiting {
+            self.waiting_since.get_or_insert(now);
+        } else if let Some(start) = self.waiting_since.take() {
+            if let Some(deadline) = &mut self.deadline {
+                *deadline += now.saturating_duration_since(start);
+            }
+        }
     }
 
     pub(super) fn schedule_retry(&mut self, now: Instant) -> bool {
@@ -122,7 +139,7 @@ impl Drop for ScopedBusy<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::analysis::AnalysisResult;
     use crate::app::{hot_cue_persistence_tests::isolated, App};
@@ -144,7 +161,7 @@ mod tests {
         Ok((app, id, grid))
     }
 
-    fn queue_fixture(app: &mut App, id: i64, grid: &BeatGrid) {
+    pub(in crate::app) fn queue_fixture(app: &mut App, id: i64, grid: &BeatGrid) {
         app.analysis_total = 1;
         app.analysis_previous_status.insert(id, 0);
         let track = app.track_mut(id).unwrap();
@@ -432,7 +449,7 @@ mod tests {
             app.save_prefs();
             assert_eq!(app.prefs_retry.get().unwrap().1, deadline);
             assert_eq!(app.db.setting_checked("prefs")?, original);
-            assert_eq!(timeout(&app.db.conn)?, 200);
+            assert_eq!(timeout(&app.db.conn)?, 0);
             writer.execute_batch("ROLLBACK")?;
             app.retry_preferences(deadline);
             assert!(app.prefs_retry.get().is_none());
@@ -454,12 +471,12 @@ mod tests {
     fn late_repaint_does_not_commit_an_expired_result_after_the_writer_leaves() -> anyhow::Result<()> {
         isolated(concat!(module_path!(), "::late_repaint_does_not_commit_an_expired_result_after_the_writer_leaves"), |dir| {
             let (mut app, id, old_grid) = fixture(dir)?;
-            assert_eq!(timeout(&app.db.conn)?, 200);
+            assert_eq!(timeout(&app.db.conn)?, 0);
             let writer = Connection::open(dir.join("library.db"))?;
             writer.execute_batch("BEGIN IMMEDIATE")?;
             app.poll_analysis(None);
             assert!(app.analysis_save_waiting());
-            assert_eq!(timeout(&app.db.conn)?, 200);
+            assert_eq!(timeout(&app.db.conn)?, 0);
             writer.execute_batch("ROLLBACK")?;
             let pending = app.pending_analysis_save.as_mut().unwrap();
             pending.next_attempt = Instant::now();

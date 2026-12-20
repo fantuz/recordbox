@@ -472,7 +472,7 @@ impl Db {
     }
     /// Save the history entry and the count as one credit. Update only the
     /// count so unrelated fields edited after the last UI refresh survive.
-    fn credit_history_play(&self, date: &str, track: i64, played_at: i64) -> Result<u32> {
+    pub(crate) fn credit_history_play(&self, date: &str, track: i64, played_at: i64) -> Result<u32> {
         crate::db::try_ui_write(&self.conn, || {
             crate::db::atomic_edit(&self.conn, || {
                 let history = self.history_for_date(date)?;
@@ -1070,10 +1070,10 @@ impl App {
         }
         let now = chrono::Local::now();
         let date = now.format("%Y-%m-%d").to_string();
-        let Some(count) = crate::db::logged(
-            self.db.credit_history_play(&date, track, now.timestamp()),
-            "save play history and count",
-        ) else { return };
+        self.save_play_credit(track, &date, now.timestamp());
+    }
+
+    pub(crate) fn play_credit_saved(&mut self, track: i64, count: u32) {
         if let Some(t) = self.track_mut(track) {
             t.play_count = count;
         }
