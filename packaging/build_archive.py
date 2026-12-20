@@ -487,7 +487,24 @@ fi
 
 def linux_launcher(cuda12=False):
     head, tail = LINUX_LAUNCHER.split(b"exec ", 1)
-    return head + LINUX_RUNTIME_CHECK + (LINUX_CUDA_CHECK if cuda12 else b"") + b"exec " + tail
+    # Manage the desktop entry without loading any bundled libraries, probing
+    # CUDA or launching Recordbox. Normal launches still need only /bin/sh.
+    start, env = head.split(b"export LD_LIBRARY_PATH", 1)
+    desktop = Path(__file__).with_name("linux_desktop.py").read_text(encoding="utf-8").encode()
+    command = b"""case "${1:-}" in
+  --install-desktop-entry|--remove-desktop-entry)
+    if [ "$#" -ne 1 ] || ! command -v python3 >/dev/null 2>&1; then
+      echo "recordbox: menu registration requires Python 3 and takes no extra arguments." >&2
+      exit 1
+    fi
+    exec python3 -I - "$bundle_dir" "$1" <<'RECORDBOX_DESKTOP'
+""" + desktop + b"""
+RECORDBOX_DESKTOP
+    ;;
+esac
+"""
+    return (start + command + b"export LD_LIBRARY_PATH" + env + LINUX_RUNTIME_CHECK
+            + (LINUX_CUDA_CHECK if cuda12 else b"") + b"exec " + tail)
 
 
 PROLINK_FILES = {"prolink": 0o755, "README.txt": 0o644, "COPYING": 0o644, "prolink-source.tar.gz": 0o644}

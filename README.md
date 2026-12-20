@@ -82,6 +82,8 @@ The first command checks linked libraries and reports when no desktop session is
 
 Linux releases are the self-contained TAR.GZ archives. A Debian package is built only as a CI preview and is not a release download. For a launch report, include the archive name, Xubuntu version, desktop session type and the exact first error from the terminal, with personal paths removed.
 
+To add Recordbox to the **Applications menu** on Xubuntu or another Linux desktop, keep the extracted folder in a permanent location and run `./recordbox --install-desktop-entry` there. This optional step uses Python 3 and needs no administrator rights. Run `./recordbox --remove-desktop-entry` from the same folder before moving it or switching builds. It removes only the matching shortcut. Your library and the application files stay in place.
+
 On Linux, `./recordbox --disable-load` disables deck loading for the session. Use `./recordbox --disable-play` to browse and load tracks with audio playback and previews disabled. [Playback and analysis guide](docs/PLAYBACK-PERFORMANCE.md)
 
 ### App log
