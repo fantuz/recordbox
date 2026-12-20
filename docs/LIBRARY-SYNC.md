@@ -95,6 +95,8 @@ Before anything is written, Recordbox reads what `master.db` records about other
 
 | Finding | What happens |
 | --- | --- |
+| Duplicate or malformed progress records for `lastUpdateCount`, `localUpdateCount` or `lastSyncTime` | **Held.** Library health reports unknown progress. |
+| A recorded sync time or counter changes after confirmation | **Held.** Compare again to review the latest time and both counters. |
 | Rows whose `usn` is above `lastUpdateCount` (tombstones included): changes that have not reached Cloud Library Sync | **Held.** Open AlphaTheta Rekordbox on this computer, let sync finish, quit it and its agent, then compare again. |
 | The library records sync (`lastSyncTime`, `lastUpdateCount`, any row with a `usn`, or any Dropbox cloud entry: `ServiceID` 2 or a `/contents_` path) but `lastUpdateCount` cannot be read | **Held.** |
 | A selected track, or its cue rows, changed after `lastSyncTime`: a local change not yet uploaded, an earlier Recordbox write-back included | **Held for that track** until rekordbox has synced again, or until you tick *Cloud Library Sync is no longer used for this library on any computer* (see below). A timestamp that cannot be compared counts as changed. |

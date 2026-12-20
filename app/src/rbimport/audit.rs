@@ -19,6 +19,7 @@ pub(crate) struct Evidence {
     pub last_sync: Option<String>,
     pub received: Option<i64>,
     pub local: Option<i64>,
+    pub(super) invalid_progress: bool,
     dbid: Option<String>,
     device: Option<String>,
 }
@@ -32,13 +33,54 @@ impl Evidence {
     pub(super) fn read(c: &Connection) -> Self {
         // This table can hold credentials. Project just the specified field
         // of each allowed key. Do not read the whole table into a map.
-        let counter = |key: &str| {
-            let sql =
-                "SELECT int_1 FROM agentRegistry WHERE registry_id=?1 AND typeof(int_1)='integer'";
-            c.query_row(sql, [key], |r| r.get::<_, i64>(0))
-                .ok()
-                .filter(|&n| n >= 0)
+        // Older profiles may omit the table or date column. A missing key
+        // is neutral. A present key must have exactly one usable value.
+        let mut invalid_progress = false;
+        let mut single = |sql: &str, key: &str| {
+            let result = (|| -> rusqlite::Result<Option<Value>> {
+                let mut st = c.prepare(sql)?;
+                let mut rows = st.query([key])?;
+                let Some(row) = rows.next()? else {
+                    return Ok(None);
+                };
+                let value: Value = row.get(0)?;
+                if rows.next()?.is_some() || value == Value::Null {
+                    invalid_progress = true;
+                    return Ok(None);
+                }
+                Ok(Some(value))
+            })();
+            result.unwrap_or_else(|_| {
+                invalid_progress |= c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agentRegistry WHERE registry_id=?1)",
+                    [key], |r| r.get::<_, bool>(0),
+                ).unwrap_or_else(|_| {
+                    c.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE lower(name)='agentregistry')",
+                        [], |r| r.get::<_, bool>(0),
+                    ).unwrap_or(true)
+                });
+                None
+            })
         };
+        let last_sync = match single(
+            "SELECT CASE WHEN typeof(date_1)='text' AND length(trim(date_1))>0 THEN date_1 END
+             FROM agentRegistry WHERE registry_id=?1 LIMIT 2",
+            "lastSyncTime",
+        ) {
+            Some(Value::Text(date)) => Some(date),
+            _ => None,
+        };
+        let mut counter = |key: &str| match single(
+            "SELECT CASE WHEN typeof(int_1)='integer' AND int_1>=0 THEN int_1 END
+             FROM agentRegistry WHERE registry_id=?1 LIMIT 2",
+            key,
+        ) {
+            Some(Value::Integer(n)) => Some(n),
+            _ => None,
+        };
+        let received = counter("lastUpdateCount");
+        let local = counter("localUpdateCount");
         let devices = (|| -> rusqlite::Result<Vec<String>> {
             let st = c.prepare("SELECT * FROM djmdDevice LIMIT 0")?;
             let name = if st.column_index("Name").is_ok() {
@@ -79,16 +121,10 @@ impl Evidence {
                 .ok()
                 .map(text)
                 .filter(|s| !s.is_empty()),
-            last_sync: c
-                .query_row(
-                    "SELECT date_1 FROM agentRegistry WHERE registry_id='lastSyncTime'",
-                    [],
-                    |r| r.get::<_, String>(0),
-                )
-                .ok()
-                .filter(|s| !s.is_empty()),
-            received: counter("lastUpdateCount"),
-            local: counter("localUpdateCount"),
+            last_sync,
+            received,
+            local,
+            invalid_progress,
         }
     }
 }
@@ -185,18 +221,25 @@ fn tracks(c: &Connection) -> Result<Vec<Track>> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Use the writer's conservative spelling rules just for warnings.
+    let key = super::writeback::path_key;
     let uploaded: HashSet<_> = result
         .iter()
         .filter(|t| t.cloud && !t.original.is_empty())
-        .map(|t| t.original.clone())
+        .map(|t| key(&t.original))
         .collect();
+    if uploaded.is_empty() {
+        return Ok(result);
+    }
     let twins: HashSet<_> = result
         .iter()
-        .filter(|t| !t.cloud && uploaded.contains(&t.path))
-        .map(|t| t.path.clone())
+        .filter(|t| !t.cloud && !t.path.is_empty())
+        .map(|t| key(&t.path))
+        .filter(|path| uploaded.contains(path))
         .collect();
     for t in &mut result {
-        t.twin = twins.contains(if t.cloud { &t.original } else { &t.path });
+        t.twin =
+            !twins.is_empty() && twins.contains(&key(if t.cloud { &t.original } else { &t.path }));
     }
     Ok(result)
 }
@@ -235,6 +278,25 @@ pub(crate) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn twin_warnings_include_windows_path_aliases_but_ignore_tombstones() -> Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(
+            r"CREATE TABLE djmdContent (ID, FolderPath, OrgFolderPath, rb_local_deleted);
+              INSERT INTO djmdContent VALUES
+              (1, 'C:\Music\Pad.wav', NULL, 0),
+              (2, '/contents_x/a', '/c:/music/pad.wav', 0),
+              (3, 'C:/Music/Other.wav', NULL, 0),
+              (4, '/contents_x/b', 'C:/Music/Other.wav', 1);",
+        )?;
+        let rows = tracks(&c)?;
+        assert_eq!(rows.len(), 3);
+        for track in rows {
+            assert_eq!(track.twin, track.id != "3");
+        }
+        Ok(())
+    }
 
     #[test]
     fn missing_sync_tables_are_neutral_observations() -> Result<()> {

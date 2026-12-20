@@ -38,6 +38,13 @@ pub(crate) mod text {
 /// owner must not authorize a different unreadable owner on the same track.
 type Owner = (String, Option<Vec<u8>>, Option<Vec<u8>>);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReviewedProgress {
+    last_sync: Option<String>,
+    received: Option<i64>,
+    local: Option<i64>,
+}
+
 /// What the library records about other computers. Under the writer lock the
 /// findings for the selected tracks must be covered by those the user reviewed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,6 +53,8 @@ struct Findings {
     devices: BTreeSet<String>,
     /// Any evidence that the library has used Cloud Library Sync.
     synced: bool,
+    /// Sync values shown to the user, compared again under the writer lock.
+    progress: Option<ReviewedProgress>,
     /// Checked native IDs that another device or database owns.
     foreign: BTreeSet<Owner>,
     /// Owners are recorded on tracks but could not be compared.
@@ -86,7 +95,7 @@ pub(super) struct SyncState {
 
 impl SyncState {
     pub(super) fn read(c: &Connection, evidence: &Evidence) -> Result<Self> {
-        let mut recorded = evidence.last_sync.is_some() || evidence.received.is_some();
+        let mut recorded = evidence.invalid_progress || evidence.last_sync.is_some() || evidence.received.is_some();
         if !recorded {
             for table in tables_with(c, "usn")? {
                 let sql = format!(
@@ -215,7 +224,16 @@ impl Preflight {
         }
         if findings.synced {
             let last = evidence.last_sync.as_deref().unwrap_or("time not recorded");
-            linked.push(format!("{} (last sync {last}).", text::SYNCED));
+            findings.progress = Some(ReviewedProgress {
+                last_sync: evidence.last_sync.clone(),
+                received: evidence.received,
+                local: evidence.local,
+            });
+            let count = |v: Option<i64>| v.map_or_else(|| "unavailable".to_owned(), |n| n.to_string());
+            linked.push(format!(
+                "{} (last sync {last}, lastUpdateCount {}, localUpdateCount {}).",
+                text::SYNCED, count(evidence.received), count(evidence.local)
+            ));
         }
         if !findings.foreign.is_empty() {
             linked.push(format!("{} {}.", findings.foreign.len(), text::FOREIGN));
@@ -260,6 +278,9 @@ impl Preflight {
     pub(super) fn enforce(&self, reviewed: &Self, confirmed: bool) -> Result<()> {
         if let Some(hold) = &self.hold {
             bail!("{hold}");
+        }
+        if self.findings.progress != reviewed.findings.progress {
+            bail!(text::CHANGED);
         }
         if self.needs_confirmation() {
             if !confirmed {
@@ -316,6 +337,9 @@ pub(in crate::rbimport) fn snapshot_pending(
     c: &Connection,
     evidence: &Evidence,
 ) -> Result<Option<i64>> {
+    if evidence.invalid_progress {
+        bail!(text::SYNC_UNREADABLE);
+    }
     if !SyncState::read(c, evidence)?.recorded {
         return Ok(None);
     }
@@ -329,7 +353,7 @@ pub(in crate::rbimport) fn snapshot_pending(
 /// `usn` is at or below `lastUpdateCount`, and `localUpdateCount` is at or
 /// above every `rb_local_usn` (#212). Tombstones count as changes.
 fn sync_hold(c: &Connection, evidence: &Evidence, sync: &SyncState) -> Result<Option<String>> {
-    if sync.recorded && evidence.received.is_none() {
+    if evidence.invalid_progress || (sync.recorded && evidence.received.is_none()) {
         return Ok(Some(text::SYNC_UNREADABLE.into()));
     }
     if let Some(received) = evidence.received {
@@ -460,6 +484,53 @@ mod tests {
             "a synced library still needs the linked-computer confirmation"
         );
         assert!(!format!("{p:?}").contains("secret-never-read"));
+    }
+
+    #[test]
+    fn ambiguous_progress_is_never_a_clean_snapshot_or_a_confirmable_write() -> Result<()> {
+        for extra in [
+            "('lastUpdateCount', 20, NULL)",
+            "('lastUpdateCount', NULL, NULL)",
+            "('lastUpdateCount', -1, NULL)",
+            "('lastUpdateCount', 'broken', NULL)",
+            "('localUpdateCount', 40, NULL)",
+            "('lastSyncTime', NULL, '2026-12-11')",
+        ] {
+            let c = library();
+            c.execute_batch(&format!(
+                "INSERT INTO agentRegistry VALUES ('lastUpdateCount',100,NULL),
+                 ('lastSyncTime',NULL,'2026-12-12'), {extra};"
+            ))?;
+            for reverse in [0, 1] {
+                c.execute_batch(&format!("PRAGMA reverse_unordered_selects={reverse}"))?;
+                let p = Preflight::read(&c, &["1"]);
+                assert_eq!(p.hold.as_deref(), Some(text::SYNC_UNREADABLE), "{extra}");
+                assert!(p.enforce(&p, true).is_err());
+                assert!(snapshot_pending(&c, &Evidence::read(&c)).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sync_progress_must_still_match_the_confirmed_review() -> Result<()> {
+        let c = library();
+        c.execute_batch("INSERT INTO agentRegistry VALUES ('lastUpdateCount',100,NULL);")?;
+        let mut reviewed = Preflight::read(&c, &["1"]);
+        assert!(reviewed.linked[0].contains("lastUpdateCount 100, localUpdateCount 40"));
+        for change in [
+            "UPDATE agentRegistry SET int_1=101 WHERE registry_id='lastUpdateCount'",
+            "UPDATE agentRegistry SET int_1=41 WHERE registry_id='localUpdateCount'",
+            "INSERT INTO agentRegistry VALUES ('lastSyncTime', NULL, '2026-12-12')",
+            "DELETE FROM agentRegistry WHERE registry_id!='localUpdateCount'",
+        ] {
+            c.execute_batch(change)?;
+            let locked = Preflight::read(&c, &["1"]);
+            assert_eq!(locked.enforce(&reviewed, true).unwrap_err().to_string(), text::CHANGED);
+            locked.enforce(&locked, true)?;
+            reviewed = locked;
+        }
+        Ok(())
     }
 
     #[test]
