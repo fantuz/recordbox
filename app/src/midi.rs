@@ -1615,16 +1615,7 @@ impl Device {
         let thread = std::thread::Builder::new().name(format!("midi-out {}", self.name)).spawn(move || {
             crate::live_env::raise_control_priority();
             let mut send = move |packet: &[u8; 3]| conn.send(packet);
-            // A panic while sending feedback must not end this controller's lights for the
-            // rest of the session (#128). The output lock is released by the unwind; restart
-            // the loop a bounded number of times.
-            let mut restarts = 0;
-            while crate::applog::catch_controller_panic(|| device.run_output(&mut send)) {
-                CONTROLLER_PANICS.fetch_add(1, Relaxed);
-                restarts += 1;
-                if restarts >= 8 || !device.alive.load(Relaxed) { break; }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            device.guard_feedback(|| device.run_output(&mut send), std::thread::sleep);
             drop(send); // Drops the old handle before releasing the lease.
             drop(lease);
             device.output_closed();
@@ -1637,6 +1628,25 @@ impl Device {
         } else {
             scan.output_retries.clear(key);
             trace::record(|| format!("PORT [{}] feedback destination [{}] id {}", self.name, key.name, key.id));
+        }
+    }
+
+    // Keep both the MIDI wire and direct USB lamp workers alive after a bad
+    // packet. A send may already have reached the device. Never replay it.
+    fn guard_feedback(&self, mut run: impl FnMut(), mut wait: impl FnMut(Duration)) {
+        for attempt in 1..=8 {
+            if !crate::applog::catch_controller_panic(&mut run) {
+                return;
+            }
+            CONTROLLER_PANICS.fetch_add(1, Relaxed);
+            if !self.alive.load(Relaxed) {
+                return;
+            }
+            if attempt == 8 {
+                FEEDBACK_STOPPED.store(true, Relaxed);
+                return;
+            }
+            wait(Duration::from_millis(50));
         }
     }
 
@@ -3439,12 +3449,16 @@ fn allow_controller_panic_log(next: &AtomicU64, now: u64) -> bool {
 /// Controller messages whose handling panicked and was contained (#128), and how many of
 /// them the interface has reported.
 pub(crate) static CONTROLLER_PANICS: AtomicU64 = AtomicU64::new(0);
+static FEEDBACK_STOPPED: AtomicBool = AtomicBool::new(false);
 static CONTROLLER_PANICS_SHOWN: AtomicU64 = AtomicU64::new(0);
 
 pub fn poll(app: &mut App) {
     let panics = CONTROLLER_PANICS.load(Relaxed);
-    if CONTROLLER_PANICS_SHOWN.swap(panics, Relaxed) != panics {
-        app.toast_err("A controller message caused an internal error and was ignored. The controller keeps working; the app log has the details.");
+    let changed = CONTROLLER_PANICS_SHOWN.swap(panics, Relaxed) != panics;
+    if FEEDBACK_STOPPED.swap(false, Relaxed) {
+        app.toast_err("Controller feedback stopped after repeated errors. Reconnect the controller to restart its lights.");
+    } else if changed {
+        app.toast_err("A controller message caused an internal error and was skipped.");
     }
     rx3_controls::refresh_fx(app);
     if !app.midi.started {
