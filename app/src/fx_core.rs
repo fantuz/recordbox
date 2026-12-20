@@ -1196,6 +1196,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enigma_jet_soft_start_ends_while_level_moves() {
+        // Third review of #258: the slow fade-in ended only when the gains equalled their
+        // targets exactly, so riding LEVEL during it kept the jet 20 times slower.
+        let mut j = EnigmaJet::new();
+        j.soft_start = true;
+        for i in 0..48_000 {
+            let main = 0.3 + 0.1 * (i as f32 * 0.001).sin();
+            j.process(0.1, 0.1, main, 0.5, 0.5, 2000.0, false, true, 48_000.0);
+        }
+        assert!(!j.slow, "the soft start still runs after a second of LEVEL moves");
+    }
+
+    #[test]
     fn integer_knob_retarget_to_current_value_cancels_old_glide() {
         let mut knob = ShiftInt::new(128, 0.33333, 48_000.0);
         knob.set(240);

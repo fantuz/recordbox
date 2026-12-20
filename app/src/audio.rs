@@ -3184,7 +3184,7 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // (Waited for like the decks' state: the interface holds it only to copy the settings.)
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
     if let Some(r) = rack.as_deref_mut().and_then(|r| r.as_deref_mut()) {
-        r.begin_period();
+        r.begin_period(out.len() / channels.max(1), rate);
     }
     let delay_route = master_delay.as_ref().filter(|d| d.wants_route()).map(|_| crate::live_delay::Route::select(
         channels == 2,

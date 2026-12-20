@@ -4255,8 +4255,9 @@ impl PublishedTempo {
 }
 
 impl Rack {
-    /// The callback starts a period, whether or not the rack is active.
-    pub(crate) fn begin_period(&mut self) {
+    /// The callback starts a period of `frames` at `rate`, whether or not the rack is active.
+    pub(crate) fn begin_period(&mut self, frames: usize, rate: u32) {
+        let _ = (frames, rate);
         self.period = self.period.wrapping_add(1);
     }
 
@@ -4770,7 +4771,7 @@ mod tests {
                     let v = amp * (std::f32::consts::TAU * 440.0 * (done + i) as f32 / rate as f32).sin();
                     [v, v]
                 }).collect();
-                rack.begin_period();
+                rack.begin_period(n, rate);
                 if process { rack.process(MASTER, &mut buf, rate); }
                 peak = buf.iter().fold(peak, |a, v| a.max(v.abs()));
                 done += n;
@@ -4839,6 +4840,103 @@ mod tests {
                 assert!(!in_use(&rack), "{name} on bus {ch}: still busy after 30 s of silence");
             }
         }
+    }
+
+    #[test]
+    fn a_beat_fx_tail_older_than_its_ring_out_is_not_resumed() {
+        // Third review of #258: slots stop advancing while the rack is idle (Performance mode
+        // off) or a RELEASE FX is held, so ON could resume minutes-old audio. A gap in wall
+        // time longer than the effect's ring-out clears it, as Color FX's missed-period guard.
+        use super::*;
+        for hold in [false, true] {
+            let rate = 48_000usize;
+            let mut rack = Rack::new_at(rate);
+            let mut p = UnitParams::new();
+            p.live_depth = Some(LiveDepthLimit::Full);
+            p.assign[0] = true;
+            p.slots = [SlotParams::new(Kind::Echo); 3];
+            p.slots[0].on = true;
+            p.slots[0].level = 0.6;
+            p.slots[0].time_ms = Some(250.0);
+            rack.units[0].params = p;
+            rack.units[0].channels[0] = Some(Box::new(Channel::try_new_at(rate).unwrap()));
+            rack.enabled = true;
+            let mut tone: Vec<f32> = (0..rate).flat_map(|i| { let v = (i as f32 * 0.0576).sin() * 0.25; [v, v] }).collect();
+            for c in tone.chunks_mut(1024) {
+                rack.begin_period(c.len() / 2, rate as u32);
+                rack.process(0, c, rate as u32);
+            }
+            // A minute without the slot running: Performance mode off, or a RELEASE FX held.
+            let mut quiet = vec![0.0f32; 1024];
+            for _ in 0..60 * rate / 512 {
+                rack.begin_period(512, rate as u32);
+                if hold {
+                    rack.units[0].params.release = Some((1, 1.0));
+                    quiet.fill(0.0);
+                    rack.process(0, &mut quiet, rate as u32);
+                }
+            }
+            rack.units[0].params.release = None;
+            // Back, with silence in: nothing of the minute-old tone.
+            let mut peak = 0.0f32;
+            let mut silence = vec![0.0f32; 1024];
+            for _ in 0..rate / 512 {
+                silence.fill(0.0);
+                rack.begin_period(512, rate as u32);
+                rack.process(0, &mut silence, rate as u32);
+                peak = silence.iter().fold(peak, |a, v| a.max(v.abs()));
+            }
+            assert!(peak < 1e-6, "hold {hold}: a minute-old echo came back at {peak}");
+        }
+    }
+
+    #[test]
+    fn master_back_spin_follows_the_parity_preference() {
+        // Third review of #258: the master's RELEASE FX ran on `UnitParams::new()`, so BACK
+        // SPIN's rekordbox parity never reached it.
+        use super::*;
+        fn render(parity: bool) -> Vec<f32> {
+            let rate = 48_000usize;
+            let mut rack = Rack::new_at(rate);
+            rack.master_rel = Some(Box::new(Channel::try_new_at(rate).unwrap()));
+            for u in rack.units.iter_mut() {
+                u.params.live_sound.rekordbox_parity = parity;
+            }
+            rack.master_bpm = 120.0;
+            const PRESS: usize = 72_192;
+            let mut out = Vec::new();
+            for first in (0..PRESS + 24_064).step_by(256) {
+                if first >= PRESS {
+                    rack.master_release = Some((2, 2.0));
+                }
+                let mut s: Vec<f32> = (first..first + 256).flat_map(|n| { let x = (n as f32 * 0.37).sin() * 0.25; [x, -x] }).collect();
+                rack.process(MASTER, &mut s, rate as u32);
+                out.extend(s);
+            }
+            out
+        }
+        assert_ne!(render(false), render(true), "the master's BACK SPIN ignores rekordbox parity");
+    }
+
+    #[test]
+    fn helix_records_again_after_a_rate_change_while_on() {
+        // Third review of #258: a new device rate stopped HELIX's core (state 0, the sound
+        // passing) until the next turn-on; now it records again at the new rate.
+        use super::*;
+        let mut c = Channel::try_new_at(48_000).unwrap();
+        let mut p = UnitParams::new();
+        p.live_depth = Some(LiveDepthLimit::Full);
+        p.single = true;
+        p.one = SlotParams { on: true, level: 0.6, ..SlotParams::new(Kind::Helix) };
+        p.bpm = [120.0; CHANNELS];
+        for rate in [48_000u32, 44_100] {
+            for _ in 0..rate as usize / 256 {
+                let mut s = vec![0.1f32; 512];
+                c.remember(&s);
+                c.process(&p, 0, &mut s, rate, None);
+            }
+        }
+        assert_ne!(c.slots[3].hxc.state, 0, "HELIX stopped at the rate change");
     }
 
     #[test]
