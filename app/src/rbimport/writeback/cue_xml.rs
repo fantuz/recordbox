@@ -25,6 +25,7 @@ struct Candidate {
     id: String,
     created: Option<DateTime<FixedOffset>>,
     cloud: bool,
+    active: bool,
 }
 
 /// Query once for all changed cue paths. Each entry counts at most once per
@@ -37,8 +38,9 @@ fn targets(c: &Connection, rows: &[Row]) -> Result<HashMap<String, Vec<Candidate
     let probe = c.prepare("SELECT * FROM djmdContent LIMIT 0")?;
     let col = |name: &'static str| probe.column_index(name).map(|_| name).unwrap_or("NULL");
     let sql = format!(
-        "SELECT CAST(ID AS TEXT), FolderPath, {}, {}, CAST(ServiceID AS TEXT), CAST({} AS TEXT)
-         FROM djmdContent WHERE coalesce(rb_local_deleted,0)=0 ORDER BY ID",
+        "SELECT CAST(ID AS TEXT), FolderPath, {}, {}, CAST(ServiceID AS TEXT), CAST({} AS TEXT),
+                CASE WHEN typeof(rb_local_deleted)='integer' AND rb_local_deleted=0 THEN 1 ELSE 0 END
+         FROM djmdContent WHERE typeof(rb_local_deleted)!='integer' OR rb_local_deleted!=1 ORDER BY ID",
         col("OrgFolderPath"),
         col("created_at"),
         col("CloudID")
@@ -73,6 +75,7 @@ fn targets(c: &Connection, rows: &[Row]) -> Result<HashMap<String, Vec<Candidate
                 id: r.get(0)?,
                 created,
                 cloud: cloud_path(&path, original.as_deref()) || service(4)? || service(5)?,
+                active: r.get(6)?,
             });
         }
     }
@@ -80,6 +83,9 @@ fn targets(c: &Connection, rows: &[Row]) -> Result<HashMap<String, Vec<Candidate
 }
 
 fn unique(matches: &[Candidate], expected: &str) -> Result<()> {
+    if let Some(unknown) = matches.iter().find(|m| !m.active) {
+        bail!("Matching native entry ID {} has an unknown deletion flag", unknown.id);
+    }
     match matches {
         [] => bail!("No active native entry matches"),
         [one] => {
