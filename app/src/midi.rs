@@ -3318,15 +3318,18 @@ fn start(app: &mut App, midi_ready: bool) {
     // While the window draws no frames (hidden, minimised: macOS sends it no redraws), the
     // lights that follow the engine are kept going from here, every 50 ms.
     let w = Arc::downgrade(&hub);
-    let _ = std::thread::Builder::new().name("midi-leds".into()).spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(50));
-        let Some(h) = w.upgrade() else { return };
-        let now = h.born.elapsed().as_millis() as u64;
-        if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) > 150
-            // The lights keep their thread after a panic in one refresh (#128).
-            && crate::applog::catch_controller_panic(|| h.engine_outputs())
-        {
-            CONTROLLER_PANICS.fetch_add(1, Relaxed);
+    let _ = std::thread::Builder::new().name("midi-leds".into()).spawn(move || {
+        crate::live_env::raise_control_priority();
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let Some(h) = w.upgrade() else { return };
+            let now = h.born.elapsed().as_millis() as u64;
+            if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) > 150
+                // The lights keep their thread after a panic in one refresh (#128).
+                && crate::applog::catch_controller_panic(|| h.engine_outputs())
+            {
+                CONTROLLER_PANICS.fetch_add(1, Relaxed);
+            }
         }
     });
     app.midi.hub = Some(hub);

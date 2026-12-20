@@ -90,6 +90,23 @@ counts a leading MP3 info frame when its header matches the following audio
 frames. Other formats decode as usual. Both collections live under your
 recordbox data folder, or under `PREPDECK_DATA` if you set it.
 
+## Performance mode and sleep
+
+Recordbox requests protection from idle sleep during Performance mode. Windows
+applies the system and display request on the window thread. macOS combines a
+latency-critical App Nap activity with `caffeinate`. Linux asks the desktop
+screen saver and runs `systemd-inhibit` separately. The requests end on leaving
+Performance mode or quitting. Local policy can still lock the desktop or put
+the computer to sleep. Check power and lock settings before a set.
+
+The Linux and macOS helper runs on a worker. After a 250 ms startup check,
+the worker checks every five seconds even when the window is hidden. A failed
+launch or unexpected exit gets one delayed retry per session. Look for the
+result in `recordbox.log`. A running helper reports best effort. Desktop bus
+errors and the helper's status are separate. Linux closes a pipe to stop the
+inhibitor's child on each mode change, including when the app exits abruptly.
+Neither worker changes saved settings or requires elevated permissions.
+
 ## Linux deck loading and playback
 
 **Realtime scheduling (#131).** On its first callback the performance output's ALSA thread asks for `SCHED_FIFO` (priority 70, or lower to stay within your rtprio limit). That works for root, for `CAP_SYS_NICE` and for users with an rtprio allowance such as the `audio` group on most distributions. Otherwise recordbox asks RealtimeKit (`rtkit-daemon`) over the system D-Bus, within its limits (usually priority 20). Only outputs that CPAL itself would promote are asked for: hardware PCMs such as `hw:` and simple conversions on top of them. A `default` that goes through PipeWire or PulseAudio (an ioplug), `null`, `plughw:`, `dmix` and other plugins stay at normal priority, because a plugin can spin or wait on a sound server; the log says why. rtkit requires a CPU-time limit for the process's realtime threads, so recordbox lowers `RLIMIT_RTTIME` to rtkit's maximum as the hard limit and half of it as the soft limit. At the soft limit the kernel sends SIGXCPU, and recordbox puts the audio thread back to normal priority (keeping the reset-on-fork flag, which only `CAP_SYS_NICE` may clear) and logs it. Without that, a sustained callback overload would reach the hard limit, where the kernel kills the whole program. recordbox only asks rtkit when SIGXCPU still had its default action at startup: an inherited "ignore" or another handler would let that kill happen, so the thread then stays at normal priority. A SIGXCPU with no realtime audio thread registered, for example from a CPU-time limit (`ulimit -t`), keeps its default action and ends the program as before. If both requests refuse, playback continues at normal priority. Controller workers ask for `nice -5` and fall back to rtkit's high-priority call. The log records the outcome once, for example `Audio thread realtime priority: SCHED_FIFO 20 through RealtimeKit`. `RECORDBOX_NO_REALTIME=1` skips the audio thread's request and the controller workers' `nice -5` and rtkit requests. In Performance mode recordbox also asks the desktop's `org.freedesktop.ScreenSaver` service (GNOME, KDE) not to blank or lock the screen, in addition to `systemd-inhibit`.
