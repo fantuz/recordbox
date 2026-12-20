@@ -47,6 +47,7 @@ class DesktopEntryTests(unittest.TestCase):
             launcher = root / "bundle with spaces/recordbox"
             installed = b'[Desktop Entry]\nExec="/bundle with spaces/recordbox"\n'
             commands = []
+            (root / "application.log").write_bytes(b"native launch\n")
 
             def run(args, *, env, **kwargs):
                 commands.append(args)
@@ -65,6 +66,8 @@ class DesktopEntryTests(unittest.TestCase):
                     patch.object(smoke_app.time, "sleep"):
                 with self.assertRaisesRegex(build_archive.PackageError, "no complete screenshot"):
                     smoke_app.smoke_linux_menu(launcher, root, root, {}, 1)
+            self.assertEqual([p.name for p in root.glob("*.log")], ["application.log"])
+            self.assertTrue((root / "application.log").read_bytes().startswith(b"native launch\n"))
             self.assertEqual([a[0] for a in commands], [launcher, "desktop-file-validate", "gio"])
 
     def test_script_is_embedded_before_library_and_cuda_checks(self):

@@ -490,6 +490,24 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(package.PackageError, "package files"): self.stage()
         self.assertFalse(self.output.exists())
 
+    def test_optional_smoke_diagnostics_keep_the_release_file_set(self):
+        for platform, filename, field, detail in (
+            ("linux", "menu.log", "desktop_entry", {"gio": "passed", "profile_preserved": True}),
+            ("macos", "stems-demo.json", "stems_demo", {"backend": "CPU", "forced_cpu": False}),
+        ):
+            directory = self.smoke / f"smoke-{platform}-x86_64-{self.commit}"
+            extra = directory / filename
+            extra.write_text(json.dumps(detail))
+            with self.assertRaisesRegex(package.PackageError, "Unexpected smoke artifact files"):
+                self.stage()
+            self.assertFalse(self.output.exists())
+            extra.unlink()
+            path = directory / "smoke.json"
+            report = json.loads(path.read_text())
+            report[field] = detail
+            path.write_text(json.dumps(report))
+        self.stage()
+
     def test_failed_mixed_or_incomplete_smoke_never_stages(self):
         path = self.report_path(); original = json.loads(path.read_text())
         for key, value in (("status", "failed"), ("source_commit", "b" * 40), ("archive_sha256", "0" * 64),

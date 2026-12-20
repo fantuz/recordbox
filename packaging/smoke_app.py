@@ -334,13 +334,16 @@ def smoke_linux_menu(executable, root, output, env, timeout):
     env = dict(env, HOME=str(home), XDG_DATA_HOME=str(data), PREPDECK_DATA=str(profile),
                XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"))
     entry = data / "applications/com.github.fantuz.recordbox.desktop"
-    with (output / "menu.log").open("wb") as log:
+    # Keep the strict smoke file set shared by packaging and release verification.
+    with (output / "application.log").open("ab") as log:
+        log.write(b"\n--- Linux menu launch ---\n")
+        log.flush()
         def run(*args):
             try:
                 subprocess.run(args, env=env, cwd=home, stdout=log, stderr=subprocess.STDOUT,
                                check=True, timeout=timeout)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-                raise PackageError("Linux menu command failed; inspect menu.log") from error
+                raise PackageError("Linux menu command failed; inspect application.log") from error
 
         run(executable, "--install-desktop-entry")
         run("desktop-file-validate", entry)
@@ -363,7 +366,7 @@ def smoke_linux_menu(executable, root, output, env, timeout):
                         break
             time.sleep(0.1)
         else:
-            raise PackageError("Linux menu launch produced no complete screenshot; inspect menu.log")
+            raise PackageError("Linux menu launch produced no complete screenshot; inspect application.log")
         width, height = png_dimensions(shot)
         if not (profile / "library.db").is_file():
             raise PackageError("Linux menu launch did not create the synthetic library")
@@ -423,10 +426,8 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                     environment.update(GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="1")
                 windows_dll_preflight(bundle, sorted(set(dlls)), environment, output)
                 report["bundled_dll_load_preflight"] = "passed"
-            if linux_menu:
-                if expected_platform != "linux" or ui_review:
-                    raise PackageError("Menu verification requires a regular Linux smoke test")
-                report["desktop_entry"] = smoke_linux_menu(executable, root, output, environment, timeout)
+            if linux_menu and (expected_platform != "linux" or ui_review):
+                raise PackageError("Menu verification requires a regular Linux smoke test")
             if ui_review:
                 if expected_platform != "linux":
                     raise PackageError("UI review captures require the fixed-scale Linux Xvfb runner")
@@ -451,6 +452,8 @@ def smoke(archive: Path, output: Path, timeout: int, windows_opengl_dir: Path | 
                               macos_executable_sha256=executable_sha256)
             width, height = png_dimensions(screenshot)
             shutil.copyfile(screenshot, output / "synthetic-window.png")
+            if linux_menu:
+                report["desktop_entry"] = smoke_linux_menu(executable, root, output, environment, timeout)
             report.update(status="passed", source_commit=manifest["source"]["commit"], target=manifest["target"], screenshot={"width": width, "height": height})
     except Exception as error:
         report["error"] = str(error)

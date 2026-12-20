@@ -692,16 +692,21 @@ jobs:
             curl --fail --location --silent --show-error --retry 3 --max-time 120 \
               https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th -o "$model"
             echo "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4  $model" | shasum -a 256 -c -
-            PREPDECK_DATA="$profile" "$unpacked/Recordbox.app/Contents/MacOS/recordbox" --stems-demo-check | tee smoke/stems-demo.json
+            PREPDECK_DATA="$profile" "$unpacked/Recordbox.app/Contents/MacOS/recordbox" --stems-demo-check | tee "$profile/stems-demo.json"
             test ! -e "$profile/library.db"
-            python - <<'PY'
-          import json, platform
+            python - "$profile/stems-demo.json" <<'PY'
+          import json, platform, sys
           from pathlib import Path
-          result = json.loads(Path('smoke/stems-demo.json').read_text())
+          result = json.loads(Path(sys.argv[1]).read_text())
           assert not result['forced_cpu'] and result['pcm16_round_trip']
           assert result['segments'] > 0 and result['frames'] > 0
           if platform.machine() == 'x86_64':
               assert result['backend'] == 'CPU', result
+          # Preserve the strict smoke artifact file list.
+          path = Path('smoke/smoke.json')
+          report = json.loads(path.read_text())
+          report['stems_demo'] = result
+          path.write_text(json.dumps(report, indent=2) + '\n')
           PY
           fi
           # The drag-to-Applications disk image of this exact sealed app. Mounted read-only, its app

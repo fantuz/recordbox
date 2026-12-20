@@ -168,6 +168,6 @@ Playback:       clean / clicks / dropouts / UI stalls (what and when)
 For PRs changing `app/src/stems`, the macOS package jobs use this command
 on both extracted apps with a temporary profile and a SHA-256 checked copy
 of the public validation checkpoint. The model stays outside the package.
-Inspect `stems-demo.json` in the smoke evidence for the actual backend.
+Inspect `stems_demo` in `smoke.json` for the actual backend.
 Intel must return CPU without an override. A virtual GPU exercising fallback
 cannot establish hardware Metal performance or the result on Iris Plus 645.
