@@ -5,8 +5,8 @@
 //!
 //! Threads: the port's callback only queues the message; a worker per port looks it up in the
 //! device's map (`midi_map.rs`). Rows with the `Fast` option (transport, pads, faders) and the
-//! jog wheel act on the audio engine from the worker at once; every message also goes to the
-//! interface thread (`poll`), which keeps the app's own state in step and does everything
+//! jog wheel act on the audio engine from the worker at once. The interface thread
+//! (`poll`) mirrors the resulting changes and does everything
 //! else. An output thread per port sends LED messages one per `MidiOutInterval`, highest
 //! priority first, and blinks.
 //!
@@ -68,6 +68,7 @@ pub(crate) mod x1_usb;
 #[cfg(test)]
 mod x1_fx_tests;
 mod wake;
+mod mixer_mirror;
 pub(crate) mod headphones;
 #[cfg(test)]
 mod grv6_groove_tests;
@@ -1079,9 +1080,11 @@ struct PendingParam {
 
 /// What reaches the interface thread.
 pub enum UiEvent {
+    /// One position in the current ordered set of fast mixer mirrors.
+    Mixer,
     /// One notification for the latest headphone controls, regardless of sweep length.
     Headphones,
-    Control { device: String, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, transport_origin: Option<TransportOrigin>, capture_at: Option<crate::groove::capture::Edge> },
+    Control { device: Arc<str>, tag: u32, deck: u8, val: Val, fast_done: bool, seq: u64, rx3: Option<rx3_controls::Origin>, expires: Option<Instant>, transport_origin: Option<TransportOrigin>, capture_at: Option<crate::groove::capture::Edge> },
     /// A message seen while LEARN is armed.
     Learn { device: std::sync::Weak<Device>, input_epoch: u64, msg: [u8; 3] },
     /// A device came or went.
@@ -1148,9 +1151,8 @@ fn beat_jump_page_action(act: Act) -> bool {
 
 // Same phase-preserving calculation as grid_jump for whole beats, or the
 // local interval for fractional pads. Leave grid-less BPM fallbacks to the UI.
-fn playing_jump_position(grid: Option<&[f64]>, from: f64, id: u8) -> Option<f64> {
-    let sign = if crate::pads::jump_forward(id) { 1.0 } else { -1.0 };
-    let Some(beats) = crate::pads::jump_beats(id) else { return Some(from + sign * crate::pads::JUMP_FINE_SECS); };
+fn playing_jump_position(grid: Option<&[f64]>, from: f64, sign: f64, beats: Option<f64>) -> Option<f64> {
+    let Some(beats) = beats else { return Some(from + sign * crate::pads::JUMP_FINE_SECS); };
     let grid = grid.filter(|g| g.len() >= 2)?;
     let end = grid.len() - 1;
     let i = grid.partition_point(|&t| t <= from).saturating_sub(1).min(end - 1);
@@ -1233,6 +1235,8 @@ struct MappingSource {
 /// One connected controller.
 pub struct Device {
     pub name: String,
+    /// Queued events outlive an unplugged port. Allocate their label only once.
+    ui_name: Arc<str>,
     input_id: String,
     feedback: feedback::Codec,
     flx_layout: Option<Mutex<flx_controls::Layout>>,
@@ -1318,6 +1322,7 @@ impl Device {
         let cpr = jog_counts(name);
         let dev = Arc::new(Self {
             name: name.to_string(),
+            ui_name: Arc::from(name),
             input_id,
             feedback: feedback::Codec::for_port(name),
             flx_layout: flx_controls::layout_for(name).map(Mutex::new),
@@ -1828,6 +1833,7 @@ pub struct Hub {
     // A worker holds this from its engine write through recording the pending value.
     // The UI holds it through publishing one deck. Both take the deck lock second.
     overlay: Mutex<VecDeque<PendingParam>>,
+    mixer_mirror: Mutex<mixer_mirror::Queue>,
     headphones: Mutex<headphones::Monitor>,
     seq: AtomicU64,
     ui_transport_ack: AtomicU64,
@@ -1924,6 +1930,7 @@ impl Hub {
             decks,
             snap: Mutex::new(Snapshot::default()),
             overlay: Mutex::new(VecDeque::new()),
+            mixer_mirror: Default::default(),
             headphones: Default::default(),
             seq: AtomicU64::new(1),
             ui_transport_ack: AtomicU64::new(0),
@@ -1950,7 +1957,14 @@ impl Hub {
     }
 
     fn deliver_ui(&self, event: UiEvent, priority: wake::Priority) {
-        if self.tx.send(event).is_ok() {
+        // Seal a sweep before any other event, including hotplug and Learn
+        // notifications from outside the routing lock.
+        let sent = {
+            let mut mirror = self.mixer_mirror.lock();
+            mirror.seal();
+            self.tx.send(event).is_ok()
+        };
+        if sent {
             self.ui_wake.request(priority);
         }
     }
@@ -2379,6 +2393,11 @@ impl Hub {
             let Some(n) = self.deck_ix(ev.deck) else { return };
             ev.deck = n as u8 + 1;
         }
+        // Authored CDJ/XDJ rows for dedicated jump buttons predate Fast.
+        // A half-beat fixed jump uses the UI's current BPM, unlike a pad.
+        if matches!(f.act, Act::BeatJumpFixed(beats) if beats.fract() == 0.0) {
+            ev.fast = true;
+        }
         if routing::momentary(f.act) {
             if !f.per_deck {
                 // The FX unit is shared by all decks and physical ports.
@@ -2418,6 +2437,12 @@ impl Hub {
             format!("ROUTE [{}] #{seq} {name} deck {} {:?} fast={done}", dev.name, ev.deck, ev.val)
         });
         if monitor { return; }
+        if done && func.is_some_and(|f| matches!(f.act, Act::ChFader | Act::Trim | Act::Eq(_) | Act::CrossFader))
+            && self.tx.len() >= wake::UI_EVENT_LIMIT
+        {
+            self.queue_mixer_mirror(dev, ev, seq);
+            return;
+        }
         // An engine-only jog, touch or master-level update has no UI-side action. Keep
         // a coalesced wake for paused playheads, without allocating and queueing
         // thousands of no-op control messages while a window is hidden.
@@ -2443,7 +2468,7 @@ impl Hub {
                 crate::groove::capture::Edge::read(deck, &player)
             })
         } else { None };
-        self.deliver_ui(UiEvent::Control { device: dev.name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires, transport_origin, capture_at }, priority);
+        self.deliver_ui(UiEvent::Control { device: dev.ui_name.clone(), tag: ev.tag, deck: ev.deck, val: ev.val, fast_done: done, seq, rx3, expires, transport_origin, capture_at }, priority);
     }
 
     fn pending_param(&self, n: u8, p: Param, seq: u64) -> Option<PendingParam> {
@@ -2621,10 +2646,17 @@ impl Hub {
     /// Beat Jump changes phase on the loaded engine grid, not at the next GUI frame.
     /// Stopped decks and loops also change UI-owned cue/memory state, so they keep
     /// their existing ordered UI path. Only this short state edit holds a deck lock.
-    fn playing_beat_jump(&self, n: usize, pad: u8) -> bool {
-        let page = self.snap.lock().decks[n].beat_jump_page;
-        let id = crate::pads::jump_page_first(page) + pad;
-        if id >= 24 { return true; }
+    fn playing_beat_jump(&self, n: usize, action: Act) -> bool {
+        let (sign, beats) = match action {
+            Act::BeatJumpPad(pad) => {
+                let page = self.snap.lock().decks[n].beat_jump_page;
+                let id = crate::pads::jump_page_first(page) + pad;
+                if id >= 24 { return true; }
+                (if crate::pads::jump_forward(id) { 1.0 } else { -1.0 }, crate::pads::jump_beats(id))
+            }
+            Act::BeatJumpFixed(beats) if beats.fract() == 0.0 => (beats.signum(), Some(beats.abs())),
+            _ => return false,
+        };
         let mut s = self.decks[n].lock();
         if !s.playing || s.loop_range.is_some() || s.dk.arm_loop.is_some() || s.dk.warp.is_some() {
             return false;
@@ -2633,7 +2665,7 @@ impl Hub {
         if audio.sr == 0 { return false; }
         let sr = f64::from(audio.sr);
         let position = s.pos / sr;
-        let Some(target) = playing_jump_position(s.grid.as_deref().map(Vec::as_slice), position, id) else { return false; };
+        let Some(target) = playing_jump_position(s.grid.as_deref().map(Vec::as_slice), position, sign, beats) else { return false; };
         if !target.is_finite() { return false; }
         s.pos = target.clamp(0.0, audio.duration()) * sr;
         if s.dk.jog_left.is_some() {
@@ -2718,8 +2750,7 @@ impl Hub {
         };
         // Only the latest engine value for each physical UI parameter is needed.
         // EQ and stem ISO keep separate values across a layout switch.
-        overlay.retain(|old| !(old.param == param &&
-            (param == Param::CrossFader || (old.deck == update.deck && old.stem_iso == update.stem_iso))));
+        overlay.retain(|old| !old.same_control(update));
         overlay.push_back(update);
         applied
     }
@@ -2836,12 +2867,12 @@ impl Hub {
                     true
                 }
             }
-            Act::BeatJumpPad(pad) => {
+            Act::BeatJumpPad(_) | Act::BeatJumpFixed(_) => {
                 if !press { return true; }
                 if !self.playback_enabled || route.deferred_transport[n] > self.ui_transport_ack.load(std::sync::atomic::Ordering::Acquire) {
                     return false;
                 }
-                self.playing_beat_jump(n, pad)
+                self.playing_beat_jump(n, f.act)
             }
             Act::SamplerPad(pad, velocity) => {
                 if !self.playback_enabled { return true; }
@@ -3315,16 +3346,17 @@ fn start(app: &mut App, midi_ready: bool) {
     if scanner.is_ok() {
         let _ = hub.port_scan_requests.set(requests);
     }
-    // While the window draws no frames (hidden, minimised: macOS sends it no redraws), the
-    // lights that follow the engine are kept going from here, every 50 ms.
+    // Cover a missed UI feedback period and keep the engine lamps running at
+    // about 30 Hz while minimised. Avoid duplicate sends during normal redraws.
+    const FEEDBACK_MS: u64 = 33;
     let w = Arc::downgrade(&hub);
     let _ = std::thread::Builder::new().name("midi-leds".into()).spawn(move || {
         crate::live_env::raise_control_priority();
         loop {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(FEEDBACK_MS));
             let Some(h) = w.upgrade() else { return };
             let now = h.born.elapsed().as_millis() as u64;
-            if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) > 150
+            if now.saturating_sub(h.ui_seen_ms.load(Relaxed)) >= FEEDBACK_MS
                 // The lights keep their thread after a panic in one refresh (#128).
                 && crate::applog::catch_controller_panic(|| h.engine_outputs())
             {
@@ -3548,6 +3580,12 @@ fn apply_pending(app: &mut App, hub: &Arc<Hub>) {
     trace::observe_ui_backlog(|| queue.len());
     hub.ui_wake.drain(&queue, |ev| {
         match ev {
+            UiEvent::Mixer => {
+                let update = hub.mixer_mirror.lock().pop();
+                if let Some(update) = update {
+                    update.apply(app, hub);
+                }
+            }
             UiEvent::Headphones => hub.headphones.lock().mirror(app),
             UiEvent::Ports { removed, paused } => {
                 if paused.iter().any(|name| !app.midi.paused_inputs.contains(name)) {
@@ -4152,7 +4190,7 @@ fn apply_event(app: &mut App, hub: &Arc<Hub>, device: &str, f: &Func, deck: u8, 
             }
         }
         Act::BeatJumpFixed(beats) => {
-            if press {
+            if press && !fast_done {
                 app.with_deck(n, |a| a.beat_jump(beats));
             }
         }
@@ -5583,6 +5621,13 @@ mod tests {
                 hub.decks[0].lock().pos = 1.3 * sr;
                 for velocity in [127, 0] {
                     hub.input_message(&dev, [0x90, note, velocity], 1.0, 0, 0);
+                    if model == "XDJ-1000" && velocity == 127 {
+                        // A dedicated whole-beat jump lands before a UI frame.
+                        // Repeated down packets must not cause a second seek.
+                        hub.input_message(&dev, [0x90, note, velocity], 1.1, 0, 0);
+                        let live = hub.decks[0].lock().pos / sr;
+                        assert!((live - expected).abs() < 1e-9, "{model} {note:02x} before UI at {live}");
+                    }
                     drain_jump_replay(&mut app, &hub);
                     let pos = hub.decks[0].lock().pos / sr;
                     assert!((pos - expected).abs() < 1e-9, "{model} {note:02x} at {pos}");
