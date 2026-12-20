@@ -75,6 +75,36 @@ AlphaTheta's app, its agent or the speed of a particular disk.
   plans and VM work. The forced plans are test controls. None of these
   cases applies the helper's targeted statistics profile.
 
+### First cross-platform results
+
+In [the first native run](https://github.com/fantuz/recordbox/actions/runs/50684530630)
+at [c3240ed](https://github.com/fantuz/recordbox/commit/c3240ed3c60934dabd29ef260adb7606381c0f99),
+all four workers interrupted a running query and completed a clean retry.
+The table gives median milliseconds over three fresh connections per
+setting. The larger cache applies only during the integrity check.
+Each import starts after restoring the original cache.
+
+| Runner | Integrity, default | Integrity, 32 MiB | First import, default | First import, 32 MiB trial |
+| --- | ---: | ---: | ---: | ---: |
+| Linux x64 | 1,045 | 248 | 570 | 569 |
+| Windows x64 | 1,220 | 298 | 4,300 | 4,293 |
+| Apple Silicon | 1,119 | 375 | 1,271 | 1,339 |
+| Intel Mac | 1,277 | 401 | 1,622 | 1,626 |
+
+The validation phase improved on all four runners. The subsequent reads
+show no consistent improvement. Three samples per setting cannot establish
+a reliable tail latency or a memory budget. In the separate Windows overlap
+trial, the single, serial and overlapping imports logged zero VirtualLock
+failures. Process peaks were about 45, 45 and 67 MiB respectively.
+
+The four generated file-maintenance trials returned the same results.
+On every platform, planner statistics reduced the dirty-hash lookup from
+884,503 to 1,248 virtual-machine steps and the file join from 2,121,950
+to 1,650,304 steps. Compaction alone removed 750 free pages and left
+both step counts unchanged. These are specific queries on generated data.
+The measurements do not justify applying statistics to a live library
+or predicting desktop startup times.
+
 ### Published catalogue checks
 
 The Linux test job also reads six disposable copies each of the pinned
