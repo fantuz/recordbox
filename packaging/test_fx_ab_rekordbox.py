@@ -152,6 +152,66 @@ class AnalyseTest(unittest.TestCase):
             self.assertAlmostEqual(band, -6.02, delta=0.3)
 
 
+class OffTest(unittest.TestCase):
+    def setUp(self):
+        self.rate = 1000
+        self.timeline = {"sections": [{"name": "noise", "end_s": 40}]}
+        self.ref, self.cand = self.session("rekordbox"), self.session("recordbox")
+
+    def session(self, app):
+        manifest = ab.template(app, self.rate, off=True)
+        manifest.update(audio_device="interface", driver="driver")
+        manifest["capture"].update(route="loopback", recorder="recorder")
+        session = dict(app=app, app_version=manifest["app_version"] or "0.12.0",
+                       setup=manifest, takes=manifest["takes"], _aligned={})
+        for take in session["takes"]:
+            take["analysis"] = dict(overs=0, drift_frames=0, marker_gain_db=0, chain_gain_db=0)
+            samples = [0.] * 42000
+            if take["effect"]:
+                samples[39000:41300] = [.1] * 2300
+                if take.get("switching") == "manual":
+                    take["off_ms"] = 40000
+                    value = 0 if app == "rekordbox" else .01
+                    samples[40000:41300] = [value] * 1300
+            session["_aligned"][ab.take_key(take), take.get("parity")] = samples
+        return session
+
+    def measure(self):
+        return ab.off_measurements(self.ref, self.cand, self.timeline, self.rate)
+
+    def test_cut_and_released_tails_keep_their_own_controls(self):
+        result = self.measure()
+        for effect in ("ECHO", "REVERB"):
+            pair = result[effect]
+            self.assertEqual(pair["reference"]["manual"]["early_dbfs"], -300)
+            self.assertEqual(pair["candidate"]["manual"]["late_dbfs"], -40)
+            self.assertEqual(pair["candidate"]["steady"]["late_dbfs"], -20)
+        report = dict(reference=dict(app="rekordbox", version="7.3.0"),
+                      candidate=dict(app="recordbox", version="test"), rate=self.rate,
+                      effects={}, off=result)
+        self.assertIn("ECHO | candidate | 40000 | manual | -20.0 | -40.0", ab.markdown_compare(report))
+        self.assertEqual(ab.take_key(dict(effect="ECHO", level_pct=50, switching="ramp")), "ECHO|50|ramp")
+
+    def test_inconclusive_measurements_are_refused(self):
+        for mutate in (
+            lambda s: s["takes"].pop(0),
+            lambda s: s["takes"].pop(),
+            lambda s: s["takes"].append(s["takes"][-1]),
+            lambda s: s["takes"][-1].update(off_ms=None),
+            lambda s: s["takes"][-1].update(off_ms=39900),
+            lambda s: s["takes"][1]["analysis"].update(overs=1),
+            lambda s: s["takes"][0]["analysis"].update(drift_frames=None),
+            lambda s: s["setup"].update(buffer_frames=512),
+            lambda s: s["setup"]["capture"].update(route="other"),
+            lambda s: s["_aligned"].update({("ECHO|50|manual", "off"): [0.] * 42000}),
+            lambda s: s["_aligned"].update({("ECHO|50|manual", "off"): s["_aligned"]["ECHO|50", "off"]}),
+        ):
+            self.cand = self.session("recordbox")
+            mutate(self.cand)
+            with self.assertRaises(ab.CaptureError):
+                self.measure()
+
+
 class CompareTest(unittest.TestCase):
     def write_session(self, root, app, takes):
         root.mkdir()
