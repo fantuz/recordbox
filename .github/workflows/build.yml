@@ -482,6 +482,8 @@ jobs:
           phrase_rb::unit:: midi::routing::tests:: sampler_ext::tests::concurrent_captures_preserve_all_three_files
           rbimport::discovery:: rbimport::media:: rbimport::snapshot_tests:: rbimport::schema_tests:: rbimport::merge::tests:: rbimport::writeback::
           rbimport::audit:: rbimport::pqtz_tests:: app::analysis_save::tests:: delayed_usb_consumer_receives_every_analysis_result
+          app::library_edits::tests:: app::library_frame_tests:: finished_stem_keys_wait_for_writer
+          ui_sync::relocation::tests:: ui_sync::health::tests::
           export::usb_fix_test::a1_a_row_too_big_for_a_page_is_an_error_not_a_panic
           export::usb_fix_test::a1_aligned_rows_paginate_at_row_group_boundaries_without_overlap
       - name: Check portable MIDI input, feedback and diagnostics
