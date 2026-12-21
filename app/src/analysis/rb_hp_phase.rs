@@ -1,10 +1,14 @@
-//! Repair an abrupt change in beat position on an otherwise rigid clock.
-//! A different tempo, a gap in the music, or an ambiguous competing pulse
-//! should leave the model's grid alone. This is a Recordbox post-processing
+//! Repair an abrupt displacement on a rigid clock, or a sustained hat lock
+//! on an Auto grid with changing periods. Gaps and ambiguous competing
+//! pulses leave the model's grid alone. This is a Recordbox post-processing
 //! step, separate from the reconstruction of the model itself.
 
 use super::uba::Uba;
 
+#[path = "rb_hp_phase_hats.rs"]
+mod hats;
+#[path = "rb_hp_phase_onset.rs"]
+pub(super) mod onset;
 #[path = "rb_hp_phase_rescue.rs"]
 mod rescue;
 
@@ -200,8 +204,8 @@ fn find_repair(
     result
 }
 
-/// Positions are in analysis frames. Do not retime a variable-tempo model
-/// result or rewrite the model's beat numbers and tempo.
+/// Positions are in analysis frames. Keep the rigid-clock repairs separate
+/// from the Auto-only check for a changing-tempo grid.
 pub(super) fn recover(
     env: &Uba,
     sr: u32,
@@ -227,15 +231,20 @@ pub(super) fn recover(
     }
     let step = 6000.0 * f64::from(sr) / f64::from(tempo);
     let mut nominal = true;
+    let mut varying = false;
     for (i, &(pos, bar, bpm)) in beats.iter().enumerate() {
         if pos < 0
             || pos as usize > frames
-            || bpm != tempo
+            || !(6000..=20000).contains(&bpm)
             || bar != (number - 1 + i as i32) % 4 + 1
         {
             return false;
         }
+        varying |= bpm != tempo;
         nominal &= (f64::from(pos - first) - i as f64 * step).abs() <= f64::from(sr) / 500.0;
+    }
+    if varying {
+        return auto && hats::recover(env, beats, cancelled);
     }
     // Centi-BPM metadata is rounded. A perfectly straight model clock
     // can accumulate more than 2 ms against it. Never broaden the primary

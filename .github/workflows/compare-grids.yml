@@ -75,7 +75,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   compare:
-    uses: fantuz/rekordbox-beatgrid-reconstruction/.github/workflows/grid-regression.yml@8ec0a146b9d6533aa6fc6d765eb4e335d9b4cb4b
+    uses: fantuz/rekordbox-beatgrid-reconstruction/.github/workflows/grid-regression.yml@8aac14115ed7cb66cdd3dcb75344d0bd0028cd17
     with:
-      harness_ref: 8ec0a146b9d6533aa6fc6d765eb4e335d9b4cb4b
+      harness_ref: 8aac14115ed7cb66cdd3dcb75344d0bd0028cd17
+      require_kick_recovery: true
+      require_onset_recovery: true
       full: ${{ inputs.full || false }}
