@@ -295,7 +295,9 @@ class InstallerPublicationTests(unittest.TestCase):
         self.tag, self.source = "v0.11.5", "a" * 40
         self.names = ([n for *_, n in package.release_archives("0.11.5")]
                       + [n for *_, n in package.db_helper_kit.release_assets("0.11.5")])
-        (self.directory / "body.md").write_text(f"Notes\n<!-- recordbox-release-source: {self.source} -->\n")
+        body = release.render_release_downloads("Notes", "fantuz/recordbox", self.tag)
+        (self.directory / "body.md").write_text(body + f"<!-- recordbox-release-source: {self.source} -->\n",
+                                                encoding="utf-8")
 
     def write(self, names):
         for path in self.assets.iterdir():

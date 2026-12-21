@@ -10,6 +10,7 @@ from unittest.mock import patch
 import urllib.error
 import urllib.parse
 
+from prepare_release import render_release_downloads
 import publish_release as publisher
 
 
@@ -100,7 +101,8 @@ class PublishTests(unittest.TestCase):
         (assets / "COMMIT-LOG.txt").write_text(f"commit {SOURCE}\nRelease source\n")
         (assets / "SHA256SUMS").write_text("".join(
             f"{publisher.file_digest(path)}  {path.name}\n" for path in sorted(assets.iterdir())))
-        self.body = f"Native release.\n<!-- recordbox-release-source: {SOURCE} -->\n"
+        self.body = render_release_downloads("Native release.\n", "fantuz/recordbox", TAG)
+        self.body += f"<!-- recordbox-release-source: {SOURCE} -->\n"
         (self.directory / "body.md").write_text(self.body)
         self.github = FakeGitHub(self.directory)
 
@@ -116,6 +118,13 @@ class PublishTests(unittest.TestCase):
     def assert_draft_untouched(self):
         self.assertTrue(self.github.release["draft"])
         self.assertFalse(any(method == "PATCH" for method, _ in self.github.mutations))
+
+    def test_stale_staged_link_never_reaches_github(self):
+        bad = self.body.replace("download/v0.5.0/SHA256SUMS", "download/v0.4.0/SHA256SUMS")
+        (self.directory / "body.md").write_text(bad, encoding="utf-8")
+        with self.assertRaisesRegex(publisher.ReleaseError, "stale"):
+            self.publish()
+        self.assertEqual(self.github.mutations, [])
 
     def test_first_release_uploads_six_assets_then_marks_latest(self):
         result = self.publish()
@@ -356,6 +365,10 @@ class PublishTests(unittest.TestCase):
                 (assets / name).write_bytes(name.encode())
             (assets / "SHA256SUMS").write_text("".join(
                 f"{publisher.file_digest(path)}  {path.name}\n" for path in sorted(assets.iterdir()) if path.name != "SHA256SUMS"))
+            with self.assertRaisesRegex(publisher.ReleaseError, "stale"):
+                self.publish()
+            updated = render_release_downloads(self.body, "fantuz/recordbox", TAG)
+            (self.directory / "body.md").write_text(updated, encoding="utf-8")
             self.publish()
             self.assertEqual(len(self.github.assets), 10)
         self.assertEqual(self.github.release["draft"], False)
