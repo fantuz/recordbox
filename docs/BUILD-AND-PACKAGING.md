@@ -259,6 +259,31 @@ archives, checksums and commit log for the exact repository and tag, so readers
 can find them near the top of the published description. Historical notes still
 use the renderer's previous fallback when recovering an older release.
 
+From 0.11.7 the [download template](../packaging/release_downloads.md)
+groups installers with the standard archives, then lists CUDA builds and
+standalone helpers separately. Write inline guide links relative to the note
+(e.g. `[Sync](../LIBRARY-SYNC.md)`). The renderer checks the file and Markdown
+heading and expands the path at the release tag. Use a full commit ID when
+pinning a file in a companion project.
+
+The metadata gate checks historical references against the fetched tags. If
+a planned version never shipped, label the note **Archived milestone.** and
+link to the release that includes those changes. Remove the original table
+and comparisons that use the missing tag. Run the same check in a clone
+with the full set of published tags.
+
+```sh
+PYTHONPATH=packaging python -c "from release_links import validate_history; validate_history('fantuz/recordbox')"
+```
+
+The preflight, bundle preparation and publisher check the complete description
+against the expected assets. Every asset must appear once in the generated
+table. A stale URL elsewhere also fails validation. Keep approved edits to
+published descriptions separate from bundle recovery. Editing the description
+does not change the original bundle, so a verification rerun can report a
+description mismatch. Preserve the existing tag, provenance markers, hashes
+and asset bytes.
+
 From 0.11.4 each release also carries `rekordbox-db-helper-VERSION-PLATFORM-ARCH.zip`
 for macOS (Apple Silicon and Intel), Windows x64 and Linux x64. Starting with 0.11.7,
 release bundles also include a native Windows Arm64 helper ZIP and its embedded copy. The package job for that
