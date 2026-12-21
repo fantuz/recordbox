@@ -4,14 +4,14 @@
 //! phase across the entire recording before a fresh estimate can rotate.
 use super::{around, Attack, Beat, SUPPORT};
 
-struct Clock {
+pub(super) struct Clock {
     start: usize,
     origin: f64,
-    step: f64,
+    pub(super) step: f64,
 }
 
 impl Clock {
-    fn at(&self, i: usize) -> f64 {
+    pub(super) fn at(&self, i: usize) -> f64 {
         self.origin + (i as f64 - self.start as f64) * self.step
     }
 
@@ -35,7 +35,7 @@ impl Clock {
 
     // Fit each section independently so a tempo change cannot be hidden by
     // forcing both sides to share a period. Center the fit on the section.
-    fn fit(hits: &[Attack], start: usize, tolerance: f64) -> Option<Self> {
+    pub(super) fn fit(hits: &[Attack], start: usize, tolerance: f64) -> Option<Self> {
         if hits.len() < SUPPORT {
             return None;
         }

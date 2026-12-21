@@ -83,6 +83,27 @@ the entire estimate in place. Dynamic, fixed-tempo repairs and the
 Check beat one by ear, since moving onto the kicks can still leave the
 bar count out of phase.
 
+## Refining early markers on clean attacks
+
+[Issue 273](https://github.com/fantuz/recordbox/issues/273) describes a
+smaller error on isolated drum attacks. After both phase checks abstain,
+Auto can refine a new estimate from its adaptive model at 44.1 or 48 kHz.
+A quiet lead-in at the first and last marker, at least six bars of markers
+and a repeating pattern of low-frequency attacks are required.
+
+For each marker that moves, the measured attack must be 6–20 ms later.
+Fit the attack times to an independent straight clock with no more than
+2 ms residual error on any attack. Its fitted time must also be 6–20 ms
+later than the marker. This allows different corrections for individual
+markers when the model rounds a fractional beat period.
+
+A single tempo change can separate two such clocks, each supported for
+at least three bars. The periods must differ by at least 5%. Keep the
+transition markers untouched, even through a rest, and reject the
+refinement if more than three bars lack uninterrupted support. No beat
+is added, removed or renumbered. Existing unsupported markers in a break
+may still need manual review. The model's tempo values stay unchanged.
+
 ## Evidence and scope
 
 Run `python packaging/native_checks.py test --nocapture analysis::rb_hp::phase::`
