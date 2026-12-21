@@ -11,7 +11,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from build_archive import GITHUB_RELEASE_BODY_LIMIT, release_archives
+from build_archive import GITHUB_RELEASE_BODY_LIMIT, PackageError, release_archives
+from release_links import validate_links
 import db_helper_kit
 import installers
 
@@ -148,6 +149,10 @@ def local_release(repository, tag, source, directory):
         raise ReleaseError("Release body must identify the exact source commit")
     if source not in log:
         raise ReleaseError("Commit log must include the source commit")
+    try:
+        validate_links(body, repository, tag, files)
+    except PackageError as error:
+        raise ReleaseError(str(error)) from error
     return files, expected, body
 
 
