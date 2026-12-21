@@ -20,6 +20,7 @@ import build_archive
 from build_archive import GITHUB_RELEASE_BODY_LIMIT, PackageError, sha256
 import db_helper_kit
 import installers
+from release_links import ROOT, pin_guides, validate_links
 from check_advisories import load_json
 from smoke_app import extract_archive, png_dimensions
 
@@ -299,7 +300,7 @@ def get_commit_log(source, commit):
                           check=True, capture_output=True, text=True, encoding="utf-8").stdout
 
 
-def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, macos_ad_hoc_signed=False):
+def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, macos_ad_hoc_signed=False, source=ROOT):
     """Refresh the complete Downloads section for this repository and version."""
     require(isinstance(repository, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository),
             "Require a GitHub repository in owner/repo form")
@@ -316,6 +317,34 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
     if counts == (1, 1):
         require(notes.index(start) < notes.index(end), "Malformed release download marker order")
     base = f"https://github.com/{repository}"; download = f"{base}/releases/download/{quote(tag, safe='')}"
+    notes = pin_guides(notes, repository, tag, source)
+    if db_helper_kit.released(version, ("windows", "arm64")):
+        docs = f"{base}/blob/{quote(tag, safe='')}/docs"
+        macos_note = ("The app is ad-hoc signed and lacks Developer ID signing and notarization."
+                      if macos_ad_hoc_signed else "The app lacks Developer ID signing and notarization.")
+        if has_macos_guide:
+            macos_note += f" See [first launch and verification]({docs}/MACOS-FIRST-LAUNCH.md) if macOS blocks it."
+        template = Path(__file__).with_name("release_downloads.md").read_text(encoding="utf-8")
+        content = template.strip().format(download=download, version=quote(version, safe=""), docs=docs,
+                                          macos_note=macos_note)
+        block = f"{start}\n{content}\n{end}"
+    else:
+        block = legacy_downloads(version, base, download, tag, has_macos_guide, macos_ad_hoc_signed)
+    if counts == (1, 1):
+        return notes[:notes.index(start)] + block + notes[notes.index(end) + len(end):]
+    section = re.search(r"(?m)^##[ \t]+Downloads[ \t]*\r?$", notes)
+    if section:
+        following = re.search(r"(?m)^##[ \t]+", notes[section.end():])
+        boundary = section.end() + following.start() if following else len(notes)
+        return notes[:section.start()] + block + ("\n\n" if following else "\n") + notes[boundary:]
+    separator = "" if not notes or notes.endswith("\n\n") else "\n" if notes.endswith("\n") else "\n\n"
+    return notes + separator + block + "\n"
+
+
+def legacy_downloads(version, base, download, tag, has_macos_guide, macos_ad_hoc_signed):
+    """Keep the version-gated inventories from before the five helper builds."""
+    start, end = DOWNLOADS_START, DOWNLOADS_END
+
     def link(name):
         return f"[`{name}`]({download}/{quote(name, safe='')})"
     rows = [start, "## Downloads", ""]
@@ -340,7 +369,7 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
                  ("linux", "x86_64", "cuda12"): "Linux x64, NVIDIA CUDA 12", ("windows", "arm64", ""): "Windows on Arm"}
         for platform, architecture, variant, name in build_archive.release_archives(version):
             rows.append(f"| {names[platform, architecture, variant]} | {link(name)} |")
-        rows.extend(["", "Not sure which Windows download fits? Any of them can tell you: run `recordbox.exe --package-check`,",
+        rows.extend(["", "To compare the Windows x64 builds, run `recordbox.exe --package-check`,",
                      "or see **Preferences → Extensions → STEMS → Download for this computer**."])
     labels = {("macos", "arm64"): "macOS Apple Silicon", ("macos", "x86_64"): "macOS Intel",
               ("windows", "x86_64"): "Windows x64" if build_archive.has_directml(version) else "Windows x64, experimental",
@@ -385,16 +414,7 @@ def render_release_downloads(notes, repository, tag, *, has_macos_guide=False, m
                  "for the complete source history. See the",
                  f"[build and packaging guide]({base}/blob/{quote(tag, safe='')}/docs/BUILD-AND-PACKAGING.md) for runtime requirements",
                  "and verification.", end])
-    block = "\n".join(rows)
-    if counts == (1, 1):
-        return notes[:notes.index(start)] + block + notes[notes.index(end) + len(end):]
-    section = re.search(r"(?m)^##[ \t]+Downloads[ \t]*\r?$", notes)
-    if section:
-        following = re.search(r"(?m)^##[ \t]+", notes[section.end():])
-        boundary = section.end() + following.start() if following else len(notes)
-        return notes[:section.start()] + block + ("\n\n" if following else "\n") + notes[boundary:]
-    separator = "" if not notes or notes.endswith("\n\n") else "\n" if notes.endswith("\n") else "\n\n"
-    return notes + separator + block + "\n"
+    return "\n".join(rows)
 
 
 def validate_release_notes_template(notes, repository, tag):
@@ -413,15 +433,13 @@ def validate_release_notes_template(notes, repository, tag):
             "Place release download markers after the introduction, before the first section")
     require(not re.search(r"(?mi)^[ ]{0,3}#{1,6}[ \t]+downloads(?:[ \t]+#*)?[ \t]*$", notes),
             "Remove the hand-written Downloads heading; the publisher adds it")
-    body = render_release_downloads(notes, repository, tag)
+    body = render_release_downloads(notes, repository, tag, has_macos_guide=(ROOT / MACOS_FIRST_LAUNCH).is_file())
     expected = ([name for *_, name in build_archive.release_archives(tag[1:])]
                 + [name for *_, name in db_helper_kit.release_assets(tag[1:])]
                 + [name for *_, name in installers.release_assets(tag[1:])] + ["SHA256SUMS", "COMMIT-LOG.txt"])
-    base = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}"
-    generated = body.split(DOWNLOADS_START, 1)[1].split(DOWNLOADS_END, 1)[0]
-    require(generated.count("\n## Downloads\n") == 1
-            and all(generated.count(f"]({base}/{quote(name, safe='')})") == 1 for name in expected),
-            "Release downloads must link to every expected archive, checksum and commit-log asset once")
+    require(body.count("\n## Downloads\n") == 1, "Expected one Downloads heading")
+    pin_guides(body, repository, tag)
+    validate_links(body, repository, tag, expected)
     return body
 
 
@@ -493,14 +511,15 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     require(bool(notes), "Release notes are empty")
     # Keep older tags reproducible and link only to a guide shipped by this release.
     has_macos_guide = (source / MACOS_FIRST_LAUNCH).is_file()
-    notes = render_release_downloads(notes, repository, tag, has_macos_guide=has_macos_guide, macos_ad_hoc_signed=macos_ad_hoc_signed)
+    notes = render_release_downloads(notes, repository, tag, source=source,
+                                     has_macos_guide=has_macos_guide, macos_ad_hoc_signed=macos_ad_hoc_signed)
     signing_note = ""
     if not has_macos_guide:
         signing_note = ("The macOS apps carry ad-hoc signatures and ship without Apple notarization. " if macos_ad_hoc_signed
                         else "Archives are unsigned and macOS builds are not notarized. ")
     checks = "The four standard archives passed native screenshot checks. "
     if build_archive.consolidated(version):
-        checks = ("The macOS, Windows x64 and Linux x64 archives passed native screenshot checks. "
+        checks = ("The four standard archives for macOS, Windows x64 and Linux x64 passed native screenshot checks. "
                   "The Windows on Arm archive started from its extracted ZIP on a native runner. ")
     elif build_archive.has_windows_arm64_and_asio(version):
         checks += "The Windows on Arm and ASIO archives started from their extracted ZIPs on native runners. "
@@ -514,6 +533,7 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     require(len(body) <= GITHUB_RELEASE_BODY_LIMIT,
             f"Release description is {len(body):,} characters. GitHub allows {GITHUB_RELEASE_BODY_LIMIT:,}. "
             f"Shorten docs/releases/{version}.md.")
+    validate_links(body, repository, tag, [*published, "SHA256SUMS", "COMMIT-LOG.txt"])
     log = get_commit_log(source, commit); require(bool(log.strip()), "Commit log is empty")
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".recordbox-release-", dir=output.parent))

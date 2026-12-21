@@ -67,11 +67,15 @@ jobs:
           import os
           from pathlib import Path
           from prepare_release import validate_release_notes_template
+          from release_links import validate_history
 
           version = Path('VERSION').read_text().strip()
           notes = Path('docs/releases') / (version + '.md')
           if not notes.is_file(): raise SystemExit(f'Missing release notes: {notes}')
           validate_release_notes_template(notes.read_text(encoding='utf-8'), os.environ['GITHUB_REPOSITORY'], 'v' + version)
+          # Only the publishing repository carries the historical tags referenced in these notes.
+          if os.environ['GITHUB_REPOSITORY'] == 'fantuz/recordbox':
+              validate_history(os.environ['GITHUB_REPOSITORY'])
           PY
           if [ -n "$RELEASE_TAG" ]; then
             git merge-base --is-ancestor "$GITHUB_SHA" "origin/$RELEASE_DEFAULT_BRANCH"
