@@ -156,6 +156,30 @@ pub(super) fn show(app: &App, ui: &mut Ui, time: f64, source: &str) {
     }
 }
 
+// Explain the cached decision without changing the review window or re-reading audio.
+fn rate_verdict(m: &meter::Summary) -> &'static str {
+    if m.valid < 4 {
+        return "Need 4 complete pairs";
+    }
+    if !m.confident() {
+        return "Need attacks in at least 4 pairs";
+    }
+    match m.preferred() {
+        Some(1) => "Attacks repeat at half rate",
+        Some(2) => "Attacks repeat at the current rate",
+        Some(3) => "Attacks repeat at double rate",
+        _ => match [m.half, m.current, m.double]
+            .into_iter()
+            .filter(|&votes| votes > 0)
+            .count()
+        {
+            0 => "No repeating attack pattern",
+            1 => "Only some pairs support a rate",
+            _ => "Pairs support different rates",
+        },
+    }
+}
+
 fn evidence(ui: &mut Ui, view: &View) {
     let s = &view.summary;
     let muted = DIM.c();
@@ -265,19 +289,19 @@ fn evidence(ui: &mut Ui, view: &View) {
                 }
             };
             ui.small(format!(
-                "Half {}    Current {}    Double {}  ·  {} pairs",
+                "Half {}   Current {}   Double {}  ·  {}/{} active pairs",
                 support(m.half, m.bpm >= 120.0 / 1.1),
                 support(m.current, true),
                 support(m.double, m.bpm <= 120.0),
+                m.active,
                 m.valid
             ));
+        } else if m.valid > 0 {
+            ui.small(format!("{}/{} active pairs", m.active, m.valid));
         }
-        ui.small(match m.preferred() {
-            Some(1) => "Attacks repeat at half rate",
-            Some(2) => "Attacks repeat at the current rate",
-            Some(3) => "Attacks repeat at double rate",
-            _ => "No clear rate preference",
-        });
+        ui.small(rate_verdict(&m));
+    } else if view.count < 2 {
+        ui.small("Pulse rate needs at least 3 markers.");
     } else {
         ui.small("Pulse rate needs steady marker spacing.");
     }
@@ -437,6 +461,35 @@ mod tests {
     }
 
     #[test]
+    fn rate_explanation_keeps_partial_and_conflicting_votes_inconclusive() {
+        let mut m = meter::Summary {
+            bpm: 120.0,
+            valid: 3,
+            active: 3,
+            current: 3,
+            ..Default::default()
+        };
+        assert_eq!(rate_verdict(&m), "Need 4 complete pairs");
+        m.valid = 8;
+        assert_eq!(rate_verdict(&m), "Need attacks in at least 4 pairs");
+        m.active = 8;
+        m.current = 0;
+        assert_eq!(rate_verdict(&m), "No repeating attack pattern");
+        m.current = 7;
+        assert_eq!(rate_verdict(&m), "Only some pairs support a rate");
+        assert_eq!(m.preferred(), None);
+        m.half = 1;
+        assert_eq!(rate_verdict(&m), "Pairs support different rates");
+        assert_eq!(m.preferred(), None);
+        m.half = 8;
+        m.current = 0;
+        assert_eq!(rate_verdict(&m), "Attacks repeat at half rate");
+        m.half = 0;
+        m.double = 8;
+        assert_eq!(rate_verdict(&m), "Attacks repeat at double rate");
+    }
+
+    #[test]
     fn pulse_panel_renders_both_labels_and_withholds_silent_scores() {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(312.0, 350.0));
@@ -471,11 +524,12 @@ mod tests {
                 if tones {
                     "Attacks repeat at the current rate"
                 } else {
-                    "No clear rate preference"
+                    "Need attacks in at least 4 pairs"
                 },
             ] {
                 assert!(shown(label), "Missing or clipped label {label}");
             }
+            assert_eq!(shown("0/8 active pairs"), !tones);
             assert_eq!(shown("100%"), tones);
             assert_eq!(shown("0%"), tones);
         }

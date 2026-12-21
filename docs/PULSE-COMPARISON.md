@@ -18,6 +18,10 @@ A bending bass, swing or a long drum tail can still be misleading. Check a passa
 
 Each pair of grid intervals supplies four positions, two markers and their midpoints. A single recurring hit in the same slot can support half rate. Alternating hits support the current rate. Four comparable attacks support double rate. A second check uses sharp broadband onsets when the bass pattern is sparse. Repeated hi-hats, contrasting timbres and unbalanced levels can suppress a vote. The percentages show pattern support after these checks, including quiet pairs in the denominator. Only rates from about 54.5 to 240 BPM are evaluated. A rate hint requires support from every complete pair, with at least four pairs available. The scores measure repeated attacks. Even 100% support cannot establish the musical tempo. Gaps, unstable intervals and missing evidence can suppress the suggestion.
 
+The panel shows how many complete pairs contain an attack. For example, **6/8 active pairs** means that the detector found an attack in six of eight pairs. Percentages still use all eight pairs. With fewer than four complete or active pairs the panel withholds percentages. Uneven spacing can prevent a rate estimate altogether.
+
+When there is enough audio, the panel distinguishes no repeating pattern, partial support for one rate and pairs supporting different rates. Even seven agreeing pairs out of eight leave the choice open. Try a steadier passage or listen across the change. The review keeps the same window and never moves markers.
+
 A kick played every other beat, regular bass subdivisions and syncopation can all suggest a different rate from the intended tempo. Listen across several phrases before adjusting the grid. The panel never applies a tempo change.
 
 ## Review the bar
