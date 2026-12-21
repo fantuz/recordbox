@@ -14,8 +14,8 @@ pub(crate) fn active_library_write(app: &App) -> Option<&'static str> {
         Some("Applying collection cleanup")
     } else if app.has_pending_library_edits() {
         Some("Waiting to save library edits")
-    } else if app.rb_job.is_some() {
-        Some("Importing the AlphaTheta Rekordbox library")
+    } else if let Some(job) = &app.rb_job {
+        Some(job.status())
     } else if app
         .dialogs
         .ext

@@ -461,6 +461,20 @@ fn database(ui: &mut Ui, db: &Database) {
             t::TARGETED
         ));
     }
+    if !s.index_rows.is_empty() {
+        ui.collapsing(t::INDEX_DETAILS, |ui| {
+            let height = ui.text_style_height(&egui::TextStyle::Body);
+            egui::ScrollArea::vertical()
+                .id_salt("health-index-coverage")
+                .max_height(180.0)
+                .show_rows(ui, height, s.index_rows.len(), |ui, range| {
+                    for line in &s.index_rows[range] {
+                        ui.add(egui::Label::new(line.as_str()).selectable(true).truncate())
+                            .on_hover_text(line.as_str());
+                    }
+                });
+        });
+    }
     ui.add(egui::Label::new(RichText::new(t::STATISTICS_NOTE).weak()).wrap());
 }
 
@@ -871,6 +885,7 @@ mod tests {
             shared_path: false,
             sampler_slot: false,
             sampler_capture: false,
+            sampler_match: None,
             online_only: false,
             size_unchecked: false,
             root: "/Music".into(),

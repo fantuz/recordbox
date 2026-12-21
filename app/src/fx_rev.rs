@@ -264,6 +264,16 @@ impl RevLine {
             if self.valid < frames as usize {
                 n = n.min(frames - self.valid as i32);
             }
+            // A pending live tap waits for the restart gate to reopen.
+            // End each ramp on a piece boundary so both the restart head
+            // and the new tap see the right write cursor at any buffer size.
+            match gate_state(&self.gate) {
+                // to_head runs before this piece is written. Feed the last
+                // closing frame separately, just like one-frame processing.
+                Gs::Closing => n = n.min((self.gate.left - 1).max(1)),
+                Gs::Opening => n = n.min(self.gate.left),
+                _ => {}
+            }
         }
         n
     }
@@ -532,6 +542,12 @@ impl DLine {
                     }
                 }
             } else {
+                // Even a muted line can be waiting for history or finishing
+                // a crossfade. Advance both tap clocks without fetching
+                // samples, mixing them or writing unused scratch output.
+                if SILENT {
+                    advance_ramp(&mut self.gate, c as usize);
+                }
                 for (j, out) in part.iter_mut().enumerate() {
                     let at = (o + j) as i64;
                     if self.retime.is_none() {
@@ -545,26 +561,25 @@ impl DLine {
                         }
                     }
                     let k = self.rd as usize;
-                    let old = if k < self.valid { self.buf[k] } else { 0.0 };
-                    let mut sample = old;
+                    let mut sample = if !SILENT && k < self.valid { self.buf[k] } else { 0.0 };
                     if let Some(t) = &mut self.retime {
                         let mut k = self.w + at - i64::from(t.frames);
                         if k < 0 { k += self.size; }
                         if k >= self.size { k -= self.size; }
                         if t.step == self.steps {
-                            sample = self.buf[k as usize];
+                            if !SILENT { sample = self.buf[k as usize]; }
                             self.rd = k;
                             self.ms = t.ms;
                             self.frames = t.frames;
                             self.retime = None;
                         } else {
-                            if t.step > 0 {
+                            if !SILENT && t.step > 0 {
                                 sample += (self.buf[k as usize] - sample) * (t.step as f32 * self.step_gain);
                             }
                             t.step += 1;
                         }
                     }
-                    *out = sample * self.gate.take();
+                    if !SILENT { *out = sample * self.gate.take(); }
                     self.rd += 1;
                     if self.rd == self.size { self.rd = 0; }
                 }
@@ -1123,6 +1138,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn muted_live_tap_skips_scratch_but_wakes_with_the_same_history() {
+        let (mut fast, mut full) = (DLine::new(), DLine::new());
+        let mut a = [7.0; 257];
+        let mut b = [0.0; 257];
+        let ((), events) = crate::rt_guard::forbid_alloc(|| {
+            // Start with real audio in the feedback ring. Muting stops new
+            // feedback but a later long tap can still reach this history.
+            for line in [&mut fast, &mut full] {
+                line.setup(48_000.0);
+                for i in 0..16 {
+                    line.read(&mut b);
+                    line.write(&[i as f32 / 16.0; 257]);
+                }
+            }
+            // First wait for enough history, then change TIME mid-fade.
+            for (ms, n) in [(90.0, 257), (65.0, 67), (70.0, 257)] {
+                fast.set_live_delay(ms);
+                full.set_live_delay(ms);
+                fast.advance_silent(&mut a[..n]);
+                full.read(&mut b[..n]);
+                full.write(&[0.0; 257][..n]);
+                assert_eq!(a, [7.0; 257], "muted output was rendered");
+                assert_eq!((fast.rd, fast.w, fast.ms), (full.rd, full.w, full.ms));
+            }
+            fast.read(&mut a);
+            full.read(&mut b);
+            assert!(b.iter().any(|&v| v != 0.0));
+            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+            assert_eq!(fast.ms, 70.0);
+            assert!(!fast.has_live_taps());
+        });
+        assert_eq!(events, 0);
+    }
+
+    #[test]
     fn live_reverse_keeps_restarting_until_a_longer_tap_has_history() {
         for block in [64, 511] {
             for automatic in [false, true] {
@@ -1152,6 +1202,48 @@ mod tests {
                 });
                 assert_eq!(allocations, 0);
                 assert!(fx.rev.iter().all(|line| line.ms == 2_000.0 && line.retime.is_none() && line.requested.is_none()));
+            }
+        }
+    }
+
+    #[test]
+    fn live_reverse_time_during_a_restart_starts_on_the_first_open_frame() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let render = |block: usize| {
+                let mut fx = RevFx::try_new_at(rate).unwrap();
+                fx.setup(RevMode::Echo, rate as f32);
+                let gate = fx.rev[0].gate.n as usize;
+                let mut out = Vec::with_capacity(4 * gate);
+                let ((), events) = crate::rt_guard::forbid_alloc(|| {
+                    // Fill the lines, then start a beat restart 17 frames
+                    // before a TIME change. Both new delays already fit.
+                    for _ in 0..96 {
+                        fx.begin_call_mode(128, 128, [50.0; 2], [0.0; 2], [false; 2], 0.0, true);
+                        for i in 0..128 { fx.next(0.25 + i as f32 / 512.0, -0.5); }
+                    }
+                    fx.play_head_both();
+                    fx.begin_call_mode(17, 17, [50.0; 2], [0.0; 2], [false; 2], 0.0, true);
+                    for _ in 0..17 { fx.next(0.375, -0.5); }
+                    assert_eq!(gate_state(&fx.rev[0].gate), Gs::Closing);
+                    while out.len() < 4 * gate {
+                        let n = block.min(4 * gate - out.len());
+                        fx.begin_call_mode(n, n, [20.0, 30.0], [0.0; 2], [false; 2], 0.0, true);
+                        for _ in 0..n {
+                            let x = 0.25 + (out.len() % 101) as f32 / 512.0;
+                            out.push(fx.next(x, -0.5));
+                        }
+                    }
+                });
+                assert_eq!(events, 0);
+                assert_eq!([fx.rev[0].ms, fx.rev[1].ms], [20.0, 30.0]);
+                assert!(out[2 * gate - 17..].iter().all(|&(l, r)| l >= 0.25 && r == -0.5));
+                out
+            };
+            let reference = render(1);
+            for block in [64, 511] {
+                let actual = render(block);
+                assert!(reference == actual, "rate={rate} block={block} first difference {:?}",
+                    reference.iter().zip(actual).position(|(a, b)| *a != b));
             }
         }
     }

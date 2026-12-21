@@ -24,10 +24,10 @@ where E: From<rusqlite::Error> {
             }
         }
     }
-    conn.execute_batch("SAVEPOINT recordbox_atomic_edit;")?;
+    conn.prepare_cached("SAVEPOINT recordbox_atomic_edit")?.execute([])?;
     let mut rollback = Rollback(Some(conn));
     let result = edit()?;
-    conn.execute_batch("RELEASE recordbox_atomic_edit;")?;
+    conn.prepare_cached("RELEASE recordbox_atomic_edit")?.execute([])?;
     rollback.0 = None;
     Ok(result)
 }
@@ -259,6 +259,10 @@ pub struct WalCheckpointer {
 /// The size the library's write-ahead log returns to after a completed checkpoint (64 MiB).
 pub const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 
+// A removal and restore cycle interleaves track, playlist, cue, tag and
+// analysis statements. Bound the cache while keeping that working set hot.
+const LIBRARY_STATEMENT_CAPACITY: usize = 48;
+
 impl WalCheckpointer {
     pub fn start(db: &Db) -> Option<WalCheckpointer> {
         Self::start_every(db, CHECKPOINT_EVERY)
@@ -426,6 +430,24 @@ impl Db {
         Self::open_for_timeline(path, mp3_timeline())
     }
 
+    /// Only reopen the active private catalog. Never create, seed, upgrade or
+    /// switch a database into WAL mode from an import worker.
+    pub(crate) fn open_import_worker(path: &Path) -> Result<Db> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.busy_timeout(std::time::Duration::ZERO)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        anyhow::ensure!(version == SCHEMA_VERSION && !conn.is_readonly("main")?,
+            "The active recordbox library changed or is read-only. Reopen it before importing.");
+        let marker: Option<String> = conn.query_row(
+            "SELECT value FROM settings WHERE key='mp3_timeline'", [], |r| r.get(0)).optional()?;
+        anyhow::ensure!(marker.as_deref().unwrap_or("legacy") == mp3_timeline().name(),
+            "The active library uses a different MP3 timeline. Reopen it before importing.");
+        conn.execute_batch(&format!("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;
+            PRAGMA journal_size_limit={WAL_SIZE_LIMIT};"))?;
+        conn.set_prepared_statement_cache_capacity(LIBRARY_STATEMENT_CAPACITY);
+        Ok(Db { conn })
+    }
+
     fn open_for_timeline(path: &std::path::Path, timeline: Mp3Timeline) -> Result<Db> {
         // Refuse a library from a newer Recordbox; back up an older one before upgrading it.
         let existed = path.metadata().map(|m| m.len() > 0).unwrap_or(false);
@@ -586,6 +608,7 @@ impl Db {
                 return Err(e);
             }
         }
+        conn.set_prepared_statement_cache_capacity(LIBRARY_STATEMENT_CAPACITY);
         let db = Db { conn };
         db.seed_mytags()?;
         Ok(db)
@@ -619,7 +642,7 @@ impl Db {
         self.setting_checked(key).ok().flatten()
     }
     pub fn setting_checked(&self, key: &str) -> rusqlite::Result<Option<String>> {
-        self.conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional()
+        self.conn.prepare_cached("SELECT value FROM settings WHERE key=?1")?.query_row([key], |r| r.get(0)).optional()
     }
     /// Resolve one imported track through the analysis path index.
     pub(crate) fn rb_analysis_base(&self, path: &str) -> Option<PathBuf> {
@@ -661,7 +684,7 @@ impl Db {
         logged(self.set_setting_checked(key, value), "set_setting");
     }
     pub fn set_setting_checked(&self, key: &str, value: &str) -> rusqlite::Result<usize> {
-        self.conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)", params![key, value])
+        self.conn.prepare_cached("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)")?.execute(params![key, value])
     }
 
     fn row_to_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
@@ -718,7 +741,11 @@ impl Db {
     }
 
     pub fn track(&self, id: i64) -> Option<Track> {
-        self.conn.query_row(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"), [id], Self::row_to_track).optional().ok().flatten()
+        self.track_checked(id).ok().flatten()
+    }
+    pub(crate) fn track_checked(&self, id: i64) -> rusqlite::Result<Option<Track>> {
+        self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"))?
+            .query_row([id], Self::row_to_track).optional()
     }
 
     pub fn track_by_path(&self, path: &str) -> Option<i64> {
@@ -817,8 +844,7 @@ impl Db {
             return Ok(exact);
         }
         let Some(id) = self.track_by_path_checked(path)? else { return Ok(None) };
-        self.conn.prepare_cached(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"))?
-            .query_row([id], Self::row_to_track).optional()
+        self.track_checked(id)
     }
 
     // Keep the alias check and write on the same SQLite snapshot. The UNIQUE
@@ -893,7 +919,7 @@ impl Db {
         let tx = self.conn.unchecked_transaction()?;
         let id = self.insert_track(t)?;
         anyhow::ensure!(self.conn.changes() == 1, "The file did not create a new track.");
-        self.conn.execute("INSERT INTO direct_file_imports(track_id) VALUES(?1)", [id])?;
+        self.conn.prepare_cached("INSERT INTO direct_file_imports(track_id) VALUES(?1)")?.execute([id])?;
         tx.commit()?;
         Ok(id)
     }
@@ -919,15 +945,15 @@ impl Db {
     }
 
     pub(crate) fn set_analysis_status(&self, id: i64, analyzed: u8) -> Result<()> {
-        let updated = self.conn.execute("UPDATE tracks SET analyzed=?2 WHERE id=?1", params![id, analyzed])?;
+        let updated = self.conn.prepare_cached("UPDATE tracks SET analyzed=?2 WHERE id=?1")?.execute(params![id, analyzed])?;
         anyhow::ensure!(updated == 1, "Could not update analysis status for track {id}");
         Ok(())
     }
 
     /// Update the columns owned by analysis without rewriting unrelated catalog metadata.
     pub(crate) fn save_analysis_metadata(&self, track: &Track) -> Result<()> {
-        let updated = self.conn.execute(
-            "UPDATE tracks SET duration=?2,sample_rate=?3,raw_samples=?4,gain_db=?5,bpm=?6,key=?7,key_manual=?8,key_text=?9,analyzed=?10 WHERE id=?1",
+        let updated = self.conn.prepare_cached(
+            "UPDATE tracks SET duration=?2,sample_rate=?3,raw_samples=?4,gain_db=?5,bpm=?6,key=?7,key_manual=?8,key_text=?9,analyzed=?10 WHERE id=?1")?.execute(
             params![track.id, track.duration, track.sample_rate, track.raw_samples as i64, track.gain_db, track.bpm, track.key,
                 track.key_manual as i64, track.key_text, track.analyzed],
         )?;
@@ -942,32 +968,32 @@ impl Db {
     }
 
     fn trash_track_in_savepoint(&self, id: i64) -> Result<()> {
-        let Some(track) = self.conn.query_row(&format!("SELECT {TRACK_COLS} FROM tracks WHERE id=?1"), [id], Self::row_to_track).optional()? else { return Ok(()) };
+        let Some(track) = self.track_checked(id)? else { return Ok(()) };
         // Use the same stable order as playlist_tracks, including older
         // databases where different membership rows have equal sequence values.
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare_cached(
             "SELECT p.playlist_id,
                (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id=p.playlist_id AND q.seq<p.seq)
                + (SELECT COUNT(*) FROM playlist_tracks q WHERE q.playlist_id=p.playlist_id AND q.seq=p.seq AND q.rowid<p.rowid)
              FROM playlist_tracks p WHERE p.track_id=?1 ORDER BY p.playlist_id, p.seq, p.rowid",
         )?;
         let playlists = st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut st = self.conn.prepare("SELECT tag_id FROM track_tags WHERE track_id=?1")?;
+        let mut st = self.conn.prepare_cached("SELECT tag_id FROM track_tags WHERE track_id=?1")?;
         let tags = st.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         // Only fetch this track's stamp. Loading the whole stamp table for every
         // selected row made multi-track removal scale with the entire library.
-        let stamp = self.conn.query_row(
-            "SELECT size, mtime FROM media_stamps WHERE track_id=?1", [id],
+        let stamp = self.conn.prepare_cached(
+            "SELECT size, mtime FROM media_stamps WHERE track_id=?1")?.query_row([id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        let vocal = self.conn.query_row(
-            "SELECT data FROM vocals WHERE track_id=?1", [id], |row| row.get(0),
+        let vocal = self.conn.prepare_cached(
+            "SELECT data FROM vocals WHERE track_id=?1")?.query_row([id], |row| row.get(0),
         ).optional()?;
-        let peak = self.conn.query_row(
-            "SELECT peak FROM peaks WHERE track_id=?1", [id], |row| row.get::<_, f64>(0),
+        let peak = self.conn.prepare_cached(
+            "SELECT peak FROM peaks WHERE track_id=?1")?.query_row([id], |row| row.get::<_, f64>(0),
         ).optional()?.map(|value| value as f32);
-        let extra: Option<String> = self.conn.query_row(
-            "SELECT json FROM xml_extra WHERE track_id=?1", [id], |row| row.get(0),
+        let extra: Option<String> = self.conn.prepare_cached(
+            "SELECT json FROM xml_extra WHERE track_id=?1")?.query_row([id], |row| row.get(0),
         ).optional()?;
         let xml_extra = extra.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
         let entry = TrashEntry {
@@ -977,10 +1003,10 @@ impl Db {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         // Keep waveform payloads in SQLite rather than allocating and copying
         // both blobs through Rust on every track removal.
-        self.conn.execute(
+        self.conn.prepare_cached(
             "INSERT INTO trash(track_id,path,title,artist,removed_at,json,wave,preview)
              SELECT ?1,?2,?3,?4,?5,?6,w.data,w.preview
-             FROM (SELECT ?1 AS track_id) input LEFT JOIN waves w USING (track_id)",
+             FROM (SELECT ?1 AS track_id) input LEFT JOIN waves w USING (track_id)")?.execute(
             params![id, track.path, track.display_title(), track.artist, now, serde_json::to_string(&entry)?],
         )?;
         self.delete_track(id)
@@ -1021,14 +1047,14 @@ impl Db {
     /// track id, or None when a track with the same file is in the collection again.
     pub fn restore_trash(&self, trash_id: i64) -> Result<Option<i64>> {
         atomic_edit(&self.conn, || -> Result<Option<i64>> {
-            let json: String = self.conn.query_row("SELECT json FROM trash WHERE id=?1", [trash_id], |r| r.get(0))?;
+            let json: String = self.conn.prepare_cached("SELECT json FROM trash WHERE id=?1")?.query_row([trash_id], |r| r.get(0))?;
             let mut e: TrashEntry = serde_json::from_str(&json)?;
             if self.track_by_path_checked(&e.track.path)?.is_some() {
                 return Ok(None);
             }
             let mut id = self.insert_track(&e.track)?;
-            if id != e.track.id && self.track(e.track.id).is_none() {
-                self.conn.execute("UPDATE tracks SET id=?1 WHERE id=?2", params![e.track.id, id])?;
+            if id != e.track.id && self.track_checked(e.track.id)?.is_none() {
+                self.conn.prepare_cached("UPDATE tracks SET id=?1 WHERE id=?2")?.execute(params![e.track.id, id])?;
                 id = e.track.id;
             }
             self.replace_cues(id, &e.cues)?;
@@ -1045,13 +1071,13 @@ impl Db {
             if let Some(st) = e.stamp {
                 self.set_media_stamp(id, st)?;
             }
-            self.conn.execute(
+            self.conn.prepare_cached(
                 "INSERT OR REPLACE INTO waves(track_id,data,preview)
-                 SELECT ?1,wave,preview FROM trash WHERE id=?2 AND wave IS NOT NULL AND preview IS NOT NULL",
+                 SELECT ?1,wave,preview FROM trash WHERE id=?2 AND wave IS NOT NULL AND preview IS NOT NULL")?.execute(
                 params![id, trash_id],
             )?;
             for tag in &e.tags {
-                self.conn.execute("INSERT OR IGNORE INTO track_tags(track_id,tag_id) SELECT ?1, id FROM mytags WHERE id=?2", params![id, tag])?;
+                self.conn.prepare_cached("INSERT OR IGNORE INTO track_tags(track_id,tag_id) SELECT ?1, id FROM mytags WHERE id=?2")?.execute(params![id, tag])?;
             }
             // Older trash entries can list repeats out of order. Positions are
             // offsets in the *restored* list. Merge once per playlist, even
@@ -1059,8 +1085,8 @@ impl Db {
             e.playlists.sort_unstable_by_key(|&(pl, seq)| (pl, seq as usize));
             for group in e.playlists.chunk_by(|a, b| a.0 == b.0) {
                 let pl = group[0].0;
-                let exists: bool = self.conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1)", [pl], |r| r.get(0),
+                let exists: bool = self.conn.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?1)")?.query_row([pl], |r| r.get(0),
                 )?;
                 if !exists {
                     continue;
@@ -1086,7 +1112,7 @@ impl Db {
                     self.set_setting_checked("rb_removed_paths", &serde_json::to_string(&removed)?)?;
                 }
             }
-            self.conn.execute("DELETE FROM trash WHERE id=?1", [trash_id])?;
+            self.conn.prepare_cached("DELETE FROM trash WHERE id=?1")?.execute([trash_id])?;
             Ok(Some(id))
         })
     }
@@ -1104,7 +1130,7 @@ impl Db {
         self.conn.query_row("SELECT peak FROM peaks WHERE track_id=?1", [track], |r| r.get::<_, f64>(0)).optional().ok().flatten().map(|v| v as f32)
     }
     pub fn set_peak(&self, track: i64, peak: f32) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO peaks(track_id,peak) VALUES(?1,?2)", params![track, peak as f64])?;
+        self.conn.prepare_cached("INSERT OR REPLACE INTO peaks(track_id,peak) VALUES(?1,?2)")?.execute(params![track, peak as f64])?;
         Ok(())
     }
 
@@ -1121,11 +1147,11 @@ impl Db {
     /// A file recordbox wrote itself (#84): keep an existing stamp current. Tracks without a
     /// stamp were never checked against one, so none is added.
     pub fn refresh_media_stamp(&self, track: i64, stamp: (i64, i64)) -> Result<()> {
-        self.conn.execute("UPDATE media_stamps SET size=?2, mtime=?3 WHERE track_id=?1", params![track, stamp.0, stamp.1])?;
+        self.conn.prepare_cached("UPDATE media_stamps SET size=?2, mtime=?3 WHERE track_id=?1")?.execute(params![track, stamp.0, stamp.1])?;
         Ok(())
     }
     pub fn set_media_stamp(&self, track: i64, stamp: (i64, i64)) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO media_stamps(track_id,size,mtime) VALUES(?1,?2,?3)", params![track, stamp.0, stamp.1])?;
+        self.conn.prepare_cached("INSERT OR REPLACE INTO media_stamps(track_id,size,mtime) VALUES(?1,?2,?3)")?.execute(params![track, stamp.0, stamp.1])?;
         Ok(())
     }
 
@@ -1134,7 +1160,7 @@ impl Db {
         self.conn.query_row("SELECT data FROM vocals WHERE track_id=?1", [track], |r| r.get(0)).optional().ok().flatten()
     }
     pub fn save_vocal(&self, track: i64, levels: &[u8]) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO vocals(track_id,data) VALUES(?1,?2)", params![track, levels])?;
+        self.conn.prepare_cached("INSERT OR REPLACE INTO vocals(track_id,data) VALUES(?1,?2)")?.execute(params![track, levels])?;
         Ok(())
     }
 
@@ -1145,15 +1171,15 @@ impl Db {
     }
     pub fn set_xml_extra(&self, track: i64, e: &crate::importer::XmlExtra) -> Result<()> {
         if e.is_empty() {
-            self.conn.execute("DELETE FROM xml_extra WHERE track_id=?1", [track])?;
+            self.conn.prepare_cached("DELETE FROM xml_extra WHERE track_id=?1")?.execute([track])?;
         } else {
-            self.conn.execute("INSERT OR REPLACE INTO xml_extra(track_id,json) VALUES(?1,?2)", params![track, serde_json::to_string(e)?])?;
+            self.conn.prepare_cached("INSERT OR REPLACE INTO xml_extra(track_id,json) VALUES(?1,?2)")?.execute(params![track, serde_json::to_string(e)?])?;
         }
         Ok(())
     }
 
     pub fn delete_track(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM tracks WHERE id=?1", [id])?;
+        self.conn.prepare_cached("DELETE FROM tracks WHERE id=?1")?.execute([id])?;
         Ok(())
     }
 
@@ -1317,14 +1343,14 @@ impl Db {
     }
     /// Check for earlier analysis without reading a track-sized waveform blob.
     pub fn has_wave(&self, track: i64) -> Result<bool> {
-        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM waves WHERE track_id=?1)", [track], |row| row.get(0))?)
+        Ok(self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM waves WHERE track_id=?1)")?.query_row([track], |row| row.get(0))?)
     }
     pub fn wave(&self, track: i64) -> Option<Waveform> {
         let b: Option<Vec<u8>> = self.conn.query_row("SELECT data FROM waves WHERE track_id=?1", [track], |r| r.get(0)).optional().ok().flatten();
         b.map(|b| Waveform::from_bytes(&b))
     }
     pub fn save_wave(&self, track: i64, w: &Waveform, preview: &[u8]) -> Result<()> {
-        self.conn.execute("INSERT OR REPLACE INTO waves(track_id,data,preview) VALUES(?1,?2,?3)", params![track, w.to_bytes(), preview])?;
+        self.conn.prepare_cached("INSERT OR REPLACE INTO waves(track_id,data,preview) VALUES(?1,?2,?3)")?.execute(params![track, w.to_bytes(), preview])?;
         Ok(())
     }
     /// Overview strips for the track list, read without the detailed waveforms (see
@@ -1359,14 +1385,14 @@ impl Db {
         Ok(v)
     }
     pub fn create_node(&self, parent: i64, name: &str, kind: NodeKind, smart: Option<&SmartRule>) -> Result<i64> {
-        let seq: i64 = self.conn.query_row("SELECT COALESCE(MAX(seq)+1,0) FROM playlists WHERE parent=?1", [parent], |r| r.get(0))?;
+        let seq: i64 = self.conn.prepare_cached("SELECT COALESCE(MAX(seq)+1,0) FROM playlists WHERE parent=?1")?.query_row([parent], |r| r.get(0))?;
         let k = match kind {
             NodeKind::Playlist => 0,
             NodeKind::Folder => 1,
             NodeKind::Smart => 2,
         };
         let sj = smart.map(|s| serde_json::to_string(s).unwrap_or_default());
-        self.conn.execute("INSERT INTO playlists(parent,name,kind,seq,smart) VALUES(?1,?2,?3,?4,?5)", params![parent, name, k, seq, sj])?;
+        self.conn.prepare_cached("INSERT INTO playlists(parent,name,kind,seq,smart) VALUES(?1,?2,?3,?4,?5)")?.execute(params![parent, name, k, seq, sj])?;
         Ok(self.conn.last_insert_rowid())
     }
     /// Save a new static playlist and its ordered membership together.
@@ -1451,7 +1477,7 @@ impl Db {
         // Even a caller that handles the error and continues its own
         // transaction must not commit a deleted or partially replaced list.
         atomic_edit(&self.conn, || {
-            self.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id=?1", [id])?;
+            self.conn.prepare_cached("DELETE FROM playlist_tracks WHERE playlist_id=?1")?.execute([id])?;
             let mut insert = self.conn.prepare_cached(
                 "INSERT INTO playlist_tracks(playlist_id,track_id,seq) VALUES(?1,?2,?3)",
             )?;
@@ -1562,8 +1588,8 @@ impl Db {
         Ok(v)
     }
     pub fn add_mytag(&self, parent: i64, name: &str) -> Result<i64> {
-        let seq: i64 = self.conn.query_row("SELECT COALESCE(MAX(seq)+1,0) FROM mytags WHERE parent=?1", [parent], |r| r.get(0))?;
-        self.conn.execute("INSERT INTO mytags(parent,name,seq) VALUES(?1,?2,?3)", params![parent, name, seq])?;
+        let seq: i64 = self.conn.prepare_cached("SELECT COALESCE(MAX(seq)+1,0) FROM mytags WHERE parent=?1")?.query_row([parent], |r| r.get(0))?;
+        self.conn.prepare_cached("INSERT INTO mytags(parent,name,seq) VALUES(?1,?2,?3)")?.execute(params![parent, name, seq])?;
         Ok(self.conn.last_insert_rowid())
     }
     pub fn rename_mytag(&self, id: i64, name: &str) -> Result<()> {
@@ -1686,6 +1712,70 @@ mod sqlcipher_tests;
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn cached_bulk_edits_reuse_the_same_programs_and_match_an_uncached_library() -> Result<()> {
+        type Wave = (String, Vec<u8>, Vec<u8>);
+        const STATEMENTS: [&str; 4] = [
+            "UPDATE tracks SET analyzed=?2 WHERE id=?1",
+            "SELECT size, mtime FROM media_stamps WHERE track_id=?1",
+            "DELETE FROM tracks WHERE id=?1",
+            "DELETE FROM trash WHERE id=?1",
+        ];
+        fn run(cached: bool, count: u8) -> Result<(Vec<Wave>, [i32; 4])> {
+            let db = Db::open(Path::new(":memory:"))?;
+            if !cached {
+                db.conn.set_prepared_statement_cache_capacity(0);
+            }
+            let playlist = db.create_node(0, "Set", NodeKind::Playlist, None)?;
+            let mut ids = Vec::new();
+            let started = std::time::Instant::now();
+            for i in 0..count {
+                let id = db.insert_track(&Track { path: format!("{i}.wav"), ..Default::default() })?;
+                db.set_analysis_status(id, 1)?;
+                db.set_media_stamp(id, (i.into(), 42))?;
+                db.save_vocal(id, &[i])?;
+                db.conn.execute("INSERT INTO waves(track_id,data,preview) VALUES(?1,?2,?3)",
+                    params![id, vec![i; 4096], vec![i; 32]])?;
+                ids.push(id);
+            }
+            db.set_playlist_tracks(playlist, &ids)?;
+            for &id in &ids {
+                db.trash_track(id)?;
+            }
+            let removed = db.trash_list()?;
+            assert_eq!(removed.len(), ids.len());
+            for row in removed {
+                assert!(db.restore_trash(row.0)?.is_some());
+            }
+            let elapsed = started.elapsed();
+            let mut runs = [0; 4];
+            for (out, sql) in runs.iter_mut().zip(STATEMENTS) {
+                *out = db.conn.prepare_cached(sql)?.get_status(rusqlite::StatementStatus::Run);
+            }
+            eprintln!("{count}-track save/remove/restore, cached={cached}: {elapsed:?}, runs={runs:?}");
+            assert_eq!(db.playlist_tracks(playlist)?, ids);
+            assert!(db.trash_list()?.is_empty());
+            let mut stmt = db.conn.prepare(
+                "SELECT t.path,w.data,w.preview FROM tracks t JOIN waves w ON w.track_id=t.id ORDER BY t.id"
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, runs))
+        }
+        // SQLite counts trigger subprograms in RUN, including the AFTER
+        // UPDATE trigger on tracks. Calibrate each statement on the same schema.
+        let (_, single) = run(true, 1)?;
+        let (baseline, uncached) = run(false, 32)?;
+        let (restored, cached) = run(true, 32)?;
+        assert_eq!(baseline.len(), 32);
+        assert_eq!(restored, baseline);
+        assert_eq!(uncached, [0; 4]);
+        for (i, sql) in STATEMENTS.iter().enumerate() {
+            assert!(single[i] > 0, "{sql}");
+            assert_eq!(cached[i], 32 * single[i], "{sql}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn cached_sync_statements_keep_each_tracks_bindings_separate() -> Result<()> {

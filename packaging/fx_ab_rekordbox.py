@@ -452,7 +452,15 @@ def repeats(ir, rate, count=8):
 # --------------------------------------------------------------------------------- sessions
 
 def take_key(take):
-    return f"{take['effect']}|{take.get('level_pct', '')}" if take.get("effect") else "dry"
+    switching = take.get("switching", "steady")
+    if switching not in ("steady", "manual", "ramp") or take.get("parity") not in (None, "off", "on"):
+        raise CaptureError("invalid switching or parity setting")
+    if not take.get("effect"):
+        return "dry"
+    if any("|" in str(take.get(k)) for k in ("effect", "level_pct")):
+        raise CaptureError("unexpected separator in effect or level")
+    key = f"{take['effect']}|{take.get('level_pct', '')}"
+    return key if switching == "steady" else key + "|" + switching
 
 
 def label(key):
@@ -489,6 +497,9 @@ def analyse_session(manifest_path):
                "takes": [], "_aligned": {}}
     chain_gain = None
     for take in dry + [t for t in manifest["takes"] if t.get("effect")]:
+        key = (take_key(take), take.get("parity"))
+        if key in session["_aligned"]:
+            raise CaptureError(f"duplicate capture {key}")
         take_rate, channels, _ = read_wav(path.parent / take["file"])
         if take_rate != rate:
             raise CaptureError(f"{take['file']}: {take_rate} Hz, the session is {rate} Hz")
@@ -498,7 +509,7 @@ def analyse_session(manifest_path):
             chain_gain = result["chain_gain_db"]
         entry = {**{k: v for k, v in take.items()}, "analysis": result}
         session["takes"].append(entry)
-        session["_aligned"][(take_key(take), take.get("parity"))] = aligned
+        session["_aligned"][key] = aligned
     return session
 
 
@@ -526,12 +537,84 @@ def summary(analysis):
     }
 
 
-def compare_sessions(ref, cand):
+def off_measurements(ref, cand, timeline, rate):
+    """Measure the post-OFF signal alongside a continuous take on the same chain."""
+    if (ref["app"], ref["app_version"]) != ("rekordbox", "7.3.0") or (
+            cand["app"] != "recordbox" or not (cand.get("app_version") or "").strip()):
+        raise CaptureError("expected rekordbox 7.3.0 and a versioned recordbox capture")
+    setup = ref["setup"]
+    for field in ("sample_rate_hz", "buffer_frames", "audio_device", "driver", "capture", "settings"):
+        if not setup.get(field) or setup[field] != cand["setup"].get(field):
+            raise CaptureError(f"missing or mismatched {field}")
+    if (not isinstance(setup["capture"], dict)
+            or not all(setup["capture"].get(k) for k in ("route", "recorder", "bits"))
+            or setup["settings"] != template("rekordbox", rate)["settings"]):
+        raise CaptureError("fill in the capture route and use the standard settings")
+    end = round(section(timeline, "noise")["end_s"] * 1000)
+    rows = {}
+    for side, session, parity in (("reference", ref, None), ("candidate", cand, "off")):
+        data = {}
+        files = set()
+        for take in session["takes"]:
+            key = (take_key(take), take.get("parity"))
+            analysis = take["analysis"]
+            if (analysis["overs"] or analysis["drift_frames"] != 0 or
+                    not abs(analysis["marker_gain_db"] - analysis["chain_gain_db"]) <= .5):
+                raise CaptureError(f"{side} {key} clipped, drifted or changed gain")
+            if take["file"] in files or key in data:
+                raise CaptureError(f"{side} duplicate take")
+            files.add(take["file"])
+            data[key] = (take, session["_aligned"][key])
+        if ("dry", None) not in data:
+            raise CaptureError(f"missing {side} dry capture")
+        dry = data["dry", None][1]
+
+        for effect in ("ECHO", "REVERB"):
+            key = f"{effect}|50"
+            if (key, parity) not in data or (key + "|manual", parity) not in data:
+                raise CaptureError(f"{side} needs steady and manual {effect} at 50%")
+            steady, manual = data[key, parity], data[key + "|manual", parity]
+            for take, _ in (steady, manual):
+                if (take.get("mode"), take.get("beat"), take.get("knobs")) != ("single", "default", "default"):
+                    raise CaptureError(f"{side} {effect} needs the default single-mode controls")
+            off = manual[0].get("off_ms")
+            if type(off) not in (float, int) or not abs(off - end) <= 50:
+                raise CaptureError(f"record the actual {side} {effect} off_ms within 50 ms of {end} ms")
+
+            def wet(samples, start_ms, stop_ms):
+                lo, hi = (round(t * rate / 1000) for t in (start_ms, stop_ms))
+                if hi > min(len(dry), len(samples)):
+                    raise CaptureError("short noise capture")
+                level = db(rms([a - b for a, b in zip(samples[lo:hi], dry[lo:hi])]))
+                if not math.isfinite(level):
+                    raise CaptureError("invalid samples in OFF measurement")
+                return round(level, 2)
+
+            # Wait for both events so a slightly early OFF cannot include dry noise.
+            start = max(end, off)
+            row = {"off_ms": off}
+            for name, (_, samples) in (("steady", steady), ("manual", manual)):
+                before = wet(samples, end - 550, end - 50)
+                if before < -60:
+                    raise CaptureError(f"no clear wet signal before {side} {effect} {name}")
+                row[name] = {"before_dbfs": before, "early_dbfs": wet(samples, start + 10, start + 300),
+                             "late_dbfs": wet(samples, start + 300, start + 1200)}
+            if row["steady"]["early_dbfs"] < -60:
+                raise CaptureError(f"no measurable continuous {side} {effect} tail")
+            if manual[1] == steady[1]:
+                raise CaptureError(f"identical manual and continuous {side} {effect} recordings")
+            rows.setdefault(effect, {})[side] = row
+    return rows
+
+
+def compare_sessions(ref, cand, require_off=False):
     rate = int(ref["setup"]["sample_rate_hz"])
     if int(cand["setup"]["sample_rate_hz"]) != rate:
         raise CaptureError("the two sessions were recorded at different sample rates")
     _, timeline = make_signal(rate)
     refs = {take_key(t): t for t in ref["takes"]}
+    if len(refs) != len(ref["takes"]):
+        raise CaptureError("ambiguous reference captures")
     effects = {}
     for take in cand["takes"]:
         k = take_key(take)
@@ -546,11 +629,14 @@ def compare_sessions(ref, cand):
         diffs = [abs(cb[b] - rb[b]) for b in rb if b in cb]
         delta["band_max_abs_db"] = round(max(diffs), 2) if diffs else None
         name = k + (f"|parity-{take['parity']}" if take.get("parity") else "")
+        if name in effects:
+            raise CaptureError(f"duplicate candidate capture {name}")
         effects[name] = {
             "reference": rs, "candidate": cs, "delta": delta,
             "null_db": null_db(ref["_aligned"][(k, r.get("parity"))], cand["_aligned"][(k, take.get("parity"))], timeline, rate),
         }
-    return {"format": RESULT_FORMAT, "reference": {"app": ref["app"], "version": ref["app_version"]},
+    off = {"off": off_measurements(ref, cand, timeline, rate)} if require_off else {}
+    return {"format": RESULT_FORMAT, **off, "reference": {"app": ref["app"], "version": ref["app_version"]},
             "candidate": {"app": cand["app"], "version": cand["app_version"]}, "rate": rate,
             "effects": effects}
 
@@ -590,10 +676,22 @@ def markdown_compare(result):
             f"{show(d['sine_level_db'])} | {show(d['noise_level_db'])} | {show(d['tail_ms'])} | "
             f"{show(row['reference']['tail_cut_ms'])} / {show(row['candidate']['tail_cut_ms'])} | "
             f"{show(d['band_max_abs_db'])} | {n['impulse']} / {n['sine']} / {n['noise']} / {n['drums']} |")
+    if "off" in result:
+        lines.extend(["", "#### OFF at the end of the noise burst", "",
+                      "Left channel minus dry, in dBFS. Compare each manual take with its steady control.", "",
+                      "| Effect | Session | OFF (ms) | Take | Before | 10–300 ms | 300–1200 ms |",
+                      "|---|---|---|---|---|---|---|"])
+        for effect, pair in result["off"].items():
+            for side, row in pair.items():
+                for name in ("steady", "manual"):
+                    levels = row[name]
+                    when = row["off_ms"] if name == "manual" else "–"
+                    lines.append(f"| {effect} | {side} | {when} | {name} | {levels['before_dbfs']} | "
+                                 f"{levels['early_dbfs']} | {levels['late_dbfs']} |")
     return "\n".join(lines) + "\n"
 
 
-def template(app, rate):
+def template(app, rate, off=False):
     """A manifest to fill in while recording (see docs/FX-AB-REKORDBOX.md)."""
     takes = [{"file": "dry.wav", "effect": None}]
     for effect in ("ECHO", "SPIRAL", "REVERB", "DELAY", "PING PONG", "HELIX", "FILTER", "FLANGER",
@@ -603,6 +701,11 @@ def template(app, rate):
             takes.append({"file": f"{stem}-l{level}.wav", "effect": effect, "mode": "single",
                           "level_pct": level, "beat": "default", "knobs": "default",
                           **({"parity": "off"} if app.lower() == "recordbox" else {})})
+    if off:
+        steady = [t for t in takes if t["effect"] in ("ECHO", "REVERB") and t["level_pct"] == 50]
+        takes = [takes[0]] + steady + [
+            dict(t, file=t["file"].replace(".wav", "-off.wav"), switching="manual", off_ms=None)
+            for t in steady]
     return {
         "format": CAPTURE_FORMAT, "app": app, "app_version": "7.3.0" if app.lower() == "rekordbox" else "",
         "computer": "", "os": "", "audio_device": "", "driver": "", "sample_rate_hz": rate,
@@ -632,11 +735,13 @@ def main(argv=None):
     p = sub.add_parser("template", help="print a capture manifest to fill in")
     p.add_argument("--app", required=True)
     p.add_argument("--rate", type=int, default=48000)
+    p.add_argument("--off", action="store_true", help="paired continuous and manual OFF recordings")
     for name in ("analyse", "compare"):
         p = sub.add_parser(name)
         p.add_argument("manifest")
         if name == "compare":
             p.add_argument("candidate")
+            p.add_argument("--require-off", action="store_true", help="validate and measure paired OFF takes")
         p.add_argument("--json")
         p.add_argument("--markdown")
     args = parser.parse_args(argv)
@@ -651,13 +756,13 @@ def main(argv=None):
             (out / f"fx-ab-signal-v1-{args.rate}.json").write_text(json.dumps(timeline, indent=1) + "\n", encoding="utf-8")
             print(f"wrote {wav} ({timeline['beats']} beats at {BPM} BPM)")
         elif args.command == "template":
-            print(json.dumps(template(args.app, args.rate), indent=1))
+            print(json.dumps(template(args.app, args.rate, off=args.off), indent=1))
         elif args.command == "analyse":
             session = analyse_session(args.manifest)
             write_outputs(args, public(session), markdown_session(session))
         else:
             ref, cand = analyse_session(args.manifest), analyse_session(args.candidate)
-            result = compare_sessions(ref, cand)
+            result = compare_sessions(ref, cand, require_off=args.require_off)
             result["sessions"] = [public(ref), public(cand)]
             write_outputs(args, result, markdown_compare(result) + "\n" + markdown_session(ref) + "\n" + markdown_session(cand))
     except (CaptureError, KeyError) as error:

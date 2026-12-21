@@ -120,7 +120,8 @@ fn two_reconnected_controllers_keep_identical_wires_separate_for_decks_and_lamps
         assert_eq!(dev.out.lock().queue.pop(), Some([status, note, 127]));
         assert!(other.out.lock().queue.pop().is_none());
         assert!(matches!(events.try_recv(), Ok(UiEvent::Control { device, tag, deck, fast_done: true, .. })
-            if device == dev.name && tag == registry().tag("PlayPause") && deck == profiles[i].1));
+            if Arc::ptr_eq(&device, &dev.ui_name) && device.as_ref() == dev.name.as_str()
+                && tag == registry().tag("PlayPause") && deck == profiles[i].1));
     }
 
     // Identical CC numbers on both ports. The fine adjustments arrive in reverse order.
@@ -131,7 +132,7 @@ fn two_reconnected_controllers_keep_identical_wires_separate_for_decks_and_lamps
         send(dev, [0xb0, 0x33, fine]);
         assert!(matches!(events.try_recv(), Ok(UiEvent::Control {
             device, deck: destination, tag, val: Val::Abs { v, .. }, fast_done: true, ..
-        }) if device == dev.name && destination == deck && tag == registry().tag("Gain") && v == expected));
+        }) if Arc::ptr_eq(&device, &dev.ui_name) && destination == deck && tag == registry().tag("Gain") && v == expected));
     }
     for (index, value) in [132, 259].into_iter().enumerate() {
         assert_eq!(hub.decks[index].lock().trim, crate::mixer::trim_gain(value as f32 / 16384.0));

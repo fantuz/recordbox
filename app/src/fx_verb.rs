@@ -665,6 +665,32 @@ impl VerbCore {
         (y[0] * self.out, y[1] * self.out)
     }
 
+    /// Wait through startup standby and a complete overwrite of every
+    /// equal-length line, even when a room-size change moves the read taps.
+    pub(crate) fn quiet_horizon(&self) -> usize {
+        if !self.made {
+            return 0;
+        }
+        self.aps[0].line.len() / 2 + self.sb_frames.max(self.ap_sb_frames).max(0) as usize
+    }
+
+    /// Peak written by the last frame. Combs can cancel in the wet mix, so
+    /// include their feedback and both all-passes before calling a tail quiet.
+    /// Read only the seven newest stereo pairs, never scan the delay storage.
+    pub(crate) fn last_write_peak(&self) -> f32 {
+        let peak = |line: &[f32], w: usize| {
+            let len = line.len() / 2;
+            if len == 0 {
+                return f32::INFINITY;
+            }
+            let i = if w == 0 { len - 1 } else { w - 1 };
+            line[i].abs().max(line[len + i].abs())
+        };
+        self.combs.iter().map(|c| peak(&c.line, c.w))
+            .chain(self.aps.iter().map(|a| peak(&a.line, a.w)))
+            .fold(0.0_f32, f32::max)
+    }
+
     /// The percent value in use (for tests).
     #[cfg(test)]
     pub fn current(&self) -> i32 {

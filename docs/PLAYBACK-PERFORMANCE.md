@@ -230,8 +230,23 @@ channel CUE, MASTER CUE, headphone MIX and LEVEL update the monitor signal
 on the MIDI worker. MIX and LEVEL also follow the sampler's cue switch.
 A knob sweep leaves at most one headphone notification for the interface.
 The next frame shows the final settings without playing back the sweep.
+Fast channel faders, trim, EQ and crossfader still reach the engine on every
+packet. Once 128 events are waiting, an uninterrupted sweep keeps only the
+last pending value per control in addition to that first batch. EQ and stem
+levels remain separate. A button, relative turn or port change starts a new
+batch so it keeps its place between sweeps.
+
 Master volume and mute now update all four decks on each edit, including
 parked decks, so routine redraws skip a separate pass over the deck locks.
+During ordinary playback, controller lamps can use the audio callback's last
+sample for the same track, including the slip switch, search direction and
+stem mutes. Stopped decks, loop pad details and stale samples use a
+nonblocking read. An unavailable deck keeps its previous lights.
+
+In debug builds, the player and MIDI control paths log deck locks held longer
+than 100 microseconds. Timing starts after acquisition. The lock is released
+before logging, and repeated warnings are limited to counts 1, 2, 4, 8 and so
+on. These messages are separate from audio callback timeout counters.
 
 Recordbox discards deferred gestures that are at least 500 ms old for search,
 pitch bend, reverse buttons, tempo taps, Pad FX beat changes, slicer adjustments
@@ -239,10 +254,13 @@ and Release FX presses and turns. Button releases still reach the original
 control. Persistent direction switches, faders and controls already handled by
 the engine retain their usual behavior.
 
-An FX unit shared across decks can wait for the window while a mapped Fast
-Beat Jump goes straight to the playing deck. A pending loop or jump-page
-change on that deck still takes precedence. Other controls can still depend
-on a UI update.
+Fast Beat Jump pads and dedicated whole-beat jump buttons can seek on the
+MIDI worker while a deck plays on a valid grid, even with a shared FX command
+waiting on the window. They preserve phase across tempo changes. Stopped decks,
+loops, fixed half-beat buttons and pending deck commands still use the UI path.
+When redraws stop, a worker checks engine feedback roughly every 33 ms.
+This timer covers transport, jog rings and meters. UI-owned effects and their
+lamps can still wait for a redraw.
 
 ## Hardware setup
 

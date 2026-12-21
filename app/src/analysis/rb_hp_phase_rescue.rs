@@ -1,7 +1,8 @@
 //! Secondary clock fit for an offbeat start or small cumulative model error.
 //! Keep the first pass authoritative. Only one-to-one, bar-accented pulse
-//! trains qualify here. Never invent or remove a marker or choose a new bar.
-use super::{Attack, Beat, SUPPORT};
+//! trains qualify here. A separate long-drift check requires a unique bar
+//! phase across the entire recording before a fresh estimate can rotate.
+use super::{around, Attack, Beat, SUPPORT};
 
 struct Clock {
     start: usize,
@@ -12,6 +13,24 @@ struct Clock {
 impl Clock {
     fn at(&self, i: usize) -> f64 {
         self.origin + (i as f64 - self.start as f64) * self.step
+    }
+
+    fn explains(&self, section: &[Attack], tolerance: f64) -> bool {
+        section
+            .iter()
+            .enumerate()
+            .all(|(i, h)| (self.at(self.start + i) - f64::from(h.frame)).abs() <= tolerance)
+    }
+
+    // Look for actual competing attacks, including ones outside the proposed
+    // assignment. A shift of exactly half a beat is not evidence on its own.
+    fn supported(&self, hits: &[Attack], start: usize, tolerance: f64) -> bool {
+        (start..start + SUPPORT).all(|i| {
+            let at = self.at(i);
+            around(hits, at.round() as i32, tolerance.ceil() as i32)
+                .iter()
+                .any(|h| (f64::from(h.frame) - at).abs() <= tolerance)
+        })
     }
 
     // Fit each section independently so a tempo change cannot be hidden by
@@ -34,15 +53,62 @@ impl Clock {
             origin: mean - mid * step,
             step,
         };
-        if hits
-            .iter()
-            .enumerate()
-            .any(|(i, h)| (clock.at(start + i) - f64::from(h.frame)).abs() > tolerance)
-        {
+        clock.explains(hits, tolerance).then_some(clock)
+    }
+}
+
+// Compare free section tempos with an offset-only model. Centering within
+// each section removes its intercept. The remaining least-squares slope is
+// weighted by sum((i - mean(i))²) = n(n² - 1)/12, independent of the jump.
+fn common_period(
+    hits: &[Attack],
+    clocks: &mut [Clock],
+    ends: &[usize],
+    step: f64,
+    tolerance: f64,
+) -> Option<()> {
+    let first = &clocks[0];
+    let mut sum = 0.0;
+    let mut weight = 0.0;
+    for (clock, &end) in clocks.iter().zip(ends) {
+        let n = (end - clock.start) as f64;
+        let difference = (clock.step - first.step).abs();
+        // Even a small sustained tempo difference can move the far end
+        // beyond the uncertainty of both clocks. Abstain on mixed edits.
+        if difference > step * 0.0007 || difference * (n - 1.0) > 2.0 * tolerance {
             return None;
         }
-        Some(clock)
+        let w = n * (n * n - 1.0);
+        sum += clock.step * w;
+        weight += w;
     }
+    let pooled = sum / weight;
+    for (clock, &end) in clocks.iter_mut().zip(ends) {
+        let mid = (end - clock.start - 1) as f64 * 0.5;
+        clock.origin += mid * (clock.step - pooled);
+        clock.step = pooled;
+        if !clock.explains(&hits[clock.start..end], tolerance) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn unambiguous_edit(hits: &[Attack], clocks: &[Clock], step: f64, tolerance: f64) -> bool {
+    for pair in clocks.windows(2) {
+        let (prev, next) = (&pair[0], &pair[1]);
+        let shift = (next.origin - prev.at(next.start)).abs();
+        // If the old pulse continues, or the new one already sounded as
+        // a subdivision before the cut, the boundary is ambiguous.
+        if prev.supported(hits, next.start, tolerance)
+            || next.supported(hits, next.start - SUPPORT, tolerance)
+            || shift < step / 8.0
+            || shift > step / 2.0 + tolerance
+        {
+            return false;
+        }
+    }
+    clocks.len() != 3 || (clocks[2].origin - clocks[0].at(clocks[2].start)).abs() <= 2.0 * tolerance
 }
 
 fn sections(hits: &[Attack], step: f64, tolerance: f64) -> Option<Vec<usize>> {
@@ -65,12 +131,98 @@ fn sections(hits: &[Attack], step: f64, tolerance: f64) -> Option<Vec<usize>> {
     Some(cuts)
 }
 
+/// The model quantizes positions to quarter-rate samples. Check the
+/// endpoints against rounded metadata, then every interior point against
+/// the resulting line. A local tempo edit cannot qualify as rounding.
+pub(super) fn straight_period(beats: &[Beat], sr: u32) -> Option<f64> {
+    let first = beats.first()?;
+    let step = f64::from(beats.last()?.0 - first.0) / (beats.len() - 1) as f64;
+    if step <= 0.0 || (6000.0 * f64::from(sr) / step).round() != f64::from(first.2) {
+        return None;
+    }
+    beats
+        .iter()
+        .enumerate()
+        .all(|(i, b)| (f64::from(b.0 - first.0) - i as f64 * step).abs() <= 4.0)
+        .then_some(step)
+}
+
+/// A wrong initial pulse can also put the downbeat on the wrong marker.
+/// Admit only one sustained jump. Require a single accent phase above
+/// every other hit by 50% in every group of four, including across the cut.
+/// Unlike the ordinary fit, the model must converge on the opening pulse
+/// before the cut and then lose that pulse for the entire edited section.
+pub(super) fn long_drift(
+    hits: &[Attack],
+    beats: &[Beat],
+    sr: u32,
+    step: f64,
+    frames: usize,
+) -> Option<Vec<Beat>> {
+    const MIN: usize = 9 * 4;
+    if hits.len() < 2 * MIN || !(hits.len()..=hits.len() + 1).contains(&beats.len()) {
+        return None;
+    }
+    let tolerance = f64::from(sr) * 0.006;
+    let cuts = sections(hits, step, tolerance)?;
+    if cuts.len() != 3 || cuts[1] < MIN || hits.len() - cuts[1] < MIN {
+        return None;
+    }
+    let cut = cuts[1];
+    let first = Clock::fit(&hits[..cut], 0, tolerance)?;
+    let last = Clock::fit(&hits[cut..], cut, tolerance)?;
+    let error = |i| (first.at(i) - f64::from(beats[i].0)).abs();
+    if error(0) > step * 0.25
+        || error(0) < error(cut - 1) + 2.0 * tolerance
+        || error(cut - 1) > 2.0 * tolerance
+        || (cut..hits.len()).any(|i| (last.at(i) - f64::from(beats[i].0)).abs() < step / 8.0)
+    {
+        return None;
+    }
+    // A positive shift can move one final expected onset beyond EOF.
+    // An interior omission, pickup or another on-time ending is ambiguous.
+    if beats.len() > hits.len()
+        && (last.origin <= first.at(cut) || last.at(hits.len()) <= frames as f64 + tolerance)
+    {
+        return None;
+    }
+    let winner = (0..4).find(|&phase| {
+        hits.windows(4).enumerate().all(|(i, group)| {
+            let j = (phase + 4 - i % 4) % 4;
+            group
+                .iter()
+                .enumerate()
+                .all(|(k, h)| k == j || group[j].level > 1.5 * h.level)
+        })
+    })?;
+    let mut candidate = beats[..hits.len()].to_vec();
+    for (i, b) in candidate.iter_mut().enumerate() {
+        b.1 = ((i + 4 - winner) % 4 + 1) as i32;
+    }
+    let positions = fit_positions(hits, &candidate, sr, step, frames, true)?;
+    for (beat, at) in candidate.iter_mut().zip(positions) {
+        beat.0 = at;
+    }
+    Some(candidate)
+}
+
 pub(super) fn positions(
     hits: &[Attack],
     beats: &[Beat],
     sr: u32,
     step: f64,
     frames: usize,
+) -> Option<Vec<i32>> {
+    fit_positions(hits, beats, sr, step, frames, false)
+}
+
+fn fit_positions(
+    hits: &[Attack],
+    beats: &[Beat],
+    sr: u32,
+    step: f64,
+    frames: usize,
+    long_drift: bool,
 ) -> Option<Vec<i32>> {
     // An extra subdivision, missing kick or incomplete opening/closing bar
     // can change the indexing. Never guess which end should lose a beat.
@@ -98,7 +250,8 @@ pub(super) fn positions(
         let mut levels = [0.0_f64; 4];
         let mut count = [0_u32; 4];
         let clock = Clock::fit(&hits[a..b], a, tolerance)?;
-        if (clock.step - step).abs() > 0.0015 * step {
+        let relative_limit = if long_drift { 0.0025 } else { 0.0015 };
+        if (clock.step - step).abs() > relative_limit * step {
             return None;
         }
         for i in a..b {
@@ -128,21 +281,15 @@ pub(super) fn positions(
     let initial = (first.origin - f64::from(beats[0].0)).abs();
     let offbeat = (initial - step * 0.5).abs() <= step * 0.08;
     let drifts = (first.step - step).abs() * hits.len() as f64 > tolerance * 2.0;
-    if !offbeat && (!drifts || initial > tolerance * 2.0) {
+    if !long_drift && !offbeat && (!drifts || initial > tolerance * 2.0) {
         return None;
     }
-    for pair in clocks.windows(2) {
-        let (prev, next) = (&pair[0], &pair[1]);
-        let shift = (next.origin - prev.at(next.start)).abs();
-        // Reject a continuing pulse and a sustained change of slope.
-        if (next.step - first.step).abs() > step * 0.0007
-            || shift < step / 8.0
-            || shift > step / 2.0 + tolerance
-        {
-            return None;
-        }
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
+        return None;
     }
-    if clocks.len() == 3 && (clocks[2].origin - first.at(clocks[2].start)).abs() > 2.0 * tolerance {
+    common_period(hits, &mut clocks, &cuts[1..], step, tolerance)?;
+    // A pooled fit must still describe the same edit and any return.
+    if !unambiguous_edit(hits, &clocks, step, tolerance) {
         return None;
     }
     let mut positions: Vec<_> = beats.iter().map(|b| b.0).collect();

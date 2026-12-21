@@ -133,7 +133,7 @@ impl UiWake {
 // Check time *between* commands: an individual command can run longer than
 // this, but a burst cannot keep the UI in one drain indefinitely. Count also
 // bounds cheap/no-op work and preserves FIFO across consecutive frames.
-const UI_EVENT_LIMIT: usize = 128;
+pub(super) const UI_EVENT_LIMIT: usize = 128;
 const UI_EVENT_TIME: Duration = Duration::from_millis(2);
 const UI_BACKLOG_DELAY: Duration = Duration::from_millis(4);
 

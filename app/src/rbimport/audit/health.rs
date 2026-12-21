@@ -97,6 +97,10 @@ pub(crate) mod text {
     pub const FREE_PAGES: &str = "free pages";
     pub const PAGE: &str = "page";
     pub const ITERATIONS: &str = "iterations";
+    pub const INDEX_DETAILS: &str = "Show index coverage";
+    pub const INDEX_PRESENT: &str = "sqlite_stat1 present";
+    pub const INDEX_ABSENT: &str = "sqlite_stat1 absent";
+    pub const FLAG_INDEX: &str = "flag index";
     pub const FLAG_INDEXES: &str = "flag indexes";
     pub const INDEXES_DESCRIBED: &str = "indexes described";
     pub const DESCRIBED: &str = "described";
@@ -150,7 +154,9 @@ pub(crate) struct Cipher {
 pub(crate) struct Statistics {
     /// `sqlite_stat1`, `sqlite_stat4` and the like.
     pub tables: Vec<String>,
-    /// Indexes with a `sqlite_stat1` row.
+    /// Rows formatted once on the snapshot worker, in table and index order.
+    pub index_rows: Vec<String>,
+    /// Explicit indexes with a matching `sqlite_stat1` row.
     pub described: usize,
     /// `table.index` with at most 20 distinct leading values on 100+ rows,
     /// measured directly.
@@ -264,14 +270,15 @@ fn statistics(c: &Connection) -> Result<Statistics> {
     )?;
     let mut described: HashSet<(String, String)> = HashSet::new();
     if tables.iter().any(|t| t == "sqlite_stat1") {
-        let mut st = c.prepare("SELECT tbl, idx FROM sqlite_stat1 WHERE idx IS NOT NULL")?;
+        let mut st = c.prepare("SELECT tbl, idx FROM sqlite_stat1 WHERE idx IS NOT NULL AND lower(tbl) <> 'agentregistry'")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         described = rows.collect::<rusqlite::Result<_>>()?;
     }
     let indexes: Vec<(String, String)> = {
         let mut st = c.prepare(
             "SELECT tbl_name, name FROM sqlite_master
-             WHERE type='index' AND name NOT LIKE 'sqlite_autoindex%' ORDER BY tbl_name, name",
+             WHERE type='index' AND name NOT LIKE 'sqlite_autoindex%'
+               AND lower(tbl_name) <> 'agentregistry' ORDER BY tbl_name, name",
         )?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
@@ -279,7 +286,17 @@ fn statistics(c: &Connection) -> Result<Statistics> {
     let mut rows_in: HashMap<String, i64> = HashMap::new();
     let mut flag_indexes = Vec::new();
     let mut described_flags = 0;
-    for (table, index) in &indexes {
+    let mut index_rows = Vec::with_capacity(indexes.len());
+    let mut covered = 0;
+    for key @ (table, index) in &indexes {
+        let present = described.contains(key);
+        covered += usize::from(present);
+        let status = if present {
+            text::INDEX_PRESENT
+        } else {
+            text::INDEX_ABSENT
+        };
+        index_rows.push(format!("{status} · {table}.{index}"));
         // An expression index has no column name.
         let column: Option<String> = c
             .query_row(
@@ -307,16 +324,21 @@ fn statistics(c: &Connection) -> Result<Statistics> {
         }
         let distinct: i64 = c.query_row(
             &format!(
-                "SELECT count(DISTINCT {}) FROM {}",
-                quoted(&column),
-                quoted(table)
+                "SELECT count(*) FROM (SELECT DISTINCT {col} FROM {table}
+                 WHERE {col} IS NOT NULL LIMIT 21)",
+                col = quoted(&column),
+                table = quoted(table)
             ),
             [],
             |r| r.get(0),
         )?;
         if distinct <= 20 {
             flag_indexes.push(format!("{table}.{index}"));
-            if described.contains(&(table.clone(), index.clone())) {
+            if let Some(row) = index_rows.last_mut() {
+                row.push_str(" · ");
+                row.push_str(text::FLAG_INDEX);
+            }
+            if present {
                 described_flags += 1;
             }
         }
@@ -327,7 +349,8 @@ fn statistics(c: &Connection) -> Result<Statistics> {
         .count();
     Ok(Statistics {
         tables,
-        described: described.len(),
+        index_rows,
+        described: covered,
         flag_indexes,
         described_flags,
         targeted,

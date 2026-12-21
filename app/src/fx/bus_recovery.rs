@@ -179,6 +179,9 @@ pub(crate) fn repair_quarantined(
     let installed = guard
         .as_deref_mut()
         .is_some_and(|r| plan.publish(r, health, &mut ready));
+    if installed && std::ptr::eq(shared, &RACK) {
+        live::MAIL.repaired(guard.as_deref());
+    }
     drop(guard);
     drop(ready);
     installed

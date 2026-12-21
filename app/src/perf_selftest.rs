@@ -445,10 +445,10 @@ impl App {
             (s.cfx_kind, s.cfx_color, s.cfx_param, format!("deck 1 playing {} grid beats {:?} search {}", s.playing, s.grid.as_ref().map(|g| g.len()), s.search))
         };
         // What the audio thread holds for FX1.
-        let audio = match crate::fx::RACK.lock().as_ref() {
+        let audio = match crate::fx::live::MAIL.status() {
             Some(r) => {
-                let p = &r.units[0].params;
-                format!("single {} one on {} knob {:.2} btn {:?} quantize {:?} beat {:?} ({grid})", p.single, p.one.on, p.one.knob[0], p.one.btn, &p.quantize[..2], r.beat[0].map(|b| (b * 100.0).round() / 100.0))
+                let p = &r.unit;
+                format!("single {} one on {} knob {:.2} btn {:?} quantize {:?} beat {:?} ({grid})", p.single, p.one.on, p.one.knob[0], p.one.btn, &p.quantize[..2], r.beat.map(|b| (b * 100.0).round() / 100.0))
             }
             None => "no rack".into(),
         };
