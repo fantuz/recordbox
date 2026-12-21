@@ -530,10 +530,10 @@ def prepare_release(input_root, output, source, commit, tag, repository, *, requ
     body = (f"{notes}\n\n<!-- recordbox-release-source: {commit} -->\n\n"
             f"Source commit: `{commit}`. {checks}"
             f"{signing_note}Verify downloads with `SHA256SUMS`.\n{identity_table}")
-    validate_links(body, repository, tag, [*published, "SHA256SUMS", "COMMIT-LOG.txt"])
     require(len(body) <= GITHUB_RELEASE_BODY_LIMIT,
             f"Release description is {len(body):,} characters. GitHub allows {GITHUB_RELEASE_BODY_LIMIT:,}. "
             f"Shorten docs/releases/{version}.md.")
+    validate_links(body, repository, tag, [*published, "SHA256SUMS", "COMMIT-LOG.txt"])
     log = get_commit_log(source, commit); require(bool(log.strip()), "Commit log is empty")
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".recordbox-release-", dir=output.parent))

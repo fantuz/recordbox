@@ -27,6 +27,25 @@ class ReleaseLinkTests(unittest.TestCase):
         self.assertIn("/blob/v0.11.7/docs/CUDA12.md", body)
         self.assertIn("/blob/v0.11.7/docs/MACOS-FIRST-LAUNCH.md", body)
 
+    def test_0103_table_is_visible_in_the_release_list(self):
+        note = release_links.ROOT / "docs/releases/0.10.3.md"
+        body = release.render_release_downloads(note.read_text(encoding="utf-8"), self.repository,
+                                                "v0.10.3", has_macos_guide=True, macos_ad_hoc_signed=True)
+        self.assertIn(release.DOWNLOADS_END, body[:9_997])
+        self.assertLess(body.index(release.DOWNLOADS_END), body.index("## Controller setup"))
+
+    def test_preview_limit_counts_expanded_urls_and_excludes_later_sections(self):
+        def preview(extra):
+            notes = (f"# Release\n\n{'a' * extra}\n\n{release.DOWNLOADS_START}\n{release.DOWNLOADS_END}"
+                     f"\n\n## Details\n\n{'b' * 10_000}")
+            return release.validate_release_notes_template(notes, self.repository, self.tag)
+
+        end = release.DOWNLOADS_END
+        space = 9_997 - (preview(1).index(end) + len(end)) + 1
+        self.assertTrue(preview(space)[:9_997].endswith(end))
+        with self.assertRaisesRegex(PackageError, "preview clips"):
+            preview(space + 1)
+
     def test_relative_links_resolve_from_the_note_at_the_release_tag(self):
         for guide in ("CDJ-FAMILIES.md", "CONTROLLER-LIBRARY.md",
                       "LIBRARY-HEALTH.md#review-a-local-relocation"):

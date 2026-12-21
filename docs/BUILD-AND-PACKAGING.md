@@ -276,6 +276,11 @@ with the full set of published tags.
 PYTHONPATH=packaging python -c "from release_links import validate_history; validate_history('fantuz/recordbox')"
 ```
 
+Keep the full download block within the first 9,997 characters of the
+rendered description. GitHub truncates longer previews in the releases list.
+The check counts expanded links through the closing marker. Detailed notes
+can follow the table.
+
 The preflight, bundle preparation and publisher check the complete description
 against the expected assets. Every asset must appear once in the generated
 table. A stale URL elsewhere also fails validation. Keep approved edits to

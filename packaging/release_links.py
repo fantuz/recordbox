@@ -14,6 +14,8 @@ import installers
 LINK = re.compile(r"\]\(([^)\n]*)\)")
 DOWNLOAD = re.compile(r"https?://[^\s()<>]+/releases/(?:latest/)?download/[^\s()<>]+")
 ROOT = Path(__file__).resolve().parents[1]
+# GitHub's list of releases clips a long body at 10,000 characters including the ellipsis.
+PREVIEW_LIMIT = 9_997
 
 
 def check_guide(source, path, fragment):
@@ -54,7 +56,13 @@ def validate_links(body, repository, tag, files):
     """Compare both the table and the complete staged body with the exact asset inventory."""
     base = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}/"
     expected = Counter(base + quote(name, safe="") for name in files)
-    block = body.partition("<!-- recordbox-downloads:start -->")[2].partition("<!-- recordbox-downloads:end -->")[0]
+    prefix, start, tail = body.partition("<!-- recordbox-downloads:start -->")
+    block, end, _ = tail.partition("<!-- recordbox-downloads:end -->")
+    if not start or not end:
+        raise PackageError("Missing release download markers")
+    if len(prefix + start + block + end) > PREVIEW_LIMIT:
+        raise PackageError("The GitHub release preview clips the download table. Move the markers directly "
+                           "below a shorter introduction or shorten the rendered table.")
     actual = Counter(m[1] for m in LINK.finditer(block) if DOWNLOAD.fullmatch(m[1]))
     if actual != expected or Counter(DOWNLOAD.findall(body)) != expected:
         raise PackageError("Release downloads must link to every expected archive, checksum and commit-log asset once "
