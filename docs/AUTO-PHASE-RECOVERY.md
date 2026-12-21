@@ -56,8 +56,32 @@ then can a fresh Auto estimate rotate all four beat numbers together.
 A late shift may discard one terminal estimate if the next fitted beat
 lies beyond the recording by over 6 ms and the last 10 ms are silent
 below −60 dBFS. No internal beat may be dropped. Dynamic and varying
-tempo results stay on their existing paths. Existing saved grids remain
+tempo results skip this rigid-clock check. Existing saved grids remain
 subject to the same lock and manual edit checks.
+
+## When Auto follows the hi-hats
+
+[Issue 272](https://github.com/fantuz/recordbox/issues/272) covers a
+different failure. An Auto estimate can follow the tempo accurately while
+landing on bright hi-hats between the kicks. For a new Auto result with
+changing per-beat BPM, check the existing band envelopes at 44.1 or 48 kHz.
+The first predicted kick before the grid must fall outside the recording.
+After an optional opening hat, every interval must contain a distinct
+decaying low attack within 20 ms of its midpoint and a bright, weaker
+attack within 20 ms of the right marker. The full sequence must cover
+at least six bars. Each kick must resemble its position four beats earlier.
+A consistently brighter position in the four-beat pattern, such as a snare
+over the kick, must stand out across the whole track.
+
+Only then can the estimate use the measured kick positions. The model's
+tempo and bar numbers stay attached to each retained index. An unmatched
+final hat can lose its grid marker only when the next expected kick falls
+over 20 ms beyond the recording and the last 40 ms are quiet. A gap,
+contradictory accent, additional attack or ambiguous endpoint leaves
+the entire estimate in place. Dynamic, fixed-tempo repairs and the
+[review panel](PULSE-COMPARISON.md) keep their existing behavior.
+Check beat one by ear, since moving onto the kicks can still leave the
+bar count out of phase.
 
 ## Evidence and scope
 
