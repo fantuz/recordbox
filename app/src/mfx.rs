@@ -582,6 +582,24 @@ impl Engine {
         }
     }
 
+    /// Idle feedback can predate a queued press and release. Keep the audio
+    /// and drop on the original deck until the running unit has finished.
+    /// The UI republishes MERGE assignments every frame, including at idle.
+    pub(crate) fn apply_commands(&mut self, commands: [Cmd; 2]) {
+        for (u, next) in commands.into_iter().enumerate() {
+            let current = &mut self.cmd[u];
+            let unit = &self.units[u];
+            if next.deck != current.deck && (unit.phase != Phase::Idle || unit.gate > 0.0) {
+                // An OFF or Shift + ON must still reach the original deck.
+                current.on = false;
+                current.knob = 0.0;
+                current.cancel = next.cancel;
+            } else {
+                *current = next;
+            }
+        }
+    }
+
     pub(crate) fn feedback(&self) -> Feedback {
         Feedback {
             phase: [self.phase(0), self.phase(1)],
@@ -1295,6 +1313,42 @@ mod tests {
         assert_eq!(retired.strong_count(), 1);
         drop(first);
         assert_eq!(retired.strong_count(), 0);
+    }
+
+    #[test]
+    fn a_stale_assignment_cannot_redirect_a_release_or_suppress_cancel() {
+        let mut engine = Engine::new();
+        let mut ui = MfxState::default();
+        let mut next = engine.cmd;
+        next[0].on = true;
+        next[0].comps[2] = 24;
+        engine.apply_commands(next);
+        engine.master(&mut [0.0; 64], 48_000);
+        next[0].on = false;
+        engine.apply_commands(next);
+        engine.master(&mut [0.0; 64], 48_000);
+        assert_eq!(engine.phase(0), Phase::Release);
+
+        next[0].deck = 2;
+        engine.apply_commands(next);
+        assert_eq!(engine.cmd[0].deck, 0);
+        engine.units[0].t = engine.units[0].rel_len - 1;
+        engine.master(&mut [0.0; 64], 48_000);
+        assert_eq!(ui.units[0].observe_drop(engine.feedback(), 0), Some(0));
+        engine.master(&mut [0.0; 64], 48_000);
+        assert_eq!(engine.phase(0), Phase::Idle);
+
+        next[0].on = true;
+        engine.apply_commands(next);
+        assert_eq!(engine.cmd[0].deck, 2);
+        engine.master(&mut [0.0; 64], 48_000);
+        next[0].on = false;
+        next[0].deck = 0;
+        next[0].cancel += 1;
+        engine.apply_commands(next);
+        engine.master(&mut [0.0; 64], 48_000);
+        assert_eq!(engine.phase(0), Phase::Idle);
+        assert_eq!(engine.dropped[0], 1);
     }
 
     #[test]

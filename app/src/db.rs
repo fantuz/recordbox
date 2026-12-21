@@ -1234,6 +1234,20 @@ impl Db {
             Ok(self.conn.last_insert_rowid())
         }
     }
+    /// An import can replace a row and reuse its integer ID while the deck
+    /// still displays the previous cue. Compare and delete in one statement.
+    pub(crate) fn delete_cue_if_unchanged(&self, cue: &Cue, path: &str) -> Result<()> {
+        let kind = if cue.kind == CueKind::Hot { 1 } else { 0 };
+        let deleted = self.conn.prepare_cached(
+            "DELETE FROM cues WHERE id=?1 AND track_id=?2 AND kind=?3 AND slot=?4
+             AND start=?5 AND end_ IS ?6 AND color=?7 AND comment=?8 AND active_loop=?9
+             AND EXISTS(SELECT 1 FROM tracks WHERE id=?2 AND path=?10)"
+        )?.execute(params![cue.id, cue.track_id, kind, cue.slot, cue.start, cue.end,
+                           cue.color, cue.comment, cue.active_loop as i64, path])?;
+        anyhow::ensure!(deleted == 1, "Track or cue changed. Reload the track.");
+        Ok(())
+    }
+    /// Only for a row just checked or read in the caller's transaction.
     pub fn delete_cue(&self, id: i64) -> Result<()> {
         let deleted = self.conn.execute("DELETE FROM cues WHERE id=?1", [id])?;
         anyhow::ensure!(deleted == 1, "The cue was not removed");

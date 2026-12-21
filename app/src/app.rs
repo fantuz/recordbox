@@ -2100,6 +2100,8 @@ pub struct App {
     pub device_ui: crate::device_ext::DeviceUi,
     /// Background snapshot + read of the rekordbox library, started at launch.
     pub rb_job: Option<DesktopImport>,
+    // Independent of worker lifetime. A failed refresh must not prevent shutdown.
+    import_refresh_required: bool,
     pub(crate) rb_import_report: Option<String>,
     pub devices: Vec<DeviceInfo>,
     pub(crate) menu_devices_signature: u64,
@@ -2456,6 +2458,7 @@ impl App {
             export_report: None,
             device_ui: Default::default(),
             rb_job: None,
+            import_refresh_required: false,
             rb_import_report: None,
             devices: vec![],
             menu_devices_signature: crate::menus::device_signature(&[]),
@@ -3031,6 +3034,13 @@ impl App {
         self.hot_positions = self.db.hot_positions().unwrap_or_default();
         self.reload_playlists();
         self.reload_tags();
+        if self.import_refresh_required {
+            if let Err(error) = self.refresh_import_decks() {
+                self.toast_err(format!("Could not refresh imported deck data. {error:#}"));
+                return false;
+            }
+            self.import_refresh_required = false;
+        }
         true
     }
     pub fn reload_tracks(&mut self) -> bool {
@@ -4488,7 +4498,7 @@ impl App {
     }
 
     pub fn can_review_library_sync(&self) -> bool {
-        self.rb_job.is_none() && self.dialogs.ext.restore_ask.is_none()
+        self.rb_job.is_none() && !self.import_refresh_required && self.dialogs.ext.restore_ask.is_none()
             && !self.dialogs.ext.backup_job.as_ref().is_some_and(|job| job.restore)
     }
 
@@ -5292,18 +5302,26 @@ impl App {
         }
     }
 
+    // Restoring a deck after a failed load uses these same derived fields.
+    // Preparing its backup must not change the audible deck's metronome.
+    fn assign_deck_grid(deck: &mut Deck, g: BeatGrid, dur: f64) -> bool {
+        let bpm = g.first_bpm();
+        let beats = g.beats(dur);
+        let refresh_phrases = deck.audio.is_some() && !deck.x.phrases_edited
+            && (g != deck.grid || beats.len() != deck.beats.len());
+        deck.beats = beats;
+        deck.x.timing_grid = (!deck.beats.is_empty()).then(|| Arc::new(deck.beats.iter().map(|b| b.time).collect()));
+        deck.bpm_text = format!("{bpm:.2}");
+        deck.grid = g;
+        refresh_phrases
+    }
+
     pub fn set_deck_grid(&mut self, g: BeatGrid, save: bool) {
         if save && self.track_edit_blocked() { return; }
         let dur = if self.deck.duration > 0.0 { self.deck.duration } else { self.deck.track.and_then(|id| self.track(id)).map(|t| t.duration).unwrap_or(0.0) };
         let bpm = g.first_bpm();
         let tempo_changed = bpm != self.deck.grid.first_bpm();
-        let beats = g.beats(dur);
-        let refresh_phrases = self.deck.audio.is_some() && !self.deck.x.phrases_edited
-            && (g != self.deck.grid || beats.len() != self.deck.beats.len());
-        self.deck.beats = beats;
-        self.deck.x.timing_grid = (!self.deck.beats.is_empty()).then(|| Arc::new(self.deck.beats.iter().map(|b| b.time).collect()));
-        self.deck.bpm_text = format!("{bpm:.2}");
-        self.deck.grid = g;
+        let refresh_phrases = Self::assign_deck_grid(&mut self.deck, g, dur);
         if save {
             if let Some(id) = self.deck.track {
                 if let Err(err) = self.db.save_grid(id, &self.deck.grid) {
@@ -5562,6 +5580,7 @@ impl App {
     }
 
     pub fn undo_edit(&mut self) {
+        if self.import_edits_held() { return; }
         if self.library_write_pause.is_some() || self.has_pending_library_edits() {
             return self.toast("Wait for the library to finish saving before using Undo.");
         }
@@ -5577,6 +5596,7 @@ impl App {
     }
 
     pub fn redo_edit(&mut self) {
+        if self.import_edits_held() { return; }
         if self.library_write_pause.is_some() || self.has_pending_library_edits() {
             return self.toast("Wait for the library to finish saving before using Redo.");
         }
@@ -5596,6 +5616,7 @@ impl App {
     }
 
     pub(crate) fn edit_hot_cue(&mut self, slot: i32, replacement: Option<&Cue>) {
+        if self.import_edits_held() { return; }
         if !(0..crate::cue_tools::SLOTS).contains(&slot) { return; }
         let Some(track) = self.deck.track else { return };
         let (before, after) = match self.edit_or_defer(track, |db| db.edit_hot_cue(track, slot, replacement), |app| {
@@ -5621,13 +5642,18 @@ impl App {
     }
 
     pub fn delete_cue(&mut self, cue_id: i64) {
+        if self.import_edits_held() { return; }
         let Some(cue) = self.deck.cues.iter().find(|c| c.id == cue_id) else { return };
         if cue.kind == CueKind::Hot {
             return self.clear_hot_cue(cue.slot);
         }
+        let Some(track) = self.track(cue.track_id).filter(|t| self.deck.track == Some(t.id)) else {
+            return self.toast_err("Could not remove cue: track changed. Reload the track.");
+        };
+        let path = track.path.clone();
         let previous = cue.clone();
-        match self.edit_or_defer(previous.track_id, |db| db.delete_cue(cue_id),
-            |_| library_edits::Action::Change { previous, replacement: None }) {
+        match self.edit_or_defer(previous.track_id, |db| db.delete_cue_if_unchanged(&previous, &path),
+            |_| library_edits::Action::Change { previous: previous.clone(), replacement: None }) {
             Ok(Some(())) => {}
             Ok(None) => return,
             Err(error) => return self.toast_err(format!("Could not remove cue: {error}")),
@@ -5637,6 +5663,7 @@ impl App {
         if let Some(t) = self.deck.track { self.refresh_cue_counts(t); }
     }
     pub fn update_cue(&mut self, c: Cue) {
+        if self.import_edits_held() { return; }
         if self.deck.track != Some(c.track_id) {
             return;
         }
@@ -5654,6 +5681,7 @@ impl App {
     }
     /// Finish dragging a cue marker: one Undo step for the whole drag, saved once.
     pub fn commit_cue_drag(&mut self, cancel: bool) {
+        if self.import_edits_held() { return; }
         let Some((id, before, _)) = self.deck.cue_drag.take() else { return };
         let Some(tid) = self.deck.track else { return };
         let moved = self.deck.cues.iter().find(|c| c.id == id).cloned();
@@ -5711,6 +5739,7 @@ impl App {
 
     /// Commit a new memory cue or loop before updating the shared deck cues and Undo.
     pub(crate) fn add_memory_cue(&mut self, mut cue: Cue) -> bool {
+        if self.import_edits_held() { return false; }
         cue.id = match self.edit_or_defer(cue.track_id, |db| db.save_cue(&cue),
             |_| library_edits::Action::Memory(cue.clone())) {
             Ok(Some(id)) => id,
@@ -5859,6 +5888,7 @@ impl App {
 
     // ------------------------------------------------------------------ grid editing
     fn grid_editable(&mut self) -> bool {
+        if self.import_edits_held() { return false; }
         if self.library_write_pause.is_some() {
             self.toast("Wait for the library to finish saving before changing the grid.");
             return false;
@@ -6254,7 +6284,7 @@ impl App {
     }
 
     pub(crate) fn apply_file_ratings(&mut self, changes: &crate::file_ratings::Validated) -> anyhow::Result<()> {
-        anyhow::ensure!(self.rb_job.is_none(), "Wait for the collection import to finish and review file ratings again.");
+        anyhow::ensure!(!self.track_edit_blocked(), "Refresh the imported collection before reviewing file ratings again.");
         let before = changes.proposals().iter().map(|p| {
             self.track(p.target.id)
                 .filter(|t| t.path == p.target.path && t.rating == p.target.before)
@@ -6480,6 +6510,7 @@ impl App {
 
     /// Apply the chosen tracks' player edits.
     pub fn apply_player_edits(&mut self, pe: &PlayerEdits) {
+        if self.track_edit_blocked() { return; }
         let root = std::path::Path::new(&pe.root);
         let mut record = crate::export::usb::read_cue_record(root);
         let mut n = 0;

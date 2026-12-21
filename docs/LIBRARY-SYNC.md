@@ -7,6 +7,8 @@ Open the two arrows at the bottom left of the collection browser or choose **Fil
 | **Import · AlphaTheta Rekordbox → recordbox** | A snapshot of the selected AlphaTheta desktop `master.db` | The active recordbox `library.db` |
 | **Write back · recordbox → AlphaTheta Rekordbox** | Selected edits in the active recordbox collection | The installed AlphaTheta desktop library and any analysis files included in the review |
 
+**Before importing a collection**, finish any Undo or Redo you want to keep. A successful XML or desktop collection import clears prior edit history, including changes to unrelated tracks. This prevents an older track or cue snapshot from overwriting imported fields. Loaded decks refresh their cues and grids after the import. If the library changed but the refresh failed, reload or reopen the collection before editing. Check the saved result before repeating the import.
+
 The footer identifies the active **recordbox** collection. For example, `%APPDATA%\Recordbox\library.db` is the destination on a typical Windows installation. **File → Show Library Folder** opens its directory. The import review shows the **AlphaTheta Rekordbox** source separately. Standard source paths include `%APPDATA%\Pioneer\rekordbox\master.db` on Windows and `~/Library/Pioneer/rekordbox/master.db` on macOS.
 
 ## Import into recordbox
