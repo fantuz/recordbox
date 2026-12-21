@@ -647,7 +647,7 @@ impl App {
     /// and the list's in-place editor). Every changed track is one Undo step.
     pub fn edit_field(&mut self, ids: &[i64], col: Col, text: &str) -> bool {
         // (Advanced > Browse > Library Protection.)
-        if crate::prefs_bridge::library_protected(self) {
+        if crate::prefs_bridge::library_protected(self) || self.track_edit_blocked() {
             return false;
         }
         let alnum = self.prefs.key_alnum;
@@ -1643,6 +1643,7 @@ impl App {
     /// "Get Info from iTunes": copy the iTunes library's title, artist, album, genre, composer,
     /// grouping, comments, year and rating to collection tracks with the same file.
     pub fn get_info_from_itunes(&mut self, ids: &[i64]) -> usize {
+        if self.track_edit_blocked() { return 0; }
         let Some(lib) = self.ext.sources[SRC_ITUNES as usize].lib.clone() else {
             self.source_reload(SRC_ITUNES);
             self.toast("Loading iTunes Library. Try again when it has loaded.");

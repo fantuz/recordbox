@@ -9,12 +9,21 @@ or 4 selected, choose a visible deck before starting another build. The
 saved assignment stays in place until you change it.
 
 By default, changing TIME blends between the old and new reads for reverse,
-Multi Tap and FX+ echoes. A reverse read can start on the next piece boundary.
+Multi Tap and FX+ echoes. If TIME changes during a reverse restart, the
+new read starts as soon as the gate reopens and enough audio is available.
 Turning on **rekordbox parity** cancels queued live taps and restores the
-original read gate. Silent FX+ lanes can skip sample processing after their
-feedback has drained. With REV fully off and zero feedback, the reverse echo
-keeps writing input history but skips unused reads. Pitch Echo can skip pitch
-interpolation. Moving or nonzero feedback still needs the repeats for later.
+original read gate.
+
+In single mode, BPF, HPF, LPF and CRUSH ECHO smooth each ECHO MIX step over
+about a third of a millisecond. A quick turn passes through the intermediate
+beat divisions even within one audio buffer. **rekordbox parity** uses the
+final MIX step for the whole buffer.
+
+Silent FX+ lanes can skip sample processing after their feedback has drained.
+With REV fully off and zero feedback, the reverse echo keeps writing input
+history but skips unused reads, including during TIME changes. Pitch Echo
+can skip pitch interpolation. Moving or nonzero feedback still needs the
+repeats for later.
 
 On the master and sampler, the SPACE and DUB ECHO Color FX tails ring out after COLOR
 returns to the centre, even when nothing else keeps the effects running. Master and
@@ -25,16 +34,27 @@ fade never brings back old audio. Settled at the centre, the output is exactly d
 On the live path the echoes and reverbs ring out after OFF: Delay, Echo, Low Cut Echo,
 Ping Pong, Pitch Echo, Multi Tap, SPIRAL, REVERB, UP ECHO, DOWN ECHO, the FX+ echoes (BPF,
 HPF, LPF and CRUSH ECHO), REVERB UP, REVERB DOWN and HELIX. The send into the effect eases
-out over 3.3 ms, the dry sound returns to its full level, and the tail rings for as long
-as the effect's own decay takes it 60 dB down: the echoes by their feedback (UP and DOWN
-ECHO 0.85 a repeat, the FX+ echoes 0.75 a beat), the reverbs by their slowest comb's decay
-time, HELIX by its loop, which falls to 0.7 a pass instead of being held. A ring-out lasts
-at most 32 s; a tail still sounding then (an echo at FEEDBACK 1.0, a long REVERB UP) fades
+out over 3.3 ms and the dry sound returns to its full level. The time to decay by 60 dB
+sets the usual tail limit. Echoes use their feedback (UP and DOWN ECHO 0.85 a repeat,
+the FX+ echoes 0.75 a beat), reverbs use the slowest comb's decay time, and HELIX uses
+its loop, which falls to 0.7 a pass. A ring-out lasts at most 32 s. A tail still
+sounding then (an echo at FEEDBACK 1.0, a long REVERB UP) fades
 out over 80 ms instead of being cut. UP ECHO's repeats rise in pitch each time, so its
 ring-out ends the same way once they are four octaves up, before they fold past Nyquist.
-Plain REVERB on an empty deck can sleep once the send reaches zero and the
-bypass ramp finishes. Even a single nonzero input during the closing ramp
-keeps the full tail. A quiet gap between reflections cannot shorten it.
+
+Once the send reaches zero, a quiet tail can finish early through the usual
+bypass ramp. A never-fed REVERB can do this immediately. After any input,
+even during the closing ramp, REVERB, REVERB UP and REVERB DOWN wait through
+startup standby plus a full overwrite of all seven delay lines. Forward ECHO,
+LOW CUT ECHO and PING PONG wait at least two trips around the longer delay.
+Reversing, freezing or retiming an echo suspends this shortcut.
+
+The test uses consecutive 10 ms windows below −90 dBFS RMS, with an extra
+window beyond the wait and no peak at or above −84 dBFS. Each frame counts
+the largest magnitude across both wet channels before LEVEL and the
+unfiltered echo or internal reverb writes. This keeps a muted repeat or
+cancelling reflections from looking like silence. Dry music can keep playing
+while the return drains. Other effects keep their timed tails.
 
 Turning the effect on again during a tail, or assigning the deck again after a bypass kept
 it ringing, resumes the effect where it is instead of starting it over; a tail the rack

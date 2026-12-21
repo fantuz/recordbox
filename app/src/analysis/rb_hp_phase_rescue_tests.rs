@@ -1,6 +1,202 @@
 use super::super::{recover, Uba};
 use super::*;
 
+fn accented(i: usize, frame: i32) -> Attack {
+    Attack {
+        frame,
+        level: if i % 4 == 0 { 1.4 } else { 1.0 },
+        bass: 0.4,
+        treble: 0.2,
+    }
+}
+
+#[test]
+fn issue_251_distinguishes_common_timing_error_from_a_small_tempo_edit() {
+    for sr in [44_100, 48_000] {
+        let period = sr as i32 / 2;
+        let step = f64::from(period);
+        let tolerance = 0.006 * f64::from(sr);
+        let cut = 32;
+        let n = 128;
+        let frames = n * period as usize;
+        let beats: Vec<Beat> = (0..n)
+            .map(|i| (period / 4 + period * i as i32, 1 + (i % 4) as i32, 12000))
+            .collect();
+        // A small common slope error accumulates over the whole recording.
+        // Markers in the already accurate prefix should remain bit-identical.
+        let hits: Vec<_> = beats
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let jump = if i < cut { 0 } else { period / 3 };
+                accented(i, b.0 - 100 + 8 * i as i32 + jump)
+            })
+            .collect();
+        let corrected = positions(&hits, &beats, sr, step, frames).unwrap();
+        for (i, &frame) in corrected.iter().enumerate() {
+            assert_eq!(frame, if i < cut { beats[i].0 } else { hits[i].frame });
+        }
+
+        // A change of at most 0.0625% passes the per-beat slope guard. Across
+        // 96 hits the periods diverge by almost 30 ms. Both free fits are
+        // exact, and a pooled fit alone would still pass the short prefix.
+        let mut mixed = hits.clone();
+        for (i, h) in mixed[cut..].iter_mut().enumerate() {
+            h.frame += i as i32 * (period / 1600);
+        }
+        let a = Clock::fit(&mixed[..cut], 0, tolerance).unwrap();
+        let b = Clock::fit(&mixed[cut..], cut, tolerance).unwrap();
+        assert!((a.step - b.step).abs() < step * 0.0007);
+        assert!(positions(&mixed, &beats, sr, step, frames).is_none());
+
+        // A much smaller slope difference is consistent with onset noise.
+        // Both sections must now use the same weighted least-squares period.
+        let mut noisy = hits.clone();
+        for (i, h) in noisy[..cut].iter_mut().enumerate() {
+            h.frame += i as i32 * 3;
+        }
+        let offbeat: Vec<Beat> = beats
+            .iter()
+            .map(|&(f, bar, bpm)| (f + period / 2, bar, bpm))
+            .collect();
+        let fitted = positions(&noisy, &offbeat, sr, step, frames).unwrap();
+        let weight = |len: usize| (len * (len * len - 1)) as f64;
+        let expected = step + 8.0 + 3.0 * weight(cut) / (weight(cut) + weight(n - cut));
+        for section in [&fitted[..cut], &fitted[cut..]] {
+            let span = f64::from(section[section.len() - 1] - section[0]);
+            assert!((span - (section.len() - 1) as f64 * expected).abs() <= 1.0);
+        }
+    }
+}
+
+#[test]
+fn issue_251_requires_every_hit_to_fit_the_shared_period() {
+    let beats: Vec<Beat> = (0..96)
+        .map(|i| (18000 + 24000 * i, 1 + i % 4, 12000))
+        .collect();
+    let hits: Vec<_> = (0..96)
+        .map(|i| {
+            let delta = match i {
+                0 | 47 => 264,
+                48.. => 8000 + (i - 48) * 8,
+                _ => 0,
+            };
+            accented(i as usize, 6000 + 24000 * i + delta)
+        })
+        .collect();
+    // Neither free fit nor the cumulative drift bound catches the noisy
+    // endpoints. The first hit falls outside 6 ms on the common slope.
+    assert!(Clock::fit(&hits[..48], 0, 288.0).is_some());
+    assert!(Clock::fit(&hits[48..], 48, 288.0).is_some());
+    assert!(positions(&hits, &beats, 48_000, 24000.0, 96 * 24000).is_none());
+}
+
+#[test]
+fn issue_251_half_beat_jump_requires_no_supported_competitor() {
+    let step = 24000.0;
+    let cut = 16;
+    let clocks = [
+        Clock {
+            start: 0,
+            origin: 6000.0,
+            step,
+        },
+        Clock {
+            start: cut,
+            origin: 18000.0 + cut as f64 * step,
+            step,
+        },
+    ];
+    let hits: Vec<_> = (0..32)
+        .map(|i| {
+            let clock = &clocks[usize::from(i >= cut)];
+            accented(i, clock.at(i) as i32)
+        })
+        .collect();
+    assert!(unambiguous_edit(&hits, &clocks, step, 288.0));
+    // The estimate already matches the second section within 1.5 ms.
+    // Retain those markers exactly, even though a refit could move them.
+    let beats: Vec<Beat> = (0..32)
+        .map(|i| (clocks[1].at(i) as i32 + 72, 1 + (i % 4) as i32, 12000))
+        .collect();
+    let repaired = positions(&hits, &beats, 48_000, step, 32 * 24000).unwrap();
+    for (i, &frame) in repaired.iter().enumerate() {
+        assert_eq!(frame, if i < cut { hits[i].frame } else { beats[i].0 });
+    }
+    for (clock, start) in [(&clocks[0], cut), (&clocks[1], cut - SUPPORT)] {
+        let mut competing = hits.clone();
+        // Include ±1 ms jitter on the independent pulse. Exercise the
+        // actual comparison separately from the marker-count guard.
+        for i in start..start + SUPPORT {
+            competing.push(accented(
+                i,
+                clock.at(i) as i32 + if i % 2 == 0 { 48 } else { -48 },
+            ));
+        }
+        competing.sort_by_key(|h| h.frame);
+        assert!(!unambiguous_edit(&competing, &clocks, step, 288.0));
+    }
+}
+
+// The exact rounded marker intervals seen in the independent CPU probe.
+// Its 138.86 BPM label is valid, but the last marker is over 2 ms away
+// from an extrapolation at that rounded rate. Audio hits come from a
+// different clock. The detector gets neither the edit index nor the bar.
+#[test]
+fn issue_251_rounded_model_drift_requires_a_unanimous_accent_and_a_real_crossing() {
+    let frames = 64 * 48_000;
+    let period = 48_000.0 * 60.0 / 138.60;
+    let beats: Vec<Beat> = (0..148)
+        .map(|i| {
+            let pos = 12580 + 4 * (i as f64 * 762233.0 / 147.0).round() as i32;
+            (pos, 1 + (i + 1) % 4, 13886)
+        })
+        .collect();
+    let step = straight_period(&beats, 48_000).unwrap();
+    assert!((step - 20741.034).abs() < 0.001);
+    let mut bent = beats.clone();
+    bent[23].0 += 12;
+    assert!(straight_period(&bent, 48_000).is_none());
+    for (shift, n) in [(-0.5, 148), (0.5, 147)] {
+        let hits: Vec<_> = (0..n)
+            .map(|i| {
+                let t = i as f64 + if i < 71 { 0.0 } else { shift };
+                let jitter = (i as i32 * 37 % 167) - 83;
+                let mut hit = accented(i, 9888 + (period * t).round() as i32 + jitter);
+                if i % 4 == 0 {
+                    hit.level = 1.7;
+                }
+                hit
+            })
+            .collect();
+        let run = |h: &[Attack]| long_drift(h, &beats, 48_000, step, frames);
+        let actual = run(&hits).unwrap();
+        assert_eq!(actual.len(), n);
+        for (i, &(at, bar, tempo)) in actual.iter().enumerate() {
+            assert!((at - hits[i].frame).abs() < 240);
+            assert_eq!((bar, tempo), (1 + i as i32 % 4, 13886));
+        }
+        let grid = super::super::super::grid_from_list(&actual, 48_000, frames);
+        assert!(super::super::super::grid_replays(
+            &grid, &actual, 48_000, frames
+        ));
+        let mut tie = hits.clone();
+        tie[80].level = 1.5;
+        assert!(run(&tie).is_none());
+        let mut missing = hits.clone();
+        missing.remove(95);
+        assert!(run(&missing).is_none());
+        let mut parallel = hits.clone();
+        for hit in &mut parallel {
+            hit.frame += 1000;
+        }
+        assert!(run(&parallel).is_none());
+        if shift > 0.0 {
+            assert!(long_drift(&hits, &beats, 48_000, step, frames + 4800).is_none());
+        }
+    }
+}
+
 fn ordered(want: &[Beat], got: &[Beat], tolerance: i32) -> [usize; 4] {
     let (mut next, mut matched, mut bars) = (0, 0, 0);
     for &(at, number, _) in want {
@@ -176,11 +372,11 @@ fn issue_251_ordered_recovery_and_grid_replay() {
 fn issue_251_abstains_on_subdivisions_fills_ties_and_tempo_changes() {
     let sr = 48_000;
     let mut hits: Vec<_> = (0..96)
-        .map(|i| Attack {
-            frame: 6000 + i * 24000 + if (32..64).contains(&i) { 8000 } else { 0 },
-            level: if i % 4 == 0 { 1.4 } else { 1.0 },
-            bass: 0.4,
-            treble: 0.2,
+        .map(|i| {
+            accented(
+                i as usize,
+                6000 + i * 24000 + if (32..64).contains(&i) { 8000 } else { 0 },
+            )
         })
         .collect();
     let beats: Vec<Beat> = (0..96)

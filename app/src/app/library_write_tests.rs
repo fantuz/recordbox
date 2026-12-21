@@ -526,6 +526,22 @@ fn rejected_playlist_tree_order_keeps_the_folder_and_children_unchanged() -> any
 
 #[test]
 fn xml_import_rolls_back_a_late_playlist_failure_and_can_be_retried() -> anyhow::Result<()> {
+    fn complete(app: &mut App, path: &std::path::Path) -> anyhow::Result<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let before: u32 = app.db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+        app.import_xml(path);
+        assert!(app.rb_job.is_some());
+        assert!(app.library_write_pause.is_some());
+        assert_eq!(app.db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, u32>(0))?, 0);
+        while app.rb_job.is_some() {
+            anyhow::ensure!(std::time::Instant::now() < deadline, "XML import did not finish");
+            app.poll_rekordbox_sync();
+            std::thread::yield_now();
+        }
+        assert!(app.library_write_pause.is_none());
+        assert_eq!(app.db.conn.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, u32>(0))?, before);
+        Ok(())
+    }
     isolated(
         concat!(module_path!(), "::xml_import_rolls_back_a_late_playlist_failure_and_can_be_retried"),
         |dir| {
@@ -542,12 +558,12 @@ fn xml_import_rolls_back_a_late_playlist_failure_and_can_be_retried() -> anyhow:
 <PLAYLISTS><NODE Type="0" Name="ROOT" Count="1"><NODE Name="Set" Type="1" KeyType="0" Entries="1"><TRACK Key="7"/></NODE></NODE></PLAYLISTS>
 </DJ_PLAYLISTS>"#)?;
             app.db.conn.execute_batch(
-                "CREATE TEMP TRIGGER reject_xml_entry BEFORE INSERT ON playlist_tracks
+                "CREATE TRIGGER reject_xml_entry BEFORE INSERT ON playlist_tracks
                  BEGIN SELECT RAISE(ABORT, 'test XML playlist rejection'); END;",
             )?;
             let track_count = app.tracks.len();
             let node_count = app.nodes.len();
-            app.import_xml(&path);
+            complete(&mut app, &path)?;
             assert_eq!(app.tracks.len(), track_count);
             assert_eq!(app.db.playlists()?.len(), node_count);
             assert_eq!(app.db.track_by_path_checked("/music/fault-injection-fixture.wav")?, None);
@@ -555,7 +571,7 @@ fn xml_import_rolls_back_a_late_playlist_failure_and_can_be_retried() -> anyhow:
             assert!(app.toasts.last().is_some_and(|toast| toast.error && toast.text.contains("test XML playlist rejection")));
 
             app.db.conn.execute_batch("DROP TRIGGER reject_xml_entry")?;
-            app.import_xml(&path);
+            complete(&mut app, &path)?;
             let track = app.db.track_by_path_checked("/music/fault-injection-fixture.wav")?.unwrap();
             let playlists = app.db.playlists()?;
             let root = playlists.iter().find(|node| node.name == "Imported collection").unwrap();

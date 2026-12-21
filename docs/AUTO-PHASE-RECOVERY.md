@@ -18,10 +18,46 @@ Within each complete bar in a section the downbeat must be more than 15%
 stronger than each other beat. A partial bar at a cut contributes only to
 the section averages.
 
-The fit moves positions only. It preserves the model's beat count, beat
+Compare each section's own tempo with a second fit that shares a tempo
+across the whole recording and allows a separate offset per section. Each
+section contributes in proportion to its time span and number of attacks.
+Reject a simultaneous jump and tempo change if the difference in fitted
+periods accumulates beyond 12 ms in a section. Require every attack to
+fit the common tempo within 6 ms. Extrapolate each clock across the cut.
+Three bars of support for the previous pulse continuing or for the new
+pulse already present before the edit make the boundary ambiguous.
+
+The ordinary fit moves positions only. It preserves the model's beat count, beat
 numbers and BPM metadata, including a small estimation error. Sections
 already within 6 ms of the fitted clock stay sample-identical. Replay the
 entire saved grid to catch invented beats before or after a shift.
+
+### When rounding masks a straight clock
+
+One full-model Auto run reported 138.86 BPM. Its rounded tempo placed the
+last marker 2.21 ms from the predicted time, yet every marker lay within
+two frames of the line through the first and last. The opening hit was
+about 56 ms early relative to this line, converged on it before the edit
+and then stayed separated by much of a beat. The accent fell on the
+model's second beat throughout.
+
+A separate check for this type of cumulative drift requires constant BPM
+metadata and sequential bars. The tempo from the endpoints must round
+to the same hundredth and each marker must follow the line to within
+four frames. Only one jump with at least 36 attacks on each side qualifies.
+The opening error must shrink by at least 12 ms to within 12 ms of the
+reference before the jump. Every subsequent fitted beat must be at least
+an eighth of a beat away from that reference. The fitted tempo may differ
+by at most 0.25% in period, with the same slope and residual checks as above.
+
+Every sliding group of four attacks must agree on one accent phase and
+that attack must be more than 50% stronger than each alternative. Only
+then can a fresh Auto estimate rotate all four beat numbers together.
+A late shift may discard one terminal estimate if the next fitted beat
+lies beyond the recording by over 6 ms and the last 10 ms are silent
+below −60 dBFS. No internal beat may be dropped. Dynamic and varying
+tempo results stay on their existing paths. Existing saved grids remain
+subject to the same lock and manual edit checks.
 
 ## Evidence and scope
 
@@ -45,3 +81,44 @@ Track timing and bar identity separately, as in
 [Beatgrid Studio's accent review](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/pull/32).
 [Prolink](https://github.com/fantuz/prolink/tree/a551739f9d4cbe49faef36798873f2287b947dd6)
 and the released-grid comparison retain their existing reference clocks.
+
+## Independent model comparison
+
+The Linux job in [Compare released grids](../.github/workflows/compare-grids.yml)
+runs [phase_acceptance.py](../packaging/phase_acceptance.py) using the
+[reconstruction adapter](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/tree/6d179fcfdd0f3fd9fe04f78cca8f2c28102d5bdb/tests/recordbox).
+It builds the detector before the second fit and the proposed revision in
+separate temporary directories, checks the input tensors for equality and
+feeds the same 48 kHz PCM to both Auto and Dynamic. The adapter reports
+model use and fallback per run. The installed application is untouched.
+
+The labelled set has eight edits and ten controls of 64 seconds each.
+The brush and jitter examples reproduce the reported timing patterns.
+Two more rhythms change phase and return. Each has an unshifted control.
+Six other controls cover bass on the offbeat, missing kicks, a short
+decoy, a genuine tempo change, subdivisions and equal competing pulses.
+For every labelled program the JSON artifact records ordered 5 and 50 ms
+matches, extras, misses and wrong beat numbers. It separates matches in
+the shifted and restored sections and tests exact marker equality before
+and after the edit. A corrected opening can legitimately move an offbeat
+prefix. Losing a matched onset outside the edit or losing a correct bar
+label fails the check. At least one edited Auto case must gain displaced
+matches at 50 ms with the model applied on both sides. Review the per-case
+results before claiming recovery on either reported rhythm.
+
+Three additional 64-second windows starting at 8, 88 and 168 seconds
+come from [a radio broadcast circa 1932](https://commons.wikimedia.org/wiki/File%3AI_Got_The_Ritz_From_The_One_I_Love.ogg)
+by Gus Arnheim & His Orchestra with Loyce Whiteman and Harry Barris.
+The file is listed as public domain on Wikimedia Commons. The test checks
+its SHA-256 before decoding. This is an archived broadcast new to this
+comparison. There are no reference beat labels. Every radio and control
+grid and every Dynamic grid must match the baseline exactly, including
+bar positions and tempo metadata.
+
+The temporary CPU probes use [madmom models](https://github.com/CPJKU/madmom_models)
+from the Department of Computational Perception, Johannes Kepler University
+Linz, and the Austrian Research Institute for Artificial Intelligence
+(OFAI), under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+The [model data and filter banks](https://github.com/fantuz/rekordbox-beatgrid-reconstruction/tree/6d179fcfdd0f3fd9fe04f78cca8f2c28102d5bdb/models)
+are used only by this noncommercial comparison. The artifact contains
+measurements and hashes. It excludes recordings, weights and binaries.

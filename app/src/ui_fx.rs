@@ -11,7 +11,8 @@
 //! holding what rekordbox keeps in its FxUnitSettings file.
 
 use crate::app::*;
-use crate::audio::live_fx_controls::{Knobs, CONTROLS};
+use crate::audio::live_fx_controls::Knobs;
+use crate::fx::live::{Route, MAIL};
 use crate::fx::{self, Kind, LiveDepthLimit, UnitParams};
 use crate::theme::*;
 use crate::ui_player::{lighten, tip};
@@ -647,7 +648,7 @@ fn recover_faulted_fx(app: &mut App) {
 /// Tails are intentionally lost, but routing and controls still come from the app.
 fn reset_faulted_rack() -> bool {
     let Some(mut rack) = fx::RACK.try_lock() else { return false };
-    CONTROLS.discard();
+    MAIL.repaired(None);
     let old = rack.take();
     crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
     drop(rack);
@@ -668,7 +669,8 @@ fn rebuild_panicked_rack(app: &mut App, epoch: crate::fx_health::PanicEpoch, fre
     };
     let (recovered, discard) = crate::audio::FX_BYPASSED.publish_rebuilt(epoch, &mut published, fresh);
     if recovered {
-        CONTROLS.discard();
+        MAIL.repaired(published.as_deref());
+        app.px.fxx.mfx.invalidate_media();
         crate::fx_health::RACK_HEALTH.clear_after_rack_detached();
     }
     drop(published);
@@ -927,6 +929,7 @@ mod rack_sync_tests {
 
 /// Hand the active controller or panel settings and channel tempos to the audio thread.
 pub fn sync(app: &mut App) {
+    MAIL.collect();
     let faults = crate::fx_health::RACK_HEALTH.take_new_faults();
     if faults != 0 {
         app.px.fxx.rack_sync.applied(None);
@@ -1041,20 +1044,11 @@ pub fn sync(app: &mut App) {
     if panic_reset.is_none() && !on && !merge && !pad_active {
         let state = Some(RackUiState::Idle { performance: perf, rate, decks });
         if app.px.fxx.rack_sync.matches(state) { return; }
-        if let Some(mut g) = fx::RACK.try_lock() {
-            CONTROLS.discard();
-            app.px.fxx.limited_fx_capacity = g.as_ref().and_then(|rack| rack.capacity_reduction());
-            if let Some(r) = g.as_mut() {
-                r.enabled = false;
-                r.pad_set = [fx::PadSet::NONE; 4];
-                r.master_release = None;
-                if let Some(m) = r.merge.as_deref_mut() {
-                    m.stop(&mut app.px.fxx.mfx);
-                }
-                r.performance = perf;
-            }
-            app.px.fxx.rack_sync.applied(state);
-        }
+        if !app.prefs.fx.mfx.enabled { app.px.fxx.mfx.prepared(true); }
+        let cancel = app.px.fxx.mfx.stop(MAIL.status().and_then(|s| s.merge));
+        MAIL.idle(perf, cancel);
+        app.player.apply_offline_fx();
+        app.px.fxx.rack_sync.applied(state);
         return;
     }
     // Tempo per channel: each deck's own, and the master deck's for the master. Beat FX
@@ -1073,7 +1067,7 @@ pub fn sync(app: &mut App) {
     quantize[fx::MASTER] = quantize[m];
     bpm[fx::SAMPLER] = app.prefs.sampler.bpm.clamp(40.0, 499.0);
     if merge {
-        // (Read before the rack is locked: MERGE FX restarts its repeat grid on a playing deck.)
+        // MERGE FX restarts its repeat grid on a playing deck.
         for n in 0..app.deck_count().min(4) {
             app.px.fxx.mfx.playing[n as usize] = app.with_deck(n, |a| a.player.state.lock().playing);
         }
@@ -1113,47 +1107,35 @@ pub fn sync(app: &mut App) {
     };
     if app.px.fxx.rack_sync.matches(state) { return; }
     if let Some(knobs) = app.px.fxx.rack_sync.controls_only(state) {
-        CONTROLS.publish(knobs);
+        MAIL.knobs(knobs);
+        app.player.apply_offline_fx();
         app.px.fxx.rack_sync.applied(state);
         return;
     }
     app.px.fxx.rack_sync.applied(None);
-    let mut samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
-    let stop = {
-        let mut rack = fx::lock_prepared_at(&fx::RACK, settings, pad_wanted, pad_sets, prepare_master_release, merge, app.player.device_rate);
-        CONTROLS.discard();
-        app.px.fxx.limited_fx_capacity = rack.capacity_reduction();
-        rack.performance = perf;
-        rack.enabled = on;
-        rack.tempo_follows = true;
-        rack.master_cfx_set = master_cfx;
-        rack.sampler_cfx_set = sampler_cfx;
-        for (unit, params) in rack.units.iter_mut().zip(settings) {
-            unit.params = params;
-        }
-        rack.master_release = release;
-        rack.master_bpm = master_bpm;
-        for d in 0..4 {
-            rack.pad_bpm[d] = bpm[d];
-            rack.pad_quantize[d] = quantize[d];
-        }
-        rack.pad_set = pad_sets;
-        let stop = if merge || rack.merge.is_some() {
-            crate::mfx::sync(app, &mut rack, &bpm, &mut samples)
-        } else {
-            Vec::new()
-        };
-        // Keep preparing a missing engine after an allocation failure. A disabled
-        // MERGE engine can remain allocated after sync has stopped it.
-        if state.is_some() && app.px.fxx.limited_fx_capacity.is_none()
-            && (!prepare_master_release || rack.master_release_prepared())
-            && (!app.prefs.fx.mfx.enabled || rack.merge.is_none())
-            && rack.beat_fx_prepared(&settings)
-        {
-            app.px.fxx.rack_sync.applied(state);
-        }
-        stop
+    let samples = if merge { crate::mfx::prepare_samples(app) } else { Default::default() };
+    let last = MAIL.status().and_then(|s| s.merge);
+    let (commands, stop) = if merge {
+        let (cmd, stop) = crate::mfx::commands(app, last, &bpm);
+        (Some(cmd), stop)
+    } else {
+        if !app.prefs.fx.mfx.enabled { app.px.fxx.mfx.prepared(true); }
+        app.px.fxx.mfx.stop(last);
+        (None, Vec::new())
     };
+    let route = Route {
+        settings, enabled: on, performance: perf, color: [master_cfx, sampler_cfx],
+        release, master_bpm, pads: pad_sets, pad_bpm,
+        pad_quantize: std::array::from_fn(|i| quantize[i]),
+        merge: commands, cancel: app.px.fxx.mfx.units.map(|u| u.cancel),
+    };
+    let prepared = MAIL.submit(route, pad_wanted, prepare_master_release, rate, samples);
+    app.player.apply_offline_fx();
+    app.px.fxx.limited_fx_capacity = prepared.reduced;
+    if merge { app.px.fxx.mfx.prepared(prepared.merge); }
+    if prepared.complete && prepared.reduced.is_none() && !app.px.fxx.mfx.is_unavailable() {
+        app.px.fxx.rack_sync.applied(state);
+    }
     // MERGE FX has dropped: "Stop playing the operating deck after MERGE FX finishes".
     for d in stop {
         if (d as u8) < app.deck_count() {
@@ -1901,6 +1883,7 @@ pub fn prefs_effect_page(app: &mut App, ui: &mut Ui) {
                     app.px.fxx.panic_reset = Some(epoch);
                     app.ctx.request_repaint();
                 } else if reset_faulted_rack() {
+                    app.px.fxx.mfx.invalidate_media();
                     app.px.fxx.limited_fx_capacity = None;
                     app.toast("FX rack reset. Any interrupted FX tails were cleared.");
                 } else {
@@ -2098,17 +2081,17 @@ pub fn selftest_call(app: &mut App, name: &str, f: u32, raw: &mut egui::RawInput
 pub fn selftest_state(app: &App) -> String {
     let d = &app.px.fxx.pad.decks[0];
     let m = &app.px.fxx.mfx.units[0];
-    let audio = match fx::RACK.lock().as_ref() {
+    let audio = match MAIL.status() {
         Some(r) => {
-            let s = r.pad_set[0];
+            let s = r.pad;
             format!(
                 "pad unit made {} beat {:?} colour {:?} release {:?} | merge {} | rack in use {}",
-                r.has_pad(0),
+                r.has_pad,
                 s.beat.map(|b| (fx::name(b.kind), b.value, (b.level * 100.0).round())),
                 s.color,
                 s.release,
-                r.merge.as_ref().map(|e| format!("{:?} knob {:.2} drops {}", e.phase(0), e.cmd[0].knob, e.dropped[0])).unwrap_or("not made".into()),
-                r.active()
+                r.merge.as_ref().map(|e| format!("{:?} knob {:.2} drops {}", e.phase[0], e.knob, e.dropped[0])).unwrap_or("not made".into()),
+                r.active
             )
         }
         None => "no rack".into(),

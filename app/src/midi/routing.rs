@@ -121,6 +121,7 @@ pub(super) fn momentary(act: Act) -> bool {
             | Act::Flx(flx_controls::Action::ScratchPad(_))
             | Act::HotCue(_)
             | Act::BeatJumpPad(_)
+            | Act::BeatJumpFixed(_)
             | Act::Keyboard(keyboard::Action::Pad(_))
             | Act::Search(_)
             | Act::PitchBend(_)
@@ -200,7 +201,8 @@ impl Routing {
     // which last engaged them. Forward each port's own edges to those handlers.
     fn independent(tag: u32) -> bool {
         registry().get(tag).is_some_and(|f| matches!(f.act,
-            Act::JogTouch | Act::BeatJumpPad(_) | Act::Rx3(rx3_controls::Action::Release(..) | rx3_controls::Action::FxTarget(_))))
+            Act::JogTouch | Act::BeatJumpPad(_) | Act::BeatJumpFixed(_)
+            | Act::Rx3(rx3_controls::Action::Release(..) | rx3_controls::Action::FxTarget(_))))
     }
 
     // Multiple controllers may hold the same function. Only the last release stops

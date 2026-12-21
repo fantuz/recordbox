@@ -311,6 +311,44 @@ fn cue_xml_never_exports_an_unreadable_key_as_unset() -> Result<()> {
 }
 
 #[test]
+fn cue_xml_rechecks_competing_entries_with_unknown_deletion_flags() -> Result<()> {
+    let fx = Fixture::new(true, true, true)?;
+    let f = &fx.f;
+    fx.edit_cues(|cues, _| retime(cues, 1, 5.0))?;
+    let (plan, _) = fx.cue_row()?;
+    let review = || cue_xml::review(&f.local, &f.source, plan.clone());
+    let path = f.local.with_file_name("competing.xml");
+    native(&fx.master)?.execute_batch(
+        "ALTER TABLE djmdContent ADD COLUMN OrgFolderPath TEXT;
+         INSERT INTO djmdContent(ID,FolderPath,OrgFolderPath,ServiceID,rb_local_deleted)
+            SELECT '30','/contents_42/a.wav',FolderPath,2,1 FROM djmdContent WHERE ID='10';
+         INSERT INTO djmdContent(ID,FolderPath,rb_local_deleted) VALUES ('31','/unrelated.wav',NULL);",
+    )?;
+    for column in ["OrgFolderPath", "FolderPath"] {
+        if column == "FolderPath" {
+            native(&fx.master)?.execute_batch(
+                "UPDATE djmdContent SET FolderPath=OrgFolderPath,OrgFolderPath=NULL WHERE ID='30';"
+            )?;
+        }
+        for flag in ["NULL", "2", "'unknown'"] {
+            let approved = review()?;
+            assert_eq!(approved.output.included.len(), 1);
+            native(&fx.master)?.execute(
+                &format!("UPDATE djmdContent SET rb_local_deleted={flag} WHERE ID='30'"),
+                [],
+            )?;
+            let output = review()?.output;
+            assert!(output.included.is_empty());
+            assert!(output.skipped[0].contains("ID 30 has an unknown deletion flag"));
+            assert!(cue_xml::save(&f.local, &f.source, approved, &path).is_err());
+            assert!(!path.exists());
+            native(&fx.master)?.execute("UPDATE djmdContent SET rb_local_deleted=1 WHERE ID='30'", [])?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn cue_xml_names_the_oldest_cloud_or_local_match_and_never_exports_twins() -> Result<()> {
     let fx = Fixture::new(true, true, true)?;
     fx.edit_cues(|cues, _| retime(cues, 1, 5.0))?;

@@ -128,9 +128,35 @@ Fill in what the template leaves empty and delete the takes you did not record:
 }
 ```
 
-Recordbox takes add `"parity": "off"` or `"on"`. Takes are paired across applications by
-effect and LEVEL, so give each effect and LEVEL once per manifest (put switch takes and ramps
-in a manifest of their own).
+Recordbox effect takes add `"parity": "off"` or `"on"`. Pair takes by effect,
+LEVEL and switching mode (steady, manual or ramp). Each combination must be
+unique per parity setting. Use separate sessions for different knob settings.
+
+### Check ECHO and REVERB after OFF (#156)
+
+Add `--off` to both template commands for a five-take session per application.
+Keep the dry, steady and manual recordings together. Enter the real candidate
+version, device, driver, route and recorder. For each manual take record the
+observed switch time in `off_ms`, relative to the aligned track start. Use a
+timestamped control event or synchronized recording. Leave it blank if unknown.
+Do not substitute the target time. Keep the WAV files and manifests local.
+
+```bash
+python packaging/fx_ab_rekordbox.py compare ab/rekordbox-48k-256/manifest.json ab/recordbox-48k-256/manifest.json --require-off --markdown off.md --json off.json
+```
+
+This checks rekordbox 7.3.0 against Recordbox with parity off at LEVEL 50%.
+It requires matching settings, an OFF within 50 ms of the noise ending at
+40 s, a clean marker and end clock, and unclipped takes. The table reports
+the left channel minus aligned dry. It requires a residual of at least
+−60 dBFS before OFF and on the continuous control in the early window.
+The early and late windows start 10 and 300 ms after the later of OFF and
+the end of the noise, ending at 300 and 1200 ms. Inspect the continuous
+tail and switching transients alongside these levels. A low residual can
+also mean a quiet or delayed return. Check the original takes before
+deciding whether to change the default. A successful run establishes
+that measurements were available. It cannot authenticate a control event
+or demonstrate audible parity by itself.
 
 ## 5. Analyse and compare
 

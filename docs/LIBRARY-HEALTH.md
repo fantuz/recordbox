@@ -21,7 +21,9 @@ Recordbox can check an AlphaTheta rekordbox desktop library without changing it.
 | Encryption | The SQLCipher settings the copy was decrypted with: page size 4096, `PBKDF2_HMAC_SHA512`, 256,000 iterations, `HMAC_SHA512`, the SQLCipher 4 settings rekordbox 6 and 7 use. These are the connection's settings; a file written with other settings would not open at all, so the panel does not compare them. A plain SQLite file is reported as unencrypted. |
 | Planner statistics | Present or absent, the statistics tables, how many indexes `sqlite_stat1` describes, the flag indexes and how many of them the statistics describe, and how many of the five indexes that the helper's `targeted` profile covers have a row. |
 
-A **flag index** has at most 20 distinct values in its leading column, on a table of 100 rows or more. Recordbox counts the distinct values itself, as `rekordbox-db-helper status` does, so the count does not depend on statistics.
+Expand **Show index coverage** to see each named index, its table, whether it has a matching `sqlite_stat1` row and whether it is a flag index. The list and counts exclude SQLite's automatic indexes and the private `agentRegistry` table.
+
+A **flag index** has at most 20 distinct non-null values in its leading column, on a table of 100 rows or more. Recordbox counts the distinct values itself, as `rekordbox-db-helper status` does, so the count does not depend on statistics.
 
 Planner statistics are reported as a fact about the file, never as a problem, and the panel does not suggest optimizing. In a measured test, statistics for every flag index made rekordbox's Cloud Library Sync and startup slower (#197). The five `targeted` rows made rekordboxAgent read much less (#217). When a rekordbox update removes statistics that the helper applied, the targeted count drops to zero. See [Measured effect](REKORDBOX-DB-HELPER.md#measured-effect).
 
@@ -57,6 +59,8 @@ Every active collection entry gets one class.
 | **Cloud only** | A cloud entry without a local copy here. It plays from the cloud. rekordbox can analyse it only after downloading it. |
 | **rekordbox demo content** | rekordbox's own demo tracks, such as `/Contents/Loopmasters/UnknownAlbum/Demo Track 1.mp3`. They are not missing files. |
 
+When reviewing apparent duplicates, check the **Sampler** flags first. An entry sharing a recorded path with a slot or capture gets a `shared_path` warning. A cloud entry with the same filename and positive byte size gets the weaker `name_and_size` warning when there is no shared path. These warnings leave slot membership, twin identity and relocation permissions unchanged.
+
 Flags add detail to a class: **Has a cloud twin** (the local entry of a twin pair), **Path shared with another entry**, **Sampler slot** (used by a `djmdSongSampler` slot), **Sampler capture** (`FileType` 64), **Online-only placeholder**, **No recorded size to compare**, **A file with the same relative path is on this computer** (another computer's entry) and **The file found is another entry's file** (the suggested file already belongs to an entry, which may make the moved entry a duplicate).
 
 ### Cloud path forms
@@ -90,7 +94,7 @@ A file found at another place must have the recorded size when rekordbox recorde
 
 Choose classes to show (none selected shows all) and type in the filter to search IDs, titles, artists, paths, classes and flags. **Export as CSV…** and **Export as JSON…** save the entries shown.
 
-- CSV is UTF-8 with a byte-order mark and CRLF line ends (RFC 4180). Columns: `ID`, `Class`, `Title`, `Artist`, `Path`, `Original path`, `Found at`, `Found file's entry`, `Cloud form`, `Twin entry`, `Shared path`, `Sampler slot`, `Sampler capture`, `Online-only`, `Recorded size`, `Device`, `Database`, `Root`, `Multiple matching paths`. The last column corresponds to the `ambiguous` flag on JSON rows.
+- CSV is UTF-8 with a byte-order mark and CRLF line ends (RFC 4180). Columns: `ID`, `Class`, `Title`, `Artist`, `Path`, `Original path`, `Found at`, `Found file's entry`, `Cloud form`, `Twin entry`, `Shared path`, `Sampler slot`, `Sampler capture`, `Online-only`, `Recorded size`, `Device`, `Database`, `Root`, `Multiple matching paths`, `Sampler match`. The last two columns correspond to `ambiguous` and `sampler_match` on JSON rows.
 - JSON (`"report": "Recordbox location audit"`, `"schema": 1`) holds the counts of the whole audit, the twin statistics, the shared-path count, the unresolved locations, `entries` (how many rows the file holds) and the rows. Class names are `present`, `relocatable`, `missing`, `other_computer`, `unverified`, `cloud_twin`, `cloud_local_copy`, `cloud_only` and `bundled`; cloud forms are `uploaded`, `provider_relative` and `service`.
 
 A report is written by a worker to a temporary file beside the chosen name and renamed when complete. Recordbox refuses a location inside the library folder or its analysis folder, and a name ending in `.db`, `-wal`, `-shm` or `-journal`. An existing file is judged by its resolved path as well, so a link or a Windows short name such as `MASTER~1.DB-` cannot reach a database file or the library folders. Reports hold your library's titles and paths. Keep them private.

@@ -1,6 +1,8 @@
 //! Audio decoding (symphonia) and the preview player (cpal).
 
 pub(crate) mod aiff;
+mod control_lock;
+pub(crate) use control_lock::lock_for_control;
 #[cfg(any(windows, test))]
 pub(crate) mod exclusive;
 mod flac_tail;
@@ -965,7 +967,7 @@ pub struct FeedbackCell {
     audio: std::sync::atomic::AtomicUsize,
     seconds: AtomicU64,
     level: std::sync::atomic::AtomicU32,
-    flags: std::sync::atomic::AtomicU8,
+    flags: std::sync::atomic::AtomicU16,
     at_us: AtomicU64,
 }
 
@@ -980,21 +982,31 @@ pub struct FeedbackSample {
     pub slipping: bool,
     pub original_tempo: bool,
     pub reverse: bool,
+    pub slip_enabled: bool,
+    pub searching: i32,
+    pub stem_on: [bool; 4],
+    /// An RX3 pad may need the precise loop boundaries or physical owner.
+    pub pad_detail: bool,
 }
 
 impl FeedbackCell {
-    const PLAYING: u8 = 1;
-    const LOOPING: u8 = 2;
-    const SLIPPING: u8 = 4;
-    const ORIGINAL_TEMPO: u8 = 8;
-    const REVERSE: u8 = 16;
+    const PLAYING: u16 = 1;
+    const LOOPING: u16 = 2;
+    const SLIPPING: u16 = 4;
+    const ORIGINAL_TEMPO: u16 = 8;
+    const REVERSE: u16 = 16;
+    const SLIP_ENABLED: u16 = 32;
+    const SEARCH_BACK: u16 = 64;
+    const SEARCH_FORWARD: u16 = 128;
+    const FIRST_STEM: u16 = 256;
+    const PAD_DETAIL: u16 = 4096;
 
     #[allow(clippy::declare_interior_mutable_const)]
     const EMPTY: Self = Self {
         audio: std::sync::atomic::AtomicUsize::new(0),
         seconds: AtomicU64::new(0),
         level: std::sync::atomic::AtomicU32::new(0),
-        flags: std::sync::atomic::AtomicU8::new(0),
+        flags: std::sync::atomic::AtomicU16::new(0),
         at_us: AtomicU64::new(0),
     };
 
@@ -1007,6 +1019,14 @@ impl FeedbackCell {
             (s.slip && s.slip_pos.is_some(), Self::SLIPPING),
             ((s.tempo - 1.0).abs() < 1e-9, Self::ORIGINAL_TEMPO),
             (s.dk.reverse, Self::REVERSE),
+            (s.slip, Self::SLIP_ENABLED),
+            (s.search < 0.0, Self::SEARCH_BACK),
+            (s.search > 0.0, Self::SEARCH_FORWARD),
+            (s.stem_on[0], Self::FIRST_STEM),
+            (s.stem_on[1], Self::FIRST_STEM << 1),
+            (s.stem_on[2], Self::FIRST_STEM << 2),
+            (s.stem_on[3], Self::FIRST_STEM << 3),
+            (s.dk.arm_loop.is_some() || s.held_slip_loop.is_some(), Self::PAD_DETAIL),
         ].into_iter().fold(0, |bits, (on, bit)| if on { bits | bit } else { bits });
         self.at_us.store(0, Relaxed);
         // A reader that saw the previous stamp must not see these fields before the 0.
@@ -1036,6 +1056,10 @@ impl FeedbackCell {
             slipping: flags & Self::SLIPPING != 0,
             original_tempo: flags & Self::ORIGINAL_TEMPO != 0,
             reverse: flags & Self::REVERSE != 0,
+            slip_enabled: flags & Self::SLIP_ENABLED != 0,
+            searching: i32::from(flags & Self::SEARCH_FORWARD != 0) - i32::from(flags & Self::SEARCH_BACK != 0),
+            stem_on: std::array::from_fn(|i| flags & (Self::FIRST_STEM << i) != 0),
+            pad_detail: flags & (Self::LOOPING | Self::PAD_DETAIL) != 0,
         };
         fence(Acquire);
         (self.at_us.load(Relaxed) == before).then_some(sample)
@@ -1395,6 +1419,18 @@ fn parked_output_queues_a_nonblocking_route_reopen() {
 }
 
 impl Player {
+    /// A headless/offline player has no stream to consume UI publications.
+    /// A lost or temporarily parked live device still owns its rack.
+    pub(crate) fn apply_offline_fx(&self) {
+        if self.output_enabled { return; }
+        let mut rack = crate::fx::RACK.lock();
+        crate::fx::live::MAIL.receive(&mut rack);
+        if let Some(r) = rack.as_deref_mut() {
+            if r.tempo_follows { live_fx_controls::CONTROLS.apply(r); }
+            crate::fx::live::MAIL.report(r);
+        }
+    }
+
     #[allow(dead_code)]
     pub fn new() -> Player {
         Self::with_device(None, true)
@@ -3447,8 +3483,12 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     // With Beat FX in use each deck is rendered on its own, sent through the FX units
     // assigned to it (after its faders, as in rekordbox), then mixed; the master's effects
     // take the mix. Otherwise the decks go straight into the output.
-    // (Waited for like the decks' state: the interface holds it only to copy the settings.)
+    // Only explicit fault repair can take the running rack from this stream.
+    // A busy UI mailbox delays edits, never a render of the last wet state.
     let mut rack = lock_for_audio(&crate::fx::RACK, &RACK_LOCK_TIMEOUTS, &mut wait);
+    if let Some(live) = rack.as_deref_mut() {
+        crate::fx::live::MAIL.receive(live);
+    }
     if let Some(r) = rack.as_deref_mut().and_then(|r| r.as_deref_mut()) {
         if r.tempo_follows {
             live_fx_controls::CONTROLS.apply(r);
@@ -3578,6 +3618,9 @@ fn render_cue_period(states: &[Arc<Mutex<PlayState>>], out: &mut [f32], cue: &mu
     let master_fx_faults = if let Some(rack) = active_rack {
         rack.process_guarded(crate::fx::MASTER, out, rate)
     } else { 0 };
+    if let Some(r) = rack.as_deref().and_then(|r| r.as_deref()) {
+        crate::fx::live::MAIL.report(r);
+    }
     drop(rack);
     // The independent preview treats the main mix, before REC and master gain/limiter.
     // It never alters cue-only audio, editor audition, or any legacy FX slot.
@@ -6187,11 +6230,26 @@ mod deck_activity_tests {
         deck.peak = [0.25, 0.5];
         deck.loop_range = Some((0.0, 1.0));
         deck.dk.reverse = true;
+        deck.search = -2.0;
+        deck.slip = true;
+        deck.stem_on = [false, true, false, true];
         cell.publish(&deck, activity_clock_us());
         let sample = cell.read(recent).unwrap();
         assert_eq!(sample.audio, Arc::as_ptr(&audio) as usize);
         assert_eq!((sample.seconds, sample.level), (0.5, 0.5));
         assert!(sample.playing && sample.looping && sample.original_tempo && sample.reverse && !sample.slipping);
+        assert!(sample.slip_enabled && sample.pad_detail);
+        assert_eq!((sample.searching, sample.stem_on), (-1, deck.stem_on));
+        deck.loop_range = None;
+        deck.search = 1.0;
+        deck.stem_on = [true, false, true, false];
+        cell.publish(&deck, activity_clock_us());
+        let sample = cell.read(recent).unwrap();
+        assert!(!sample.pad_detail);
+        assert_eq!((sample.searching, sample.stem_on), (1, deck.stem_on));
+        deck.dk.arm_loop = Some((0.5, 0.75));
+        cell.publish(&deck, activity_clock_us());
+        assert!(cell.read(recent).unwrap().pad_detail);
         // A sample older than the window is not used.
         cell.publish(&deck, 1);
         std::thread::sleep(std::time::Duration::from_millis(2));

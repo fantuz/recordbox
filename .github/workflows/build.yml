@@ -191,6 +191,10 @@ jobs:
           RECORDBOX_TEST_ORACLES: ${{ github.workspace }}/fixtures/rekordcrate
         shell: bash
         run: |
+          RECORDBOX_SQL_REPORT_DIR="$GITHUB_WORKSPACE/reports/library" \
+            cargo test --manifest-path app/Cargo.toml --locked --bin recordbox \
+              rbimport::connection_bench::public::public_catalogue_reads -- --ignored --exact --test-threads=1
+          test -s reports/library/public-catalogues.json
           cargo test --manifest-path app/Cargo.toml --locked rbimport::writeback:: -- --ignored --test-threads=1
           cargo test --manifest-path app/Cargo.toml --locked --bin recordbox export::public_device_tests:: \
             -- --ignored --nocapture --test-threads=1 2>&1 | tee reports/public-device-tests.txt
@@ -460,7 +464,8 @@ jobs:
         run: |
           python packaging/native_checks.py test --nocapture \
             audio::live_fx_controls:: ui_fx::rack_sync_tests:: fx::live_route_tests:: \
-            audio::resample_tests:: analysis::rb_hp::phase::
+            fx::live:: fx::bus_recovery:: mfx::tests:: \
+            audio::resample_tests:: analysis::rb_hp::phase:: fx_rev::tests::
           python packaging/native_checks.py test --ignored --exact --nocapture audio::resample_tests::keylock_alignment_timing
       - name: Measure encrypted reads on disposable libraries
         if: runner.os == 'Linux' || runner.os == 'Windows'
@@ -469,6 +474,14 @@ jobs:
           RECORDBOX_SQL_REPORT_DIR: ${{ github.workspace }}/reports/sql-connection
           PROBE: ${{ runner.os == 'Windows' && 'windows_overlap_readers' || 'encrypted_size_matrix' }}
         run: python packaging/native_checks.py test --ignored --exact --nocapture "rbimport::connection_bench::$PROBE"
+      - name: Check interruption, import fidelity and planner work on the second library
+        shell: bash
+        env:
+          RECORDBOX_SQL_REPORT_DIR: ${{ github.workspace }}/reports/sql-connection
+        run: |
+          python packaging/native_checks.py test --exact --nocapture db::schema_tests::cached_bulk_edits_reuse_the_same_programs_and_match_an_uncached_library
+          python packaging/native_checks.py test rbimport::connection_bench::trials::
+          python packaging/native_checks.py test --ignored --exact --nocapture rbimport::connection_bench::cross_platform_snapshot_trials
       - name: Preserve encrypted read measurements
         if: always() && hashFiles('reports/sql-connection/*.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -506,7 +519,7 @@ jobs:
           export::pdb::tests:: export::anlz::tests:: export::usb_target::tests::
           phrase_rb::unit:: midi::routing::tests:: sampler_ext::tests::concurrent_captures_preserve_all_three_files
           rbimport::discovery:: rbimport::media:: rbimport::snapshot_tests:: rbimport::schema_tests:: rbimport::merge::tests:: rbimport::writeback::
-          rbimport::audit:: rbimport::pqtz_tests:: app::analysis_save::tests:: delayed_usb_consumer_receives_every_analysis_result
+          rbimport::audit:: rbimport::pqtz_tests:: app::analysis_save::tests:: app::collection_import::tests:: delayed_usb_consumer_receives_every_analysis_result
           app::library_edits::tests:: app::library_frame_tests:: finished_stem_keys_wait_for_writer
           ui_sync::relocation::tests:: ui_sync::health::tests:: ui_sync::cue_guidance::tests::
           export::usb_fix_test::a1_a_row_too_big_for_a_page_is_an_error_not_a_panic
@@ -515,7 +528,7 @@ jobs:
         shell: bash
         run: >-
           python packaging/native_checks.py test
-          midi::universal_tests:: midi::browser_transport_tests:: midi::tempo_tests:: midi::ports::
+          midi::universal_tests:: midi::mixer_mirror::tests:: midi::browser_transport_tests:: midi::tempo_tests:: midi::ports::
           midi_map::tests:: midi_csv:: midi_cover::tests:: ui_midi::tests:: midi::trace::tests:: midi::diagnostics::tests:: midi::wake::tests::
           midi::setup::tests:: midi::setup_ui_tests:: midi::ddj_mixer::tests:: midi::flx_controls::tests:: midi::xdj_rr_rx2_tests:: midi::hercules::tests:: midi::controller_controls::tests:: midi::rx3_tests:: midi::opus_tests:: midi::feedback::tests:: midi::keyboard::tests::
           midi::rmx_hid:: midi::x1_usb::tests:: midi::direct_reader::tests:: midi::numark

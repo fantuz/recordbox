@@ -28,6 +28,8 @@ mod phrase_grid_tests;
 #[cfg(test)]
 mod library_write_tests;
 mod analysis_save;
+mod collection_import;
+pub use collection_import::DesktopImport;
 mod library_edits;
 #[cfg(test)]
 mod library_frame_tests;
@@ -2089,6 +2091,7 @@ pub struct App {
     pub analysis_done: usize,
     pub importing: Option<Receiver<Option<Track>>>,
     pub import_count: usize,
+    import_incomplete: bool,
     pub import_to_playlist: Option<i64>,
     pub export_job: Option<ExportJob>,
     /// What the last export did (shown in the export window until it is closed).
@@ -2308,11 +2311,6 @@ mod live_display_tests {
     }
 }
 
-pub struct DesktopImport {
-    source: String,
-    result: crossbeam_channel::Receiver<anyhow::Result<crate::rbimport::RbLibrary>>,
-}
-
 impl App {
     /// Native windows have independent pointer positions and releases. Keep the decks' drag
     /// available to the sampler in their window and the browser drag available in the library.
@@ -2452,6 +2450,7 @@ impl App {
             analysis_done: 0,
             importing: None,
             import_count: 0,
+            import_incomplete: false,
             import_to_playlist: None,
             export_job: None,
             export_report: None,
@@ -2997,6 +2996,9 @@ impl App {
 
     // ------------------------------------------------------------------ loading
     pub fn reload_all(&mut self) -> bool {
+        self.reload_with_media(None)
+    }
+    fn reload_with_media(&mut self, media: Option<&collection_import::Media>) -> bool {
         // Cleanup, track removal and backup restore can all change the trash
         // while the dialog is open. A restored library can even reuse IDs.
         self.dialogs.clear_trash_snapshot();
@@ -3009,7 +3011,7 @@ impl App {
         } else {
             HashMap::new()
         };
-        if !self.reload_tracks() {
+        if !self.reload_tracks_with_media(media) {
             return false;
         }
         self.ext.panel_cache = [None, None];
@@ -3032,6 +3034,9 @@ impl App {
         true
     }
     pub fn reload_tracks(&mut self) -> bool {
+        self.reload_tracks_with_media(None)
+    }
+    fn reload_tracks_with_media(&mut self, media: Option<&collection_import::Media>) -> bool {
         let tracks = match self.db.all_tracks() {
             Ok(tracks) => tracks,
             Err(error) => {
@@ -3046,9 +3051,11 @@ impl App {
         let mut replaced: Vec<i64> = vec![];
         let stamps = self.db.media_stamps();
         for t in self.tracks.iter_mut() {
-            let meta = std::fs::metadata(&t.path).ok()
-                .filter(|m| !crate::rbimport::discovery::cloud::is_online_only_metadata(m));
-            t.missing = meta.is_none();
+            // The worker already checked these files without a database read lock.
+            // Fall back only for a path added or changed since its scan.
+            let observed = media.and_then(|snapshot| snapshot.get(&t.path)).copied()
+                .unwrap_or_else(|| collection_import::observe(&t.path));
+            t.missing = observed.is_none();
             if queued.contains(&t.id) {
                 t.analyzed = 3;
             } else if t.analyzed == 3 {
@@ -3056,8 +3063,8 @@ impl App {
             }
             // The audio file changed since Recordbox analysed it (size or modification time differ
             // from the stamp taken then): its waveform no longer fits.
-            if let (Some(m), Some(stamp)) = (meta, stamps.get(&t.id)) {
-                if t.analyzed == 1 && !t.grid_locked && media_stamp(&m) != *stamp {
+            if let (Some(actual), Some(stamp)) = (observed, stamps.get(&t.id)) {
+                if t.analyzed == 1 && !t.grid_locked && actual != *stamp {
                     replaced.push(t.id);
                 }
             }
@@ -3223,6 +3230,7 @@ impl App {
 
     /// Save a track without recording an undo step (analysis, sync and other system updates).
     pub fn save_track_quiet(&mut self, id: i64) {
+        if self.reject_track_save_during_import(id) { return; }
         if let Some(t) = self.track(id).cloned() {
             let mut t = t;
             if t.analyzed == 3 {
@@ -3234,6 +3242,7 @@ impl App {
     }
 
     pub fn save_track(&mut self, id: i64) {
+        if self.reject_track_save_during_import(id) { return; }
         // The database still holds the previous values: keep them for Undo.
         if let Some(before) = self.db.track(id) {
             if self.track(id).map(|t| format!("{t:?}") != format!("{before:?}")).unwrap_or(false) {
@@ -3897,10 +3906,14 @@ impl App {
         }
         self.import_to_playlist = to_playlist;
         self.import_count = 0;
+        self.import_incomplete = false;
         self.importing = Some(spawn_import(paths, self.ctx.clone()));
     }
 
     pub fn poll_import(&mut self) {
+        // A file drop during a collection import can finish reading its tags,
+        // but must not race the worker's transaction or invalidate its scan.
+        if self.rb_job.is_some() { return; }
         let Some(rx) = self.importing.clone() else { return };
         let mut added = vec![];
         let mut inserted = vec![];
@@ -3908,12 +3921,27 @@ impl App {
         // Bound the UI-thread work per frame (#65); the rest waits in the channel.
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_millis(8) {
-            let Ok(m) = rx.try_recv() else { break };
+            let m = match rx.try_recv() {
+                Ok(message) => message,
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.import_incomplete = true;
+                    finished = true;
+                    break;
+                }
+            };
             match m {
                 Some(mut t) => {
-                    if let Some(id) = self.db.track_by_path(&t.path) {
-                        added.push(id);
-                        continue;
+                    match crate::db::logged(self.db.track_by_path_checked(&t.path), "check imported track") {
+                        Some(Some(id)) => {
+                            added.push(id);
+                            continue;
+                        }
+                        Some(None) => {}
+                        None => {
+                            self.import_incomplete = true;
+                            continue;
+                        }
                     }
                     // Preferences > DJ System > Others: Hot Cue Auto Load for imported tracks.
                     t.autoload_hotcue = self.prefs.hot_cue_auto_load_on_import;
@@ -3921,9 +3949,14 @@ impl App {
                         added.push(id);
                         inserted.push(id);
                         self.import_count += 1;
+                    } else {
+                        self.import_incomplete = true;
                     }
                 }
-                None => finished = true,
+                None => {
+                    finished = true;
+                    break;
+                }
             }
         }
         if !rx.is_empty() {
@@ -3942,6 +3975,8 @@ impl App {
                         *count = count.saturating_add(appended);
                         self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
                     }
+                } else {
+                    self.import_incomplete = true;
                 }
             }
             if self.prefs.auto_analysis {
@@ -3961,14 +3996,22 @@ impl App {
                         self.list_dirty |= matches!(self.view, View::Playlist(active) if active == pl);
                     }
                     // A destination removed outside this view must not leave a stale tree entry.
-                    Some(None) if self.node(pl).is_some() => self.reload_playlists(),
+                    Some(None) => {
+                        self.import_incomplete = true;
+                        if self.node(pl).is_some() { self.reload_playlists(); }
+                    }
+                    None => self.import_incomplete = true,
                     _ => {}
                 }
             }
             let n = self.import_count;
-            self.toast(format!("{n} track(s) added to the collection"));
+            if std::mem::take(&mut self.import_incomplete) {
+                self.toast_err(format!("Import incomplete. {n} track(s) added to the collection. Check the collection and destination playlist before retrying."));
+            } else {
+                self.toast(format!("{n} track(s) added to the collection"));
+            }
             if let Some(p) = self.load_after_import.take() {
-                if let Some(id) = self.db.track_by_path(&p) {
+                if let Some(Some(id)) = crate::db::logged(self.db.track_by_path_checked(&p), "load imported track") {
                     self.load_track(id);
                 }
             }
@@ -4452,130 +4495,6 @@ impl App {
     pub fn review_rekordbox_sync(&mut self) {
         if self.can_review_library_sync() && self.dialogs.library_sync_review.is_none() {
             self.dialogs.library_sync_review = Some(crate::ui_sync::Review::new(&self.db, &self.ctx));
-        }
-    }
-
-    /// Copy rekordbox's library into Recordbox's data folder and read the copy, off the UI thread.
-    /// rekordbox's own files are only read (byte copy), never opened by a database or written.
-    pub fn start_rekordbox_sync(&mut self, source: crate::rbimport::discovery::Candidate, mapping: Option<crate::rbimport::media::MediaMapping>) {
-        if crate::prefs_bridge::import_protected(self) {
-            return;
-        }
-        if !self.can_review_library_sync() || self.dialogs.library_sync_review.as_ref().is_some_and(|review| review.status().is_some()) {
-            return;
-        }
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let ctx = self.ctx.clone();
-        let dest = crate::db::data_dir().join("rekordbox-copy");
-        let local = self.db.conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
-        let label = crate::ui_sync::display_library_path(&source.dir.join("master.db"));
-        match std::thread::Builder::new().name("rb-library-sync".into()).spawn(move || {
-            let _ = tx.send(crate::rbimport::load_selected_into(&source, &dest, mapping.as_ref(), local.as_deref()));
-            ctx.request_repaint();
-        }) {
-            Ok(_) => {
-                self.rb_import_report = Some(format!("Reading {label} …"));
-                self.rb_job = Some(DesktopImport { source: label, result: rx });
-            }
-            Err(e) => {
-                let message = format!("Could not start desktop import from {label}: {e}");
-                self.rb_import_report = Some(message.clone());
-                self.toast_err(message);
-            }
-        }
-    }
-
-    pub fn poll_rekordbox_sync(&mut self) {
-        let Some(job) = &self.rb_job else { return };
-        let result = match job.result.try_recv() {
-            Ok(result) => result,
-            Err(crossbeam_channel::TryRecvError::Empty) => return,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => Err(anyhow::anyhow!("The source snapshot worker stopped before returning a result.")),
-        };
-        let source = job.source.clone();
-        self.rb_job = None;
-        let locations = result.as_ref().ok().filter(|lib| !lib.missing_examples.is_empty())
-            .map(|lib| format!("\nUnavailable recorded locations\n{}", lib.missing_examples.join("\n")))
-            .unwrap_or_default();
-        match result.and_then(|lib| self.apply_rekordbox(lib)) {
-            Ok(summary) => {
-                self.rb_import_report = Some(format!("{source}\n{summary}{locations}"));
-                self.toast(summary);
-            }
-            Err(e) => {
-                self.rb_import_report = Some(format!("{source}\n{e:#}{locations}"));
-                self.toast_err(format!("Desktop import: {e:#}"));
-            }
-        }
-    }
-
-    /// Commit a reviewed snapshot, then refresh the collection and any loaded cues.
-    fn apply_rekordbox(&mut self, lib: crate::rbimport::RbLibrary) -> anyhow::Result<String> {
-        use anyhow::Context as _;
-        let result = crate::rbimport::merge::apply(&self.db, &lib).context("Import into the recordbox collection")?;
-        let (added, updated, first) = (result.added, result.updated, result.first);
-        anyhow::ensure!(self.reload_all(), "The import was saved to recordbox, but the collection view could not be refreshed. Reopen the library to see the saved changes.");
-        // The loaded track may have new cues or a new grid now.
-        if let Some(t) = self.deck.track {
-            self.deck.cues = self.db.cues(t).unwrap_or_default();
-            if let Some(g) = self.db.grid(t) {
-                self.set_deck_grid(g, false);
-            }
-            self.refresh_cue_counts(t);
-        }
-        let active = lib.tracks.len() + lib.not_local;
-        let mut msg = format!(
-            "{active} active tracks in the source, {} with locally available audio. {added} added, {updated} updated in recordbox.",
-            lib.tracks.len()
-        );
-        if lib.not_local > 0 {
-            msg.push_str(&format!(" {} unavailable. Review the recorded music locations in desktop library sync.", lib.not_local));
-        }
-        if first && lib.smart_lists > 0 {
-            msg.push_str(&format!(" {} intelligent playlists use an unsupported condition and were skipped.", lib.smart_lists));
-        }
-        if lib.remapped > 0 {
-            msg.push_str(&format!(" {} matched using the selected music folder.", lib.remapped));
-        }
-        if added > 0 && self.prefs.auto_analysis {
-            // Waveforms and loudness are Recordbox's own; grids and keys from rekordbox are kept.
-            let todo: Vec<i64> = result.added_ids.into_iter()
-                .filter(|id| self.index.get(id).is_some_and(|&i| self.tracks[i].analyzed == 0 && !self.tracks[i].missing))
-                .collect();
-            self.analyze(&todo, false);
-        }
-        Ok(msg)
-    }
-
-    pub fn import_xml(&mut self, path: &std::path::Path) {
-        // Bounded size: a 100,000-track collection is a few hundred MB.
-        if std::fs::metadata(path).map(|m| m.len() > 1 << 30).unwrap_or(false) {
-            return self.toast_err("This file is larger than 1 GB, too large to be a collection file.");
-        }
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => return self.toast_err(format!("Could not read the file: {e}")),
-        };
-        let lib = match crate::importer::parse_rekordbox_xml(&text) {
-            Ok(l) => l,
-            Err(e) => return self.toast_err(format!("This is not a readable collection file: {e}")),
-        };
-        let crate::importer::XmlLibrary { tracks, playlists, warnings } = lib;
-        let saved = crate::importer::xml_collection::import(&self.db, tracks, &playlists);
-        let (added, missing_refs) = match saved {
-            Ok(saved) => saved,
-            Err(e) => return self.toast_err(format!("The collection could not be imported ({e}). Nothing was changed.")),
-        };
-        self.reload_all();
-        let mut notes = warnings;
-        if missing_refs > 0 {
-            notes.push(format!("{missing_refs} playlist entr{} referred to tracks not in the collection and were left out", if missing_refs == 1 { "y" } else { "ies" }));
-        }
-        let extra = if notes.is_empty() { String::new() } else { format!(" Note: {}.", notes.join("; ")) };
-        self.toast(format!("Imported {added} new track(s) with their cues, grids and playlists. Original files were not changed.{extra}"));
-        if self.prefs.auto_analysis {
-            let todo: Vec<i64> = self.tracks.iter().filter(|t| t.analyzed == 0 && !t.missing).map(|t| t.id).collect();
-            self.analyze(&todo, false);
         }
     }
 
@@ -5374,6 +5293,7 @@ impl App {
     }
 
     pub fn set_deck_grid(&mut self, g: BeatGrid, save: bool) {
+        if save && self.track_edit_blocked() { return; }
         let dur = if self.deck.duration > 0.0 { self.deck.duration } else { self.deck.track.and_then(|id| self.track(id)).map(|t| t.duration).unwrap_or(0.0) };
         let bpm = g.first_bpm();
         let tempo_changed = bpm != self.deck.grid.first_bpm();
@@ -6310,7 +6230,7 @@ impl App {
 
     pub fn set_tag(&mut self, ids: &[i64], tag: i64, on: bool) {
         // (Advanced > Browse > Library Protection.)
-        if crate::prefs_bridge::library_protected(self) {
+        if crate::prefs_bridge::library_protected(self) || self.track_edit_blocked() {
             return;
         }
         if let Err(error) = self.db.set_track_tag_batch(ids, tag, on) {
@@ -6334,6 +6254,7 @@ impl App {
     }
 
     pub(crate) fn apply_file_ratings(&mut self, changes: &crate::file_ratings::Validated) -> anyhow::Result<()> {
+        anyhow::ensure!(self.rb_job.is_none(), "Wait for the collection import to finish and review file ratings again.");
         let before = changes.proposals().iter().map(|p| {
             self.track(p.target.id)
                 .filter(|t| t.path == p.target.path && t.rating == p.target.before)
@@ -6352,6 +6273,7 @@ impl App {
     }
 
     pub fn reload_tags_from_files(&mut self, ids: &[i64]) {
+        if self.track_edit_blocked() { return; }
         for id in ids {
             let Some(t) = self.track(*id).cloned() else { continue };
             let mut fresh = crate::importer::read_track(std::path::Path::new(&t.path));
@@ -7139,6 +7061,49 @@ mod track_list_cache_tests {
             app.db.rename_node(node, "Closing")?;
             app.reload_playlists();
             assert_ne!(app.menu_playlists_signature, opening);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn file_import_reports_partial_playlist_failure_and_recovers_after_disconnect() -> anyhow::Result<()> {
+        isolated(concat!(module_path!(), "::file_import_reports_partial_playlist_failure_and_recovers_after_disconnect"), |dir| {
+            let mut app = App::open_library(&Default::default(), None,
+                crate::DeckOptions { disable_play: true, disable_load: true });
+            app.prefs.auto_analysis = false;
+            let playlist = app.db.create_node(0, "Set", super::NodeKind::Playlist, None)?;
+            let file = Track { path: dir.join("test.wav").to_string_lossy().into_owned(), ..Default::default() };
+            app.db.conn.execute_batch("CREATE TEMP TRIGGER reject_playlist BEFORE INSERT ON playlist_tracks
+                BEGIN SELECT RAISE(ABORT, 'playlist unavailable'); END;")?;
+            for attempt in 0..3 {
+                let (tx, rx) = crossbeam_channel::unbounded();
+                app.importing = Some(rx);
+                app.import_to_playlist = Some(playlist);
+                app.import_count = 0;
+                if attempt != 1 {
+                    tx.send(Some(file.clone()))?;
+                    tx.send(None)?;
+                }
+                drop(tx);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while app.importing.is_some() {
+                    anyhow::ensure!(std::time::Instant::now() < deadline, "stalled file import");
+                    app.poll_import();
+                }
+                let id = app.db.track_by_path_checked(&file.path)?.expect("track was saved");
+                let last = app.toasts.last().unwrap();
+                if attempt < 2 {
+                    assert!(last.error && last.text.contains("Import incomplete"));
+                    assert!(app.db.playlist_tracks(playlist)?.is_empty());
+                } else {
+                    assert!(!last.error);
+                    assert_eq!(app.db.playlist_tracks(playlist)?, [id]);
+                }
+                if attempt == 0 {
+                    assert_eq!(app.import_count, 1);
+                    app.db.conn.execute_batch("DROP TRIGGER reject_playlist;")?;
+                }
+            }
             Ok(())
         })
     }

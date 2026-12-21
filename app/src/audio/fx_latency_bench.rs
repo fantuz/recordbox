@@ -23,7 +23,7 @@ fn muted_reverse_latency_report() {
     let _fp = crate::rt_fp::DenormalsFlushed::enter();
     let mut rows = Vec::new();
     for mode in [RevMode::Echo, RevMode::Pitch] {
-        for feedback in [0.0, 0.7] {
+        for (feedback, retime) in [(0.0, false), (0.7, false), (0.0, true), (0.7, true)] {
             let mut cores = [RevFx::new(), RevFx::new()];
             for core in &mut cores { core.setup(mode, RATE as f32); }
             let mut ns = [[0.0_f64; 7]; 2];
@@ -33,7 +33,8 @@ fn muted_reverse_latency_report() {
                     let start = Instant::now();
                     for block in 0..128 {
                         if block % 13 == 0 { core.play_head_both(); }
-                        core.begin_call_mode(256, 256, [22.0, 36.0], [feedback; 2], [false; 2], 0.08, true);
+                        let times = if retime && block % 8 >= 4 { [38.0, 24.0] } else { [22.0, 36.0] };
+                        core.begin_call_mode(256, 256, times, [feedback; 2], [false; 2], 0.08, true);
                         for i in 0..256 {
                             let x = ((i + block) % 97) as f32 / 128.0 - 0.4;
                             if lane == 0 {
@@ -50,7 +51,7 @@ fn muted_reverse_latency_report() {
             for sample in &mut ns { sample.sort_by(f64::total_cmp); }
             let (full, muted) = (ns[0][3], ns[1][3]);
             rows.push(serde_json::json!({
-                "mode": format!("{mode:?}"), "feedback": feedback,
+                "mode": format!("{mode:?}"), "feedback": feedback, "retime": retime,
                 "full_ns_per_frame": full, "muted_ns_per_frame": muted,
                 "saved_percent": (1.0 - muted / full) * 100.0,
             }));

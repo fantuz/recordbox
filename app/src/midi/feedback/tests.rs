@@ -127,6 +127,38 @@ fn audio() -> Arc<Decoded> {
 }
 
 #[test]
+fn visible_feedback_reuses_only_the_last_confirmed_audio() {
+    let (hub, _) = Hub::new(std::array::from_fn(|_| Arc::default()), Default::default(), false);
+    let track = audio();
+    let snap = *hub.snap.lock();
+    let sample = crate::audio::FeedbackSample {
+        audio: Arc::as_ptr(&track) as usize,
+        seconds: 1.25,
+        level: 0.375,
+        playing: true,
+        looping: false,
+        slipping: false,
+        original_tempo: true,
+        reverse: true,
+        slip_enabled: true,
+        searching: -1,
+        stem_on: [true, false, true, false],
+        pad_detail: false,
+    };
+    let mut held = hub.decks[0].lock();
+    held.audio = Some(track);
+    assert!(hub.feedback_from_sample(0, &snap, &sample).is_none());
+    hub.locked_feedback(&held, &snap, 0);
+    // The callback sample can serve the UI even while the deck is busy.
+    let (deck, transport) = hub.feedback_from_sample(0, &snap, &sample).unwrap();
+    assert!(deck.playing && deck.reverse);
+    assert_eq!((deck.level, transport.seconds), (0.375, 1.25));
+    held.audio = Some(audio());
+    hub.locked_feedback(&held, &snap, 0);
+    assert!(hub.feedback_from_sample(0, &snap, &sample).is_none());
+}
+
+#[test]
 fn native_jog_addresses_wrap_and_load_triggers_follow_replacements() {
     let rx = Codec::for_port("XDJ-RX3");
     let op = Codec::for_port("OPUS-QUAD");
