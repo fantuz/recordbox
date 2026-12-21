@@ -5647,9 +5647,13 @@ impl App {
         if cue.kind == CueKind::Hot {
             return self.clear_hot_cue(cue.slot);
         }
+        let Some(track) = self.track(cue.track_id).filter(|t| self.deck.track == Some(t.id)) else {
+            return self.toast_err("Could not remove cue: track changed. Reload the track.");
+        };
+        let path = track.path.clone();
         let previous = cue.clone();
-        match self.edit_or_defer(previous.track_id, |db| db.delete_cue(cue_id),
-            |_| library_edits::Action::Change { previous, replacement: None }) {
+        match self.edit_or_defer(previous.track_id, |db| db.delete_cue_if_unchanged(&previous, &path),
+            |_| library_edits::Action::Change { previous: previous.clone(), replacement: None }) {
             Ok(Some(())) => {}
             Ok(None) => return,
             Err(error) => return self.toast_err(format!("Could not remove cue: {error}")),

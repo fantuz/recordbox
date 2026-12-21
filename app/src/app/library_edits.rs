@@ -377,6 +377,70 @@ mod tests {
     }
 
     #[test]
+    fn immediate_memory_delete_rechecks_the_track_and_the_entire_cue() -> Result<()> {
+        isolated(
+            concat!(
+                module_path!(),
+                "::immediate_memory_delete_rechecks_the_track_and_the_entire_cue"
+            ),
+            |dir| {
+                let (mut app, id, peer) = setup(dir)?;
+                let other = app.db.insert_track(&Track {
+                    path: dir.join("other.wav").to_string_lossy().into_owned(),
+                    ..Default::default()
+                })?;
+                assert!(app.add_memory_cue(Cue {
+                    kind: CueKind::Memory,
+                    ..hot(id, -1, 1.5)
+                }));
+                let cue = app.deck.cues[0].clone();
+                let undo = app.undo_len();
+                let refused = |app: &mut App, owner| -> Result<()> {
+                    let saved = app.db.cues(owner)?;
+                    assert_eq!(saved.len(), 1);
+                    app.toasts.clear();
+                    app.delete_cue(cue.id);
+                    assert!(app.toasts.last().is_some_and(|t| t.error && t.text.starts_with("Could not remove cue")));
+                    assert_eq!(app.db.cues(owner)?, saved);
+                    assert_eq!(app.deck.cues.as_slice(), std::slice::from_ref(&cue));
+                    assert_eq!(app.undo_len(), undo);
+                    assert!(!app.has_pending_library_edits());
+                    Ok(())
+                };
+
+                // A completed import can reuse the ID on another track, or
+                // replace a cue at the same position on the original track.
+                peer.execute(
+                    "INSERT OR REPLACE INTO cues(id,track_id,kind,slot,start,color)
+                     VALUES(?1,?2,0,-1,1.5,1)",
+                    rusqlite::params![cue.id, other],
+                )?;
+                refused(&mut app, other)?;
+                peer.execute(
+                    "UPDATE cues SET track_id=?2, comment='imported' WHERE id=?1",
+                    rusqlite::params![cue.id, id],
+                )?;
+                refused(&mut app, id)?;
+                peer.execute("UPDATE cues SET comment='', end_=2.5 WHERE id=?1", [cue.id])?;
+                refused(&mut app, id)?;
+
+                peer.execute("UPDATE cues SET end_=NULL WHERE id=?1", [cue.id])?;
+                peer.execute("UPDATE tracks SET path='relinked.wav' WHERE id=?1", [id])?;
+                refused(&mut app, id)?;
+                peer.execute(
+                    "UPDATE tracks SET path=?2 WHERE id=?1",
+                    rusqlite::params![id, app.track(id).unwrap().path],
+                )?;
+                app.delete_cue(cue.id);
+                assert!(app.db.cues(id)?.is_empty());
+                assert!(app.deck.cues.is_empty());
+                assert_eq!(app.undo_len(), undo + 1);
+                Ok(())
+            },
+        )
+    }
+
+    #[test]
     fn busy_ui_edits_preserve_undo_order_and_each_play_time() -> Result<()> {
         isolated(
             concat!(
