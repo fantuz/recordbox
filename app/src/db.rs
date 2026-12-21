@@ -1715,7 +1715,14 @@ mod schema_tests {
 
     #[test]
     fn cached_bulk_edits_reuse_the_same_programs_and_match_an_uncached_library() -> Result<()> {
-        fn run(cached: bool) -> Result<Vec<(String, Vec<u8>, Vec<u8>)>> {
+        type Wave = (String, Vec<u8>, Vec<u8>);
+        const STATEMENTS: [&str; 4] = [
+            "UPDATE tracks SET analyzed=?2 WHERE id=?1",
+            "SELECT size, mtime FROM media_stamps WHERE track_id=?1",
+            "DELETE FROM tracks WHERE id=?1",
+            "DELETE FROM trash WHERE id=?1",
+        ];
+        fn run(cached: bool, count: u8) -> Result<(Vec<Wave>, [i32; 4])> {
             let db = Db::open(Path::new(":memory:"))?;
             if !cached {
                 db.conn.set_prepared_statement_cache_capacity(0);
@@ -1723,7 +1730,7 @@ mod schema_tests {
             let playlist = db.create_node(0, "Set", NodeKind::Playlist, None)?;
             let mut ids = Vec::new();
             let started = std::time::Instant::now();
-            for i in 0..32u8 {
+            for i in 0..count {
                 let id = db.insert_track(&Track { path: format!("{i}.wav"), ..Default::default() })?;
                 db.set_analysis_status(id, 1)?;
                 db.set_media_stamp(id, (i.into(), 42))?;
@@ -1741,28 +1748,32 @@ mod schema_tests {
             for row in removed {
                 assert!(db.restore_trash(row.0)?.is_some());
             }
-            eprintln!("32-track save/remove/restore, cached={cached}: {:?}", started.elapsed());
-            // RUN counts executions of one prepared VM, independent of CI timing.
-            for sql in [
-                "UPDATE tracks SET analyzed=?2 WHERE id=?1",
-                "SELECT size, mtime FROM media_stamps WHERE track_id=?1",
-                "DELETE FROM tracks WHERE id=?1",
-                "DELETE FROM trash WHERE id=?1",
-            ] {
-                let runs = db.conn.prepare_cached(sql)?.get_status(rusqlite::StatementStatus::Run);
-                assert_eq!(runs, if cached { 32 } else { 0 }, "{sql}");
+            let elapsed = started.elapsed();
+            let mut runs = [0; 4];
+            for (out, sql) in runs.iter_mut().zip(STATEMENTS) {
+                *out = db.conn.prepare_cached(sql)?.get_status(rusqlite::StatementStatus::Run);
             }
+            eprintln!("{count}-track save/remove/restore, cached={cached}: {elapsed:?}, runs={runs:?}");
             assert_eq!(db.playlist_tracks(playlist)?, ids);
             assert!(db.trash_list()?.is_empty());
             let mut stmt = db.conn.prepare(
                 "SELECT t.path,w.data,w.preview FROM tracks t JOIN waves w ON w.track_id=t.id ORDER BY t.id"
             )?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, runs))
         }
-        let baseline = run(false)?;
+        // SQLite counts trigger subprograms in RUN, including the AFTER
+        // UPDATE trigger on tracks. Calibrate each statement on the same schema.
+        let (_, single) = run(true, 1)?;
+        let (baseline, uncached) = run(false, 32)?;
+        let (restored, cached) = run(true, 32)?;
         assert_eq!(baseline.len(), 32);
-        assert_eq!(run(true)?, baseline);
+        assert_eq!(restored, baseline);
+        assert_eq!(uncached, [0; 4]);
+        for (i, sql) in STATEMENTS.iter().enumerate() {
+            assert!(single[i] > 0, "{sql}");
+            assert_eq!(cached[i], 32 * single[i], "{sql}");
+        }
         Ok(())
     }
 

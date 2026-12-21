@@ -140,8 +140,10 @@ The private library and collection import connections cache up to 48
 prepared statements each. Run
 `db::schema_tests::cached_bulk_edits_reuse_the_same_programs_and_match_an_uncached_library`
 with `--nocapture` for a disposable 32-track save, removal and restore
-comparison. It checks SQLite execution counts on reused statements and
-verifies playlist order and waveform bytes against a cache-disabled run.
+comparison. SQLite counts trigger subprograms in each statement's execution
+counter. The test compares the batch with 32 times the count for one track
+on the same schema. It also checks playlist order and waveform bytes
+against a cache-disabled run.
 Elapsed times are diagnostic. This test leaves the v5 storage format intact.
 
 Schema v5 keeps restorable waveform bytes in `trash`. SQLite copies them
