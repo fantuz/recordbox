@@ -79,7 +79,7 @@ impl Route {
         r.pad_set = self.pads;
         if let Some(m) = r.merge.as_deref_mut() {
             if let Some(cmd) = self.merge {
-                m.cmd = cmd;
+                m.apply_commands(cmd);
             } else {
                 m.stop_audio(self.cancel);
             }

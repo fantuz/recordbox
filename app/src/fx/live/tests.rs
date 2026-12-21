@@ -111,6 +111,10 @@ fn pad_merge_and_release_edges_survive_delayed_consumption_and_cancel_cleanly() 
         .map(|pair| pair.map(|cmd| Cmd { on: false, ..cmd }));
     submit(&mail, on, 48_000);
     submit(&mail, off, 48_000);
+    // Still no callback. The UI can see stale idle feedback and select deck 3.
+    let mut switched = off;
+    switched.merge.as_mut().unwrap()[0].deck = 2;
+    submit(&mail, switched, 48_000);
     for (held, phase) in [(true, Phase::Build), (false, Phase::Release)] {
         receive(&mail, &mut live);
         let r = live.as_mut().unwrap();
@@ -130,6 +134,11 @@ fn pad_merge_and_release_edges_survive_delayed_consumption_and_cancel_cleanly() 
         assert_eq!(traffic, 0);
         assert_eq!(mail.status().unwrap().merge.unwrap().phase[0], phase);
     }
+    receive(&mail, &mut live);
+    let engine = live.as_ref().unwrap().merge.as_ref().unwrap();
+    assert_eq!(engine.phase(0), Phase::Release);
+    assert_eq!(engine.cmd[0].deck, 0);
+
     // Leaving Performance cancels even a pending press and a running drop.
     submit(&mail, on, 48_000);
     mail.idle(false, [1, 2]);
