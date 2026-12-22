@@ -7,6 +7,8 @@ use super::uba::Uba;
 
 #[path = "rb_hp_phase_hats.rs"]
 mod hats;
+#[path = "rb_hp_phase_onset.rs"]
+pub(super) mod onset;
 #[path = "rb_hp_phase_rescue.rs"]
 mod rescue;
 
