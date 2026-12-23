@@ -215,28 +215,32 @@ are outside this mode. This build still needs a physical RX3 test.
 3. After the helper reports ready, Recordbox temporarily reserves the RX3 MIDI
    output for activation. Lamp feedback on that port pauses. Check **SOURCE**
    on the RX3 for the computer, then browse, load and seek a track. A ready
-   helper only confirms that the local services started. If the RX3 is absent
-   for 45 seconds or disappears during a session, start again after reconnecting.
+   helper only confirms that the local services started. The helper waits up
+   to 45 seconds for the first RX3 announcement. After that, eight seconds
+   without another announcement ends the session. A late announcement
+   cannot revive it. Reconnect the cable if necessary and start a new share.
 4. Stop playback on the unit before **Stop Sharing**. Closing the console
    alone keeps the session running. Stopping or quitting ends MIDI activation
    and closes the helper's input pipe. Check that playback from a newly loaded
    track is no longer available and normal controller feedback returns.
 
-The separate `link-export` process uses the computer portmapper on UDP 50111,
-so the player-mode UDP 111 instructions do not apply. See the
+The separate `link-export` process uses the computer portmapper on UDP 50111.
+It serves the snapshot's catalog and listed audio to the joined RX3's IP address.
+Stopping the session or losing the peer revokes both kinds of access. A deck
+may still play buffered audio. See the
 [RX3 guide](studies/XDJ-RX3.md#audio-routing-and-display-verification)
 for the separate test of computer audio through the hardware mixer.
-
-**Linux/macOS:** select the adapter on an isolated link-local DJ Ethernet
-network. The helper uses that explicit adapter and requires UDP 111 to be
-available to the current user. The adapter list can include other link-local
-interfaces; do not choose a wireless or shared LAN interface.
 
 Native CI checks bundled executables and synthetic behavior. Compare actual
 discovery, load/seek and eject times on the same physical deck and firmware
 before claiming compatibility or performance parity.
 
 ### First run: find the decks before sharing anything
+
+Select only the wired adapter on the isolated DJ network. Other link-local
+interfaces may appear in the list. For virtual player sharing with `serve`
+on Linux or macOS, UDP 111 must be available to the current user.
+RX3 USB Link Export does not need that port.
 
 1. Plug the computer's Ethernet adapter and the CDJs into the same small
    switch, with no uplink to the home, office or venue network. Use the
@@ -292,11 +296,25 @@ tempo and beat phase. Track and master state may be unknown rather than absent.
 This is Ethernet discovery, not USB HID/MIDI detection or automatic deck assignment.
 Commands that announce or browse are not the passive scan.
 
-Without hardware, `prolink pcap <capture-file>` reads a capture offline. Release
-CI checks the packaged binary against a generated discovery keep-alive and
-separately checks that its client can browse and read an upstream synthetic
-share over loopback. Neither test validates a physical CDJ or starts a
-server on the LAN.
+Without hardware, `prolink pcap <capture-file>` reads a capture offline. To
+test a load, open a terminal in the companion directory and run
+`./prolink test-deck --demo --track 2` on Linux or macOS. In Windows
+PowerShell, run `.\prolink.exe test-deck --demo --track 2`. The separate
+`prolink-offline.exe` has no Test Deck command.
+
+Look for `"mode":"loopback"`, `"demo":true` and the track **Night Bus** in
+the JSON report. The full helper generates a short WAV in memory and reads
+4,096 bytes each from its beginning, middle and end. This uses local sockets
+without announcing a player on the LAN or opening a music library.
+
+Test Deck rejects an explicit adapter. Only the selected recording is
+available through the local file service during a load. Browsing alone
+starts no file service. Keep test exports unchanged during a test.
+
+Package CI checks those ranges, adapter refusal, a generated discovery
+keep-alive and a read-only export report. RX3 sharing refuses to start
+without an explicit adapter, including with Recordbox's supervision flag.
+These checks leave physical playback and USB MIDI activation unverified.
 
 ## What to adapt from upstream
 
