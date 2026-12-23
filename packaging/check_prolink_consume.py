@@ -1,4 +1,4 @@
-"""Check bundled prolink with synthetic captures and an empty USB export."""
+"""Check bundled prolink with synthetic data, without a deck or music library."""
 import argparse
 import json
 import re
@@ -26,6 +26,47 @@ def discovery_capture() -> bytes:
             + struct.pack("<IIII", 1, 0, len(frame), len(frame)) + frame)
 
 
+def check_test_deck(exe: Path) -> None:
+    # The full helper builds the demo in memory and uses ephemeral loopback ports.
+    report = json.loads(subprocess.check_output(
+        [exe, "test-deck", "--demo", "--track", "2"], timeout=35))
+    if (not isinstance(report, dict) or report.get("schema_version") != 1
+            or report.get("mode") != "loopback" or report.get("demo") is not True):
+        raise SystemExit("Bundled prolink did not return a v1 loopback demo report")
+    load = report.get("load")
+    # The pinned demo generates a two-second mono 16-bit WAV at 44.1 kHz.
+    size = 44 + 2 * 44_100 * 2
+    last = size - 4096
+    reads = [{"offset": offset, "bytes": 4096} for offset in (0, last // 2, last)]
+    if (not isinstance(load, dict) or load.get("title") != "Night Bus"
+            or load.get("size") != size or load.get("reads") != reads):
+        raise SystemExit("Expected demo track 2 and complete start, middle and end reads")
+
+
+def check_loopback_only(exe: Path) -> None:
+    # The original v0.8.3 silently accepted this flag. Check the actual binary
+    # because a newer revision can report the same version string.
+    invalid = subprocess.run(
+        [exe, "test-deck", "--demo", "--interface", "__unused_adapter__"],
+        capture_output=True, timeout=10)
+    if (invalid.returncode != 1 or invalid.stdout
+            or b"Omit --interface" not in invalid.stderr):
+        raise SystemExit("Expected Test Deck to refuse an explicit adapter")
+
+
+def check_link_export(exe: Path) -> None:
+    usage = subprocess.check_output([exe, "link-export", "--help"], timeout=10)
+    if any(flag not in usage for flag in (b"--usb", b"--interface", b"--stop-on-stdin-eof")):
+        raise SystemExit("Missing supervised USB Link Export support")
+    # Neither standalone nor parent-supervised sharing may guess an adapter.
+    for flags in ([], ["--stop-on-stdin-eof"]):
+        invalid = subprocess.run([exe, "link-export", "--usb", "unused", *flags],
+                                 input=b"", capture_output=True, timeout=10)
+        if (invalid.returncode != 1 or b"--interface" not in invalid.stderr
+                or b"LINK_EXPORT_READY" in invalid.stdout):
+            raise SystemExit("USB Link Export did not reject a missing adapter before startup")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("exe", type=Path)
@@ -33,15 +74,10 @@ def main() -> None:
     args = parser.parse_args()
     exe = args.exe.resolve(strict=True)
     if args.wired or exe.name != "prolink-offline.exe":
-        usage = subprocess.check_output([exe, "link-export", "--help"], timeout=10)
-        if any(flag not in usage for flag in (b"--usb", b"--interface", b"--stop-on-stdin-eof")):
-            raise SystemExit("Missing supervised USB Link Export support")
-        # Never guess a live adapter, including on macOS and Linux.
-        invalid = subprocess.run([exe, "link-export", "--usb", "unused"],
-                                 capture_output=True, timeout=10)
-        if (invalid.returncode != 1 or b"--interface" not in invalid.stderr
-                or b"LINK_EXPORT_READY" in invalid.stdout):
-            raise SystemExit("USB Link Export accepted a missing adapter")
+        check_link_export(exe)
+        check_loopback_only(exe)
+        check_test_deck(exe)
+        print("prolink loaded demo track 2 and read three audio ranges on loopback")
     if args.wired:
         help_text = subprocess.check_output([exe, "serve", "--help"], timeout=10)
         if b"--interface" not in help_text or b"--stop-file" not in help_text:
