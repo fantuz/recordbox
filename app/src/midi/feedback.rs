@@ -92,16 +92,13 @@ impl Codec {
             }
             "FX1BeatMultiplier" => self == Self::Grv6 && e.kind == Kind::Indicator && e.code == 0xb464 && e.deck == 0,
             "LoadIllumination" => self.load_trigger(e),
-            "TempoResetIndicator" if self == Self::Xz => e.kind == Kind::Indicator && fixed_deck(e, 0x9013, 0x100),
-            "TempoResetIndicator" if self == Self::Flx10 => e.kind == Kind::Indicator && fixed_deck(e, 0x9041, 0x100),
-            "TempoResetIndicator" | "ReverseIndicator" => {
-                self == Self::OpusQuad
-                    && e.kind == Kind::Indicator
-                    && match e.name.as_str() {
-                        "TempoResetIndicator" => matches!(e.code, 0x9013 | 0x9113 | 0x9213 | 0x9313),
-                        _ => matches!(e.code, 0x9021 | 0x9121 | 0x9221 | 0x9321),
-                    }
-            }
+            // The status channel identifies the physical deck for these lamps.
+            "TempoResetIndicator" => match self {
+                Self::OpusQuad | Self::Xz => fixed_deck(e, 0x9013, 0x100),
+                Self::Flx10 => fixed_deck(e, 0x9041, 0x100),
+                _ => false,
+            },
+            "ReverseIndicator" => self == Self::OpusQuad && fixed_deck(e, 0x9021, 0x100),
             _ => true,
         }
     }
