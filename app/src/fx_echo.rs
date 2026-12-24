@@ -331,6 +331,13 @@ pub struct MtCore {
     d: [[usize; 8]; 2],
 }
 
+// Every tap is shorter than the ring. At most one wrap is needed, including
+// when both sets of eight stereo taps are read during a live time change.
+#[inline]
+fn mt_index(write: usize, size: usize, delay: usize) -> usize {
+    if write >= delay { write - delay } else { size - (delay - write) }
+}
+
 impl MtCore {
     #[cfg(test)]
     pub fn new() -> Box<MtCore> { Self::try_new_at(48_000).expect("FX storage") }
@@ -451,12 +458,13 @@ impl MtCore {
         }
     }
 
+    fn delay(&self, ms: i32, j: usize) -> usize {
+        let f = (j + 1) as f32 * 0.125;
+        (((self.rate * 0.001) * (f * ms as f32).trunc()) as usize).clamp(1, self.size - 1)
+    }
+
     fn delays(&self, times: [i32; 2]) -> [[usize; 8]; 2] {
-        let k = self.rate * 0.001;
-        times.map(|ms| std::array::from_fn(|j| {
-            let f = (j + 1) as f32 * 0.125;
-            ((k * (f * ms as f32).trunc()) as usize).clamp(1, self.size - 1)
-        }))
+        times.map(|ms| std::array::from_fn(|j| self.delay(ms, j)))
     }
 
     /// One frame: the taps' sum at the output gain, and the input written.
@@ -478,8 +486,11 @@ impl MtCore {
         }
         if self.retime.is_none() {
             if let Some(times) = self.requested {
-                // A longer delay must have real history before the fade starts.
-                let needed = ((self.rate * 0.001) * times[0].max(times[1]) as f32) as usize;
+                // Wait for the last audible tap on the longer side. The 8/8
+                // tap is normally off, and waiting for it can stall TIME for
+                // a full second. Include both ends of any moving gain.
+                let last = self.taps.iter().rposition(|tap| tap.cur != 0.0 || tap.target != 0.0);
+                let needed = last.map_or(0, |j| self.delay(times[0].max(times[1]), j));
                 if self.valid >= needed {
                     let mut mix = GainSm::new(0.0);
                     mix.set(1.0, self.rate, 3.3);
@@ -495,7 +506,7 @@ impl MtCore {
             for j in 0..8 {
                 let delay = self.d[c][j];
                 if delay <= self.valid {
-                    s += self.ring[c][(self.w + self.size - delay) % self.size] * g[j];
+                    s += self.ring[c][mt_index(self.w, self.size, delay)] * g[j];
                 }
             }
             y[c] = s;
@@ -506,7 +517,12 @@ impl MtCore {
             for c in 0..2 {
                 let mut to = 0.0;
                 for j in 0..8 {
-                    to += self.ring[c][(self.w + self.size - fade.delays[c][j]) % self.size] * g[j];
+                    // A longer tap may be enabled after this fade began.
+                    // Unwritten positions can still hold a previous selection.
+                    let delay = fade.delays[c][j];
+                    if delay <= self.valid {
+                        to += self.ring[c][mt_index(self.w, self.size, delay)] * g[j];
+                    }
                 }
                 y[c] += (to - y[c]) * mix;
             }
@@ -516,10 +532,13 @@ impl MtCore {
                 self.retime = None;
             }
         }
-        self.ring[0][self.w] = l;
-        self.ring[1][self.w] = r;
+        // A bad input must not poison any of the eight later reads, even
+        // where a zero tap gain would multiply NaN by zero.
+        self.ring[0][self.w] = finite_feedback(l);
+        self.ring[1][self.w] = finite_feedback(r);
         self.valid = (self.valid + 1).min(self.size);
-        self.w = (self.w + 1) % self.size;
+        self.w += 1;
+        if self.w == self.size { self.w = 0; }
         self.piece -= 1;
         if self.piece == 0 {
             self.finished_smoothing();
@@ -1155,6 +1174,101 @@ mod tests {
         assert!((4801..12000).contains(&first), "the repeat after 100 ms: {first}");
         assert_eq!(a, b, "3.9 % plays as 3 %");
         assert!(a.iter().zip(&c).any(|(x, y)| (x - y).abs() > 1e-4), "4 % differs");
+    }
+
+    #[test]
+    fn multi_tap_contains_invalid_samples_without_losing_the_next_impulse() {
+        for rate in [48_000, 96_000] {
+            for bad_side in 0..2 {
+                let mut clean = MtCore::try_new_at(rate).unwrap();
+                let mut mixed = MtCore::try_new_at(rate).unwrap();
+                let taps = crate::fx::mt_taps(0.5, true, 0.0);
+                for m in [&mut clean, &mut mixed] {
+                    m.setup(rate as f32);
+                    m.reset(40, [0.0; 2], taps, 1.0);
+                    m.call_mode(rate / 10, 40, [0.0; 2], taps, 1.0, true);
+                }
+                let next = rate / 20;
+                let repeats = [1, 2, 3].map(|n| next + n * (rate / 100));
+                for i in 0..rate / 10 {
+                    let mut input = [0.0; 2];
+                    if i == next {
+                        input = [0.5, -0.25];
+                    } else if i < 3 {
+                        input[1 - bad_side] = 0.125;
+                    }
+                    let reference = clean.next(input[0], input[1]);
+                    if i < 3 {
+                        input[bad_side] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][i];
+                    }
+                    let actual = mixed.next(input[0], input[1]);
+                    assert_eq!(actual, reference, "{rate} Hz, side {bad_side}, frame {i}");
+                    // The active taps at 2/8, 4/8 and 6/8 all replay the clean impulse.
+                    if repeats.contains(&i) {
+                        assert_eq!(actual, (0.5, -0.25));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_tap_wrap_matches_modulo_on_both_sides_of_every_boundary() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let size = 4 * rate + 4096;
+            for delay in [1, rate / 1000, rate, 4 * rate, size - 1] {
+                for write in [0, delay - 1, delay, (delay + 1) % size, size - 1] {
+                    assert_eq!(mt_index(write, size, delay), (write + size - delay) % size);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_multi_tap_waits_for_the_longer_active_side_only() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let mut m = MtCore::try_new_at(rate).unwrap();
+            m.setup(rate as f32);
+            let taps = crate::fx::mt_taps(0.5, false, 0.0);
+            m.reset(40, [0.0; 2], taps, 1.0);
+            // Right time 160 ms, left 80 ms. The only audible tap is
+            // 6/8, so the fade must start at 120 ms, not 160 ms.
+            let ready = rate * 120 / 1000;
+            m.call_mode(ready + 1, 80, [0.0, 0.5], taps, 1.0, true);
+            for _ in 0..ready {
+                m.next(0.25, -0.25);
+            }
+            assert!(m.retime.is_none());
+            assert_eq!(m.next(0.25, -0.25), (0.25, -0.25));
+            assert!(m.retime.is_some());
+            let frames = rate / 200;
+            m.call_mode(frames, 80, [0.0, 0.5], taps, 1.0, true);
+            for _ in 0..frames {
+                assert_eq!(m.next(0.25, -0.25), (0.25, -0.25));
+            }
+            assert_eq!(m.t, [80, 160]);
+        }
+    }
+
+    #[test]
+    fn enabling_a_later_tap_mid_fade_cannot_replay_a_previous_selection() {
+        let mut m = MtCore::new();
+        for ring in &mut m.ring { ring.fill(0.75); }
+        m.setup(48_000.0);
+        let mut taps = crate::fx::mt_taps(0.5, false, 0.0);
+        m.reset(40, [0.0; 2], taps, 1.0);
+        let len = 48 * 90 + 1;
+        m.call_mode(len, 120, [0.0; 2], taps, 1.0, true);
+        for _ in 0..len {
+            assert_eq!(m.next(0.0, 0.0), (0.0, 0.0));
+        }
+        assert!(m.retime.is_some());
+        taps[6] = 1.0;
+        m.call_mode(1024, 120, [0.0; 2], taps, 1.0, true);
+        for _ in 0..1024 {
+            assert_eq!(m.next(0.0, 0.0), (0.0, 0.0));
+        }
+        assert_eq!(m.t, [120; 2]);
     }
 
     #[test]

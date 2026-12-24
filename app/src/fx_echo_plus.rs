@@ -382,6 +382,14 @@ impl Rmx4 {
     }
 
     #[inline]
+    fn live_mix(step: i32) -> f32 {
+        // The rounded scale used in parity mode gives 1.000008 at step
+        // 255. That sends a small inverted signal to the 3/4-beat lane
+        // and keeps both its delay cores awake at full MIX.
+        (step as f32 * 0.0039216).clamp(0.0, 1.0)
+    }
+
+    #[inline]
     fn weights(m: f32) -> [f32; 4] {
         let x = m * 4.0;
         if m < 0.25 {
@@ -434,7 +442,7 @@ impl Rmx4 {
             }
             // Parity applies the final step to the entire call. Live MIX
             // starts from the last sample, even across a direction change.
-            let start = steps.map_or(self.mix, |s| s.cur as f32 * 0.0039216);
+            let start = steps.map_or(self.mix, |s| Self::live_mix(s.cur));
             if steps.is_none() || self.mix_ramp.target != start {
                 self.mix_ramp.reset(start);
             }
@@ -482,7 +490,7 @@ impl Rmx4 {
             let old = s.cur;
             s.advance(1);
             if old != s.cur {
-                self.mix_ramp.set_target(s.cur as f32 * 0.0039216);
+                self.mix_ramp.set_target(Self::live_mix(s.cur));
             }
             if self.mix_ramp.on {
                 self.mix_ramp.take();
@@ -849,7 +857,7 @@ impl FxPlusEcho {
             // the range we may have to keep awake during a live sweep.
             let mut s = self.sh[1];
             s.advance(len as i32);
-            self.rmx.mix = s.cur as f32 * 0.0039216;
+            self.rmx.mix = if p.live { Rmx4::live_mix(s.cur) } else { s.cur as f32 * 0.0039216 };
         }
         let steps = (self.single && p.live).then_some(self.sh[1]);
         self.rmx.call_with_mix(len, p.live, steps);
@@ -978,6 +986,92 @@ mod tests {
     }
 
     #[test]
+    fn fx_plus_idle_lane_latency_report() {
+        let Some(dir) = std::env::var_os("RECORDBOX_FX_RENDER_REPORT_DIR") else { return };
+        use std::time::Instant;
+        let _fp = crate::rt_fp::DenormalsFlushed::enter();
+        const BLOCK: usize = 256;
+        const FRAMES: usize = BLOCK * 64;
+        // Nonmusical test data. Keep input generation and the exact sample
+        // comparison outside the measured interval.
+        let mut seed = 0xb9d3_5817_u32;
+        let input: Vec<_> = (0..FRAMES).map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let x = (seed >> 16) as f32 / 131072.0 - 0.25;
+            (x, -x * 0.75)
+        }).collect();
+        let mut rows = Vec::new();
+        for (mix, sleeping) in [(0.375, 2), (1.0, 3)] {
+            let mut p = par(0.5, mix, 0.0);
+            p.live = true;
+            p.beat_ms = 64.0;
+            let mut fx = [FxPlusEcho::new(true), FxPlusEcho::new(true)];
+            for f in &mut fx {
+                f.make_selected(&p);
+                f.turn_on();
+            }
+            // The reference advances all four forward and four reverse cores.
+            fx[0].rmx.tail = [usize::MAX; 4];
+            let mut out = [vec![[0; 2]; FRAMES], vec![[0; 2]; FRAMES]];
+            let mut times = [[0.0_f64; 7]; 2];
+            for pass in 0..8 {
+                for lane in [pass % 2, 1 - pass % 2] {
+                    let f = &mut fx[lane];
+                    let start = Instant::now();
+                    for (src, dst) in input.chunks_exact(BLOCK).zip(out[lane].chunks_exact_mut(BLOCK)) {
+                        f.call(BLOCK, &p);
+                        for (&(l, r), sample) in src.iter().zip(dst) {
+                            let (a, b) = f.next(l, r);
+                            *sample = [a.to_bits(), b.to_bits()];
+                        }
+                    }
+                    let ns = start.elapsed().as_nanos() as f64 / FRAMES as f64;
+                    if pass > 0 { times[lane][pass - 1] = ns; }
+                    assert_eq!(f.rmx.idle.iter().filter(|&&idle| idle).count(), lane * sleeping);
+                }
+                assert!(out[0] == out[1], "idle lanes changed the output at MIX {mix}, pass {pass}");
+            }
+            // One warm-up and seven alternating pairs. Only correctness is a gate.
+            for v in &mut times { v.sort_by(f64::total_cmp); }
+            rows.push(serde_json::json!({
+                "mix": mix, "sleeping_lanes": sleeping,
+                "full_ns_per_frame": times[0][3], "idle_ns_per_frame": times[1][3],
+                "saved_percent": (1.0 - times[1][3] / times[0][3]) * 100.0,
+            }));
+        }
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = serde_json::json!({
+            "rate": R, "frames_per_call": BLOCK, "frames_per_pass": FRAMES, "median_of": 7,
+            "debug_assertions": cfg!(debug_assertions), "cases": rows,
+        });
+        std::fs::write(dir.join("fx-plus-idle.json"), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn live_echo_mix_at_full_keeps_only_the_one_beat_lane_awake() {
+        for k in [PlusKind::Bpf, PlusKind::Hpf, PlusKind::Lpf, PlusKind::Crush] {
+            let mut f = FxPlusEcho::new(true);
+            f.setup(k, R);
+            let mut p = par(0.5, 1.0, 0.0);
+            p.live = true;
+            f.make_selected(&p);
+            f.turn_on();
+            f.call(512, &p);
+            assert_eq!(f.rmx.idle, [true, true, true, false], "{k:?}");
+            for _ in 0..512 {
+                f.next(0.25, -0.125);
+                assert_eq!(f.rmx.w, [0.0, 0.0, 0.0, 1.0]);
+            }
+            // Preserve the original conversion in the opt-in parity path.
+            p.live = false;
+            f.call(64, &p);
+            assert_eq!(f.rmx.w, Rmx4::weights(255.0 * 0.0039216));
+            assert!(!f.rmx.idle[2]);
+        }
+    }
+
+    #[test]
     fn live_echo_mix_sweep_tracks_samples_across_buffers_and_reversals() {
         for (kind, rate) in [(PlusKind::Bpf, 44_100), (PlusKind::Hpf, 48_000),
                              (PlusKind::Lpf, 96_000), (PlusKind::Crush, 192_000)] {
@@ -1002,6 +1096,7 @@ mod tests {
                                 f.next(0.0, 0.0);
                                 let w = f.rmx.w;
                                 for i in 0..4 {
+                                    assert!((0.0..=1.0).contains(&w[i]), "{kind:?} weight {w:?}");
                                     assert!((w[i] - prev[i]).abs() <= 0.0012, "{kind:?} step {prev:?} -> {w:?}");
                                     assert!(w[i] == 0.0 || !f.rmx.idle[i], "{kind:?} sleeping lane {i}");
                                     seen[i] |= w[i] > 0.95;
