@@ -331,6 +331,13 @@ pub struct MtCore {
     d: [[usize; 8]; 2],
 }
 
+// Every tap is shorter than the ring. At most one wrap is needed, including
+// when both sets of eight stereo taps are read during a live time change.
+#[inline]
+fn mt_index(write: usize, size: usize, delay: usize) -> usize {
+    if write >= delay { write - delay } else { size - (delay - write) }
+}
+
 impl MtCore {
     #[cfg(test)]
     pub fn new() -> Box<MtCore> { Self::try_new_at(48_000).expect("FX storage") }
@@ -495,7 +502,7 @@ impl MtCore {
             for j in 0..8 {
                 let delay = self.d[c][j];
                 if delay <= self.valid {
-                    s += self.ring[c][(self.w + self.size - delay) % self.size] * g[j];
+                    s += self.ring[c][mt_index(self.w, self.size, delay)] * g[j];
                 }
             }
             y[c] = s;
@@ -506,7 +513,7 @@ impl MtCore {
             for c in 0..2 {
                 let mut to = 0.0;
                 for j in 0..8 {
-                    to += self.ring[c][(self.w + self.size - fade.delays[c][j]) % self.size] * g[j];
+                    to += self.ring[c][mt_index(self.w, self.size, fade.delays[c][j])] * g[j];
                 }
                 y[c] += (to - y[c]) * mix;
             }
@@ -519,7 +526,8 @@ impl MtCore {
         self.ring[0][self.w] = l;
         self.ring[1][self.w] = r;
         self.valid = (self.valid + 1).min(self.size);
-        self.w = (self.w + 1) % self.size;
+        self.w += 1;
+        if self.w == self.size { self.w = 0; }
         self.piece -= 1;
         if self.piece == 0 {
             self.finished_smoothing();
@@ -1155,6 +1163,18 @@ mod tests {
         assert!((4801..12000).contains(&first), "the repeat after 100 ms: {first}");
         assert_eq!(a, b, "3.9 % plays as 3 %");
         assert!(a.iter().zip(&c).any(|(x, y)| (x - y).abs() > 1e-4), "4 % differs");
+    }
+
+    #[test]
+    fn multi_tap_wrap_matches_modulo_on_both_sides_of_every_boundary() {
+        for rate in [44_100, 48_000, 96_000, 192_000] {
+            let size = 4 * rate + 4096;
+            for delay in [1, rate / 1000, rate, 4 * rate, size - 1] {
+                for write in [0, delay - 1, delay, (delay + 1) % size, size - 1] {
+                    assert_eq!(mt_index(write, size, delay), (write + size - delay) % size);
+                }
+            }
+        }
     }
 
     #[test]
