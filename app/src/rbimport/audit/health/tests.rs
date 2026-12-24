@@ -347,6 +347,27 @@ fn statistics_are_reported_as_recorded_and_flags_are_measured() -> Result<()> {
 }
 
 #[test]
+fn targeted_coverage_requires_the_current_table_and_index() -> Result<()> {
+    let c = Connection::open_in_memory()?;
+    c.execute_batch(
+        "CREATE TABLE djmdContent (UUID, rb_local_deleted);
+         CREATE INDEX djmd_content__u_u_i_d ON djmdContent(UUID);
+         CREATE INDEX djmd_content_rb_local_deleted ON djmdContent(rb_local_deleted);
+         INSERT INTO djmdContent VALUES ('one', 0);
+         ANALYZE;
+         UPDATE sqlite_stat1 SET tbl='retired_table' WHERE idx='djmd_content__u_u_i_d';
+         INSERT INTO sqlite_stat1 (tbl, idx, stat)
+         VALUES ('missing_table', 'content_file_rb_local_deleted', '1 1');",
+    )?;
+    let report = statistics(&c)?;
+    assert_eq!((report.described, report.targeted), (1, 1));
+    assert_eq!(report.index_rows.len(), 2);
+    // The check only reads the snapshot. It must not repair the stale rows.
+    assert_eq!(page_counter(&c, "SELECT count(*) FROM sqlite_stat1")?, 3);
+    Ok(())
+}
+
+#[test]
 fn flag_threshold_ignores_nulls_and_stops_after_twenty_distinct_values() -> Result<()> {
     let c = Connection::open_in_memory()?;
     c.execute_batch(
