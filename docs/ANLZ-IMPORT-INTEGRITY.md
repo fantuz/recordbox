@@ -65,7 +65,7 @@ a playback time of 514,999 µs. The raw record still says 100 ms.
 - [Prolink's full reply test](https://github.com/fantuz/prolink/pull/51)
   checks the raw DAT records in `0x4602`, including signed edits and a cleared
   mirror. The [long-session check](https://github.com/fantuz/prolink/pull/63)
-  bounds the uptime counter separately. The [pinned companion](https://github.com/fantuz/prolink/commit/065cb5b1d474db1d592c55fba5a331eb405ffefb)
+  bounds the uptime counter separately. The [pinned companion](https://github.com/fantuz/prolink/commit/5bf59ade020f21931417005f2152b6fe65542e6e)
   keeps both checks and includes [Test Deck file isolation and RX3 session fixes](https://github.com/fantuz/prolink/pull/70)
   added after v0.8.3. [Hardware capture](https://github.com/fantuz/prolink/issues/49)
   remains a separate check.
