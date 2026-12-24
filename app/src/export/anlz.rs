@@ -156,15 +156,32 @@ fn pqtz(beats: &[Beat]) -> Vec<u8> {
     section(b"PQTZ", &h, &body)
 }
 
-/// The (beat number, tempo × 100, milliseconds) entries of a PQTZ section.
-pub fn pqtz_entries(sec: &[u8]) -> Vec<(u16, u16, u32)> {
-    if sec.len() < 24 || &sec[..4] != b"PQTZ" {
-        return vec![];
+/// Keep the stored records separate from the signed playback offset. The
+/// declared row count must describe the entire payload, including its last row.
+fn pqtz_records(sec: &[u8]) -> Option<&[u8]> {
+    let records = sec.get(24..)?;
+    let size = u32::from_be_bytes(sec[8..12].try_into().ok()?) as usize;
+    let count = u32::from_be_bytes(sec[20..24].try_into().ok()?) as usize;
+    if &sec[..4] != b"PQTZ" || sec[4..8] != 24u32.to_be_bytes()
+        || size != sec.len() || count.checked_mul(8)? != records.len()
+    {
+        return None;
     }
-    let n = u32::from_be_bytes(sec[20..24].try_into().unwrap()) as usize;
-    (0..n)
-        .filter_map(|i| sec.get(24 + 8 * i..32 + 8 * i))
-        .map(|e| (u16::from_be_bytes([e[0], e[1]]), u16::from_be_bytes([e[2], e[3]]), u32::from_be_bytes([e[4], e[5], e[6], e[7]])))
+    Some(records)
+}
+
+/// The (beat number, tempo × 100, raw milliseconds) entries of a PQTZ section.
+pub fn pqtz_entries(sec: &[u8]) -> Vec<(u16, u16, u32)> {
+    pqtz_records(sec)
+        .unwrap_or_default()
+        .chunks_exact(8)
+        .map(|e| {
+            (
+                u16::from_be_bytes([e[0], e[1]]),
+                u16::from_be_bytes([e[2], e[3]]),
+                u32::from_be_bytes([e[4], e[5], e[6], e[7]]),
+            )
+        })
         .collect()
 }
 
@@ -218,11 +235,13 @@ pub fn pqt2(entries: &[(u16, u16, u32)], fractions: &[u16]) -> Vec<u8> {
 /// Check the mirror against a validated PQTZ, before applying its signed header
 /// shift. The origin is independent of the checksum, even in an empty mirror.
 pub(crate) fn pqt2_matches(raw: &[u8], mirror: &[u8]) -> bool {
-    if raw.len() < 24 || mirror.len() < 56 || &mirror[..4] != b"PQT2" {
+    let Some(records) = pqtz_records(raw) else {
+        return false;
+    };
+    if mirror.len() < 56 || &mirror[..4] != b"PQT2" {
         return false;
     }
     let field = |at: usize| u32::from_be_bytes(mirror[at..at + 4].try_into().unwrap());
-    let records = &raw[24..];
     let count = records.len() / 8;
     if field(4) != 56 || field(8) as usize != mirror.len()
         || field(12) != 0 || !matches!(field(16), FRACTIONAL_PQT2 | DESKTOP_PQT2)
@@ -1048,6 +1067,39 @@ mod tests {
         assert_eq!(pqtz_entries(&dat), [(3, 12037, 1000), (4, 12037, 1800), (1, 12997, 2266)]);
         assert_eq!(pqt2_fractions(&ext), [501, 64, 999]);
         Ok(())
+    }
+
+    #[test]
+    fn raw_timing_requires_a_complete_dat_section_before_mirror_validation() {
+        let mut raw = pqtz(&crate::model::BeatGrid::constant(0.1, 120., 1).beats(1.2));
+        let entries = pqtz_entries(&raw);
+        assert_eq!(entries.len(), 3);
+        let fractions = pqt2(&entries, &[1, 42, 999]);
+        let mut cleared = pqt2(&[], &[]);
+        cleared[48..52].copy_from_slice(&3u32.to_be_bytes());
+        // Raw validation must not apply a shift or discard a preroll record.
+        for shift in [-166_i16, 0, 414] {
+            raw[18..20].copy_from_slice(&shift.to_be_bytes());
+            assert_eq!(pqtz_entries(&raw), entries);
+            assert!(pqt2_matches(&raw, &fractions));
+            assert!(pqt2_matches(&raw, &cleared));
+        }
+
+        let invalid = |bytes: &[u8]| {
+            assert!(pqtz_entries(bytes).is_empty());
+            assert!(!pqt2_matches(bytes, &fractions));
+            assert!(!pqt2_matches(bytes, &cleared));
+        };
+        for at in [0, 7, 11, 23] {
+            let mut wrong = raw.clone();
+            wrong[at] ^= 1;
+            invalid(&wrong);
+        }
+        invalid(&raw[..raw.len() - 1]);
+        raw.push(0);
+        let len = raw.len() as u32;
+        raw[8..12].copy_from_slice(&len.to_be_bytes());
+        invalid(&raw);
     }
 
     #[test]
