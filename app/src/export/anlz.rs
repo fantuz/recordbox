@@ -898,7 +898,12 @@ pub fn build_with(usb_path: &str, beats: &[Beat], wave: &Waveform, cues: &[Cue],
     let mut ext = vec![ppth(usb_path), or("PWV3", &|| pwv3(&frames)), pcob(true, &[]), pcob(false, &[]), pco2(true, &hot, beats), pco2(false, &mem, beats)];
     // Extended grid: rekordbox's own while its grid still applies, else derived from the beat
     // grid section this file set carries (always written for a track with beats).
-    match take_grid("PQT2").filter(|s| pqt2_matches(&dat[2], s)) {
+    let mirror = take_grid("PQT2");
+    // The mirror and native phrases share the same EXT source. If its timing
+    // disagrees with the DAT, regenerating the mirror cannot repair the phrase
+    // indices. A legacy EXT without a mirror may still supply native phrases.
+    let ext_matches = mirror.as_deref().is_none_or(|s| pqt2_matches(&dat[2], s));
+    match mirror.filter(|_| ext_matches) {
         Some(s) => ext.push(s),
         None => {
             let entries = pqtz_entries(&dat[2]);
@@ -916,7 +921,8 @@ pub fn build_with(usb_path: &str, beats: &[Beat], wave: &Waveform, cues: &[Cue],
     // Phrases: rekordbox's own when its grid still applies, else Recordbox's. Written with the
     // XOR mask rekordbox 6+ applies to exported files.
     let valid_pssi = |bytes: &Vec<u8>| crate::phrase::supported_section(bytes);
-    if let Some(mut s) = take_grid("PSSI").filter(valid_pssi).or_else(|| ov.and_then(|o| o.pssi.clone()).filter(valid_pssi)) {
+    let native_pssi = if ext_matches { take_grid("PSSI").filter(valid_pssi) } else { None };
+    if let Some(mut s) = native_pssi.or_else(|| ov.and_then(|o| o.pssi.clone()).filter(valid_pssi)) {
         if !crate::phrase::is_masked(&s) {
             crate::phrase::mask_section(&mut s);
         }
@@ -1139,6 +1145,52 @@ mod tests {
             assert_eq!(export(&cleared), cleared);
             cleared[48..52].copy_from_slice(&6u32.to_be_bytes());
             assert_eq!(export(&cleared), replacement);
+        }
+    }
+
+    #[test]
+    fn stale_or_out_of_range_mirrors_cannot_license_native_phrases() {
+        let beats = crate::model::BeatGrid::constant(0.1, 120., 1).beats(2.2);
+        let raw = pqtz(&beats);
+        let mut mirror = pqt2(&pqtz_entries(&raw), &[917; 5]);
+        mirror[48..52].copy_from_slice(&5u32.to_be_bytes());
+        let phrase = |beat| {
+            let mut bytes = crate::phrase::pssi(&crate::phrase::Structure {
+                mood: 2,
+                phrases: vec![crate::phrase::Phrase { beat, kind: 2 }],
+                end_beat: 5,
+                rb: None,
+            });
+            crate::phrase::mask_section(&mut bytes);
+            bytes
+        };
+        let native = phrase(1);
+        let local = phrase(2);
+        let mut ov = Overrides {
+            grid_same: true,
+            pssi: None,
+            sections: [("PQTZ".into(), raw), ("PSSI".into(), native.clone())].into(),
+            device: Default::default(),
+            pvdi: None,
+        };
+        let exported = |ov: &Overrides| {
+            let files = build_with("/a.wav", &beats, &Waveform::default(), &[], 0, 44100, Some(ov));
+            section_list(&files.ext)
+                .into_iter()
+                .find(|(tag, _)| tag == "PSSI")
+                .map(|(_, bytes)| bytes)
+        };
+        assert_eq!(exported(&ov).as_ref(), Some(&native), "legacy EXT");
+        ov.sections.insert("PQT2".into(), mirror.clone());
+        assert_eq!(exported(&ov).as_ref(), Some(&native), "valid explicit origin");
+        for field in [47, 51] {
+            let mut invalid = mirror.clone();
+            invalid[field] ^= 2; // stale checksum or origin beyond the five rows
+            ov.sections.insert("PQT2".into(), invalid);
+            assert!(exported(&ov).is_none());
+            ov.pssi = Some(local.clone());
+            assert_eq!(exported(&ov).as_ref(), Some(&local));
+            ov.pssi = None;
         }
     }
 
