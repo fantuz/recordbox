@@ -1544,9 +1544,13 @@ impl App {
         let mut paths = vec![];
         for i in idx {
             let Some(t) = lib.tracks.get(*i) else { continue };
-            match self.db.track_by_path(&t.path) {
-                Some(id) => have.push(id),
-                None => paths.push(PathBuf::from(&t.path)),
+            match self.db.track_by_path_checked(&t.path) {
+                Ok(Some(id)) => have.push(id),
+                Ok(None) => paths.push(PathBuf::from(&t.path)),
+                Err(error) => {
+                    self.toast_err(format!("Could not look up the selected tracks. {error}"));
+                    return vec![];
+                }
             }
         }
         if paths.is_empty() {

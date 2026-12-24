@@ -1678,9 +1678,10 @@ pub fn source_list(app: &mut App, ui: &mut Ui, kind: u8, node: &str) {
                 }
             }
             if resp.double_clicked() && !app.deck_options.disable_load {
-                match app.db.track_by_path(&t.path) {
-                    Some(id) => app.load_track(id),
-                    None => {
+                match app.db.track_by_path_checked(&t.path) {
+                    Err(error) => app.toast_err(format!("Could not look up this track. {error}")),
+                    Ok(Some(id)) => app.load_track(id),
+                    Ok(None) => {
                         let ids = app.source_import_tracks(kind, &[ti]);
                         match ids.first() {
                             Some(id) => app.load_track(*id),
