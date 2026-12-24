@@ -43,6 +43,41 @@ fn xz_tempo_reset_and_load_lamps_follow_the_selected_deck() {
 }
 
 #[test]
+fn opus_tempo_and_reverse_lamps_require_the_addressed_deck() {
+    for port in ["OPUS-QUAD", "MIDIIN (OPUS-QUAD MIDI)", "OPUS-QUAD:OPUS-QUAD MIDI 1 24:0"] {
+        let codec = Codec::for_port(port);
+        let map = MidiMap::load(port, Some(TrialProfile::OpusQuad.csv()), None).unwrap();
+        let mut misplaced = MidiMap::new(port);
+        for deck in 1..=4u8 {
+            let status = 0x90 + deck - 1;
+            for (note, name) in [(0x13, "TempoResetIndicator"), (0x21, "ReverseIndicator")] {
+                let code = u16::from_be_bytes([status, note]);
+                let mut lamp = map.outputs_at(code).pop().unwrap();
+                let mut button = map.input_at(code).unwrap().clone();
+                assert_eq!(lamp.name, name);
+                assert_eq!(lamp.deck, deck);
+                assert!(codec.supports(&lamp));
+                assert_eq!(codec.named_alias(&button), Some(name));
+                assert!(!Codec::for_port("MIDIIN2 (OPUS-QUAD)").supports(&lamp));
+                assert!(!Codec::for_port("XDJ-RX3").supports(&lamp));
+                for (on, value) in [(true, 127), (false, 0)] {
+                    assert_eq!(codec.messages(&lamp, codec.switch(&lamp, on)), Some(([status, note, value], None)));
+                }
+
+                for other in (0..=4).filter(|&d| d != deck) {
+                    lamp.deck = other;
+                    button.deck = other;
+                    assert!(!codec.supports(&lamp));
+                    assert_eq!(codec.named_alias(&button), None);
+                    misplaced.outputs.push(lamp.clone());
+                }
+            }
+        }
+        assert!(codec.reset_rows(&misplaced).is_empty(), "wrong-deck lamps must not be reset");
+    }
+}
+
+#[test]
 fn meter_calibration_and_fx_display_match_the_published_steps() {
     let mut e = row("ChannelLevel", Kind::Indicator, 0xb302);
     let rx = Codec::for_port("MIDIIN (XDJ-RX3)");

@@ -679,7 +679,7 @@
       "origin": "mixxx",
       "licence": "GPL-2.0-or-later",
       "source": "Mixxx Hercules_DJControl_Inpulse_300.midi.xml by DJ Phatso for Hercules Technical Support",
-      "tip": "Connect the Hercules DJControl Inpulse 300 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn."
+      "tip": "This map uses the original Inpulse 300 loop buttons. The MK2 can show the same port name. For that layout, select the DJControl Inpulse 300 MK2 template. Use MIDI Learn for jogs."
     },
     {
       "model": "DJControl Inpulse 500",
@@ -1369,6 +1369,17 @@
       "licence": "MIT",
       "source": "Recordbox, from Pioneer DJM-450 List of MIDI Messages v1.00",
       "tip": "USB, MIDI channel 1 and MIDI BUTTON TYPE = TRIGGER. Select a two-deck layout. Software mixer only; use a separate audio output to avoid applying both mixers’ controls."
+    },
+    {
+      "model": "DJControl Inpulse 300 MK2",
+      "labels": [],
+      "template": true,
+      "file": "mixxx/DJControl Inpulse 300 MK2.csv",
+      "origin": "mixxx",
+      "licence": "GPL-2.0-or-later",
+      "source_revision": "d7e9600d97f1e5ee61b5d5ab198662716be63564",
+      "source": "Mixxx Hercules_DJControl_Inpulse_300mk2.midi.xml by DJ Phatso for Hercules Technical Support",
+      "tip": "Select the MK2 layout for this connection. Test Auto Loop, 4-Beat Loop and Reloop/Exit on both decks. Use MIDI Learn for jogs and script-only controls."
     }
   ]
 }

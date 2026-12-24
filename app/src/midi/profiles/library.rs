@@ -15,7 +15,7 @@ pub(crate) struct LibraryProfile {
     pub(crate) tip: &'static str,
     pub(crate) source: &'static str,
     pub(crate) licence: &'static str,
-    /// A template for a general-purpose controller: applied by hand, never automatically.
+    /// A template applies to one connection only when the user selects it.
     pub(crate) template: bool,
 }
 
@@ -492,7 +492,7 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         model: "DJControl Inpulse 300",
         labels: &["DJControl Inpulse 300", "Hercules DJControl Inpulse 300"],
         data: ProfileData::External("DJControl Inpulse 300.csv"),
-        tip: "Connect the Hercules DJControl Inpulse 300 by USB. Converted from Mixxx: buttons, faders and lamps are mapped; jog wheels and controls Mixxx drives by script need MIDI Learn.",
+        tip: "This map uses the original Inpulse 300 loop buttons. The MK2 can show the same port name. For that layout, select the DJControl Inpulse 300 MK2 template. Use MIDI Learn for jogs.",
         source: "Mixxx Hercules_DJControl_Inpulse_300.midi.xml by DJ Phatso for Hercules Technical Support",
         licence: "GPL-2.0-or-later",
         template: false,
@@ -991,5 +991,14 @@ pub(crate) const LIBRARY: &[LibraryProfile] = &[
         source: "Recordbox, from Pioneer DJM-450 List of MIDI Messages v1.00",
         licence: "MIT",
         template: false,
+    },
+    LibraryProfile {
+        model: "DJControl Inpulse 300 MK2",
+        labels: &[],
+        data: ProfileData::External("DJControl Inpulse 300 MK2.csv"),
+        tip: "Select the MK2 layout for this connection. Test Auto Loop, 4-Beat Loop and Reloop/Exit on both decks. Use MIDI Learn for jogs and script-only controls.",
+        source: "Mixxx Hercules_DJControl_Inpulse_300mk2.midi.xml by DJ Phatso for Hercules Technical Support",
+        licence: "GPL-2.0-or-later",
+        template: true,
     },
 ];
