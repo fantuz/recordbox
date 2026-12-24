@@ -676,8 +676,8 @@ impl TrialProfile {
         Self::ALL.into_iter().chain((0..library::LIBRARY.len() as u16).map(Self::Library))
     }
 
-    /// Templates for general-purpose controllers. They claim no port name; the MIDI window
-    /// applies one to a connection when asked.
+    /// Select templates by hand for general-purpose controllers and models with
+    /// ambiguous port names. They apply to one connection and never claim a port.
     pub(crate) fn templates() -> impl Iterator<Item = Self> {
         Self::all().filter(|p| p.is_template() && p.has_data())
     }
@@ -1056,6 +1056,19 @@ fn numbered_primary(port: &str) -> Option<(&str, TrialProfile)> {
         .map(|profile| (label, profile))
 }
 
+// ALSA can truncate a USB endpoint at 31 bytes. Only accept truncation of the
+// appended suffix, with the entire known client label intact on port zero.
+fn truncated_alsa_primary(client: &str, endpoint: &str) -> bool {
+    const WIDTH: usize = 31;
+    const SUFFIX: &str = " MIDI 1";
+    if endpoint.len() != WIDTH || client.len() >= WIDTH || client.len() + SUFFIX.len() <= WIDTH {
+        return false;
+    }
+    endpoint.split_at_checked(client.len()).is_some_and(|(model, tail)| {
+        model.eq_ignore_ascii_case(client) && tail.eq_ignore_ascii_case(&SUFFIX[..tail.len()])
+    })
+}
+
 pub fn trial_profile(name: &str) -> Option<TrialProfile> {
     if let Some((_, profile)) = numbered_primary(name) {
         return Some(profile);
@@ -1066,8 +1079,7 @@ pub fn trial_profile(name: &str) -> Option<TrialProfile> {
             let suffix = port.len().saturating_sub(" MIDI 1".len());
             id == 0 && profile.primary_label(client)
                 && (profile.primary_label(port) || port.eq_ignore_ascii_case("MIDI 1")
-                    || matches!(profile, TrialProfile::InstinctP8 | TrialProfile::Inpulse200) && port.len() == 31
-                        && format!("{client} MIDI 1").get(..31).is_some_and(|name| port.eq_ignore_ascii_case(name))
+                    || truncated_alsa_primary(client, port)
                     || port.get(suffix..).is_some_and(|s| s.eq_ignore_ascii_case(" MIDI 1"))
                         && port.get(..suffix).is_some_and(|label| profile.primary_label(label)))
         })
@@ -1238,7 +1250,9 @@ fn primary_import(port: &str) -> Option<(&str, &'static [&'static str])> {
     if let Some((client, endpoint, _, id)) = alsa_endpoint(port) {
         let labels = import_family(client)?;
         if id != 0 { return None; }
-        if endpoint.eq_ignore_ascii_case("MIDI 1") { return Some((client, labels)); }
+        if endpoint.eq_ignore_ascii_case("MIDI 1") || truncated_alsa_primary(client, endpoint) {
+            return Some((client, labels));
+        }
         // ALSA can append a separate " MIDI 1" to the endpoint's full USB label.
         let end = endpoint.len().saturating_sub(" MIDI 1".len());
         let label = match endpoint.get(end..) {
@@ -1253,6 +1267,10 @@ fn primary_import(port: &str) -> Option<(&str, &'static [&'static str])> {
 
 pub(crate) fn imported_model(port: &str) -> Option<&'static str> {
     primary_import(port).map(|(_, labels)| labels[0])
+}
+
+fn known_primary_label(label: &str) -> bool {
+    import_family(label).is_some() || TrialProfile::all().any(|profile| profile.primary_label(label))
 }
 
 fn names_for_mapping(port: &str) -> Vec<&str> {
@@ -1271,15 +1289,22 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
     }
     // A secondary ALSA endpoint can have an exact, port-specific file. It must
     // never inherit a primary-port factory map, including for built-in families.
-    if let Some((client, _, _, _)) = alsa_endpoint(port) {
-        let known = import_family(client).is_some() || TrialProfile::all().any(|profile| profile.primary_label(client));
-        if known && trial_profile(port).is_none() { return names; }
+    let profile = trial_profile(port);
+    if let Some((client, _, _, id)) = alsa_endpoint(port) {
+        if id != 0 || (profile.is_none() && known_primary_label(client)) { return names; }
     }
-    if let Some(profile) = trial_profile(port) {
+    if let Some(profile) = profile {
         let advertised = win_primary_label(port).or_else(|| alsa_endpoint(port).map(|(client, _, _, _)| client));
         // Drivers may expose a short or branded name. Prefer the connected
         // device's own spelling when both corresponding mapping files exist.
-        for name in advertised.into_iter().chain([profile.model()]).chain(profile.branded_label()) {
+        // CDJ and DJM profiles list aliases for one model. Other library
+        // profiles can group distinct devices under a common controller map.
+        let aliases = if profile.model().starts_with("CDJ-") || profile.model().starts_with("DJM-") {
+            library_labels(profile)
+        } else {
+            &[]
+        };
+        for name in advertised.into_iter().chain([profile.model()]).chain(profile.branded_label()).chain(aliases.iter().copied()) {
             if !names.iter().any(|s| s.eq_ignore_ascii_case(name)) { names.push(name); }
         }
     }
@@ -1287,8 +1312,9 @@ fn names_for_mapping(port: &str) -> Vec<&str> {
         if endpoint.eq_ignore_ascii_case(client) || endpoint.strip_suffix(" MIDI 1").is_some_and(|p| p.eq_ignore_ascii_case(client)) ||
             endpoint == "MIDI 1" {
             if !names.contains(&client) { names.push(client); }
-        } else if endpoint.starts_with(client) && ![TrialProfile::MixtrackProFx, TrialProfile::ConsoleRmx].iter().any(|profile| profile.primary_label(endpoint)) {
-            // Generic Numark and Hercules clients can name other controllers.
+        } else if endpoint.starts_with(client) && !known_primary_label(endpoint)
+            && !duplicate_base(endpoint).is_some_and(known_primary_label) {
+            // A generic vendor client cannot identify a particular controller.
             names.push(endpoint);
         }
     }
@@ -1307,7 +1333,7 @@ fn duplicate_base(name: &str) -> Option<&str> {
     // factory file must not displace a stock Mixtrack (Pro) 3 mapping.
     if trial_profile(name).is_some() { return None; }
     if TrialProfile::ALL.iter().any(|p| p.branded_label().is_some() && p.primary_label(base)) { return None; }
-    if base.to_ascii_uppercase().ends_with(" MIDI") && import_family(base).is_some() { return None; }
+    if base.to_ascii_uppercase().ends_with(" MIDI") && known_primary_label(base) { return None; }
     Some(base)
 }
 
@@ -1892,6 +1918,126 @@ mod tests {
         assert_eq!(legacy_file(dir, now), None, "two eligible histories are ambiguous");
         assert_eq!(std::fs::read(&old_hash).unwrap(), saved.as_bytes());
         assert_eq!(std::fs::read(&old_plain).unwrap(), saved.as_bytes());
+    }
+
+    #[test]
+    fn alsa_primary_truncation_keeps_the_full_known_model_and_only_the_kernel_suffix() {
+        for (client, model) in [
+            ("Numark Mixtrack Platinum FX", "Mixtrack Platinum FX"),
+            ("Hercules DJControl Starlight", "DJControl Starlight"),
+            ("Hercules DJControl Inpulse 300", "DJControl Inpulse 300"),
+        ] {
+            let full = format!("{client} MIDI 1");
+            let leaf = &full[..31];
+            let port = format!("{client}:{leaf} 24:0");
+            assert_eq!(trial_profile(&port).map(TrialProfile::model), Some(model), "{port}");
+            assert!(device_matches(&port, client));
+            assert!(device_matches(&port, model));
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join(mapping_name(model));
+            std::fs::write(&path, empty_user_file(model)).unwrap();
+            assert_eq!(factory_file(tmp.path(), &port).as_ref(), Some(&path));
+            for wrong in [
+                format!("{client}:{leaf} 24:1"),
+                format!("{client}:{client} MIDI 2 24:0"),
+                format!("{client}:{}X 24:0", &full[..30]),
+                format!("{client}:{} 24:0", &full[..29]),
+                format!("Other:{leaf} 24:0"),
+            ] {
+                assert_eq!(trial_profile(&wrong), None, "{wrong}");
+                assert!(!device_matches(&wrong, model), "{wrong}");
+                assert_eq!(factory_file(tmp.path(), &wrong), None, "{wrong}");
+            }
+        }
+        let unknown = "Numark Mixtrack Platinum ZZ";
+        let leaf = format!("{unknown} MIDI 1");
+        let port = format!("{unknown}:{} 24:0", &leaf[..31]);
+        assert_eq!(trial_profile(&port), None);
+        assert!(!device_matches(&port, "Mixtrack Platinum FX"));
+    }
+
+    #[test]
+    fn alsa_secondary_and_generic_vendor_ports_keep_exact_files_only() {
+        for (port, header) in [
+            ("Studio:Studio 24:1", "Studio"),
+            ("Custom:Custom Keys 24:1", "Custom Keys"),
+            ("Pioneer:Pioneer DJ DDJ-400 24:0", "Pioneer DJ DDJ-400"),
+            ("Pioneer:Pioneer DJ DDJ-400 2 24:0", "Pioneer DJ DDJ-400"),
+            ("Pioneer:Pioneer DJ XDJ-RX2 24:0", "Pioneer DJ XDJ-RX2"),
+            ("Pioneer:Pioneer CDJ-2000nexus2 24:1", "Pioneer CDJ-2000nexus2"),
+            ("Hercules:Hercules DJControl Inpulse 200 24:0", "Hercules DJControl Inpulse 200"),
+            ("Pioneer DJM-750:DJM-750-K 24:1", "DJM-750-K"),
+        ] {
+            assert_eq!(trial_profile(port), None, "{port}");
+            assert_eq!(imported_model(port), None, "{port}");
+            assert!(!device_matches(port, header), "{port}");
+            assert!(!factory_matches(port, header), "{port}");
+            assert!(device_matches(port, &port.replace("24:", "55:")), "{port}");
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            std::fs::write(dir.join(mapping_name(header)), empty_user_file(header)).unwrap();
+            assert_eq!(factory_file(dir, port), None, "{port}");
+            let exact = dir.join(mapping_name(port));
+            std::fs::write(&exact, empty_user_file(port)).unwrap();
+            assert_eq!(factory_file(dir, port), Some(exact), "{port}");
+        }
+        assert!(device_matches("Custom:Custom Keys 24:0", "Custom Keys"));
+        assert!(!factory_matches("DJM-750 MIDI 2", "DJM-750 MIDI"));
+    }
+
+    #[test]
+    fn cdj_and_djm_lookup_shares_model_aliases_but_prefers_the_connected_device() {
+        for (model, alias, sibling) in [
+            ("CDJ-2000NXS2", "Pioneer CDJ-2000nexus2", "CDJ-2000NXS"),
+            ("DJM-750", "DJM-750-K", "DJM-750MK2"),
+            ("DJM-900NXS2", "Pioneer DJM-900nexus2", "DJM-900NXS"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let alternate = dir.join(mapping_name(alias));
+            std::fs::write(&alternate, empty_user_file(alias)).unwrap();
+            for port in [model.to_owned(), format!("MIDIIN ({model})"), format!("{model}:MIDI 1 24:0")] {
+                assert!(device_matches(&port, alias), "{port}");
+                assert_eq!(factory_file(dir, &port).as_ref(), Some(&alternate), "{port}");
+            }
+            for other in [sibling.to_owned(), format!("{model}X"), format!("MIDIIN2 ({model})"),
+                format!("{model}:{alias} 24:1"), format!("{model}:{sibling} 24:0")] {
+                assert!(!device_matches(&other, alias), "{other}");
+                assert_eq!(factory_file(dir, &other), None, "{other}");
+            }
+            let canonical = dir.join(mapping_name(model));
+            std::fs::write(&canonical, empty_user_file(model)).unwrap();
+            assert!(device_matches(alias, model));
+            assert_eq!(factory_file(dir, model).as_ref(), Some(&canonical));
+            let wrapped = format!("MIDIIN ({alias})");
+            assert_eq!(factory_file(dir, &wrapped).as_ref(), Some(&alternate));
+            let custom = dir.join(mapping_name(&wrapped));
+            std::fs::write(&custom, empty_user_file(&wrapped)).unwrap();
+            assert_eq!(factory_file(dir, &wrapped).as_ref(), Some(&custom));
+            assert_eq!(native_user_files(&[dir.to_owned()], &wrapped), vec![custom, alternate, canonical]);
+            assert_ne!(local_file(dir, alias), local_file(dir, model));
+        }
+        assert!(!device_matches("Mixtrack 3", "Mixtrack Pro 3"));
+    }
+
+    #[test]
+    fn numbered_cdj_alias_uses_its_own_mapping_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let alias = "Pioneer CDJ-2000nexus2";
+        let numbered = "2- Pioneer CDJ-2000nexus2";
+        let port = "MIDIIN (2- Pioneer CDJ-2000nexus2)";
+        assert_eq!(trial_profile(port).map(TrialProfile::model), Some("CDJ-2000NXS2"));
+        for other in [alias, "CDJ-2000NXS2", "2- CDJ-2000NXS2", "3- Pioneer CDJ-2000nexus2"] {
+            std::fs::write(dir.join(mapping_name(other)), empty_user_file(other)).unwrap();
+            assert!(!device_matches(port, other));
+            assert_ne!(local_file(dir, port), local_file(dir, other));
+        }
+        assert_eq!(factory_file(dir, port), None);
+        let exact = dir.join(mapping_name(numbered));
+        std::fs::write(&exact, empty_user_file(numbered)).unwrap();
+        assert!(device_matches(port, numbered));
+        assert_eq!(factory_file(dir, port), Some(exact));
     }
 
     #[test]
