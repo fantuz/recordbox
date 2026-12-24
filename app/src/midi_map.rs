@@ -1770,6 +1770,43 @@ mod tests {
     }
 
     #[test]
+    fn inpulse_300_shared_name_never_selects_the_mk2_loop_layout() {
+        use crate::midi_csv::{TrialProfile, trial_profile};
+
+        let port = "DJControl Inpulse 300";
+        let original = trial_profile(port).unwrap();
+        assert_eq!(original.model(), port);
+        let mk2 = TrialProfile::templates()
+            .find(|p| p.model() == "DJControl Inpulse 300 MK2")
+            .unwrap();
+        assert_eq!(trial_profile(mk2.model()), None);
+        assert_eq!(trial_profile("MIDIIN (Hercules DJControl Inpulse 300)"), Some(original));
+        assert_eq!(trial_profile("MIDIIN2 (DJControl Inpulse 300)"), None);
+
+        // A template loads against the connected port, just as in set_session_profile.
+        for (profile, actions) in [
+            (original, ["LoopIn", "LoopOut"]),
+            (mk2, ["4BeatLoop", "ReloopExit"]),
+        ] {
+            let mut map = MidiMap::load(port, Some(profile.csv()), None).unwrap();
+            assert_eq!(map.rejected, 0);
+            for deck in 1_u8..=2 {
+                let status = 0x90 + deck;
+                for (note, action) in [(9, actions[0]), (10, actions[1])] {
+                    let entry = map.input_at(u16::from_be_bytes([status, note])).unwrap();
+                    assert_eq!((entry.name.as_str(), entry.deck), (action, deck));
+                    assert_eq!(map.handle(&[status, note, 127], 1.0).unwrap().val, Val::On(true, 127));
+                    assert_eq!(map.handle(&[status, note, 0], 2.0).unwrap().val, Val::On(false, 0));
+                }
+                if profile == mk2 {
+                    let auto = map.input_at(u16::from_be_bytes([status, 3])).unwrap();
+                    assert_eq!((auto.name.as_str(), auto.deck), ("AutoLoop", deck));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn djm750_matches_original_usb_midi_input_only() {
         use crate::midi_csv::trial_profile;
         let profile = trial_profile("DJM-750").unwrap();

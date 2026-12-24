@@ -4,11 +4,11 @@ Copyright (C) 2001-2026 Mixxx Development Team and the mapping authors below.
 See the pinned upstream [LICENSE](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/LICENSE) and [COPYING](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/COPYING).
 Mixxx's LICENSE offers GNU GPL version 2 or (at your option) any later version.
 The converted profiles retain that licence. See the accompanying GPL-2.0.txt.
-Recordbox embeds the converted profiles in the executable. The MIT notice for
+Recordbox distributes the converted profiles as separate CSV files. The MIT notice for
 Recordbox application source does not replace the licence of these mappings.
 [Distribution notes and open review](https://github.com/fantuz/recordbox/blob/main/docs/LICENSING-AND-CREDITS.md).
 
-Source revision: `9021282efb1b125dc7a34a4abea3dd0a08b1bdcc`. Conversion: [mixxx_import.py](https://github.com/fantuz/recordbox/blob/main/tools/controllers/mixxx_import.py).
+Default source revision: `9021282efb1b125dc7a34a4abea3dd0a08b1bdcc`. Conversion: [mixxx_import.py](https://github.com/fantuz/recordbox/blob/main/tools/controllers/mixxx_import.py).
 Author credits below come from the upstream mapping metadata; collective credit is used when it names no author.
 
 | Profile | Mixxx mapping (pinned source) | Authors |
@@ -83,3 +83,4 @@ Author credits below come from the upstream mapping metadata; collective credit 
 | VCI-400 | [Vestax VCI-400.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Vestax%20VCI-400.midi.xml) | Owen Williams, Tobias Rafreider |
 | Wireless DJ App | [Wireless DJ App.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Wireless%20DJ%20App.midi.xml) | Evgen Bodunov / Ilya Birman |
 | Yaeltex MiniMixxx | [Yaeltex MiniMixxx.midi.xml](https://github.com/mixxxdj/mixxx/blob/9021282efb1b125dc7a34a4abea3dd0a08b1bdcc/res/controllers/Yaeltex%20MiniMixxx.midi.xml) | Owen Williams |
+| DJControl Inpulse 300 MK2 | [Hercules_DJControl_Inpulse_300mk2.midi.xml](https://github.com/mixxxdj/mixxx/blob/d7e9600d97f1e5ee61b5d5ab198662716be63564/res/controllers/Hercules_DJControl_Inpulse_300mk2.midi.xml) | DJ Phatso for Hercules Technical Support |
