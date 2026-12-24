@@ -1406,6 +1406,15 @@ pub(crate) fn classify(entries: Vec<Entry>, cx: &Context, probe: &dyn Probe) -> 
     classify_with(entries, cx, probe, &Progress::default()).unwrap_or_default()
 }
 
+// Libraries can be shared by computers in different time zones. An unzoned
+// or malformed timestamp cannot establish which copy was created first.
+fn created_instant(stamp: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let stamp = stamp.trim();
+    chrono::DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.f %:z")
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(stamp))
+        .ok()
+}
+
 /// Classify every entry, reporting progress and returning `None` once cancelled.
 pub(crate) fn classify_with(
     entries: Vec<Entry>,
@@ -1441,8 +1450,12 @@ pub(crate) fn classify_with(
             locals.entry(path.key()).or_default().push(i);
         }
     }
-    for list in locals.values_mut() {
-        list.sort_by_key(|&i| (entries[i].created.is_empty(), entries[i].created.clone(), i));
+    let oldest_first = |i: usize| {
+        let time = created_instant(&entries[i].created);
+        (time.is_none(), time, i)
+    };
+    for list in locals.values_mut().filter(|list| list.len() > 1) {
+        list.sort_by_cached_key(|&i| oldest_first(i));
     }
 
     // Paths an XML import or removal by path could reach: a local entry's
@@ -1489,13 +1502,15 @@ pub(crate) fn classify_with(
             continue;
         };
         twin[i] = Some(partner);
-        if twin[partner].is_none() {
+        if twin[partner].is_none_or(|previous| oldest_first(i) < oldest_first(previous)) {
             twin[partner] = Some(i);
         }
         twins.pairs += 1;
-        let (cloud_time, local_time) = (&entries[i].created, &entries[partner].created);
-        if !cloud_time.is_empty() && !local_time.is_empty() {
-            match cloud_time.cmp(local_time) {
+        if let (Some(cloud_time), Some(local_time)) = (
+            created_instant(&entries[i].created),
+            created_instant(&entries[partner].created),
+        ) {
+            match cloud_time.cmp(&local_time) {
                 std::cmp::Ordering::Less => twins.cloud_older += 1,
                 std::cmp::Ordering::Greater => twins.local_older += 1,
                 std::cmp::Ordering::Equal => {}

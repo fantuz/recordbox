@@ -313,9 +313,9 @@ fn row_from(mut track: Track, finding: PathFinding, native: bool, prepared: bool
     })
 }
 
-/// An audit key only; it deliberately does not resolve filesystem identity,
-/// fold directory/file case or Unicode, or accept relative/device paths.
-fn windows_spelling_key(path: &str) -> Option<String> {
+/// A spelling key for review and XML playlist references. It does not resolve
+/// filesystem identity, fold filename case or Unicode, or accept device paths.
+pub(crate) fn windows_spelling_key(path: &str) -> Option<String> {
     fn ordinary(components: &[&str]) -> bool {
         components.iter().all(|part| {
             !part.is_empty() && !matches!(*part, "." | "..") && !part.contains(['?', ':', '\0'])
