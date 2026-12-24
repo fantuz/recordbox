@@ -423,6 +423,27 @@ fn cloud_candidates_preserve_service_identity_and_prefer_the_exact_original() {
 }
 
 #[test]
+fn date_only_twins_compare_valid_days_without_assuming_midnight() {
+    let sampler = HashSet::new();
+    let cx = own(&sampler);
+    let probe = Fake::new(Host::Unix);
+    let path = "/Music/mix.wav";
+    let remote = |id, time| created(cloud(id, "/contents_100/mix.wav", path), time);
+    let items = vec![
+        created(entry("local", path), "2024-03-01"),
+        remote("later", "2024-03-02"),
+        remote("earlier", "2024-02-29"),
+        remote("same", "2024-03-01"),
+        remote("invalid", "2023-02-29"),
+        remote("mixed", "2023-01-01T00:00:00Z"),
+    ];
+    let audit = classify(items, &cx, &probe);
+    assert_eq!(audit.twins.pairs, 5);
+    assert_eq!((audit.twins.cloud_older, audit.twins.local_older), (1, 1));
+    assert_eq!(row(&audit, "local").twin.as_deref(), Some("mixed"));
+}
+
+#[test]
 fn twin_ages_use_instants_across_offsets_and_leave_unknown_ages_uncounted() {
     let sampler = HashSet::new();
     let cx = own(&sampler);
